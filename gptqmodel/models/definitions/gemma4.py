@@ -28,18 +28,18 @@ def _gemma4_decoder_block():
         "input_layernorm": ("input_layernorm:!",),
         "self_attn": (
             "q_norm:!",
-            "q_proj:0:in=x",
+            "q:0:in=x",
             "k_norm:!",
-            "k_proj:0:in=x",
+            "k:0:in=x",
             "v_norm:!",
-            # MHA configs pass v through a scale-free `v_norm`, so v_proj's
-            # output is not o_proj's input.
-            "v_proj:0:in=x:nosrc",
-            "o_proj:1",
+            # MHA configs pass v through a scale-free `v_norm`, so v's
+            # output is not out's input.
+            "v:0:in=x:nosrc",
+            "out:1",
         ),
         "post_attention_layernorm": ("post_attention_layernorm:!",),
         "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
-        "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+        "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         # Both norms sit on a residual branch: `post_feedforward_layernorm`
         # is added to the residual before the per-layer input block, and
         # `post_per_layer_input_norm(per_layer_projection(...))` is added to
@@ -68,7 +68,7 @@ def _gemma4_decoder_block():
             "per_expert_scale": ("per_expert_scale:!",),
         },
         "experts:moe": {
-            "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
         # MoE-only norms. They are checkpoint-owned and never quantized.
         "post_feedforward_layernorm_1": ("post_feedforward_layernorm_1:!:postnorm",),
@@ -278,7 +278,7 @@ class Gemma4TextQModel(LlamaQModel):
 
 
     # Native Gemma 4 MoE keeps routed experts as 3-D
-    # `Gemma4TextExperts.gate_up_proj`/`down_proj` parameters and Defuser has no
+    # `Gemma4TextExperts.gate_up_proj`/`down` parameters and Defuser has no
     # `gemma4` registry entry, so run its generic experts pass explicitly.
     defuser_generic_experts = True
     dynamic_expert_index = "num_experts"

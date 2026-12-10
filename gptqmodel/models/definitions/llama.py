@@ -27,7 +27,7 @@ class LlamaQModel(BaseQModel):
     )
 
     # Llama 3's BOS token is a massive-activation attention sink; left in the
-    # GPTQ Hessian it dominates layer 0 `down_proj` and wrecks the whole model
+    # GPTQ Hessian it dominates layer 0 `down` and wrecks the whole model
     # (issue #6498: Llama-3.2-1B wikitext2 PPL 53.9 -> 15.0 with it excluded).
     # Only Llama 3 checkpoints: TinyLlama (Llama 2 architecture, same
     # definition) gets slightly worse with it (9.02 -> 9.14). Not inherited:
@@ -97,8 +97,8 @@ class LlamaQModel(BaseQModel):
     pre_lm_head_norm_module = "model.norm"
 
     # awq scaling optimizations requires some modules within same subset to strictly match the shape of previous module
-    # the o_proj must match v_proj or else scaling optimizations are skipped (GQA vs MHA)
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    # the out must match v or else scaling optimizations are skipped (GQA vs MHA)
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     module_tree = [
         "model",
@@ -106,8 +106,8 @@ class LlamaQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!:norm",),
-            "self_attn": ("q_proj:0:q:in=x", "k_proj:0:k:in=x", "v_proj:0:v:in=x", "o_proj:1:o"),
+            "self_attn": ("q:0:q:in=x", "k:0:k:in=x", "v:0:v:in=x", "out:1:o"),
             "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
-            "mlp": ("gate_proj:0:gate:in=x", "up_proj:0:up:in=x", "down_proj:1:down"),
+            "mlp": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
         }
     ]

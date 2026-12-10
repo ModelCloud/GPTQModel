@@ -88,11 +88,11 @@ class InklingAttention(nn.Module):
         self.is_causal = True
         q = self.num_heads * self.head_dim
         kv = self.num_key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, q, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, kv, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, kv, bias=False)
+        self.q = nn.Linear(config.hidden_size, q, bias=False)
+        self.k = nn.Linear(config.hidden_size, kv, bias=False)
+        self.v = nn.Linear(config.hidden_size, kv, bias=False)
         self.r_proj = nn.Linear(config.hidden_size, self.num_heads * config.d_rel, bias=False)
-        self.o_proj = nn.Linear(q, config.hidden_size, bias=False)
+        self.out = nn.Linear(q, config.hidden_size, bias=False)
         self.k_sconv = InklingShortConvolution(kv, config.conv_kernel_size, layer_idx, 0)
         self.v_sconv = InklingShortConvolution(kv, config.conv_kernel_size, layer_idx, 1)
         self.q_norm = InklingRMSNorm(self.head_dim, config.rms_norm_eps)
@@ -103,9 +103,9 @@ class InklingAttention(nn.Module):
         batch, length, _ = hidden_states.shape
         past = cache.get_seq_length(self.layer_idx) if cache is not None else 0
         shape = (batch, length, -1, self.head_dim)
-        q = self.q_norm(self.q_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        k = self.k_norm(self.k_sconv(self.k_proj(hidden_states), cache, conv_mask).reshape(shape)).transpose(1, 2)
-        v = self.v_sconv(self.v_proj(hidden_states), cache, conv_mask).reshape(shape).transpose(1, 2)
+        q = self.q_norm(self.q(hidden_states).reshape(shape)).transpose(1, 2)
+        k = self.k_norm(self.k_sconv(self.k(hidden_states), cache, conv_mask).reshape(shape)).transpose(1, 2)
+        v = self.v_sconv(self.v(hidden_states), cache, conv_mask).reshape(shape).transpose(1, 2)
         r = self.r_proj(hidden_states).reshape(batch, length, self.num_heads, -1)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
@@ -132,7 +132,7 @@ class InklingAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(out.reshape(batch, length, -1)), weights
+        return self.out(out.reshape(batch, length, -1)), weights
 
 
 class InklingMLP(Qwen3MoeMLP):
@@ -241,7 +241,7 @@ class InklingTextModel(InklingPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = InklingNormedEmbedding(
+        self.token_embedding = InklingNormedEmbedding(
             config.vocabulary.embedding_rows, config.hidden_size, config.pad_token_id, config.rms_norm_eps
         )
         self.layers = nn.ModuleList(InklingDecoderLayer(config, i) for i in range(config.layers_hidden))
@@ -263,7 +263,7 @@ class InklingTextModel(InklingPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply one text representation")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         length = cache.get_seq_length() if cache is not None else 0
@@ -341,7 +341,7 @@ class InklingModel(InklingPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.language_model.embed_tokens
+        return self.language_model.token_embedding
 
     @can_return_tuple
     def get_image_features(self, pixel_values, **kwargs):
@@ -411,7 +411,7 @@ class InklingModel(InklingPreTrainedModel):
 class InklingForCausalLM(InklingPreTrainedModel, GenerationMixin):
     config_class = InklingTextConfig
     model_class = InklingTextModel
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

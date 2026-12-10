@@ -51,17 +51,17 @@ class Qwen2Attention(nn.Module):
         self.is_causal = True
         query_width = config.attention_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=True)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=True)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=True)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=True)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=True)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=True)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         shape = (batch, length, -1, self.head_dim)
-        q = self.q_proj(hidden_states).reshape(shape).transpose(1, 2)
-        k = self.k_proj(hidden_states).reshape(shape).transpose(1, 2)
-        v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
+        q = self.q(hidden_states).reshape(shape).transpose(1, 2)
+        k = self.k(hidden_states).reshape(shape).transpose(1, 2)
+        v = self.v(hidden_states).reshape(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
@@ -69,7 +69,7 @@ class Qwen2Attention(nn.Module):
         context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
                                      sliding_window=self.sliding_window,
                                      dropout=self.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+        return self.out(context.reshape(batch, length, -1)), weights
 
 
 class Qwen2MLP(DenseDecoderMLP):
@@ -106,7 +106,7 @@ class Qwen2Model(Qwen2PreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Qwen2DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen2RotaryEmbedding(config)
@@ -121,7 +121,7 @@ class Qwen2Model(Qwen2PreTrainedModel):
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds.")
-        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -141,7 +141,7 @@ class Qwen2Model(Qwen2PreTrainedModel):
 
 
 class Qwen2ForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

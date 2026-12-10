@@ -91,7 +91,7 @@ class _DensityRouter(nn.Module):
 
 class StandaloneGraniteDocling(_ImageTokenDecoder):
     text_backbone_name = "text_model"
-    tied_embedding_key = "model.text_model.embed_tokens.weight"
+    tied_embedding_key = "model.text_model.token_embedding.weight"
     auxiliary_tensor_prefixes = ("mtp.",)
     vision_options = frozenset({"pixel_attention_mask", "tile_fine_mask"})
 

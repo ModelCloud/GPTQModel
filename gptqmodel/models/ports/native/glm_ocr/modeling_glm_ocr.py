@@ -26,8 +26,8 @@ class GlmOcrVisionBlock(Glm5NextVisionBlock):
     def __init__(self, config):
         nn.Module.__init__(self)
         width = config.hidden_size
-        self.norm1 = Glm5NextRMSNorm(width, config.rms_norm_eps)
-        self.norm2 = Glm5NextRMSNorm(width, config.rms_norm_eps)
+        self.input_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
+        self.post_attention_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
         self.attn = Glm5NextVisionAttention(config, width)
         self.mlp = vision.VisionMLP(config, width, True)
 

@@ -43,7 +43,7 @@ class GraniteMoeExperts(nn.Module):
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states, top_k_index, top_k_weights):
@@ -52,7 +52,7 @@ class GraniteMoeExperts(nn.Module):
             slots, rows = torch.where(top_k_index.T == expert)
             if rows.numel():
                 gate, up = F.linear(hidden_states[rows], self.gate_up_proj[expert]).chunk(2, dim=-1)
-                output = F.linear(self.act_fn(gate) * up, self.down_proj[expert])
+                output = F.linear(self.act_fn(gate) * up, self.down[expert])
                 combined.index_add_(0, rows, (output * top_k_weights[rows, slots, None]).to(combined.dtype))
         return combined
 
@@ -126,7 +126,7 @@ class GraniteMoePreTrainedModel(GranitePreTrainedModel):
             init.normal_(module.weight, std=self.config.initializer_range)
         if isinstance(module, GraniteMoeExperts):
             init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            init.normal_(module.down_proj, std=self.config.initializer_range)
+            init.normal_(module.down, std=self.config.initializer_range)
 
 
 class GraniteMoeModel(GraniteModel, GraniteMoePreTrainedModel):

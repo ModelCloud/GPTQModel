@@ -83,7 +83,7 @@ class _ReformerDispatch:
 
 class StandaloneReformer(nn.Module, metaclass=StandaloneConfigBoundary):
     family = "reformer"
-    tied_embedding_key = activation_dtype_key = "reformer.embeddings.word_embeddings.weight"
+    tied_embedding_key = activation_dtype_key = "reformer.embeddings.token_embedding.weight"
 
     def __init__(self, config):
         super().__init__()

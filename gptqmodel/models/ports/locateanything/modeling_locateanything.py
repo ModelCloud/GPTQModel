@@ -70,7 +70,7 @@ class LocateAnythingPreTrainedModel(TypedPreTrainedModel):
 
 
 class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
-    _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.embed_tokens.weight"}
+    _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.token_embedding.weight"}
 
     def __init__(self, config: LocateAnythingConfig):
         config._attn_implementation = normalize_attn_implementation(config._attn_implementation)
@@ -103,7 +103,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
             self.language_model = _wrap_lora(
                 self.language_model,
                 config.use_llm_lora,
-                ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+                ["q", "k", "v", "out", "gate", "up", "down"],
                 task_type="CAUSAL_LM",
             )
 

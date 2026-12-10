@@ -64,7 +64,7 @@ class XGLMDecoderLayer(GradientCheckpointingLayer):
         ffn_dim = config.ffn_dim if ffn_dim is None else ffn_dim
         self.fc1 = nn.Linear(width, ffn_dim)
         self.fc2 = nn.Linear(ffn_dim, width)
-        self.final_layer_norm = nn.LayerNorm(width)
+        self.final_layernorm = nn.LayerNorm(width)
         self.activation = ACT2FN[config.activation_function]
         self.activation_dropout = nn.Dropout(config.activation_dropout)
         self.dropout = nn.Dropout(config.dropout)
@@ -79,7 +79,7 @@ class XGLMDecoderLayer(GradientCheckpointingLayer):
                                          key_value_states=encoder_hidden_states, attention_mask=encoder_attention_mask,
                                          cache=cache, **kwargs)
             hidden_states = hidden_states + self.dropout(delta)
-        ff = self.activation(self.fc1(self.final_layer_norm(hidden_states)))
+        ff = self.activation(self.fc1(self.final_layernorm(hidden_states)))
         return hidden_states + self.dropout(self.fc2(self.activation_dropout(ff)))
 
 
@@ -100,7 +100,7 @@ class XGLMModel(XGLMPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         scale = math.sqrt(config.d_model) if config.scale_embedding else 1.0
-        self.embed_tokens = BartScaledWordEmbedding(config.vocab, config.d_model, config.pad_token_id, scale)
+        self.token_embedding = BartScaledWordEmbedding(config.vocab, config.d_model, config.pad_token_id, scale)
         self.layers = nn.ModuleList(XGLMDecoderLayer(config, idx) for idx in range(config.layers_hidden))
         self.layer_norm = nn.LayerNorm(config.d_model)
         self.gradient_checkpointing = False
@@ -124,7 +124,7 @@ class XGLMModel(XGLMPreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
             if self.config.add_cross_attention:
@@ -150,7 +150,7 @@ class XGLMModel(XGLMPreTrainedModel):
 
 
 class XGLMForCausalLM(XGLMPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

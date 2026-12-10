@@ -90,7 +90,7 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
     decoder_classes = _DECODERS
     version_error = "Standalone MiniCPM-V requires version 1.0, 2.0, 2.5, 2.6, 4.0, or 4.5"
     vision_options = frozenset({"tgt_sizes", "image_bound", "temporal_ids"})
-    tied_embedding_key = "llm.model.embed_tokens.weight"
+    tied_embedding_key = "llm.model.token_embedding.weight"
     tied_head_key = "llm.lm_head.weight"
     activation_dtype_key = tied_embedding_key
 

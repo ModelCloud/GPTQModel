@@ -31,7 +31,7 @@ class MiniCPMV(TypedPreTrainedModel, GenerationMixin):
     _supports_sdpa = True
     _supports_attention_backend = True
     _no_split_modules = ["Idefics2EncoderLayer", "LlamaDecoderLayer", "Qwen2DecoderLayer", "Qwen3DecoderLayer"]
-    _tied_weights_keys = {"llm.lm_head.weight": "llm.model.embed_tokens.weight"}
+    _tied_weights_keys = {"llm.lm_head.weight": "llm.model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

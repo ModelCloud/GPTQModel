@@ -83,11 +83,11 @@ class Lfm3VlVisionAttention(nn.Module):
         self.num_key_value_groups = c.attention_heads // c.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
-        self.q_proj = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
+        self.q = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
         width = c.key_value_heads * self.head_dim
-        self.k_proj = nn.Linear(c.hidden_size, width, bias=False)
-        self.v_proj = nn.Linear(c.hidden_size, width, bias=False)
-        self.out_proj = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
+        self.k = nn.Linear(c.hidden_size, width, bias=False)
+        self.v = nn.Linear(c.hidden_size, width, bias=False)
+        self.out = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
         self.q_norm = Lfm2RMSNorm(self.head_dim, eps=c.norm_eps)
         self.k_norm = Lfm2RMSNorm(self.head_dim, eps=c.norm_eps)
 
@@ -96,14 +96,14 @@ class Lfm3VlVisionAttention(nn.Module):
             return proj(x).reshape(len(x), -1, self.head_dim)
 
         q, k = apply_rotary_pos_emb(
-            self.q_norm(project(self.q_proj)), self.k_norm(project(self.k_proj)), *position_embeddings, unsqueeze_dim=1
+            self.q_norm(project(self.q)), self.k_norm(project(self.k)), *position_embeddings, unsqueeze_dim=1
         )
-        q, k, v = (z.transpose(0, 1).unsqueeze(0).split(sizes, dim=2) for z in (q, k, project(self.v_proj)))
+        q, k, v = (z.transpose(0, 1).unsqueeze(0).split(sizes, dim=2) for z in (q, k, project(self.v)))
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         values, weights = zip(
             *(fn(self, a, b, c, None, scaling=self.scaling, is_causal=False, **kwargs) for a, b, c in zip(q, k, v))
         )
-        return self.out_proj(torch.cat(values, dim=1).reshape(len(x), -1)), weights
+        return self.out(torch.cat(values, dim=1).reshape(len(x), -1)), weights
 
 
 class Lfm3VlVisionLayer(nn.Module):
@@ -207,10 +207,10 @@ class Lfm3VlModel(Lfm3VlPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.language_model.embed_tokens
+        return self.language_model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.language_model.embed_tokens = value
+        self.language_model.token_embedding = value
 
     def embed_input_ids(self, input_ids):
         return self.get_input_embeddings()(input_ids)
@@ -292,7 +292,7 @@ class Lfm3VlModel(Lfm3VlPreTrainedModel):
 class Lfm3VlForConditionalGeneration(Lfm3VlPreTrainedModel, GenerationMixin):
     model_class = Lfm3VlModel
     output_class = Lfm3VlCausalLMOutputWithPast
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

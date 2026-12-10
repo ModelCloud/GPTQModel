@@ -52,19 +52,19 @@ class MiniMaxM3VLTextConfig(ModelingConfig):
 
     model_type = "minimax_m3_vl_text"
     base_model_tp_plan = {
-        "layers.*.self_attn.q_proj": "colwise_gather_output",
-        "layers.*.self_attn.k_proj": "colwise_gather_output",
-        "layers.*.self_attn.v_proj": "colwise_gather_output",
-        "layers.*.self_attn.o_proj": "rowwise_split_input",
+        "layers.*.self_attn.q": "colwise_gather_output",
+        "layers.*.self_attn.k": "colwise_gather_output",
+        "layers.*.self_attn.v": "colwise_gather_output",
+        "layers.*.self_attn.out": "rowwise_split_input",
     }
     base_model_pp_plan = {
-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
         "norm": (["hidden_states"], ["hidden_states"]),
     }
     base_model_ep_plan = {
         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
-        "layers.*.mlp.experts.down_proj": "grouped_gemm",
+        "layers.*.mlp.experts.down": "grouped_gemm",
         "layers.*.mlp.experts": "ep_dispatch_experts",
     }
 

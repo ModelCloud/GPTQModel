@@ -18,7 +18,7 @@ class PanguAlphaQModel(BaseQModel):
     )
     require_trust_remote_code = False
     fusable = None
-    pre_lm_head_norm_module = "transformer.ln_f"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
 
     # Full tree of quantizable modules
     # `#` str will match any number: useful for layers and moe indexing.
@@ -30,13 +30,13 @@ class PanguAlphaQModel(BaseQModel):
         "h",
         "#",
         {
-            "ln_1": ("ln_1:!",),
-            "attn": ("attn:!", "q_proj:0", "k_proj:0", "v_proj:0", "c_proj:1"),
-            "ln_2": ("ln_2:!",),
+            "input_layernorm": ("input_layernorm:!",),
+            "attn": ("attn:!", "q:0", "k:0", "v:0", "c_proj:1"),
+            "post_attention_layernorm": ("post_attention_layernorm:!",),
             # `GPTPanguMLP.forward` is `c_proj(act(c_fc(x)))` with GELU, which is
             # not positively homogeneous. Using `c_fc` as a fold *source*
             # (`c_fc -> c_proj`) changes the MLP output (1.2e-2 on a tiny
-            # model), so it is `nosrc`. Folding `ln_2`'s output *into* `c_fc`
+            # model), so it is `nosrc`. Folding `post_attention_layernorm`'s output *into* `c_fc`
             # is neutral and stays in the generic planner.
             "mlp": ("c_fc:0:nosrc", "c_proj:1"),
         },
@@ -47,10 +47,10 @@ class PanguAlphaQModel(BaseQModel):
     def awq_fold_declarations(self, layer):
         """Declare the qualified folds of PanGu's two block variants.
 
-        ``GPTPanguModel.forward`` applies ``ln_f`` before the last block and
+        ``GPTPanguModel.forward`` applies ``final_layernorm`` before the last block and
         passes it ``custom_query = wqe(position_ids)``, so that block's
-        ``q_proj`` reads query embeddings rather than ``ln_1``'s output.
-        Scaling it with the ``ln_1`` group would change the attention output
+        ``q`` reads query embeddings rather than ``input_layernorm``'s output.
+        Scaling it with the ``input_layernorm`` group would change the attention output
         (q is multiplied by the scale while its input is not divided), so the
         top-query variant declares only k/v for that norm. The ordinary block
         declares q/k/v.
@@ -63,14 +63,14 @@ class PanguAlphaQModel(BaseQModel):
         blocks = getattr(transformer, "h", None)
         top_query = bool(blocks) and blocks[-1] is layer
         norm_targets = (
-            ("attn.k_proj", "attn.v_proj")
+            ("attn.k", "attn.v")
             if top_query
-            else ("attn.q_proj", "attn.k_proj", "attn.v_proj")
+            else ("attn.q", "attn.k", "attn.v")
         )
         return [
-            AWQFoldDeclaration(source="ln_1", targets=norm_targets),
-            AWQFoldDeclaration(source="attn.v_proj", targets=("attn.c_proj",)),
-            AWQFoldDeclaration(source="ln_2", targets=("mlp.c_fc",)),
+            AWQFoldDeclaration(source="input_layernorm", targets=norm_targets),
+            AWQFoldDeclaration(source="attn.v", targets=("attn.c_proj",)),
+            AWQFoldDeclaration(source="post_attention_layernorm", targets=("mlp.c_fc",)),
         ]
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):
@@ -134,9 +134,9 @@ class PanguAlphaQModel(BaseQModel):
     ):
         """Replay PanGu's "top query" layer with the input HF actually gives it.
 
-        ``GPTPanguModel.forward`` applies ``ln_f`` before the last block and
+        ``GPTPanguModel.forward`` applies ``final_layernorm`` before the last block and
         passes it ``custom_query = wqe(position_ids)``, so that block's
-        ``q_proj`` reads query embeddings rather than the hidden states. Without
+        ``q`` reads query embeddings rather than the hidden states. Without
         this hook GPTQModel replayed layer 0's kwargs (``custom_query=None``)
         and chained the raw output, calibrating the last layer on the wrong
         input (last-layer arg0 rel diff 0.953, GPTQ error 0.114 vs RTN 0.097).
@@ -161,7 +161,7 @@ class PanguAlphaQModel(BaseQModel):
         if layer_input:
             hidden_states = layer_input[0]
             norm = self._materialize_replay_module(
-                transformer.ln_f, device=hidden_states.device
+                transformer.final_layernorm, device=hidden_states.device
             )
             layer_input[0] = norm(hidden_states)
             hidden_states = layer_input[0]
@@ -195,7 +195,7 @@ class PanguAlphaQModel(BaseQModel):
     def _materialize_replay_module(self, module, device):
         """Put a non-layer replay module on ``device`` from its loaded source.
 
-        ``ln_f`` and ``wqe`` live outside the decoder-layer module tree, so the
+        ``final_layernorm`` and ``wqe`` live outside the decoder-layer module tree, so the
         quantizer never materializes them. With lazy loading they stay meta
         shells; with ``offload_to_disk`` they are meta placeholders behind an
         dispatch hook (possibly wrapped in ``SequentialHook``). ``move_to``

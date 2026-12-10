@@ -36,7 +36,7 @@ class MixtralExperts(nn.Module):
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states, top_k_index, top_k_weights):
@@ -45,7 +45,7 @@ class MixtralExperts(nn.Module):
             token, slot = torch.where(top_k_index == expert)
             selected = hidden_states[token]
             gate, value = nn.functional.linear(selected, self.gate_up_proj[expert]).chunk(2, dim=-1)
-            output = nn.functional.linear(self.act_fn(gate) * value, self.down_proj[expert])
+            output = nn.functional.linear(self.act_fn(gate) * value, self.down[expert])
             combined.index_add_(0, token, (output * top_k_weights[token, slot, None]).to(combined.dtype))
         return combined
 

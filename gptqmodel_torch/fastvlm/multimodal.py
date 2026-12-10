@@ -122,7 +122,7 @@ class LlavaMultimodalMixin:
             locations = torch.where(tokens == IMAGE_TOKEN_INDEX)[0].tolist()
             bounds = [-1] + locations + [tokens.numel()]
             parts = [tokens[start + 1:end] for start, end in zip(bounds[:-1], bounds[1:])]
-            embeds = self.model.embed_tokens(torch.cat(parts))
+            embeds = self.model.token_embedding(torch.cat(parts))
             parts = embeds.split([part.numel() for part in parts])
             row_embeddings, row_labels = [], []
             for index, part in enumerate(parts):

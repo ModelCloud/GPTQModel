@@ -94,14 +94,14 @@ class DeepseekV4MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         d = config.n_shared_experts * config.moe_intermediate_size
-        self.gate_proj = nn.Linear(config.hidden_size, d, bias=config.mlp_bias)
-        self.up_proj = nn.Linear(config.hidden_size, d, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(d, config.hidden_size, bias=config.mlp_bias)
+        self.gate = nn.Linear(config.hidden_size, d, bias=config.mlp_bias)
+        self.up = nn.Linear(config.hidden_size, d, bias=config.mlp_bias)
+        self.down = nn.Linear(d, config.hidden_size, bias=config.mlp_bias)
         self.act_fn = ACT2FN[config.hidden_act]
         self.limit = config.swiglu_limit
 
     def forward(self, x):
-        return self.down_proj(clamped_glu(self.gate_proj(x), self.up_proj(x), self.act_fn, self.limit))
+        return self.down(clamped_glu(self.gate(x), self.up(x), self.act_fn, self.limit))
 
 
 class _Router(nn.Module):
@@ -160,7 +160,7 @@ class _Compression(nn.Module):
         channels = width * (1 + self.overlap_groups)
         self.position_bias = nn.Parameter(torch.zeros(self.compress_rate, channels))
         self.kv_proj = nn.Linear(config.hidden_size, channels, bias=False)
-        self.gate_proj = nn.Linear(config.hidden_size, channels, bias=False)
+        self.gate = nn.Linear(config.hidden_size, channels, bias=False)
         self.kv_norm = DeepseekV4RMSNorm(width, config.rms_norm_eps)
 
     def _pool(self, x, counts, cache, name):
@@ -168,7 +168,7 @@ class _Compression(nn.Module):
         r = self.compress_rate
         tail_len = r * (self.overlap_groups + 1)
         raw = torch.cat(
-            (self.kv_proj(x.to(self.kv_proj.weight.dtype)), self.gate_proj(x.to(self.gate_proj.weight.dtype))), -1
+            (self.kv_proj(x.to(self.kv_proj.weight.dtype)), self.gate(x.to(self.gate.weight.dtype))), -1
         ).float()
         past = counts[:, -(length + 1)]
         offset = past.remainder(r)

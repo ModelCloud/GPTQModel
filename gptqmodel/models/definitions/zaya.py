@@ -17,16 +17,16 @@ class ZayaQModel(Qwen3MoeQModel):
     module_tree = [
         "model", "layers", "#", {
             "input_layernorm": ("input_layernorm:!:nosrc",),
-            "self_attn": ("qkv_proj.q_proj:0:nosrc", "qkv_proj.k_proj:0:nosrc",
-                          "qkv_proj.v_proj_current:0:nosrc", "qkv_proj.v_proj_delayed:0:nosrc",
-                          "qkv_proj.conv_qk_depthwise:!", "qkv_proj.conv_qk_grouped:!", "qk_norm:!",
-                          "o_proj:1:nosrc"),
+            "self_attn": ("qkv.q:0:nosrc", "qkv.k:0:nosrc",
+                          "qkv.v_proj_current:0:nosrc", "qkv.v_proj_delayed:0:nosrc",
+                          "qkv.conv_qk_depthwise:!", "qkv.conv_qk_grouped:!", "qk_norm:!",
+                          "out:1:nosrc"),
             "post_attention_residual_scale": ("post_attention_residual_scale:!",),
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
             "mlp:moe": {
-                "gate:!": ("down_proj:!", "router_mlp.norm:!", "router_mlp.fc1:!", "router_mlp.fc2:!",
+                "gate:!": ("down:!", "router_mlp.norm:!", "router_mlp.fc1:!", "router_mlp.fc2:!",
                            "router_mlp.out_proj:!"),
-                "experts": {"#": ("gate_proj:0:nosrc", "up_proj:0:nosrc", "down_proj:1:nosrc")},
+                "experts": {"#": ("gate:0:nosrc", "up:0:nosrc", "down:1:nosrc")},
             },
             "post_mlp_residual_scale": ("post_mlp_residual_scale:!",),
         },

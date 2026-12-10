@@ -12,7 +12,7 @@ class CTRLQModel(BaseQModel):
     pre_lm_head_norm_module = "transformer.layernorm"
     module_tree = ["transformer", "h", "#", {
         "layernorm1": ("layernorm1:!:norm",),
-        "multi_head_attention": ("Wq:0", "Wk:0", "Wv:0", "dense:1"),
+        "multi_head_attention": ("q:0", "k:0", "v:0", "out:1"),
         "layernorm2": ("layernorm2:!:norm",),
         "ffn": ("0:0", "2:1"),
     }]

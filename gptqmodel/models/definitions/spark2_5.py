@@ -43,13 +43,13 @@ class Spark2_5QModel(BaseQModel):
                 "qkv:0:in=x",
                 # The 16-head output gate is small and precision-sensitive.
                 "g_proj:0:!",
-                "out_proj:1",
+                "out:",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": (
-                "gate_proj:0:in=x",
-                "up_proj:0:in=x",
-                "down_proj:1",
+                "gate:0:in=x",
+                "up:0:in=x",
+                "down:1",
             ),
         },
     ]

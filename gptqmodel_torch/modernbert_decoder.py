@@ -13,7 +13,7 @@ def _norm(config):
 
 
 class _ModernAttention(_Attention):
-    output_projection_name = "Wo"
+    output_projection_name = "out"
 
     def __init__(self, config, index, heads, head_dim, group):
         super().__init__(config, index, heads, heads, head_dim, group)
@@ -49,7 +49,7 @@ class _Layer(nn.Module):
 
 class _Backbone(nn.Module):
     @property
-    def embed_tokens(self):
+    def token_embedding(self):
         return self.embeddings.tok_embeddings
 
     @property
@@ -107,7 +107,7 @@ class StandaloneModernBertDecoder(_StandaloneDecoder):
 
     def tie_weights(self):
         if self.config.get("tie_word_embeddings", True):
-            self.decoder.weight = self.model.embed_tokens.weight
+            self.decoder.weight = self.model.token_embedding.weight
 
     def prepare_embeddings(self, hidden):
         return self.model.embeddings.norm(hidden)

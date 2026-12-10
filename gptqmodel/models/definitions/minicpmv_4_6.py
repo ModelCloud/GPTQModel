@@ -41,11 +41,11 @@ class MiniCPMV4_6QModel(BaseQModel):
             # `in_proj_qkv` and the norm scale is never compensated.
             "self_attn": (
                 "q_norm:!",
-                "q_proj:0:in=x",
+                "q:0:in=x",
                 "k_norm:!",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
-                "o_proj:1",
+                "k:0:in=x",
+                "v:0:in=x",
+                "out:1",
             ),
             "linear_attn": (
                 "norm:!",
@@ -57,7 +57,7 @@ class MiniCPMV4_6QModel(BaseQModel):
                 "out_proj:2",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         }
     ]
 
@@ -93,7 +93,7 @@ class MiniCPMV4_6QModel(BaseQModel):
 
     def pre_quantize_generate_hook_start(self):
         language_model = self.model.model.language_model
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
+        self.shell_module_materialize(language_model.token_embedding, self.quantize_config.device)
         self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
         self.shell_module_materialize(self.model.model.vision_tower, self.quantize_config.device)
         self.shell_module_materialize(self.model.model.merger, self.quantize_config.device)
@@ -103,7 +103,7 @@ class MiniCPMV4_6QModel(BaseQModel):
         if self.quantize_config.offload_to_disk:
             offload_to_disk(
                 model=language_model,
-                module=language_model.embed_tokens,
+                module=language_model.token_embedding,
                 disk_path=self.quantize_config.offload_to_disk_path,
             )
             offload_to_disk(
@@ -123,7 +123,7 @@ class MiniCPMV4_6QModel(BaseQModel):
             )
             return
 
-        language_model.embed_tokens = move_to(language_model.embed_tokens, device=CPU)
+        language_model.token_embedding = move_to(language_model.token_embedding, device=CPU)
         language_model.rotary_emb = move_to(language_model.rotary_emb, device=CPU)
         self.model.model.vision_tower = move_to(self.model.model.vision_tower, device=CPU)
         self.model.model.merger = move_to(self.model.model.merger, device=CPU)

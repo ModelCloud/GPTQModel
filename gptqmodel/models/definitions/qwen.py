@@ -108,16 +108,16 @@ class QwenQModel(BaseQModel):
         module_kwargs["ntk_alpha"] = alpha
         return x, module_kwargs
 
-    pre_lm_head_norm_module = "transformer.ln_f"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
 
     module_tree = [
         "transformer",
         "h",
         "#",
         {
-            "ln_1": ("ln_1:!",),
+            "input_layernorm": ("input_layernorm:!",),
             "attn": ("c_attn:0", "c_proj:1"),
-            "ln_2": ("ln_2:!",),
+            "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": ("w1:0", "w2:0:nosrc", "c_proj:1"),
         },
     ]

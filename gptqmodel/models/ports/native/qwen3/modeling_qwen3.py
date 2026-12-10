@@ -45,10 +45,10 @@ class Qwen3Attention(nn.Module):
         self.is_causal = True
         query_width = config.attention_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
         self.q_norm = Qwen3RMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Qwen3RMSNorm(self.head_dim, config.rms_norm_eps)
@@ -56,21 +56,21 @@ class Qwen3Attention(nn.Module):
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         shape = (batch, length, -1, self.head_dim)
-        q = self.q_norm(self.q_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
+        q = self.q_norm(self.q(hidden_states).reshape(shape)).transpose(1, 2)
+        k = self.k_norm(self.k(hidden_states).reshape(shape)).transpose(1, 2)
+        v = self.v(hidden_states).reshape(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if length == 1 and (decode := getattr(cache, "sealkv_decode", None)) is not None:
             context = decode(self, q, k, v, attention_mask, kwargs)
             if context is not None:
-                return self.o_proj(context.reshape(batch, length, -1)), None
+                return self.out(context.reshape(batch, length, -1)), None
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
                                      sliding_window=self.sliding_window,
                                      dropout=self.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+        return self.out(context.reshape(batch, length, -1)), weights
 
 
 class Qwen3MLP(DenseDecoderMLP):
@@ -107,7 +107,7 @@ class Qwen3Model(Qwen3PreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Qwen3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen3RotaryEmbedding(config)
@@ -119,7 +119,7 @@ class Qwen3Model(Qwen3PreTrainedModel):
 
 
 class Qwen3ForCausalLM(SlicedCausalLMForward528, Qwen3PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

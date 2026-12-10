@@ -13,7 +13,7 @@ from .nn import rotary_cos_sin
 
 
 class _GlmAsrAttention(_AudioAttention):
-    output_projection_name = "o_proj"
+    output_projection_name = "out"
 
 
 class _GlmAsrLayer(nn.Module):

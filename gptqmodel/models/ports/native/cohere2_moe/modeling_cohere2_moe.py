@@ -55,7 +55,7 @@ class Cohere2MoeExperts(nn.Module):
         self.intermediate_dim = config.intermediate_size
         self.num_experts = config.experts
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states, top_k_index, top_k_weights):
@@ -64,7 +64,7 @@ class Cohere2MoeExperts(nn.Module):
             slot, token = torch.where(top_k_index.T == index)
             if token.numel():
                 gate, up = F.linear(hidden_states[token], self.gate_up_proj[index]).chunk(2, dim=-1)
-                selected = F.linear(self.act_fn(gate) * up, self.down_proj[index])
+                selected = F.linear(self.act_fn(gate) * up, self.down[index])
                 mixed.index_add_(0, token, (selected * top_k_weights[token, slot, None]).to(mixed.dtype))
         return mixed
 

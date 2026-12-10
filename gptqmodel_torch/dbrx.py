@@ -17,9 +17,6 @@ from .nn import dbrx_topk
 
 
 class _DbrxAttention(_Attention):
-    @property
-    def o_proj(self):
-        return self.out_proj
 
     def __init__(self, config, index, group):
         nn.Module.__init__(self)
@@ -32,10 +29,10 @@ class _DbrxAttention(_Attention):
         self.scale = None
         self.clip_qkv = attn.get("clip_qkv")
         kv = attn["kv_n_heads"] * self.head_dim
-        self.q_proj = packed_linear(config, width, width, group, False)
-        self.k_proj = packed_linear(config, width, kv, group, False)
-        self.v_proj = packed_linear(config, width, kv, group, False)
-        self.out_proj = packed_linear(config, width, width, group, False)
+        self.q = packed_linear(config, width, width, group, False)
+        self.k = packed_linear(config, width, kv, group, False)
+        self.v = packed_linear(config, width, kv, group, False)
+        self.out = packed_linear(config, width, width, group, False)
 
     def project_qkv(self, x):
         projections = super().project_qkv(x)
@@ -95,9 +92,6 @@ class _Block(nn.Module):
 
 
 class _Backbone(nn.Module):
-    @property
-    def embed_tokens(self):
-        return self.wte
 
     @property
     def layers(self):
@@ -105,12 +99,12 @@ class _Backbone(nn.Module):
 
     @property
     def norm(self):
-        return self.norm_f
+        return self.final_layernorm
 
 
 class StandaloneDbrxConverted(_StandaloneDecoder):
     family = "dbrx_converted"
-    tied_embedding_key = "transformer.wte.weight"
+    tied_embedding_key = "transformer.token_embedding.weight"
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -162,10 +156,10 @@ class StandaloneDbrxConverted(_StandaloneDecoder):
         self.mixed_windows = False
         self.layer_windows = (None,) * layers
         self.transformer = _Backbone()
-        self.transformer.wte = nn.Embedding(vocab, width)
+        self.transformer.token_embedding = nn.Embedding(vocab, width)
         group = packed_group_size(config)
         self.transformer.blocks = nn.ModuleList(_Block(self.config, i, group) for i in range(layers))
-        self.transformer.norm_f = nn.LayerNorm(width, bias=False)
+        self.transformer.final_layernorm = nn.LayerNorm(width, bias=False)
         self.lm_head = nn.Linear(width, vocab, bias=False)
         self.eval()
 
@@ -207,7 +201,7 @@ class StandaloneDbrx(StandaloneDbrxConverted):
             if attn:
                 pieces = [
                     (f"{attn[1]}.{projection}.weight", rows)
-                    for projection, rows in (("q_proj", width), ("k_proj", kv), ("v_proj", kv))
+                    for projection, rows in (("q", width), ("k", kv), ("v", kv))
                 ]
             elif expert:
                 pieces = [(f"{expert[1]}.{i}.{expert[2]}.weight", inner) for i in range(count)]

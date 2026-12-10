@@ -38,8 +38,8 @@ class AgnesQModel(BaseQModel):
     rotary_embedding = "model.language_model.rotary_emb"
 
     out_of_model_tensors = {"prefixes": ["mtp"]}
-    # GQA: `v_proj` and `o_proj` widths differ, so the v->o fold is skipped.
-    awq_scale_optimize_shape_dependent_modules = ["global_attn.o_proj"]
+    # GQA: `v` and `out` widths differ, so the v->o fold is skipped.
+    awq_scale_optimize_shape_dependent_modules = ["global_attn.out"]
 
     module_tree = [
         "model",
@@ -64,19 +64,19 @@ class AgnesQModel(BaseQModel):
             # RMS norms are helpers rather than quantized Linear modules.
             "global_attn": (
                 "q_norm:!",
-                "q_proj:0:in=x",
+                "q:0:in=x",
                 "k_norm:!",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
-                "o_proj:1",
+                "k:0:in=x",
+                "v:0:in=x",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # Agnes always has the main FFN and may have a parallel FFN.  Keep
             # these branches in separate groups: their activations are formed
             # by separate module calls in the local forward implementation.
             "mlp": {
-                "": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
-                "parallel_ffn": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "": ("gate:0:in=x", "up:0:in=x", "down:1"),
+                "parallel_ffn": ("gate:0:in=x", "up:0:in=x", "down:1"),
             },
         },
     ]

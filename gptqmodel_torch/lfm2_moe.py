@@ -15,9 +15,9 @@ from .llama import _W1W3W2MLP
 from .mixtral import apply_experts, normalize_expert_index
 
 
-CHECKPOINT_EXPERT_NAMES = {"gate_proj": "w1", "up_proj": "w3", "down_proj": "w2"}
+CHECKPOINT_EXPERT_NAMES = {"gate": "w1", "up": "w3", "down": "w2"}
 RUNTIME_EXPERT_NAMES = {checkpoint: runtime for runtime, checkpoint in CHECKPOINT_EXPERT_NAMES.items()}
-_EXPERT_PROJECTION = re.compile(r"(.*\.feed_forward\.experts\.\d+\.)(gate_proj|up_proj|down_proj|w1|w3|w2)(\..*)")
+_EXPERT_PROJECTION = re.compile(r"(.*\.feed_forward\.experts\.\d+\.)(gate|up|down|w1|w3|w2)(\..*)")
 
 
 def map_expert_projection(name, names):

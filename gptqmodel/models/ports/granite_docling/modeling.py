@@ -111,7 +111,7 @@ class GraniteDoclingVisionModel(SiglipPreTrainedModel):
         super().__init__(config)
         self.embeddings = SiglipVisionEmbeddings(config)
         self.encoder = SiglipEncoder(config)
-        self.post_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.connector = Connector(config)
         self.post_init()
 
@@ -122,7 +122,7 @@ class GraniteDoclingVisionModel(SiglipPreTrainedModel):
             x = layer(x, attention_mask=None)
             if index in self.config.deepstack_visual_indexes:
                 deep.append(x)
-        return self.post_layernorm(x), deep
+        return self.post_attention_layernorm(x), deep
 
     def forward(self, pixel_values, fine=False, **kwargs):
         final, intermediate = self.encode(pixel_values)
@@ -169,7 +169,7 @@ class GraniteDoclingTextModel(GraniteModel):
         **kwargs,
     ):
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         x = inputs_embeds * self.embedding_multiplier
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
@@ -207,7 +207,7 @@ class GraniteDoclingModel(NativePreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.text_model.embed_tokens
+        return self.text_model.token_embedding
 
     def get_image_features(self, pixel_values, pixel_attention_mask=None, tile_fine_mask=None, **kwargs):
         if pixel_attention_mask is None:
@@ -275,7 +275,7 @@ class GraniteDoclingForConditionalGeneration(NativePreTrainedModel, GenerationMi
     _supports_sdpa = True
     _keys_to_ignore_on_load_unexpected = [r"^mtp\."]
     input_modalities = ("image", "text")
-    _tied_weights_keys = {"lm_head.weight": "model.text_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.text_model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

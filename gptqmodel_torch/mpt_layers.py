@@ -31,7 +31,7 @@ class MptAttention(nn.Module):
         self.clip_qkv = config.attn_config.clip_qkv
         self.attn_dropout_p = config.attn_config.attn_pdrop
         self.Wqkv = linear(config.d_model, config.d_model * 3, bias=False)
-        self.out_proj = linear(config.d_model, config.d_model, bias=False)
+        self.out = linear(config.d_model, config.d_model, bias=False)
 
     def forward(self, hidden_states, position_bias, cache=None, attention_mask=None, **kwargs):
         packed = self.Wqkv(hidden_states)
@@ -47,19 +47,19 @@ class MptAttention(nn.Module):
         if attention_mask is not None:
             scores = scores.masked_fill(attention_mask.bool(), torch.finfo(scores.dtype).min)
         weights = F.dropout(scores.softmax(-1, dtype=torch.float32).to(v.dtype), self.attn_dropout_p, self.training)
-        return self.out_proj((weights @ v).transpose(1, 2).reshape_as(hidden_states)), weights
+        return self.out((weights @ v).transpose(1, 2).reshape_as(hidden_states)), weights
 
 
 class MptMLP(nn.Module):
     def __init__(self, config, *, linear=nn.Linear):
         super().__init__()
-        self.up_proj = linear(config.d_model, config.d_model * 4, bias=False)
+        self.up = linear(config.d_model, config.d_model * 4, bias=False)
         self.act = nn.GELU()
-        self.down_proj = linear(config.d_model * 4, config.d_model, bias=False)
+        self.down = linear(config.d_model * 4, config.d_model, bias=False)
         self.dropout = config.attn_config.attn_pdrop
 
     def forward(self, hidden_states, residual):
-        return residual + F.dropout(self.down_proj(self.act(self.up_proj(hidden_states))), self.dropout, self.training)
+        return residual + F.dropout(self.down(self.act(self.up(hidden_states))), self.dropout, self.training)
 
 
 class MptBlock(nn.Module):

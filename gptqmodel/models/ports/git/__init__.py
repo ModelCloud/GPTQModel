@@ -45,7 +45,7 @@ class GitConfig(RobertaConfig):
 class _TextEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
         self.position_embeddings = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.LayerNorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
@@ -77,20 +77,20 @@ class GitModel(RobertaPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embeddings.word_embeddings
+        return self.embeddings.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embeddings.word_embeddings = value
+        self.embeddings.token_embedding = value
 
     def _visual_tokens(self, pixels, interpolate):
         if pixels.ndim == 4:
             vision = self.image_encoder.vision_model(pixels, interpolate_pos_encoding=interpolate).last_hidden_state
-            vision = self.image_encoder.vision_model.post_layernorm(vision)
+            vision = self.image_encoder.vision_model.post_attention_layernorm(vision)
         elif pixels.ndim == 5:
             frames = []
             for index, frame in enumerate(pixels.unbind(1)):
                 features = self.image_encoder.vision_model(frame, interpolate_pos_encoding=interpolate).last_hidden_state
-                frames.append(self.image_encoder.vision_model.post_layernorm(features) + self.img_temporal_embedding[index])
+                frames.append(self.image_encoder.vision_model.post_attention_layernorm(features) + self.img_temporal_embedding[index])
             vision = torch.cat(frames, 1)
         else:
             raise ValueError("GIT expects a BCHW image or a BTCHW video")
@@ -134,7 +134,7 @@ class GitModel(RobertaPreTrainedModel):
 class GitForCausalLM(RobertaPreTrainedModel, GenerationMixin):
     config_class = GitConfig
     base_model_prefix = "git"
-    _tied_weights_keys = {"output.weight": "git.embeddings.word_embeddings.weight"}
+    _tied_weights_keys = {"output.weight": "git.embeddings.token_embedding.weight"}
     _no_split_modules = GitModel._no_split_modules
 
     def __init__(self, config):

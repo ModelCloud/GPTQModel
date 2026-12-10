@@ -57,7 +57,7 @@ class CodeGen2Block(NativeCodeGenBlock):
     def __init__(self, config, layer_idx):
         # Inherit native parallel-residual forward and checkpointing machinery.
         GradientCheckpointingLayer.__init__(self)
-        self.ln_1 = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
+        self.input_layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
         self.attn = CodeGen2Attention(config, layer_idx)
         self.mlp = CodeGenMLP(config.n_inner if config.n_inner is not None else 4 * config.n_embd, config)
 
@@ -69,10 +69,10 @@ class CodeGen2Model(NativeCodeGenModel):
         NativeCodeGenPreTrainedModel.__init__(self, config)
         self.embed_dim = config.n_embd
         self.vocab_size = config.vocab
-        self.wte = nn.Embedding(config.vocab, self.embed_dim)
+        self.token_embedding = nn.Embedding(config.vocab, self.embed_dim)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList(CodeGen2Block(config, i) for i in range(config.layers_hidden))
-        self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
+        self.final_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
         self.rotary_emb = CodeGenRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()

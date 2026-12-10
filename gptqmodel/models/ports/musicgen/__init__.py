@@ -66,7 +66,7 @@ class MusicgenDecoderLayer(GradientCheckpointingLayer):
             self.encoder_attn_layer_norm = nn.LayerNorm(config.hidden_size)
         self.fc1 = nn.Linear(config.hidden_size, config.ffn_dim, bias=False)
         self.fc2 = nn.Linear(config.ffn_dim, config.hidden_size, bias=False)
-        self.final_layer_norm = nn.LayerNorm(config.hidden_size)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size)
         self.activation = ACT2FN[config.activation_function]
         self.dropout = nn.Dropout(config.dropout)
         self.act_dropout = nn.Dropout(config.activation_dropout)
@@ -79,7 +79,7 @@ class MusicgenDecoderLayer(GradientCheckpointingLayer):
             delta, _ = self.encoder_attn(self.encoder_attn_layer_norm(x), key_value_states=encoder_hidden_states,
                                          attention_mask=encoder_attention_mask, cache=cache)
             x = x + self.dropout(delta)
-        delta = self.fc2(self.act_dropout(self.activation(self.fc1(self.final_layer_norm(x)))))
+        delta = self.fc2(self.act_dropout(self.activation(self.fc1(self.final_layernorm(x)))))
         return x + self.dropout(delta)
 
 
@@ -89,7 +89,7 @@ class MusicgenDecoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.embed_tokens = nn.ModuleList(nn.Embedding(config.vocab + 1, config.hidden_size)
+        self.token_embedding = nn.ModuleList(nn.Embedding(config.vocab + 1, config.hidden_size)
                                           for _ in range(config.codebooks))
         self.layers = nn.ModuleList(MusicgenDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.layer_norm = nn.LayerNorm(config.hidden_size)
@@ -118,7 +118,7 @@ class MusicgenModel(NativePreTrainedModel):
             raise ValueError("Supply codebook input_ids or inputs_embeds.")
         if inputs_embeds is None:
             codes = input_ids.reshape(-1, self.config.codebooks, input_ids.shape[-1])
-            inputs_embeds = sum(embedding(codes[:, i]) for i, embedding in enumerate(self.decoder.embed_tokens))
+            inputs_embeds = sum(embedding(codes[:, i]) for i, embedding in enumerate(self.decoder.token_embedding))
         if use_cache and cache is None:
             cache = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache(config=self.config))
         if cache is not None and not hasattr(cache, "cross_attention_cache") and encoder_hidden_states is not None:
@@ -169,7 +169,7 @@ class MusicgenForCausalLM(MusicgenInputPreparation, NativePreTrainedModel, Gener
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.decoder.embed_tokens
+        return self.model.decoder.token_embedding
 
     def get_output_embeddings(self):
         return self.lm_heads

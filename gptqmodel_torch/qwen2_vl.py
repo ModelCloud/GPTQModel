@@ -78,7 +78,7 @@ class StandaloneQwenVLText(_Text):
 
     backbone_only = True
     tied_weights = False
-    tied_embedding_key = "embed_tokens.weight"
+    tied_embedding_key = "token_embedding.weight"
 
     def __init__(self, config):
         text = qwen2_vl_headless_config(config)
@@ -200,9 +200,9 @@ class _VisionMLP(nn.Module):
         self.act = _activation(config["hidden_act"])
         inner = config["intermediate_size"]
         if windowed:
-            self.gate_proj = nn.Linear(width, inner, bias=bias)
-            self.up_proj = nn.Linear(width, inner, bias=bias)
-            self.down_proj = nn.Linear(inner, width, bias=bias)
+            self.gate = nn.Linear(width, inner, bias=bias)
+            self.up = nn.Linear(width, inner, bias=bias)
+            self.down = nn.Linear(inner, width, bias=bias)
         else:
             self.fc1 = nn.Linear(width, inner, bias=bias)
             self.fc2 = nn.Linear(inner, width, bias=bias)
@@ -210,8 +210,8 @@ class _VisionMLP(nn.Module):
     def forward(self, x):
         if not self.gated:
             return self.fc2(self.act(self.fc1(x)))
-        gate, up = self.act(self.gate_proj(x)), self.up_proj(x)
-        return self.down_proj(gate_up_product(gate, up, post_activation_limit=self.limit))
+        gate, up = self.act(self.gate(x)), self.up(x)
+        return self.down(gate_up_product(gate, up, post_activation_limit=self.limit))
 
 
 class _Block(nn.Module):
@@ -221,8 +221,8 @@ class _Block(nn.Module):
     ):
         super().__init__()
         norm = _RMSNorm if gated else nn.LayerNorm
-        self.norm1 = norm(width, eps=norm_eps)
-        self.norm2 = norm(width, eps=norm_eps)
+        self.input_layernorm = norm(width, eps=norm_eps)
+        self.post_attention_layernorm = norm(width, eps=norm_eps)
         self.attn = _Attention(
             width, config["attention_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None,
             bias=attention_bias, split_qkv=split_qkv, rotary_fp32=rotary_fp32,
@@ -230,8 +230,8 @@ class _Block(nn.Module):
         self.mlp = _VisionMLP(config, width, gated, bias=mlp_bias, post_activation_limit=post_activation_limit)
 
     def forward(self, x, tables, lengths):
-        x = x + self.attn(self.norm1(x), tables, lengths)
-        return x + self.mlp(self.norm2(x))
+        x = x + self.attn(self.input_layernorm(x), tables, lengths)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class _VisionPatchMerger(nn.Module):
@@ -366,7 +366,7 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
         aliases = (
             ("visual.", "model.visual."),
             ("model.layers.", "model.language_model.layers."),
-            ("model.embed_tokens.", "model.language_model.embed_tokens."),
+            ("model.token_embedding.", "model.language_model.token_embedding."),
             ("model.norm.", "model.language_model.norm."),
         )
         return rename_checkpoint_prefixes(index, aliases, "Qwen2-VL")

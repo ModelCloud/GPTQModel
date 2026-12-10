@@ -26,10 +26,10 @@ class Spark2_5Config(ModelingConfig):
     base_model_tp_plan = {
         "layers.*.self_attn.qkv": "colwise",
         "layers.*.self_attn.g_proj": "colwise",
-        "layers.*.self_attn.out_proj": "rowwise",
-        "layers.*.mlp.gate_proj": "colwise",
-        "layers.*.mlp.up_proj": "colwise",
-        "layers.*.mlp.down_proj": "rowwise",
+        "layers.*.self_attn.out": "rowwise",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
     }
     base_model_pp_plan = {
         "embedding": (["input_ids"], ["inputs_embeds"]),

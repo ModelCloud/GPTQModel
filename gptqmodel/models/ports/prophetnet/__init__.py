@@ -70,16 +70,16 @@ class ProphetNetForCausalLM(NativePreTrainedModel, GenerationMixin):
     config_class = ProphetNetConfig
     base_model_prefix = "prophetnet"
     _no_split_modules = ["ProphetNetDecoderLayer"]
-    _tied_weights_keys = {"lm_head.weight": "prophetnet.word_embeddings.weight",
-                          "prophetnet.decoder.word_embeddings.weight": "prophetnet.word_embeddings.weight"}
+    _tied_weights_keys = {"lm_head.weight": "prophetnet.token_embedding.weight",
+                          "prophetnet.decoder.token_embedding.weight": "prophetnet.token_embedding.weight"}
 
     def __init__(self, config):
         config.is_encoder_decoder = False
         config.is_decoder = True
         super().__init__(config)
         self.prophetnet = nn.Module()
-        self.prophetnet.word_embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
-        tokens = self.prophetnet.word_embeddings if config.tie_word_embeddings else nn.Embedding(
+        self.prophetnet.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        tokens = self.prophetnet.token_embedding if config.tie_word_embeddings else nn.Embedding(
             config.vocab, config.hidden_size, config.pad_token_id
         )
         self.prophetnet.decoder = ProphetNetDecoder(config, tokens, ProphetNetDecoderLayer)
@@ -87,12 +87,12 @@ class ProphetNetForCausalLM(NativePreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.prophetnet.decoder.word_embeddings
+        return self.prophetnet.decoder.token_embedding
 
     def set_input_embeddings(self, value):
         if self.config.tie_word_embeddings:
-            self.prophetnet.word_embeddings = value
-        self.prophetnet.decoder.word_embeddings = value
+            self.prophetnet.token_embedding = value
+        self.prophetnet.decoder.token_embedding = value
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,

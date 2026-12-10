@@ -43,7 +43,7 @@ class FalconH1Config(InferredHeadDim, ModelingConfig):
         The multiplier for the embedding layer. This is used to scale the output of the embedding layer.
     mlp_multipliers (`list[float]`, *optional*):
         The multipliers for the MLP layers. This is used to scale the output of the MLP layers. The first value is
-        the multiplier of gate layer, the second value is the multiplier of the down_proj layer.
+        the multiplier of gate layer, the second value is the multiplier of the down layer.
     key_multiplier (`float`, *optional*):
         The multiplier for the key layer. This is used to scale the output of the key layer.
     attention_out_multiplier (`float`, *optional*):
@@ -59,7 +59,7 @@ class FalconH1Config(InferredHeadDim, ModelingConfig):
     """
 
     model_type = "falcon_h1"
-    base_model_tp_plan = {"embed_tokens": "embedding_rowwise"}
+    base_model_tp_plan = {"token_embedding": "embedding_rowwise"}
     attribute_map = {"layer_types": "layers_block_type"}
 
     vocab_size: int = 128000

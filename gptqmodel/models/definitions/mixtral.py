@@ -23,7 +23,7 @@ class MixtralQModel(BaseQModel):
 
     dynamic_expert_index = "num_local_experts"
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     # The first alias in each token is the runtime shell name. Later aliases are
@@ -34,12 +34,12 @@ class MixtralQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp|block_sparse_moe:moe:?": {
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj|w1:0:in=x", "up_proj|w3:0:in=x", "down_proj|w2:1"),
+                    "#": ("gate|w1:0:in=x", "up|w3:0:in=x", "down|w2:1"),
                 }
             }
         }

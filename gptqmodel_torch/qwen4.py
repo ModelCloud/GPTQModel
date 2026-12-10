@@ -85,13 +85,13 @@ class StandaloneQwen4(_QwenHybridDecoder):
         self.config = config
         options = SimpleNamespace(**config)
         self.model = nn.Module()
-        self.model.embed_tokens = nn.Embedding(options.vocab, options.hidden_size)
+        self.model.token_embedding = nn.Embedding(options.vocab, options.hidden_size)
         group = packed_group_size(config)
         self.model.layers = nn.ModuleList(_Layer(config, options, i, group) for i in range(options.layers_hidden))
         self.model.hyper_connection_mixer = Qwen4ExpTextGatedResidual(options, use_combine=False)
         self.lm_head = nn.Linear(options.hidden_size, options.vocab, bias=False)
         if config["tie_word_embeddings"]:
-            self.lm_head.weight = self.model.embed_tokens.weight
+            self.lm_head.weight = self.model.token_embedding.weight
         self.eval()
 
     def normalize_checkpoint_index(self, index):

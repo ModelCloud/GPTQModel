@@ -415,8 +415,8 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
 
     def get_vision_embedding(self, data):
         if "vision_hidden_states" not in data:
-            dtype = self.llm.model.embed_tokens.weight.dtype
-            device = self.llm.model.embed_tokens.weight.device
+            dtype = self.llm.model.token_embedding.weight.dtype
+            device = self.llm.model.token_embedding.weight.device
             tgt_sizes = data["tgt_sizes"]
             pixel_values_list = data["pixel_values"]
             vision_hidden_states = []
@@ -495,7 +495,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
         return vision_hidden_states
 
     def _scaled_embeddings(self, input_ids):
-        embeddings = self.llm.model.embed_tokens(input_ids)
+        embeddings = self.llm.model.token_embedding(input_ids)
         scale = self.llm.config.scale_emb
         return embeddings if scale == 1.0 else embeddings * scale
 
@@ -3775,7 +3775,7 @@ class MiniCPMWhisperEncoderLayer(GradientCheckpointingLayer):
         self.activation_dropout = config.activation_dropout
         self.fc1 = nn.Linear(self.embed_dim, config.encoder_ffn_dim)
         self.fc2 = nn.Linear(config.encoder_ffn_dim, self.embed_dim)
-        self.final_layer_norm = nn.LayerNorm(self.embed_dim)
+        self.final_layernorm = nn.LayerNorm(self.embed_dim)
 
     def forward(
         self,
@@ -3797,7 +3797,7 @@ class MiniCPMWhisperEncoderLayer(GradientCheckpointingLayer):
         hidden_states = residual + hidden_states
 
         residual = hidden_states
-        hidden_states = self.final_layer_norm(hidden_states)
+        hidden_states = self.final_layernorm(hidden_states)
         hidden_states = self.activation_fn(self.fc1(hidden_states))
         hidden_states = nn.functional.dropout(hidden_states, p=self.activation_dropout, training=self.training)
         hidden_states = self.fc2(hidden_states)
@@ -3952,15 +3952,15 @@ class MiniCPMMLP(nn.Module):
         self.in_dim = config.llm_hidden_size
         self.out_dim = config.hidden_size
         self.intermediate_size = config.llm_intermediate_size
-        self.gate_proj = nn.Linear(self.in_dim, self.intermediate_size, bias=True)
-        self.up_proj = nn.Linear(self.in_dim, self.intermediate_size, bias=True)
-        self.down_proj = nn.Linear(self.intermediate_size, self.out_dim, bias=True)
+        self.gate = nn.Linear(self.in_dim, self.intermediate_size, bias=True)
+        self.up = nn.Linear(self.in_dim, self.intermediate_size, bias=True)
+        self.down = nn.Linear(self.intermediate_size, self.out_dim, bias=True)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        down_proj = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        down = self.down(self.act_fn(self.gate(x)) * self.up(x))
 
-        return down_proj
+        return down
 
 
 @dataclass

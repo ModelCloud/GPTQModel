@@ -85,12 +85,12 @@ class ModernBertDecoderMLP(nn.Module):
 class ModernBertDecoderAttention(LlamaAttention):
     def __init__(self, config, index):
         super().__init__(config, index)
-        self.Wo = self._modules.pop("o_proj")
+        self.Wo = self._modules.pop("out")
 
     def __getattr__(self, name):
-        # The shared attention forward addresses o_proj. Store the module
+        # The shared attention forward addresses out. Store the module
         # under the publisher's Wo key so loading and packing use one weight.
-        return super().__getattr__("Wo" if name == "o_proj" else name)
+        return super().__getattr__("Wo" if name == "out" else name)
 
 
 class ModernBertDecoderLayer(GradientCheckpointingLayer):

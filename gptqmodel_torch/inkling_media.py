@@ -35,7 +35,7 @@ class _AudioEncoder(nn.Module):
         super().__init__()
         self.bins = _positive_int(config.get("n_mel_bins", 80), "n_mel_bins")
         self.codebook = _positive_int(config.get("mel_vocab_size", 256), "mel_vocab_size")
-        self.embed_tokens = nn.Embedding(self.bins * self.codebook, width)
+        self.token_embedding = nn.Embedding(self.bins * self.codebook, width)
         self.norm = _RMSNorm(width, config.get("rms_norm_eps", 1e-6))
 
     def forward(self, ids):
@@ -44,7 +44,7 @@ class _AudioEncoder(nn.Module):
         if ids.numel() and (ids.min() < 0 or ids.max() >= self.codebook):
             raise ValueError("Inkling audio code is outside its mel vocabulary")
         offsets = self.codebook * torch.arange(self.bins, device=ids.device)
-        return self.norm(self.embed_tokens(ids + offsets).sum(-2))
+        return self.norm(self.token_embedding(ids + offsets).sum(-2))
 
 
 class StandaloneInklingMedia(_ImageTokenDecoder):

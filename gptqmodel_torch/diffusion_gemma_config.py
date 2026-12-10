@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint shape compatibility for the DiffusionGemma self-conditioning MLP."""
 
-SELF_CONDITIONING_GATE = "model.decoder.self_conditioning.gate_proj.weight"
+SELF_CONDITIONING_GATE = "model.decoder.self_conditioning.gate.weight"
 
 
 def self_conditioning_width(configured, intermediate, index=None):

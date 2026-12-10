@@ -76,21 +76,21 @@ class AudioAttention(nn.Module):
         super().__init__()
         self.config = c
         self.is_causal = False
-        self.q_proj = nn.Linear(c.hidden_size, c.hidden_size)
-        self.k_proj = nn.Linear(c.hidden_size, c.hidden_size)
-        self.v_proj = nn.Linear(c.hidden_size, c.hidden_size)
-        self.out_proj = nn.Linear(c.hidden_size, c.hidden_size)
+        self.q = nn.Linear(c.hidden_size, c.hidden_size)
+        self.k = nn.Linear(c.hidden_size, c.hidden_size)
+        self.v = nn.Linear(c.hidden_size, c.hidden_size)
+        self.out = nn.Linear(c.hidden_size, c.hidden_size)
 
     def forward(self, x, attention_mask, **kwargs):
         b, t, width = x.shape
         def split(proj):
             return proj(x).view(b, t, self.config.attention_heads, -1).transpose(1, 2)
 
-        q, k, v = split(self.q_proj), split(self.k_proj), split(self.v_proj)
+        q, k, v = split(self.q), split(self.k), split(self.v)
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention)
         y, weights = fn(self, q, k, v, attention_mask, scaling=q.size(-1) ** -0.5,
                         dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
-        return self.out_proj(y.reshape(b, t, width)), weights
+        return self.out(y.reshape(b, t, width)), weights
 
 
 class FeedForward(nn.Module):
@@ -113,13 +113,13 @@ class EncoderLayer(GradientCheckpointingLayer):
         self.layer_norm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.attention = AudioAttention(c)
         self.dropout = nn.Dropout(c.hidden_dropout)
-        self.final_layer_norm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.feed_forward = FeedForward(c)
 
     def forward(self, x, attention_mask, **kwargs):
         context, _ = self.attention(self.layer_norm(x), attention_mask, **kwargs)
         x = x + self.dropout(context)
-        return x + self.dropout(self.feed_forward(self.final_layer_norm(x)))
+        return x + self.dropout(self.feed_forward(self.final_layernorm(x)))
 
 
 class OmniASRAudioModel(TypedPreTrainedModel):

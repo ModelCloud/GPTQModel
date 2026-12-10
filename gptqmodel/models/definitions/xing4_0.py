@@ -48,16 +48,16 @@ class Xing4_0QModel(BaseQModel):
             ),
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                # MLA has a low-rank Q/KV path.  q_proj is the alternate
+                # MLA has a low-rank Q/KV path.  q is the alternate
                 # dense-Q layout used when q_lora_rank is disabled.
-                "q_proj:0:in=h",
+                "q:0:in=h",
                 "q_a_proj:0:in=h",
                 "kv_a_proj_with_mqa:0:in=h",
                 "q_a_layernorm:!",
                 "kv_a_layernorm:!",
                 "q_b_proj:1:in=q_a",
                 "kv_b_proj:1:in=kv_a",
-                "o_proj:2",
+                "out:2",
             ),
             "ffn_hc:!": (
                 "input_norm:!",
@@ -68,16 +68,16 @@ class Xing4_0QModel(BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 # Dense fallback for the first two layers.
-                "": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 # The router and its correction buffer stay in native dtype.
                 "gate": ("gate:!", "e_score_correction_bias:!"),
                 "experts": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
                 "shared_experts": (
-                    "gate_proj:0:in=x",
-                    "up_proj:0:in=x",
-                    "down_proj:1",
+                    "gate:0:in=x",
+                    "up:0:in=x",
+                    "down:1",
                 ),
             },
         },

@@ -99,18 +99,18 @@ class MiMoV2FlashAttention(nn.Module):
         self.head_dim = config.head_dim
         self.v_head_dim = config.v_head_dim
         self.sinks = nn.Parameter(torch.zeros(heads)) if sliding else None
-        self.q_proj = nn.Linear(config.hidden_size, heads * self.head_dim, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv * self.head_dim, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv * self.v_head_dim, bias=config.attention_bias)
-        self.o_proj = nn.Linear(heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv * self.v_head_dim, bias=config.attention_bias)
+        self.out = nn.Linear(heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         def heads(x, dim):
             return x.unflatten(-1, (-1, dim)).transpose(1, 2)
 
-        q = heads(self.q_proj(hidden_states), self.head_dim)
-        k = heads(self.k_proj(hidden_states), self.head_dim)
-        v = heads(self.v_proj(hidden_states), self.v_head_dim)
+        q = heads(self.q(hidden_states), self.head_dim)
+        k = heads(self.k(hidden_states), self.head_dim)
+        v = heads(self.v(hidden_states), self.v_head_dim)
         if self.config.attention_value_scale is not None:
             v = v * self.config.attention_value_scale
         dim = position_embeddings[0].size(-1)
@@ -132,7 +132,7 @@ class MiMoV2FlashAttention(nn.Module):
             s_aux=self.sinks,
             **kwargs,
         )
-        return self.o_proj(context.flatten(2)), weights
+        return self.out(context.flatten(2)), weights
 
 
 class MiMoV2FlashDecoderLayer(DeepseekV3DecoderLayer):
@@ -182,7 +182,7 @@ class MiMoV2FlashModel(MiMoV2FlashPreTrainedModel, MixtralModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply token IDs or embeddings")
-        states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

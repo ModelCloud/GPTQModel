@@ -68,7 +68,7 @@ class PositionEmbedding(nn.Module):
 class ReformerEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.position_embeddings = PositionEmbedding(config)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
@@ -84,12 +84,12 @@ class ChunkAttention(nn.Module):
         self.heads = config.attention_heads
         self.width = config.attention_head_size
         size = self.heads * self.width
-        self.value = linear(config.hidden_size, size, bias=False)
+        self.v = linear(config.hidden_size, size, bias=False)
         if kind == "lsh":
-            self.query_key = linear(config.hidden_size, size, bias=False)
+            self.qk = linear(config.hidden_size, size, bias=False)
         else:
-            self.query = linear(config.hidden_size, size, bias=False)
-            self.key = linear(config.hidden_size, size, bias=False)
+            self.q = linear(config.hidden_size, size, bias=False)
+            self.k = linear(config.hidden_size, size, bias=False)
         self.chunks = config.lsh_chunks if kind == "lsh" else config.local_chunks
 
     def project(self, projection, x):
@@ -145,12 +145,12 @@ class ChunkAttention(nn.Module):
             merged = cache.append_states(layer_idx, x[:, :valid_length])
             if cache.length:
                 return self.cached_step(x, merged, mask, rounds, cache, layer_idx)
-        q = self.project(self.query_key if self.kind == "lsh" else self.query, x)
-        v = self.project(self.value, x)
+        q = self.project(self.qk if self.kind == "lsh" else self.q, x)
+        v = self.project(self.v, x)
         if self.kind == "lsh":
             k = q * torch.rsqrt(q.square().mean(-1, keepdim=True) + 1e-6) / math.sqrt(self.width)
         else:
-            k = self.project(self.key, x) / math.sqrt(self.width)
+            k = self.project(self.k, x) / math.sqrt(self.width)
         length = q.size(2)
         # Calibration sends only live rows through projections. Padding their
         # outputs still produces the complete chunk layout for attention.
@@ -201,18 +201,18 @@ class ChunkAttention(nn.Module):
         b, t, _ = all_states.shape
         if current.shape[1] != 1:
             raise ValueError("Cached Reformer attention expects one new token per step")
-        q = self.project(self.query_key if self.kind == "lsh" else self.query, current)
+        q = self.project(self.qk if self.kind == "lsh" else self.q, current)
         last = torch.full((b, self.heads, 1), t - 1, device=q.device, dtype=torch.long)
         if self.kind == "local":
             start = max(0, (t - 1) // length - self.chunks.before) * length
             states = all_states[:, start:]
-            k = self.project(self.key, states) / math.sqrt(self.width)
-            v = self.project(self.value, states)
+            k = self.project(self.k, states) / math.sqrt(self.width)
+            v = self.project(self.v, states)
             positions = torch.arange(start, t, device=q.device).expand(b, self.heads, -1)
             result, _ = self.attend(q, k, v, last, positions, mask[:, None, start:])
         else:
-            k = self.project(self.query_key, all_states)
-            v = self.project(self.value, all_states)
+            k = self.project(self.qk, all_states)
+            v = self.project(self.v, all_states)
             normalized = k * torch.rsqrt(k.square().mean(-1, keepdim=True) + 1e-6) / math.sqrt(self.width)
             positions = torch.arange(t, device=q.device).expand(b, self.heads, -1)
             old = cache.buckets_cache.get(layer_idx)
@@ -246,12 +246,12 @@ class AttentionBlock(nn.Module):
         self.layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attention = ChunkAttention(config, kind, linear)
         self.output = nn.Module()
-        self.output.dense = linear(config.attention_heads * config.attention_head_size, config.hidden_size, bias=False)
+        self.output.out = linear(config.attention_heads * config.attention_head_size, config.hidden_size, bias=False)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
     def forward(self, x, mask, hashes, cache, layer_idx, valid_length, hash_seed):
         attention = self.self_attention(self.layer_norm(x), mask, hashes, cache, layer_idx, valid_length, hash_seed)
-        return self.dropout(self.output.dense(attention))
+        return self.dropout(self.output.out(attention))
 
 
 class ReformerFeedForward(nn.Module):
@@ -259,15 +259,15 @@ class ReformerFeedForward(nn.Module):
         super().__init__()
         self.layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.dense = nn.Module()
-        self.dense.dense = linear(config.hidden_size, config.feed_forward_size)
+        self.dense.up = linear(config.hidden_size, config.feed_forward_size)
         self.output = nn.Module()
-        self.output.dense = linear(config.feed_forward_size, config.hidden_size)
+        self.output.down = linear(config.feed_forward_size, config.hidden_size)
         self.act = ACT2FN[config.hidden_act]
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
     def forward(self, x):
-        x = self.act(self.dense.dense(self.layer_norm(x)))
-        return self.dropout(self.output.dense(self.dropout(x)))
+        x = self.act(self.dense.up(self.layer_norm(x)))
+        return self.dropout(self.output.down(self.dropout(x)))
 
 
 class ReformerLayer(nn.Module):
@@ -297,7 +297,7 @@ class ReformerBackbone:
         self.min_chunk = min(chunks)
 
     def get_input_embeddings(self):
-        return self.embeddings.word_embeddings
+        return self.embeddings.token_embedding
 
     def reversible_embeddings(self, x, positions):
         x = self.embeddings(x, positions)

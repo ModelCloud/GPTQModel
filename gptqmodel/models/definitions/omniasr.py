@@ -18,8 +18,8 @@ class OmniASRQModel(BaseQModel):
     chat_template_kwargs = {"padding": True}
     pre_lm_head_norm_module = "model.language_model.norm"
     calibration_device_modules = (
-        "model.language_model.embed_tokens", "model.language_model.rotary_emb",
+        "model.language_model.token_embedding", "model.language_model.rotary_emb",
         "model.audio_tower", "model.multi_modal_projector",
     )
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
     module_tree = ["model", "language_model", *LlamaQModel.module_tree[1:]]

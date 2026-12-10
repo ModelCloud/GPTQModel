@@ -47,20 +47,20 @@ class DeepSeekV32QModel(BaseQModel):
                 "q_b_proj:1:q:in=q_a",
                 "kv_b_proj:1:k:v:in=kv_a",
                 "indexer.wq_b:1",
-                "o_proj:2",
+                "out:2",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 # Dense fallback used by the first three decoder layers.
-                "": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                "": ("gate:0:gate", "up:0:up", "down:1:down"),
                 "gate": ("gate:!", "e_score_correction_bias:!"),
                 "experts:routed:expert_activation=experts.act_fn": {
-                    "#": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                    "#": ("gate:0:gate", "up:0:up", "down:1:down"),
                 },
                 "shared_experts:shared": (
-                    "gate_proj:0:gate",
-                    "up_proj:0:up",
-                    "down_proj:1:down",
+                    "gate:0:gate",
+                    "up:0:up",
+                    "down:1:down",
                 ),
             },
         },

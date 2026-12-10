@@ -74,21 +74,21 @@ class Llama4VisionAttention(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
-        self.q_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.k_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.v_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.o_proj = nn.Linear(self.embed_dim, self.embed_dim)
+        self.q = nn.Linear(self.embed_dim, self.embed_dim)
+        self.k = nn.Linear(self.embed_dim, self.embed_dim)
+        self.v = nn.Linear(self.embed_dim, self.embed_dim)
+        self.out = nn.Linear(self.embed_dim, self.embed_dim)
 
     def forward(self, hidden_states, freqs_ci, attention_mask=None, cache=None, **kwargs):
         b, s, _ = hidden_states.shape
         q, k, v = (
-            p(hidden_states).view(b, s, self.num_heads, self.head_dim) for p in (self.q_proj, self.k_proj, self.v_proj)
+            p(hidden_states).view(b, s, self.num_heads, self.head_dim) for p in (self.q, self.k, self.v)
         )
         q, k = vision_apply_rotary_emb(q, k, freqs_ci)
         result, weights = self.attend(
             q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), attention_mask, **kwargs
         )
-        return self.o_proj(result.reshape_as(hidden_states)), weights
+        return self.out(result.reshape_as(hidden_states)), weights
 
     def attend(self, q, k, v, mask, **kwargs):
         return eager_gqa(q, k, v, mask, self.scaling, 1, self.attention_dropout, self.training)

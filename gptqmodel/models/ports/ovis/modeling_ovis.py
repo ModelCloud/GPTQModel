@@ -152,7 +152,7 @@ class Ovis(TypedPreTrainedModel, GenerationMixin):
     main_input_name = "input_ids"
     _no_split_modules = ["LlamaDecoderLayer", "Qwen2DecoderLayer", "Gemma2DecoderLayer", "SiglipEncoderLayer", "CLIPEncoderLayer"]
     _skip_keys_device_placement = ["cache"]
-    _tied_weights_keys = {"llm.lm_head.weight": "llm.model.embed_tokens.weight"}
+    _tied_weights_keys = {"llm.lm_head.weight": "llm.model.token_embedding.weight"}
 
     @property
     def _supports_sdpa(self):
@@ -226,7 +226,7 @@ class Ovis(TypedPreTrainedModel, GenerationMixin):
         return F.embedding(ids, embedding.weight, padding_idx=embedding.padding_idx)
 
     def _decoder_embeddings(self, embeds):
-        # TF4 Gemma2 scaled *after* merging; TF5 moved that scale into embed_tokens.
+        # TF4 Gemma2 scaled *after* merging; TF5 moved that scale into token_embedding.
         if self.config.llm_config.model_type == "gemma2":
             embeds = embeds * embeds.new_tensor(self.config.hidden_size**0.5)
         return embeds

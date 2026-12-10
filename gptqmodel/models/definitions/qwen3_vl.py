@@ -44,8 +44,8 @@ class Qwen3_VL_MoeQModel(BaseQwen3VLGPTQ):
     rotary_embedding = "model.language_model.rotary_emb"
 
     # The upstream Qwen3-VL-MoE checkpoint stores each expert as fused
-    # gate_up_proj/down_proj tensors. Defuser exposes those as numbered
-    # gate_proj/up_proj/down_proj modules before GPT-QModel walks the tree.
+    # gate_up_proj/down tensors. Defuser exposes those as numbered
+    # gate/up/down modules before GPT-QModel walks the tree.
     module_tree = [
         "model",
         "language_model",
@@ -54,10 +54,10 @@ class Qwen3_VL_MoeQModel(BaseQwen3VLGPTQ):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
-                "o_proj:1",
+                "q:0",
+                "k:0",
+                "v:0",
+                "out:1",
                 "q_norm:!",
                 "k_norm:!",
             ),
@@ -65,7 +65,7 @@ class Qwen3_VL_MoeQModel(BaseQwen3VLGPTQ):
             "mlp:moe": {
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
             },
         },

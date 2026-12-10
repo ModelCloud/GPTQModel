@@ -107,6 +107,6 @@ class StandaloneMiMoV2Flash(_MiMoV2TextDecoder):
         super().__init__(config)
         # Each full-attention key head starts its own FP8 row-block grid.
         self.fp8_row_segments = {
-            f"model.layers.{index}.self_attn.k_proj.weight": layer.self_attn.head_dim
+            f"model.layers.{index}.self_attn.k.weight": layer.self_attn.head_dim
             for index, layer in enumerate(self.model.layers) if layer.self_attn.kind == "full_attention"
         }

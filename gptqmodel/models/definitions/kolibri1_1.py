@@ -27,14 +27,14 @@ class Kolibri1_1QModel(LoopedLayerCaptureMixin, BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_norm:!", "k_norm:!", "q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q_norm:!", "k_norm:!", "q:0", "k:0", "v:0", "out:1"),
             "post_self_attn_layernorm": ("post_self_attn_layernorm:!:postnorm",),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
                 "gate": ("gate:!",),
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
-                "experts": {"#": ("gate_proj:0", "up_proj:0", "down_proj:1")},
+                "shared_experts": ("gate:0", "up:0", "down:1"),
+                "experts": {"#": ("gate:0", "up:0", "down:1")},
             },
             "post_mlp_layernorm": ("post_mlp_layernorm:!:postnorm",),
         },

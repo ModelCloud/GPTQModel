@@ -40,7 +40,7 @@ class InternVLChatModel(TypedPreTrainedModel, GenerationMixin):
     base_model_prefix = ""
     supports_gradient_checkpointing = True
     _no_split_modules = ["InternVisionEncoderLayer"]
-    _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.embed_tokens.weight"}
+    _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.token_embedding.weight"}
 
     def __init__(self, config, vision_model=None, language_model=None):
         # Revalidate mutable config before any model tensors are allocated.

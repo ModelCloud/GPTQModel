@@ -72,9 +72,9 @@ class _Attention(ops.V4AttentionForward, nn.Module):
 class _Expert(ops.DeepseekV4MLP):
     def __init__(self, cfg, inner, packed):
         nn.Module.__init__(self)
-        self.gate_proj = packed(cfg.hidden_size, inner, cfg.mlp_bias)
-        self.up_proj = packed(cfg.hidden_size, inner, cfg.mlp_bias)
-        self.down_proj = packed(inner, cfg.hidden_size, cfg.mlp_bias)
+        self.gate = packed(cfg.hidden_size, inner, cfg.mlp_bias)
+        self.up = packed(cfg.hidden_size, inner, cfg.mlp_bias)
+        self.down = packed(inner, cfg.hidden_size, cfg.mlp_bias)
         self.act_fn = ops.ACT2FN[cfg.hidden_act]
         self.limit = cfg.swiglu_limit
 
@@ -135,7 +135,7 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
         self.layer_windows = (cfg.sliding_window,) * depth
         self.window = cfg.sliding_window
         self.model = nn.Module()
-        self.model.embed_tokens = nn.Embedding(cfg.vocab, cfg.hidden_size)
+        self.model.token_embedding = nn.Embedding(cfg.vocab, cfg.hidden_size)
         self.model.rotary_emb = _Rotary(cfg)
         self.model.hc_head = ops.DeepseekV4HyperHead(cfg)
         self.model.norm = ops.DeepseekV4RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
@@ -161,7 +161,7 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
             name
             for name, _ in self.named_parameters()
             if ".compressor." in name
-            and name.endswith(("kv_proj.weight", "gate_proj.weight", "scorer.weights_proj.weight"))
+            and name.endswith(("kv_proj.weight", "gate.weight", "scorer.weights_proj.weight"))
         )
         self.keep_in_fp32.update(
             f"{name}.weight" for name, module in self.named_modules() if isinstance(module, ops.DeepseekV4RMSNorm)
@@ -177,7 +177,7 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
                 continue
             name = name if name.startswith(("model.", "lm_head.")) else "model." + name
             name = {
-                "model.embed.weight": "model.embed_tokens.weight",
+                "model.embed.weight": "model.token_embedding.weight",
                 "model.head.weight": "lm_head.weight",
                 "model.hc_head_fn": "model.hc_head.hc_fn",
                 "model.hc_head_base": "model.hc_head.hc_base",
@@ -199,15 +199,15 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
                 (".wo_a.", ".o_a_proj."),
                 (".wo_b.", ".o_b_proj."),
                 (".wkv.", ".kv_proj."),
-                (".wgate.", ".gate_proj."),
+                (".wgate.", ".gate."),
                 (".ape", ".position_bias"),
                 (".gate.bias", ".gate.e_score_correction_bias"),
                 (".self_attn.norm.", ".self_attn.kv_norm."),
                 (".compressor.norm.", ".compressor.kv_norm."),
                 (".indexer.norm.", ".indexer.kv_norm."),
-                (".w1.", ".gate_proj."),
-                (".w2.", ".down_proj."),
-                (".w3.", ".up_proj."),
+                (".w1.", ".gate."),
+                (".w2.", ".down."),
+                (".w3.", ".up."),
             ):
                 name = name.replace(src, dst)
             if name in refs:

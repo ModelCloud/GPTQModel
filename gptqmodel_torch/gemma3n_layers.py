@@ -24,20 +24,20 @@ class Gemma3nTextMLP(nn.Module):
         self.intermediate_size = config.intermediate_size[layer_idx]
         self.activation_sparsity = config.activation_sparsity_pattern[layer_idx]
         self.register_buffer("std_multiplier", self.quantile(), persistent=False)
-        self.gate_proj = linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = linear(self.intermediate_size, self.hidden_size, bias=False)
+        self.gate = linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.up = linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.down = linear(self.intermediate_size, self.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_activation]
 
     def quantile(self, device=None):
         return torch.special.ndtri(torch.tensor(self.activation_sparsity, device=device, dtype=torch.float32))
 
     def forward(self, hidden_states):
-        gate = self.gate_proj(hidden_states)
+        gate = self.gate(hidden_states)
         if self.activation_sparsity > 0:
             threshold = gate.mean(-1, keepdim=True) + gate.std(-1, correction=0, keepdim=True) * self.std_multiplier
             gate = (gate - threshold).relu()
-        return self.down_proj(self.act_fn(gate) * self.up_proj(hidden_states))
+        return self.down(self.act_fn(gate) * self.up(hidden_states))
 
 
 class Gemma3nTextAltUp(nn.Module):

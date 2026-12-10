@@ -156,7 +156,7 @@ class _Decoder(LlamaPreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = self._embedding(config)
+        self.token_embedding = self._embedding(config)
         self.layers = nn.ModuleList(self.layer(config, i) for i in range(config.layers_hidden))
         self.norm = self._norm(config)
         self.rotary_emb = self.rotary(config)
@@ -194,7 +194,7 @@ class HyperCLOVAXModel(_Decoder):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds")
-        embeddings = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        embeddings = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         return super().forward(
             inputs_embeds=embeddings * self.config.embedding_multiplier,
             attention_mask=attention_mask,
@@ -325,7 +325,7 @@ class VaultGemmaModel(Gemma2PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = Gemma2TextScaledWordEmbedding(
+        self.token_embedding = Gemma2TextScaledWordEmbedding(
             config.vocab, config.hidden_size, config.pad_token_id, config.hidden_size**0.5
         )
         self.layers = nn.ModuleList(_VaultLayer(config, i) for i in range(config.layers_hidden))

@@ -96,16 +96,16 @@ class ZambaAttention(nn.Module):
         self.scaling = (self.head_dim / 2) ** -0.5
         self.is_causal = True
         size = config.attention_hidden_size
-        self.q_proj = nn.Linear(size, config.attention_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(size, config.key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(size, config.key_value_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q = nn.Linear(size, config.attention_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(size, config.key_value_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(size, config.key_value_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, layer_idx, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         q, k, v = (
             p(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
-            for p in (self.q_proj, self.k_proj, self.v_proj)
+            for p in (self.q, self.k, self.v)
         )
         if position_embeddings is not None:
             q, k = mistral.apply_rotary_pos_emb(q, k, *position_embeddings)
@@ -122,7 +122,7 @@ class ZambaAttention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(y.reshape(batch, length, -1)), weights
+        return self.out(y.reshape(batch, length, -1)), weights
 
 
 class ZambaMLP(mistral.MistralMLP):
@@ -199,7 +199,7 @@ class ZambaModel(ZambaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList()
         hybrid = []
         for i, kind in enumerate(config.layers_block_type):
@@ -234,7 +234,7 @@ class ZambaModel(ZambaPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

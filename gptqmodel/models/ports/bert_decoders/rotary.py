@@ -31,9 +31,9 @@ class RotaryAttention(RobertaSelfAttention):
 
     def forward(self, hidden_states, attention_mask=None, cache=None, rotary_angles=None, **kwargs):
         shape = (*hidden_states.shape[:2], self.num_attention_heads, self.attention_head_size)
-        query = self.query(hidden_states).view(shape).transpose(1, 2)
-        key = self.key(hidden_states).view(shape).transpose(1, 2)
-        value = self.value(hidden_states).view(shape).transpose(1, 2)
+        query = self.q(hidden_states).view(shape).transpose(1, 2)
+        key = self.k(hidden_states).view(shape).transpose(1, 2)
+        value = self.v(hidden_states).view(shape).transpose(1, 2)
         sine, cosine = (v[:, None].repeat_interleave(2, dim=-1) for v in rotary_angles.chunk(2, dim=-1))
         query = _rotate(query, sine, cosine)
         key = _rotate(key, sine, cosine)

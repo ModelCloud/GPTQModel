@@ -29,14 +29,14 @@ class GotOcr2QModel(_MediaDecoder):
     rotary_embedding = "model.language_model.rotary_emb"
     module_tree = ["model", "language_model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!:norm",),
-        "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+        "self_attn": ("q:0", "k:0", "v:0", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
-        "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+        "mlp": ("gate:0", "up:0", "down:1"),
     }]
 
     def calibration_device_module_paths(self):
         return ("model.vision_tower", "model.multi_modal_projector",
-                "model.language_model.embed_tokens", "model.language_model.rotary_emb")
+                "model.language_model.token_embedding", "model.language_model.rotary_emb")
 
 
 class Phi4MultimodalQModel(_MediaDecoder):
@@ -44,10 +44,10 @@ class Phi4MultimodalQModel(_MediaDecoder):
     rotary_embedding = "model.rotary_emb"
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!:norm",),
-        "self_attn": ("qkv_proj:0", "o_proj:1"),
+        "self_attn": ("qkv:0", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
-        "mlp": ("gate_up_proj:0", "down_proj:1"),
+        "mlp": ("gate_up_proj:0", "down:1"),
     }]
 
     def calibration_device_module_paths(self):
-        return ("model.embed_tokens", "model.embed_tokens_extend", "model.rotary_emb")
+        return ("model.token_embedding", "model.embed_tokens_extend", "model.rotary_emb")

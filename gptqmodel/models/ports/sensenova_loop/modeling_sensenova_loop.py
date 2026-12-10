@@ -174,7 +174,7 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
     def __init__(self, config, loop_plan, mhc=None):
         Qwen3_5PreTrainedModel.__init__(self, config)
         mhc_range = range(mhc["start"], mhc["end"]) if mhc is not None else range(0)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(
             [
                 SenseNovaLoopMHCDecoderLayer(config, index, mhc) if index in mhc_range
@@ -223,7 +223,7 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache or cache is not None:
             cache = self._visit_cache(cache)
 

@@ -24,19 +24,19 @@ class Lfm2MoeExperts(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.gate_up_proj = nn.Parameter(torch.empty(c.experts, 2 * c.moe_intermediate_size, c.hidden_size))
-        self.down_proj = nn.Parameter(torch.empty(c.experts, c.hidden_size, c.moe_intermediate_size))
+        self.down = nn.Parameter(torch.empty(c.experts, c.hidden_size, c.moe_intermediate_size))
         self.act_fn = F.silu
         self.num_experts = c.experts
         self.weight_on_input = False
 
     def forward(self, x, indices, weights):
         out = torch.zeros_like(x)
-        for i in range(self.down_proj.shape[0]):
+        for i in range(self.down.shape[0]):
             token, slot = torch.where(indices == i)
             scale = weights[token, slot, None].to(x.dtype)
             features = x[token] * scale if self.weight_on_input else x[token]
             gate, up = F.linear(features, self.gate_up_proj[i]).chunk(2, -1)
-            result = F.linear(self.act_fn(gate) * up, self.down_proj[i])
+            result = F.linear(self.act_fn(gate) * up, self.down[i])
             out.index_add_(0, token, result if self.weight_on_input else result * scale)
         return out
 

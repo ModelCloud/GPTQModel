@@ -12,9 +12,9 @@ class PersimmonQModel(BaseQModel):
     pre_lm_head_norm_module = "model.final_layernorm"
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!:norm",),
-        "self_attn": ("query_key_value:0", "q_layernorm:!", "k_layernorm:!", "dense:1"),
+        "self_attn": ("qkv:0", "q_norm:!", "k_norm:!", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
-        "mlp": ("dense_h_to_4h:0", "dense_4h_to_h:1"),
+        "mlp": ("up:0", "down:1"),
     }]
 
     def awq_fold_declarations(self, layer):

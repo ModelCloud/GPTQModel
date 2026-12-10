@@ -39,11 +39,11 @@ BATCHED_INPUT_IMPL = "batched_input"
 #   output_multiplier: output dimension multiplier (e.g., 2 for fused gate+up projection)
 KNOWN_PROJECTION_PATTERNS = {
     # Transformers 5.0+ standard (Qwen3-MoE, etc.)
-    # gate_up_proj is auto-split into gate_proj + up_proj during unfusing
-    "gate_up_proj": {"is_input_proj": True, "output_multiplier": 2, "split_into": ["gate_proj", "up_proj"]},
-    "gate_proj": {"is_input_proj": True, "output_multiplier": 1},  # hidden -> intermediate (gate)
-    "up_proj": {"is_input_proj": True, "output_multiplier": 1},  # hidden -> intermediate (up)
-    "down_proj": {"is_input_proj": False, "output_multiplier": 1},  # intermediate -> hidden
+    # gate_up_proj is auto-split into gate + up during unfusing
+    "gate_up_proj": {"is_input_proj": True, "output_multiplier": 2, "split_into": ["gate", "up"]},
+    "gate": {"is_input_proj": True, "output_multiplier": 1},  # hidden -> intermediate (gate)
+    "up": {"is_input_proj": True, "output_multiplier": 1},  # hidden -> intermediate (up)
+    "down": {"is_input_proj": False, "output_multiplier": 1},  # intermediate -> hidden
 }
 
 
@@ -77,15 +77,15 @@ def linear_loop_experts_forward(
     """Forward using individual nn.Linear layers per expert.
 
     This implementation loops over experts and accesses per-expert containers
-    (self._modules["0"], self._modules["1"], ...) each with gate_proj,
-    up_proj, and down_proj as nn.Linear layers (or quantized equivalents),
+    (self._modules["0"], self._modules["1"], ...) each with gate,
+    up, and down as nn.Linear layers (or quantized equivalents),
     enabling proper quantization support.
 
     Expected module structure:
         - Numbered children (0, 1, ..., num_experts-1), each an _ExpertContainer with:
-            - gate_proj: nn.Linear (in_features=hidden_dim, out_features=intermediate_dim)
-            - up_proj: nn.Linear (in_features=hidden_dim, out_features=intermediate_dim)
-            - down_proj: nn.Linear (in_features=intermediate_dim, out_features=hidden_dim)
+            - gate: nn.Linear (in_features=hidden_dim, out_features=intermediate_dim)
+            - up: nn.Linear (in_features=hidden_dim, out_features=intermediate_dim)
+            - down: nn.Linear (in_features=intermediate_dim, out_features=hidden_dim)
         - act_fn: activation function
         - num_experts: number of experts
         - _apply_gate: optional custom gating function
@@ -139,16 +139,16 @@ def linear_loop_experts_forward(
 
         # Get this expert's container with its projection layers
         expert = getattr(self, str(expert_idx))
-        if hasattr(expert, "gate_proj"):
-            gate_out = expert.gate_proj(expert_input)  # (num_samples, intermediate_dim)
-            up_out = expert.up_proj(expert_input)  # (num_samples, intermediate_dim)
+        if hasattr(expert, "gate"):
+            gate_out = expert.gate(expert_input)  # (num_samples, intermediate_dim)
+            up_out = expert.up(expert_input)  # (num_samples, intermediate_dim)
         else:
             gate_out = None
-            up_out = expert.up_proj(expert_input)
+            up_out = expert.up(expert_input)
         gated_out = _apply_expert_gate(self, gate_out, up_out)
 
         # Down projection
-        expert_out = expert.down_proj(gated_out)  # (num_samples, hidden_dim)
+        expert_out = expert.down(gated_out)  # (num_samples, hidden_dim)
 
         # Store results
         out_per_sample[mask] = expert_out.to(out_per_sample.dtype)
@@ -184,10 +184,10 @@ def batched_input_experts_forward(self: nn.Module, hidden_states: torch.Tensor) 
     for expert_idx in range(self.num_experts):
         expert = getattr(self, str(expert_idx))
         expert_input = expert_inputs[expert_idx]
-        gate_out = expert.gate_proj(expert_input)
-        up_out = expert.up_proj(expert_input)
+        gate_out = expert.gate(expert_input)
+        up_out = expert.up(expert_input)
         gated_out = _apply_expert_gate(self, gate_out, up_out)
-        expert_outputs.append(expert.down_proj(gated_out))
+        expert_outputs.append(expert.down(gated_out))
 
     return torch.stack(expert_outputs, dim=0).reshape(-1, hidden_dim)
 
@@ -490,9 +490,9 @@ def _unfuse_experts_weights_inplace(
     if is_transposed is None:
         # Infer from shape: typically hidden_dim < intermediate_dim
         if (
-            first_proj_name in {"up_proj", "down_proj"}
+            first_proj_name in {"up", "down"}
             and "gate_up_proj" not in detected_projections
-            and "gate_proj" not in detected_projections
+            and "gate" not in detected_projections
         ):
             is_transposed = False
         else:
@@ -502,7 +502,7 @@ def _unfuse_experts_weights_inplace(
     dtype = first_param.dtype
     target_device = first_param.device if first_param.device.type != "meta" else "cpu"
 
-    # Phase 1: Split fused projections (e.g., gate_up_proj -> gate_proj + up_proj) into separate 3D tensors
+    # Phase 1: Split fused projections (e.g., gate_up_proj -> gate + up) into separate 3D tensors
     extra_projections = {}
     fused_to_remove = []
     for proj_name, config in detected_projections.items():
@@ -559,7 +559,7 @@ def _unfuse_experts_weights_inplace(
         return False
 
     # Phase 3: Assemble per-expert containers as direct numbered children.
-    # This produces state_dict keys like: {prefix}0.gate_proj.weight
+    # This produces state_dict keys like: {prefix}0.gate.weight
     # which naturally matches the standard checkpoint format — no hooks needed.
     for expert_idx in range(num_experts):
         container = _ExpertContainer()

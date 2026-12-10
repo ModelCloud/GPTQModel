@@ -26,23 +26,23 @@ class _Attention(nn.Module):
         self.index = index
         width = config["n_embd"]
         self.head_dim = width // config["attention_heads"]
-        self.q_proj = packed_linear(config, width, width, group, False)
-        self.k_proj = packed_linear(config, width, width, group, False)
-        self.v_proj = packed_linear(config, width, width, group, False)
-        self.out_proj = packed_linear(config, width, width, group, False)
+        self.q = packed_linear(config, width, width, group, False)
+        self.k = packed_linear(config, width, width, group, False)
+        self.v = packed_linear(config, width, width, group, False)
+        self.out = packed_linear(config, width, width, group, False)
 
     def forward(self, x, rotations, mask, cache):
         shape = (*x.shape[:2], -1, self.head_dim)
-        query = self.q_proj(x).reshape(shape).transpose(1, 2)
-        key = self.k_proj(x).reshape(shape).transpose(1, 2)
-        value = self.v_proj(x).reshape(shape).transpose(1, 2)
+        query = self.q(x).reshape(shape).transpose(1, 2)
+        key = self.k(x).reshape(shape).transpose(1, 2)
+        value = self.v(x).reshape(shape).transpose(1, 2)
         query, key = _rotate_prefix(query, *rotations), _rotate_prefix(key, *rotations)
         if cache is not None:
             key, value = cache.update(key, value, self.index)
         mixed = F.scaled_dot_product_attention(
             query, key, value, attn_mask=mask, is_causal=mask is None and x.size(1) > 1
         )
-        return self.out_proj(mixed.transpose(1, 2).reshape_as(x))
+        return self.out(mixed.transpose(1, 2).reshape_as(x))
 
 
 class _MLP(nn.Module):
@@ -65,19 +65,16 @@ class _MLP(nn.Module):
 class _Block(nn.Module):
     def __init__(self, config, index, group, eps):
         super().__init__()
-        self.ln_1 = nn.LayerNorm(config["n_embd"], eps=eps)
+        self.input_layernorm = nn.LayerNorm(config["n_embd"], eps=eps)
         self.attn = _Attention(config, index, group)
         self.mlp = _MLP(config, group)
 
     def forward(self, hidden, rotations, mask, cache):
-        x = self.ln_1(hidden)
+        x = self.input_layernorm(hidden)
         return self.attn(x, rotations, mask, cache) + self.mlp(x) + hidden
 
 
 class _Backbone(nn.Module):
-    @property
-    def embed_tokens(self):
-        return self.wte
 
     @property
     def layers(self):
@@ -85,12 +82,12 @@ class _Backbone(nn.Module):
 
     @property
     def norm(self):
-        return self.ln_f
+        return self.final_layernorm
 
 
 class StandaloneGPTJ(_StandaloneDecoder):
     family = "gptj"
-    tied_embedding_key = "transformer.wte.weight"
+    tied_embedding_key = "transformer.token_embedding.weight"
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -121,9 +118,9 @@ class StandaloneGPTJ(_StandaloneDecoder):
         self.window = None
         self.mixed_windows = False
         self.transformer = _Backbone()
-        self.transformer.wte = nn.Embedding(vocab, width)
+        self.transformer.token_embedding = nn.Embedding(vocab, width)
         self.transformer.h = nn.ModuleList(_Block(self.config, i, group, eps) for i in range(count))
-        self.transformer.ln_f = nn.LayerNorm(width, eps=eps)
+        self.transformer.final_layernorm = nn.LayerNorm(width, eps=eps)
         self.lm_head = nn.Linear(width, vocab, bias=True)
         self.tie_weights()
         self.eval()

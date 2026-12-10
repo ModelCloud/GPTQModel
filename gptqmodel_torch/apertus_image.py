@@ -17,14 +17,14 @@ def _group_norm(width):
 class _SpatialResidual(nn.Module):
     def __init__(self, inputs, outputs, dropout):
         super().__init__()
-        self.norm1, self.norm2 = _group_norm(inputs), _group_norm(outputs)
+        self.input_layernorm, self.post_attention_layernorm = _group_norm(inputs), _group_norm(outputs)
         self.conv1, self.conv2 = nn.Conv2d(inputs, outputs, 3, padding=1), nn.Conv2d(outputs, outputs, 3, padding=1)
         self.dropout = nn.Dropout(dropout)
         self.nin_shortcut = nn.Identity() if inputs == outputs else nn.Conv2d(inputs, outputs, 1)
 
     def forward(self, x):
-        hidden = self.conv1(F.silu(self.norm1(x)))
-        return self.nin_shortcut(x) + self.conv2(self.dropout(F.silu(self.norm2(hidden))))
+        hidden = self.conv1(F.silu(self.input_layernorm(x)))
+        return self.nin_shortcut(x) + self.conv2(self.dropout(F.silu(self.post_attention_layernorm(hidden))))
 
 
 class _SpatialAttention(nn.Module):

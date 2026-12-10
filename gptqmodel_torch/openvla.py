@@ -45,16 +45,16 @@ class _PatchBlock(nn.Module):
     def __init__(self, config, scale):
         super().__init__()
         width = config["hidden_size"]
-        self.norm1 = nn.LayerNorm(width, eps=1e-6)
-        self.norm2 = nn.LayerNorm(width, eps=1e-6)
+        self.input_layernorm = nn.LayerNorm(width, eps=1e-6)
+        self.post_attention_layernorm = nn.LayerNorm(width, eps=1e-6)
         self.attn = _PrismaticAttention(config, fused_qkv=True)
         self.mlp = _VisionMLP(config)
         self.ls1 = _ResidualScale(width) if scale else nn.Identity()
         self.ls2 = _ResidualScale(width) if scale else nn.Identity()
 
     def forward(self, tokens):
-        tokens = tokens + self.ls1(self.attn(self.norm1(tokens)))
-        return tokens + self.ls2(self.mlp(self.norm2(tokens)))
+        tokens = tokens + self.ls1(self.attn(self.input_layernorm(tokens)))
+        return tokens + self.ls2(self.mlp(self.post_attention_layernorm(tokens)))
 
 
 class _PatchTower(nn.Module):
@@ -144,7 +144,7 @@ class StandaloneOpenVLA(nn.Module, metaclass=StandaloneConfigBoundary):
     family = "openvla"
     processor_options = frozenset({"pixel_values"})
     auxiliary_tensor_prefixes = ("vision_backbone.fused_featurizer.attn_pool.",)
-    tied_embedding_key = "language_model.model.embed_tokens.weight"
+    tied_embedding_key = "language_model.model.token_embedding.weight"
     tied_head_key = "language_model.lm_head.weight"
 
     def __init__(self, config):

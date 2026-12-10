@@ -49,15 +49,15 @@ class PhiConfig(InferredHeadDim, TokenClassificationConfig):
 
     model_type = "phi"
     base_model_tp_plan = {
-        "layers.*.self_attn.q_proj": "colwise",
-        "layers.*.self_attn.k_proj": "colwise",
-        "layers.*.self_attn.v_proj": "colwise",
+        "layers.*.self_attn.q": "colwise",
+        "layers.*.self_attn.k": "colwise",
+        "layers.*.self_attn.v": "colwise",
         "layers.*.self_attn.dense": "rowwise",
         "layers.*.mlp.fc1": "colwise",
         "layers.*.mlp.fc2": "rowwise",
     }
     base_model_pp_plan = {
-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
         "embed_dropout": (["inputs_embeds"], ["inputs_embeds"]),
         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
         "final_layernorm": (["hidden_states"], ["hidden_states"]),

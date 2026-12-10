@@ -64,12 +64,12 @@ class NemotronHMLP(nn.Module):
     def __init__(self, config, intermediate_size, is_expert=False):
         super().__init__()
         width = config.moe_latent_size if is_expert and config.moe_latent_size is not None else config.hidden_size
-        self.up_proj = nn.Linear(width, intermediate_size, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(intermediate_size, width, bias=config.mlp_bias)
+        self.up = nn.Linear(width, intermediate_size, bias=config.mlp_bias)
+        self.down = nn.Linear(intermediate_size, width, bias=config.mlp_bias)
         self.act_fn = ACT2FN[config.mlp_hidden_act]
 
     def forward(self, hidden_states):
-        return self.down_proj(self.act_fn(self.up_proj(hidden_states)))
+        return self.down(self.act_fn(self.up(hidden_states)))
 
 
 class NemotronHTopkRouter(nn.Module):
@@ -139,16 +139,16 @@ class NemotronHPuzzleAttention(nn.Module):
         self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q_proj = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, attention_mask=None, past_key_values=None, **kwargs):
         batch, length, _ = hidden_states.shape
-        q = self.q_proj(hidden_states).view(batch, length, -1, self.head_dim).transpose(1, 2)
-        k = self.k_proj(hidden_states).view(batch, length, -1, self.head_dim).transpose(1, 2)
-        v = self.v_proj(hidden_states).view(batch, length, -1, self.head_dim).transpose(1, 2)
+        q = self.q(hidden_states).view(batch, length, -1, self.head_dim).transpose(1, 2)
+        k = self.k(hidden_states).view(batch, length, -1, self.head_dim).transpose(1, 2)
+        v = self.v(hidden_states).view(batch, length, -1, self.head_dim).transpose(1, 2)
         if past_key_values is not None:
             k, v = past_key_values.update(k, v, self.layer_idx)
         if attention_mask is None:
@@ -160,7 +160,7 @@ class NemotronHPuzzleAttention(nn.Module):
             self, q, k, v, attention_mask,
             dropout=self.config.attention_dropout if self.training else 0.0, scaling=self.scaling, **kwargs,
         )
-        return self.o_proj(output.reshape(batch, length, -1).contiguous())
+        return self.out(output.reshape(batch, length, -1).contiguous())
 
 
 def _causal_mask(mask, hidden_states, past_length):
@@ -236,7 +236,7 @@ class NemotronHPuzzleModel(NemotronHPuzzlePreTrainedModel):
         super().__init__(config)
         self.embeddings = nn.Embedding(config.vocab, config.hidden_size)
         self.layers = nn.ModuleList([NemotronHPuzzleBlock(config, i) for i in range(config.layers_hidden)])
-        self.norm_f = NemotronHRMSNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.final_layernorm = NemotronHRMSNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -271,7 +271,7 @@ class NemotronHPuzzleModel(NemotronHPuzzlePreTrainedModel):
         for layer in self.layers:
             layer_mask = causal if layer.block_type == "attention" else recurrent_mask
             hidden_states = layer(hidden_states, past_key_values=cache, attention_mask=layer_mask)
-        hidden_states = self.norm_f(hidden_states)
+        hidden_states = self.final_layernorm(hidden_states)
         if cache is not None and not is_dispatch_cache(cache):
             cache.advance(inputs_embeds.shape[1])
         return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)

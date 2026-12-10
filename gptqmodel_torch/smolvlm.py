@@ -24,7 +24,7 @@ class _Connector(nn.Module):
 
 class StandaloneSmolVLM(_ImageTokenDecoder):
     text_backbone_name = "text_model"
-    tied_embedding_key = "model.text_model.embed_tokens.weight"
+    tied_embedding_key = "model.text_model.token_embedding.weight"
     vision_options = frozenset({"pixel_attention_mask"})
 
     def __init__(self, config):

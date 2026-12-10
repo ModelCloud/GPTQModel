@@ -48,13 +48,13 @@ class _Inkling2Plan(_RoutedGatedPlan):
 
     def replay_phases(self, layer):
         attention_inputs = (
-            ("self_attn.q_proj.linear", "self_attn.o_proj.gate_proj"),
-            ("self_attn.k_proj.linear",),
-            ("self_attn.v_proj.linear",),
+            ("self_attn.q.linear", "self_attn.out.gate"),
+            ("self_attn.k.linear",),
+            ("self_attn.v.linear",),
         )
         return (
             _CalibrationPhase(attention_inputs),
-            _CalibrationPhase((("self_attn.o_proj.linear",),)),
+            _CalibrationPhase((("self_attn.out.linear",),)),
             *self.expert_phases(layer),
         )
 
@@ -111,7 +111,7 @@ def inkling2_calibration_plan(family):
     plan = _Inkling2LoopPlan if looped else _Inkling2Plan
     return plan(
         layers=f"{backbone}.layers",
-        input_embeddings=(f"{backbone}.embed_tokens.embed_norm",),
+        input_embeddings=(f"{backbone}.token_embedding.embed_norm",),
         extra_embeddings=("model.vision_tower",) if composite else (),
         prepared_media=composite,
     )

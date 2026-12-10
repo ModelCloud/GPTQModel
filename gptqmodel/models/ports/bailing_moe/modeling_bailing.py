@@ -117,13 +117,13 @@ def apply_rotary(q, k, position_embeddings, interleave=False):
 class MLP(nn.Module):
     def __init__(self, config, intermediate_size):
         super().__init__()
-        self.gate_proj = nn.Linear(config.hidden_size, intermediate_size, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, intermediate_size, bias=False)
-        self.down_proj = nn.Linear(intermediate_size, config.hidden_size, bias=False)
+        self.gate = nn.Linear(config.hidden_size, intermediate_size, bias=False)
+        self.up = nn.Linear(config.hidden_size, intermediate_size, bias=False)
+        self.down = nn.Linear(intermediate_size, config.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class Gate(nn.Module):
@@ -193,17 +193,17 @@ class DenseAttention(nn.Module):
         self.num_heads, self.head_dim = config.attention_heads, config.head_dim
         self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
-        self.query_key_value = nn.Linear(
+        self.qkv = nn.Linear(
             config.hidden_size, (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim,
             bias=config.use_qkv_bias,
         )
         if config.use_qk_norm:
             self.query_layernorm = RMSNorm(self.head_dim, config.rms_norm_eps)
             self.key_layernorm = RMSNorm(self.head_dim, config.rms_norm_eps)
-        self.dense = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=config.use_bias)
+        self.out = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=config.use_bias)
 
     def project(self, x, positions):
-        qkv = self.query_key_value(x).view(*x.shape[:-1], -1, self.head_dim)
+        qkv = self.qkv(x).view(*x.shape[:-1], -1, self.head_dim)
         q, k, v = qkv.split((self.num_heads, self.num_key_value_heads, self.num_key_value_heads), dim=2)
         q, k, v = (t.transpose(1, 2) for t in (q, k, v))
         if self.config.use_qk_norm:
@@ -219,7 +219,7 @@ class DenseAttention(nn.Module):
             self, q, k, v, attention_mask, scaling=self.head_dim ** -0.5,
             dropout=self.config.attention_dropout if self.training else 0.0, **kwargs,
         )
-        return self.dense(out.reshape(*hidden_states.shape[:-1], -1)), weights
+        return self.out(out.reshape(*hidden_states.shape[:-1], -1)), weights
 
 
 class MLAttention(nn.Module):
@@ -228,7 +228,7 @@ class MLAttention(nn.Module):
         self.config, self.layer_idx = config, layer_idx
         self.num_key_value_groups = 1
         if config.q_lora_rank is None:
-            self.q_proj = nn.Linear(config.hidden_size, config.attention_heads * config.qk_head_dim, bias=False)
+            self.q = nn.Linear(config.hidden_size, config.attention_heads * config.qk_head_dim, bias=False)
         else:
             self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.use_qkv_bias)
             self.q_a_layernorm = RMSNorm(config.q_lora_rank)
@@ -240,7 +240,7 @@ class MLAttention(nn.Module):
         self.kv_b_proj = nn.Linear(
             config.kv_lora_rank, config.attention_heads * (config.qk_nope_head_dim + config.v_head_dim), bias=False,
         )
-        self.dense = nn.Linear(config.attention_heads * config.v_head_dim, config.hidden_size, bias=config.use_qkv_bias)
+        self.out = nn.Linear(config.attention_heads * config.v_head_dim, config.hidden_size, bias=config.use_qkv_bias)
         self.scaling = config.qk_head_dim ** -0.5
         scaling = config.rope_parameters
         if scaling.get("mscale_all_dim", 0) and scaling["factor"] > 1:
@@ -249,7 +249,7 @@ class MLAttention(nn.Module):
     def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
         c = self.config
         batch, length = hidden_states.shape[:2]
-        q = self.q_proj(hidden_states) if c.q_lora_rank is None else self.q_b_proj(
+        q = self.q(hidden_states) if c.q_lora_rank is None else self.q_b_proj(
             self.q_a_layernorm(self.q_a_proj(hidden_states))
         )
         q = q.view(batch, length, c.attention_heads, c.qk_head_dim).transpose(1, 2)
@@ -270,7 +270,7 @@ class MLAttention(nn.Module):
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=c.attention_dropout if self.training else 0.0, **kwargs,
         )
-        return self.dense(out.reshape(batch, length, -1)), weights
+        return self.out(out.reshape(batch, length, -1)), weights
 
 
 def lightning_slopes(heads):
@@ -291,7 +291,7 @@ class LinearAttention(DenseAttention):
         super().__init__(config, layer_idx)
         self.num_key_value_heads = config.attention_heads
         self.num_key_value_groups = 1
-        self.query_key_value = nn.Linear(config.hidden_size, self.num_heads * 3 * self.head_dim, bias=config.use_qkv_bias)
+        self.qkv = nn.Linear(config.hidden_size, self.num_heads * 3 * self.head_dim, bias=config.use_qkv_bias)
         self.g_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=False)
         self.g_norm = RMSNorm(self.num_heads * self.head_dim, config.rms_norm_eps, groups=config.group_norm_size)
         # Kept for checkpoint/module compatibility; frequencies are shared by the model.
@@ -324,7 +324,7 @@ class LinearAttention(DenseAttention):
                 past_key_values.update_recurrent_state(state, self.layer_idx)
             else:
                 past_key_values.update_recurrent_state(state, self.layer_idx, num_new_tokens=q.shape[2])
-        return self.dense(out), None
+        return self.out(out), None
 
 
 def is_linear_layer(config, layer_idx):
@@ -485,7 +485,7 @@ class BailingPreTrainedModel(TypedPreTrainedModel):
 class BailingModel(BailingPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([
             (MTPLayer if idx >= config.layers_hidden else DecoderLayer)(config, idx)
             for idx in range(config.layers_hidden + config.nextn_predict_layers)
@@ -497,10 +497,10 @@ class BailingModel(BailingPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.word_embeddings
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.word_embeddings = value
+        self.token_embedding = value
 
     @merge_with_config_defaults
     @capture_outputs
@@ -515,7 +515,7 @@ class BailingModel(BailingPreTrainedModel):
             raise TypeError("Ling requires BailingCache, not a KV-only or static cache")
         if cache is not None and getattr(cache, "incomplete", False):
             raise ValueError("Ling cache contains a failed partial forward; reset it and replay the prefix")
-        hidden = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length = hidden.shape[:2]
         seen = 0 if cache is None else cache.get_seq_length()
         if attention_mask is not None and (attention_mask.ndim != 2 or attention_mask.shape != (batch, seen + length)):
@@ -543,7 +543,7 @@ class BailingModel(BailingPreTrainedModel):
                     raise ValueError("Ling MTP requires input_ids for shifted token embeddings")
                 mtp_ids = torch.roll(mtp_ids, -1, -1).clone()
                 mtp_ids[:, -1] = 0
-                embeds = self.word_embeddings(mtp_ids)
+                embeds = self.token_embedding(mtp_ids)
             linear = isinstance(layer.attention, LinearAttention)
             hidden = layer(
                 hidden, position_embeddings=mla_positions if isinstance(layer.attention, MLAttention) else positions,
@@ -562,7 +562,7 @@ class BailingModel(BailingPreTrainedModel):
 
 
 class BailingForCausalLM(BailingPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.word_embeddings.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     @classmethod
     def _from_config(cls, config, **kwargs):
@@ -600,10 +600,10 @@ class BailingForCausalLM(BailingPreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.word_embeddings
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.word_embeddings = value
+        self.model.token_embedding = value
 
     def _prepare_cache_for_generation(self, generation_config, model_kwargs, *args, **kwargs):
         if generation_config.cache_implementation is not None:

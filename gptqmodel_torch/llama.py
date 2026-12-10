@@ -125,13 +125,13 @@ def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
 
 
 class _Attention(nn.Module):
-    query_projection_name = "q_proj"
-    key_projection_name = "k_proj"
-    value_projection_name = "v_proj"
+    query_projection_name = "q"
+    key_projection_name = "k"
+    value_projection_name = "v"
     query_projection_multiplier = 1
     fused_qkv = False
-    fused_projection_name = "qkv_proj"
-    output_projection_name = "o_proj"
+    fused_projection_name = "qkv"
+    output_projection_name = "out"
     q_norm_name = "q_norm"
     k_norm_name = "k_norm"
     dense_values = True
@@ -181,7 +181,7 @@ class _Attention(nn.Module):
     def project_qkv(self, hidden):
         if self.fused_qkv:
             return self._modules[self.fused_projection_name](hidden).split(self.qkv_sizes, dim=-1)
-        return self._modules[self.query_projection_name](hidden), self.k_proj(hidden), self.v_proj(hidden)
+        return self._modules[self.query_projection_name](hidden), self.k(hidden), self.v(hidden)
 
     def position_qk(self, q, k, rotations):
         if rotations is None:
@@ -403,7 +403,7 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
     family: str
     dispatch_model_masks = False
     final_norm_name = "norm"
-    token_embedding_name = "embed_tokens"
+    token_embedding_name = "token_embedding"
     lm_projection_name = "lm_head"
     layer_class = _Layer
     norm_class = _RMSNorm

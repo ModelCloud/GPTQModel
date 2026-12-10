@@ -55,7 +55,7 @@ class StandaloneInkling2(_ImageTokenDecoder):
     architecture = "Inkling2ForConditionalGeneration"
     vision_options = frozenset({"image_grid_thw"})
     prefill_class = _Inkling2MediaPrefill
-    activation_dtype_key = "model.language_model.embed_tokens.weight"
+    activation_dtype_key = "model.language_model.token_embedding.weight"
 
     def __init__(self, config, *, index=None):
         super().__init__()

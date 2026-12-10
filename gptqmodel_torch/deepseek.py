@@ -20,7 +20,7 @@ from .nn import apply_rotary_prefix
 
 
 class _LatentAttention(nn.Module):
-    output_projection_name = "o_proj"
+    output_projection_name = "out"
     query_expansion_name = "q_b_proj"
     fused_query_gate = False
     pack_latent_adapters = True
@@ -44,7 +44,7 @@ class _LatentAttention(nn.Module):
         adapter_group = group if self.pack_latent_adapters else None
         self.direct_query = rank is None
         if self.direct_query:
-            self.q_proj = packed_linear(config, width, query_width, group, False)
+            self.q = packed_linear(config, width, query_width, group, False)
         else:
             self.q_a_proj = packed_linear(config, width, rank, adapter_group, bias)
             self.q_a_layernorm = self.norm_class(rank, config["projection_norm_eps"])
@@ -83,7 +83,7 @@ class _LatentAttention(nn.Module):
     def forward(self, x, rotations, mask, cache, *, index_selection=None):
         query_residual = gate = None
         if self.direct_query:
-            query = split_heads(self.q_proj(x), self.key_width + self.rope_width)
+            query = split_heads(self.q(x), self.key_width + self.rope_width)
         else:
             compressed = self.q_a_proj(x)
             query_residual = self.q_a_layernorm(compressed)

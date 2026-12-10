@@ -139,8 +139,8 @@ class _IndexedAttention(nn.Module):
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
-        self.o_proj = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
-        self.gate_proj = nn.Linear(config.hidden_size, self.num_heads * self.v_head_dim, bias=False)
+        self.out = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.gate = nn.Linear(config.hidden_size, self.num_heads * self.v_head_dim, bias=False)
         self.skip_topk = config.indexer_types[idx] == "shared"
         self.indexer = None if self.skip_topk else _Indexer(config, idx)
         if self.indexer is not None:
@@ -167,7 +167,7 @@ class _IndexedAttention(nn.Module):
         bins = self.sinks.to(scores.dtype).view(1, -1, 1, 1).expand(b, -1, t, 1)
         probs = torch.cat((scores, bins), -1).float().softmax(-1)[..., :-1].to(x.dtype)
         context = (probs @ values).transpose(1, 2).reshape(b, t, -1)
-        return self.o_proj(context * self.gate_proj(x).sigmoid()), indices
+        return self.out(context * self.gate(x).sigmoid()), indices
 
 
 @use_experts_implementation
@@ -187,9 +187,9 @@ class _RoutedExperts(DeepseekV32Experts):
             if expert is None:
                 gate, up = F.linear(selected, self.gate_up_proj[expert_index]).chunk(2, -1)
             else:
-                gate, up = expert.gate_proj(selected), expert.up_proj(selected)
+                gate, up = expert.gate(selected), expert.up(selected)
             product = F.silu(gate.clamp_max(self.limit)) * up.clamp(-self.limit, self.limit)
-            values = F.linear(product, self.down_proj[expert_index]) if expert is None else expert.down_proj(product)
+            values = F.linear(product, self.down[expert_index]) if expert is None else expert.down(product)
             out.index_add_(0, tokens, (values * weights[tokens, slots, None]).to(out.dtype))
         return out
 
@@ -259,7 +259,7 @@ class HYV4VLTextModel(DeepseekV32PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(_DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_embedding_class(config)
@@ -277,7 +277,7 @@ class HYV4VLTextModel(DeepseekV32PreTrainedModel):
         use_cache=None,
         **kwargs,
     ):
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         past = cache.get_seq_length() if cache is not None else 0
@@ -380,7 +380,7 @@ class HYV4VLModel(TypedPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.language_model.embed_tokens
+        return self.language_model.token_embedding
 
     def get_image_features(self, pixel_values, image_grid_thw, **kwargs):
         encoded = self.vision_tower(pixel_values, image_grid_thw, **kwargs)

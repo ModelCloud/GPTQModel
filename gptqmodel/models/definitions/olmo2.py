@@ -35,17 +35,17 @@ class Olmo2QModel(LlamaQModel):
             # OLMo 2 normalizes only after attention and after the MLP; there is
             # no pre-attention `input_layernorm` on the decoder layer.
             "self_attn": (
-                "q_proj:0:q:in=x",
+                "q:0:q:in=x",
                 "q_norm:0:!",
-                "k_proj:0:k:in=x",
+                "k:0:k:in=x",
                 "k_norm:0:!",
-                "v_proj:0:v:in=x",
-                "o_proj:1:o",
+                "v:0:v:in=x",
+                "out:1:o",
             ),
             # OLMo 2 normalizes the attention output and then *adds* it to the
             # residual, so this norm's output is not the MLP input.
             "post_attention_layernorm": ("post_attention_layernorm:!:norm:postnorm",),
-            "mlp": ("gate_proj:0:gate:in=x", "up_proj:0:up:in=x", "down_proj:1:down"),
+            "mlp": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),
         },
     ]

@@ -52,13 +52,13 @@ class _ParameterlessNorm(nn.Module):
 class _GatedAttention(_Attention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        self.gate_proj = packed_linear(
+        self.gate = packed_linear(
             config, config["hidden_size"], heads * head_dim, group, config.get("attention_bias", False),
         )
 
     def attention_context(self, x, q, k, v, mask):
         context = super().attention_context(x, q, k, v, mask)
-        gate = self.gate_proj(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+        gate = self.gate(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         return context * gate.sigmoid()
 
 
@@ -115,7 +115,7 @@ class StandaloneHrmText(_UnpaddedCausalMask, _StandaloneDecoder):
         super().__init__(_settings(config), layer_builder=_build_hrm_stacks)
 
     def normalize_checkpoint_index(self, index):
-        index = rename_checkpoint_keys(index, lambda key: key.replace(".attn.o_proj.", ".self_attn.o_proj."), self.family)
+        index = rename_checkpoint_keys(index, lambda key: key.replace(".attn.out.", ".self_attn.out."), self.family)
         refs = dict(index.refs)
         width = self.config["hidden_size"]
         attn = self.config["attention_heads"] * self.head_dim

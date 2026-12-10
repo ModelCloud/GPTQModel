@@ -46,7 +46,7 @@ class Qwen3_5QModel(LlamaQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_norm:!", "q_proj:0:in=x", "k_norm:!", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q_norm:!", "q:0:in=x", "k_norm:!", "k:0:in=x", "v:0:in=x", "out:1"),
             "linear_attn:!": (
                 "norm:!",
                 "conv1d:!",
@@ -57,6 +57,6 @@ class Qwen3_5QModel(LlamaQModel):
                 "out_proj:2",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
     ]

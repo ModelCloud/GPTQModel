@@ -105,7 +105,7 @@ class DeepseekVLV2PreTrainedModel(TypedPreTrainedModel):
 
 
 class DeepseekVLV2ForCausalLM(DeepseekVLV2PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"language.lm_head.weight": "language.model.embed_tokens.weight"}
+    _tied_weights_keys = {"language.lm_head.weight": "language.model.token_embedding.weight"}
 
     def __init__(self, config: DeepseekVLV2Config):
         super().__init__(config)

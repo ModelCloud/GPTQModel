@@ -86,10 +86,10 @@ class Gemma2Attention(nn.Module):
         self.attention_dropout = config.attention_dropout
         query_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
@@ -97,15 +97,15 @@ class Gemma2Attention(nn.Module):
         def project(linear):
             return linear(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
-        query, key = apply_rotary_pos_emb(project(self.q_proj), project(self.k_proj), *position_embeddings)
-        value = project(self.v_proj)
+        query, key = apply_rotary_pos_emb(project(self.q), project(self.k), *position_embeddings)
+        value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   sliding_window=self.sliding_window, softcap=self.attn_logit_softcapping,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+        return self.out(context.reshape(batch, length, -1)), weights
 
 
 class Gemma2MLP(ActivatedGatedMLP):
@@ -159,7 +159,7 @@ class Gemma2Model(Gemma2PreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = Gemma2TextScaledWordEmbedding(
+        self.token_embedding = Gemma2TextScaledWordEmbedding(
             self.vocab_size, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
         )
         self.layers = nn.ModuleList(Gemma2DecoderLayer(config, index) for index in range(config.layers_hidden))
@@ -172,7 +172,7 @@ class Gemma2Model(Gemma2PreTrainedModel):
 
 
 class Gemma2ForCausalLM(Gemma2PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

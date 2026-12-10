@@ -48,18 +48,18 @@ class Qwen4IndexedAttention(nn.Module):
         self.is_causal = True
         q_width = config.attention_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, 2 * q_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(q_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, 2 * q_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(q_width, config.hidden_size, bias=config.attention_bias)
         self.q_norm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.indexer = self.indexer_class(config, layer_idx)
 
     def forward(self, hidden_states, position_embeddings, compression_mask, cache=None, packed_bounds=None, **kwargs):
-        query, gate = self.q_proj(hidden_states).unflatten(-1, (-1, 2 * self.head_dim)).chunk(2, dim=-1)
-        key = self.k_proj(hidden_states).unflatten(-1, (-1, self.head_dim))
-        value = self.v_proj(hidden_states).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+        query, gate = self.q(hidden_states).unflatten(-1, (-1, 2 * self.head_dim)).chunk(2, dim=-1)
+        key = self.k(hidden_states).unflatten(-1, (-1, self.head_dim))
+        value = self.v(hidden_states).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         query, key = apply_rotary_pos_emb(
             self.q_norm(query).transpose(1, 2), self.k_norm(key).transpose(1, 2), *position_embeddings,
         )
@@ -75,7 +75,7 @@ class Qwen4IndexedAttention(nn.Module):
             self, query, key, value, mask, scaling=self.head_dim**-0.5,
             dropout=self.config.attention_dropout if self.training else 0.0, **kwargs,
         )
-        return self.o_proj((result * gate.sigmoid()).flatten(-2)), weights
+        return self.out((result * gate.sigmoid()).flatten(-2)), weights
 
 
 class Qwen4DecoderLayer(GradientCheckpointingLayer):
@@ -134,7 +134,7 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = Qwen4ExpTextRotaryEmbedding(config)
         self.hyper_connection_mixer = Qwen4ExpTextGatedResidual(config, use_combine=False)
@@ -142,7 +142,7 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
         self.post_init()
 
     def embedding_ids(self, embeddings):
-        return recover_embedding_ids(self.embed_tokens, embeddings)
+        return recover_embedding_ids(self.token_embedding, embeddings)
 
     @merge_with_config_defaults
     @capture_outputs
@@ -152,7 +152,7 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        embeddings = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        embeddings = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         batch, length = embeddings.shape[:2]
@@ -254,7 +254,7 @@ class Qwen4GenerationOutput(MoeCausalLMOutputWithPast):
 class Qwen4Head(Qwen4ExpPreTrainedModel):
     generation_output_class = Qwen4GenerationOutput
     _can_compile_fullgraph = False
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
     accepts_loss_kwargs = False
 
@@ -306,7 +306,7 @@ class Qwen4ForCausalLM(Qwen4Head, GenerationMixin):
 class Qwen4ForConditionalGeneration(Qwen4Head, Qwen3_5ForConditionalGeneration):
     config_class = Qwen4Config
     model_class = Qwen4Model
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None, pixel_values=None, pixel_values_videos=None,

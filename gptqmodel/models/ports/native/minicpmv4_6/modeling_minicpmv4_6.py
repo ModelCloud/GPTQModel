@@ -83,7 +83,7 @@ class MiniCPMV4_6ViTWindowAttentionMerger(nn.Module):
         super().__init__()
         self.window = c.window_kernel_size
         self.self_attn = MiniCPMV4_6VisionAttention(c)
-        self.layer_norm1 = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
+        self.input_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.pre_norm = nn.LayerNorm(c.window_hidden_size, eps=c.layer_norm_eps)
         self.linear_1 = nn.Linear(c.window_hidden_size, c.window_intermediate_size)
         self.act = ACT2FN[c.hidden_act]
@@ -103,7 +103,7 @@ class MiniCPMV4_6ViTWindowAttentionMerger(nn.Module):
     def forward(self, hidden_states, target_sizes, **kwargs):
         order, offsets, size = self.get_window_index(target_sizes)
         x = hidden_states[:, order]
-        x = x + self.self_attn(self.layer_norm1(x), cu_seqlens=offsets, max_seqlen=size, **kwargs)[0]
+        x = x + self.self_attn(self.input_layernorm(x), cu_seqlens=offsets, max_seqlen=size, **kwargs)[0]
         grouped = x.reshape(-1, size * x.size(-1))
         projected = self.linear_2(self.act(self.linear_1(self.pre_norm(grouped))))
         return projected[None] + x.reshape(1, -1, size, x.size(-1)).mean(2)
@@ -126,7 +126,7 @@ class MiniCPMV4_6VisionModel(MiniCPMV4_6VisionPreTrainedModel):
         super().__init__(config)
         self.embeddings = MiniCPMV4_6VisionEmbeddings(config)
         self.encoder = MiniCPMV4_6VisionEncoder(config)
-        self.post_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.vit_merger = MiniCPMV4_6ViTWindowAttentionMerger(config)
         self.post_init()
 
@@ -152,7 +152,7 @@ class MiniCPMV4_6VisionModel(MiniCPMV4_6VisionPreTrainedModel):
                 x = self.vit_merger(x, sizes, **kwargs)
                 options, sizes, _ = self.get_downsampled_inputs(sizes, None, x.device)
         return BaseModelOutputWithPooling(
-            last_hidden_state=self.post_layernorm(x),
+            last_hidden_state=self.post_attention_layernorm(x),
             hidden_states=None if history is None else tuple(history),
             attentions=() if kwargs.get("output_attentions", self.config.output_attentions) else None,
         )

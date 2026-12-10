@@ -27,7 +27,7 @@ class LFM2MoeQModel(BaseQModel):
     layer_modules_strict = False
 
     # Transformers 5.22 splits the fused expert tensors into per-expert
-    # gate_proj/up_proj/down_proj linears (the dense MLP still uses w1/w3/w2).
+    # gate/up/down linears (the dense MLP still uses w1/w3/w2).
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     @classmethod
@@ -46,7 +46,7 @@ class LFM2MoeQModel(BaseQModel):
         """Map released ``w1``/``w3``/``w2`` expert keys onto the runtime shell.
 
         Checkpoints written by earlier GPT-QModel releases already store the
-        defused ``gate_proj``/``up_proj``/``down_proj`` names; those pass
+        defused ``gate``/``up``/``down`` names; those pass
         through unchanged so both layouts stay loadable.
         """
 
@@ -60,16 +60,16 @@ class LFM2MoeQModel(BaseQModel):
             "operator_norm": ("operator_norm:!",),
             # `out_proj` consumes the convolution output built from `in_proj`.
             "conv": ("in_proj:0", "out_proj:1"),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "out_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out_proj:1"),
             "ffn_norm": ("ffn_norm:!",),
             "feed_forward:moe": {
                 "gate": ("gate:!",),
                 "": ("w1:0", "w3:0", "w2:1"),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         }
     ]
     # Attention layers: `out_proj` carries no o role (an o role would also name the conv `out_proj`).
-    awq_folds = (AWQFoldDeclaration("self_attn.v_proj", "self_attn.out_proj"),)
+    awq_folds = (AWQFoldDeclaration("self_attn.v", "self_attn.out"),)

@@ -38,10 +38,10 @@ class KimiDeltaAttention(nn.Module):
 
         hidden = config["hidden_size"]
         width, kv_width = self.heads * self.dim, self.kv_heads * self.dim
-        self.q_proj = packed_linear(config, hidden, width, group, False)
-        self.k_proj = packed_linear(config, hidden, kv_width, group, False)
-        self.v_proj = packed_linear(config, hidden, kv_width, group, False)
-        self.o_proj = packed_linear(config, width, hidden, group, False)
+        self.q = packed_linear(config, hidden, width, group, False)
+        self.k = packed_linear(config, hidden, kv_width, group, False)
+        self.v = packed_linear(config, hidden, kv_width, group, False)
+        self.out = packed_linear(config, width, hidden, group, False)
         self.b_proj = packed_linear(config, hidden, self.heads, group if kimi else None, False)
         for name, channels in (("q_conv1d", width), ("k_conv1d", kv_width), ("v_conv1d", kv_width)):
             self.add_module(name, nn.Conv1d(channels, channels, self.kernel, groups=channels, bias=False))
@@ -86,7 +86,7 @@ class KimiDeltaAttention(nn.Module):
             elif x.size(0) > 1 and x.size(1) > 1:
                 x = x * padding
 
-        signal = torch.cat((self.q_proj(x), self.k_proj(x), self.v_proj(x)), dim=-1).transpose(1, 2)
+        signal = torch.cat((self.q(x), self.k(x), self.v(x)), dim=-1).transpose(1, 2)
         if order is None:
             mixed = causal_convolution(self.convolve, self.kernel, signal, cache, self.index)
         else:
@@ -131,7 +131,7 @@ class KimiDeltaAttention(nn.Module):
         if order is not None:
             output = output.masked_fill(~valid[..., None], 0)
             output = torch.zeros_like(output).scatter_(1, order[..., None].expand_as(output), output)
-        return self.o_proj(output.to(x.dtype))
+        return self.out(output.to(x.dtype))
 
 
 class _KDALayer(_DeepseekLayer):

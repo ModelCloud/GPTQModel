@@ -13,7 +13,7 @@ class ModernBertDecoderQModel(BaseQModel):
     pre_lm_head_norm_module = "lm_head.norm"
     module_tree = ["model", "layers", "#", {
         "attn_norm": ("attn_norm:!:nosrc",),
-        "attn": ("q_proj:0", "k_proj:0", "v_proj:0", "Wo:1"),
+        "attn": ("q:0", "k:0", "v:0", "Wo:1"),
         "mlp_norm": ("mlp_norm:!:norm",),
         "mlp": ("Wi:0", "Wo:1"),
     }]

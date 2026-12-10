@@ -109,9 +109,9 @@ class MiniMaxText01Attention(MiniMaxAttention):
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
-        query = self.q_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-        key = self.k_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-        value = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
+        query = self.q(hidden_states).view(hidden_shape).transpose(1, 2)
+        key = self.k(hidden_states).view(hidden_shape).transpose(1, 2)
+        value = self.v(hidden_states).view(hidden_shape).transpose(1, 2)
         cos, sin = position_embeddings
         query, key = _partial_rotate(query, cos, sin), _partial_rotate(key, cos, sin)
         if cache is not None:
@@ -130,19 +130,19 @@ class MiniMaxText01Attention(MiniMaxAttention):
             sliding_window=self.config.sliding_window,
             **kwargs,
         )
-        return self.o_proj(output.reshape(*input_shape, -1).contiguous()), weights
+        return self.out(output.reshape(*input_shape, -1).contiguous()), weights
 
 
 class MiniMaxText01SharedMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.gate = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states):
-        return self.down_proj(self.act_fn(self.gate_proj(hidden_states)) * self.up_proj(hidden_states))
+        return self.down(self.act_fn(self.gate(hidden_states)) * self.up(hidden_states))
 
 
 class MiniMaxText01DecoderLayer(MiniMaxDecoderLayer):
@@ -200,7 +200,7 @@ class MiniMaxText01Model(MiniMaxModel):
         MiniMaxPreTrainedModel.__init__(self, config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [MiniMaxText01DecoderLayer(config, idx) for idx in range(config.layers_hidden)]
         )

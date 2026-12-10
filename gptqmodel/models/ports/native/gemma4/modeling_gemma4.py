@@ -135,7 +135,7 @@ class Gemma4TextExperts(nn.Module):
         self.num_experts = config.experts
         width = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * width, config.hidden_size))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, width))
+        self.down = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, width))
         self.act_fn = ACT2FN[config.hidden_activation]
 
     def forward(self, hidden_states, top_k_index, top_k_weights):
@@ -143,7 +143,7 @@ class Gemma4TextExperts(nn.Module):
         for expert in range(self.num_experts):
             token, slot = torch.where(top_k_index == expert)
             gate, up = F.linear(hidden_states[token], self.gate_up_proj[expert]).chunk(2, -1)
-            result = F.linear(self.act_fn(gate) * up, self.down_proj[expert])
+            result = F.linear(self.act_fn(gate) * up, self.down[expert])
             out.index_add_(0, token, result * top_k_weights[token, slot, None])
         return out
 
@@ -207,7 +207,7 @@ class Gemma4PreTrainedModel(Gemma4UnifiedPreTrainedModel):
             init.ones_(module.scale)
             init.ones_(module.per_expert_scale)
         elif isinstance(module, Gemma4TextExperts):
-            for weight in (module.gate_up_proj, module.down_proj):
+            for weight in (module.gate_up_proj, module.down):
                 init.normal_(weight, std=self.config.initializer_range)
         elif isinstance(module, Gemma4AudioAttention):
             module.softcap.fill_(module.cap)
@@ -250,7 +250,7 @@ class Gemma4TextModel(Gemma4UnifiedTextModel, Gemma4PreTrainedModel):
         if input_ids is None:
             if inputs_embeds is None:
                 raise ValueError("Per-layer inputs require token ids or embeddings")
-            input_ids = scaled_embedding_ids(self.embed_tokens.weight, self.embed_tokens.embed_scale, inputs_embeds)
+            input_ids = scaled_embedding_ids(self.token_embedding.weight, self.token_embedding.embed_scale, inputs_embeds)
         return self.embed_tokens_per_layer(input_ids).unflatten(-1, (-1, self.hidden_size_per_layer_input))
 
     def project_per_layer_inputs(self, inputs_embeds, per_layer_inputs=None):

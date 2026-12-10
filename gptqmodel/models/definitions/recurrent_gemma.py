@@ -14,9 +14,9 @@ class RecurrentGemmaQModel(BaseQModel):
     module_tree = ["model", "layers", "#", {
         "temporal_pre_norm": ("temporal_pre_norm:!",),
         "temporal_block": ("linear_x:0", "linear_y:0", "linear_out:1", "conv_1d:!", "rg_lru:!",
-                           "q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1", "rotary_emb:!"),
+                           "q:0", "k:0", "v:0", "out:1", "rotary_emb:!"),
         "channel_pre_norm": ("channel_pre_norm:!",),
-        "mlp_block": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+        "mlp_block": ("gate:0", "up:0", "down:1"),
     }]
 
     def awq_fold_declarations(self, layer):

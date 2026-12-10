@@ -39,19 +39,19 @@ class CTRLAttention(nn.Module):
         self.num_key_value_groups = 1
         self.is_causal = True
         self.index = index
-        self.Wq = nn.Linear(config.n_embd, config.n_embd)
-        self.Wk = nn.Linear(config.n_embd, config.n_embd)
-        self.Wv = nn.Linear(config.n_embd, config.n_embd)
-        self.dense = nn.Linear(config.n_embd, config.n_embd)
+        self.q = nn.Linear(config.n_embd, config.n_embd)
+        self.k = nn.Linear(config.n_embd, config.n_embd)
+        self.v = nn.Linear(config.n_embd, config.n_embd)
+        self.out = nn.Linear(config.n_embd, config.n_embd)
 
     def forward(self, x, attention_mask=None, cache=None, **kwargs):
         shape = (*x.shape[:2], -1, self.head_dim)
-        query, key, value = (proj(x).view(shape).transpose(1, 2) for proj in (self.Wq, self.Wk, self.Wv))
+        query, key, value = (proj(x).view(shape).transpose(1, 2) for proj in (self.q, self.k, self.v))
         if cache is not None:
             key, value = cache.update(key, value, self.index)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         context, weights = attention(self, query, key, value, attention_mask, scaling=self.head_dim**-0.5, **kwargs)
-        return self.dense(context.reshape_as(x)), weights
+        return self.out(context.reshape_as(x)), weights
 
 
 class CTRLDecoderLayer(GradientCheckpointingLayer):

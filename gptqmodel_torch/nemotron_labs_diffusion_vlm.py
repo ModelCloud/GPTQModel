@@ -55,7 +55,7 @@ class StandaloneNemotronLabsDiffusionVLM(StandaloneNemotronLabsDiffusion):
         _ImageTokenDecoder.validate_media_groups(
             slots, counts, "Image placeholders and prepared images must belong to the same request rows",
         )
-        return _ImageTokenDecoder.merge_features(self.encoder.embed_tokens(input_ids), slots, features)
+        return _ImageTokenDecoder.merge_features(self.encoder.token_embedding(input_ids), slots, features)
 
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None, cache=None, use_cache=False,

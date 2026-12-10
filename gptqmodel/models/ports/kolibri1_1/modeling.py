@@ -127,13 +127,13 @@ class Attention(nn.Module):
         self.indexed = c.layer_types[i] == "indexed_attention"
         self.apply_rope = c.layer_types[i] == "sliding_attention"
         self.source = c.kv_source_layers[i]
-        self.q_proj = nn.Linear(c.hidden_size, c.attention_heads * c.head_dim, bias=False)
+        self.q = nn.Linear(c.hidden_size, c.attention_heads * c.head_dim, bias=False)
         self.q_norm = Qwen3RMSNorm(c.head_dim, c.rms_norm_eps)
         if self.source == i:
-            self.k_proj = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
-            self.v_proj = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
+            self.k = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
+            self.v = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
             self.k_norm = Qwen3RMSNorm(c.head_dim, c.rms_norm_eps)
-        self.o_proj = nn.Linear(c.attention_heads * c.head_dim, c.hidden_size, bias=False)
+        self.out = nn.Linear(c.attention_heads * c.head_dim, c.hidden_size, bias=False)
 
     def forward(self, x, rope, mask, cache, shared, pools, **kwargs):
         c = self.config
@@ -141,9 +141,9 @@ class Attention(nn.Module):
         def heads(layer):
             return layer(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        q = self.q_norm(heads(self.q_proj))
+        q = self.q_norm(heads(self.q))
         if self.source == self.layer_idx:
-            k, v = self.k_norm(heads(self.k_proj)), heads(self.v_proj)
+            k, v = self.k_norm(heads(self.k)), heads(self.v)
             if self.apply_rope:
                 q, k = apply_rotary_pos_emb(q, k, *rope)
             if cache is not None:
@@ -171,7 +171,7 @@ class Attention(nn.Module):
         out, weights = backend(
             self, q, k, v, mask, scaling=self.scaling, dropout=c.attention_dropout if self.training else 0.0, **kwargs
         )
-        return self.o_proj(out.flatten(-2)), weights
+        return self.out(out.flatten(-2)), weights
 
 
 class Layer(GradientCheckpointingLayer):
@@ -209,14 +209,14 @@ class KolibriPreTrainedModel(NativePreTrainedModel):
             nn.init.zeros_(module.e_score_correction_bias)
         elif isinstance(module, DeepseekV3Experts):
             nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            nn.init.normal_(module.down_proj, std=self.config.initializer_range)
+            nn.init.normal_(module.down, std=self.config.initializer_range)
 
 
 class Kolibri1_1Model(KolibriPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         c = config
-        self.embed_tokens = nn.Embedding(c.vocab, c.hidden_size, padding_idx=c.pad_token_id)
+        self.token_embedding = nn.Embedding(c.vocab, c.hidden_size, padding_idx=c.pad_token_id)
         self.layers = nn.ModuleList([Layer(c, i) for i in range(c.layers_hidden)])
         self.rotary_emb = Qwen3RotaryEmbedding(c)
         self.norm = Qwen3RMSNorm(c.hidden_size, c.rms_norm_eps)
@@ -236,7 +236,7 @@ class Kolibri1_1Model(KolibriPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Pass one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -275,7 +275,7 @@ class Kolibri1_1Model(KolibriPreTrainedModel):
 
 
 class Kolibri1_1ForCausalLM(KolibriPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

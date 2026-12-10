@@ -36,7 +36,7 @@ class HunYuanDenseV1Config(ModelingConfig):
     """
 
     model_type = "hunyuan_v1_dense"
-    base_model_tp_plan = {"embed_tokens": "embedding_rowwise"}
+    base_model_tp_plan = {"token_embedding": "embedding_rowwise"}
 
     vocab_size: int = 290943
     hidden_size: int = 4096

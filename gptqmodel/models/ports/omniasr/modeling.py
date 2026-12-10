@@ -110,7 +110,7 @@ class OmniASRModel(TypedPreTrainedModel):
 class OmniASRForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     config_class = OmniASRConfig
     _supports_sdpa = True
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

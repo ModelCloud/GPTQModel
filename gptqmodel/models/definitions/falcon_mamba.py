@@ -15,7 +15,7 @@ class FalconMambaQModel(BaseQModel):
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
     )
 
-    pre_lm_head_norm_module = "backbone.norm_f"
+    pre_lm_head_norm_module = "backbone.final_layernorm"
 
     module_tree = [
         "backbone",

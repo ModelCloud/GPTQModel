@@ -19,7 +19,7 @@ class NemotronLabsDiffusionQModel(BaseQModel):
     lm_head = "diffusion_head"
     pre_lm_head_norm_module = "encoder.norm"
 
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     # The tri-mode decoder is checkpoint-owned under encoder.layers.
     module_tree = [
@@ -28,9 +28,9 @@ class NemotronLabsDiffusionQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 

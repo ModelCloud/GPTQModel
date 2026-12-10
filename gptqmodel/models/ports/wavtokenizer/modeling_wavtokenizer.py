@@ -34,15 +34,15 @@ class ResidualConv(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.decoder_hidden_size
-        self.norm1 = _group_norm(config)
+        self.input_layernorm = _group_norm(config)
         self.conv1 = nn.Conv1d(width, width, 3, padding=1)
-        self.norm2 = _group_norm(config)
+        self.post_attention_layernorm = _group_norm(config)
         self.dropout = nn.Dropout(0.1)
         self.conv2 = nn.Conv1d(width, width, 3, padding=1)
 
     def forward(self, x):
-        branch = self.conv1(F.silu(self.norm1(x)))
-        return x + self.conv2(self.dropout(F.silu(self.norm2(branch))))
+        branch = self.conv1(F.silu(self.input_layernorm(x)))
+        return x + self.conv2(self.dropout(F.silu(self.post_attention_layernorm(branch))))
 
 
 class TemporalAttention(nn.Module):
@@ -101,14 +101,14 @@ class VocosBackbone(nn.Module):
         )
         self.norm = BandwidthNorm(config)
         self.convnext = nn.ModuleList(ConvNeXtBlock(config) for _ in range(config.decoder_num_layers))
-        self.final_layer_norm = nn.LayerNorm(config.decoder_hidden_size, eps=config.norm_eps)
+        self.final_layernorm = nn.LayerNorm(config.decoder_hidden_size, eps=config.norm_eps)
 
     def forward(self, vectors, bandwidth):
         features = self.pos_net(self.embed(vectors)).transpose(1, 2)
         features = self.norm(features, bandwidth).transpose(1, 2)
         for layer in self.convnext:
             features = layer(features, bandwidth)
-        return self.final_layer_norm(features.transpose(1, 2))
+        return self.final_layernorm(features.transpose(1, 2))
 
 
 class FourierHead(nn.Module):

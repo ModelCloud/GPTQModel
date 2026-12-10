@@ -33,9 +33,9 @@ class LFM2QModel(BaseQModel):
             # `in_proj`, so it must not share the producer's subset.
             "conv": ("in_proj:0", "out_proj:1"),
             "self_attn": (
-                "q_proj:0:in=x",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
+                "q:0:in=x",
+                "k:0:in=x",
+                "v:0:in=x",
                 "out_proj:1",
             ),
             "ffn_norm": ("ffn_norm:!",),

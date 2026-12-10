@@ -16,7 +16,7 @@ class GptNeoQModel(BaseQModel):
 
     fusable = FusableConfig("gpt_neo").merge(LlamaFusableConfig(), profiles=("qkv",))
 
-    pre_lm_head_norm_module = "transformer.ln_f"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
     lm_head = "lm_head"
 
     module_tree = [
@@ -24,14 +24,14 @@ class GptNeoQModel(BaseQModel):
         "h",
         "#",
         {
-            "ln_1": ("ln_1:!",),
+            "input_layernorm": ("input_layernorm:!",),
             "attn": {
-                "attention": ("q_proj:0", "k_proj:0", "v_proj:0", "out_proj:1")
+                "attention": ("q:0", "k:0", "v:0", "out_proj:1")
             },
-            "ln_2": ("ln_2:!",),
+            "post_attention_layernorm": ("post_attention_layernorm:!",),
             # GELU between the two projections is not positively homogeneous.
             "mlp": ("c_fc:0:nosrc", "c_proj:1"),
         }
     ]
     # `out_proj` carries no o role.
-    awq_folds = (AWQFoldDeclaration("attn.attention.v_proj", "attn.attention.out_proj"),)
+    awq_folds = (AWQFoldDeclaration("attn.attention.v", "attn.attention.out"),)

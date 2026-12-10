@@ -63,7 +63,7 @@ def _targets(model, vision, text):
     is_vision = isinstance(model, Inkling2LoopVisionModel)
     if text and not is_vision:
         prefix = "model.language_model" if isinstance(model, Inkling2LoopForConditionalGeneration) else "model"
-        yield prefix + ".embed_tokens"
+        yield prefix + ".token_embedding"
         yield "lm_head"
     if not vision:
         return
@@ -74,7 +74,7 @@ def _targets(model, vision, text):
     yield prefix + "embeddings.patch_embedding"
     yield prefix + "embeddings.position_embedding"
     for idx in range(len(tower.layers)):
-        for projection in ("q_proj", "k_proj", "v_proj", "out_proj"):
+        for projection in ("q", "k", "v", "out_proj"):
             yield f"{prefix}layers.{idx}.self_attn.{projection}"
         yield f"{prefix}layers.{idx}.mlp.fc1"
         yield f"{prefix}layers.{idx}.mlp.fc2"

@@ -38,15 +38,15 @@ class ErgoAttention(nn.Module):
         self.head_dim = c.hidden_size // c.attention_heads
         self.num_key_value_groups = c.attention_heads // c.key_value_heads
         self.kv_width = c.key_value_heads * self.head_dim
-        self.qkv_proj = nn.Linear(c.hidden_size, c.hidden_size + 2 * self.kv_width, bias=False)
-        self.o_proj = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
+        self.qkv = nn.Linear(c.hidden_size, c.hidden_size + 2 * self.kv_width, bias=False)
+        self.out = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
         self.q_norm = ErgoRMSNorm(self.head_dim, c.rms_norm_eps)
         self.k_norm = ErgoRMSNorm(self.head_dim, c.rms_norm_eps)
         self.sliding_window = c.sliding_window if c.layer_types[layer_idx] == "sliding_attention" else None
         self.is_causal = True
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
-        packed = self.qkv_proj(hidden_states.to(projection_dtype(self.qkv_proj)))
+        packed = self.qkv(hidden_states.to(projection_dtype(self.qkv)))
         q, k, v = packed.split([self.config.hidden_size, self.kv_width, self.kv_width], -1)
         shape = (*packed.shape[:-1], -1, self.head_dim)
         q = self.q_norm(q.reshape(shape)).transpose(1, 2).to(packed.dtype)
@@ -65,17 +65,17 @@ class ErgoAttention(nn.Module):
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         out, weights = attention(self, q, k, v, attention_mask, scaling=self.head_dim**-0.5,
                                  sliding_window=self.sliding_window, **kwargs)
-        return self.o_proj(out.reshape_as(hidden_states)), weights
+        return self.out(out.reshape_as(hidden_states)), weights
 
 
 class ErgoMLP(nn.Module):
     def __init__(self, c, intermediate):
         super().__init__()
-        self.up_proj = nn.Linear(c.hidden_size, intermediate, bias=False)
-        self.down_proj = nn.Linear(intermediate, c.hidden_size, bias=False)
+        self.up = nn.Linear(c.hidden_size, intermediate, bias=False)
+        self.down = nn.Linear(intermediate, c.hidden_size, bias=False)
 
     def forward(self, x):
-        return self.down_proj(self.up_proj(x.to(projection_dtype(self.up_proj))).relu().square())
+        return self.down(self.up(x.to(projection_dtype(self.up))).relu().square())
 
 
 class ErgoSharedExpert(ErgoMLP):
@@ -102,8 +102,8 @@ class ErgoExperts(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.packed = c.expert_format == "mxfp4"
-        for name, inputs, outputs in (("up_proj", c.hidden_size, c.moe_intermediate_size),
-                                      ("down_proj", c.moe_intermediate_size, c.hidden_size)):
+        for name, inputs, outputs in (("up", c.hidden_size, c.moe_intermediate_size),
+                                      ("down", c.moe_intermediate_size, c.hidden_size)):
             if self.packed:
                 if inputs % 32:
                     raise ValueError("MXFP4 expert input width must be divisible by 32")
@@ -131,9 +131,9 @@ class ErgoExperts(nn.Module):
         result = torch.zeros_like(x, dtype=torch.float32)
         for i in selected.unique().tolist():
             rows, slots = torch.where(selected == i)
-            up = self._matrix("up_proj", i, x.dtype)
+            up = self._matrix("up", i, x.dtype)
             inner = (x[rows].to(up.dtype) @ up).relu().square()
-            down = self._matrix("down_proj", i, inner.dtype)
+            down = self._matrix("down", i, inner.dtype)
             feature = self.post_expert_norm(inner @ down, i)
             result.index_add_(0, rows, feature * weights[rows, slots, None])
         return result.to(x.dtype)
@@ -164,7 +164,7 @@ class ErgoMoE(nn.Module):
         self.shared_experts = ErgoSharedExpert(c)
 
     def forward(self, x):
-        x = x.to(projection_dtype(self.shared_experts.up_proj))
+        x = x.to(projection_dtype(self.shared_experts.up))
         _, weights, selected = self.gate(x)
         routed = self.experts(x.reshape(-1, x.shape[-1]), selected, weights)
         return routed.reshape_as(x) + self.shared_experts(x)
@@ -198,7 +198,7 @@ class ErgoPreTrainedModel(TypedPreTrainedModel):
     _supports_attention_backend = True
     _no_split_modules = ["ErgoDecoderLayer"]
     _keep_in_fp32_modules_strict = [
-        "post_expert_norm", "pre_feedforward_layernorm", "norm", "embed_tokens", "input_layernorm",
+        "post_expert_norm", "pre_feedforward_layernorm", "norm", "token_embedding", "input_layernorm",
         "mlp.gate.linear.weight", "post_feedforward_layernorm", "q_norm", "attention_residual_gate",
         "k_norm", "e_score_correction_bias", "feedforward_residual_gate", "post_attention_layernorm",
     ]
@@ -210,14 +210,14 @@ class ErgoPreTrainedModel(TypedPreTrainedModel):
         if isinstance(module, LayerRotaryEmbedding):
             module.reset_frequencies()
         if isinstance(module, ErgoExperts) and not module.packed:
-            nn.init.normal_(module.up_proj, std=self.config.initializer_range)
-            nn.init.normal_(module.down_proj, std=self.config.initializer_range)
+            nn.init.normal_(module.up, std=self.config.initializer_range)
+            nn.init.normal_(module.down, std=self.config.initializer_range)
 
 
 class ErgoModel(ErgoPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id, dtype=torch.float32)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id, dtype=torch.float32)
         self.layers = nn.ModuleList(ErgoDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = ErgoRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LayerRotaryEmbedding(config)
@@ -229,7 +229,7 @@ class ErgoModel(ErgoPreTrainedModel):
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -253,7 +253,7 @@ class ErgoOutputProjection(ErgoFP32Linear):
 
 
 class ErgoForCausalLM(ErgoPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def save_pretrained(self, *args, save_original_format=False, **kwargs):
         return super().save_pretrained(*args, save_original_format=save_original_format, **kwargs)

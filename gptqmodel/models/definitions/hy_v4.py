@@ -15,7 +15,7 @@ class HYV4QModel(HYV4VLQModel):
     module_tree = ["model", *HYV4VLQModel.module_tree[2:]]
     rotary_embedding = "model.rotary_emb"
     pre_lm_head_norm_module = "model.norm"
-    calibration_device_modules = ("model.embed_tokens", "model.rotary_emb", "model.hc_head")
+    calibration_device_modules = ("model.token_embedding", "model.rotary_emb", "model.hc_head")
     lazy_checkpoint_aliases = tuple(
         (local.replace(r"model\.language_model\.", r"model\."), released)
         for local, released in HYV4VLQModel.lazy_checkpoint_aliases

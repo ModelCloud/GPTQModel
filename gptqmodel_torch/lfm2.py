@@ -11,15 +11,15 @@ from .mamba import causal_depthwise
 
 
 class _Lfm2Attention(_Attention):
-    output_projection_name = "out_proj"
+    output_projection_name = "out"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        self.q_layernorm = _RMSNorm(head_dim, config["rms_norm_eps"])
-        self.k_layernorm = _RMSNorm(head_dim, config["rms_norm_eps"])
+        self.q_norm = _RMSNorm(head_dim, config["rms_norm_eps"])
+        self.k_norm = _RMSNorm(head_dim, config["rms_norm_eps"])
 
     def position_qk(self, q, k, rotations):
-        return super().position_qk(self.q_layernorm(q), self.k_layernorm(k), rotations)
+        return super().position_qk(self.q_norm(q), self.k_norm(k), rotations)
 
 
 class _ShortConv(nn.Module):

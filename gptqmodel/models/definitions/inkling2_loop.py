@@ -99,10 +99,10 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
       sliding/full attention, each with a looped and a non-looped variant. The
       looped variants (layers ``loop_layer_index_start``..``loop_layer_index_end``)
       add the q/k/v/mlp message gates and are visited ``loop_num_passes`` times.
-    - Attention projections are wrappers: ``q_proj``/``k_proj``/``v_proj`` hold a
-      ``linear`` leaf (plus short-convolution and L2-clip children), ``o_proj``
+    - Attention projections are wrappers: ``q``/``k``/``v`` hold a
+      ``linear`` leaf (plus short-convolution and L2-clip children), ``out``
       holds a gated output pair, and routed experts are 3D parameters that Defuser
-      expands into per-expert ``gate_proj``/``up_proj``/``down_proj`` linears.
+      expands into per-expert ``gate``/``up``/``down`` linears.
     - The released checkpoint stores packed NVFP4 (layers 0-19) and MXFP8
       (20-23) experts under `mlp.experts.w13_*` / `w2_*`, plus a checkpoint-side
       attention naming (`attn.wq_du`, `attn.wo_ud`, ...) that the installed
@@ -137,7 +137,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
     pre_lm_head_norm_module = "model.language_model.norm"
 
     calibration_device_modules = (
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.final_input",
         "model.language_model.message_input",
         "model.vision_tower",
@@ -146,21 +146,21 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
     awq_hand_declared_folds = True
 
     def awq_fold_declarations(self, layer):
-        """Declare the per-expert ``up_proj -> down_proj`` fold.
+        """Declare the per-expert ``up -> down`` fold.
 
         The generic planner follows module-tree order, which is not this layer's
-        data flow: ``q_proj``/``k_proj``/``v_proj`` read ``input_layernorm``
+        data flow: ``q``/``k``/``v`` read ``input_layernorm``
         (through ``attention_input``) rather than the
         ``post_attention_layernorm`` the tree places before them, and
-        ``o_proj.gate_proj`` reads the attention input rather than
-        ``o_proj.linear``'s output. Folding either generic group changes the
+        ``out.gate`` reads the attention input rather than
+        ``out.linear``'s output. Folding either generic group changes the
         layer output (measured 8e-2..4e-1 relative), so neither is declared.
 
-        The routed activation multiplies ``up_proj``'s output into
-        ``down_proj``; the only intervening step is the bounded ``up``
+        The routed activation multiplies ``up``'s output into
+        ``down``; the only intervening step is the bounded ``up``
         softcap, whose saturation is negligible at the calibrated scale
         (measured <4e-6 relative layer drift). Declare exactly one
-        ``up_proj -> down_proj`` pair per expert that the layer actually owns;
+        ``up -> down`` pair per expert that the layer actually owns;
         every other projection falls back to plain quantization.
         """
 
@@ -171,14 +171,14 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         for name, expert in experts.named_children():
             if not name.isdigit():
                 continue
-            if not isinstance(getattr(expert, "up_proj", None), torch.nn.Linear):
+            if not isinstance(getattr(expert, "up", None), torch.nn.Linear):
                 continue
-            if not isinstance(getattr(expert, "down_proj", None), torch.nn.Linear):
+            if not isinstance(getattr(expert, "down", None), torch.nn.Linear):
                 continue
             folds.append(
                 AWQFoldDeclaration(
-                    source=f"mlp.experts.{name}.up_proj",
-                    targets=(f"mlp.experts.{name}.down_proj",),
+                    source=f"mlp.experts.{name}.up",
+                    targets=(f"mlp.experts.{name}.down",),
                 )
             )
         return folds
@@ -235,7 +235,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
                     if getattr(experts, part, None) is None:
                         raise RuntimeError(f"Packed Inkling2Loop experts lost `{part}` during conversion.")
                 continue
-            if getattr(experts, "gate_up_proj", None) is not None or getattr(experts, "down_proj", None) is not None:
+            if getattr(experts, "gate_up_proj", None) is not None or getattr(experts, "down", None) is not None:
                 raise RuntimeError(
                     "Inkling2Loop dense routed experts were not defused into per-expert Linear modules. "
                     "Upgrade Defuser before quantizing."
@@ -243,7 +243,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
             for index in range(int(config.n_routed_experts)):
                 expert = getattr(experts, str(index), None)
                 if expert is None or not all(
-                    hasattr(expert, part) for part in ("gate_proj", "up_proj", "down_proj")
+                    hasattr(expert, part) for part in ("gate", "up", "down")
                 ):
                     raise RuntimeError(
                         f"Inkling2Loop expert {index} has no gate/up/down projections after defusion."
@@ -265,28 +265,28 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "attention_input": ("attention_input:!",),
             "mlp_input": ("mlp_input:!",),
-            # ``q_proj``/``k_proj``/``v_proj`` are wrappers around a ``linear``
+            # ``q``/``k``/``v`` are wrappers around a ``linear``
             # leaf plus non-quantized short-convolution / L2-clip children. The
             # three leaves share one quantization subset (subset ids only order
-            # work; every leaf still captures its own input). ``o_proj`` is a
+            # work; every leaf still captures its own input). ``out`` is a
             # gated output projection: its ``linear`` consumes the attention
-            # output, its ``gate_proj`` the attention input, so they are split.
+            # output, its ``gate`` the attention input, so they are split.
             "self_attn": (
-                "q_proj.linear:0:q",
-                "k_proj.linear:0:k",
-                "v_proj.linear:0:v",
-                "o_proj.linear:1:o",
-                "o_proj.gate_proj:2:gate",
+                "q.linear:0:q",
+                "k.linear:0:k",
+                "v.linear:0:v",
+                "out.linear:1:o",
+                "out.gate:2:gate",
                 # Per-head L2-clip scales, short-convolution taps (static for
                 # sliding layers, dynamic for full layers), the attention sink
                 # and the relative-position bias bank stay in full precision.
-                "q_proj.norm:!",
-                "k_proj.sconv:!",
-                "k_proj.sconv.conv1d:!",
-                "k_proj.sconv.weight_proj:!",
-                "v_proj.sconv:!",
-                "v_proj.sconv.conv1d:!",
-                "v_proj.sconv.weight_proj:!",
+                "q.norm:!",
+                "k.sconv:!",
+                "k.sconv.conv1d:!",
+                "k.sconv.weight_proj:!",
+                "v.sconv:!",
+                "v.sconv.conv1d:!",
+                "v.sconv.weight_proj:!",
                 "sink_proj:!",
                 "relative_position_bias:!",
                 "relative_position_bias.linear:!",
@@ -294,22 +294,22 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
             ),
             "post_attention_convolution.conv1d": ("conv1d:!",),
             "post_mlp_convolution.conv1d": ("conv1d:!",),
-            "q_message_gate.down_proj": ("down_proj:!",),
+            "q_message_gate.down": ("down:!",),
             "q_message_gate.forget_gate_proj": ("forget_gate_proj:!",),
             "q_message_gate.message_gate_proj": ("message_gate_proj:!",),
-            "k_message_gate.down_proj": ("down_proj:!",),
+            "k_message_gate.down": ("down:!",),
             "k_message_gate.forget_gate_proj": ("forget_gate_proj:!",),
             "k_message_gate.message_gate_proj": ("message_gate_proj:!",),
-            "v_message_gate.down_proj": ("down_proj:!",),
+            "v_message_gate.down": ("down:!",),
             "v_message_gate.forget_gate_proj": ("forget_gate_proj:!",),
             "v_message_gate.message_gate_proj": ("message_gate_proj:!",),
-            "mlp_message_gate.down_proj": ("down_proj:!",),
+            "mlp_message_gate.down": ("down:!",),
             "mlp_message_gate.forget_gate_proj": ("forget_gate_proj:!",),
             "mlp_message_gate.message_gate_proj": ("message_gate_proj:!",),
             "mlp:moe": {
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },

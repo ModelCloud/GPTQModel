@@ -35,11 +35,11 @@ class OlmoeMLP(Qwen3MoeMLP):
 class OlmoeAttention(LlamaAttention):
     def __init__(self, config, layer_idx=None):
         super().__init__(config, layer_idx)
-        self.q_norm = OlmoeRMSNorm(self.q_proj.out_features, config.rms_norm_eps)
-        self.k_norm = OlmoeRMSNorm(self.k_proj.out_features, config.rms_norm_eps)
+        self.q_norm = OlmoeRMSNorm(self.q.out_features, config.rms_norm_eps)
+        self.k_norm = OlmoeRMSNorm(self.k.out_features, config.rms_norm_eps)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
-        projections = [layer(hidden_states) for layer in (self.q_proj, self.k_proj, self.v_proj)]
+        projections = [layer(hidden_states) for layer in (self.q, self.k, self.v)]
         limit = self.config.clip_qkv
         if limit is not None:
             projections = [x.clamp(-limit, limit) for x in projections]
@@ -52,7 +52,7 @@ class OlmoeAttention(LlamaAttention):
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         out, weights = attend(self, q, k, v, attention_mask, scaling=self.scaling,
                               dropout=self.attention_dropout if self.training else 0., **kwargs)
-        return self.o_proj(out.flatten(2)), weights
+        return self.out(out.flatten(2)), weights
 
 
 class OlmoeExperts(mixtral.MixtralExperts):
@@ -105,7 +105,7 @@ class OlmoeModel(OlmoePreTrainedModel, mixtral.MixtralModel):
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one text representation")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

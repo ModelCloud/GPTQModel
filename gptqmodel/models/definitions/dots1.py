@@ -26,10 +26,10 @@ class Dots1QModel(BaseQModel):
     pre_lm_head_norm_module = "model.norm"
 
     # awq scaling optimizations requires some modules within same subset to strictly match the shape of previous module
-    # the o_proj must match v_proj or else scaling optimizations are skipped (GQA vs MHA)
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    # the out must match v or else scaling optimizations are skipped (GQA vs MHA)
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     module_tree = [
@@ -38,14 +38,14 @@ class Dots1QModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_norm:!", "k_norm:!", "q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q_norm:!", "k_norm:!", "q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_experts": ("gate:0", "up:0", "down:1"),
             },
         }
     ]

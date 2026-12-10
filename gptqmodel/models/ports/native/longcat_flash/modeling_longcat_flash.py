@@ -37,7 +37,7 @@ class LongcatFlashMLA(mla.DeepseekV3Attention):
         batch, length, _ = hidden_states.shape
         latent_q = None
         if self.q_lora_rank is None:
-            query = self.q_proj(hidden_states)
+            query = self.q(hidden_states)
         else:
             latent_q = self.q_a_layernorm(self.q_a_proj(hidden_states))
             query = self.q_b_proj(latent_q) * (self.config.hidden_size / self.q_lora_rank) ** 0.5
@@ -64,7 +64,7 @@ class LongcatFlashMLA(mla.DeepseekV3Attention):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(result.reshape(batch, length, -1)), weights
+        return self.out(result.reshape(batch, length, -1)), weights
 
 
 class LongcatFlashTopkRouter(_LongcatRouter):
@@ -148,7 +148,7 @@ class LongcatFlashModel(LongcatFlashPreTrainedModel, mla.DeepseekV3Model):
         LongcatFlashPreTrainedModel.__init__(self, config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(LongcatFlashDecoderLayer(config, idx) for idx in range(config.layers_paired))
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)

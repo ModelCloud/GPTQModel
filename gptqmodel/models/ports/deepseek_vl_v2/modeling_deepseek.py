@@ -131,13 +131,13 @@ class DeepseekV2MLP(nn.Module):
         super().__init__()
         self.hidden_size = config.hidden_size if hidden_size is None else hidden_size
         self.intermediate_size = config.intermediate_size if intermediate_size is None else intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
+        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class MoEGate(nn.Module):
@@ -319,7 +319,7 @@ class DeepseekV2Attention(nn.Module):
         self.is_causal = True
 
         if self.q_lora_rank is None:
-            self.q_proj = nn.Linear(self.hidden_size, self.num_heads * self.q_head_dim, bias=False)
+            self.q = nn.Linear(self.hidden_size, self.num_heads * self.q_head_dim, bias=False)
         else:
             self.q_a_proj = nn.Linear(self.hidden_size, config.q_lora_rank, bias=config.attention_bias)
             self.q_a_layernorm = DeepseekV2RMSNorm(config.q_lora_rank)
@@ -331,7 +331,7 @@ class DeepseekV2Attention(nn.Module):
         self.kv_b_proj = nn.Linear(
             config.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
-        self.o_proj = nn.Linear(self.num_heads * self.v_head_dim, self.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.num_heads * self.v_head_dim, self.hidden_size, bias=config.attention_bias)
 
         self.scaling = self.q_head_dim ** (-0.5)
         rope_parameters = config.rope_parameters or {}
@@ -342,7 +342,7 @@ class DeepseekV2Attention(nn.Module):
     def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
         bsz, q_len, _ = hidden_states.shape
         if self.q_lora_rank is None:
-            q = self.q_proj(hidden_states)
+            q = self.q(hidden_states)
         else:
             q = self.q_b_proj(self.q_a_layernorm(self.q_a_proj(hidden_states)))
         q = q.view(bsz, q_len, self.num_heads, self.q_head_dim).transpose(1, 2)
@@ -374,7 +374,7 @@ class DeepseekV2Attention(nn.Module):
             dropout=0.0 if not self.training else self.attention_dropout, scaling=self.scaling, **kwargs,
         )
         attn_output = attn_output.reshape(bsz, q_len, -1).contiguous()
-        return self.o_proj(attn_output), attn_weights
+        return self.out(attn_output), attn_weights
 
 
 class DenseAttention(nn.Module):
@@ -391,15 +391,15 @@ class DenseAttention(nn.Module):
         self.num_key_value_groups = self.num_heads // self.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
-        self.o_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
-        q, k, v = (proj(hidden_states).view(hidden_shape).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj))
+        q, k, v = (proj(hidden_states).view(hidden_shape).transpose(1, 2) for proj in (self.q, self.k, self.v))
         cos, sin = position_embeddings
         cos, sin = cos.unsqueeze(1), sin.unsqueeze(1)
         q, k = q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
@@ -412,7 +412,7 @@ class DenseAttention(nn.Module):
             self, q, k, v, attention_mask,
             dropout=0.0 if not self.training else self.config.attention_dropout, scaling=self.scaling, **kwargs,
         )
-        return self.o_proj(attn_output.reshape(*input_shape, -1).contiguous()), attn_weights
+        return self.out(attn_output.reshape(*input_shape, -1).contiguous()), attn_weights
 
 
 class DeepseekV2DecoderLayer(GradientCheckpointingLayer):
@@ -466,7 +466,7 @@ class DeepseekV2PreTrainedModel(TypedPreTrainedModel):
 class DeepseekV2Model(DeepseekV2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([DeepseekV2DecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = DeepseekV2RotaryEmbedding(config)
@@ -483,7 +483,7 @@ class DeepseekV2Model(DeepseekV2PreTrainedModel):
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         length = inputs_embeds.shape[1]
@@ -513,7 +513,7 @@ class DeepseekV2Model(DeepseekV2PreTrainedModel):
 
 
 class DeepseekV2ForCausalLM(DeepseekV2PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

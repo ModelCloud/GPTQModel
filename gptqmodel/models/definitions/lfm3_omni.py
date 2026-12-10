@@ -46,14 +46,14 @@ class LFM3OmniQModel(LFM3QModel):
                 "out_proj": ("out_proj:1",),
             },
             "self_attn": (
-                "q_proj:0",
+                "q:0",
                 "q_norm:0:!",
-                "k_proj:0",
+                "k:0",
                 "k_norm:0:!",
-                # The package-owned Omni decoder names this consumer gate_proj.
-                "gate_proj:!:nosrc",
-                "v_proj:0:nosrc",
-                "o_proj:1:nosrc",
+                # The package-owned Omni decoder names this consumer gate.
+                "gate:!:nosrc",
+                "v:0:nosrc",
+                "out:1:nosrc",
             ),
             "ffn_norm": ("ffn_norm:!",),
             "post_ffn_norm": ("post_ffn_norm:!:postnorm",),
@@ -86,7 +86,7 @@ class LFM3OmniQModel(LFM3QModel):
     def calibration_device_module_paths(self):
         core_model = self.model.model
         return (
-            "model.language_model.embed_tokens",
+            "model.language_model.token_embedding",
             "model.language_model.rotary_emb",
             "model.language_model.embedding_norm",
             *(f"model.{name}" for name in self._NON_TEXT_MODULES if getattr(core_model, name, None) is not None),

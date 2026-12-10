@@ -72,22 +72,22 @@ class SolarOpen2Config(KimiDeltaConfigMixin, ModelingConfig):
     # Routed experts are a per-expert ModuleList (released checkpoint layout), not fused
     # `gate_up_proj` tensors, so no packed/grouped-GEMM expert plans apply.
     base_model_tp_plan = {
-        "layers.*.self_attn.q_proj": "colwise",
-        "layers.*.self_attn.k_proj": "colwise",
-        "layers.*.self_attn.v_proj": "colwise",
-        "layers.*.self_attn.o_proj": "rowwise",
-        "layers.*.mlp.experts.*.gate_proj": "colwise",
-        "layers.*.mlp.experts.*.up_proj": "colwise",
-        "layers.*.mlp.experts.*.down_proj": "rowwise",
-        "layers.*.mlp.shared_experts.gate_proj": "colwise",
-        "layers.*.mlp.shared_experts.up_proj": "colwise",
-        "layers.*.mlp.shared_experts.down_proj": "rowwise",
-        "layers.*.mlp.gate_proj": "colwise",
-        "layers.*.mlp.up_proj": "colwise",
-        "layers.*.mlp.down_proj": "rowwise",
+        "layers.*.self_attn.q": "colwise",
+        "layers.*.self_attn.k": "colwise",
+        "layers.*.self_attn.v": "colwise",
+        "layers.*.self_attn.out": "rowwise",
+        "layers.*.mlp.experts.*.gate": "colwise",
+        "layers.*.mlp.experts.*.up": "colwise",
+        "layers.*.mlp.experts.*.down": "rowwise",
+        "layers.*.mlp.shared_experts.gate": "colwise",
+        "layers.*.mlp.shared_experts.up": "colwise",
+        "layers.*.mlp.shared_experts.down": "rowwise",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
     }
     base_model_pp_plan = {
-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
         "norm": (["hidden_states"], ["hidden_states"]),
     }

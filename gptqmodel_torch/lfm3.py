@@ -83,5 +83,5 @@ class StandaloneLfm3(_LfmDecoder):
     @staticmethod
     def normalize_checkpoint_index(index):
         return rename_checkpoint_keys(
-            index, lambda name: name.replace(".self_attn.gate_proj.", ".self_attn.g_proj."), "LFM3",
+            index, lambda name: name.replace(".self_attn.gate.", ".self_attn.g_proj."), "LFM3",
         )

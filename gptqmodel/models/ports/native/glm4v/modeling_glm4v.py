@@ -43,8 +43,8 @@ class Glm4vVisionBlock(Glm5NextVisionBlock):
     def __init__(self, config):
         nn.Module.__init__(self)
         width = config.hidden_size
-        self.norm1 = Glm4RMSNorm(width, config.rms_norm_eps)
-        self.norm2 = Glm4RMSNorm(width, config.rms_norm_eps)
+        self.input_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
+        self.post_attention_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
         self.attn = vision.VisionAttention(config, width)
         if not config.attention_bias:
             self.attn.qkv.register_parameter("bias", None)
@@ -52,7 +52,7 @@ class Glm4vVisionBlock(Glm5NextVisionBlock):
         mlp_config = copy.copy(config)
         mlp_config.intermediate_size = config.out_hidden_size
         self.mlp = vision.VisionMLP(mlp_config, width, True)
-        for layer in (self.mlp.gate_proj, self.mlp.up_proj, self.mlp.down_proj):
+        for layer in (self.mlp.gate, self.mlp.up, self.mlp.down):
             layer.register_parameter("bias", None)
 
 
@@ -70,7 +70,7 @@ class Glm4vVisionModel(Glm4vPreTrainedModel):
         self.merger = Glm5NextVisionPatchMerger(config, config.intermediate_size)
         self.post_conv_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
         self.downsample = nn.Conv2d(width, config.out_hidden_size, merge, stride=merge)
-        self.post_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
+        self.post_attention_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
         self.spatial_merge_size = merge
         self.post_init()
 
@@ -85,7 +85,7 @@ class Glm4vVisionModel(Glm4vPreTrainedModel):
         cu, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
         for block in self.blocks:
             x = block(x, cu_seqlens=cu, position_embeddings=rope, max_seqlen=maximum)
-        x = self.post_layernorm(x)
+        x = self.post_attention_layernorm(x)
         x = self.downsample(x.reshape(-1, merge, merge, x.size(-1)).permute(0, 3, 1, 2)).flatten(1)
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=self.merger(x))
 

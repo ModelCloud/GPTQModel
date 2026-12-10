@@ -302,6 +302,24 @@ def _model_index(index, model, *, fp8_block=None):
         from .attention_keys import rename_attention_projection
 
         index = rename_checkpoint_keys(index, lambda name: rename_attention_projection(name, aliases), "attention projection")
+    from .attention_keys import canonicalize_attention_key
+    from .checkpoint_keys import canonicalize_checkpoint_leaf
+
+    def canonical(name):
+        renamed = canonicalize_checkpoint_leaf(canonicalize_attention_key(name))
+        if renamed == name:
+            return name
+        # The dense source names a parameter leaf (`weight`), while a quantized
+        # shell owns packed leaves (`qweight`). Accept the canonical spelling
+        # when its owning module exists in the runtime tree.
+        module_path, _, _ = renamed.rpartition(".")
+        try:
+            model.get_submodule(module_path)
+        except AttributeError:
+            return name
+        return renamed
+
+    index = rename_checkpoint_keys(index, canonical, "canonical vocabulary")
     return index
 
 

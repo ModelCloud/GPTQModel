@@ -152,7 +152,7 @@ class FalconMambaPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {
         "hidden_states": [
             OutputRecorder(FalconMambaBlock, capture_initial_hidden_state=False),
-            OutputRecorder(FalconMambaRMSNorm, layer_name="norm_f", capture_initial_hidden_state=False),
+            OutputRecorder(FalconMambaRMSNorm, layer_name="final_layernorm", capture_initial_hidden_state=False),
         ]
     }
 
@@ -183,7 +183,7 @@ class FalconMambaModel(FalconMambaPreTrainedModel):
         super().__init__(config)
         self.embeddings = nn.Embedding(config.vocab, config.hidden_size)
         self.layers = nn.ModuleList(FalconMambaBlock(config, i) for i in range(config.layers_hidden))
-        self.norm_f = FalconMambaRMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.final_layernorm = FalconMambaRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
 
@@ -204,7 +204,7 @@ class FalconMambaModel(FalconMambaPreTrainedModel):
             cache = DynamicCache(config=self.config)
         for layer in self.layers:
             hidden = layer(hidden, cache=cache, attention_mask=attention_mask)
-        return FalconMambaOutput(last_hidden_state=self.norm_f(hidden.to(self.norm_f.weight.dtype)), cache=cache)
+        return FalconMambaOutput(last_hidden_state=self.final_layernorm(hidden.to(self.final_layernorm.weight.dtype)), cache=cache)
 
 
 class FalconMambaForCausalLM(FalconMambaPreTrainedModel, GenerationMixin):

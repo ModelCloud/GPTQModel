@@ -17,9 +17,9 @@ class XLMDecoderQModel(BaseQModel):
         "#",
         {
             "attentions": ("q_lin:0:in=x", "k_lin:0:in=x", "v_lin:0:in=x", "out_lin:1"),
-            "layer_norm1": ("layer_norm1:!:nosrc",),
+            "input_layernorm": ("input_layernorm:!:nosrc",),
             "ffns": ("lin1:0:nosrc", "lin2:1"),
-            "layer_norm2": ("layer_norm2:!:nosrc",),
+            "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
         },
     ]
     awq_folds = (AWQFoldDeclaration("attentions.v_lin", "attentions.out_lin"),)

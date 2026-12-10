@@ -46,10 +46,10 @@ class Llama4VisionConfig(ModelingConfig):
     """
 
     base_model_tp_plan = {
-        "model.layers.*.self_attn.q_proj": "colwise",
-        "model.layers.*.self_attn.k_proj": "colwise",
-        "model.layers.*.self_attn.v_proj": "colwise",
-        "model.layers.*.self_attn.o_proj": "rowwise",
+        "model.layers.*.self_attn.q": "colwise",
+        "model.layers.*.self_attn.k": "colwise",
+        "model.layers.*.self_attn.v": "colwise",
+        "model.layers.*.self_attn.out": "rowwise",
         "vision_adapter.mlp.fc1": "colwise",
         "vision_adapter.mlp.fc2": "rowwise",
         "patch_embedding.linear": "colwise_gather_output",
@@ -113,19 +113,19 @@ class Llama4TextConfig(ModelingConfig):
     model_type = "llama4_text"
     default_theta = 500000.0
     base_model_tp_plan = {
-        "layers.*.self_attn.q_proj": "colwise",
-        "layers.*.self_attn.k_proj": "colwise",
-        "layers.*.self_attn.v_proj": "colwise",
-        "layers.*.self_attn.o_proj": "rowwise",
-        "layers.*.feed_forward.shared_expert.gate_proj": "colwise",
-        "layers.*.feed_forward.shared_expert.up_proj": "colwise",
-        "layers.*.feed_forward.shared_expert.down_proj": "rowwise",
+        "layers.*.self_attn.q": "colwise",
+        "layers.*.self_attn.k": "colwise",
+        "layers.*.self_attn.v": "colwise",
+        "layers.*.self_attn.out": "rowwise",
+        "layers.*.feed_forward.shared_expert.gate": "colwise",
+        "layers.*.feed_forward.shared_expert.up": "colwise",
+        "layers.*.feed_forward.shared_expert.down": "rowwise",
         "layers.*.feed_forward.experts.gate_up_proj": "packed_rowwise",  # row because not linear
-        "layers.*.feed_forward.experts.down_proj": "colwise",  # col because not linear
+        "layers.*.feed_forward.experts.down": "colwise",  # col because not linear
         "layers.*.feed_forward.experts": "moe_tp_experts",
-        "layers.*.feed_forward.gate_proj": "colwise",
-        "layers.*.feed_forward.up_proj": "colwise",
-        "layers.*.feed_forward.down_proj": "rowwise",
+        "layers.*.feed_forward.gate": "colwise",
+        "layers.*.feed_forward.up": "colwise",
+        "layers.*.feed_forward.down": "rowwise",
     }
     # No `base_model_ep_plan`: the experts take every token pre-scaled by its router score rather than the routing,
     # so there is nothing to dispatch. They shard with the tensor-parallel plan above.

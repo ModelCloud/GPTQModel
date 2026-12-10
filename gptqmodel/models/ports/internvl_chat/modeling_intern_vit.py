@@ -174,8 +174,8 @@ class InternVisionEncoderLayer(GradientCheckpointingLayer):
 
         self.attn = InternAttention(config)
         self.mlp = InternMLP(config)
-        self.norm1 = NORM2FN[self.norm_type](self.embed_dim, eps=config.layer_norm_eps)
-        self.norm2 = NORM2FN[self.norm_type](self.embed_dim, eps=config.layer_norm_eps)
+        self.input_layernorm = NORM2FN[self.norm_type](self.embed_dim, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = NORM2FN[self.norm_type](self.embed_dim, eps=config.layer_norm_eps)
 
         self.ls1 = nn.Parameter(config.initializer_factor * torch.ones(self.embed_dim))
         self.ls2 = nn.Parameter(config.initializer_factor * torch.ones(self.embed_dim))
@@ -190,9 +190,9 @@ class InternVisionEncoderLayer(GradientCheckpointingLayer):
         Args:
             hidden_states (`Tuple[torch.FloatTensor, Optional[torch.FloatTensor]]`): input to the layer of shape `(batch, seq_len, embed_dim)`
         """
-        hidden_states = hidden_states + self.drop_path1(self.attn(self.norm1(hidden_states).to(hidden_states.dtype)) * self.ls1)
+        hidden_states = hidden_states + self.drop_path1(self.attn(self.input_layernorm(hidden_states).to(hidden_states.dtype)) * self.ls1)
 
-        hidden_states = hidden_states + self.drop_path2(self.mlp(self.norm2(hidden_states).to(hidden_states.dtype)) * self.ls2)
+        hidden_states = hidden_states + self.drop_path2(self.mlp(self.post_attention_layernorm(hidden_states).to(hidden_states.dtype)) * self.ls2)
 
         return hidden_states
 

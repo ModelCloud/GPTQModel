@@ -36,23 +36,23 @@ class MiniCPMOQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            # Q/K/V are parallel consumers of `input_layernorm`, and `o_proj`
+            # Q/K/V are parallel consumers of `input_layernorm`, and `out`
             # consumes the attention output. Sequential stages made the norm
             # fold into q only and then q into k. The MLP stages were also
-            # merged, so `down_proj` shared the gate/up GPTQ subset.
+            # merged, so `down` shared the gate/up GPTQ subset.
             # The per-head q/k norms read the q/k outputs, so they precede
             # their projections here (Qwen3 order): AWQ takes the last entry of
-            # the q/k/v stage as the `o_proj` fold source, which must be v_proj.
+            # the q/k/v stage as the `out` fold source, which must be v.
             "self_attn": (
                 "q_norm:!",
-                "q_proj:0:in=x",
+                "q:0:in=x",
                 "k_norm:!",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
-                "o_proj:1",
+                "k:0:in=x",
+                "v:0:in=x",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
     ]
 
@@ -61,7 +61,7 @@ class MiniCPMOQModel(BaseQModel):
     conversation_calibration = True
 
     calibration_device_modules = (
-        "llm.model.embed_tokens",
+        "llm.model.token_embedding",
         "llm.model.rotary_emb",
         "vpm",
         "resampler",

@@ -99,7 +99,7 @@ def _settings(options):
 
 class StandaloneDiffusionGemma(_StandaloneDecoder):
     family = "diffusion_gemma"
-    tied_embedding_key = f"{_DECODER}.embed_tokens.weight"
+    tied_embedding_key = f"{_DECODER}.token_embedding.weight"
     diffusion_processor_inputs = frozenset(_MEDIA_INPUTS)
 
     @classmethod
@@ -154,7 +154,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
             scalar.register_buffer("layer_scalar", torch.ones(1))
         self.model.encoder.language_model.layers = scalars
         decoder = self.model.decoder
-        decoder.embed_tokens = _GemmaEmbedding(settings["vocab"], width)
+        decoder.token_embedding = _GemmaEmbedding(settings["vocab"], width)
         decoder.layers = nn.ModuleList(
             _Layer(packed, dimensions, i, kind, group) for i, (kind, dimensions, _, _) in enumerate(layers)
         )

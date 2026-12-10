@@ -85,7 +85,7 @@ class Qwen2MoeExperts(GatedExpertsForward, nn.Module):
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
 
@@ -147,7 +147,7 @@ class Qwen2MoePreTrainedModel(NativePreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, Qwen2MoeExperts):
             nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            nn.init.normal_(module.down_proj, std=self.config.initializer_range)
+            nn.init.normal_(module.down, std=self.config.initializer_range)
         elif isinstance(module, Qwen2MoeTopKRouter):
             nn.init.normal_(module.weight, std=self.config.initializer_range)
 
@@ -159,7 +159,7 @@ class Qwen2MoeModel(Qwen2MoePreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Qwen2MoeDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen2MoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen2MoeRotaryEmbedding(config)
@@ -174,7 +174,7 @@ class Qwen2MoeModel(Qwen2MoePreTrainedModel):
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds.")
-        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -194,7 +194,7 @@ class Qwen2MoeModel(Qwen2MoePreTrainedModel):
 
 
 class Qwen2MoeForCausalLM(RoutedCausalLMForward, Qwen2MoePreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

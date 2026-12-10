@@ -48,7 +48,7 @@ class _PreNormDecoder(_SourceDecoder):
         self.embedding_scale = math.sqrt(width) if cfg["scale_embedding"] else 1.0
         decoder = nn.Module()
         setattr(self, self.backbone_name, decoder)
-        decoder.embed_tokens = nn.Embedding(cfg["vocab"], width)
+        decoder.token_embedding = nn.Embedding(cfg["vocab"], width)
         self.init_positions(decoder, cfg)
         decoder.layers = nn.ModuleList(
             _SourceLayer(cfg, i, group, ACT2FN[cfg["activation_function"]]) for i in range(cfg["layers_hidden"])
@@ -73,7 +73,7 @@ class StandaloneXGLM(_PreNormDecoder):
     family = "xglm"
     architecture = "XGLMForCausalLM"
     backbone_name = "model"
-    tied_embedding_key = "model.embed_tokens.weight"
+    tied_embedding_key = "model.token_embedding.weight"
 
     def settings(self, config):
         cfg = {
@@ -117,7 +117,7 @@ class StandaloneBioGPT(_PreNormDecoder):
     architecture = "BioGptForCausalLM"
     backbone_name = "biogpt"
     head_name = "output_projection"
-    tied_embedding_key = "biogpt.embed_tokens.weight"
+    tied_embedding_key = "biogpt.token_embedding.weight"
     tied_head_key = "output_projection.weight"
 
     def settings(self, config):

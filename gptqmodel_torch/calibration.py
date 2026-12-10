@@ -193,12 +193,12 @@ def _phase_fits(layer, phase, hidden, run, damp_percent, desc_act):
 
 
 _GROUPS = (
-    ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"),
-    ("self_attn.o_proj",),
-    ("mlp.gate_proj", "mlp.up_proj"),
-    ("mlp.down_proj",),
+    ("self_attn.q", "self_attn.k", "self_attn.v"),
+    ("self_attn.out",),
+    ("mlp.gate", "mlp.up"),
+    ("mlp.down",),
 )
-_GATED_EXPERT_GROUPS = (("gate_proj", "up_proj"), ("down_proj",))
+_GATED_EXPERT_GROUPS = (("gate", "up"), ("down",))
 
 
 @dataclass(frozen=True)
@@ -286,12 +286,12 @@ class CalibrationPlan:
 class _MusicgenPlan(CalibrationPlan):
     def embedding_modules(self, model):
         decoder = model.model.decoder
-        books = tuple(f"model.decoder.embed_tokens.{i}" for i in range(1, len(decoder.embed_tokens)))
+        books = tuple(f"model.decoder.token_embedding.{i}" for i in range(1, len(decoder.token_embedding)))
         return (*books, "model.decoder.embed_positions") if hasattr(decoder, "embed_positions") else books
 
     def layer_groups(self, layer):
-        attention = (_GROUPS[0], ("self_attn.out_proj",))
-        cross = (("encoder_attn.q_proj",), ("encoder_attn.k_proj", "encoder_attn.v_proj"), ("encoder_attn.out_proj",))
+        attention = (_GROUPS[0], ("self_attn.out",))
+        cross = (("encoder_attn.q",), ("encoder_attn.k", "encoder_attn.v"), ("encoder_attn.out",))
         return (*attention, *(cross if hasattr(layer, "encoder_attn") else ()), ("fc1",), ("fc2",))
 
     def prepare_batches(self, data, model, decoder, embedding, encode_media):
@@ -373,10 +373,10 @@ class _RoutedGatedPlan(CalibrationPlan):
 
 class _Gemma4Plan(_RoutedGatedPlan):
     def attention_groups(self, layer):
-        qkv = ("self_attn.q_proj", "self_attn.k_proj")
-        if hasattr(layer.self_attn, "v_proj"):
-            qkv += ("self_attn.v_proj",)
-        return (qkv, ("self_attn.o_proj",))
+        qkv = ("self_attn.q", "self_attn.k")
+        if hasattr(layer.self_attn, "v"):
+            qkv += ("self_attn.v",)
+        return (qkv, ("self_attn.out",))
 
     def replay(self, model, layer, hidden, rotations, mask):
         return layer(hidden, rotations[layer.self_attn.kind], mask, None, {}, None)
@@ -406,7 +406,7 @@ class _NemotronDiffusionPlan(CalibrationPlan):
 class _MiniMax01Plan(_RoutedGatedPlan):
     def attention_groups(self, layer):
         if layer.lightning:
-            return (("self_attn.qkv_proj", "self_attn.output_gate"), ("self_attn.out_proj",))
+            return (("self_attn.qkv", "self_attn.output_gate"), ("self_attn.out",))
         return super().attention_groups(layer)
 
     def replay(self, model, layer, hidden, rotations, mask):
@@ -417,29 +417,29 @@ class _MiniMaxM3Plan(_RoutedGatedPlan):
     def attention_groups(self, layer):
         inputs, output = super().attention_groups(layer)
         if hasattr(layer.self_attn, "indexer"):
-            inputs += ("self_attn.indexer.q_proj", "self_attn.indexer.k_proj")
+            inputs += ("self_attn.indexer.q", "self_attn.indexer.k")
         return inputs, output
 
 
 class _K2HorizonPlan(_RoutedGatedPlan):
     def replay_phases(self, layer):
         attention = layer.self_attn
-        input_group = ["self_attn.q_proj", "self_attn.k_proj"]
-        if hasattr(attention, "v_proj"):
-            input_group.append("self_attn.v_proj")
-        if hasattr(attention, "gate_proj"):
-            input_group.append("self_attn.gate_proj")
+        input_group = ["self_attn.q", "self_attn.k"]
+        if hasattr(attention, "v"):
+            input_group.append("self_attn.v")
+        if hasattr(attention, "gate"):
+            input_group.append("self_attn.gate")
         phases = (_CalibrationPhase((tuple(input_group),)),)
         if hasattr(attention, "v_experts"):
             values = tuple((f"self_attn.v_experts.{i}",) for i in range(len(attention.v_experts)))
             phases += (_CalibrationPhase(values, expert=True),)
-        return (*phases, _CalibrationPhase((("self_attn.o_proj",),)), *super().replay_phases(layer)[2:])
+        return (*phases, _CalibrationPhase((("self_attn.out",),)), *super().replay_phases(layer)[2:])
 
 
 class _KolibriPlan(_RoutedGatedPlan):
     def attention_groups(self, layer):
         first, output = super().attention_groups(layer)
-        return (first if hasattr(layer.self_attn, "k_proj") else first[:1]), output
+        return (first if hasattr(layer.self_attn, "k") else first[:1]), output
 
     def initial_layer_inputs(self, model, hidden):
         return {"state": model.initial_layer_state(hidden)}
@@ -473,7 +473,7 @@ class _RicursivePlan(CalibrationPlan):
             common = common[:2]
         if hasattr(layer.self_attn, "g_proj"):
             common = (*common, "self_attn.g_proj")
-        value_group = (("self_attn.v_proj",),) if separate_value else ()
+        value_group = (("self_attn.v",),) if separate_value else ()
         return (common, *value_group, *self.groups[1:])
 
 
@@ -482,8 +482,8 @@ def _mla_projection_groups(attention, path):
     packed_index = indexer is not None and indexer.pack_projections
     index_key = (f"{path}.indexer.wk",) if packed_index else ()
     index_query = (f"{path}.indexer.wq_b",) if packed_index else ()
-    if hasattr(attention, "q_proj"):
-        query_input, query_expansion = f"{path}.q_proj", ()
+    if hasattr(attention, "q"):
+        query_input, query_expansion = f"{path}.q", ()
     else:
         query_input = f"{path}.q_a_proj"
         query_expansion = ((f"{path}.{attention.query_expansion_name}", *index_query),)
@@ -492,7 +492,7 @@ def _mla_projection_groups(attention, path):
 
 class _MlaPlan(_RoutedGatedPlan):
     def attention_groups(self, layer):
-        if hasattr(layer.self_attn, "k_proj"):
+        if hasattr(layer.self_attn, "k"):
             return super().attention_groups(layer)
         return (*_mla_projection_groups(layer.self_attn, "self_attn"), self.groups[1])
 
@@ -501,13 +501,13 @@ class _RaonPlan(_RoutedGatedPlan):
     def attention_groups(self, layer):
         if layer.is_rda:
             groups = (
-                ("q_proj", "k_proj", "v_proj", "g_proj", "b_proj", "rda_w_proj", "f_a_proj"),
+                ("q", "k", "v", "g_proj", "b_proj", "rda_w_proj", "f_a_proj"),
                 ("f_b_proj",),
             )
         else:
             first = ("q_a_proj", "kv_a_proj_with_mqa")
             groups = ((*first, "g_proj") if layer.self_attn.use_output_gate else first, ("q_b_proj",), ("kv_b_proj",))
-        return tuple(tuple(f"self_attn.{name}" for name in group) for group in (*groups, ("o_proj",)))
+        return tuple(tuple(f"self_attn.{name}" for name in group) for group in (*groups, ("out",)))
 
     def replay_phases(self, layer):
         if layer.is_moe:
@@ -533,8 +533,8 @@ class _LongcatPlan(_RoutedGatedPlan):
         for i, attention in enumerate(layer.self_attn):
             prefix, dense = f"self_attn.{i}", f"mlps.{i}"
             groups = (
-                *_mla_projection_groups(attention, prefix), (f"{prefix}.o_proj",),
-                (f"{dense}.gate_proj", f"{dense}.up_proj"), (f"{dense}.down_proj",),
+                *_mla_projection_groups(attention, prefix), (f"{prefix}.out",),
+                (f"{dense}.gate", f"{dense}.up"), (f"{dense}.down",),
             )
             phases.extend(_CalibrationPhase((group,)) for group in groups)
         return (*phases, *self.expert_phases(layer))
@@ -549,8 +549,8 @@ class _OlmoHybridPlan(CalibrationPlan):
     def layer_groups(self, layer):
         if hasattr(layer, "linear_attn"):
             return (
-                ("linear_attn.q_proj", "linear_attn.k_proj", "linear_attn.v_proj", "linear_attn.g_proj"),
-                ("linear_attn.o_proj",),
+                ("linear_attn.q", "linear_attn.k", "linear_attn.v", "linear_attn.g_proj"),
+                ("linear_attn.out",),
                 *self.groups[2:],
             )
         return self.groups
@@ -639,8 +639,8 @@ class _AgnesPlan(_Qwen35MediaPlan):
         mlp_inputs, output = _GROUPS[2:]
         if layer.mlp.parallel_ffn is None:
             return [*attention, mlp_inputs, output]
-        inputs = (*mlp_inputs, "mlp.parallel_ffn.gate_proj", "mlp.parallel_ffn.up_proj")
-        return [*attention, inputs, output, ("mlp.parallel_ffn.down_proj",)]
+        inputs = (*mlp_inputs, "mlp.parallel_ffn.gate", "mlp.parallel_ffn.up")
+        return [*attention, inputs, output, ("mlp.parallel_ffn.down",)]
 
 
 class _LfmPlan(_HybridPlan):
@@ -655,12 +655,12 @@ class _LfmPlan(_HybridPlan):
 class _ReformerPlan(CalibrationPlan):
     def layer_groups(self, layer):
         attention = layer.attention.self_attention
-        projections = ("query_key", "value") if attention.kind == "lsh" else ("query", "key", "value")
+        projections = ("qk", "v") if attention.kind == "lsh" else ("q", "k", "v")
         return (
             tuple("attention.self_attention." + path for path in projections),
-            ("attention.output.dense",),
-            ("feed_forward.dense.dense",),
-            ("feed_forward.output.dense",),
+            ("attention.output.out",),
+            ("feed_forward.dense.up",),
+            ("feed_forward.output.down",),
         )
 
     def replay(self, model, layer, hidden, positions, mask):
@@ -676,8 +676,8 @@ class _GriffinPlan(_HybridPlan):
         if layer.recurrent:
             operators = (("temporal_block.linear_x", "temporal_block.linear_y"), ("temporal_block.linear_out",))
         else:
-            operators = (("temporal_block.q_proj", "temporal_block.k_proj", "temporal_block.v_proj"), ("temporal_block.o_proj",))
-        return (*operators, ("mlp_block.gate_proj", "mlp_block.up_proj"), ("mlp_block.down_proj",))
+            operators = (("temporal_block.q", "temporal_block.k", "temporal_block.v"), ("temporal_block.out",))
+        return (*operators, ("mlp_block.gate", "mlp_block.up"), ("mlp_block.down",))
 
 
 class _DecisionTrajectoryPlan(CalibrationPlan):
@@ -713,7 +713,7 @@ class _PanguPlan(CalibrationPlan):
         return self.groups
 
     def layer_inputs(self, layer):
-        return ("transformer.wqe", "transformer.ln_f") if layer.top_query else ()
+        return ("transformer.wqe", "transformer.final_layernorm") if layer.top_query else ()
 
     def replay(self, model, layer, hidden, positions, mask):
         return model.run_block(layer, hidden, positions, mask, None)
@@ -725,13 +725,13 @@ _GRANITE_ROUTED = _RoutedGatedPlan(
     routed_path="block_sparse_moe", shared_path="shared_mlp",
     shared_groups=(("input_linear",), ("output_linear",)),
 )
-_TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up_proj",), _GROUPS[3]))
-_FUSED_ATTENTION = (("self_attention.query_key_value",), ("self_attention.dense",))
-_FUSED_MLP = (("mlp.dense_h_to_4h",), ("mlp.dense_4h_to_h",))
-_NEOX = CalibrationPlan((("attention.query_key_value",), ("attention.dense",), *_FUSED_MLP), "gpt_neox.layers")
+_TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up",), _GROUPS[3]))
+_FUSED_ATTENTION = (("self_attention.qkv",), ("self_attention.dense",))
+_FUSED_MLP = (("mlp.up",), ("mlp.down",))
+_NEOX = CalibrationPlan((("attention.qkv",), ("attention.dense",), *_FUSED_MLP), "gpt_neox.layers")
 _NESTED_ATTENTION = (
-    ("attn.attention.q_proj", "attn.attention.k_proj", "attn.attention.v_proj"),
-    ("attn.attention.out_proj",),
+    ("attn.attention.q", "attn.attention.k", "attn.attention.v"),
+    ("attn.attention.out",),
 )
 _GPTJ_MLP = (("mlp.fc_in",), ("mlp.fc_out",))
 _GPT2 = CalibrationPlan(
@@ -755,7 +755,7 @@ _CALIBRATION_PLANS["mage_vl"] = replace(
     _GATED, layers="model.language_model.layers", extra_embeddings=("model.visual",), prepared_media=True,
 )
 _CALIBRATION_PLANS["muse_glimmer"] = CalibrationPlan(
-    ((*_GROUPS[0], "self_attn.gate_proj"), *_GROUPS[1:]), layers="model.language_model.layers",
+    ((*_GROUPS[0], "self_attn.gate"), *_GROUPS[1:]), layers="model.language_model.layers",
     extra_embeddings=("model.vision_tower", "model.vision_adapter", "model.vision_projection"), prepared_media=True,
 )
 _CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
@@ -768,8 +768,8 @@ _CALIBRATION_PLANS["apertus1p5"] = replace(
 _CALIBRATION_PLANS.update(dict.fromkeys(("mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
 _CALIBRATION_PLANS.update(dict.fromkeys(("dbrx", "dbrx_converted"), _RoutedGatedPlan(
     (
-        ("norm_attn_norm.attn.q_proj", "norm_attn_norm.attn.k_proj", "norm_attn_norm.attn.v_proj"),
-        ("norm_attn_norm.attn.out_proj",),
+        ("norm_attn_norm.attn.q", "norm_attn_norm.attn.k", "norm_attn_norm.attn.v"),
+        ("norm_attn_norm.attn.out",),
     ),
     layers="transformer.blocks", routed_path="ffn", expert_path="experts.mlp", expert_groups=(("w1", "v1"), ("w2",)),
 )))
@@ -793,21 +793,21 @@ _CALIBRATION_PLANS["nemotron_labs_diffusion_vlm"] = _NemotronDiffusionPlan(
     extra_embeddings=("model.vision_tower", "model.multi_modal_projector"), prepared_media=True,
 )
 _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
-    (("attention.query_key_value",), ("attention.dense",), *_GROUPS[2:]), shared_path="mlp.shared_experts",
+    (("attention.qkv",), ("attention.out",), *_GROUPS[2:]), shared_path="mlp.shared_experts",
 )
 _CALIBRATION_PLANS["moshi"] = CalibrationPlan(
     (
-        ("self_attn.q_proj.linear", "self_attn.k_proj.linear", "self_attn.v_proj.linear"),
-        ("self_attn.o_proj.linear",), ("mlp.fc1",), ("mlp.fc2",),
+        ("self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear"),
+        ("self_attn.out.linear",), ("mlp.fc1",), ("mlp.fc2",),
     ),
     prepared_media=True,
 )
 _CALIBRATION_PLANS.update(dict.fromkeys(
     ("musicgen_decoder", "musicgen_melody_decoder"), _MusicgenPlan(layers="model.decoder.layers"),
 ))
-_CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.qkv_proj",), *_GROUPS[1:]))
+_CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.qkv",), *_GROUPS[1:]))
 _CALIBRATION_PLANS["raon1_mini"] = _RaonPlan(routed_path="moe", shared_path="moe.shared_experts")
-_CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.qkv",), ("self_attn.out_proj",), *_GROUPS[2:]))
+_CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.qkv",), ("self_attn.out",), *_GROUPS[2:]))
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
 _QWEN_HYBRID = _QwenHybridPlan(shared_path="mlp.shared_expert")
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text"), _QWEN_HYBRID))
@@ -837,11 +837,11 @@ _CALIBRATION_PLANS["minicpmv4_6"] = replace(
     extra_embeddings=("model.vision_tower", "model.merger"), prepared_media=True,
 )
 _CALIBRATION_PLANS["inkling_text"] = _InklingPlan(
-    ((*_GROUPS[0], "self_attn.r_proj"), *_GROUPS[1:]), extra_embeddings=("model.embed_tokens.embed_norm",),
+    ((*_GROUPS[0], "self_attn.r_proj"), *_GROUPS[1:]), extra_embeddings=("model.token_embedding.embed_norm",),
 )
 _CALIBRATION_PLANS["inkling_mm_model"] = replace(
     _CALIBRATION_PLANS["inkling_text"], layers="model.language_model.layers",
-    extra_embeddings=("model.language_model.embed_tokens.embed_norm",),
+    extra_embeddings=("model.language_model.token_embedding.embed_norm",),
 )
 _CALIBRATION_PLANS["llava_onevision1_5"] = replace(
     _CALIBRATION_PLANS["qwen3"], layers="model.language_model.layers", extra_embeddings=("model.visual",),
@@ -890,10 +890,10 @@ _CALIBRATION_PLANS.update({
     "k2_horizon": _K2HorizonPlan(shared_path="mlp.shared_experts"),
     "baichuan": CalibrationPlan((("self_attn.W_pack",), *_GROUPS[1:])),
     "bloom": CalibrationPlan(
-        _FALCON.groups, _FALCON.layers, ("transformer.word_embeddings_layernorm",),
+        _FALCON.groups, _FALCON.layers, ("transformer.token_embedding_layernorm",),
     ),
     "codegen": CalibrationPlan(
-        (("attn.qkv_proj",), ("attn.out_proj",), *_GPTJ_MLP),
+        (("attn.qkv",), ("attn.out",), *_GPTJ_MLP),
         "transformer.h",
     ),
     "ctrl": CalibrationPlan((
@@ -906,34 +906,34 @@ _CALIBRATION_PLANS.update({
     ),
     "gpt_neo": CalibrationPlan((*_NESTED_ATTENTION, *_GPT2.groups[2:]), _GPT2.layers, _GPT2.extra_embeddings),
     "gpt_pangu": _PanguPlan(
-        (("attn.q_proj", "attn.k_proj", "attn.v_proj"), *_GPT2.groups[1:]), _GPT2.layers, _GPT2.extra_embeddings,
+        (("attn.q", "attn.k", "attn.v"), *_GPT2.groups[1:]), _GPT2.layers, _GPT2.extra_embeddings,
     ),
     "gpt_neox": _NEOX,
     "gpt_neox_japanese": CalibrationPlan(_NEOX.groups, "gpt_neox_japanese.layers"),
     "gptj": CalibrationPlan(
-        (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.out_proj",), *_GPTJ_MLP),
+        (("attn.q", "attn.k", "attn.v"), ("attn.out",), *_GPTJ_MLP),
         "transformer.h",
     ),
     "minicpm5_moe": _RoutedGatedPlan(
-        (("self_attn.q_gate_proj", "self_attn.k_proj", "self_attn.v_proj"), *_GROUPS[1:]),
+        (("self_attn.q_gate_proj", "self_attn.k", "self_attn.v"), *_GROUPS[1:]),
         shared_path="mlp.shared_experts",
     ),
-    "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out_proj",), ("ffn.up_proj",), ("ffn.down_proj",)), "transformer.blocks"),
+    "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out",), ("ffn.up",), ("ffn.down",)), "transformer.blocks"),
     "mellum": _MellumPlan(),
     "lara_mini": _GatedDeltaPlan(shared_path="mlp.shared_expert"),
     "olmo_hybrid": _OlmoHybridPlan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
-        (("attn.q_proj", "attn.k_proj", "attn.v_proj"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),
+        (("attn.q", "attn.k", "attn.v"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),
         extra_embeddings=("model.embeddings.norm",),
     ),
     "openai-gpt": CalibrationPlan(_GPT2.groups, _GPT2.layers, ("transformer.positions_embed",)),
     "opt": CalibrationPlan(
-        (_GROUPS[0], ("self_attn.out_proj",), ("fc1",), ("fc2",)),
+        (_GROUPS[0], ("self_attn.out",), ("fc1",), ("fc2",)),
         "model.decoder.layers", ("model.decoder.project_in", "model.decoder.embed_positions"),
     ),
-    "persimmon": CalibrationPlan((("self_attn.query_key_value",), ("self_attn.dense",), *_FUSED_MLP)),
-    "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.dense",), ("mlp.fc2",))),
+    "persimmon": CalibrationPlan((("self_attn.qkv",), ("self_attn.out",), *_FUSED_MLP)),
+    "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.out",), ("mlp.fc2",))),
     "internlm2": CalibrationPlan((("attention.wqkv",), ("attention.wo",), ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))),
     "jetmoe": _JetMoePlan(),
     "phi3": CalibrationPlan((("self_attn.qkv",), *_GROUPS[1:])),
@@ -941,8 +941,8 @@ _CALIBRATION_PLANS.update({
     "ricursive": _RicursivePlan(),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
     "telechat": CalibrationPlan(
-        (("self_attention.query", "self_attention.key_value"), ("self_attention.dense",), *_GROUPS[2:]),
-        "transformer.h", ("transformer.word_embeddings_layernorm",),
+        (("self_attention.q", "self_attention.kv"), ("self_attention.out",), *_GROUPS[2:]),
+        "transformer.h", ("transformer.token_embedding_layernorm",),
     ),
 })
 
@@ -1015,7 +1015,7 @@ def calibrated_decoder_tensors(
     """Yield packed decoder weights after sequential GPTQ calibration on unpadded rows."""
     decoder = getattr(model, "calibration_decoder", model)
     embedding_key = getattr(model, "calibration_embedding_key", None) or getattr(
-        model, "tied_embedding_key", "model.embed_tokens.weight",
+        model, "tied_embedding_key", "model.token_embedding.weight",
     )
     embed = index.refs.get(embedding_key) or index.refs[getattr(model, "tied_head_key", "lm_head.weight")]
     embedding = embed.load()

@@ -138,7 +138,7 @@ class Qwen4QModel(_PlainQwen4AWQ, BaseQModel):
         "model", "language_model", "layers", "#",
         {
             **_ATTENTION_BLOCKS,
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 

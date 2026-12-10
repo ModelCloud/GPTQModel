@@ -46,7 +46,7 @@ class FuyuModel(LlamaPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.language_model.embed_tokens
+        return self.language_model.token_embedding
 
     def get_image_features(self, pixel_values, **kwargs):
         projected = self.vision_embed_tokens(pixel_values.to(self.vision_embed_tokens.weight))
@@ -80,7 +80,7 @@ class FuyuModel(LlamaPreTrainedModel):
 class FuyuForCausalLM(LlamaPreTrainedModel, GenerationMixin):
     config_class = FuyuConfig
     _no_split_modules = PersimmonModel._no_split_modules
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

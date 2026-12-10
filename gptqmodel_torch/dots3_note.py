@@ -107,7 +107,7 @@ class _Dots3TextAttention(_IndexedAttention):
 
     def project_context(self, x, context):
         gated = context * self.g_proj(x).sigmoid().unsqueeze(-1)
-        return self.o_proj(gated.flatten(2))
+        return self.out(gated.flatten(2))
 
 
 class _Dots3TextMoE(_RoutedMLP):
@@ -219,7 +219,7 @@ class StandaloneDots3NoteText(_GroupedExpertDecoder):
 
 
 def _composite_key(name):
-    text_owners = ("model.layers.", "model.embed_tokens.", "model.norm.")
+    text_owners = ("model.layers.", "model.token_embedding.", "model.norm.")
     if name.startswith(text_owners):
         return name.replace("model.", "model.language_model.", 1)
     if name.startswith("vision_encoder."):
@@ -228,10 +228,10 @@ def _composite_key(name):
             name = "merger." + name.removeprefix("adapter.")
         name = (
             name.replace("post_trunk_norm.", "norm.")
-            .replace(".norm_1.", ".norm1.").replace(".norm_2.", ".norm2.")
+            .replace(".norm_1.", ".input_layernorm.").replace(".norm_2.", ".post_attention_layernorm.")
             .replace(".mlp.gate_weight", ".mlp.gate.weight").replace(".mlp.router_bias", ".mlp.e_score_correction_bias")
         )
-        names = {"1": "gate_proj", "2": "down_proj", "3": "up_proj"}
+        names = {"1": "gate", "2": "down", "3": "up"}
         name = re.sub(r"(\.mlp(?:\.experts\.\d+)?)\.fc([123])\.", lambda m: f"{m[1]}.{names[m[2]]}.", name)
         return "model.vision_tower." + name
     speech = "audio_encoder.dots_encoder.speech_encoder."
@@ -241,10 +241,10 @@ def _composite_key(name):
             name = "conv_stem." + name
         name = re.sub(r"^conv2d([123])\.", lambda m: f"conv_stem.convs.{int(m[1]) - 1}.", name)
         name = (
-            name.replace(".fc1.", ".mlp.gate_up_proj.").replace(".fc2.", ".mlp.down_proj.")
-            .replace(".self_attn.out_proj.", ".self_attn.o_proj.")
+            name.replace(".fc1.", ".mlp.gate_up_proj.").replace(".fc2.", ".mlp.down.")
+            .replace(".self_attn.out.", ".self_attn.out.")
             .replace(".self_attn_layer_norm.", ".input_layernorm.")
-            .replace(".final_layer_norm.", ".post_attention_layernorm.")
+            .replace(".final_layernorm.", ".post_attention_layernorm.")
         )
         return "model.audio_tower." + name
     adapter = "audio_encoder.audio_adapter.proj."
@@ -310,7 +310,7 @@ class StandaloneDots3Note(_ImageTokenDecoder):
             equivalent = blocks[next(iter(vision_banks))].mlp
             expert = equivalent.experts[0]
             index = normalize_expert_index(
-                index, 0, expert.gate_proj.in_features, expert.gate_proj.out_features, self.family,
+                index, 0, expert.gate.in_features, expert.gate.out_features, self.family,
                 layers="model.vision_tower.blocks", count_by_layer=vision_banks,
             )
         return index

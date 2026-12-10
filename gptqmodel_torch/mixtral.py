@@ -134,11 +134,11 @@ def normalize_expert_index(
             raise ValueError(f"Conflicting {family} checkpoint aliases for {name}")
         refs[name] = ref
 
-    up_name = "gate_up_proj" if gated else "up_proj"
+    up_name = "gate_up_proj" if gated else "up"
     bank_path = f"{module}.experts" if module else "experts"
     bank_pattern = re.compile(
         rf"(?P<prefix>{re.escape(layers)}\.(?P<layer>\d+)\.{re.escape(bank_path)})"
-        rf"\.(?P<projection>{up_name}|down_proj)"
+        rf"\.(?P<projection>{up_name}|down)"
     )
     for source, ref in index.refs.items():
         name = source
@@ -148,7 +148,7 @@ def normalize_expert_index(
                 name = name.replace(".mlp.gate.", ".mlp.router.")
             name = re.sub(
                 r"(\.mlp\.experts\.\d+)\.w([123])\.",
-                lambda match: match[1] + "." + {"1": "gate_proj", "2": "down_proj", "3": "up_proj"}[match[2]] + ".",
+                lambda match: match[1] + "." + {"1": "gate", "2": "down", "3": "up"}[match[2]] + ".",
                 name,
             )
         bank = bank_pattern.fullmatch(name)
@@ -156,11 +156,11 @@ def normalize_expert_index(
             insert(name, ref)
             continue
         projection = bank["projection"]
-        parts = ("gate_proj", "up_proj") if projection == "gate_up_proj" else (projection,)
+        parts = ("gate", "up") if projection == "gate_up_proj" else (projection,)
         layer = int(bank["layer"])
         layer_inner = inner if inner_by_layer is None else inner_by_layer.get(layer, inner)
         layer_count = count if count_by_layer is None else count_by_layer.get(layer, count)
-        rows, columns = (width, layer_inner) if projection == "down_proj" else (layer_inner, width)
+        rows, columns = (width, layer_inner) if projection == "down" else (layer_inner, width)
         matrix = (columns, len(parts) * rows) if transposed else (len(parts) * rows, columns)
         scaled = fp8_block is not None and not transposed and ref.dtype == torch.float8_e4m3fn
         if not layer_count or ref.shape != (layer_count, *matrix) or (ref.dtype not in _FLOAT_TYPES and not scaled):

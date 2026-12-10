@@ -46,14 +46,14 @@ class CodeGenAttention(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attn_pdrop
         self.rotary_dim = config.rotary_dim
-        self.out_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
+        self.out = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
         self.resid_dropout = nn.Dropout(config.resid_pdrop)
         self.mp_num = 4
-        self.qkv_proj = nn.Linear(self.embed_dim, 3 * self.embed_dim, bias=False)
+        self.qkv = nn.Linear(self.embed_dim, 3 * self.embed_dim, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         batch, length, width = hidden_states.shape
-        packed = self.qkv_proj(hidden_states).reshape(batch, length, self.mp_num, -1)
+        packed = self.qkv(hidden_states).reshape(batch, length, self.mp_num, -1)
         shard_parts = packed.chunk(3, dim=-1)
         query, value, key = [
             part.reshape(batch, length, self.num_attention_heads, self.head_dim) for part in shard_parts
@@ -79,7 +79,7 @@ class CodeGenAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.resid_dropout(self.out_proj(context.reshape(batch, length, width))), weights
+        return self.resid_dropout(self.out(context.reshape(batch, length, width))), weights
 
 
 class CodeGenMLP(nn.Module):
@@ -97,7 +97,7 @@ class CodeGenMLP(nn.Module):
 class CodeGenBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.ln_1 = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
+        self.input_layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
         self.attn = CodeGenAttention(config, layer_idx)
         self.mlp = CodeGenMLP(config.n_inner or 4 * config.n_embd, config)
 
@@ -129,25 +129,25 @@ class CodeGenModel(CodeGenPreTrainedModel):
         super().__init__(config)
         self.vocab_size = config.vocab
         self.embed_dim = config.n_embd
-        self.wte = nn.Embedding(self.vocab_size, self.embed_dim)
+        self.token_embedding = nn.Embedding(self.vocab_size, self.embed_dim)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList(CodeGenBlock(config, i) for i in range(config.layers_hidden))
-        self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
+        self.final_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
         self.rotary_emb = CodeGenRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.wte
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.wte = value
+        self.token_embedding = value
 
     forward = GPTJModel.forward
 
 
 class CodeGenForCausalLM(CodeGenPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
 

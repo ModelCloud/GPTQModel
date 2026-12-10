@@ -20,12 +20,12 @@ class ErgoQModel(BaseQModel):
             "input_layernorm:!": (), "post_attention_layernorm:!": (),
             "pre_feedforward_layernorm:!": (), "post_feedforward_layernorm:!": (),
             "attention_residual_gate:!": (), "feedforward_residual_gate:!": (),
-            "self_attn": ("qkv_proj:0", "q_norm:!", "k_norm:!", "o_proj:1"),
+            "self_attn": ("qkv:0", "q_norm:!", "k_norm:!", "out:1"),
             "mlp": {
-                "": ("up_proj:0", "down_proj:1"),
+                "": ("up:0", "down:1"),
                 "gate": ("linear:!", "e_score_correction_bias:!"),
-                "experts": ("up_proj:!", "down_proj:!", "up_proj_scale:!", "down_proj_scale:!", "post_expert_norm:!"),
-                "shared_experts": ("up_proj:0", "down_proj:1", "norm:!"),
+                "experts": ("up:!", "down:!", "up_proj_scale:!", "down_proj_scale:!", "post_expert_norm:!"),
+                "shared_experts": ("up:0", "down:1", "norm:!"),
             },
         },
     ]

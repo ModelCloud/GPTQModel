@@ -52,8 +52,8 @@ class Qwen4ExpQModel(BaseQModel):
 
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
-    # GQA makes o_proj shape-incompatible with the Q/K/V AWQ scale group.
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    # GQA makes out shape-incompatible with the Q/K/V AWQ scale group.
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     # Only unmarked entries are quantized. PLE and the hyper-connection
     # transforms stay dense on purpose, so they carry `:!` instead of being
@@ -73,17 +73,17 @@ class Qwen4ExpQModel(BaseQModel):
             "attn_hyper_connection:!": (),
             "self_attn": (
                 "indexer.index_qk_proj:!",
-                "indexer.q_layernorm:!",
-                "indexer.k_layernorm:!",
-                "q_proj:0",
+                "indexer.q_norm:!",
+                "indexer.k_norm:!",
+                "q:0",
                 "q_norm:!",
-                "k_proj:0",
+                "k:0",
                 "k_norm:!",
-                "v_proj:0",
+                "v:0",
                 # The hyper-connection `attn_hyper_connection` mixes the
-                # residual through a gated low-rank transform; `o_proj`'s
+                # residual through a gated low-rank transform; `out`'s
                 # output is not the MLP input, so it may not be a fold source.
-                "o_proj:1:nosrc",
+                "out:1:nosrc",
             ),
             "linear_attn": (
                 "conv1d:!",
@@ -102,10 +102,10 @@ class Qwen4ExpQModel(BaseQModel):
             "mlp_hyper_connection:!": (),
             "mlp:moe": {
                 # Keep shared experts separate so placeholder expansion does not duplicate them.
-                "shared_expert": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_expert": ("gate:0", "up:0", "down:1"),
                 "gate": ("gate:!",),
                 "experts:0": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
                 "shared_expert_gate": ("shared_expert_gate:!",),
             },

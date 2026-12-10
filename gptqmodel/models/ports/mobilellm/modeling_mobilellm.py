@@ -127,9 +127,9 @@ class MobileLLMMLP(LlamaMLP):
         parts = self.config.pretraining_tp
         if parts <= 1:
             return super().forward(x)
-        gate = _column_sliced(x, self.gate_proj.weight, parts)
-        up = _column_sliced(x, self.up_proj.weight, parts)
-        return _row_sliced(self.act_fn(gate) * up, self.down_proj.weight, parts)
+        gate = _column_sliced(x, self.gate.weight, parts)
+        up = _column_sliced(x, self.up.weight, parts)
+        return _row_sliced(self.act_fn(gate) * up, self.down.weight, parts)
 
 
 class MobileLLMAttention(LlamaAttention):
@@ -154,9 +154,9 @@ class MobileLLMAttention(LlamaAttention):
         def project(module):
             return _column_sliced(hidden_states, module.weight, parts) if sliced else module(hidden_states)
 
-        query_states = project(self.q_proj).view(hidden_shape).transpose(1, 2)
-        key_states = project(self.k_proj).view(hidden_shape).transpose(1, 2)
-        value_states = project(self.v_proj).view(hidden_shape).transpose(1, 2)
+        query_states = project(self.q).view(hidden_shape).transpose(1, 2)
+        key_states = project(self.k).view(hidden_shape).transpose(1, 2)
+        value_states = project(self.v).view(hidden_shape).transpose(1, 2)
 
         cos, sin = self.rotary_emb(value_states, position_ids)
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
@@ -180,9 +180,9 @@ class MobileLLMAttention(LlamaAttention):
         )
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()
         if sliced:
-            attn_output = _row_sliced(attn_output, self.o_proj.weight, parts)
+            attn_output = _row_sliced(attn_output, self.out.weight, parts)
         else:
-            attn_output = self.o_proj(attn_output)
+            attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
 
@@ -280,7 +280,7 @@ class MobileLLMModel(MobileLLMPreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [MobileLLMDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
@@ -322,7 +322,7 @@ class MobileLLMModel(MobileLLMPreTrainedModel):
         self._validate_cache(cache)
 
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         batch, length = inputs_embeds.shape[:2]
         past_length = cache.get_seq_length() if cache is not None else 0
         if attention_mask is not None and (
@@ -368,7 +368,7 @@ class MobileLLMModel(MobileLLMPreTrainedModel):
 
 
 class MobileLLMForCausalLM(MobileLLMPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: MobileLLMConfig):
         super().__init__(config)
@@ -387,11 +387,11 @@ class MobileLLMForCausalLM(MobileLLMPreTrainedModel, GenerationMixin):
         return False
 
     def get_output_embeddings(self):
-        return self.model.embed_tokens if self.config.share_embedding else self.lm_head
+        return self.model.token_embedding if self.config.share_embedding else self.lm_head
 
     def set_output_embeddings(self, new_embeddings):
         if self.config.share_embedding:
-            self.model.embed_tokens = new_embeddings
+            self.model.token_embedding = new_embeddings
         else:
             self.lm_head = new_embeddings
 
@@ -400,7 +400,7 @@ class MobileLLMForCausalLM(MobileLLMPreTrainedModel, GenerationMixin):
         if parts > 1:
             return _column_sliced(hidden_states, self.get_output_embeddings().weight, parts).float()
         if self.config.share_embedding:
-            return F.linear(hidden_states, self.model.embed_tokens.weight).float()
+            return F.linear(hidden_states, self.model.token_embedding.weight).float()
         return self.lm_head(hidden_states).float()
 
     @can_return_tuple

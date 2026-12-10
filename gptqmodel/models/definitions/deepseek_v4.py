@@ -84,9 +84,9 @@ def _patch_deepseek_v4_compressor_projections(model) -> None:
     # Its compressor still supplies FP16 activations and expects FP16 KV.
     projections = (
         "self_attn.compressor.kv_proj",
-        "self_attn.compressor.gate_proj",
+        "self_attn.compressor.gate",
         "self_attn.compressor.indexer.kv_proj",
-        "self_attn.compressor.indexer.gate_proj",
+        "self_attn.compressor.indexer.gate",
         "self_attn.compressor.indexer.scorer.weights_proj",
     )
     for name, module in model.named_modules():
@@ -243,13 +243,13 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
                 "compressor:!",
                 "compressor.kv_norm:!",
                 "compressor.kv_proj:!",
-                "compressor.gate_proj:!",
+                "compressor.gate:!",
                 "compressor.indexer:!",
                 "compressor.indexer.kv_norm:!",
                 "compressor.indexer.kv_proj:!",
                 # Reads the q latent; q_lora_rank may equal hidden_size too.
                 "compressor.indexer.q_b_proj:!:noconsumer",
-                "compressor.indexer.gate_proj:!",
+                "compressor.indexer.gate:!",
                 "compressor.indexer.scorer.weights_proj:!",
             ),
             "ffn_hc:!": ("input_norm:!",),
@@ -257,9 +257,9 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
             "mlp:moe": {
                 "gate": ("gate:!", "e_score_correction_bias:!", "tid2eid:!"),
                 "experts": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_experts": ("gate:0", "up:0", "down:1"),
             },
         },
     ]
@@ -271,9 +271,9 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
         """Resolve packed runtime experts to exact V4 checkpoint prefixes."""
 
         projection_alias = {
-            "gate_proj": "w1",
-            "up_proj": "w3",
-            "down_proj": "w2",
+            "gate": "w1",
+            "up": "w3",
+            "down": "w2",
         }
         parts = runtime_prefix.split(".")
         if (

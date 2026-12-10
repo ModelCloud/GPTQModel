@@ -20,9 +20,9 @@ _LAYER_MODULES = {
     "input_layernorm": ("input_layernorm:!",),
     "self_attn": (
         # Linear-attention (Kimi Delta Attention) projections.
-        "q_proj:0:in=x",
-        "k_proj:0:in=x",
-        "v_proj:0:in=x",
+        "q:0:in=x",
+        "k:0:in=x",
+        "v:0:in=x",
         "b_proj:0:in=x",
         "g_a_proj:0:in=x",
         "g_b_proj:1:in=g_a",
@@ -36,19 +36,19 @@ _LAYER_MODULES = {
         "q_b_proj:1:in=q_a",
         "kv_a_proj_with_mqa:0:in=x",
         "kv_b_proj:1:in=kv_a",
-        # `o_proj` consumes the gated KDA/MLA output built from `g_b_proj`
+        # `out` consumes the gated KDA/MLA output built from `g_b_proj`
         # (linear attention) or `kv_b_proj` (full attention), so it cannot share
         # their subset.
-        "o_proj:2",
+        "out:2",
     ),
     "post_attention_layernorm": ("post_attention_layernorm:!",),
     "mlp:moe:?": {
-        "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+        "": ("gate:0", "up:0", "down:1"),
         "gate": ("gate:!",),
         "experts": {
-            "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "#": ("gate:0", "up:0", "down:1"),
         },
-        "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+        "shared_experts": ("gate:0", "up:0", "down:1"),
     },
 }
 

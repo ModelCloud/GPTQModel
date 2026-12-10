@@ -21,7 +21,7 @@ class _MoonV2Block(nn.Module):
         self.heads = heads
         self.head_dim = query_width // heads
         self.norm0 = nn.RMSNorm(width)
-        self.norm1 = nn.RMSNorm(width)
+        self.input_layernorm = nn.RMSNorm(width)
         self.wqkv = nn.Linear(width, 3 * query_width, bias=False)
         self.wo = nn.Linear(query_width, width, bias=False)
         self.mlp = nn.Module()
@@ -34,7 +34,7 @@ class _MoonV2Block(nn.Module):
         q, k = (rotate_pairs(value.float(), sin, cos).to(v.dtype) for value in (q, k))
         features = _segmented_vision_attention(q, k, v, lengths)
         tokens = tokens + self.wo(features.flatten(1))
-        return tokens + self.mlp.fc1(F.gelu(self.mlp.fc0(self.norm1(tokens)), approximate="tanh"))
+        return tokens + self.mlp.fc1(F.gelu(self.mlp.fc0(self.input_layernorm(tokens)), approximate="tanh"))
 
 
 class MoonViTV2(nn.Module):

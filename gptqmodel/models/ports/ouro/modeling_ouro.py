@@ -85,10 +85,10 @@ class OuroAttention(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         self.sliding_window = config.sliding_window if config.layer_types[layer_idx] == "sliding_attention" else None
-        self.q_proj = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(
         self,
@@ -101,9 +101,9 @@ class OuroAttention(nn.Module):
     ):
         input_shape = hidden_states.shape[:-1]
         shape = (*input_shape, -1, self.head_dim)
-        q = self.q_proj(hidden_states).view(shape).transpose(1, 2)
-        k = self.k_proj(hidden_states).view(shape).transpose(1, 2)
-        v = self.v_proj(hidden_states).view(shape).transpose(1, 2)
+        q = self.q(hidden_states).view(shape).transpose(1, 2)
+        k = self.k(hidden_states).view(shape).transpose(1, 2)
+        v = self.v(hidden_states).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if past_key_values is not None:
             k, v = past_key_values.update(k, v, current_ut * self.config.layers_hidden + self.layer_idx)
@@ -122,7 +122,7 @@ class OuroAttention(nn.Module):
             sliding_window=self.sliding_window,
             **kwargs,
         )
-        return self.o_proj(result.reshape(*input_shape, -1).contiguous()), weights
+        return self.out(result.reshape(*input_shape, -1).contiguous()), weights
 
 
 class OuroDecoderLayer(GradientCheckpointingLayer):
@@ -159,7 +159,7 @@ class OuroPreTrainedModel(TypedPreTrainedModel):
 class OuroModel(OuroPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([OuroDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = Qwen2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen2RotaryEmbedding(config)
@@ -184,7 +184,7 @@ class OuroModel(OuroPreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if cache is not None and not is_dispatch_cache(cache) and (
             not isinstance(cache, DynamicCache)
             or cache.offloading
@@ -247,7 +247,7 @@ class OuroModel(OuroPreTrainedModel):
 
 
 class OuroForCausalLM(OuroPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

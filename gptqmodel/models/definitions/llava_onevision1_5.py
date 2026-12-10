@@ -24,20 +24,20 @@ class LlavaOnevision15QModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!:norm",),
             "self_attn": (
-                "q_proj:0:q:in=x",
-                "k_proj:0:k:in=x",
-                "v_proj:0:v:in=x",
-                "o_proj:1:o",
+                "q:0:q:in=x",
+                "k:0:k:in=x",
+                "v:0:v:in=x",
+                "out:1:o",
                 "q_norm:!",
                 "k_norm:!",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
-            "mlp": ("gate_proj:0:gate:in=x", "up_proj:0:up:in=x", "down_proj:1:down"),
+            "mlp": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
         },
     ]
 
     def calibration_device_module_paths(self):
-        return ("model.visual", "model.language_model.embed_tokens", "model.language_model.rotary_emb")
+        return ("model.visual", "model.language_model.token_embedding", "model.language_model.rotary_emb")
 
     def awq_fold_declarations(self, layer):
         # Plain AWQ until scale searches have been qualified on multimodal calibration.

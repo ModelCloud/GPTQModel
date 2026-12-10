@@ -161,16 +161,16 @@ class K2HorizonQModel(BaseQModel):
                 # input_layernorm, so neither is a fold source (`postnorm`).
                 "q_norm": ("q_norm:!:postnorm",),
                 "k_norm": ("k_norm:!:postnorm",),
-                # Dense layers own v_proj; MoVA layers own routed value experts.
+                # Dense layers own v; MoVA layers own routed value experts.
                 # Strict=False allows both branches. The SiLU/softplus attention
                 # gate is not a valid linear source for scale folding, and
-                # o_proj reads the gated attention output, not v_proj's.
+                # out reads the gated attention output, not v's.
                 "": (
-                    "q_proj:0",
-                    "k_proj:0",
-                    "v_proj:0:nosrc",
-                    "gate_proj:0:nosrc",
-                    "o_proj:1",
+                    "q:0",
+                    "k:0",
+                    "v:0:nosrc",
+                    "gate:0:nosrc",
+                    "out:1",
                 ),
                 "v_router": ("v_router:!",),
                 "v_experts": {
@@ -183,12 +183,12 @@ class K2HorizonQModel(BaseQModel):
             "mlp:moe": {
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_experts": ("gate:0", "up:0", "down:1"),
                 # Dense fallback used by K2-Horizon's first layers and the
                 # standalone 0.9B dense checkpoint.
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
             },
         },
     ]

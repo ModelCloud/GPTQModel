@@ -85,7 +85,7 @@ class Idefics2VisionTransformer(Idefics2PreTrainedModel):
         super().__init__(config)
         self.embeddings = self.embeddings_type(config)
         self.encoder = self.encoder_type(config)
-        self.post_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -104,19 +104,19 @@ class Idefics2VisionTransformer(Idefics2PreTrainedModel):
         embeds = self.embeddings(pixel_values, patch_attention_mask)
         mask = create_bidirectional_mask(self.config, embeds, patch_attention_mask.flatten(1))
         features = self.encoder(embeds, mask, **kwargs)
-        return BaseModelOutputWithPooling(last_hidden_state=self.post_layernorm(features.last_hidden_state))
+        return BaseModelOutputWithPooling(last_hidden_state=self.post_attention_layernorm(features.last_hidden_state))
 
 
 class Idefics2MLP(nn.Module):
     def __init__(self, hidden_size, intermediate_size, output_size, hidden_act):
         super().__init__()
-        self.gate_proj = nn.Linear(hidden_size, intermediate_size, bias=False)
-        self.up_proj = nn.Linear(hidden_size, intermediate_size, bias=False)
-        self.down_proj = nn.Linear(intermediate_size, output_size, bias=False)
+        self.gate = nn.Linear(hidden_size, intermediate_size, bias=False)
+        self.up = nn.Linear(hidden_size, intermediate_size, bias=False)
+        self.down = nn.Linear(intermediate_size, output_size, bias=False)
         self.act_fn = ACT2FN[hidden_act]
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class Idefics2PerceiverAttention(nn.Module):
@@ -129,10 +129,10 @@ class Idefics2PerceiverAttention(nn.Module):
         self.is_causal = False
         qwidth = self.head_dim * config.resampler_n_heads
         kvwidth = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, qwidth, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, kvwidth, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, kvwidth, bias=False)
-        self.o_proj = nn.Linear(qwidth, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, qwidth, bias=False)
+        self.k = nn.Linear(config.hidden_size, kvwidth, bias=False)
+        self.v = nn.Linear(config.hidden_size, kvwidth, bias=False)
+        self.out = nn.Linear(qwidth, config.hidden_size, bias=False)
 
     def forward(self, latents, context, attention_mask=None, position_ids=None, cache=None, **kwargs):
         memory = torch.cat((context, latents), 1)
@@ -140,7 +140,7 @@ class Idefics2PerceiverAttention(nn.Module):
         def heads(x):
             return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        q, k, v = heads(self.q_proj(latents)), heads(self.k_proj(memory)), heads(self.v_proj(memory))
+        q, k, v = heads(self.q(latents)), heads(self.k(memory)), heads(self.v(memory))
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -154,7 +154,7 @@ class Idefics2PerceiverAttention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(values.flatten(2)), weights
+        return self.out(values.flatten(2)), weights
 
 
 class Idefics2PerceiverLayer(GradientCheckpointingLayer):
@@ -312,7 +312,7 @@ class Idefics2Model(Idefics2PreTrainedModel):
 
 
 class Idefics2ForConditionalGeneration(ImageTokenGeneration, Idefics2PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.text_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.text_model.token_embedding.weight"}
     decoder_type = Idefics2Model
     output_type = Idefics2CausalLMOutputWithPast
 

@@ -499,9 +499,9 @@ class MageVLVisionEncoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.embed_dim = config.hidden_size
         self.self_attn = MageVLVisionAttention(config)
-        self.layer_norm1 = get_norm_layer(config)
+        self.input_layernorm = get_norm_layer(config)
         self.mlp = SiglipMLP(config)
-        self.layer_norm2 = get_norm_layer(config)
+        self.post_attention_layernorm = get_norm_layer(config)
 
     def forward(
         self,
@@ -513,7 +513,7 @@ class MageVLVisionEncoderLayer(GradientCheckpointingLayer):
         **kwargs,
     ) -> torch.Tensor:
         residual = hidden_states
-        hidden_states = self.layer_norm1(hidden_states)
+        hidden_states = self.input_layernorm(hidden_states)
         hidden_states, _ = self.self_attn(
             hidden_states=hidden_states,
             attention_mask=attention_mask,
@@ -525,7 +525,7 @@ class MageVLVisionEncoderLayer(GradientCheckpointingLayer):
         hidden_states = residual + hidden_states
 
         residual = hidden_states
-        hidden_states = self.layer_norm2(hidden_states)
+        hidden_states = self.post_attention_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         return residual + hidden_states
 
@@ -1183,7 +1183,7 @@ class MageVLModel(MageVLPreTrainedModel):
 
 @auto_docstring
 class MageVLForConditionalGeneration(MageVLPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     # Reference: fix gemma3 grad acc #37208
     accepts_loss_kwargs = False
 

@@ -7,6 +7,13 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from gptqmodel.models.ports.bert_decoders import modeling
 
 
+def _canonical_state(state):
+    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+    return {canonicalize_checkpoint_leaf(canonicalize_attention_key(name)): value for name, value in state.items()}
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -52,7 +59,7 @@ def test_decoder_schema_and_cached_logits(name):
     config = model_type.config_class(**values)
     reference = AutoModelForCausalLM.from_config(AutoConfig.for_model(config.model_type, **values)).eval()
     model = model_type(config).eval()
-    model.load_state_dict(reference.state_dict(), strict=True)
+    model.load_state_dict(_canonical_state(reference.state_dict()), strict=True)
     tokens = torch.tensor([[3, 4, 5, 6], [7, 11, 3, 8]])
     with torch.inference_mode():
         oracle = reference(input_ids=tokens).logits
@@ -103,7 +110,7 @@ def test_conditioned_decoder_cross_attention(family):
     ref = AutoModelForCausalLM.from_config(AutoConfig.for_model(family, **options)).eval()
     cls = getattr(modeling, type(ref).__name__)
     local = cls(cls.config_class(**options)).eval()
-    local.load_state_dict(ref.state_dict())
+    local.load_state_dict(_canonical_state(ref.state_dict()))
     tokens = torch.tensor([[3, 14, 6], [7, 2, 10]])
     values = {
         "input_ids": tokens,

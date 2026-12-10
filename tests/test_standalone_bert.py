@@ -169,7 +169,7 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
     if packed.family == "big_bird":
         torch.testing.assert_close(packed.bert.pooler.weight, reference.bert.pooler.weight, atol=0, rtol=0)
         torch.testing.assert_close(packed.bert.pooler.bias, reference.bert.pooler.bias, atol=0, rtol=0)
-        embeds = packed.bert.embeddings.word_embeddings(ids)
+        embeds = packed.bert.embeddings.token_embedding(ids)
         torch.testing.assert_close(
             packed(inputs_embeds=embeds, **args).logits, reference(inputs_embeds=embeds, **args).logits,
             atol=1e-3, rtol=2e-3,
@@ -194,7 +194,7 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
         for kwargs in (
             {"input_ids": ids},
             {"input_ids": ids, "position_ids": positions},
-            {"inputs_embeds": packed.backbone.embeddings.word_embeddings(ids)},
+            {"inputs_embeds": packed.backbone.embeddings.token_embedding(ids)},
         ):
             torch.testing.assert_close(
                 packed(**kwargs, **args).logits, reference(**kwargs, **args).logits, atol=1e-3, rtol=2e-3
@@ -213,7 +213,7 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
     cache, reference_cache = None, None
     calls = []
     for layer in packed.backbone.encoder.layer:
-        layer.crossattention.self.key.register_forward_hook(lambda *args: calls.append(1))
+        layer.crossattention.self.k.register_forward_hook(lambda *args: calls.append(1))
     for start, end in [(0, 2), (2, 3), (3, 4)]:
         step = {k: v[:, start:end] if k.endswith("type_ids") else v for k, v in args.items()}
         out = packed(input_ids=ids[:, start:end], cache=cache, use_cache=True, **step)

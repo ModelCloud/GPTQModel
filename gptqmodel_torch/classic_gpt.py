@@ -31,8 +31,8 @@ def _attend(query, key, value, index, mask, cache, scale=None):
 
 class _SplitAttention(nn.Module):
     projection_bias = False
-    input_projection_names = ("q_proj", "k_proj", "v_proj")
-    output_projection_name = "out_proj"
+    input_projection_names = ("q", "k", "v")
+    output_projection_name = "out"
     scaled_attention = False
 
     def __init__(self, config, index, group):
@@ -93,15 +93,15 @@ class _CodeGenAttention(nn.Module):
         self.index = index
         self.partitions = config["partitions"]
         self.head_dim = width // config["attention_heads"]
-        self.qkv_proj = packed_linear(config, width, 3 * width, group, False)
-        self.out_proj = packed_linear(config, width, width, group, False)
+        self.qkv = packed_linear(config, width, 3 * width, group, False)
+        self.out = packed_linear(config, width, width, group, False)
 
     def forward(self, x, rotations, mask, cache):
-        shards = self.qkv_proj(x).unflatten(-1, (self.partitions, -1))
+        shards = self.qkv(x).unflatten(-1, (self.partitions, -1))
         parts = shards.chunk(3, dim=-1)
         q, v, k = (p.reshape(*x.shape[:2], -1, self.head_dim).transpose(1, 2) for p in parts)
         q, k = (_rotate_prefix(p, *rotations) for p in (q, k))
-        return self.out_proj(self.attend(q, k, v, mask, cache))
+        return self.out(self.attend(q, k, v, mask, cache))
 
     def attend(self, q, k, v, mask, cache):
         return _attend(q.to(v.dtype), k.to(v.dtype), v, self.index, mask, cache)
@@ -144,13 +144,13 @@ class _SerialBlock(nn.Module):
         if attention is None:
             attention = _NeoAttention if config["model_type"] == "gpt_neo" else _BigCodeAttention
         self.attn = attention(config, index, group)
-        self.ln_1 = nn.LayerNorm(width, eps)
-        self.ln_2 = nn.LayerNorm(width, eps)
+        self.input_layernorm = nn.LayerNorm(width, eps)
+        self.post_attention_layernorm = nn.LayerNorm(width, eps)
         self.mlp = _MLP(config, group, _activation(config))
 
     def forward(self, x, rotations, mask, cache, **attention_inputs):
-        x = x + self.attn(self.ln_1(x), mask, cache, **attention_inputs)
-        return x + self.mlp(self.ln_2(x))
+        x = x + self.attn(self.input_layernorm(x), mask, cache, **attention_inputs)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class _ParallelBlock(nn.Module):
@@ -159,11 +159,11 @@ class _ParallelBlock(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         self.attn = self.attention_class(config, index, group)
-        self.ln_1 = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
+        self.input_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
         self.mlp = _ParallelMLP(config, group)
 
     def forward(self, x, rotations, mask, cache):
-        normalized = self.ln_1(x)
+        normalized = self.input_layernorm(x)
         return self.attn(normalized, rotations, mask, cache) + self.mlp(normalized) + x
 
 
@@ -190,17 +190,17 @@ class _PostNormBlock(nn.Module):
         super().__init__()
         self.attn = _Attention(config, index, group)
         self.mlp = _MLP(config, group, _activation(config))
-        self.ln_1 = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
-        self.ln_2 = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
+        self.input_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
+        self.post_attention_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
 
     def forward(self, x, rotations, mask, cache):
-        x = self.ln_1(x + self.attn(x, mask, cache))
-        return self.ln_2(x + self.mlp(x))
+        x = self.input_layernorm(x + self.attn(x, mask, cache))
+        return self.post_attention_layernorm(x + self.mlp(x))
 
 
 class _OpenAIBackbone(_Transformer):
     @property
-    def embed_tokens(self):
+    def token_embedding(self):
         return self.tokens_embed
 
     @property
@@ -210,7 +210,7 @@ class _OpenAIBackbone(_Transformer):
 
 class _CTRLBackbone(_Transformer):
     @property
-    def embed_tokens(self):
+    def token_embedding(self):
         return self.w
 
     @property
@@ -232,7 +232,7 @@ class _CTRLAttention(nn.Module):
             projection(hidden).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
             for projection in (self.Wq, self.Wk, self.Wv)
         )
-        return self.dense(_attend(query, key, value, self.index, mask, cache))
+        return self.out(_attend(query, key, value, self.index, mask, cache))
 
 
 class _CTRLBlock(nn.Module):
@@ -258,8 +258,8 @@ class _ClassicGPT(StandaloneGPTJ):
     block_class = _SerialBlock
     learned_positions = True
     backbone_class = _Transformer
-    embedding_name = "wte"
-    backbone_norm_name = "ln_f"
+    embedding_name = "token_embedding"
+    backbone_norm_name = "final_layernorm"
     position_name = "wpe"
     post_norm = False
 
@@ -475,7 +475,7 @@ class StandalonePangu(_ClassicGPT):
     def run_block(self, layer, hidden, position_ids, mask, cache):
         if layer.top_query:
             query = self.transformer.wqe(position_ids).expand(hidden.size(0), -1, -1)
-            return layer(self.transformer.ln_f(hidden), None, mask, cache, custom_query=query)
+            return layer(self.transformer.final_layernorm(hidden), None, mask, cache, custom_query=query)
         return layer(hidden, None, mask, cache)
 
     def run_layers(self, hidden, input_ids, rotations, masks, cache, *, token_type_ids=None):

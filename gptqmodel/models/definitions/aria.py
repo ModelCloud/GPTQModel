@@ -22,6 +22,6 @@ class AriaQModel(AriaTextQModel):
     calibration_device_modules = (
         "model.vision_tower",
         "model.multi_modal_projector",
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.rotary_emb",
     )

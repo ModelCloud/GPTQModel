@@ -19,7 +19,7 @@ class InstellaQModel(LlamaQModel):
     # `pre_feedforward_layernorm` (modeling_instella.py:663-664), not the Llama
     # `input_layernorm` / `post_attention_layernorm`. Inheriting the Llama tree
     # left q/k/v without a scaling source and let AWQ fold `mlp.gate/up` into
-    # `self_attn.o_proj`, across the residual add (PPL 14616 vs RTN 27.71).
+    # `self_attn.out`, across the residual add (PPL 14616 vs RTN 27.71).
     module_tree = [
         "model",
         "layers",
@@ -28,9 +28,9 @@ class InstellaQModel(LlamaQModel):
             "pre_attention_layernorm": ("pre_attention_layernorm:!:norm",),
             "self_attn": (
                 "q_norm:!:norm", "k_norm:!:norm",
-                "q_proj:0:q", "k_proj:0:k", "v_proj:0:v", "o_proj:1:o",
+                "q:0:q", "k:0:k", "v:0:v", "out:1:o",
             ),
             "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!:norm",),
-            "mlp": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+            "mlp": ("gate:0:gate", "up:0:up", "down:1:down"),
         },
     ]

@@ -54,18 +54,18 @@ class GPTJAttention(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attn_pdrop
         self.rotary_dim = config.rotary_dim
-        self.k_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
-        self.v_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
-        self.q_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
-        self.out_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
+        self.k = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
+        self.v = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
+        self.q = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
+        self.out = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
         self.resid_dropout = nn.Dropout(config.resid_pdrop)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         batch, length, width = hidden_states.shape
         shape = (batch, length, self.num_attention_heads, self.head_dim)
-        query = self.q_proj(hidden_states).view(shape)
-        key = self.k_proj(hidden_states).view(shape)
-        value = self.v_proj(hidden_states).view(shape)
+        query = self.q(hidden_states).view(shape)
+        key = self.k(hidden_states).view(shape)
+        value = self.v(hidden_states).view(shape)
 
         def rotate(states):
             n = self.rotary_dim or self.head_dim
@@ -87,7 +87,7 @@ class GPTJAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.resid_dropout(self.out_proj(context.reshape(batch, length, width))), weights
+        return self.resid_dropout(self.out(context.reshape(batch, length, width))), weights
 
 
 class GPTJMLP(nn.Module):
@@ -105,7 +105,7 @@ class GPTJMLP(nn.Module):
 class GPTJBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.ln_1 = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
+        self.input_layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
         self.attn = GPTJAttention(config, layer_idx)
         self.mlp = GPTJMLP(config.n_inner or 4 * config.n_embd, config)
 
@@ -119,7 +119,7 @@ class GPTJBlock(GradientCheckpointingLayer):
         position_embeddings=None,
         **kwargs,
     ):
-        normalized = self.ln_1(hidden_states)
+        normalized = self.input_layernorm(hidden_states)
         attended, _ = self.attn(normalized, position_embeddings, attention_mask, cache=cache, **kwargs)
         return attended + self.mlp(normalized) + hidden_states
 
@@ -149,19 +149,19 @@ class GPTJModel(GPTJPreTrainedModel):
         super().__init__(config)
         self.vocab_size = config.vocab
         self.embed_dim = config.n_embd
-        self.wte = nn.Embedding(self.vocab_size, self.embed_dim)
+        self.token_embedding = nn.Embedding(self.vocab_size, self.embed_dim)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList(GPTJBlock(config, i) for i in range(config.layers_hidden))
-        self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
+        self.final_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
         self.rotary_emb = GPTJRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.wte
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.wte = value
+        self.token_embedding = value
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
@@ -180,7 +180,7 @@ class GPTJModel(GPTJPreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
         if inputs_embeds is None:
-            inputs_embeds = self.wte(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -188,7 +188,7 @@ class GPTJModel(GPTJPreTrainedModel):
             position_ids = (torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + offset).unsqueeze(0)
         mask = create_causal_mask(self.config, inputs_embeds, attention_mask, cache, position_ids)
         if token_type_ids is not None:
-            inputs_embeds = inputs_embeds + self.wte(token_type_ids)
+            inputs_embeds = inputs_embeds + self.token_embedding(token_type_ids)
         hidden = self.drop(inputs_embeds)
         rotations = self.rotary_emb(hidden, position_ids)
         for layer in self.h:
@@ -201,11 +201,11 @@ class GPTJModel(GPTJPreTrainedModel):
                 position_embeddings=rotations,
                 **kwargs,
             )
-        return BaseModelOutputWithPast(last_hidden_state=self.ln_f(hidden), cache=cache)
+        return BaseModelOutputWithPast(last_hidden_state=self.final_layernorm(hidden), cache=cache)
 
 
 class GPTJForCausalLM(GPTJPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
 
@@ -276,10 +276,10 @@ class GPTJForQuestionAnswering(GenericForQuestionAnswering, GPTJPreTrainedModel)
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.transformer.wte
+        return self.transformer.token_embedding
 
     def set_input_embeddings(self, value):
-        self.transformer.wte = value
+        self.transformer.token_embedding = value
 
 
 __all__ = [

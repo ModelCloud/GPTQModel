@@ -29,14 +29,14 @@ class StableLmMLP(nn.Module):
         self.config = config
         self.hidden_size = config.hidden_size
         self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
+        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        gate = self.act_fn(self.gate_proj(x))
-        return self.down_proj(gate * self.up_proj(x))
+        gate = self.act_fn(self.gate(x))
+        return self.down(gate * self.up(x))
 
 
 class StableLmLayerNormPerHead(nn.Module):
@@ -60,16 +60,16 @@ class StableLmAttention(nn.Module):
         self.is_causal = True
         query_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.use_qkv_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.use_qkv_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.use_qkv_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.use_qkv_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.use_qkv_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.use_qkv_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=False)
         self.qk_layernorm = config.qk_layernorm
         if self.qk_layernorm:
-            self.q_layernorm = StableLmLayerNormPerHead(
+            self.q_norm = StableLmLayerNormPerHead(
                 self.head_dim, config.attention_heads, config.layer_norm_eps
             )
-            self.k_layernorm = StableLmLayerNormPerHead(
+            self.k_norm = StableLmLayerNormPerHead(
                 self.head_dim, config.key_value_heads, config.layer_norm_eps
             )
 
@@ -81,14 +81,14 @@ class StableLmAttention(nn.Module):
             projected = linear(hidden_states)
             return projected.reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
-        query, key = project(self.q_proj), project(self.k_proj)
+        query, key = project(self.q), project(self.k)
         if self.qk_layernorm:
-            query, key = self.q_layernorm(query), self.k_layernorm(key)
+            query, key = self.q_norm(query), self.k_norm(key)
         width = position_embeddings[0].size(-1)
         rotated_q, rotated_k = apply_rotary_pos_emb(query[..., :width], key[..., :width], *position_embeddings)
         query = torch.cat((rotated_q, query[..., width:]), dim=-1)
         key = torch.cat((rotated_k, key[..., width:]), dim=-1)
-        value = project(self.v_proj)
+        value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -102,7 +102,7 @@ class StableLmAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+        return self.out(context.reshape(batch, length, -1)), weights
 
 
 class StableLmDecoderLayer(GradientCheckpointingLayer):
@@ -161,7 +161,7 @@ class StableLmModel(DenseDecoderForward, StableLmPreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(StableLmDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.rotary_emb = StableLmRotaryEmbedding(config)
@@ -170,7 +170,7 @@ class StableLmModel(DenseDecoderForward, StableLmPreTrainedModel):
 
 
 class StableLmForCausalLM(IndexedCausalLMForward, StableLmPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

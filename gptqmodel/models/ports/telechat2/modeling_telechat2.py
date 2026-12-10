@@ -61,15 +61,15 @@ class TelechatAttention(nn.Module):
         self.num_heads = config.attention_heads
         self.num_key_value_heads = config.key_value_heads
         self.head_dim = config.hidden_size // config.attention_heads
-        self.query = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
-        self.key_value = nn.Linear(config.hidden_size, self.head_dim * self.num_key_value_heads * 2, bias=False)
-        self.dense = nn.Linear(config.hidden_size, config.hidden_size, bias=True)
+        self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
+        self.kv = nn.Linear(config.hidden_size, self.head_dim * self.num_key_value_heads * 2, bias=False)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=True)
         self.rotary_emb = RotaryEmbedding(self.head_dim, config)
 
     def forward(self, hidden_states, residual, attention_mask, past_key_values=None, **kwargs):
         batch, length, _ = hidden_states.shape
-        query = self.query(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
-        kv = self.key_value(hidden_states).view(batch, length, self.num_key_value_heads, 2 * self.head_dim)
+        query = self.q(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
+        kv = self.kv(hidden_states).view(batch, length, self.num_key_value_heads, 2 * self.head_dim)
         key, value = (part.transpose(1, 2) for part in kv.chunk(2, dim=-1))
         offset = past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0
         cos, sin = self.rotary_emb(value, offset)
@@ -91,7 +91,7 @@ class TelechatAttention(nn.Module):
             probabilities = scores.softmax(-1).to(dtype)
             context = F.dropout(probabilities, p=dropout, training=self.training) @ value
         context = context.transpose(1, 2).reshape(batch, length, -1)
-        output = F.dropout(self.dense(context), p=self.config.hidden_dropout, training=self.training) + residual
+        output = F.dropout(self.out(context), p=self.config.hidden_dropout, training=self.training) + residual
         return output, probabilities
 
 
@@ -99,12 +99,12 @@ class TelechatMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.gate_proj = nn.Linear(config.hidden_size, config.ffn_hidden_size, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, config.ffn_hidden_size, bias=False)
-        self.down_proj = nn.Linear(config.ffn_hidden_size, config.hidden_size, bias=True)
+        self.gate = nn.Linear(config.hidden_size, config.ffn_hidden_size, bias=False)
+        self.up = nn.Linear(config.hidden_size, config.ffn_hidden_size, bias=False)
+        self.down = nn.Linear(config.ffn_hidden_size, config.hidden_size, bias=True)
 
     def forward(self, hidden_states, residual):
-        result = self.down_proj(F.silu(self.gate_proj(hidden_states)) * self.up_proj(hidden_states))
+        result = self.down(F.silu(self.gate(hidden_states)) * self.up(hidden_states))
         return F.dropout(result, p=self.config.hidden_dropout, training=self.training) + residual
 
 
@@ -147,19 +147,19 @@ class TelechatPreTrainedModel(TypedPreTrainedModel):
 class TelechatModel(TelechatPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         if config.embed_layernorm:
-            self.word_embeddings_layernorm = MixedFusedRMSNorm(config.hidden_size, config.layer_norm_epsilon)
+            self.token_embedding_layernorm = MixedFusedRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.h = nn.ModuleList([TelechatBlock(config, index) for index in range(config.layers_hidden)])
-        self.ln_f = MixedFusedRMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.final_layernorm = MixedFusedRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.word_embeddings
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.word_embeddings = value
+        self.token_embedding = value
 
     @merge_with_config_defaults
     @capture_outputs
@@ -174,9 +174,9 @@ class TelechatModel(TelechatPreTrainedModel):
             raise ValueError("A past_key_values cache requires use_cache=True")
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
-        hidden_states = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden_states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if self.config.embed_layernorm:
-            hidden_states = self.word_embeddings_layernorm(hidden_states)
+            hidden_states = self.token_embedding_layernorm(hidden_states)
         batch, length, _ = hidden_states.shape
         past_length = cache.get_seq_length() if cache is not None else 0
         key_length = past_length + length
@@ -190,12 +190,12 @@ class TelechatModel(TelechatPreTrainedModel):
             mask = mask | ~attention_mask.to(device=hidden_states.device, dtype=torch.bool)[:, None, None, :]
         for block in self.h:
             hidden_states = block(hidden_states, attention_mask=mask, past_key_values=cache, **kwargs)
-        hidden_states = self.ln_f(hidden_states)
+        hidden_states = self.final_layernorm(hidden_states)
         return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
 
 
 class Telechat2ForCausalLM(TelechatPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.word_embeddings.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     @classmethod
     def from_pretrained(cls, *args, **kwargs) -> Any:
@@ -213,10 +213,10 @@ class Telechat2ForCausalLM(TelechatPreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.transformer.word_embeddings
+        return self.transformer.token_embedding
 
     def set_input_embeddings(self, value):
-        self.transformer.word_embeddings = value
+        self.transformer.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

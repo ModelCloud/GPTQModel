@@ -17,10 +17,10 @@ from .qwen2_vl import _MultimodalPositions, _VisualPrefill
 
 def _vision_checkpoint_key(key):
     if key.startswith("layers."):
-        key = key.replace(".input_layernorm.", ".layer_norm1.")
-        key = key.replace(".post_attention_layernorm.", ".layer_norm2.")
-        key = key.replace(".mlp.dense_h_to_4h.", ".mlp.fc1.")
-        key = key.replace(".mlp.dense_4h_to_h.", ".mlp.fc2.")
+        key = key.replace(".input_layernorm.", ".input_layernorm.")
+        key = key.replace(".post_attention_layernorm.", ".post_attention_layernorm.")
+        key = key.replace(".mlp.up.", ".mlp.fc1.")
+        key = key.replace(".mlp.down.", ".mlp.fc2.")
     elif key.startswith("perceive."):
         key = "patch_merger." + key.removeprefix("perceive.")
         key = key.replace(".proj.0.", ".proj_conv.").replace(".proj.2.", ".proj_out.")
@@ -32,7 +32,7 @@ def _checkpoint_key(name):
     for prefix in ("vit.", "model.vit.", "model.vision_tower."):
         if name.startswith(prefix):
             return "model.vision_tower." + _vision_checkpoint_key(name[len(prefix):])
-    if name.startswith(("model.layers.", "model.norm.", "model.embed_tokens.")):
+    if name.startswith(("model.layers.", "model.norm.", "model.token_embedding.")):
         return "model.language_model." + name.removeprefix("model.")
     return name
 
@@ -56,7 +56,7 @@ class _HunyuanText(_UnpaddedCausalMask, _MultimodalPositions, StandaloneHunyuan)
 
 
 class _OcrVisionAttention(_VisionAttention):
-    output_projection_name = "o_proj"
+    output_projection_name = "out"
 
 
 class _OcrVisionLayer(_VisionLayer):

@@ -27,13 +27,13 @@ class GPTOSSGPTQ(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 "experts": {
-                    # `(clamp(up) + 1) * glu` is not homogeneous in up_proj, so
-                    # a scale folded into up_proj does not reach down_proj.
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x:nosrc", "down_proj:1"),
+                    # `(clamp(up) + 1) * glu` is not homogeneous in up, so
+                    # a scale folded into up does not reach down.
+                    "#": ("gate:0:in=x", "up:0:in=x:nosrc", "down:1"),
                 },
             }
         }

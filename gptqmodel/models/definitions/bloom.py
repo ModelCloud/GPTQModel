@@ -17,7 +17,7 @@ class BloomQModel(BaseQModel):
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
     )
 
-    pre_lm_head_norm_module = "transformer.ln_f"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
 
     module_tree = [
         "transformer",
@@ -25,10 +25,10 @@ class BloomQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attention": ("query_key_value:0", "dense:1"),
+            "self_attention": ("qkv:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # BloomGelu between the two projections is not positively homogeneous.
-            "mlp": ("dense_h_to_4h:0:nosrc", "dense_4h_to_h:1"),
+            "mlp": ("up:0:nosrc", "down:1"),
         },
     ]
 

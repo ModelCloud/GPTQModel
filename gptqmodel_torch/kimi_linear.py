@@ -36,7 +36,7 @@ def _rename_key(name):
         name = name.replace(".block_sparse_moe.", ".mlp.")
         name = re.sub(
             r"(\.mlp\.experts\.\d+)\.w([123])\.",
-            lambda match: f"{match[1]}.{('gate_proj', 'down_proj', 'up_proj')[int(match[2]) - 1]}.",
+            lambda match: f"{match[1]}.{('gate', 'down', 'up')[int(match[2]) - 1]}.",
             name,
         )
     return name.replace(".self_attn.forget_gate.", ".self_attn.")

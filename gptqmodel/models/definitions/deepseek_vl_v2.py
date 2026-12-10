@@ -55,32 +55,32 @@ class DeepSeekVLV2QModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             # MLA split mirrors DeepSeek-V2/V3: q_a/kv_a produce the low-rank
-            # latents, q_b/kv_b consume them, and o_proj consumes the attention
+            # latents, q_b/kv_b consume them, and out consumes the attention
             # output. `use_mla=false` checkpoints (deepseek-vl2-tiny) instead
-            # instantiate `DenseAttention`, so `k_proj`/`v_proj` are
+            # instantiate `DenseAttention`, so `k`/`v` are
             # checkpoint-owned decoder Linears next to the dense
-            # `q_proj`/`o_proj`; MLA checkpoints keep the q_a/q_b and
+            # `q`/`out`; MLA checkpoints keep the q_a/q_b and
             # kv_a/kv_b low-rank path.
             "self_attn": (
                 "q_a_proj:0",
                 "q_a_layernorm:!",
                 "q_b_proj:1:in=q_a",
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
+                "q:0",
+                "k:0",
+                "v:0",
                 "kv_a_proj_with_mqa:0",
                 "kv_a_layernorm:!",
                 "kv_b_proj:1:in=kv_a",
-                "o_proj:2",
+                "out:2",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_experts": ("gate:0", "up:0", "down:1"),
             },
         },
     ]
@@ -88,7 +88,7 @@ class DeepSeekVLV2QModel(BaseQModel):
     _direct_parameter_names = ("image_newline", "view_seperator", "view_separator", "tile_indicators")
 
     calibration_device_modules = (
-        "language.model.embed_tokens",
+        "language.model.token_embedding",
         "language.model.norm",
         "vision",
         "projector",
@@ -106,7 +106,7 @@ class DeepSeekVLV2QModel(BaseQModel):
     @classmethod
     def get_base_modules(cls, model):
         base_modules = []
-        for module_name in ("vision", "projector", "language.model.embed_tokens", "language.model.norm"):
+        for module_name in ("vision", "projector", "language.model.token_embedding", "language.model.norm"):
             if get_module(model, module_name) is not None:
                 base_modules.append(module_name)
         return base_modules

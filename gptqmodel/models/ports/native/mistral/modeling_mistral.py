@@ -64,14 +64,14 @@ class MistralMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         width, inner = config.hidden_size, config.intermediate_size
-        self.gate_proj = nn.Linear(width, inner, bias=False)
-        self.up_proj = nn.Linear(width, inner, bias=False)
-        self.down_proj = nn.Linear(inner, width, bias=False)
+        self.gate = nn.Linear(width, inner, bias=False)
+        self.up = nn.Linear(width, inner, bias=False)
+        self.down = nn.Linear(inner, width, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        gate = self.act_fn(self.gate_proj(x))
-        return self.down_proj(gate * self.up_proj(x))
+        gate = self.act_fn(self.gate(x))
+        return self.down(gate * self.up(x))
 
 
 class MistralAttention(nn.Module):
@@ -87,10 +87,10 @@ class MistralAttention(nn.Module):
         width = config.hidden_size
         q_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(width, q_width, bias=False)
-        self.k_proj = nn.Linear(width, kv_width, bias=False)
-        self.v_proj = nn.Linear(width, kv_width, bias=False)
-        self.o_proj = nn.Linear(q_width, width, bias=False)
+        self.q = nn.Linear(width, q_width, bias=False)
+        self.k = nn.Linear(width, kv_width, bias=False)
+        self.v = nn.Linear(width, kv_width, bias=False)
+        self.out = nn.Linear(q_width, width, bias=False)
 
     def scale_queries(self, queries, position_ids):
         return queries
@@ -99,7 +99,7 @@ class MistralAttention(nn.Module):
         batch, length, _ = hidden_states.shape
         q, k, v = (
             projection(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
-            for projection in (self.q_proj, self.k_proj, self.v_proj)
+            for projection in (self.q, self.k, self.v)
         )
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         q = self.scale_queries(q, kwargs.get("position_ids"))
@@ -111,7 +111,7 @@ class MistralAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             sliding_window=self.config.sliding_window, **kwargs,
         )
-        return self.o_proj(result.reshape(batch, length, -1)), weights
+        return self.out(result.reshape(batch, length, -1)), weights
 
 
 class MistralDecoderLayer(GradientCheckpointingLayer):
@@ -160,7 +160,7 @@ class MistralModel(MistralPreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(self.layer_class(config, idx) for idx in range(config.layers_hidden))
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)
@@ -174,7 +174,7 @@ class MistralModel(MistralPreTrainedModel):
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (inputs_embeds is None) == (input_ids is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -192,7 +192,7 @@ class MistralModel(MistralPreTrainedModel):
 class MistralForCausalLM(MistralPreTrainedModel, GenerationMixin):
     decoder_class = MistralModel
 
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

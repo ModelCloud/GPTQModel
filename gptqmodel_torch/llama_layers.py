@@ -38,9 +38,9 @@ def gate_up_product(gate, up, *, post_activation_limit=None):
 class GatedMLP(nn.Module):
     """Construct the three checkpoint-named projections using the caller's linear factory."""
 
-    gate_name = "gate_proj"
-    up_name = "up_proj"
-    down_name = "down_proj"
+    gate_name = "gate"
+    up_name = "up"
+    down_name = "down"
 
     def __init__(self, hidden_size, intermediate_size, *, bias, linear, down_bias=None):
         super().__init__()
@@ -64,8 +64,8 @@ class TwoProjectionMLP(nn.Module):
     """Bias-configurable up/down projections with a caller-owned activation."""
 
     act_fn: nn.Module
-    up_name = "up_proj"
-    down_name = "down_proj"
+    up_name = "up"
+    down_name = "down"
     up_multiplier = 1
 
     def __init__(self, hidden_size, intermediate_size, *, bias, linear):

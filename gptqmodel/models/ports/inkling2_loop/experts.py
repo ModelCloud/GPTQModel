@@ -7,7 +7,7 @@
 Two storage layouts are supported:
 
 ``Inkling2LoopExperts``
-    Dense ``gate_up_proj`` / ``down_proj`` 3-D parameters, the layout Defuser
+    Dense ``gate_up_proj`` / ``down`` 3-D parameters, the layout Defuser
     expands into per-expert ``Linear`` modules before quantization.
 
 ``Inkling2LoopPackedExperts``
@@ -95,7 +95,7 @@ class Inkling2LoopExperts(nn.Module):
         self.gate_up_proj = nn.Parameter(
             torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim)
         )
-        self.down_proj = nn.Parameter(
+        self.down = nn.Parameter(
             torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim)
         )
         self.act_fn = _expert_activation(config)
@@ -124,10 +124,10 @@ class Inkling2LoopExperts(nn.Module):
             if expert is None:
                 current = F.linear(current, self.gate_up_proj[expert_idx])
                 current = self._apply_gate(current, routing_weight)
-                current = F.linear(current, self.down_proj[expert_idx])
+                current = F.linear(current, self.down[expert_idx])
             else:
-                current = self.act_fn(expert.gate_proj(current), expert.up_proj(current), routing_weight)
-                current = expert.down_proj(current)
+                current = self.act_fn(expert.gate(current), expert.up(current), routing_weight)
+                current = expert.down(current)
             final_hidden_states.index_add_(0, tokens, current.to(final_hidden_states.dtype))
         return final_hidden_states.to(hidden_states.dtype)
 
@@ -243,18 +243,18 @@ class Inkling2LoopPackedExpertLinear(nn.Linear):
 
 
 class Inkling2LoopExpertProjections(nn.Module):
-    """Per-expert ``gate_proj`` / ``up_proj`` / ``down_proj`` leaves."""
+    """Per-expert ``gate`` / ``up`` / ``down`` leaves."""
 
     def __init__(
         self,
-        gate_proj: nn.Module,
-        up_proj: nn.Module,
-        down_proj: nn.Module,
+        gate: nn.Module,
+        up: nn.Module,
+        down: nn.Module,
     ) -> None:
         super().__init__()
-        self.gate_proj = gate_proj
-        self.up_proj = up_proj
-        self.down_proj = down_proj
+        self.gate = gate
+        self.up = up
+        self.down = down
 
 
 class Inkling2LoopPackedExperts(nn.Module):
@@ -266,7 +266,7 @@ class Inkling2LoopPackedExperts(nn.Module):
     never quantized: it stays in the model dtype and the dot accumulates in FP32.
 
     :meth:`defuse` rewrites the container into the per-expert layout a quantizer
-    needs (``experts.<i>.gate_proj`` / ``up_proj`` / ``down_proj``) without
+    needs (``experts.<i>.gate`` / ``up`` / ``down``) without
     decoding anything: each leaf keeps a view of the packed payload.
     """
 
@@ -463,11 +463,11 @@ class Inkling2LoopPackedExperts(nn.Module):
         labelled = []
         for expert_idx in range(self.num_experts):
             expert = getattr(self, str(expert_idx))
-            projections = (expert.gate_proj, expert.up_proj, expert.down_proj)
+            projections = (expert.gate, expert.up, expert.down)
             leaves.append(projections)
             labelled.extend(
                 (f"expert {expert_idx}.{name}", projection)
-                for name, projection in zip(("gate_proj", "up_proj", "down_proj"), projections)
+                for name, projection in zip(("gate", "up", "down"), projections)
             )
 
         owner = target or f"Inkling2Loop packed experts ({self.num_experts} experts)"
@@ -529,8 +529,8 @@ class Inkling2LoopPackedExperts(nn.Module):
             routing_weight = top_k_weights[tokens, slots, None]
             if self._defused:
                 expert = getattr(self, str(expert_idx))
-                current = self.act_fn(expert.gate_proj(current), expert.up_proj(current), routing_weight)
-                current = expert.down_proj(current)
+                current = self.act_fn(expert.gate(current), expert.up(current), routing_weight)
+                current = expert.down(current)
                 final_hidden_states.index_add_(
                     0, tokens, current.to(final_hidden_states.dtype)
                 )
@@ -611,7 +611,7 @@ class Inkling2LoopPackedExperts(nn.Module):
             gate_up.append(torch.cat((interleaved[0::2], interleaved[1::2]), dim=0))
         dense = Inkling2LoopExperts(self.config)
         dense.gate_up_proj = nn.Parameter(torch.stack(gate_up).to(torch.bfloat16))
-        dense.down_proj = nn.Parameter(torch.stack(down).to(torch.bfloat16))
+        dense.down = nn.Parameter(torch.stack(down).to(torch.bfloat16))
         return dense
 
 
@@ -628,7 +628,7 @@ def defuse_packed_experts(module: nn.Module) -> int:
     """Split every packed expert container under ``module`` into per-expert leaves.
 
     Called once a layer is materialized and before its modules are resolved, so
-    the quantizer sees ``experts.<i>.gate_proj`` / ``up_proj`` / ``down_proj``
+    the quantizer sees ``experts.<i>.gate`` / ``up`` / ``down``
     for a pre-quantized checkpoint exactly as it does for a dense one.
     """
 

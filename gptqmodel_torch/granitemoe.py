@@ -91,7 +91,7 @@ class StandaloneGraniteMoe(StandaloneGranite):
 def normalize_granite_expert_index(index, config):
     aliases = {
         ".block_sparse_moe.input_linear.weight": ".block_sparse_moe.experts.gate_up_proj",
-        ".block_sparse_moe.output_linear.weight": ".block_sparse_moe.experts.down_proj",
+        ".block_sparse_moe.output_linear.weight": ".block_sparse_moe.experts.down",
         ".block_sparse_moe.router.layer.weight": ".block_sparse_moe.router.weight",
     }
     refs = {}

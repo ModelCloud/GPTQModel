@@ -36,15 +36,15 @@ class OmniAudioAttention(nn.Module):
         self.num_key_value_groups = 1
         self.scaling = (config.d_model // self.num_heads) ** -0.5
         self.is_causal = False
-        self.k_proj = nn.Linear(config.d_model, config.d_model, bias=config.spatial_convolution)
-        self.v_proj = nn.Linear(config.d_model, config.d_model)
-        self.q_proj = nn.Linear(config.d_model, config.d_model)
-        self.out_proj = nn.Linear(config.d_model, config.d_model)
+        self.k = nn.Linear(config.d_model, config.d_model, bias=config.spatial_convolution)
+        self.v = nn.Linear(config.d_model, config.d_model)
+        self.q = nn.Linear(config.d_model, config.d_model)
+        self.out = nn.Linear(config.d_model, config.d_model)
 
     def forward(self, hidden_states, cu_seqlens, max_seqlen=None, **kwargs):
         shape = (hidden_states.size(0), self.num_heads, -1)
         q, k, v = [
-            proj(hidden_states).view(shape).transpose(0, 1)[None] for proj in (self.q_proj, self.k_proj, self.v_proj)
+            proj(hidden_states).view(shape).transpose(0, 1)[None] for proj in (self.q, self.k, self.v)
         ]
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         options = dict(
@@ -70,7 +70,7 @@ class OmniAudioAttention(nn.Module):
             lengths = cu_seqlens.diff().tolist()
             blocks = zip(*(x.split(lengths, dim=2) for x in (q, k, v)))
             result = torch.cat([attention(self, *block, None, **options)[0] for block in blocks], dim=1)
-        return self.out_proj(result.reshape_as(hidden_states))
+        return self.out(result.reshape_as(hidden_states))
 
 
 class OmniAudioLayer(GradientCheckpointingLayer):
@@ -81,11 +81,11 @@ class OmniAudioLayer(GradientCheckpointingLayer):
         self.activation_fn = ACT2FN[config.activation_function]
         self.fc1 = nn.Linear(config.d_model, config.encoder_ffn_dim)
         self.fc2 = nn.Linear(config.encoder_ffn_dim, config.d_model)
-        self.final_layer_norm = nn.LayerNorm(config.d_model)
+        self.final_layernorm = nn.LayerNorm(config.d_model)
 
     def forward(self, hidden_states, cu_seqlens, **kwargs):
         x = hidden_states + self.self_attn(self.self_attn_layer_norm(hidden_states), cu_seqlens, **kwargs)
-        return (x + self.fc2(self.activation_fn(self.fc1(self.final_layer_norm(x)))),)
+        return (x + self.fc2(self.activation_fn(self.fc1(self.final_layernorm(x)))),)
 
 
 class OmniAudioEncoder(Qwen2PreTrainedModel):

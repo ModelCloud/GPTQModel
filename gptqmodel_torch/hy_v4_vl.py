@@ -28,7 +28,7 @@ def _checkpoint_name(name):
         if name.startswith(prefix):
             return _VISION_PREFIX + _vision_checkpoint_key(name.removeprefix(prefix))
     return _TEXT_PREFIX + name.removeprefix("model.") if name.startswith(
-        ("model.layers.", "model.embed_tokens.", "model.norm.", "model.hc_head.")
+        ("model.layers.", "model.token_embedding.", "model.norm.", "model.hc_head.")
     ) else name
 
 

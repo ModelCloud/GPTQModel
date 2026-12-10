@@ -114,9 +114,9 @@ class InternS1VisionAttention(nn.Module):
         # Needed for flash attention
         self.is_causal = False
 
-        self.q_proj = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=config.attention_bias)
-        self.k_proj = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=config.attention_bias)
-        self.v_proj = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=config.attention_bias)
+        self.q = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=config.attention_bias)
         self.projection_layer = nn.Linear(self.embed_dim, self.embed_dim)
         self.projection_dropout = nn.Dropout(proj_dropout) if proj_dropout > 0 else nn.Identity()
 
@@ -131,9 +131,9 @@ class InternS1VisionAttention(nn.Module):
     ):
         batch_size, seq_len, _ = hidden_states.size()
 
-        query_states = self.q_proj(hidden_states)
-        key_states = self.k_proj(hidden_states)
-        value_states = self.v_proj(hidden_states)
+        query_states = self.q(hidden_states)
+        key_states = self.k(hidden_states)
+        value_states = self.v(hidden_states)
 
         query_states = self.q_norm(query_states)
         key_states = self.k_norm(key_states)
@@ -788,7 +788,7 @@ class InternS1CausalLMOutputWithPast(ModelOutput):
 
 class InternS1ForConditionalGeneration(InternS1PreTrainedModel, GenerationMixin):
     config_class = InternS1Config
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config: InternS1Config):
         super().__init__(config)

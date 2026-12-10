@@ -29,14 +29,14 @@ class HunYuanDenseV1MLP(nn.Module):
         self.config = config
         self.hidden_size = config.hidden_size
         self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
+        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        gate = self.act_fn(self.gate_proj(x))
-        return self.down_proj(gate * self.up_proj(x))
+        gate = self.act_fn(self.gate(x))
+        return self.down(gate * self.up(x))
 
 
 class HunYuanDenseV1Attention(nn.Module):
@@ -53,10 +53,10 @@ class HunYuanDenseV1Attention(nn.Module):
         self.is_causal = True
         query_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
         self.query_layernorm = self.norm_class(self.head_dim, config.rms_norm_eps)
         self.key_layernorm = self.norm_class(self.head_dim, config.rms_norm_eps)
 
@@ -70,9 +70,9 @@ class HunYuanDenseV1Attention(nn.Module):
 
         rotations = tuple(table.unsqueeze(1) for table in position_embeddings)
         query, key = hunyuan_position_qk(
-            project(self.q_proj), project(self.k_proj), rotations, self.query_layernorm, self.key_layernorm,
+            project(self.q), project(self.k), rotations, self.query_layernorm, self.key_layernorm,
         )
-        value = project(self.v_proj)
+        value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -86,7 +86,7 @@ class HunYuanDenseV1Attention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+        return self.out(context.reshape(batch, length, -1)), weights
 
 
 class HunYuanDenseV1DecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
@@ -121,7 +121,7 @@ class HunYuanDenseV1Model(DenseDecoderForward, HunYuanDenseV1PreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(HunYuanDenseV1DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = HunYuanDenseV1RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = HunYuanDenseV1RotaryEmbedding(config)
@@ -130,7 +130,7 @@ class HunYuanDenseV1Model(DenseDecoderForward, HunYuanDenseV1PreTrainedModel):
 
 
 class HunYuanDenseV1ForCausalLM(IndexedCausalLMForward, HunYuanDenseV1PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

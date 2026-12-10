@@ -66,10 +66,10 @@ class GraniteAttention(nn.Module):
         self.is_causal = True
         queries = config.attention_heads * self.head_dim
         keys = config.key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, queries, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, keys, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, keys, bias=config.attention_bias)
-        self.o_proj = nn.Linear(queries, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, queries, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, keys, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, keys, bias=config.attention_bias)
+        self.out = nn.Linear(queries, config.hidden_size, bias=config.attention_bias)
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
@@ -77,10 +77,10 @@ class GraniteAttention(nn.Module):
         def heads(projection):
             return projection(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
-        query, key = heads(self.q_proj), heads(self.k_proj)
+        query, key = heads(self.q), heads(self.k)
         if position_embeddings is not None:
             query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
-        value = heads(self.v_proj)
+        value = heads(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attention)
@@ -88,7 +88,7 @@ class GraniteAttention(nn.Module):
             self, query, key, value, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0, **kwargs
         )
-        return self.o_proj(values.reshape(batch, length, -1)), weights
+        return self.out(values.reshape(batch, length, -1)), weights
 
 
 class GraniteRMSNorm(LlamaRMSNorm):
@@ -101,14 +101,14 @@ class GraniteMLP(nn.Module):
         self.config = config
         self.hidden_size = config.hidden_size
         self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.mlp_bias)
+        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
+        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
+        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.mlp_bias)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        gate = self.act_fn(self.gate_proj(x))
-        return self.down_proj(gate * self.up_proj(x))
+        gate = self.act_fn(self.gate(x))
+        return self.down(gate * self.up(x))
 
 
 class GraniteDecoderLayer(GradientCheckpointingLayer):
@@ -160,7 +160,7 @@ class GraniteModel(GranitePreTrainedModel):
         self.vocab_size = config.vocab
         self.padding_idx = config.pad_token_id
         self.embedding_multiplier = config.embedding_multiplier
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(self.decoder_class(config, index) for index in range(config.layers_hidden))
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)
@@ -175,7 +175,7 @@ class GraniteModel(GranitePreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         hidden = inputs_embeds * self.embedding_multiplier
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
@@ -197,7 +197,7 @@ class GraniteModel(GranitePreTrainedModel):
 
 class GraniteForCausalLM(GranitePreTrainedModel, GenerationMixin):
     model_class = GraniteModel
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

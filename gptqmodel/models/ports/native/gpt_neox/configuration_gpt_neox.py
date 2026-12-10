@@ -48,17 +48,17 @@ class GPTNeoXConfig(InferredHeadDim, ModelingConfig):
 
     model_type = "gpt_neox"
     base_model_tp_plan = {
-        "embed_in": "embedding_rowwise",
-        "layers.*.attention.query_key_value": "colwise",
+        "token_embedding": "embedding_rowwise",
+        "layers.*.attention.qkv": "colwise",
         "layers.*.attention.dense": "rowwise",
-        "layers.*.mlp.dense_h_to_4h": "colwise",
-        "layers.*.mlp.dense_4h_to_h": "rowwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
     }
     base_model_pp_plan = {
-        "embed_in": (["input_ids"], ["inputs_embeds"]),
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
         "emb_dropout": (["inputs_embeds"], ["hidden_states"]),
         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
-        "final_layer_norm": (["hidden_states"], ["hidden_states"]),
+        "final_layernorm": (["hidden_states"], ["hidden_states"]),
     }
 
     vocab_size: int = 50432

@@ -31,10 +31,10 @@ class Glm4MoeAttention(nn.Module):
         self.is_causal = True
         query_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=False)
         if config.use_qk_norm:
             self.q_norm = Glm4MoeRMSNorm(self.head_dim, config.rms_norm_eps)
             self.k_norm = Glm4MoeRMSNorm(self.head_dim, config.rms_norm_eps)
@@ -47,11 +47,11 @@ class Glm4MoeAttention(nn.Module):
             projected = linear(hidden_states)
             return projected.reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
-        query, key = project(self.q_proj), project(self.k_proj)
+        query, key = project(self.q), project(self.k)
         if self.config.use_qk_norm:
             query, key = self.q_norm(query), self.k_norm(key)
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
-        value = project(self.v_proj)
+        value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -65,7 +65,7 @@ class Glm4MoeAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+        return self.out(context.reshape(batch, length, -1)), weights
 
 
 class Glm4MoeRMSNorm(core.DeepseekV3RMSNorm):

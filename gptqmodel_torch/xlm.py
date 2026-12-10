@@ -18,19 +18,19 @@ from .llama import _AppendCache, _positive_float, _positive_int, _StandaloneDeco
 from .outputs import DecoderOutput
 
 
-_RELEASE_LAYER = re.compile(r"^transformer\.(attentions|ffns|layer_norm1|layer_norm2)\.(\d+)\.")
+_RELEASE_LAYER = re.compile(r"^transformer\.(attentions|ffns|input_layernorm|post_attention_layernorm)\.(\d+)\.")
 
 
 class _Attention(_SplitAttention):
     projection_bias = True
-    input_projection_names = ("q_lin", "k_lin", "v_lin")
-    output_projection_name = "out_lin"
+    input_projection_names = ("q", "k", "v")
+    output_projection_name = "out"
     scaled_attention = True
 
 
 class _FeedForward(_MLP):
-    input_projection_name = "lin1"
-    output_projection_name = "lin2"
+    input_projection_name = "up"
+    output_projection_name = "down"
 
 
 class _Layer(nn.Module):
@@ -38,13 +38,13 @@ class _Layer(nn.Module):
         super().__init__()
         width, epsilon = config["emb_dim"], config["layer_norm_eps"]
         self.attentions = _Attention(config, layer, group)
-        self.layer_norm1 = nn.LayerNorm(width, eps=epsilon)
+        self.input_layernorm = nn.LayerNorm(width, eps=epsilon)
         self.ffns = _FeedForward(config, group, activation)
-        self.layer_norm2 = nn.LayerNorm(width, eps=epsilon)
+        self.post_attention_layernorm = nn.LayerNorm(width, eps=epsilon)
 
     def forward(self, hidden, valid, allowed, cache):
-        hidden = self.layer_norm1(hidden + self.attentions(hidden, allowed, cache))
-        return self.layer_norm2(hidden + self.ffns(hidden)) * valid
+        hidden = self.input_layernorm(hidden + self.attentions(hidden, allowed, cache))
+        return self.post_attention_layernorm(hidden + self.ffns(hidden)) * valid
 
 
 class _MaskProbeCache:

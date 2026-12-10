@@ -10,12 +10,12 @@ class GPTNeoXJapaneseQModel(BaseQModel):
         model_class="gptqmodel.models.ports.gpt_neox_japanese.GPTNeoXJapaneseForCausalLM",
     )
     lm_head = "embed_out"
-    pre_lm_head_norm_module = "gpt_neox_japanese.final_layer_norm"
+    pre_lm_head_norm_module = "gpt_neox_japanese.final_layernorm"
     module_tree = ["gpt_neox_japanese", "layers", "#", {
         "input_layernorm": ("input_layernorm:!:norm",),
-        "attention": ("query_key_value:0", "dense_bias:!", "dense:1"),
+        "attention": ("qkv:0", "out_bias:!", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
-        "mlp": ("dense_h_to_4h:0", "dense_4h_to_h:1"),
+        "mlp": ("up:0", "down:1"),
     }]
 
     def awq_fold_declarations(self, layer):

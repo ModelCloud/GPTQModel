@@ -70,7 +70,7 @@ def log_mel_embeddings(input_features, conv1, conv2, positions):
 
 
 class _AudioAttention(nn.Module):
-    output_projection_name = "out_proj"
+    output_projection_name = "out"
 
     def __init__(self, width, heads, *, kv_heads=None, key_bias=False):
         super().__init__()
@@ -79,14 +79,14 @@ class _AudioAttention(nn.Module):
             raise ValueError("Audio encoder requires head counts that divide its width and query heads")
         self.head_dim = width // heads
         self.repeats = heads // kv_heads
-        self.q_proj = nn.Linear(width, width)
-        self.k_proj = nn.Linear(width, self.head_dim * kv_heads, bias=key_bias)
-        self.v_proj = nn.Linear(width, self.head_dim * kv_heads)
+        self.q = nn.Linear(width, width)
+        self.k = nn.Linear(width, self.head_dim * kv_heads, bias=key_bias)
+        self.v = nn.Linear(width, self.head_dim * kv_heads)
         self.add_module(self.output_projection_name, nn.Linear(width, width))
 
     def forward(self, x, mask, *, rotary=None):
         q, k, v = (
-            split_heads(proj(x), self.head_dim).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj)
+            split_heads(proj(x), self.head_dim).transpose(1, 2) for proj in (self.q, self.k, self.v)
         )
         if rotary is not None:
             q, k = apply_rotary_prefix(q, *rotary), apply_rotary_prefix(k, *rotary)
@@ -101,7 +101,7 @@ class _AudioLayer(nn.Module):
         inner = config["encoder_ffn_dim"]
         self.self_attn = _AudioAttention(width, config["encoder_attention_heads"], key_bias=key_bias)
         self.self_attn_layer_norm = nn.LayerNorm(width)
-        self.final_layer_norm = nn.LayerNorm(width)
+        self.final_layernorm = nn.LayerNorm(width)
         self.fc1 = nn.Linear(width, inner)
         self.fc2 = nn.Linear(inner, width)
         self.activation = activation
@@ -109,7 +109,7 @@ class _AudioLayer(nn.Module):
 
     def forward(self, x, mask):
         x = x + self.self_attn(self.self_attn_layer_norm(x), mask)
-        x = x + self.fc2(self.activation(self.fc1(self.final_layer_norm(x))))
+        x = x + self.fc2(self.activation(self.fc1(self.final_layernorm(x))))
         if x.dtype == torch.float16 and (not self.clamp_overflow_only or not torch.isfinite(x).all()):
             limit = torch.finfo(x.dtype).max - 1000
             x = x.clamp(-limit, limit)

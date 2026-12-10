@@ -99,13 +99,13 @@ class _VisionLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.self_attn = self.attention_class(config)
-        self.layer_norm1 = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
+        self.input_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
         self.mlp = _VisionMLP(config)
-        self.layer_norm2 = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
+        self.post_attention_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
 
     def forward(self, x, attention_mask=None):
-        x = x + self.self_attn(self.layer_norm1(x), attention_mask)
-        return x + self.mlp(self.layer_norm2(x))
+        x = x + self.self_attn(self.input_layernorm(x), attention_mask)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class _ClipVision(nn.Module):
@@ -115,7 +115,7 @@ class _ClipVision(nn.Module):
         self.pre_layrnorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(_VisionLayer(config) for _ in range(config["layers_hidden"]))
-        self.post_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
+        self.post_attention_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
 
     def forward(self, pixels, indices, interpolate):
         # State zero is the normalized embedding input to the first encoder block.
@@ -245,7 +245,7 @@ class _ImageTokenDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
     text_backbone_name = "language_model"
     vision_options = frozenset()
     prefill_class = _ModalPrefill
-    tied_embedding_key = "model.language_model.embed_tokens.weight"
+    tied_embedding_key = "model.language_model.token_embedding.weight"
     tied_head_key = "lm_head.weight"
 
     @property
@@ -264,7 +264,7 @@ class _ImageTokenDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
         return decoder
 
     def get_input_embeddings(self):
-        return getattr(self.model, self.text_backbone_name).embed_tokens
+        return getattr(self.model, self.text_backbone_name).token_embedding
 
     @property
     def calibration_decoder(self):

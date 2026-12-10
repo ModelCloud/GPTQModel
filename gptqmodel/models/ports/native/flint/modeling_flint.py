@@ -78,9 +78,9 @@ class FlintAttention(LlamaAttention):
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         shape = (*hidden_states.shape[:-1], -1, self.head_dim)
-        q = self.q_norm(self.q_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
+        q = self.q_norm(self.q(hidden_states).reshape(shape)).transpose(1, 2)
+        k = self.k_norm(self.k(hidden_states).reshape(shape)).transpose(1, 2)
+        v = self.v(hidden_states).reshape(shape).transpose(1, 2)
         if self.sliding_window is not None:
             q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
@@ -98,7 +98,7 @@ class FlintAttention(LlamaAttention):
             sliding_window=self.sliding_window,
             **kwargs,
         )
-        return self.o_proj(out.flatten(2)), weights
+        return self.out(out.flatten(2)), weights
 
 
 class FlintDecoderLayer(mixtral.MixtralDecoderLayer):

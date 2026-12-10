@@ -15,7 +15,7 @@ from .nn import apply_rotary_prefix
 
 class _SparkAttention(_CanonicalAttention):
     fused_qkv = True
-    output_projection_name = "out_proj"
+    output_projection_name = "out"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)

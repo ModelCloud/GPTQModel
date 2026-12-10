@@ -146,10 +146,10 @@ class Siglip2Attention(nn.Module):
         self.dropout = config.attention_dropout
         self.is_causal = False
 
-        self.k_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.v_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.q_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.out_proj = nn.Linear(self.embed_dim, self.embed_dim)
+        self.k = nn.Linear(self.embed_dim, self.embed_dim)
+        self.v = nn.Linear(self.embed_dim, self.embed_dim)
+        self.q = nn.Linear(self.embed_dim, self.embed_dim)
+        self.out = nn.Linear(self.embed_dim, self.embed_dim)
 
         self.use_rope = config.use_rope
 
@@ -164,9 +164,9 @@ class Siglip2Attention(nn.Module):
 
         seq_length, embed_dim = hidden_states.shape
 
-        queries = self.q_proj(hidden_states)
-        keys = self.k_proj(hidden_states)
-        values = self.v_proj(hidden_states)
+        queries = self.q(hidden_states)
+        keys = self.k(hidden_states)
+        values = self.v(hidden_states)
 
         queries = queries.view(seq_length, self.num_heads, self.head_dim)
         keys = keys.view(seq_length, self.num_heads, self.head_dim)
@@ -195,7 +195,7 @@ class Siglip2Attention(nn.Module):
             outputs.append(output_i.transpose(1, 2).reshape(-1, self.embed_dim))
         attn_output = torch.cat(outputs, dim=0)
 
-        attn_output = self.out_proj(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output, weights
 
 class Siglip2MLP(nn.Module):
@@ -217,9 +217,9 @@ class Siglip2EncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: Siglip2NavitConfig):
         super().__init__()
         self.embed_dim = config.hidden_size
-        self.layer_norm1 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+        self.input_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
         self.self_attn = Siglip2Attention(config)
-        self.layer_norm2 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
         self.mlp = Siglip2MLP(config)
 
     def forward(
@@ -231,7 +231,7 @@ class Siglip2EncoderLayer(GradientCheckpointingLayer):
     ) -> tuple[torch.FloatTensor]:
         residual = hidden_states
 
-        hidden_states = self.layer_norm1(hidden_states)
+        hidden_states = self.input_layernorm(hidden_states)
         hidden_states, _ = self.self_attn(
             hidden_states=hidden_states,
             cu_seqlens=cu_seqlens,
@@ -241,7 +241,7 @@ class Siglip2EncoderLayer(GradientCheckpointingLayer):
         hidden_states = residual + hidden_states
 
         residual = hidden_states
-        hidden_states = self.layer_norm2(hidden_states)
+        hidden_states = self.post_attention_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         hidden_states = residual + hidden_states
 
@@ -404,7 +404,7 @@ class Siglip2VisionTransformer(nn.Module):
 
         self.embeddings = Siglip2VisionEmbeddings(config)
         self.encoder = Siglip2Encoder(config)
-        self.post_layernorm = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
 
     def forward(
         self,
@@ -412,10 +412,10 @@ class Siglip2VisionTransformer(nn.Module):
         grid_thws: torch.LongTensor,
     ) -> BaseModelOutputWithNoAttention:
         # ``hidden_states`` holds only the final, window-unpermuted encoder state before
-        # ``post_layernorm``; that is the feature the Ovis2.5 visual head consumes.
+        # ``post_attention_layernorm``; that is the feature the Ovis2.5 visual head consumes.
         encoder_state = self.encoder(self.embeddings(pixel_values, grid_thws), grid_thws)
         return BaseModelOutputWithNoAttention(
-            last_hidden_state=self.post_layernorm(encoder_state),
+            last_hidden_state=self.post_attention_layernorm(encoder_state),
             hidden_states=(encoder_state,),
         )
 

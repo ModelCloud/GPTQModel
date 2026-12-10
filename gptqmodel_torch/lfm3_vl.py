@@ -18,8 +18,8 @@ from .qwen2_vl import _vision_grid, _vision_rotary
 
 _VISION_ALIASES = (
     (".patchifier.", ".patch_embed."),
-    (".self_attn.q_layernorm.", ".self_attn.q_norm."),
-    (".self_attn.k_layernorm.", ".self_attn.k_norm."),
+    (".self_attn.q_norm.", ".self_attn.q_norm."),
+    (".self_attn.k_norm.", ".self_attn.k_norm."),
 )
 
 
@@ -54,18 +54,18 @@ class _SpatialAttention(nn.Module):
         super().__init__()
         self.head_dim = width // heads
         self.repeats = heads // kv_heads
-        self.q_proj = nn.Linear(width, width, bias=False)
-        self.k_proj = nn.Linear(width, kv_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(width, kv_heads * self.head_dim, bias=False)
-        self.out_proj = nn.Linear(width, width, bias=False)
+        self.q = nn.Linear(width, width, bias=False)
+        self.k = nn.Linear(width, kv_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(width, kv_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(width, width, bias=False)
         self.q_norm = _RMSNorm(self.head_dim, eps)
         self.k_norm = _RMSNorm(self.head_dim, eps)
 
     def forward(self, x, grids, positions):
         sizes = [rows * columns for frames, rows, columns in grids for _ in range(frames)]
-        q = self.q_norm(split_heads(self.q_proj(x), self.head_dim))
-        k = self.k_norm(split_heads(self.k_proj(x), self.head_dim))
-        v = split_heads(self.v_proj(x), self.head_dim)
+        q = self.q_norm(split_heads(self.q(x), self.head_dim))
+        k = self.k_norm(split_heads(self.k(x), self.head_dim))
+        v = split_heads(self.v(x), self.head_dim)
         parts = [
             states.transpose(0, 1).unsqueeze(0).split(sizes, dim=2)
             for states in (apply_rotary(q, *positions).to(q.dtype), apply_rotary(k, *positions).to(k.dtype), v)
@@ -74,7 +74,7 @@ class _SpatialAttention(nn.Module):
             F.scaled_dot_product_attention(q, repeat_kv(k, self.repeats), repeat_kv(v, self.repeats))
             for q, k, v in zip(*parts, strict=True)
         ]
-        return self.out_proj(torch.cat(contexts, dim=2).transpose(1, 2).reshape_as(x))
+        return self.out(torch.cat(contexts, dim=2).transpose(1, 2).reshape_as(x))
 
 
 class _VisionLayer(nn.Module):

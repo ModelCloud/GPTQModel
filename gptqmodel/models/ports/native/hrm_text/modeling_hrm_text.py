@@ -49,17 +49,17 @@ class HrmTextAttention(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         width = config.attention_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(width, config.hidden_size, bias=config.attention_bias)
-        self.gate_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.out = nn.Linear(width, config.hidden_size, bias=config.attention_bias)
+        self.gate = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
 
     def forward(
         self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, cycle_offset=0, **kwargs
     ):
         shape = (*hidden_states.shape[:-1], -1, self.head_dim)
-        q, k, v = [m(hidden_states).reshape(shape).transpose(1, 2) for m in (self.q_proj, self.k_proj, self.v_proj)]
+        q, k, v = [m(hidden_states).reshape(shape).transpose(1, 2) for m in (self.q, self.k, self.v)]
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx + cycle_offset)
@@ -74,7 +74,7 @@ class HrmTextAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(out.flatten(2) * self.gate_proj(hidden_states).sigmoid()), weights
+        return self.out(out.flatten(2) * self.gate(hidden_states).sigmoid()), weights
 
 
 class HrmTextDecoderLayer(decoder.MistralDecoderLayer):
@@ -123,7 +123,7 @@ class HrmTextModel(HrmTextPreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.rotary_emb = HrmTextRotaryEmbedding(config)
         self.L_module = HrmTextStack(config)
         self.H_module = HrmTextStack(config)
@@ -148,7 +148,7 @@ class HrmTextModel(HrmTextPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one text representation")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         high = x * self.embedding_scale
         low = self.z_L_init.to(x).expand_as(x)
         if use_cache and cache is None:

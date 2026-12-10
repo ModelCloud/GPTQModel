@@ -237,23 +237,23 @@ class DiffusionGemmaQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "q_norm:!",
-                "q_proj:0:in=x",
+                "q:0:in=x",
                 "k_norm:!",
-                "k_proj:0:in=x",
+                "k:0:in=x",
                 "v_norm:!",
                 # The scale-free `v_norm` normalizes each value head, so a
-                # positive scale on `v_proj` does not reach `o_proj`'s input.
-                # `v_proj` must stay quantized but may not be a fold source.
-                "v_proj:0:in=x:nosrc",
-                "o_proj:1",
+                # positive scale on `v` does not reach `out`'s input.
+                # `v` must stay quantized but may not be a fold source.
+                "v:0:in=x:nosrc",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
             "post_feedforward_layernorm_1": ("post_feedforward_layernorm_1:!",),
             "pre_feedforward_layernorm_2": ("pre_feedforward_layernorm_2:!",),
             "experts:moe": {
-                "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
             },
             # The router is an independent consumer of the raw residual: it
             # applies its own scale-free `router.norm`, not
@@ -342,7 +342,7 @@ class DiffusionGemmaQModel(BaseQModel):
         encoder.vision_tower = self.pre_quantize(encoder.vision_tower)
         encoder.embed_vision = self.pre_quantize(encoder.embed_vision)
         language_model = encoder.language_model
-        language_model.embed_tokens = self.pre_quantize(language_model.embed_tokens)
+        language_model.token_embedding = self.pre_quantize(language_model.token_embedding)
         language_model.rotary_emb = self.pre_quantize(language_model.rotary_emb)
 
     def pre_quantize_generate_hook_end(self):

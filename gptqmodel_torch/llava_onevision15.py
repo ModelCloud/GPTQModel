@@ -84,7 +84,7 @@ def _released_name(name):
                 .replace("merger.mlp.2.", "merger.linear_fc2.")
             )
         return "model.visual." + field
-    if name.startswith(("model.layers.", "model.embed_tokens.", "model.norm.")):
+    if name.startswith(("model.layers.", "model.token_embedding.", "model.norm.")):
         return "model.language_model." + name.removeprefix("model.")
     return name
 

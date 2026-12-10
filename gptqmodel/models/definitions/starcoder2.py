@@ -25,7 +25,7 @@ class Starcoder2QModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # ``c_proj`` consumes the GELU of ``c_fc``, so folding a scale into
             # ``c_fc`` would not preserve the MLP output.

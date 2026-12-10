@@ -12,7 +12,7 @@ class Inkling2QModel(Inkling2LoopQModel):
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
     )
     calibration_device_modules = (
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.final_input",
         "model.vision_tower",
     )

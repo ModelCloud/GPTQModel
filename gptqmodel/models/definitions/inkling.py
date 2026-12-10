@@ -40,7 +40,7 @@ class InklingMMQModel(BaseQModel):
 
     # GQA output shapes differ across the attention projections. AWQ should
     # optimize the output projection against its actual attention input.
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     module_tree = [
         "model",
@@ -50,13 +50,13 @@ class InklingMMQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
+                "q:0",
+                "k:0",
+                "v:0",
                 "r_proj:0",
                 "q_norm:!",
                 "k_norm:!",
-                "o_proj:1",
+                "out:1",
                 "k_sconv.conv1d:!:nosrc",
                 "v_sconv.conv1d:!:nosrc",
                 "rel_logits_proj:!:nosrc",
@@ -64,10 +64,10 @@ class InklingMMQModel(BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
             "mlp:moe:!": {
                 # Inkling's first decoder blocks use a dense MLP.
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
                 "shared_experts": ("shared_experts:!:nosrc",),
             },
@@ -77,7 +77,7 @@ class InklingMMQModel(BaseQModel):
     ]
 
     calibration_device_modules = (
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.vision_tower",
         "model.audio_tower",
     )

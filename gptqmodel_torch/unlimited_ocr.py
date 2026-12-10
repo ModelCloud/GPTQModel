@@ -134,7 +134,7 @@ class StandaloneUnlimitedOcr(_ImageTokenDecoder):
         for i in range(len(self.model.vision_tower.vision_encoder.encoder.layers)):
             root = f"{_VISION}.encoder.layers.{i}.self_attn."
             for parameter, tail in (("bias", ()), ("weight", (self.vision_width,))):
-                source = root + f"qkv_proj.{parameter}"
+                source = root + f"qkv.{parameter}"
                 targets = [(root + f"{projection}_proj.{parameter}", self.vision_width) for projection in "qkv"]
                 split_checkpoint_rows(refs, source, targets, tail)
         return normalize_expert_index(CheckpointIndexView(refs), *self._experts, "Unlimited-OCR", layers=_LANGUAGE_LAYERS)

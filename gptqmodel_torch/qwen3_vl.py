@@ -42,8 +42,8 @@ from .qwen_hybrid import StandaloneQwenHybrid
 class _Block(_VisionBlock):
     def __init__(self, config):
         nn.Module.__init__(self)
-        self.norm1 = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.norm2 = nn.LayerNorm(config.hidden_size, eps=1e-6)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.attn = _Attention(config.hidden_size, config.attention_heads)
         self.mlp = Qwen3VLVisionMLP(config)
 

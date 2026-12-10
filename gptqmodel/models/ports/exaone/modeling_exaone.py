@@ -151,18 +151,18 @@ class ExaoneSelfAttention(nn.Module):
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.out_proj = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.out = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, past_key_values=None, **kwargs):
         if position_embeddings is None:
             raise ValueError("EXAONE attention requires rotary position_embeddings")
         batch, length, _ = hidden_states.shape
-        q = self.q_proj(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
-        k = self.k_proj(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        v = self.v_proj(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        q = self.q(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
+        k = self.k(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        v = self.v(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if past_key_values is not None:
             k, v = past_key_values.update(k, v, self.layer_idx)
@@ -173,7 +173,7 @@ class ExaoneSelfAttention(nn.Module):
             self, q, k, v, attention_mask,
             dropout=self.config.attention_dropout if self.training else 0.0, scaling=self.scaling, **kwargs,
         )
-        return self.out_proj(output.reshape(batch, length, -1).contiguous()), weights
+        return self.out(output.reshape(batch, length, -1).contiguous()), weights
 
 
 class ExaoneAttention(nn.Module):
@@ -200,15 +200,15 @@ class ExaoneGatedMLP(nn.Module):
 class ExaoneBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_id):
         super().__init__()
-        self.ln_1 = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.input_layernorm = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.attn = ExaoneAttention(config, layer_id)
-        self.ln_2 = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.post_attention_layernorm = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = ExaoneGatedMLP(config)
 
     def forward(self, hidden_states, **kwargs):
-        attention, _ = self.attn(self.ln_1(hidden_states), **kwargs)
+        attention, _ = self.attn(self.input_layernorm(hidden_states), **kwargs)
         hidden_states = hidden_states + attention
-        return hidden_states + self.mlp(self.ln_2(hidden_states))
+        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class ExaonePreTrainedModel(TypedPreTrainedModel):
@@ -241,19 +241,19 @@ class ExaonePreTrainedModel(TypedPreTrainedModel):
 class ExaoneModel(ExaonePreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.wte = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.drop = nn.Dropout(float(config.embed_dropout))
         self.h = nn.ModuleList([ExaoneBlock(config, i) for i in range(config.layers_hidden)])
-        self.ln_f = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.final_layernorm = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.rotary = ExaoneRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.wte
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.wte = value
+        self.token_embedding = value
 
     @_rollback_cache_on_error
     @merge_with_config_defaults
@@ -266,7 +266,7 @@ class ExaoneModel(ExaonePreTrainedModel):
         if cache is not None and not isinstance(cache, Cache) and not is_dispatch_cache(cache):
             raise TypeError("EXAONE requires a Transformers 5 Cache, not legacy tuple past_key_values")
         if inputs_embeds is None:
-            inputs_embeds = self.wte(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         seen = cache.get_seq_length() if cache is not None else 0
         if attention_mask is not None:
             batch, length = inputs_embeds.shape[:2]
@@ -298,14 +298,14 @@ class ExaoneModel(ExaonePreTrainedModel):
                 hidden_states, attention_mask=causal_mask, position_embeddings=position_embeddings,
                 past_key_values=cache, use_cache=use_cache, **kwargs,
             )
-        hidden_states = self.ln_f(hidden_states)
+        hidden_states = self.final_layernorm(hidden_states)
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states, past_key_values=cache if use_cache else None,
         )
 
 
 class ExaoneForCausalLM(ExaonePreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

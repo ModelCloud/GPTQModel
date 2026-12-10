@@ -39,10 +39,10 @@ class Qwen3_5_MoeQModel(BaseQwen3VLGPTQ):
     out_of_model_tensors = {"prefixes": ["mtp"]}
 
     # awq scaling optimizations requires some modules within same subset to strictly match the shape of previous module
-    # the o_proj must match v_proj or else scaling optimizations are skipped (GQA vs MHA)
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    # the out must match v or else scaling optimizations are skipped (GQA vs MHA)
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     module_tree = [
@@ -54,11 +54,11 @@ class Qwen3_5_MoeQModel(BaseQwen3VLGPTQ):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "q_norm:!",
-                "q_proj:0:in=x",
+                "q:0:in=x",
                 "k_norm:!",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
-                "o_proj:1",
+                "k:0:in=x",
+                "v:0:in=x",
+                "out:1",
             ),
             "linear_attn": (
                 "norm:!",
@@ -79,12 +79,12 @@ class Qwen3_5_MoeQModel(BaseQwen3VLGPTQ):
                 # execution mismatch until subset early-stop started relying on the
                 # final module in the merged block.
                 "shared_expert:0": (
-                    "gate_proj:0:in=x",
-                    "up_proj:0:in=x",
-                    "down_proj:1",
+                    "gate:0:in=x",
+                    "up:0:in=x",
+                    "down:1",
                 ),
                 "experts:0": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
             },
         },

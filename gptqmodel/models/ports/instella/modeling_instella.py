@@ -119,10 +119,10 @@ class InstellaAttention(nn.Module):
 
         kv_width = config.key_value_heads * self.head_dim
         bias = config.attention_bias
-        self.q_proj = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=bias)
-        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=bias)
+        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=bias)
+        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=bias)
         # Q/K norms span the full projected width, applied before the head split.
         self.q_norm = LlamaRMSNorm(config.attention_heads * self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = LlamaRMSNorm(kv_width, eps=config.rms_norm_eps)
@@ -139,9 +139,9 @@ class InstellaAttention(nn.Module):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
 
-        query_states = self.q_norm(self.q_proj(hidden_states)).view(hidden_shape).transpose(1, 2)
-        key_states = self.k_norm(self.k_proj(hidden_states)).view(hidden_shape).transpose(1, 2)
-        value_states = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
+        query_states = self.q_norm(self.q(hidden_states)).view(hidden_shape).transpose(1, 2)
+        key_states = self.k_norm(self.k(hidden_states)).view(hidden_shape).transpose(1, 2)
+        value_states = self.v(hidden_states).view(hidden_shape).transpose(1, 2)
 
         if position_ids is None:
             past_seen = past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0
@@ -167,7 +167,7 @@ class InstellaAttention(nn.Module):
         )
 
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        attn_output = self.o_proj(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
 
@@ -229,7 +229,7 @@ class InstellaModel(InstellaPreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [InstellaDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
@@ -256,7 +256,7 @@ class InstellaModel(InstellaPreTrainedModel):
             raise TypeError("Instella past_key_values must be a Transformers Cache instance")
 
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
 
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
@@ -293,7 +293,7 @@ class InstellaModel(InstellaPreTrainedModel):
 
 
 class InstellaForCausalLM(InstellaPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: InstellaConfig):
         super().__init__(config)

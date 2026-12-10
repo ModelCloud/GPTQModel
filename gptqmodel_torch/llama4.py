@@ -216,7 +216,7 @@ class _VisionTower(nn.Module):
 
 
 class StandaloneLlama4(_ImageTokenDecoder):
-    tied_embedding_key = "language_model.model.embed_tokens.weight"
+    tied_embedding_key = "language_model.model.token_embedding.weight"
     tied_head_key = "language_model.lm_head.weight"
 
     def __init__(self, config):
@@ -276,7 +276,7 @@ class StandaloneLlama4(_ImageTokenDecoder):
         self.eval()
 
     def get_input_embeddings(self):
-        return self.language_model.model.embed_tokens
+        return self.language_model.model.token_embedding
 
     def get_image_features(self, pixel_values):
         return self.multi_modal_projector(self.vision_model(pixel_values))

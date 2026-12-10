@@ -101,7 +101,7 @@ class _Dots3VisionBlock(_VisionBlock):
     def __init__(self, config, experts):
         nn.Module.__init__(self)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
-        self.norm1, self.norm2 = _RMSNorm(width, eps), _RMSNorm(width, eps)
+        self.input_layernorm, self.post_attention_layernorm = _RMSNorm(width, eps), _RMSNorm(width, eps)
         self.attn = _Dots3VisionAttention(width, config["attention_heads"], qk_norm_eps=eps, bias=config["attention_bias"])
         self.mlp = _MLP(config, None) if experts < 0 else _Dots3VisionMoE(config, experts)
 
@@ -175,19 +175,19 @@ class _Dots3AudioAttention(nn.Module):
         super().__init__()
         width, heads, bias = config["hidden_size"], config["attention_heads"], config["attention_bias"]
         self.head_dim = width // heads
-        self.q_proj = nn.Linear(width, width, bias=bias)
-        self.k_proj = nn.Linear(width, width, bias=False)
-        self.v_proj = nn.Linear(width, width, bias=bias)
-        self.o_proj = nn.Linear(width, width, bias=bias)
+        self.q = nn.Linear(width, width, bias=bias)
+        self.k = nn.Linear(width, width, bias=False)
+        self.v = nn.Linear(width, width, bias=bias)
+        self.out = nn.Linear(width, width, bias=bias)
 
     def forward(self, x, rotary, mask, cache):
         q, k, v = (
             projection(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-            for projection in (self.q_proj, self.k_proj, self.v_proj)
+            for projection in (self.q, self.k, self.v)
         )
         q, k = apply_rotary_prefix(q, *rotary), apply_rotary_prefix(k, *rotary)
         context, _ = eager_gqa(q, k, v, mask, self.head_dim**-0.5, 1, 0.0, False)
-        return self.o_proj(context.flatten(2))
+        return self.out(context.flatten(2))
 
 
 class _Dots3AudioLayer(_Layer):

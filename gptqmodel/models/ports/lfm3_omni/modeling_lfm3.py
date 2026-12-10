@@ -174,13 +174,13 @@ class Lfm3Attention(nn.Module):
         self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q_proj = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
         self.q_norm = Lfm3RMSNorm(self.head_dim, eps=config.norm_eps)
         self.k_norm = Lfm3RMSNorm(self.head_dim, eps=config.norm_eps)
-        self.gate_proj = nn.Linear(config.hidden_size, config.attention_heads, bias=False)
+        self.gate = nn.Linear(config.hidden_size, config.attention_heads, bias=False)
         self.sliding_window = config.sliding_window if config.layer_types[layer_idx] == "sliding_attention" else None
 
     def forward(
@@ -194,9 +194,9 @@ class Lfm3Attention(nn.Module):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
 
-        query_states = self.q_norm(self.q_proj(hidden_states).view(*hidden_shape)).transpose(1, 2)
-        key_states = self.k_norm(self.k_proj(hidden_states).view(*hidden_shape)).transpose(1, 2)
-        value_states = self.v_proj(hidden_states).view(*hidden_shape).transpose(1, 2)
+        query_states = self.q_norm(self.q(hidden_states).view(*hidden_shape)).transpose(1, 2)
+        key_states = self.k_norm(self.k(hidden_states).view(*hidden_shape)).transpose(1, 2)
+        value_states = self.v(hidden_states).view(*hidden_shape).transpose(1, 2)
 
         cos, sin = position_embeddings
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
@@ -219,9 +219,9 @@ class Lfm3Attention(nn.Module):
             sliding_window=self.sliding_window,
             **kwargs,
         )
-        gate = torch.sigmoid(self.gate_proj(hidden_states)).unsqueeze(-1)
+        gate = torch.sigmoid(self.gate(hidden_states)).unsqueeze(-1)
         attn_output = (attn_output * gate).reshape(*input_shape, -1).contiguous()
-        attn_output = self.o_proj(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
 
@@ -542,7 +542,7 @@ class Lfm3Model(Lfm3PreTrainedModel):
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [Lfm3DecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
@@ -581,7 +581,7 @@ class Lfm3Model(Lfm3PreTrainedModel):
             raise ValueError("Pass packed documents as `position_ids` restarting at 0; LFM3 does not read `seq_idx`")
 
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
 
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)

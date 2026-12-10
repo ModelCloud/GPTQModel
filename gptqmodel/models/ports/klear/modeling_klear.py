@@ -135,7 +135,7 @@ class KlearModel(KlearPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList([KlearDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = KlearRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = KlearRotaryEmbedding(config)
@@ -152,7 +152,7 @@ class KlearModel(KlearPreTrainedModel):
         if cache is not None and not isinstance(cache, Cache) and not is_dispatch_cache(cache):
             raise TypeError("Klear past_key_values must be a Transformers Cache")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -180,7 +180,7 @@ class KlearModel(KlearPreTrainedModel):
 
 
 class KlearMoeForCausalLM(KlearPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

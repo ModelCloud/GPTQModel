@@ -21,7 +21,7 @@ class HYV3QModel(BaseQModel):
 
     pre_lm_head_norm_module = "model.norm"
 
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
@@ -34,19 +34,19 @@ class HYV3QModel(BaseQModel):
             "self_attn": (
                 "q_norm:!",
                 "k_norm:!",
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
-                "o_proj:1",
+                "q:0",
+                "k:0",
+                "v:0",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_experts": ("gate:0", "up:0", "down:1"),
+                "": ("gate:0", "up:0", "down:1"),
             },
         },
     ]

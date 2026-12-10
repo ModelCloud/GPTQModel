@@ -114,14 +114,14 @@ class MambaModel(FalconMambaPreTrainedModel):
     _no_split_modules = ["MambaBlock"]
     _can_record_outputs = {"hidden_states": [
         OutputRecorder(MambaBlock, capture_initial_hidden_state=False),
-        OutputRecorder(FalconMambaRMSNorm, layer_name="norm_f", capture_initial_hidden_state=False),
+        OutputRecorder(FalconMambaRMSNorm, layer_name="final_layernorm", capture_initial_hidden_state=False),
     ]}
 
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = nn.Embedding(config.vocab, config.hidden_size)
         self.layers = nn.ModuleList(MambaBlock(config, index, self.mixer) for index in range(config.layers_hidden))
-        self.norm_f = FalconMambaRMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.final_layernorm = FalconMambaRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
 

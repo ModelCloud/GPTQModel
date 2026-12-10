@@ -78,10 +78,10 @@ class BartAttention(nn.Module):
         self.is_causal = is_causal
         self.is_decoder = is_decoder
         self.dropout = dropout
-        self.k_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
-        self.v_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
-        self.q_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
-        self.out_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.k = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.v = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.q = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.out = nn.Linear(embed_dim, embed_dim, bias=bias)
 
     def forward(self, hidden_states, key_value_states=None, cache=None, attention_mask=None, **kwargs):
         def split_heads(projected):
@@ -89,7 +89,7 @@ class BartAttention(nn.Module):
 
         cross = key_value_states is not None
         source = key_value_states if cross else hidden_states
-        query = split_heads(self.q_proj(hidden_states))
+        query = split_heads(self.q(hidden_states))
         bank = cache
         has_cross_cache = hasattr(cache, "cross_attention_cache")
         if has_cross_cache:
@@ -98,7 +98,7 @@ class BartAttention(nn.Module):
             entry = bank.layers[self.layer_idx]
             key, value = entry.keys, entry.values
         else:
-            key, value = split_heads(self.k_proj(source)), split_heads(self.v_proj(source))
+            key, value = split_heads(self.k(source)), split_heads(self.v(source))
             if bank is not None:
                 key, value = bank.update(key, value, self.layer_idx)
                 if cross and has_cross_cache:
@@ -106,7 +106,7 @@ class BartAttention(nn.Module):
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attention)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   dropout=self.dropout if self.training else 0.0, **kwargs)
-        return self.out_proj(context.reshape_as(hidden_states)), weights
+        return self.out(context.reshape_as(hidden_states)), weights
 
 
 class BartEncoderLayer(GradientCheckpointingLayer):
@@ -125,7 +125,7 @@ class BartEncoderLayer(GradientCheckpointingLayer):
         inner = config.decoder_ffn_dim if decoder else config.encoder_ffn_dim
         self.fc1 = nn.Linear(width, inner)
         self.fc2 = nn.Linear(inner, width)
-        self.final_layer_norm = nn.LayerNorm(width)
+        self.final_layernorm = nn.LayerNorm(width)
         self.dropout = config.dropout
         self.activation_dropout = config.activation_dropout
 
@@ -135,7 +135,7 @@ class BartEncoderLayer(GradientCheckpointingLayer):
     def feed_forward(self, state):
         inner = self.activation_fn(self.fc1(state))
         delta = self.fc2(F.dropout(inner, self.activation_dropout, self.training))
-        return self.residual(state, delta, self.final_layer_norm)
+        return self.residual(state, delta, self.final_layernorm)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         delta, _ = self.self_attn(hidden_states, attention_mask=attention_mask, **kwargs)
@@ -183,7 +183,7 @@ def _word_table(config):
 class _BartStack(BartPreTrainedModel):
     def __init__(self, config, layer_class, depth, layerdrop):
         super().__init__(config)
-        self.embed_tokens = _word_table(config)
+        self.token_embedding = _word_table(config)
         self.embed_positions = BartLearnedPositionalEmbedding(config.max_position_embeddings, config.d_model)
         self.layers = nn.ModuleList(layer_class(config, i) for i in range(depth))
         self.layernorm_embedding = nn.LayerNorm(config.d_model)
@@ -195,7 +195,7 @@ class _BartStack(BartPreTrainedModel):
     def input_states(self, input_ids, inputs_embeds, seen=0):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply one input token sequence or its embeddings")
-        tokens = inputs_embeds if input_ids is None else self.embed_tokens(input_ids)
+        tokens = inputs_embeds if input_ids is None else self.token_embedding(input_ids)
         state = self.layernorm_embedding(tokens + self.embed_positions(tokens, seen))
         return F.dropout(state, self.dropout, self.training)
 
@@ -250,7 +250,7 @@ class BartDecoder(_BartStack):
 
 
 class BartModel(BartPreTrainedModel):
-    _tied_weights_keys = {"decoder.embed_tokens.weight": "shared.weight", "encoder.embed_tokens.weight": "shared.weight"}
+    _tied_weights_keys = {"decoder.token_embedding.weight": "shared.weight", "encoder.token_embedding.weight": "shared.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -263,7 +263,7 @@ class BartModel(BartPreTrainedModel):
         return self.shared
 
     def set_input_embeddings(self, value):
-        self.shared = self.encoder.embed_tokens = self.decoder.embed_tokens = value
+        self.shared = self.encoder.token_embedding = self.decoder.token_embedding = value
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
@@ -332,7 +332,7 @@ class BartDecoderWrapper(BartPreTrainedModel):
 
 
 class BartForCausalLM(BartPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.decoder.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
 
     def __init__(self, config):
         config = copy.deepcopy(config)
@@ -344,10 +344,10 @@ class BartForCausalLM(BartPreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.decoder.embed_tokens
+        return self.model.decoder.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.decoder.embed_tokens = value
+        self.model.decoder.token_embedding = value
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,

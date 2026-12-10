@@ -25,9 +25,9 @@ class Phi3QModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("qkv_proj:0", "o_proj:1"),
+            "self_attn": ("qkv:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         }
     ]
 
@@ -43,7 +43,7 @@ class PhiMoEGPTQForCausalLM(BaseQModel):
     pre_lm_head_norm_module = "model.norm"
 
     # PhiMoE stores experts as fused 3-D tensors; Defuser expands them into
-    # per-expert ``gate_proj``/``up_proj``/``down_proj`` linears before the
+    # per-expert ``gate``/``up``/``down`` linears before the
     # module tree is resolved. Without these hooks ``ExpertsRoutingBypass``
     # fell back to native top-2 routing with only a per-forward warning.
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
@@ -54,12 +54,12 @@ class PhiMoEGPTQForCausalLM(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp|block_sparse_moe:moe:?": {
                 "router": ("router:!",),  # PhimoeTopKRouter.forward() returns two values, skipping its quantization.
                 "experts": {
-                    "#": ("gate_proj|w1:0", "up_proj|w3:0", "down_proj|w2:1"),
+                    "#": ("gate|w1:0", "up|w3:0", "down|w2:1"),
                 },
             },
         }

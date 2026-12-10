@@ -21,7 +21,7 @@ class _Attention(nn.Module):
         self.query_proj = linear(width, width)
         self.key_proj = linear(width, width)
         self.value_proj = linear(width, width)
-        self.out_proj = linear(width, width)
+        self.out = linear(width, width)
         self.attention_dropout = nn.Dropout(config.attention_dropout)
 
     def split(self, features):
@@ -46,7 +46,7 @@ class _Attention(nn.Module):
                 k, v = store.update(k, v, self.layer_idx)
                 cache.is_updated[self.layer_idx] = True
         outputs, weights = self.attend(q @ k.transpose(-2, -1), v, encoder_attention_mask)
-        return self.out_proj(outputs), weights
+        return self.out(outputs), weights
 
 
 class _FutureAttention(_Attention):
@@ -105,7 +105,7 @@ class _FutureAttention(_Attention):
         allowed = torch.cat((history[None] & valid[:, None, None, :], own[None].expand(batch, -1, -1, -1)), -1)
         predicted, predict_weights = self.attend(scores, future_v, allowed.unsqueeze(2))
         merged = torch.cat([main[:, None], predicted], dim=1).flatten(1, 2)
-        return self.out_proj(merged), weights, predict_weights
+        return self.out(merged), weights, predict_weights
 
 
 class _FeedForward(nn.Module):
@@ -158,7 +158,7 @@ class ProphetNetLayer(nn.Module):
 class ProphetNetDecoder(nn.Module):
     def __init__(self, config, tokens, layer):
         super().__init__()
-        self.word_embeddings = tokens
+        self.token_embedding = tokens
         self.position_embeddings = nn.Embedding(
             config.max_position_embeddings, config.hidden_size, config.pad_token_id
         )

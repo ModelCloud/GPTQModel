@@ -57,7 +57,7 @@ class MellumModel(MellumPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(Qwen3MoeDecoderLayer(config, i) for i in range(config.layers_hidden))
         for kind, layer in zip(config.layer_types, self.layers, strict=True):
             if kind == "full_attention":

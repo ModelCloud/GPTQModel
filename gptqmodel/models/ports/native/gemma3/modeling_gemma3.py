@@ -105,10 +105,10 @@ class Gemma3Attention(nn.Module):
         self.attention_dropout = config.attention_dropout
         query_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
         self.q_norm = Gemma3RMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Gemma3RMSNorm(self.head_dim, config.rms_norm_eps)
 
@@ -118,15 +118,15 @@ class Gemma3Attention(nn.Module):
         def project(linear):
             return linear(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
-        query, key = apply_rotary_pos_emb(self.q_norm(project(self.q_proj)), self.k_norm(project(self.k_proj)), *position_embeddings)
-        value = project(self.v_proj)
+        query, key = apply_rotary_pos_emb(self.q_norm(project(self.q)), self.k_norm(project(self.k)), *position_embeddings)
+        value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   sliding_window=self.sliding_window, softcap=self.attn_logit_softcapping,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+        return self.out(context.reshape(batch, length, -1)), weights
 
 
 class Gemma3MLP(ActivatedGatedMLP):
@@ -187,7 +187,7 @@ class Gemma3TextModel(Gemma3PreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = Gemma3TextScaledWordEmbedding(
+        self.token_embedding = Gemma3TextScaledWordEmbedding(
             self.vocab_size, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
         )
         self.layers = nn.ModuleList(Gemma3DecoderLayer(config, index) for index in range(config.layers_hidden))
@@ -203,7 +203,7 @@ class Gemma3TextModel(Gemma3PreTrainedModel):
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -223,7 +223,7 @@ class Gemma3TextModel(Gemma3PreTrainedModel):
 
 class Gemma3ForCausalLM(Gemma3PreTrainedModel, GenerationMixin):
     config_class = Gemma3TextConfig
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}
@@ -330,7 +330,7 @@ class Gemma3Model(Gemma3PreTrainedModel):
             ids = input_ids
             if self.config.image_token_id >= self.vocab_size:
                 ids = ids.masked_fill(ids == self.config.image_token_id, 0)
-            inputs_embeds = self.language_model.embed_tokens(ids)
+            inputs_embeds = self.language_model.token_embedding(ids)
         encoded = mm_encoder_outputs or {}
         image_output = encoded.get("image", encoded.get("image_outputs"))
         if image_output is None and pixel_values is not None:
@@ -349,7 +349,7 @@ class Gemma3Model(Gemma3PreTrainedModel):
 
 
 class Gemma3ForConditionalGeneration(Gemma3PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _supports_flash_attn = False
 

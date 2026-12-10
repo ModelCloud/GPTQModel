@@ -100,16 +100,16 @@ class Ministral3Attention(nn.Module):
         self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim ** -0.5
         # The pinned source ignores attention_bias, including when serialized True.
-        self.q_proj = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None,
                 use_cache=False, scale_position_ids=None, diffusion_lm=True, block_training=False, **kwargs):
         batch, length, _ = hidden_states.shape
         q, k, v = [proj(hidden_states).view(batch, length, -1, self.head_dim).transpose(1, 2)
-                   for proj in (self.q_proj, self.k_proj, self.v_proj)]
+                   for proj in (self.q, self.k, self.v)]
         cos, sin = position_embeddings
         if block_training:
             cos, sin = cos.repeat(1, 2, 1), sin.repeat(1, 2, 1)
@@ -158,7 +158,7 @@ class Ministral3Attention(nn.Module):
             out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=dropout,
                                                 is_causal=False, scale=self.scaling)
         out = out.transpose(1, 2).reshape(batch, length, -1)
-        return self.o_proj(out), weights
+        return self.out(out), weights
 
 
 class Ministral3DecoderLayer(GradientCheckpointingLayer):
@@ -204,7 +204,7 @@ class Ministral3PreTrainedModel(TypedPreTrainedModel):
 class Ministral3Model(Ministral3PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens: nn.Module = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding: nn.Module = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([Ministral3DecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = Ministral3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Ministral3RotaryEmbedding(config)
@@ -225,7 +225,7 @@ class Ministral3Model(Ministral3PreTrainedModel):
         if use_cache and cache is None:
             cache = DynamicCache()
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         prefix = cache.get_seq_length() if cache is not None else 0
         block_training = self.config.dlm_paradigm == "block_diff" and is_training
         if block_training and (prefix or use_cache or inputs_embeds.shape[1] % 2):

@@ -31,13 +31,13 @@ class HunYuanDenseV1QModel(LlamaQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "query_layernorm:!",
-                "q_proj:0:in=x",
+                "q:0:in=x",
                 "key_layernorm:!",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
-                "o_proj:1",
+                "k:0:in=x",
+                "v:0:in=x",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
     ]

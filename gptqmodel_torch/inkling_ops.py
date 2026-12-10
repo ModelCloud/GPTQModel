@@ -71,18 +71,18 @@ class InklingSharedProjection(nn.Module):
     def __init__(self, count, width, inner, activation):
         super().__init__()
         self.n_shared_experts = count
-        self.gate_proj = nn.Parameter(torch.empty(count, inner, width))
-        self.up_proj = nn.Parameter(torch.empty(count, inner, width))
-        self.down_proj = nn.Parameter(torch.empty(count, width, inner))
+        self.gate = nn.Parameter(torch.empty(count, inner, width))
+        self.up = nn.Parameter(torch.empty(count, inner, width))
+        self.down = nn.Parameter(torch.empty(count, width, inner))
         self.act_fn = ACT2FN[activation]
 
     def forward(self, hidden, weights):
         tokens = hidden.reshape(-1, hidden.size(-1)).expand(self.n_shared_experts, -1, -1)
-        gate = self.act_fn(tokens.bmm(self.gate_proj.transpose(1, 2)))
-        values = gate * tokens.bmm(self.up_proj.transpose(1, 2))
+        gate = self.act_fn(tokens.bmm(self.gate.transpose(1, 2)))
+        values = gate * tokens.bmm(self.up.transpose(1, 2))
         if weights is not None and weights.numel():
             values = values * weights.reshape(-1, self.n_shared_experts).T.unsqueeze(-1)
-        return values.bmm(self.down_proj.transpose(1, 2)).sum(0).reshape_as(hidden)
+        return values.bmm(self.down.transpose(1, 2)).sum(0).reshape_as(hidden)
 
 
 def _factors(size):

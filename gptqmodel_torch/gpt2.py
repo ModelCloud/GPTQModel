@@ -59,20 +59,17 @@ class _Block(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         eps = config.get("layer_norm_epsilon", 1e-5)
-        self.ln_1 = nn.LayerNorm(width, eps=eps)
+        self.input_layernorm = nn.LayerNorm(width, eps=eps)
         self.attn = _Attention(config, index, group)
-        self.ln_2 = nn.LayerNorm(width, eps=eps)
+        self.post_attention_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = _MLP(config, group, activation)
 
     def forward(self, x, rotations, mask, cache):
-        x = x + self.attn(self.ln_1(x), mask, cache)
-        return x + self.mlp(self.ln_2(x))
+        x = x + self.attn(self.input_layernorm(x), mask, cache)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class _Transformer(nn.Module):
-    @property
-    def embed_tokens(self):
-        return self.wte
 
     @property
     def layers(self):
@@ -80,12 +77,12 @@ class _Transformer(nn.Module):
 
     @property
     def norm(self):
-        return self.ln_f
+        return self.final_layernorm
 
 
 class StandaloneGPT2(_StandaloneDecoder):
     family = "gpt2"
-    tied_embedding_key = "transformer.wte.weight"
+    tied_embedding_key = "transformer.token_embedding.weight"
     tied_head_key = "lm_head.weight"
 
     def __init__(self, config):
@@ -126,12 +123,12 @@ class StandaloneGPT2(_StandaloneDecoder):
         self.config = config
         group = packed_group_size(config)
         self.transformer = _Transformer()
-        self.transformer.wte = nn.Embedding(config["vocab"], width)
+        self.transformer.token_embedding = nn.Embedding(config["vocab"], width)
         self.transformer.wpe = nn.Embedding(config["n_positions"], width)
         self.transformer.h = nn.ModuleList(
             _Block(config, i, group, activations[kind]) for i in range(config["layers_hidden"])
         )
-        self.transformer.ln_f = nn.LayerNorm(width, eps=eps)
+        self.transformer.final_layernorm = nn.LayerNorm(width, eps=eps)
         if not self.backbone_only:
             self.lm_head = nn.Linear(width, config["vocab"], bias=False)
         self.layer_windows = (None,) * config["layers_hidden"]

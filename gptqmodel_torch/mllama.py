@@ -25,17 +25,17 @@ class _CrossAttention(nn.Module):
         width = config["hidden_size"]
         self.head_dim, self.groups = dim, heads // kv
         self.layer_idx = index
-        self.q_proj = nn.Linear(width, heads * dim, bias=False)
-        self.k_proj = nn.Linear(width, kv * dim, bias=False)
-        self.v_proj = nn.Linear(width, kv * dim, bias=False)
-        self.o_proj = nn.Linear(heads * dim, width, bias=False)
+        self.q = nn.Linear(width, heads * dim, bias=False)
+        self.k = nn.Linear(width, kv * dim, bias=False)
+        self.v = nn.Linear(width, kv * dim, bias=False)
+        self.out = nn.Linear(heads * dim, width, bias=False)
         self.q_norm = _RMSNorm(dim, config["rms_norm_eps"])
         self.k_norm = _RMSNorm(dim, config["rms_norm_eps"])
 
     def forward(self, x, states, cache, mask):
         q, k, v = cross_qkv(self, x, states, cache)
         y, _ = eager_gqa(q, k, v, mask, self.head_dim**-0.5, self.groups, 0, self.training)
-        return self.o_proj(y.flatten(2))
+        return self.out(y.flatten(2))
 
 
 class _DenseMLP(GatedMLP):

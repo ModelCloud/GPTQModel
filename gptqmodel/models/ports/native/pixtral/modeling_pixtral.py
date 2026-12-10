@@ -25,10 +25,10 @@ class PixtralAttention(nn.Module):
         self.num_key_value_groups = 1
         self.is_causal = False
         width = config.hidden_size
-        self.k_proj = nn.Linear(width, width, bias=False)
-        self.v_proj = nn.Linear(width, width, bias=False)
-        self.q_proj = nn.Linear(width, width, bias=False)
-        self.o_proj = nn.Linear(width, width, bias=False)
+        self.k = nn.Linear(width, width, bias=False)
+        self.v = nn.Linear(width, width, bias=False)
+        self.q = nn.Linear(width, width, bias=False)
+        self.out = nn.Linear(width, width, bias=False)
 
     def forward(self, hidden_states, attention_mask, position_embeddings, **kwargs):
         shape = (*hidden_states.shape[:2], -1, self.head_dim)
@@ -39,8 +39,8 @@ class PixtralAttention(nn.Module):
             left, right = x.chunk(2, dim=-1)
             return x * cos + torch.cat((-right, left), dim=-1) * sin
 
-        q, k = rotate(self.q_proj), rotate(self.k_proj)
-        v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
+        q, k = rotate(self.q), rotate(self.k)
+        v = self.v(hidden_states).reshape(shape).transpose(1, 2)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         result, weights = attention(
             self,
@@ -52,7 +52,7 @@ class PixtralAttention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(result.reshape_as(hidden_states)), weights
+        return self.out(result.reshape_as(hidden_states)), weights
 
 
 class PixtralAttentionLayer(GradientCheckpointingLayer):

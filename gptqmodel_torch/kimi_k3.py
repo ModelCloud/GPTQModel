@@ -43,8 +43,8 @@ class _K3MLP(_MLP):
         return self.beta * (gate / self.beta).tanh() * gate.sigmoid()
 
     def _gate_up_product(self, x, activation, *, post_activation_limit=None):
-        gate = activation(self.gate_proj(x))
-        up = self.up_proj(x).float()
+        gate = activation(self.gate(x))
+        up = self.up(x).float()
         if self.up_beta is not None:
             up = self.up_beta * (up / self.up_beta).tanh()
         return gate_up_product(gate, up, post_activation_limit=post_activation_limit).to(x.dtype)
@@ -85,7 +85,7 @@ class _K3MLA(_KimiLatentAttention):
         self.g_proj = packed_linear(config, config["hidden_size"], heads * self.value_width, group, False)
 
     def project_context(self, x, context):
-        return self.o_proj(context.flatten(2) * self.g_proj(x).sigmoid())
+        return self.out(context.flatten(2) * self.g_proj(x).sigmoid())
 
 
 class _K3DeltaAttention(KimiDeltaAttention):
@@ -158,7 +158,7 @@ class _K3Text(_KDADecoder):
 
 class StandaloneKimiK3(nn.Module, metaclass=StandaloneConfigBoundary):
     family = "kimi_k3"
-    tied_embedding_key = "language_model.model.embed_tokens.weight"
+    tied_embedding_key = "language_model.model.token_embedding.weight"
     tied_head_key = "language_model.lm_head.weight"
     auxiliary_tensor_prefixes = ("vision_tower.", "mm_projector.")
 

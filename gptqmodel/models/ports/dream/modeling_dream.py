@@ -91,10 +91,10 @@ class DreamAttention(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.attention_dropout = config.attention_dropout
-        self.q_proj = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=True)
-        self.k_proj = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True)
-        self.v_proj = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True)
-        self.o_proj = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=False)
+        self.q = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=True)
+        self.k = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True)
+        self.v = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True)
+        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=False)
         # Upstream fallback for callers that replay a layer with position_ids only.
         self.rotary_emb = DreamRotaryEmbedding(config=config)
 
@@ -110,9 +110,9 @@ class DreamAttention(nn.Module):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
 
-        query_states = self.q_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-        key_states = self.k_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-        value_states = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
+        query_states = self.q(hidden_states).view(hidden_shape).transpose(1, 2)
+        key_states = self.k(hidden_states).view(hidden_shape).transpose(1, 2)
+        value_states = self.v(hidden_states).view(hidden_shape).transpose(1, 2)
 
         if position_embeddings is None:
             position_embeddings = self.rotary_emb(value_states, position_ids)
@@ -136,7 +136,7 @@ class DreamAttention(nn.Module):
             is_causal=False,
             **kwargs,
         )
-        attn_output = self.o_proj(attn_output.reshape(*input_shape, -1).contiguous())
+        attn_output = self.out(attn_output.reshape(*input_shape, -1).contiguous())
         return attn_output, attn_weights
 
 
@@ -204,7 +204,7 @@ class DreamBaseModel(DreamPreTrainedModel):
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [DreamDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
@@ -216,10 +216,10 @@ class DreamBaseModel(DreamPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embed_tokens
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embed_tokens = value
+        self.token_embedding = value
 
     @merge_with_config_defaults
     @capture_outputs
@@ -238,7 +238,7 @@ class DreamBaseModel(DreamPreTrainedModel):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
 
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
 
         if cache is not None and not isinstance(cache, Cache):
             raise TypeError("Dream past_key_values must be a Transformers Cache")
@@ -282,7 +282,7 @@ class DreamBaseModel(DreamPreTrainedModel):
 
 
 class DreamModel(DreamGenerationMixin, DreamPreTrainedModel):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -294,10 +294,10 @@ class DreamModel(DreamGenerationMixin, DreamPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

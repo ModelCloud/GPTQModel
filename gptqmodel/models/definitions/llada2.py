@@ -25,18 +25,18 @@ class LLaDA2MoeQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "attention": (
-                "query_key_value:0",
+                "qkv:0",
                 "query_layernorm:!",
                 "key_layernorm:!",
-                "dense:1",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
                 "gate": ("gate:!", "expert_bias:!"),
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
+                "shared_experts": ("gate:0", "up:0", "down:1"),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },

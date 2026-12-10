@@ -70,8 +70,8 @@ class ZayaCCAProjection(nn.Module):
         self.groups = config.attention_heads // config.key_value_heads
         qwidth = self.dim * config.attention_heads
         kwidth = self.dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, qwidth, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kwidth, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, qwidth, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kwidth, bias=config.attention_bias)
         self.v_proj_current = nn.Linear(config.hidden_size, kwidth // 2, bias=config.attention_bias)
         self.v_proj_delayed = nn.Linear(config.hidden_size, kwidth // 2, bias=config.attention_bias)
         channels = qwidth + kwidth
@@ -83,7 +83,7 @@ class ZayaCCAProjection(nn.Module):
         b, t, _ = x.shape
         if padding_mask is not None:
             x = x * padding_mask[:, -t:, None].to(x.dtype)
-        q, k = self.q_proj(x), self.k_proj(x)
+        q, k = self.q(x), self.k(x)
         conv_input = torch.cat((q, k), dim=-1).transpose(1, 2)
         delayed = self.v_proj_delayed(x)
         previous = self.v_proj_delayed(x.new_zeros(b, 1, x.shape[-1]))
@@ -126,15 +126,15 @@ class ZayaAttention(nn.Module):
         self.config = config
         self.layer_idx = idx
         self.num_key_value_groups = config.attention_heads // config.key_value_heads
-        self.o_proj = nn.Linear(config.attention_heads * config.head_dim, config.hidden_size, bias=config.attention_bias)
-        self.qkv_proj = ZayaCCAProjection(config, idx)
+        self.out = nn.Linear(config.attention_heads * config.head_dim, config.hidden_size, bias=config.attention_bias)
+        self.qkv = ZayaCCAProjection(config, idx)
         self.qk_norm = ZayaQKNorm(config)
         self.scaling = config.head_dim**-0.5
         self.is_causal = True
         self.sliding_window = config.sliding_window if config.layer_types[idx] == "hybrid_sliding" else None
 
     def forward(self, x, attention_mask, position_embeddings, cache=None, conv_mask=None, **kwargs):
-        q, k, v = self.qkv_proj(x, conv_mask, cache)
+        q, k, v = self.qkv(x, conv_mask, cache)
         q, k = self.qk_norm(q, k)
         q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
         rotary_width = position_embeddings[0].shape[-1]
@@ -147,7 +147,7 @@ class ZayaAttention(nn.Module):
         context, weights = interface(self, q, k, v, attention_mask, scaling=self.scaling,
                                      sliding_window=self.sliding_window,
                                      dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(context.flatten(2)), weights
+        return self.out(context.flatten(2)), weights
 
 
 class ZayaRouterMLP(nn.Module):
@@ -167,7 +167,7 @@ class ZayaRouterMLP(nn.Module):
 class ZayaRouter(nn.Module):
     def __init__(self, config, idx):
         super().__init__()
-        self.down_proj = nn.Linear(config.hidden_size, config.router_hidden_size)
+        self.down = nn.Linear(config.hidden_size, config.router_hidden_size)
         self.router_mlp = ZayaRouterMLP(config)
         if idx:
             self.router_states_scale = nn.Parameter(torch.ones(config.router_hidden_size))
@@ -175,7 +175,7 @@ class ZayaRouter(nn.Module):
         self.num_experts = config.experts
 
     def forward(self, x, previous):
-        state = self.down_proj(x)
+        state = self.down(x)
         if previous is not None:
             state = state + previous * self.router_states_scale
         logits = self.router_mlp(state).flatten(0, -2)
@@ -239,7 +239,7 @@ class ZayaModel(MellumPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.input_hidden_states_bias = nn.Parameter(torch.zeros(config.hidden_size))
         self.input_hidden_states_scale = nn.Parameter(torch.ones(config.hidden_size))
         self.layers = nn.ModuleList(ZayaDecoderLayer(config, i) for i in range(config.layers_hidden))
@@ -254,7 +254,7 @@ class ZayaModel(MellumPreTrainedModel):
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids or inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

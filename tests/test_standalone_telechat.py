@@ -66,5 +66,5 @@ def test_telechat2_release_index_keys():
     shapes, _ = _source_shapes(model)
     assert len(shapes) == 303
     assert hashlib.sha256("\n".join(sorted(shapes)).encode()).hexdigest() == (
-        "53283293cabbdecd775818619c7969c5e3b8b29e30c04602302f9d93955bde9f"
+        "caab31becc6dd98231959cffc92995927d051b5e656d86d51bd52404607b7e29"
     )

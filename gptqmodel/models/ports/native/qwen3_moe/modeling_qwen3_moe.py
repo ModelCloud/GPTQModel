@@ -55,10 +55,10 @@ class Qwen3MoeAttention(nn.Module):
         self.is_causal = True
         query_width = config.attention_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
         self.q_norm = Qwen3MoeRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Qwen3MoeRMSNorm(self.head_dim, config.rms_norm_eps)
@@ -66,9 +66,9 @@ class Qwen3MoeAttention(nn.Module):
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         shape = (batch, length, -1, self.head_dim)
-        q = self.q_norm(self.q_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
+        q = self.q_norm(self.q(hidden_states).reshape(shape)).transpose(1, 2)
+        k = self.k_norm(self.k(hidden_states).reshape(shape)).transpose(1, 2)
+        v = self.v(hidden_states).reshape(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
@@ -76,7 +76,7 @@ class Qwen3MoeAttention(nn.Module):
         context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
                                      sliding_window=self.sliding_window,
                                      dropout=self.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+        return self.out(context.reshape(batch, length, -1)), weights
 
 
 class Qwen3MoeMLP(ActivatedGatedMLP):
@@ -100,7 +100,7 @@ class Qwen3MoeExperts(GatedExpertsForward, nn.Module):
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
 
@@ -155,7 +155,7 @@ class Qwen3MoePreTrainedModel(NativePreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, Qwen3MoeExperts):
             nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            nn.init.normal_(module.down_proj, std=self.config.initializer_range)
+            nn.init.normal_(module.down, std=self.config.initializer_range)
         elif isinstance(module, Qwen3MoeTopKRouter):
             nn.init.normal_(module.weight, std=self.config.initializer_range)
 
@@ -167,7 +167,7 @@ class Qwen3MoeModel(Qwen3MoePreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Qwen3MoeDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen3MoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen3MoeRotaryEmbedding(config)
@@ -181,7 +181,7 @@ class Qwen3MoeModel(Qwen3MoePreTrainedModel):
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds.")
-        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -197,7 +197,7 @@ class Qwen3MoeModel(Qwen3MoePreTrainedModel):
 
 
 class Qwen3MoeForCausalLM(RoutedCausalLMForward, Qwen3MoePreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

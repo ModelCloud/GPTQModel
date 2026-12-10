@@ -446,11 +446,11 @@ class Inkling2LoopGatedOutputProjection(nn.Module):
 
     def __init__(self, config: Any, num_heads: int, head_dim: int):
         super().__init__()
-        self.gate_proj = nn.Linear(config.hidden_size, num_heads * head_dim, bias=False)
+        self.gate = nn.Linear(config.hidden_size, num_heads * head_dim, bias=False)
         self.linear = nn.Linear(num_heads * head_dim, config.hidden_size, bias=False)
 
     def forward(self, attn_output: torch.Tensor, hidden_states: torch.Tensor) -> torch.Tensor:
-        gate = torch.sigmoid(self.gate_proj(hidden_states).float())
+        gate = torch.sigmoid(self.gate(hidden_states).float())
         return self.linear((attn_output.float() * gate).to(attn_output.dtype))
 
 
@@ -482,10 +482,10 @@ class _Inkling2LoopAttention(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
 
-        self.q_proj = Inkling2LoopQueryProjection(
+        self.q = Inkling2LoopQueryProjection(
             config, self.num_heads, self.head_dim, log_scaling=self.log_scaling
         )
-        self.k_proj = Inkling2LoopKeyValueProjection(
+        self.k = Inkling2LoopKeyValueProjection(
             config,
             self.num_key_value_heads,
             self.head_dim,
@@ -494,7 +494,7 @@ class _Inkling2LoopAttention(nn.Module):
             is_key=True,
             dynamic=self.dynamic_conv,
         )
-        self.v_proj = Inkling2LoopKeyValueProjection(
+        self.v = Inkling2LoopKeyValueProjection(
             config,
             self.num_key_value_heads,
             self.head_dim,
@@ -503,7 +503,7 @@ class _Inkling2LoopAttention(nn.Module):
             is_key=False,
             dynamic=self.dynamic_conv,
         )
-        self.o_proj = Inkling2LoopGatedOutputProjection(config, self.num_heads, self.head_dim)
+        self.out = Inkling2LoopGatedOutputProjection(config, self.num_heads, self.head_dim)
         self.sink_proj = nn.Linear(config.hidden_size, self.num_heads, bias=False)
         self.relative_position_bias = Inkling2LoopRelativePositionBias(
             config, self.num_heads, self.rel_extent, log_scaling=self.log_scaling
@@ -528,11 +528,11 @@ class _Inkling2LoopAttention(nn.Module):
         value_hidden_states = hidden_states if value_hidden_states is None else value_hidden_states
         input_shape = hidden_states.shape[:-1]
 
-        query_states = self.q_proj(hidden_states, position_ids)
-        key_states = self.k_proj(
+        query_states = self.q(hidden_states, position_ids)
+        key_states = self.k(
             key_hidden_states, cache=cache, conv_mask=conv_mask, cache_offset=cache_offset, **kwargs
         )
-        value_states = self.v_proj(
+        value_states = self.v(
             value_hidden_states, cache=cache, conv_mask=conv_mask, cache_offset=cache_offset, **kwargs
         )
         if cache is not None:
@@ -554,7 +554,7 @@ class _Inkling2LoopAttention(nn.Module):
             dropout=0.0 if not self.training else self.attention_dropout,
         )
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        return self.o_proj(attn_output, hidden_states), None
+        return self.out(attn_output, hidden_states), None
 
 
 class Inkling2LoopSlidingAttention(_Inkling2LoopAttention):
@@ -687,7 +687,7 @@ class Inkling2LoopMessageGate(nn.Module):
     def __init__(self, config: Any):
         super().__init__()
         self.norm = Inkling2LoopUnweightedRMSNorm(eps=config.rms_norm_eps)
-        self.down_proj = nn.Linear(2 * config.hidden_size, config.loop_gate_rank, bias=False)
+        self.down = nn.Linear(2 * config.hidden_size, config.loop_gate_rank, bias=False)
         self.forget_gate_proj = nn.Linear(
             config.loop_gate_rank, config.hidden_size, bias=False, dtype=torch.float32
         )
@@ -698,7 +698,7 @@ class Inkling2LoopMessageGate(nn.Module):
     def forward(self, hidden_states: torch.Tensor, message: torch.Tensor) -> torch.Tensor:
         hidden_states, message = hidden_states.float(), message.float()
         gate_input = torch.cat([self.norm(hidden_states), self.norm(message)], dim=-1)
-        gate_input = self.down_proj(gate_input.to(self.down_proj.weight.dtype)).float()
+        gate_input = self.down(gate_input.to(self.down.weight.dtype)).float()
         forget = torch.tanh(self.forget_gate_proj(gate_input))
         write = torch.tanh(self.message_gate_proj(gate_input))
         return (1 - forget) * hidden_states + write * message

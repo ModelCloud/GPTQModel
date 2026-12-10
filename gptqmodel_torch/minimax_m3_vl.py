@@ -115,8 +115,8 @@ def _vision_keys(name):
     if not name.startswith(_VISION + "layers."):
         return name
     for original, runtime in (
-        ("layer_norm1", "norm1"), ("layer_norm2", "norm2"), ("self_attn.q_proj", "attn.q"),
-        ("self_attn.k_proj", "attn.k"), ("self_attn.v_proj", "attn.v"), ("self_attn.out_proj", "attn.proj"),
+        ("input_layernorm", "input_layernorm"), ("post_attention_layernorm", "post_attention_layernorm"), ("self_attn.q", "attn.q"),
+        ("self_attn.k", "attn.k"), ("self_attn.v", "attn.v"), ("self_attn.out", "attn.proj"),
     ):
         name = name.replace(f".{original}.", f".{runtime}.")
     return name
@@ -178,7 +178,7 @@ class StandaloneMiniMaxM3VL(_ImageTokenDecoder):
         index = rename_checkpoint_keys(index, _vision_keys, self.family)
         return rename_checkpoint_prefixes(index, (
             ("model.layers.", _LANGUAGE + "layers."),
-            ("model.embed_tokens.", _LANGUAGE + "embed_tokens."),
+            ("model.token_embedding.", _LANGUAGE + "token_embedding."),
             ("model.norm.", _LANGUAGE + "norm."),
         ), self.family)
 

@@ -117,7 +117,7 @@ class Phi4MultimodalVisionModel(Phi4MultimodalVisionPreTrainedModel):
         super().__init__(config)
         self.embeddings = Phi4MultimodalVisionEmbeddings(config)
         self.encoder = Phi4MultimodalVisionEncoder(config)
-        self.post_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.head = Phi4MultimodalVisionMultiheadAttentionPoolingHead(config)
         self.post_init()
 
@@ -138,7 +138,7 @@ class Phi4MultimodalVisionModel(Phi4MultimodalVisionPreTrainedModel):
         x = self.embeddings(pixel_values, patch_attention_mask)
         valid = patch_attention_mask.flatten(1).bool()
         mask = create_bidirectional_mask(self.config, x, valid)
-        x = self.post_layernorm(self.encoder(x, mask, **kwargs).last_hidden_state)
+        x = self.post_attention_layernorm(self.encoder(x, mask, **kwargs).last_hidden_state)
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=self.head(x, valid))
 
 
@@ -273,7 +273,7 @@ class Phi4MultimodalModel(Phi3Model, Phi4MultimodalPreTrainedModel):
         **kwargs,
     ):
         if inputs_embeds is None:
-            embeddings = self.embed_tokens(input_ids)
+            embeddings = self.token_embedding(input_ids)
             inputs_embeds = self.embed_tokens_extend(
                 input_ids,
                 embeddings,

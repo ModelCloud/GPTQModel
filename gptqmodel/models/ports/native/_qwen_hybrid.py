@@ -57,10 +57,10 @@ class HybridAttention(nn.Module):
         self.is_causal = True
         query = config.attention_heads * self.head_dim
         kv = config.key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, 2 * query, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, 2 * query, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv, bias=config.attention_bias)
+        self.out = nn.Linear(query, config.hidden_size, bias=config.attention_bias)
         self.q_norm = self.norm_class(self.head_dim, config.rms_norm_eps)
         self.k_norm = self.norm_class(self.head_dim, config.rms_norm_eps)
 
@@ -69,17 +69,17 @@ class HybridAttention(nn.Module):
             cache = kwargs.pop("past_key_values", None)
         batch, length = hidden_states.shape[:2]
         shape = (batch, length, -1, self.head_dim)
-        q, gate = self.q_proj(hidden_states).view(batch, length, -1, 2 * self.head_dim).chunk(2, -1)
+        q, gate = self.q(hidden_states).view(batch, length, -1, 2 * self.head_dim).chunk(2, -1)
         q = self.q_norm(q).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden_states).view(shape)).transpose(1, 2)
-        v = self.v_proj(hidden_states).view(shape).transpose(1, 2)
+        k = self.k_norm(self.k(hidden_states).view(shape)).transpose(1, 2)
+        v = self.v(hidden_states).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         x, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
                                dropout=self.attention_dropout if self.training else 0., **kwargs)
-        return self.o_proj(x.reshape(batch, length, -1) * gate.reshape(batch, length, -1).sigmoid()), weights
+        return self.out(x.reshape(batch, length, -1) * gate.reshape(batch, length, -1).sigmoid()), weights
 
 
 class HybridMoE(nn.Module):
@@ -159,7 +159,7 @@ class HybridTextModel(HybridPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.supports_state_quant = "linear_attention" in config.layer_types
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.layers_hidden))
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)
@@ -173,7 +173,7 @@ class HybridTextModel(HybridPreTrainedModel):
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds.")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         state_quant = getattr(self, "_gptqmodel_state_quant", None)
         if use_cache and cache is None:
             cache = make_leapquant_cache(self.config, state_quant)

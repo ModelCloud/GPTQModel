@@ -22,7 +22,7 @@ class HymbaQModel(BaseQModel):
 
     pre_lm_head_norm_module = "model.final_layernorm"
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     module_tree = [
@@ -51,7 +51,7 @@ class HymbaQModel(BaseQModel):
             "moe:moe": {
                 "router:!": (),
                 "experts": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 }
             }
         }
@@ -61,11 +61,11 @@ class HymbaQModel(BaseQModel):
         folds = []
         for fold in super().awq_fold_declarations(layer):
             parent, _, name = fold.source.rpartition(".")
-            if name == "up_proj" and not hasattr(layer.get_submodule(parent), "gate_proj"):
+            if name == "up" and not hasattr(layer.get_submodule(parent), "gate"):
                 # A gateless expert (`mlp_hidden_act="relu2"`) computes
-                # down(relu(up(x)) ** 2): up_proj feeds a non-linear activation,
-                # so it cannot absorb down_proj's input scale. SiLU experts
-                # multiply up_proj's output linearly and keep that fold.
+                # down(relu(up(x)) ** 2): up feeds a non-linear activation,
+                # so it cannot absorb down's input scale. SiLU experts
+                # multiply up's output linearly and keep that fold.
                 continue
             if fold.targets == ("mamba.in_proj",):
                 # Score in_proj on its own output (#5098). Replaying the whole

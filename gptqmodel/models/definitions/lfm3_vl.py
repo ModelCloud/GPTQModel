@@ -49,13 +49,13 @@ class LFM3VLQModel(LFM3QModel):
                 "conv": ("conv:!:nosrc",),
             },
             "self_attn": (
-                "q_proj:0",
+                "q:0",
                 "q_norm:0:!",
-                "k_proj:0",
+                "k:0",
                 "k_norm:0:!",
                 "g_proj:!:nosrc",
-                "v_proj:0:nosrc",
-                "o_proj:1:nosrc",
+                "v:0:nosrc",
+                "out:1:nosrc",
             ),
             "ffn_norm": ("ffn_norm:!",),
             "post_ffn_norm": ("post_ffn_norm:!:postnorm",),
@@ -71,7 +71,7 @@ class LFM3VLQModel(LFM3QModel):
     layer_modules_strict = False
 
     calibration_device_modules = (
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.rotary_emb",
         "model.language_model.embedding_norm",
         "model.vision_tower",
@@ -107,24 +107,24 @@ class LFM3VLQModel(LFM3QModel):
     awq_fold_declarations = BaseQModel.awq_fold_declarations
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        # The tree suppresses the generic o_proj fold through the input norm.
+        # The tree suppresses the generic out fold through the input norm.
         # Preserve VL's explicit value-to-output fold for equal-width heads:
         # a per-channel scale commutes with attention and the per-head gate
         # when each value head maps to exactly one attention head.
         nodes = BaseQModel.awq_get_modules_for_scaling(self, module, input_feat, module_kwargs)
         attn = getattr(module, "self_attn", None)
-        inp = input_feat.get("self_attn.o_proj")
-        if attn is None or inp is None or not inp.numel() or attn.v_proj.out_features != attn.o_proj.in_features:
+        inp = input_feat.get("self_attn.out")
+        if attn is None or inp is None or not inp.numel() or attn.v.out_features != attn.out.in_features:
             return nodes
 
         kwargs = module_kwargs
         if isinstance(module_kwargs, dict):
             kwargs = {key: value for key, value in module_kwargs.items() if key != "_awq_feature_kwargs"}
         node, _ = generate_node_for_awq_scaling(
-            inp=inp, prev_op=attn.v_proj, module_kwargs=kwargs, nodes_size=len(nodes),
-            subset=[attn.o_proj], module2inspect=None,
+            inp=inp, prev_op=attn.v, module_kwargs=kwargs, nodes_size=len(nodes),
+            subset=[attn.out], module2inspect=None,
         )
-        node["_input_feature_name"] = "self_attn.o_proj"
+        node["_input_feature_name"] = "self_attn.out"
         nodes.append(node)
         return nodes
 

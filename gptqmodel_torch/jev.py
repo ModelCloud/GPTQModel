@@ -76,7 +76,7 @@ class StandaloneJev(nn.Module, metaclass=StandaloneConfigBoundary):
         if family != "gemma4":
             self.calibration_decoder.causal_full_attention = causal
         path = "model.language_model" if multimodal else "model"
-        self.activation_dtype_key = self.calibration_embedding_key = f"backbone.{path}.embed_tokens.weight"
+        self.activation_dtype_key = self.calibration_embedding_key = f"backbone.{path}.token_embedding.weight"
         self.keep_in_fp32 = (
             "proj.weight", "proj.bias", "A_log",
             *(f"{name}.norm.weight" for name, module in self.named_modules() if isinstance(module, GatedDeltaNet)),

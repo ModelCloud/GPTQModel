@@ -16,7 +16,7 @@ class RwgQModel(BaseQModel):
         model_class="gptqmodel.models.ports.rw.RWModelLoader",
     )
 
-    pre_lm_head_norm_module = "transformer.ln_f"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
 
     module_tree = [
         "transformer",
@@ -26,10 +26,10 @@ class RwgQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "ln_attn": ("ln_attn:!",),
             "ln_mlp": ("ln_mlp:!",),
-            "self_attention": ("query_key_value:0:in=x", "dense:1"),
+            "self_attention": ("qkv:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # GELU between the two MLP projections is not positively homogeneous.
-            "mlp": ("dense_h_to_4h:0:in=x:nosrc", "dense_4h_to_h:1"),
+            "mlp": ("up:0:in=x:nosrc", "down:1"),
         },
     ]
 
@@ -63,8 +63,8 @@ class RwgQModel(BaseQModel):
             return nodes
         # ALiBi (falcon-rw) bakes the bias into the attention mask, which the
         # packed token-row replay of the q/k/v scale search cannot rebuild.
-        # Keep the MLP folds and quantize query_key_value without a fold.
-        qkv = getattr(attention, "query_key_value", None)
+        # Keep the MLP folds and quantize qkv without a fold.
+        qkv = getattr(attention, "qkv", None)
         return [node for node in nodes if not any(layer is qkv for layer in node.get("layers") or [])]
 
 
@@ -79,9 +79,9 @@ _FALCON_TWO_NORM_TREE = [
     "#",
     {
         "ln_attn": ("ln_attn:!",),
-        "self_attention": ("query_key_value:0", "dense:1"),
+        "self_attention": ("qkv:0", "out:1"),
         "ln_mlp": ("ln_mlp:!",),
-        "mlp": ("dense_h_to_4h:0:nosrc", "dense_4h_to_h:1"),
+        "mlp": ("up:0:nosrc", "down:1"),
     },
 ]
 
@@ -110,9 +110,9 @@ class FalconQModel(RwgQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attention": ("query_key_value:0:in=x", "dense:1"),
+            "self_attention": ("qkv:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("dense_h_to_4h:0:in=x:nosrc", "dense_4h_to_h:1"),
+            "mlp": ("up:0:in=x:nosrc", "down:1"),
         },
     ]
     module_tree_two_norm = _FALCON_TWO_NORM_TREE

@@ -11,12 +11,12 @@ class _KimiK3Plan(_RoutedGatedPlan):
         attn = layer.self_attn
         if not layer.linear:
             first, *low_rank = _mla_projection_groups(attn, "self_attn")
-            return ((*first, "self_attn.g_proj"), *low_rank, ("self_attn.o_proj",))
+            return ((*first, "self_attn.g_proj"), *low_rank, ("self_attn.out",))
 
         gates = (("f_a_proj", "f_b_proj"), ("g_proj",) if attn.full_gate_projection else ("g_a_proj", "g_b_proj"))
-        first = ("q_proj", "k_proj", "v_proj", "b_proj", *(gate[0] for gate in gates))
+        first = ("q", "k", "v", "b_proj", *(gate[0] for gate in gates))
         dependent = tuple(("self_attn." + gate[1],) for gate in gates if len(gate) == 2)
-        return (tuple("self_attn." + name for name in first), *dependent, ("self_attn.o_proj",))
+        return (tuple("self_attn." + name for name in first), *dependent, ("self_attn.out",))
 
     def expert_phases(self, layer):
         return (

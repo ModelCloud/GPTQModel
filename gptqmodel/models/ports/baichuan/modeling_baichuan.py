@@ -36,13 +36,13 @@ from .configuration_baichuan import BaichuanConfig
 class MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.gate = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class DecoderLayer(nn.Module):
@@ -83,7 +83,7 @@ class BaichuanPreTrainedModel(TypedPreTrainedModel):
 class BaichuanModel(BaichuanPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([DecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_init()
@@ -104,7 +104,7 @@ class BaichuanModel(BaichuanPreTrainedModel):
             raise TypeError("Baichuan currently supports DynamicCache only")
         if not use_cache and cache is not None:
             raise ValueError("past_key_values requires use_cache=True")
-        hidden_states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden_states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length, _ = hidden_states.shape
         past = cache.get_seq_length() if cache is not None else 0
         total = past + length
@@ -138,7 +138,7 @@ class BaichuanModel(BaichuanPreTrainedModel):
 
 
 class BaichuanForCausalLM(BaichuanPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

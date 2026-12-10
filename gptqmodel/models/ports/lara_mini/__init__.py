@@ -113,9 +113,9 @@ class LaraMiniAttention(Qwen3Attention):
         if self.layer_type == "sliding_attention":
             return super().forward(hidden_states, position_embeddings, attention_mask, cache=cache, **kwargs)
         shape = (*hidden_states.shape[:2], -1, self.head_dim)
-        q = self.q_norm(self.q_proj(hidden_states).view(shape)).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden_states).view(shape)).transpose(1, 2)
-        v = self.v_proj(hidden_states).view(shape).transpose(1, 2)
+        q = self.q_norm(self.q(hidden_states).view(shape)).transpose(1, 2)
+        k = self.k_norm(self.k(hidden_states).view(shape)).transpose(1, 2)
+        v = self.v(hidden_states).view(shape).transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -129,7 +129,7 @@ class LaraMiniAttention(Qwen3Attention):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(y.reshape(*hidden_states.shape[:2], -1)), weights
+        return self.out(y.reshape(*hidden_states.shape[:2], -1)), weights
 
 
 class LaraMiniLayer(GradientCheckpointingLayer):
@@ -166,7 +166,7 @@ class LaraMiniModel(Qwen3MoePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(LaraMiniLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)
@@ -187,7 +187,7 @@ class LaraMiniModel(Qwen3MoePreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply one of input_ids or inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

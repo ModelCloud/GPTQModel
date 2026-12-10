@@ -43,7 +43,7 @@ class DbrxAttention(nn.Module):
         self.scaling = self.head_dim ** -0.5
         self.is_causal = True
         self.Wqkv = nn.Linear(config.d_model, config.d_model + 2 * self.kv_width, bias=False)
-        self.out_proj = nn.Linear(config.d_model, config.d_model, bias=False)
+        self.out = nn.Linear(config.d_model, config.d_model, bias=False)
 
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         batch, length, width = hidden_states.shape
@@ -59,7 +59,7 @@ class DbrxAttention(nn.Module):
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         result, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
                                     dropout=self.config.attn_config.attn_pdrop if self.training else 0.0, **kwargs)
-        return self.out_proj(result.reshape(batch, length, width)), weights
+        return self.out(result.reshape(batch, length, width)), weights
 
 
 class DbrxNormAttentionNorm(nn.Module):
@@ -172,14 +172,14 @@ class DbrxPreTrainedModel(NativePreTrainedModel):
 
 
 class DbrxModel(DbrxPreTrainedModel):
-    _input_embed_layer = "wte"
+    _input_embed_layer = "token_embedding"
 
     def __init__(self, config):
         super().__init__(config)
         self.rotary_emb = DbrxRotaryEmbedding(config)
-        self.wte = nn.Embedding(config.vocab, config.d_model, padding_idx=config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.d_model, padding_idx=config.pad_token_id)
         self.blocks = nn.ModuleList(DbrxBlock(config, i) for i in range(config.layers_hidden))
-        self.norm_f = nn.LayerNorm(config.d_model, bias=False)
+        self.final_layernorm = nn.LayerNorm(config.d_model, bias=False)
         self.gradient_checkpointing = False
         self.post_init()
 
@@ -190,7 +190,7 @@ class DbrxModel(DbrxPreTrainedModel):
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        x = self.wte(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         x = F.dropout(x, self.config.emb_pdrop, self.training)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
@@ -201,7 +201,7 @@ class DbrxModel(DbrxPreTrainedModel):
         rotary = self.rotary_emb(x, position_ids)
         for block in self.blocks:
             x = block(x, attention_mask=mask, position_embeddings=rotary, cache=cache, **kwargs)
-        return MoeModelOutputWithPast(last_hidden_state=self.norm_f(x), cache=cache)
+        return MoeModelOutputWithPast(last_hidden_state=self.final_layernorm(x), cache=cache)
 
 
 class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):

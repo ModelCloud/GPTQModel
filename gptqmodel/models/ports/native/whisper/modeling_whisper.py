@@ -65,16 +65,16 @@ class WhisperAttention(nn.Module):
         self.is_causal = is_causal
         self.is_decoder = is_decoder
         self.dropout = dropout
-        self.k_proj = nn.Linear(embed_dim, embed_dim, bias=False)
-        self.v_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
-        self.q_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
-        self.out_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.k = nn.Linear(embed_dim, embed_dim, bias=False)
+        self.v = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.q = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.out = nn.Linear(embed_dim, embed_dim, bias=bias)
 
     def forward(self, hidden_states, key_value_states=None, cache=None, attention_mask=None, output_attentions=False, **kwargs):
         def heads(x):
             return x.unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
 
-        query = heads(self.q_proj(hidden_states) * self.scaling)
+        query = heads(self.q(hidden_states) * self.scaling)
         cross = key_value_states is not None
         bank = cache
         has_cross_cache = hasattr(cache, "cross_attention_cache")
@@ -85,7 +85,7 @@ class WhisperAttention(nn.Module):
             key, value = entry.keys, entry.values
         else:
             source = key_value_states if cross else hidden_states
-            key, value = heads(self.k_proj(source)), heads(self.v_proj(source))
+            key, value = heads(self.k(source)), heads(self.v(source))
             if bank is not None:
                 key, value = bank.update(key, value, self.layer_idx)
                 if cross and has_cross_cache:
@@ -93,7 +93,7 @@ class WhisperAttention(nn.Module):
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attention)
         attended, weights = attend(self, query, key, value, attention_mask, scaling=1.0,
                                    dropout=self.dropout if self.training else 0.0, **kwargs)
-        return self.out_proj(attended.reshape_as(hidden_states)), weights
+        return self.out(attended.reshape_as(hidden_states)), weights
 
 
 class WhisperEncoderLayer(GradientCheckpointingLayer):
@@ -112,7 +112,7 @@ class WhisperEncoderLayer(GradientCheckpointingLayer):
         self.activation_fn = ACT2FN[config.activation_function]
         self.fc1 = nn.Linear(width, inner)
         self.fc2 = nn.Linear(inner, width)
-        self.final_layer_norm = nn.LayerNorm(width)
+        self.final_layernorm = nn.LayerNorm(width)
         self.dropout = config.dropout
         self.activation_dropout = config.activation_dropout
 
@@ -120,7 +120,7 @@ class WhisperEncoderLayer(GradientCheckpointingLayer):
         return state + F.dropout(delta, self.dropout, self.training)
 
     def feed_forward(self, state):
-        inner = self.activation_fn(self.fc1(self.final_layer_norm(state)))
+        inner = self.activation_fn(self.fc1(self.final_layernorm(state)))
         return self.add(state, self.fc2(F.dropout(inner, self.activation_dropout, self.training)))
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
@@ -209,7 +209,7 @@ class WhisperDecoder(WhisperPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.d_model, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.d_model, config.pad_token_id)
         self.embed_positions = WhisperPositionalEmbedding(config.max_target_positions, config.d_model)
         self.layers = nn.ModuleList(WhisperDecoderLayer(config, i) for i in range(config.decoder_layers))
         self.layer_norm = nn.LayerNorm(config.d_model)
@@ -228,7 +228,7 @@ class WhisperDecoder(WhisperPreTrainedModel):
             cache = DynamicCache(config=self.config)
             if self.config.is_encoder_decoder or encoder_hidden_states is not None:
                 cache = EncoderDecoderCache(cache, DynamicCache(config=self.config))
-        state = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        state = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         seen = cache.get_seq_length() if cache is not None else 0
         state = F.dropout(state + self.embed_positions(state, seen, position_ids), self.dropout, self.training)
         mask = create_causal_mask(config=self.config, inputs_embeds=state, attention_mask=attention_mask, cache=cache, position_ids=position_ids)
@@ -263,10 +263,10 @@ class WhisperModel(WhisperPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.decoder.embed_tokens
+        return self.decoder.token_embedding
 
     def set_input_embeddings(self, value):
-        self.decoder.embed_tokens = value
+        self.decoder.token_embedding = value
 
     def freeze_encoder(self):
         self.encoder._freeze_parameters()
@@ -302,13 +302,13 @@ class WhisperModel(WhisperPreTrainedModel):
 
 
 class _WhisperLM(WhisperPreTrainedModel):
-    _tied_weights_keys = {"proj_out.weight": "model.decoder.embed_tokens.weight"}
+    _tied_weights_keys = {"proj_out.weight": "model.decoder.token_embedding.weight"}
 
     def get_input_embeddings(self):
-        return self.model.decoder.embed_tokens
+        return self.model.decoder.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.decoder.embed_tokens = value
+        self.model.decoder.token_embedding = value
 
     def get_output_embeddings(self):
         return self.proj_out

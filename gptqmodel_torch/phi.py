@@ -19,17 +19,17 @@ class _QKLayerNorm:
     def init_qk_layernorm(self, config, head_dim):
         self.qk_layernorm = config["qk_layernorm"]
         if self.qk_layernorm:
-            self.q_layernorm = nn.LayerNorm(head_dim, eps=config["layer_norm_eps"])
-            self.k_layernorm = nn.LayerNorm(head_dim, eps=config["layer_norm_eps"])
+            self.q_norm = nn.LayerNorm(head_dim, eps=config["layer_norm_eps"])
+            self.k_norm = nn.LayerNorm(head_dim, eps=config["layer_norm_eps"])
 
     def apply_qk_layernorm(self, q, k):
         if self.qk_layernorm:
-            return self.q_layernorm(q), self.k_layernorm(k)
+            return self.q_norm(q), self.k_norm(k)
         return q, k
 
 
 class _PhiAttention(_QKLayerNorm, _PartialRotaryAttention):
-    output_projection_name = "dense"
+    output_projection_name = "out"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
@@ -94,7 +94,7 @@ class StandalonePhi(_StandaloneDecoder):
         group = packed_group_size(config)
         eps = _positive_float(config["layer_norm_eps"], "layer_norm_eps")
         self.model = _PhiModel()
-        self.model.embed_tokens = nn.Embedding(config["vocab"], width)
+        self.model.token_embedding = nn.Embedding(config["vocab"], width)
         self.model.layers = nn.ModuleList(
             self.layer_class(config, i, heads, kv_heads, head_dim, group) for i in range(len(self.layer_windows))
         )

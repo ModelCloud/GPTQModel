@@ -72,19 +72,19 @@ class _Block(nn.Module):
     def __init__(self, config, group, index):
         super().__init__()
         width, eps = config["hidden_size"], config.get("layer_norm_epsilon", 1e-6)
-        self.ln_1 = _RMSNorm(width, eps)
+        self.input_layernorm = _RMSNorm(width, eps)
         self.attn = _Attention(config, group, index)
-        self.ln_2 = _RMSNorm(width, eps)
+        self.post_attention_layernorm = _RMSNorm(width, eps)
         self.mlp = _MLP(config, group)
 
     def forward(self, x, tables, gain, mask, cache):
-        x = x + self.attn(self.ln_1(x), tables, gain, mask, cache)
-        return x + self.mlp(self.ln_2(x))
+        x = x + self.attn(self.input_layernorm(x), tables, gain, mask, cache)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class StandaloneQwen(_StandaloneDecoder):
     family = "qwen"
-    tied_embedding_key = "transformer.wte.weight"
+    tied_embedding_key = "transformer.token_embedding.weight"
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -119,9 +119,9 @@ class StandaloneQwen(_StandaloneDecoder):
         vocab = _positive_int(config.get("vocab"), "vocab")
         self.config = config
         self.transformer = nn.Module()
-        self.transformer.wte = nn.Embedding(vocab, width)
+        self.transformer.token_embedding = nn.Embedding(vocab, width)
         self.transformer.h = nn.ModuleList(_Block(config, group, i) for i in range(layers))
-        self.transformer.ln_f = _RMSNorm(width, config.get("layer_norm_epsilon", 1e-6))
+        self.transformer.final_layernorm = _RMSNorm(width, config.get("layer_norm_epsilon", 1e-6))
         self.lm_head = nn.Linear(width, vocab, bias=False)
         self.layer_windows = (None,) * layers
         self.mixed_windows = False
@@ -131,18 +131,18 @@ class StandaloneQwen(_StandaloneDecoder):
 
     def tie_weights(self):
         if self.config.get("tie_word_embeddings", False):
-            self.lm_head.weight = self.transformer.wte.weight
+            self.lm_head.weight = self.transformer.token_embedding.weight
 
     @property
     def device(self):
-        return self.transformer.wte.weight.device
+        return self.transformer.token_embedding.weight.device
 
     @property
     def dtype(self):
-        return self.transformer.wte.weight.dtype
+        return self.transformer.token_embedding.weight.dtype
 
     def embed(self, input_ids):
-        return self.transformer.wte(input_ids)
+        return self.transformer.token_embedding(input_ids)
 
     def _alpha(self, cache, mask, batch, total, past, device):
         if not self.config.get("use_dynamic_ntk", True):
@@ -206,7 +206,7 @@ class StandaloneQwen(_StandaloneDecoder):
             gain = ((positions.float() + 1).log() / math.log(self.seq_length)).clamp_min(1)[None, None, :, None]
         for block in self.transformer.h:
             x = block(x, tables, gain, mask, cache)
-        return DecoderOutput(self.lm_head(self.transformer.ln_f(x)), cache)
+        return DecoderOutput(self.lm_head(self.transformer.final_layernorm(x)), cache)
 
     def continuous_dispatch(self, **kwargs):
         dispatcher = super().continuous_dispatch(**kwargs)

@@ -80,7 +80,7 @@ class _LocalizationCache:
 class StandaloneLocateAnything(nn.Module, metaclass=StandaloneConfigBoundary):
     family = "locateanything"
     processor_options = frozenset({"pixel_values", "image_grid_hws", "visual_features"})
-    tied_embedding_key = "language_model.model.embed_tokens.weight"
+    tied_embedding_key = "language_model.model.token_embedding.weight"
     tied_head_key = "language_model.lm_head.weight"
 
     def __init__(self, config):

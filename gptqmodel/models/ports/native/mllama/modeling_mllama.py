@@ -89,10 +89,10 @@ class MllamaTextSelfAttention(LlamaAttention):
         self.is_causal = True
         d = config.hidden_size
         kv = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(d, d, bias=False)
-        self.k_proj = nn.Linear(d, kv, bias=False)
-        self.v_proj = nn.Linear(d, kv, bias=False)
-        self.o_proj = nn.Linear(d, d, bias=False)
+        self.q = nn.Linear(d, d, bias=False)
+        self.k = nn.Linear(d, kv, bias=False)
+        self.v = nn.Linear(d, kv, bias=False)
+        self.out = nn.Linear(d, d, bias=False)
 
 
 class MllamaTextCrossAttention(MllamaTextSelfAttention):
@@ -115,16 +115,16 @@ class MllamaTextCrossAttention(MllamaTextSelfAttention):
             dropout=self.attention_dropout if self.training else 0,
             **kwargs,
         )
-        return self.o_proj(y.flatten(2)), w
+        return self.out(y.flatten(2)), w
 
 
 class MllamaTextMLP(LlamaMLP):
     def __init__(self, config):
         nn.Module.__init__(self)
         d = config.hidden_size
-        self.gate_proj = nn.Linear(d, config.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(d, config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, d, bias=False)
+        self.gate = nn.Linear(d, config.intermediate_size, bias=False)
+        self.up = nn.Linear(d, config.intermediate_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, d, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
 
@@ -173,7 +173,7 @@ class MllamaTextModel(MllamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab + 8, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab + 8, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(
             (
                 MllamaCrossAttentionDecoderLayer
@@ -203,7 +203,7 @@ class MllamaTextModel(MllamaPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one text input")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

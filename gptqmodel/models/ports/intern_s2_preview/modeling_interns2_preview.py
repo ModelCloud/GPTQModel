@@ -98,10 +98,10 @@ class InternS2PreviewTimeSeriesAttention(nn.Module):
         # The source encoder always applies a causal mask (see InternS2PreviewTimeSeriesEncoder.forward).
         self.is_causal = True
 
-        self.k_proj = nn.Linear(embed_dim, embed_dim, bias=False)
-        self.v_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
-        self.q_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
-        self.out_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.k = nn.Linear(embed_dim, embed_dim, bias=False)
+        self.v = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.q = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.out = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.num_key_value_groups = num_key_value_groups
 
     def forward(
@@ -116,9 +116,9 @@ class InternS2PreviewTimeSeriesAttention(nn.Module):
 
         # The source scales the query projection before attention (and calls attention with
         # scaling=1.0); keep that order for bit-compatible numerics.
-        query_states = (self.q_proj(hidden_states) * self.scaling).view(hidden_shape).transpose(1, 2).contiguous()
-        key_states = self.k_proj(hidden_states).view(hidden_shape).transpose(1, 2).contiguous()
-        value_states = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2).contiguous()
+        query_states = (self.q(hidden_states) * self.scaling).view(hidden_shape).transpose(1, 2).contiguous()
+        key_states = self.k(hidden_states).view(hidden_shape).transpose(1, 2).contiguous()
+        value_states = self.v(hidden_states).view(hidden_shape).transpose(1, 2).contiguous()
 
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -135,7 +135,7 @@ class InternS2PreviewTimeSeriesAttention(nn.Module):
         )
 
         attn_output = attn_output.reshape(bsz, tgt_len, -1).contiguous()
-        attn_output = self.out_proj(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
 
@@ -156,7 +156,7 @@ class InternS2PreviewTimeSeriesEncoderLayer(GradientCheckpointingLayer):
         self.activation_dropout = config.activation_dropout
         self.fc1 = nn.Linear(self.embed_dim, config.encoder_ffn_dim)
         self.fc2 = nn.Linear(config.encoder_ffn_dim, self.embed_dim)
-        self.final_layer_norm = nn.LayerNorm(self.embed_dim)
+        self.final_layernorm = nn.LayerNorm(self.embed_dim)
 
     def forward(
         self,
@@ -171,7 +171,7 @@ class InternS2PreviewTimeSeriesEncoderLayer(GradientCheckpointingLayer):
         hidden_states = residual + hidden_states
 
         residual = hidden_states
-        hidden_states = self.final_layer_norm(hidden_states)
+        hidden_states = self.final_layernorm(hidden_states)
         hidden_states = self.activation_fn(self.fc1(hidden_states))
         hidden_states = nn.functional.dropout(hidden_states, p=self.activation_dropout, training=self.training)
         hidden_states = self.fc2(hidden_states)
@@ -948,7 +948,7 @@ class InternS2PreviewModel(InternS2PreviewPreTrainedModel):
 
 class InternS2PreviewForConditionalGeneration(InternS2PreviewPreTrainedModel, GenerationMixin):
     _checkpoint_conversion_mapping = {}
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     # Reference: fix gemma3 grad acc #37208
     accepts_loss_kwargs = False
 

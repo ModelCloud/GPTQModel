@@ -20,19 +20,19 @@ class _OPTAttention(nn.Module):
         self.attention = attention
         if attention_bias is None:
             attention_bias = config.get("enable_bias", True)
-        for name in ("q_proj", "k_proj", "v_proj", "out_proj"):
-            bias = key_bias if name == "k_proj" and key_bias is not None else attention_bias
+        for name in ("q", "k", "v", "out"):
+            bias = key_bias if name == "k" and key_bias is not None else attention_bias
             setattr(self, name, packed_linear(config, width, width, group, bias))
 
     def forward(self, x, mask, cache):
         def heads(projection):
             return projection(x).reshape(*x.shape[:2], self.heads, self.head_dim).transpose(1, 2)
 
-        query, key, value = heads(self.q_proj), heads(self.k_proj), heads(self.v_proj)
+        query, key, value = heads(self.q), heads(self.k), heads(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.index)
         output = self.attention(query, key, value, attn_mask=mask, is_causal=mask is None and x.size(1) > 1)
-        return self.out_proj(output.transpose(1, 2).reshape_as(x))
+        return self.out(output.transpose(1, 2).reshape_as(x))
 
 
 class _OPTLayer(nn.Module):
@@ -51,7 +51,7 @@ class _OPTLayer(nn.Module):
         self.fc2 = packed_linear(config, inner, width, group, config.get("enable_bias", True))
         affine = config.get("layer_norm_elementwise_affine", True)
         self.self_attn_layer_norm = nn.LayerNorm(width, elementwise_affine=affine)
-        self.final_layer_norm = nn.LayerNorm(width, elementwise_affine=affine)
+        self.final_layernorm = nn.LayerNorm(width, elementwise_affine=affine)
 
     def forward(self, x, rotations, mask, cache):
         return self.feed_forward(self.attend(x, mask, cache))
@@ -64,14 +64,14 @@ class _OPTLayer(nn.Module):
 
     def feed_forward(self, x):
         residual = x
-        x = self.final_layer_norm(x) if self.before else x
+        x = self.final_layernorm(x) if self.before else x
         x = residual + self.fc2(self.activation(self.fc1(x)))
-        return x if self.before else self.final_layer_norm(x)
+        return x if self.before else self.final_layernorm(x)
 
 
 class StandaloneOPT(_StandaloneDecoder):
     family = "opt"
-    tied_embedding_key = "model.decoder.embed_tokens.weight"
+    tied_embedding_key = "model.decoder.token_embedding.weight"
     tied_head_key = "lm_head.weight"
 
     def __init__(self, config):
@@ -106,16 +106,16 @@ class StandaloneOPT(_StandaloneDecoder):
         self.tied_weights = config.get("tie_word_embeddings", True)
         self.model = nn.Module()
         decoder = self.model.decoder = nn.Module()
-        decoder.embed_tokens = nn.Embedding(config["vocab"], embed)
+        decoder.token_embedding = nn.Embedding(config["vocab"], embed)
         decoder.embed_positions = nn.Embedding(config["max_position_embeddings"] + 2, width)
         decoder.project_in = nn.Linear(embed, width, bias=False) if embed != width else nn.Identity()
         decoder.project_out = nn.Linear(width, embed, bias=False) if embed != width else nn.Identity()
         decoder.layers = nn.ModuleList(
             _OPTLayer(config, i, group, activations[activation]) for i in range(config["layers_hidden"])
         )
-        decoder.final_layer_norm = nn.Identity()
+        decoder.final_layernorm = nn.Identity()
         if config.get("do_layer_norm_before", True) and not config.get("_remove_final_layer_norm", False):
-            decoder.final_layer_norm = nn.LayerNorm(
+            decoder.final_layernorm = nn.LayerNorm(
                 width, elementwise_affine=config.get("layer_norm_elementwise_affine", True)
             )
         self.lm_head = nn.Linear(embed, config["vocab"], bias=False)
@@ -126,7 +126,7 @@ class StandaloneOPT(_StandaloneDecoder):
         self.eval()
 
     def get_input_embeddings(self):
-        return self.model.decoder.embed_tokens
+        return self.model.decoder.token_embedding
 
     def tie_weights(self):
         if self.tied_weights:
@@ -200,4 +200,4 @@ class StandaloneOPT(_StandaloneDecoder):
         x = self.add_position_embeddings(self.prepare_embeddings(inputs_embeds), position_ids)
         for layer in decoder.layers:
             x = layer(x, None, mask, cache)
-        return DecoderOutput(self.lm_head(decoder.project_out(decoder.final_layer_norm(x))), cache)
+        return DecoderOutput(self.lm_head(decoder.project_out(decoder.final_layernorm(x))), cache)

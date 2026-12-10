@@ -95,19 +95,19 @@ class XverseMLP(nn.Module):
         super().__init__()
         self.tp = config.pretraining_tp
         width = width or config.intermediate_size
-        self.gate_proj = nn.Linear(config.hidden_size, width, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, width, bias=False)
-        self.down_proj = nn.Linear(width, config.hidden_size, bias=False)
+        self.gate = nn.Linear(config.hidden_size, width, bias=False)
+        self.up = nn.Linear(config.hidden_size, width, bias=False)
+        self.down = nn.Linear(width, config.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
         if self.tp == 1:
-            return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
-        gates = torch.cat([F.linear(x, w) for w in self.gate_proj.weight.chunk(self.tp, 0)], -1)
-        ups = torch.cat([F.linear(x, w) for w in self.up_proj.weight.chunk(self.tp, 0)], -1)
+            return self.down(self.act_fn(self.gate(x)) * self.up(x))
+        gates = torch.cat([F.linear(x, w) for w in self.gate.weight.chunk(self.tp, 0)], -1)
+        ups = torch.cat([F.linear(x, w) for w in self.up.weight.chunk(self.tp, 0)], -1)
         return sum(
             F.linear(y, w)
-            for y, w in zip((self.act_fn(gates) * ups).chunk(self.tp, -1), self.down_proj.weight.chunk(self.tp, 1))
+            for y, w in zip((self.act_fn(gates) * ups).chunk(self.tp, -1), self.down.weight.chunk(self.tp, 1))
         )
 
 
@@ -160,14 +160,14 @@ class XverseAttention(nn.Module):
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
-        self.k_proj = nn.Linear(
+        self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.k = nn.Linear(
             config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias
         )
-        self.v_proj = nn.Linear(
+        self.v = nn.Linear(
             config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias
         )
-        self.o_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.rotary_emb = XverseRotaryEmbedding(config)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, past_key_values=None, **kwargs):
@@ -182,9 +182,9 @@ class XverseAttention(nn.Module):
                 )
             return out.view(b, t, heads, self.head_dim).transpose(1, 2)
 
-        q = project(self.q_proj, self.num_heads)
-        k = project(self.k_proj, self.num_key_value_heads)
-        v = project(self.v_proj, self.num_key_value_heads)
+        q = project(self.q, self.num_heads)
+        k = project(self.k, self.num_key_value_heads)
+        v = project(self.v, self.num_key_value_heads)
         length = t + (past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0)
         cos, sin = self.rotary_emb(v, position_ids, length)
         q, k = q * cos + _rotate(q) * sin, k * cos + _rotate(k) * sin
@@ -199,12 +199,12 @@ class XverseAttention(nn.Module):
         )
         out = out.reshape(b, t, -1)
         if self.config.pretraining_tp == 1:
-            out = self.o_proj(out)
+            out = self.out(out)
         else:
             out = sum(
                 F.linear(y, w)
                 for y, w in zip(
-                    out.chunk(self.config.pretraining_tp, -1), self.o_proj.weight.chunk(self.config.pretraining_tp, 1)
+                    out.chunk(self.config.pretraining_tp, -1), self.out.weight.chunk(self.config.pretraining_tp, 1)
                 )
             )
         return out, probabilities
@@ -264,17 +264,17 @@ class XversePreTrainedModel(TypedPreTrainedModel):
 class XverseModel(XversePreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([XverseDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = XverseRMSNorm(config)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embed_tokens
+        return self.token_embedding
 
     def set_input_embeddings(self, embeddings):
-        self.embed_tokens = embeddings
+        self.token_embedding = embeddings
 
     @merge_with_config_defaults
     @capture_outputs
@@ -296,7 +296,7 @@ class XverseModel(XversePreTrainedModel):
         active_cache = cache
         if active_cache is None and use_cache:
             active_cache = DynamicCache(config=self.config)
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         b, t, _ = x.shape
         past = active_cache.get_seq_length() if active_cache is not None else 0
         slots = torch.arange(past, past + t, device=x.device)
@@ -328,7 +328,7 @@ class XverseModel(XversePreTrainedModel):
 
 
 class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -337,10 +337,10 @@ class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, embeddings):
-        self.model.embed_tokens = embeddings
+        self.model.token_embedding = embeddings
 
     def get_output_embeddings(self):
         return self.lm_head

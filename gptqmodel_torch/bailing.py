@@ -17,7 +17,7 @@ from .nn import softmax_expert_topk
 
 
 class _PackedGroupedAttention(_PartialRotaryAttention):
-    output_projection_name = "dense"
+    output_projection_name = "out"
     q_norm_name = "query_layernorm"
     k_norm_name = "key_layernorm"
 
@@ -29,14 +29,14 @@ class _PackedGroupedAttention(_PartialRotaryAttention):
         self.scale = head_dim ** -0.5
         self.qkv_widths = (heads * head_dim, kv_heads * head_dim, kv_heads * head_dim)
         width = config["hidden_size"]
-        self.query_key_value = packed_linear(config, width, sum(self.qkv_widths), group, config["use_qkv_bias"])
-        self.dense = packed_linear(config, heads * head_dim, width, group, config["use_bias"])
+        self.qkv = packed_linear(config, width, sum(self.qkv_widths), group, config["use_qkv_bias"])
+        self.out = packed_linear(config, heads * head_dim, width, group, config["use_bias"])
         self.per_head_qk_norm = config["use_qk_norm"]
         if self.per_head_qk_norm:
             self._init_qk_norms(head_dim, config["rms_norm_eps"])
 
     def project_qkv(self, x):
-        return self.query_key_value(x).split(self.qkv_widths, dim=-1)
+        return self.qkv(x).split(self.qkv_widths, dim=-1)
 
 
 class _BailingAttention(_PackedGroupedAttention):
@@ -95,8 +95,8 @@ class _BailingLayer(_Layer):
 class StandaloneBailingMoe(_StandaloneDecoder):
     family = "bailing_moe"
     layer_class = _BailingLayer
-    token_embedding_name = "word_embeddings"
-    tied_embedding_key = "model.word_embeddings.weight"
+    token_embedding_name = "token_embedding"
+    tied_embedding_key = "model.token_embedding.weight"
     keep_in_fp32 = ("expert_bias",)
 
     def __init__(self, config):

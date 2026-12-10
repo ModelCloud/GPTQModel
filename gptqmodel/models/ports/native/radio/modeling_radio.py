@@ -102,12 +102,12 @@ class RadioSwiGLUFFN(nn.Module):
         super().__init__()
         d = c.hidden_size
         width = math.ceil(int(d * c.mlp_ratio * 2 / 3) / 8) * 8
-        self.gate_proj = nn.Linear(d, width)
-        self.up_proj = nn.Linear(d, width)
-        self.down_proj = nn.Linear(width, d)
+        self.gate = nn.Linear(d, width)
+        self.up = nn.Linear(d, width)
+        self.down = nn.Linear(width, d)
 
     def forward(self, x):
-        return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(F.silu(self.gate(x)) * self.up(x))
 
 
 class RadioLayerScale(nn.Module):
@@ -128,13 +128,13 @@ class RadioAttention(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.num_key_value_groups = 1
-        for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
-            setattr(self, name, nn.Linear(d, d, bias=config.qkv_bias or name == "o_proj"))
+        for name in ("q", "k", "v", "out"):
+            setattr(self, name, nn.Linear(d, d, bias=config.qkv_bias or name == "out"))
 
     def forward(self, hidden_states, attention_mask=None, cu_seqlens=None, **kwargs):
         shape = (*hidden_states.shape[:2], -1, self.head_dim)
         q, k, v = [
-            proj(hidden_states).reshape(shape).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj)
+            proj(hidden_states).reshape(shape).transpose(1, 2) for proj in (self.q, self.k, self.v)
         ]
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         if cu_seqlens is not None and self.config._attn_implementation == "eager":
@@ -161,7 +161,7 @@ class RadioAttention(nn.Module):
             weights = None
         else:
             out, weights = attend(q, k, v)
-        return self.o_proj(out.reshape_as(hidden_states)), weights
+        return self.out(out.reshape_as(hidden_states)), weights
 
 
 class RadioDropPath(nn.Module):
@@ -180,18 +180,18 @@ class RadioDropPath(nn.Module):
 class RadioLayer(GradientCheckpointingLayer):
     def __init__(self, c):
         super().__init__()
-        self.norm1 = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
+        self.input_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.attention = RadioAttention(c)
         self.layer_scale1 = RadioLayerScale(c)
         self.drop_path = RadioDropPath(c.drop_path_rate) if c.drop_path_rate else nn.Identity()
-        self.norm2 = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.mlp = (RadioSwiGLUFFN if c.use_swiglu_ffn else RadioMLP)(c)
         self.layer_scale2 = RadioLayerScale(c)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
-        delta, _ = self.attention(self.norm1(hidden_states), attention_mask, **kwargs)
+        delta, _ = self.attention(self.input_layernorm(hidden_states), attention_mask, **kwargs)
         hidden_states = hidden_states + self.drop_path(self.layer_scale1(delta))
-        return hidden_states + self.drop_path(self.layer_scale2(self.mlp(self.norm2(hidden_states))))
+        return hidden_states + self.drop_path(self.layer_scale2(self.mlp(self.post_attention_layernorm(hidden_states))))
 
 
 class RadioPreTrainedModel(NativePreTrainedModel):

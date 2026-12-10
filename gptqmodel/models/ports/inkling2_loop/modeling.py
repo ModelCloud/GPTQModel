@@ -171,7 +171,7 @@ class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
             nn.init.normal_(module.proj, mean=0.0, std=0.02)
         elif isinstance(module, Inkling2LoopExperts):
             nn.init.normal_(module.gate_up_proj, mean=0.0, std=0.02)
-            nn.init.normal_(module.down_proj, mean=0.0, std=0.02)
+            nn.init.normal_(module.down, mean=0.0, std=0.02)
         elif isinstance(module, Inkling2LoopTopKRouter):
             nn.init.normal_(module.weight, mean=0.0, std=0.02)
             nn.init.zeros_(module.e_score_correction_bias)
@@ -197,7 +197,7 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocabulary.embedding_rows
-        self.embed_tokens = Inkling2LoopNormedEmbedding(
+        self.token_embedding = Inkling2LoopNormedEmbedding(
             config.vocabulary.embedding_rows, config.hidden_size, self.padding_idx, config.rms_norm_eps
         )
         layer_classes = {
@@ -233,7 +233,7 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
 
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)

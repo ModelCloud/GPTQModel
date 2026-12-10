@@ -64,10 +64,10 @@ class Starcoder2Attention(nn.Module):
         self.is_causal = True
         q_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(width, q_width, bias=config.use_bias)
-        self.k_proj = nn.Linear(width, kv_width, bias=config.use_bias)
-        self.v_proj = nn.Linear(width, kv_width, bias=config.use_bias)
-        self.o_proj = nn.Linear(q_width, width, bias=config.use_bias)
+        self.q = nn.Linear(width, q_width, bias=config.use_bias)
+        self.k = nn.Linear(width, kv_width, bias=config.use_bias)
+        self.v = nn.Linear(width, kv_width, bias=config.use_bias)
+        self.out = nn.Linear(q_width, width, bias=config.use_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
@@ -75,8 +75,8 @@ class Starcoder2Attention(nn.Module):
         def project(layer):
             return layer(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
-        query, key = apply_rotary_pos_emb(project(self.q_proj), project(self.k_proj), *position_embeddings)
-        value = project(self.v_proj)
+        query, key = apply_rotary_pos_emb(project(self.q), project(self.k), *position_embeddings)
+        value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -91,7 +91,7 @@ class Starcoder2Attention(nn.Module):
             sliding_window=self.config.sliding_window,
             **kwargs,
         )
-        output = self.o_proj(context.reshape(batch, length, -1))
+        output = self.out(context.reshape(batch, length, -1))
         return F.dropout(output, self.residual_dropout, self.training), weights
 
 
@@ -152,7 +152,7 @@ class Starcoder2Model(Starcoder2PreTrainedModel):
         super().__init__(config)
         self.vocab_size = config.vocab
         self.padding_idx = config.pad_token_id
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Starcoder2DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = nn.LayerNorm(config.hidden_size, eps=config.norm_epsilon)
         self.rotary_emb = Starcoder2RotaryEmbedding(config)
@@ -176,7 +176,7 @@ class Starcoder2Model(Starcoder2PreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -200,7 +200,7 @@ class Starcoder2Model(Starcoder2PreTrainedModel):
 
 
 class Starcoder2ForCausalLM(SlicedCausalLMForward, Starcoder2PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

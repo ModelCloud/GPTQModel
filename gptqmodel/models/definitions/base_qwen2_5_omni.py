@@ -28,9 +28,9 @@ if TYPE_CHECKING:
 
 _THINKER_LAYER_MODULES = {
     "input_layernorm": ("input_layernorm:!",),
-    "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+    "self_attn": ("q:0", "k:0", "v:0", "out:1"),
     "post_attention_layernorm": ("post_attention_layernorm:!",),
-    "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+    "mlp": ("gate:0", "up:0", "down:1"),
 }
 
 
@@ -99,7 +99,7 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, ThinkerEmbeddingsMi
 
         text_model = thinker_text_model(self.model)
         mm_model = thinker_multimodal_model(self.model)
-        self.shell_module_materialize(text_model.embed_tokens, self.quantize_config.device)
+        self.shell_module_materialize(text_model.token_embedding, self.quantize_config.device)
         self.shell_module_materialize(mm_model.visual, self.quantize_config.device)
         self.shell_module_materialize(mm_model.audio_tower, self.quantize_config.device)
         self.shell_module_materialize(mm_model.visual.rotary_pos_emb, self.quantize_config.device)
@@ -117,7 +117,7 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, ThinkerEmbeddingsMi
         mm_model = thinker_multimodal_model(self.model)
         if self.quantize_config.offload_to_disk:
             offload_to_disk(model=text_model,
-                            module=text_model.embed_tokens,
+                            module=text_model.token_embedding,
                             disk_path=self.quantize_config.offload_to_disk_path,
                             )
 
@@ -161,7 +161,7 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, ThinkerEmbeddingsMi
 
             return
 
-        text_model.embed_tokens = text_model.embed_tokens.to(CPU)
+        text_model.token_embedding = text_model.token_embedding.to(CPU)
         mm_model.visual = mm_model.visual.to(CPU)
         mm_model.audio_tower = mm_model.audio_tower.to(CPU)
         if hasattr(self.model, "talker"):

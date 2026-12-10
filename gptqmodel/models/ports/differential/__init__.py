@@ -76,9 +76,9 @@ class DifferentialAttention(DifferentialMaps, LlamaAttention):
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         shape = (batch, length, -1, self.head_dim)
-        q = self.q_proj(hidden_states).view(shape).transpose(1, 2)
-        k = self.k_proj(hidden_states).view(shape).transpose(1, 2)
-        v = self.v_proj(hidden_states).view(shape).transpose(1, 2)
+        q = self.q(hidden_states).view(shape).transpose(1, 2)
+        k = self.k(hidden_states).view(shape).transpose(1, 2)
+        v = self.v(hidden_states).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
@@ -86,7 +86,7 @@ class DifferentialAttention(DifferentialMaps, LlamaAttention):
             q, k, v, attention_mask, groups=self.num_key_value_groups, eps=self.config.rms_norm_eps,
             implementation=self.config._attn_implementation,
         )
-        return self.o_proj(context.transpose(1, 2).reshape(batch, length, -1)), probs
+        return self.out(context.transpose(1, 2).reshape(batch, length, -1)), probs
 
 
 class BitNetMLP(LlamaMLP):
@@ -97,8 +97,8 @@ class BitNetMLP(LlamaMLP):
 
     def forward(self, x):
         x = bitnet_input(x, self.online)
-        x = self.act_fn(bitnet_linear(self.gate_proj, x, self.online)) * bitnet_linear(self.up_proj, x, self.online)
-        return bitnet_linear(self.down_proj, bitnet_input(self.ffn_sub_norm(x), self.online), self.online)
+        x = self.act_fn(bitnet_linear(self.gate, x, self.online)) * bitnet_linear(self.up, x, self.online)
+        return bitnet_linear(self.down, bitnet_input(self.ffn_sub_norm(x), self.online), self.online)
 
 
 class BitNetAttention(LlamaAttention):
@@ -111,9 +111,9 @@ class BitNetAttention(LlamaAttention):
         batch, length = hidden_states.shape[:2]
         shape = (batch, length, -1, self.head_dim)
         x = bitnet_input(hidden_states, self.online)
-        q = bitnet_linear(self.q_proj, x, self.online).view(shape).transpose(1, 2)
-        k = bitnet_linear(self.k_proj, x, self.online).view(shape).transpose(1, 2)
-        v = bitnet_linear(self.v_proj, x, self.online).view(shape).transpose(1, 2)
+        q = bitnet_linear(self.q, x, self.online).view(shape).transpose(1, 2)
+        k = bitnet_linear(self.k, x, self.online).view(shape).transpose(1, 2)
+        v = bitnet_linear(self.v, x, self.online).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
@@ -121,7 +121,7 @@ class BitNetAttention(LlamaAttention):
         context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
                                      dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         x = bitnet_input(self.attn_sub_norm(context.reshape(batch, length, -1)), self.online)
-        return bitnet_linear(self.o_proj, x, self.online), weights
+        return bitnet_linear(self.out, x, self.online), weights
 
 
 class DecoderBlock(GradientCheckpointingLayer):
@@ -146,7 +146,7 @@ class DiffLlamaModel(LlamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(DecoderBlock(config, i, self.attention, self.mlp) for i in range(config.layers_hidden))
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)

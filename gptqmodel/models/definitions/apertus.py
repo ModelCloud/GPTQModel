@@ -38,14 +38,14 @@ class ApertusQModel(BaseQModel):
         {
             "attention_layernorm": ("attention_layernorm:!",),
             "self_attn": (
-                "q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x",
-                "q_norm:!", "k_norm:!", "o_proj:1",
+                "q:0:in=x", "k:0:in=x", "v:0:in=x",
+                "q_norm:!", "k_norm:!", "out:1",
             ),
             "feedforward_layernorm": ("feedforward_layernorm:!",),
             # The MLP activation (xIELU by default) is not positively
-            # homogeneous, so ``up_proj`` cannot be an AWQ scale source for
-            # ``down_proj``.
-            "mlp": ("up_proj:0:nosrc", "act_fn:!", "down_proj:1"),
+            # homogeneous, so ``up`` cannot be an AWQ scale source for
+            # ``down``.
+            "mlp": ("up:0:nosrc", "act_fn:!", "down:1"),
         }
     ]
 
@@ -72,7 +72,7 @@ class Apertus1p5QModel(BaseQModel):
     # extra `resnet` hop and the `stages`/`layers` <-> `down`/`block` renames
     # cannot be inferred, so every encoder stage tensor resolved to no
     # checkpoint source and CheckpointSource silently left it on `meta`; the first
-    # `resnet.norm1` then failed with "Tensor on device meta is not on the
+    # `resnet.input_layernorm` then failed with "Tensor on device meta is not on the
     # expected device" during input capture. Declare the 1:1 map explicitly.
     HF_CONVERSION_MAP_REVERSED = (
         SimpleNamespace(
@@ -119,15 +119,15 @@ class Apertus1p5QModel(BaseQModel):
         {
             "attention_layernorm": ("attention_layernorm:!",),
             "self_attn": (
-                "q_proj:0:in=x",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
+                "q:0:in=x",
+                "k:0:in=x",
+                "v:0:in=x",
                 "q_norm:!",
                 "k_norm:!",
-                "o_proj:1",
+                "out:1",
             ),
             "feedforward_layernorm": ("feedforward_layernorm:!",),
-            "mlp": ("up_proj:0:nosrc", "act_fn:!", "down_proj:1"),
+            "mlp": ("up:0:nosrc", "act_fn:!", "down:1"),
         },
     ]
 
@@ -147,7 +147,7 @@ class Apertus1p5QModel(BaseQModel):
         core_model = self.model.model
         language_model = core_model.language_model
         modules = (
-            (language_model, "embed_tokens", "model.language_model.embed_tokens"),
+            (language_model, "token_embedding", "model.language_model.token_embedding"),
             (language_model, "norm", "model.language_model.norm"),
             (language_model, "rotary_emb", "model.language_model.rotary_emb"),
             (core_model, "vision_tokenizer", "model.vision_tokenizer"),
@@ -160,7 +160,7 @@ class Apertus1p5QModel(BaseQModel):
         core_model = self.model.model
         language_model = core_model.language_model
         modules = (
-            (language_model, "embed_tokens"),
+            (language_model, "token_embedding"),
             (language_model, "norm"),
             (language_model, "rotary_emb"),
             (core_model, "vision_tokenizer"),

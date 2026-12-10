@@ -28,20 +28,20 @@ class Ernie4_5_MoeQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate_proj": ("gate_proj",),
-                "up_proj": ("up_proj",),
-                "down_proj": ("down_proj",),
+                "gate": ("gate",),
+                "up": ("up",),
+                "down": ("down",),
                 "gate": ("gate:!", "moe_statics:!"),
                 "shared_experts": {
-                    "gate_proj": ("gate_proj:0",),
-                    "up_proj": ("up_proj:0",),
-                    "down_proj": ("down_proj:1",),
+                    "gate": ("gate:0",),
+                    "up": ("up:0",),
+                    "down": ("down:1",),
                 },
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         }

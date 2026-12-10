@@ -60,7 +60,7 @@ class Molmo3TextModel(Molmo3PreTrainedModel):
         super().__init__(config)
         if config.qk_norm_type != "qwen3":
             raise ValueError("The released Molmo3 decoder uses per-head Q/K normalization")
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.layers = nn.ModuleList(Qwen3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = Qwen3RotaryEmbedding(config)
         self.norm = Qwen3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -75,7 +75,7 @@ class Molmo3TextModel(Molmo3PreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if cache is None and use_cache:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -97,40 +97,40 @@ class VisionAttention(nn.Module):
         self.head_dim = config.head_dim
         self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.is_causal = False
-        self.q_proj = nn.Linear(input_width, config.attention_heads * self.head_dim, bias=config.attention_bias)
+        self.q = nn.Linear(input_width, config.attention_heads * self.head_dim, bias=config.attention_bias)
         kv_width = config.key_value_heads * self.head_dim
-        self.k_proj = nn.Linear(input_width, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(input_width, kv_width, bias=config.attention_bias)
-        self.o_proj = (
+        self.k = nn.Linear(input_width, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(input_width, kv_width, bias=config.attention_bias)
+        self.out = (
             nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
             if output_projection else nn.Identity()
         )
 
     def forward(self, query, key_value, attention_mask=None, **kwargs):
-        q = self.q_proj(query).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-        k = self.k_proj(key_value).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-        v = self.v_proj(key_value).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+        q = self.q(query).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+        k = self.k(key_value).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+        v = self.v(key_value).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         hidden, weights = attention(
             self, q, k, v, attention_mask, scaling=self.head_dim**-0.5,
             dropout=self.config.attention_dropout if self.training else 0.0, **kwargs,
         )
-        return self.o_proj(hidden.flatten(-2)), weights
+        return self.out(hidden.flatten(-2)), weights
 
 
 class MolmoVisionBlock(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.layer_norm1 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.layer_norm2 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = VisionAttention(config, config.hidden_size, output_projection=True)
         self.mlp = SiglipMLP(config)
 
     def forward(self, hidden_states, **kwargs):
-        normalized = self.layer_norm1(hidden_states)
+        normalized = self.input_layernorm(hidden_states)
         attention, _ = self.self_attn(normalized, normalized, **kwargs)
         residual = hidden_states + attention
-        return residual + self.mlp(self.layer_norm2(residual))
+        return residual + self.mlp(self.post_attention_layernorm(residual))
 
 
 class Molmo3VisionModel(Molmo3PreTrainedModel):
@@ -158,13 +158,13 @@ class VisionProjection(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.attention_heads * config.head_dim
-        self.gate_proj = nn.Linear(width, config.intermediate_size, bias=config.mlp_bias)
-        self.up_proj = nn.Linear(width, config.intermediate_size, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(config.intermediate_size, config.text_hidden_size, bias=config.mlp_bias)
+        self.gate = nn.Linear(width, config.intermediate_size, bias=config.mlp_bias)
+        self.up = nn.Linear(width, config.intermediate_size, bias=config.mlp_bias)
+        self.down = nn.Linear(config.intermediate_size, config.text_hidden_size, bias=config.mlp_bias)
         self.activation = ACT2FN[config.hidden_act]
 
     def forward(self, patches):
-        return self.down_proj(self.activation(self.gate_proj(patches)) * self.up_proj(patches))
+        return self.down(self.activation(self.gate(patches)) * self.up(patches))
 
 
 class PoolingPositions(nn.Module):
@@ -226,7 +226,7 @@ class Molmo3Model(Molmo3PreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.language_model.embed_tokens
+        return self.language_model.token_embedding
 
     def get_image_features(
         self, pixel_values, image_token_pooling, image_grids, image_position_ids, image_num_crops=None, **kwargs,
@@ -309,7 +309,7 @@ class MolmoGenerationOutput(CausalLMOutputWithPast):
 
 class Molmo3ForConditionalGeneration(Molmo3PreTrainedModel, GenerationMixin):
     config_class = Molmo3Config
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _checkpoint_conversion_mapping = checkpoint_mapping()
 
     def __init__(self, config):

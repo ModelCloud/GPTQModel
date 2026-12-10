@@ -65,10 +65,10 @@ class Inkling2LoopVisionAttention(nn.Module):
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
-        self.q_proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.k_proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.v_proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.out_proj = nn.Linear(config.hidden_size, config.hidden_size)
+        self.q = nn.Linear(config.hidden_size, config.hidden_size)
+        self.k = nn.Linear(config.hidden_size, config.hidden_size)
+        self.v = nn.Linear(config.hidden_size, config.hidden_size)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size)
 
     def forward(
         self,
@@ -78,9 +78,9 @@ class Inkling2LoopVisionAttention(nn.Module):
     ) -> torch.Tensor:
         tokens = hidden_states.shape[0]
         shape = (tokens, self.num_heads, self.head_dim)
-        query = self.q_proj(hidden_states).view(shape).transpose(0, 1).unsqueeze(0)
-        key = self.k_proj(hidden_states).view(shape).transpose(0, 1).unsqueeze(0)
-        value = self.v_proj(hidden_states).view(shape).transpose(0, 1).unsqueeze(0)
+        query = self.q(hidden_states).view(shape).transpose(0, 1).unsqueeze(0)
+        key = self.k(hidden_states).view(shape).transpose(0, 1).unsqueeze(0)
+        value = self.v(hidden_states).view(shape).transpose(0, 1).unsqueeze(0)
         query, key = _apply_axial_rotary(query, key, *position_embeddings)
 
         lengths = (cu_seqlens[1:] - cu_seqlens[:-1]).tolist()
@@ -95,7 +95,7 @@ class Inkling2LoopVisionAttention(nn.Module):
             weights = F.dropout(weights, p=self.attention_dropout, training=self.training)
             pieces.append(torch.matmul(weights, v))
         attended = torch.cat(pieces, dim=2).transpose(1, 2)
-        return self.out_proj(attended.reshape(tokens, -1))
+        return self.out(attended.reshape(tokens, -1))
 
 
 class Inkling2LoopVisionMLP(nn.Module):

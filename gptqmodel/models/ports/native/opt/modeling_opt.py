@@ -42,21 +42,21 @@ class OPTAttention(nn.Module):
         width = config.hidden_size
         self.num_heads = config.attention_heads
         self.head_dim = width // self.num_heads
-        for name in ("k_proj", "v_proj", "q_proj", "out_proj"):
+        for name in ("k", "v", "q", "out"):
             setattr(self, name, nn.Linear(width, width, bias=config.enable_bias))
 
     def forward(self, hidden_states, attention_mask, cache=None, **kwargs):
         def heads(projection):
             return projection(hidden_states).unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
 
-        query = heads(self.q_proj) * self.head_dim**-0.5
-        key, value = heads(self.k_proj), heads(self.v_proj)
+        query = heads(self.q) * self.head_dim**-0.5
+        key, value = heads(self.k), heads(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         dropout = self.config.attention_dropout if self.training else 0.0
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         context, weights = attention(self, query, key, value, attention_mask, scaling=1.0, dropout=dropout, **kwargs)
-        return self.out_proj(context.reshape_as(hidden_states)), weights
+        return self.out(context.reshape_as(hidden_states)), weights
 
 
 class OPTDecoderLayer(GradientCheckpointingLayer):
@@ -74,7 +74,7 @@ class OPTDecoderLayer(GradientCheckpointingLayer):
         self.self_attn_layer_norm = norm()
         self.fc1 = nn.Linear(width, config.ffn_dim, bias=config.enable_bias)
         self.fc2 = nn.Linear(config.ffn_dim, width, bias=config.enable_bias)
-        self.final_layer_norm = norm()
+        self.final_layernorm = norm()
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
         before = self.do_layer_norm_before
@@ -84,10 +84,10 @@ class OPTDecoderLayer(GradientCheckpointingLayer):
         if not before:
             x = self.self_attn_layer_norm(x)
         residual = x
-        x = self.final_layer_norm(x) if before else x
+        x = self.final_layernorm(x) if before else x
         x = self.fc2(self.activation_fn(self.fc1(x)))
         x = residual + F.dropout(x, self.dropout, self.training)
-        return (x if before else self.final_layer_norm(x)), weights
+        return (x if before else self.final_layernorm(x)), weights
 
 
 class OPTPreTrainedModel(NativePreTrainedModel):
@@ -114,13 +114,13 @@ class OPTDecoder(OPTPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         width, embed = config.hidden_size, config.word_embed_proj_dim
-        self.embed_tokens = nn.Embedding(config.vocab, embed, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, embed, config.pad_token_id)
         self.embed_positions = OPTLearnedPositionalEmbedding(config.max_position_embeddings, width)
         self.project_out = nn.Linear(width, embed, bias=False) if embed != width else None
         self.project_in = nn.Linear(embed, width, bias=False) if embed != width else None
-        self.final_layer_norm = None
+        self.final_layernorm = None
         if config.do_layer_norm_before and not config._remove_final_layer_norm:
-            self.final_layer_norm = nn.LayerNorm(width, elementwise_affine=config.layer_norm_elementwise_affine)
+            self.final_layernorm = nn.LayerNorm(width, elementwise_affine=config.layer_norm_elementwise_affine)
         self.layers = nn.ModuleList(OPTDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.gradient_checkpointing = False
         self.post_init()
@@ -143,7 +143,7 @@ class OPTDecoder(OPTPreTrainedModel):
         if (inputs_embeds is None) == (input_ids is None):
             raise ValueError("Provide one input representation.")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         past = cache.get_seq_length() if cache is not None else 0
@@ -163,8 +163,8 @@ class OPTDecoder(OPTPreTrainedModel):
             x, weights = layer(x, mask, cache=cache, **kwargs)
             if output_attentions:
                 attentions.append(weights)
-        if self.final_layer_norm is not None:
-            x = self.final_layer_norm(x)
+        if self.final_layernorm is not None:
+            x = self.final_layernorm(x)
         if self.project_out is not None:
             x = self.project_out(x)
         if output_hidden_states:
@@ -181,10 +181,10 @@ class OPTModel(OPTPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.decoder.embed_tokens
+        return self.decoder.token_embedding
 
     def set_input_embeddings(self, value):
-        self.decoder.embed_tokens = value
+        self.decoder.token_embedding = value
 
     def forward(
         self,
@@ -208,7 +208,7 @@ class OPTModel(OPTPreTrainedModel):
 
 
 class OPTForCausalLM(OPTPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.decoder.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

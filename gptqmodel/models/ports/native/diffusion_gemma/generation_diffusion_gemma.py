@@ -1067,7 +1067,7 @@ class DiffusionGemmaGenerationMixin:
             finished_denoising |= diffusion_stopping_criteria(new_argmax_canvas, processed_logits)
 
         # 1.c.v Use the output logits as self-conditioning logits for the next step.
-        embeddings_dtype = self.model.decoder.embed_tokens.weight.dtype
+        embeddings_dtype = self.model.decoder.token_embedding.weight.dtype
         self_conditioning_logits = processed_logits.to(embeddings_dtype)
 
         return (

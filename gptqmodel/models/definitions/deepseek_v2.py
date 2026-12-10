@@ -21,7 +21,7 @@ class DeepSeekV2QModel(BaseQModel):
 
     pre_lm_head_norm_module = "model.norm"
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     # DeepSeek V2-Lite uses dynamic modules based on lora(rank):
@@ -35,22 +35,22 @@ class DeepSeekV2QModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             # Split the MLA projections the same way as DeepSeek-V3: q_a/kv_a
-            # produce the low-rank states, q_b/kv_b consume them, and o_proj
+            # produce the low-rank states, q_b/kv_b consume them, and out
             # consumes the attention output built from kv_b. Neither kv
-            # projection's output is o_proj's input, so neither is an AWQ
+            # projection's output is out's input, so neither is an AWQ
             # source for it (`nosrc`), even when the widths coincide.
             "self_attn": (
-                "q_a_proj:0:q", "q_a_layernorm:!", "q_b_proj:1:q:in=q_a", "q_proj:0:q",
-                "kv_a_proj_with_mqa:0:k:v:nosrc", "kv_a_layernorm:!", "kv_b_proj:1:k:v:in=kv_a:nosrc", "o_proj:2:o",
+                "q_a_proj:0:q", "q_a_layernorm:!", "q_b_proj:1:q:in=q_a", "q:0:q",
+                "kv_a_proj_with_mqa:0:k:v:nosrc", "kv_a_layernorm:!", "kv_b_proj:1:k:v:in=kv_a:nosrc", "out:2:o",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 "gate": ("gate:!",),
-                "": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                "": ("gate:0:gate", "up:0:up", "down:1:down"),
                 "experts": {
-                    "#": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                    "#": ("gate:0:gate", "up:0:up", "down:1:down"),
                 },
-                "shared_experts": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                "shared_experts": ("gate:0:gate", "up:0:up", "down:1:down"),
             },
         }
     ]

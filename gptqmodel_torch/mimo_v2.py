@@ -48,7 +48,7 @@ class _MiMoV2FusedDecoder(_MiMoV2TextDecoder):
                 raise ValueError("MiMo V2 Q and KV heads must divide the release tensor-parallel layout")
             widths = tuple(size // tp for size in sizes)
             rank_rows = sum(widths)
-            name = f"model.layers.{index}.self_attn.qkv_proj.weight"
+            name = f"model.layers.{index}.self_attn.qkv.weight"
             self.fp8_row_segments[name] = rank_rows
             self.fp8_row_orders[name] = tuple(
                 (offset * tp + rank * width, rank * rank_rows + offset, width)

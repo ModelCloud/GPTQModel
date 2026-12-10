@@ -76,7 +76,7 @@ class MiniCPM3Model(MiniCPM3PreTrainedModel, granite.GraniteModel):
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
         self.embedding_multiplier = 1.0
-        self.embed_tokens = MiniCPM3ScaledWordEmbedding(
+        self.token_embedding = MiniCPM3ScaledWordEmbedding(
             config.vocab, config.hidden_size, config.pad_token_id, config.scale_emb
         )
         self.layers = nn.ModuleList(MiniCPM3DecoderLayer(config, i) for i in range(config.layers_hidden))

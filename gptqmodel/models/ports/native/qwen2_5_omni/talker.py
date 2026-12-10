@@ -25,7 +25,7 @@ class Qwen2_5OmniTalkerModel(MultimodalTextModel, Qwen2_5OmniPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.embedding_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.embedding_size, config.pad_token_id)
         self.post_init()
 
 
@@ -41,10 +41,10 @@ class Qwen2_5OmniTalkerForConditionalGeneration(Qwen2_5OmniPreTrainedModelForCon
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.token_embedding = value
 
     @can_return_tuple
     def forward(
@@ -65,7 +65,7 @@ class Qwen2_5OmniTalkerForConditionalGeneration(Qwen2_5OmniPreTrainedModelForCon
         **kwargs,
     ):
         if inputs_embeds is None:
-            inputs_embeds = self.model.embed_tokens(input_ids) + thinker_reply_part[:, :1]
+            inputs_embeds = self.model.token_embedding(input_ids) + thinker_reply_part[:, :1]
             if thinker_reply_part.size(1) > 1:
                 thinker_reply_part = thinker_reply_part[:, 1:]
         if position_ids is None and attention_mask is not None:

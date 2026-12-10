@@ -149,16 +149,16 @@ class JambaAttention(nn.Module):
         self.head_dim = config.hidden_size // config.attention_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q_proj = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         q, k, v = (
             proj(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
-            for proj in (self.q_proj, self.k_proj, self.v_proj)
+            for proj in (self.q, self.k, self.v)
         )
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
@@ -173,7 +173,7 @@ class JambaAttention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(result.reshape(batch, length, -1)), weights
+        return self.out(result.reshape(batch, length, -1)), weights
 
 
 class JambaAttentionDecoderLayer(GradientCheckpointingLayer):
@@ -230,7 +230,7 @@ class JambaPreTrainedModel(mistral.MistralPreTrainedModel):
 class JambaModel(JambaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(
             (JambaAttentionDecoderLayer if kind == "attention" else JambaMambaDecoderLayer)(config, idx)
             for idx, kind in enumerate(config.layers_block_type)
@@ -253,7 +253,7 @@ class JambaModel(JambaPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         recurrent = create_recurrent_attention_mask(self.config, x, attention_mask, cache)

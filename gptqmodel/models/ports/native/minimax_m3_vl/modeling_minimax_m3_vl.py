@@ -60,10 +60,10 @@ class MiniMaxM3VLDenseMLP(nn.Module):
         inner = inner or config.dense_intermediate_size
         self.swiglu_alpha, self.swiglu_limit = config.swiglu_alpha, config.swiglu_limit
         self.gate_up_proj = nn.Linear(config.hidden_size, inner * 2, bias=False)
-        self.down_proj = nn.Linear(inner, config.hidden_size, bias=False)
+        self.down = nn.Linear(inner, config.hidden_size, bias=False)
 
     def forward(self, hidden_states):
-        return self.down_proj(swiglu(self.gate_up_proj(hidden_states), self.swiglu_alpha, self.swiglu_limit))
+        return self.down(swiglu(self.gate_up_proj(hidden_states), self.swiglu_alpha, self.swiglu_limit))
 
 
 @use_experts_implementation
@@ -74,7 +74,7 @@ class MiniMaxM3VLExperts(nn.Module):
         self.hidden_dim, self.intermediate_dim = config.hidden_size, config.intermediate_size
         self.swiglu_alpha, self.swiglu_limit = config.swiglu_alpha, config.swiglu_limit
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
 
     def _apply_gate(self, x):
         return swiglu(x, self.swiglu_alpha, self.swiglu_limit)
@@ -84,7 +84,7 @@ class MiniMaxM3VLExperts(nn.Module):
         for i in range(self.num_experts):
             slots, tokens = torch.where(top_k_index.T == i)
             middle = self._apply_gate(F.linear(hidden_states[tokens], self.gate_up_proj[i]))
-            values = F.linear(middle, self.down_proj[i]) * top_k_weights[tokens, slots, None]
+            values = F.linear(middle, self.down[i]) * top_k_weights[tokens, slots, None]
             routed.index_add_(0, tokens, values.to(routed.dtype))
         return routed
 
@@ -147,15 +147,15 @@ class MiniMaxM3VLIndexer(nn.Module):
             config.index_local_blocks,
             config.index_topk_blocks,
         )
-        self.q_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, self.head_dim, bias=False)
+        self.q = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, self.head_dim, bias=False)
         self.q_norm = MiniMaxM3VLRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = MiniMaxM3VLRMSNorm(self.head_dim, config.rms_norm_eps)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         cos, sin = [v.unsqueeze(1) for v in position_embeddings]
-        q = self.q_norm(self.q_proj(hidden_states).unflatten(-1, (self.num_heads, self.head_dim))).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden_states)).unsqueeze(1)
+        q = self.q_norm(self.q(hidden_states).unflatten(-1, (self.num_heads, self.head_dim))).transpose(1, 2)
+        k = self.k_norm(self.k(hidden_states)).unsqueeze(1)
         q, k = rotate_partial(q, cos, sin), rotate_partial(k, cos, sin).squeeze(1)
         length = hidden_states.size(1)
         physical = torch.arange(attention_mask.size(-1), device=k.device) + attention_mask[:, :1]
@@ -199,10 +199,10 @@ class MiniMaxM3VLAttention(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         width = config.hidden_size
-        self.q_proj = nn.Linear(width, self.head_dim * config.attention_heads, bias=False)
-        self.k_proj = nn.Linear(width, self.head_dim * config.key_value_heads, bias=False)
-        self.v_proj = nn.Linear(width, self.head_dim * config.key_value_heads, bias=False)
-        self.o_proj = nn.Linear(self.q_proj.out_features, width, bias=False)
+        self.q = nn.Linear(width, self.head_dim * config.attention_heads, bias=False)
+        self.k = nn.Linear(width, self.head_dim * config.key_value_heads, bias=False)
+        self.v = nn.Linear(width, self.head_dim * config.key_value_heads, bias=False)
+        self.out = nn.Linear(self.q.out_features, width, bias=False)
         self.q_norm = MiniMaxM3VLRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = MiniMaxM3VLRMSNorm(self.head_dim, config.rms_norm_eps)
         self.indexer = (
@@ -211,9 +211,9 @@ class MiniMaxM3VLAttention(nn.Module):
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         shape = (*hidden_states.shape[:2], -1, self.head_dim)
-        q = self.q_norm(self.q_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
+        q = self.q_norm(self.q(hidden_states).reshape(shape)).transpose(1, 2)
+        k = self.k_norm(self.k(hidden_states).reshape(shape)).transpose(1, 2)
+        v = self.v(hidden_states).reshape(shape).transpose(1, 2)
         cos, sin = [x.unsqueeze(1) for x in position_embeddings]
         q, k = rotate_partial(q, cos, sin), rotate_partial(k, cos, sin)
         if cache is not None:
@@ -238,7 +238,7 @@ class MiniMaxM3VLAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(values.reshape(*hidden_states.shape[:2], -1)), weights
+        return self.out(values.reshape(*hidden_states.shape[:2], -1)), weights
 
 
 class MiniMaxM3VLDecoderLayer(mistral.MistralDecoderLayer):
@@ -270,7 +270,7 @@ class MiniMaxM3VLPreTrainedModel(NativePreTrainedModel):
         if isinstance(module, MiniMaxM3VLTopKRouter):
             nn.init.normal_(module.weight, std=self.config.get_text_config().initializer_range)
         if isinstance(module, MiniMaxM3VLExperts):
-            for weight in (module.gate_up_proj, module.down_proj):
+            for weight in (module.gate_up_proj, module.down):
                 nn.init.normal_(weight, std=self.config.get_text_config().initializer_range)
 
 
@@ -293,7 +293,7 @@ class MiniMaxM3VLTextModel(MiniMaxM3VLPreTrainedModel, mistral.MistralModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         offset = cache.get_seq_length() if cache is not None else 0
@@ -417,18 +417,18 @@ class MiniMaxM3VLVisionAttention(nn.Module):
         self.num_key_value_groups = 1
         self.is_causal = False
         self.scaling = (config.hidden_size // self.num_heads) ** -0.5
-        self.k_proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.v_proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.q_proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.out_proj = nn.Linear(config.hidden_size, config.hidden_size)
+        self.k = nn.Linear(config.hidden_size, config.hidden_size)
+        self.v = nn.Linear(config.hidden_size, config.hidden_size)
+        self.q = nn.Linear(config.hidden_size, config.hidden_size)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, max_seqlen=None, **kwargs):
         length = hidden_states.size(0)
         shape = (length, self.num_heads, -1)
         cos, sin = [p.unsqueeze(1) for p in position_embeddings]
-        q = rotate_partial(self.q_proj(hidden_states).reshape(shape), cos, sin)
-        k = rotate_partial(self.k_proj(hidden_states).reshape(shape), cos, sin)
-        v = self.v_proj(hidden_states).reshape(shape)
+        q = rotate_partial(self.q(hidden_states).reshape(shape), cos, sin)
+        k = rotate_partial(self.k(hidden_states).reshape(shape), cos, sin)
+        v = self.v(hidden_states).reshape(shape)
         q, k, v = [item.transpose(0, 1).unsqueeze(0) for item in (q, k, v)]
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, mistral.eager_attention_forward
@@ -458,7 +458,7 @@ class MiniMaxM3VLVisionAttention(nn.Module):
             outputs = [attend(self, *group, None, **options) for group in groups]
             values = torch.cat([item[0] for item in outputs], dim=1)
             weights = [item[1] for item in outputs]
-        return self.out_proj(values.reshape(length, -1)), weights
+        return self.out(values.reshape(length, -1)), weights
 
 
 class MiniMaxM3VLVisionMLP(nn.Module):
@@ -476,14 +476,14 @@ class MiniMaxM3VLVisionEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         self.self_attn = MiniMaxM3VLVisionAttention(config)
-        self.layer_norm1 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = MiniMaxM3VLVisionMLP(config)
-        self.layer_norm2 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
-        update, _ = self.self_attn(self.layer_norm1(hidden_states).squeeze(0), **kwargs)
+        update, _ = self.self_attn(self.input_layernorm(hidden_states).squeeze(0), **kwargs)
         hidden_states = hidden_states + update
-        return hidden_states + self.mlp(self.layer_norm2(hidden_states))
+        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class MiniMaxM3VLVisionModel(MiniMaxM3VLPreTrainedModel):
@@ -613,7 +613,7 @@ class MiniMaxM3VLModel(MiniMaxM3VLPreTrainedModel):
 
 
 class MiniMaxM3SparseForConditionalGeneration(MiniMaxM3VLPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

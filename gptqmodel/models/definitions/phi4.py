@@ -34,12 +34,12 @@ class Phi4MMGPTQ(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": {
-                "qkv_proj": {
+                "qkv": {
                     "base_layer": ("base_layer",),
                     "lora_A": ("vision:!", "speech:!"),
                     "lora_B": ("vision:!", "speech:!"),
                 },
-                "o_proj": {
+                "out": {
                     "base_layer": ("base_layer",),
                     "lora_A": ("vision:!", "speech:!"),
                     "lora_B": ("vision:!", "speech:!"),
@@ -52,7 +52,7 @@ class Phi4MMGPTQ(BaseQModel):
                     "lora_A": ("vision:!", "speech:!"),
                     "lora_B": ("vision:!", "speech:!"),
                 },
-                "down_proj": {
+                "down": {
                     "base_layer": ("base_layer",),
                     "lora_A": ("vision:!", "speech:!"),
                     "lora_B": ("vision:!", "speech:!"),
@@ -72,8 +72,8 @@ class Phi4MMGPTQ(BaseQModel):
     awq_folds = (
         AWQFoldDeclaration(
             "input_layernorm",
-            "self_attn.qkv_proj.base_layer",
-            consumers=("self_attn.qkv_proj.lora_A.vision", "self_attn.qkv_proj.lora_A.speech"),
+            "self_attn.qkv.base_layer",
+            consumers=("self_attn.qkv.lora_A.vision", "self_attn.qkv.lora_A.speech"),
             partial_replay=True,
         ),
         AWQFoldDeclaration(

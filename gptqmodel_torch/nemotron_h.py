@@ -114,7 +114,7 @@ class _Block(nn.Module):
 class StandaloneNemotronH(HybridDecoder):
     family = "nemotron_h"
     layer_class = _Block
-    final_norm_name = "norm_f"
+    final_norm_name = "final_layernorm"
     token_embedding_name = "embeddings"
     tied_embedding_key = "model.embeddings.weight"
     keep_in_fp32 = ("e_score_correction_bias",)

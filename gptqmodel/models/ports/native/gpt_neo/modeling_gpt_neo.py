@@ -36,10 +36,10 @@ class GPTNeoSelfAttention(nn.Module):
         self.head_dim = self.embed_dim // self.num_heads
         self.attn_dropout = nn.Dropout(config.attention_dropout)
         self.resid_dropout = nn.Dropout(config.resid_dropout)
-        self.k_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
-        self.v_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
-        self.q_proj = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
-        self.out_proj = nn.Linear(self.embed_dim, self.embed_dim)
+        self.k = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
+        self.v = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
+        self.q = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
+        self.out = nn.Linear(self.embed_dim, self.embed_dim)
         self.register_buffer("bias", self._causal_bias(), persistent=False)
 
     def _causal_bias(self):
@@ -69,12 +69,12 @@ class GPTNeoSelfAttention(nn.Module):
     def forward(self, hidden_states, attention_mask=None, layer_past=None, use_cache=False, output_attentions=False, **kwargs):
         def project(layer):
             return self._split_heads(layer(hidden_states), self.num_heads, self.head_dim)
-        query, key, value = project(self.q_proj), project(self.k_proj), project(self.v_proj)
+        query, key, value = project(self.q), project(self.k), project(self.v)
         if layer_past is not None:
             key, value = layer_past.update(key, value, self.layer_id)
         context, weights = self._attn(query, key, value, attention_mask)
         merged = self._merge_heads(context, self.num_heads, self.head_dim)
-        return self.resid_dropout(self.out_proj(merged)), weights
+        return self.resid_dropout(self.out(merged)), weights
 
 
 class GPTNeoFlashAttention2(GPTNeoSelfAttention):
@@ -116,15 +116,15 @@ class GPTNeoMLP(nn.Module):
 class GPTNeoBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.ln_1 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.attn = GPTNeoAttention(config, layer_idx)
-        self.ln_2 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.mlp = GPTNeoMLP(config.intermediate_size or 4 * config.hidden_size, config)
 
     def forward(self, hidden_states, layer_past=None, attention_mask=None, use_cache=False, output_attentions=False, **kwargs):
-        attended, weights = self.attn(self.ln_1(hidden_states), layer_past, attention_mask, use_cache, output_attentions, **kwargs)
+        attended, weights = self.attn(self.input_layernorm(hidden_states), layer_past, attention_mask, use_cache, output_attentions, **kwargs)
         hidden_states = hidden_states + attended
-        return hidden_states + self.mlp(self.ln_2(hidden_states)), weights
+        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)), weights
 
 
 class GPTNeoPreTrainedModel(NativePreTrainedModel):
@@ -151,19 +151,19 @@ class GPTNeoModel(GPTNeoPreTrainedModel):
         super().__init__(config)
         self.vocab_size = config.vocab
         self.embed_dim = config.hidden_size
-        self.wte = nn.Embedding(self.vocab_size, self.embed_dim)
+        self.token_embedding = nn.Embedding(self.vocab_size, self.embed_dim)
         self.wpe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.drop = nn.Dropout(config.embed_dropout)
         self.h = nn.ModuleList(GPTNeoBlock(config, i) for i in range(config.layers_hidden))
-        self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
+        self.final_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.wte
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.wte = value
+        self.token_embedding = value
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
@@ -184,7 +184,7 @@ class GPTNeoModel(GPTNeoPreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
         if inputs_embeds is None:
-            inputs_embeds = self.wte(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -193,7 +193,7 @@ class GPTNeoModel(GPTNeoPreTrainedModel):
         mask = create_causal_mask(self.config, inputs_embeds, attention_mask, cache, position_ids)
         hidden = inputs_embeds + self.wpe(position_ids)
         if token_type_ids is not None:
-            hidden = hidden + self.wte(token_type_ids)
+            hidden = hidden + self.token_embedding(token_type_ids)
         hidden = self.drop(hidden)
         states = [] if output_hidden_states else None
         attentions = [] if output_attentions else None
@@ -204,7 +204,7 @@ class GPTNeoModel(GPTNeoPreTrainedModel):
                                     output_attentions=output_attentions, **kwargs)
             if attentions is not None:
                 attentions.append(weights)
-        hidden = self.ln_f(hidden)
+        hidden = self.final_layernorm(hidden)
         if states is not None:
             states.append(hidden)
         return BaseModelOutputWithPast(last_hidden_state=hidden, cache=cache,
@@ -213,7 +213,7 @@ class GPTNeoModel(GPTNeoPreTrainedModel):
 
 
 class GPTNeoForCausalLM(GPTNeoPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
 
@@ -284,10 +284,10 @@ class GPTNeoForQuestionAnswering(GenericForQuestionAnswering, GPTNeoPreTrainedMo
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.transformer.wte
+        return self.transformer.token_embedding
 
     def set_input_embeddings(self, value):
-        self.transformer.wte = value
+        self.transformer.token_embedding = value
 
 
 class GPTNeoForTokenClassification(GenericForTokenClassification, GPTNeoPreTrainedModel):

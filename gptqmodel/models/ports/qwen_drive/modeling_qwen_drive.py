@@ -22,7 +22,7 @@ class QwenDriveForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     _supports_flash_attn = Qwen3_5ForConditionalGeneration._supports_flash_attn
     _no_split_modules = Qwen3_5ForConditionalGeneration._no_split_modules
     input_modalities = Qwen3_5ForConditionalGeneration.input_modalities
-    _tied_weights_keys = {"vlm.lm_head.weight": "vlm.model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"vlm.lm_head.weight": "vlm.model.language_model.token_embedding.weight"}
     accepts_loss_kwargs = False
 
     def __init__(self, config):

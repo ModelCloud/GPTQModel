@@ -81,16 +81,16 @@ class MiniCPM5Attention(nn.Module):
         query_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
         self.q_gate_proj = nn.Linear(config.hidden_size, query_width * 2, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         q, gate = self.q_gate_proj(hidden_states).view(batch, length, -1, 2 * self.head_dim).chunk(2, dim=-1)
         kv_shape = (batch, length, -1, self.head_dim)
-        k = self.k_proj(hidden_states).view(kv_shape).transpose(1, 2)
-        v = self.v_proj(hidden_states).view(kv_shape).transpose(1, 2)
+        k = self.k(hidden_states).view(kv_shape).transpose(1, 2)
+        v = self.v(hidden_states).view(kv_shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q.transpose(1, 2), k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
@@ -105,7 +105,7 @@ class MiniCPM5Attention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj((result * gate.sigmoid()).reshape(batch, length, -1)), weights
+        return self.out((result * gate.sigmoid()).reshape(batch, length, -1)), weights
 
 
 class MiniCPM5DecoderLayer(Glm4MoeDecoderLayer):
@@ -129,7 +129,7 @@ class MiniCPM5MoeModel(Glm4MoeModel):
 
     def __init__(self, config):
         Glm4MoePreTrainedModel.__init__(self, config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(MiniCPM5DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Glm4MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)

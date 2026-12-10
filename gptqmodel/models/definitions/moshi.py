@@ -12,7 +12,7 @@ class MoshiQModel(BaseQModel):
     pre_lm_head_norm_module = "model.norm"
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!:norm",),
-        "self_attn": {key: (f"linear:{int(key == 'o_proj')}",) for key in ("q_proj", "k_proj", "v_proj", "o_proj")},
+        "self_attn": {key: (f"linear:{int(key == 'out')}",) for key in ("q", "k", "v", "out")},
         "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
         "mlp": ("fc1:0", "fc2:1"),
     }]

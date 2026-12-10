@@ -543,7 +543,7 @@ class NanbeigeNgramEmbedding(nn.Module):
     def __init__(self, config, base_embeddings):
         super().__init__()
         self.config = config
-        self.word_embeddings = base_embeddings
+        self.token_embedding = base_embeddings
         self.ngram = config.ngram_embedding
         self.ngram_hash_base = _ngram_hash_base(config.vocab, self.ngram.force_prime)
         self._init_ngram_embeddings()
@@ -640,7 +640,7 @@ class NanbeigeNgramEmbedding(nn.Module):
             context = torch.cat([ngram_context[..., -self.ngram.history_length :], input_ids], dim=-1)
         else:
             context = input_ids
-        device = self.word_embeddings.weight.device
+        device = self.token_embedding.weight.device
         if self.ngram.compressed_tokenizer and lookup_table is not None:
             compressed_context = self._compress_input_ids(context, lookup_table)
         else:
@@ -658,7 +658,7 @@ class NanbeigeNgramEmbedding(nn.Module):
                 seq_len,
                 self.config.hidden_size,
                 device=device,
-                dtype=self.word_embeddings.weight.dtype,
+                dtype=self.token_embedding.weight.dtype,
             )
         else:
             x = None
@@ -692,7 +692,7 @@ class NanbeigeNgramEmbedding(nn.Module):
         lookup_table: Optional[torch.Tensor] = None,
         return_ngram_embeddings: bool = False,
     ) -> Union[torch.Tensor, Tuple[torch.Tensor, Optional[torch.Tensor]]]:
-        x = self.word_embeddings(input_ids.to(self.word_embeddings.weight.device)).clone()
+        x = self.token_embedding(input_ids.to(self.token_embedding.weight.device)).clone()
         ngram_embeddings = None
         if return_ngram_embeddings or not self.ngram.skip_input:
             ngram_embeddings = self.compute_ngram_embeddings(
@@ -773,13 +773,13 @@ class NanbeigeMLP(nn.Module):
         self.config = config
         self.hidden_size = config.hidden_size
         self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.mlp_bias)
+        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
+        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
+        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.mlp_bias)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class NanbeigeAttention(nn.Module):
@@ -801,16 +801,16 @@ class NanbeigeAttention(nn.Module):
         self.rope_theta = config.rope_theta
         self.is_causal = True
         self.scaling = self.head_dim ** (-0.5)
-        self.q_proj = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
-        self.k_proj = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.v_proj = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.o_proj = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=config.attention_bias)
         if config.qk_layernorm:
-            self.q_layernorm = NanbeigeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
-            self.k_layernorm = NanbeigeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
+            self.q_norm = NanbeigeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
+            self.k_norm = NanbeigeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
         else:
-            self.q_layernorm = None
-            self.k_layernorm = None
+            self.q_norm = None
+            self.k_norm = None
         self._init_rope()
 
     def _init_rope(self):
@@ -854,13 +854,13 @@ class NanbeigeAttention(nn.Module):
         loop_share_kv_repeat_idx = kwargs.pop("loop_share_kv_repeat_idx", None)
         depth_attention_kv_cache = kwargs.pop("depth_attention_kv_cache", None)
         bsz, q_len, _ = hidden_states.size()
-        query_states = self.q_proj(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
-        key_states = self.k_proj(hidden_states).view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        value_states = self.v_proj(hidden_states).view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        if self.q_layernorm is not None:
-            query_states = self.q_layernorm(query_states)
-        if self.k_layernorm is not None:
-            key_states = self.k_layernorm(key_states)
+        query_states = self.q(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
+        key_states = self.k(hidden_states).view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        value_states = self.v(hidden_states).view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        if self.q_norm is not None:
+            query_states = self.q_norm(query_states)
+        if self.k_norm is not None:
+            key_states = self.k_norm(key_states)
         cos, sin = self.rotary_emb(value_states, position_ids)
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
         use_loop_shared_kv = loop_share_kv_cache is not None and loop_share_kv_repeat_idx is not None
@@ -910,7 +910,7 @@ class NanbeigeAttention(nn.Module):
             # Only the final loop's attention maps are reported (see `NanbeigeModel.forward`).
             attn_weights = None
         attn_output = attn_output.reshape(bsz, q_len, self.num_heads * self.head_dim)
-        return self.o_proj(attn_output), attn_weights
+        return self.out(attn_output), attn_weights
 
 
 class NanbeigeHiddenStateTap(nn.Module):
@@ -1121,9 +1121,9 @@ class NanbeigeModel(NanbeigePreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         if config.ngram_embedding.enabled:
-            self.ngram_embeddings = NanbeigeNgramEmbedding(config, self.embed_tokens)
+            self.ngram_embeddings = NanbeigeNgramEmbedding(config, self.token_embedding)
             if config.ngram_embedding.compressed_tokenizer:
                 lookup_table = torch.arange(config.vocab, dtype=torch.long)
                 self.register_buffer("lookup_table", lookup_table, persistent=True)
@@ -1150,10 +1150,10 @@ class NanbeigeModel(NanbeigePreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embed_tokens
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embed_tokens = value
+        self.token_embedding = value
 
     def _get_num_loops(self) -> int:
         if self.config.enable_double_loop_split:
@@ -1276,7 +1276,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
                         input_ids, ngram_context=ngram_context, lookup_table=self.lookup_table
                     )
             else:
-                inputs_embeds = self.embed_tokens(input_ids)
+                inputs_embeds = self.token_embedding(input_ids)
         if self.ngram_embeddings is not None and len(self.ngram_layer_fusion) > 0 and (ngram_layer_embeddings is None):
             raise RuntimeError("N-gram layer fusion requires input_ids and ngram embeddings.")
         if use_cache and isinstance(cache, NgramCache) and (input_ids is not None):
@@ -1360,8 +1360,8 @@ class NanbeigeModel(NanbeigePreTrainedModel):
 
 class NanbeigeForCausalLM(NanbeigePreTrainedModel, GenerationMixin):
     _tied_weights_keys = {
-        "lm_head.weight": "model.embed_tokens.weight",
-        "model.ngram_embeddings.word_embeddings.weight": "model.embed_tokens.weight",
+        "lm_head.weight": "model.token_embedding.weight",
+        "model.ngram_embeddings.token_embedding.weight": "model.token_embedding.weight",
     }
 
     def __init__(self, config):
@@ -1372,10 +1372,10 @@ class NanbeigeForCausalLM(NanbeigePreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

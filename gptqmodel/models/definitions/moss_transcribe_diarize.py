@@ -18,7 +18,7 @@ class MossTranscribeDiarizeQModel(Qwen3QModel):
     rotary_embedding = "model.language_model.rotary_emb"
     pre_lm_head_norm_module = "model.language_model.norm"
     calibration_device_modules = (
-        "model.language_model.embed_tokens", "model.language_model.rotary_emb",
+        "model.language_model.token_embedding", "model.language_model.rotary_emb",
         "model.audio_tower", "model.multi_modal_projector",
     )
     lazy_checkpoint_aliases = (

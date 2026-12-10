@@ -58,8 +58,8 @@ def release_names(config):
         for block, leaves in [
             ("attentions", ("q_lin", "k_lin", "v_lin", "out_lin")),
             ("ffns", ("lin1", "lin2")),
-            ("layer_norm1", ("",)),
-            ("layer_norm2", ("",)),
+            ("input_layernorm", ("",)),
+            ("post_attention_layernorm", ("",)),
         ]:
             for leaf in leaves:
                 for attr in ("weight", "bias"):
@@ -96,19 +96,19 @@ class _Layer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
         self.attentions = _Attention(config, index)
-        self.layer_norm1 = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
+        self.input_layernorm = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
         self.ffns = nn.Module()
         self.ffns.lin1 = nn.Linear(config.emb_dim, 4 * config.emb_dim)
         self.ffns.lin2 = nn.Linear(4 * config.emb_dim, config.emb_dim)
-        self.layer_norm2 = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
         self.activation = nn.GELU() if config.gelu_activation else nn.ReLU()
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, hidden_states, *, allowed, valid, cache=None, output_attentions=False, **kwargs):
         delta, weights = self.attentions(hidden_states, allowed, cache)
-        hidden = self.layer_norm1(hidden_states + self.dropout(delta))
+        hidden = self.input_layernorm(hidden_states + self.dropout(delta))
         ffn = self.ffns.lin2(self.activation(self.ffns.lin1(hidden)))
-        hidden = self.layer_norm2(hidden + self.dropout(ffn)) * valid
+        hidden = self.post_attention_layernorm(hidden + self.dropout(ffn)) * valid
         return (hidden, weights) if output_attentions else hidden
 
 

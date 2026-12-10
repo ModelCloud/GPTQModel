@@ -113,9 +113,9 @@ class GPTBigCodeMLP(nn.Module):
 class GPTBigCodeBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.ln_1 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.attn = GPTBigCodeAttention(config, layer_idx=layer_idx)
-        self.ln_2 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         if config.add_cross_attention:
             self.crossattention = GPTBigCodeAttention(config, is_cross_attention=True, layer_idx=layer_idx)
             self.ln_cross_attn = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
@@ -155,19 +155,19 @@ class GPTBigCodeModel(GPTBigCodePreTrainedModel):
         self.multi_query = config.multi_query
         self.register_buffer("bias", torch.ones(config.n_positions, config.n_positions, dtype=torch.bool).tril(), persistent=False)
         self.embed_dim = config.hidden_size
-        self.wte = nn.Embedding(self.vocab_size, self.embed_dim)
+        self.token_embedding = nn.Embedding(self.vocab_size, self.embed_dim)
         self.wpe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList(GPTBigCodeBlock(config, i) for i in range(config.layers_hidden))
-        self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
+        self.final_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.wte
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.wte = value
+        self.token_embedding = value
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
@@ -189,7 +189,7 @@ class GPTBigCodeModel(GPTBigCodePreTrainedModel):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
         if inputs_embeds is None:
             original_shape = input_ids.shape
-            inputs_embeds = self.wte(input_ids.reshape(-1, original_shape[-1]))
+            inputs_embeds = self.token_embedding(input_ids.reshape(-1, original_shape[-1]))
         else:
             original_shape = inputs_embeds.shape[:-1]
         if use_cache and cache is None:
@@ -200,7 +200,7 @@ class GPTBigCodeModel(GPTBigCodePreTrainedModel):
         mask = create_causal_mask(self.config, inputs_embeds, attention_mask, cache, position_ids)
         hidden = inputs_embeds + self.wpe(position_ids)
         if token_type_ids is not None:
-            hidden = hidden + self.wte(token_type_ids)
+            hidden = hidden + self.token_embedding(token_type_ids)
         hidden = self.drop(hidden)
         if encoder_hidden_states is not None:
             encoder_attention_mask = create_bidirectional_mask(self.config, hidden, encoder_attention_mask,
@@ -208,12 +208,12 @@ class GPTBigCodeModel(GPTBigCodePreTrainedModel):
         for layer in self.h:
             hidden = layer(hidden, cache=cache, attention_mask=mask, encoder_hidden_states=encoder_hidden_states,
                            encoder_attention_mask=encoder_attention_mask, use_cache=use_cache, **kwargs)
-        last = self.ln_f(hidden).reshape(*original_shape, self.embed_dim)
+        last = self.final_layernorm(hidden).reshape(*original_shape, self.embed_dim)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=last, cache=cache)
 
 
 class GPTBigCodeForCausalLM(GPTBigCodePreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
 

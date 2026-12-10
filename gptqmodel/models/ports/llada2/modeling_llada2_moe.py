@@ -111,13 +111,13 @@ class LLaDA2MoeMLP(nn.Module):
         self.config = config
         self.hidden_size = config.hidden_size
         self.intermediate_size = intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
+        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class LLaDA2MoeGate(nn.Module):
@@ -273,13 +273,13 @@ class LLaDA2MoeAttention(nn.Module):
         self.scaling = self.head_dim ** (-0.5)
         # Diffusion decoding: visibility comes entirely from the prepared (block) mask.
         self.is_causal = False
-        self.query_key_value = nn.Linear(
+        self.qkv = nn.Linear(
             self.hidden_size, (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim, bias=config.use_qkv_bias
         )
         if self.config.use_qk_norm:
             self.query_layernorm = LLaDA2MoeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
             self.key_layernorm = LLaDA2MoeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
-        self.dense = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=config.use_bias)
+        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=config.use_bias)
 
     def forward(
         self,
@@ -291,7 +291,7 @@ class LLaDA2MoeAttention(nn.Module):
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
         input_shape = hidden_states.shape[:-1]
         bsz, q_len, _ = hidden_states.size()
-        qkv = self.query_key_value(hidden_states)
+        qkv = self.qkv(hidden_states)
         qkv = qkv.view(bsz, q_len, self.num_heads + 2 * self.num_key_value_heads, self.head_dim)
         query_states, key_states, value_states = qkv.split(
             [self.num_heads, self.num_key_value_heads, self.num_key_value_heads], dim=-2
@@ -320,7 +320,7 @@ class LLaDA2MoeAttention(nn.Module):
             **kwargs,
         )
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        attn_output = self.dense(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
 
@@ -394,7 +394,7 @@ class LLaDA2MoeModel(LLaDA2MoePreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [LLaDA2MoeDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
@@ -404,10 +404,10 @@ class LLaDA2MoeModel(LLaDA2MoePreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.word_embeddings
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.word_embeddings = value
+        self.token_embedding = value
 
     @merge_with_config_defaults
     @capture_outputs
@@ -434,7 +434,7 @@ class LLaDA2MoeModel(LLaDA2MoePreTrainedModel):
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if inputs_embeds is None:
-            inputs_embeds = self.word_embeddings(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         past_seen_tokens = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
@@ -457,7 +457,7 @@ class LLaDA2MoeModel(LLaDA2MoePreTrainedModel):
 
 
 class LLaDA2MoeModelLM(LLaDA2MoePreTrainedModel, LLaDA2Generation, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.word_embeddings.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config: LLaDA2MoeConfig, llada_version=None):
         if llada_version is not None:
@@ -470,10 +470,10 @@ class LLaDA2MoeModelLM(LLaDA2MoePreTrainedModel, LLaDA2Generation, GenerationMix
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.word_embeddings
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.word_embeddings = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

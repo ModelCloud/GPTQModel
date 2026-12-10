@@ -303,7 +303,7 @@ class AgnesDeltaAttention(nn.Module):
         self.A_log = nn.Parameter(torch.log(torch.empty(geometry.value_heads).uniform_(0.01, 16)))
 
         self.norm = AgnesGatedNorm(geometry.value_head_dim, eps=self.layer_norm_epsilon)
-        self.out_proj = nn.Linear(geometry.value_dim, self.hidden_size, bias=False)
+        self.out = nn.Linear(geometry.value_dim, self.hidden_size, bias=False)
 
         self.in_proj_qkv = nn.Linear(self.hidden_size, geometry.conv_dim, bias=False)
         self.in_proj_z = nn.Linear(self.hidden_size, geometry.value_dim, bias=False)
@@ -380,7 +380,7 @@ class AgnesDeltaAttention(nn.Module):
             cache_params.update_recurrent_state(rec_state, self.layer_idx)
 
         mixed = self.norm(mixed.reshape(-1, geometry.value_head_dim), z.reshape(-1, geometry.value_head_dim))
-        return self.out_proj(mixed.reshape(bsz, seq, -1))
+        return self.out(mixed.reshape(bsz, seq, -1))
 
 
 # ---------------------------------------------------------------------------
@@ -598,7 +598,7 @@ class AgnesTextModel(AgnesPreTrainedModel):
 
     def __init__(self, config: AgnesTextConfig):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([AgnesDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = AgnesRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = AgnesRotaryEmbedding(config=config)
@@ -623,7 +623,7 @@ class AgnesTextModel(AgnesPreTrainedModel):
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = AgnesDynamicCache(self.config)
         if cache is not None and not isinstance(cache, AgnesDynamicCache) and not is_dispatch_cache(cache):
@@ -968,7 +968,7 @@ class AgnesModel(AgnesPreTrainedModel):
 class AgnesForCausalLM(AgnesPreTrainedModel, GenerationMixin):
     """Text-only head over `AgnesTextModel`."""
 
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     config: AgnesTextConfig
@@ -1020,7 +1020,7 @@ class AgnesForCausalLM(AgnesPreTrainedModel, GenerationMixin):
 
 
 class AgnesForConditionalGeneration(AgnesPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     accepts_loss_kwargs = False
     config: AgnesConfig
     config_class = AgnesConfig

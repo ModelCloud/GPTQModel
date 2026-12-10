@@ -108,7 +108,7 @@ class StandaloneLfm3Omni(StandaloneLfm3Vl):
         if name.startswith("model.vision_tower."):
             for checkpoint, runtime in _VISION_ALIASES:
                 name = name.replace(runtime, checkpoint)
-        return name.replace(".self_attn.g_proj.", ".self_attn.gate_proj.")
+        return name.replace(".self_attn.g_proj.", ".self_attn.gate.")
 
     def __init__(self, config):
         config = {

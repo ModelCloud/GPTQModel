@@ -102,7 +102,7 @@ class Phi4MMDecoderLayer(native.Phi4MultimodalDecoderLayer):
         self.hidden_size = config.hidden_size
         for name, module in source.named_children():
             self.add_module(name, module)
-        for parent, names in ((self.self_attn, ("qkv_proj", "o_proj")), (self.mlp, ("gate_up_proj", "down_proj"))):
+        for parent, names in ((self.self_attn, ("qkv", "out")), (self.mlp, ("gate_up_proj", "down"))):
             for name in names:
                 setattr(parent, name, ModalityLinear(getattr(parent, name), config))
 
@@ -169,7 +169,7 @@ class AudioMLP(native.Phi4MultimodalAudioMLP):
         self.layer_norm = source.layer_norm
         gate = nn.Module()
         gate.linear = source.gate_up_proj
-        self.net = nn.ModuleList([gate, nn.Identity(), source.down_proj])
+        self.net = nn.ModuleList([gate, nn.Identity(), source.down])
         self.act_fn = source.act_fn
         self.dropout = source.dropout
 
@@ -178,7 +178,7 @@ class AudioMLP(native.Phi4MultimodalAudioMLP):
         return self.net[0].linear
 
     @property
-    def down_proj(self):
+    def down(self):
         return self.net[2]
 
 
@@ -190,22 +190,22 @@ class AudioAttention(native.Phi4MultimodalAudioAttention):
         self.is_causal = False
         for name in ("q", "k", "v"):
             setattr(self, "linear_" + name, getattr(source, name + "_proj"))
-        self.linear_out = source.o_proj
+        self.linear_out = source.out
 
     @property
-    def q_proj(self):
+    def q(self):
         return self.linear_q
 
     @property
-    def k_proj(self):
+    def k(self):
         return self.linear_k
 
     @property
-    def v_proj(self):
+    def v(self):
         return self.linear_v
 
     @property
-    def o_proj(self):
+    def out(self):
         return self.linear_out
 
     def forward(self, hidden_states, attention_mask, **kwargs):

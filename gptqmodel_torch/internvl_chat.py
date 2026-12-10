@@ -45,14 +45,14 @@ class _ChatVisionLayer(nn.Module):
         super().__init__()
         self.attn = _ChatVisionAttention(config, fused_qkv=True)
         self.mlp = _VisionMLP(config)
-        self.norm1 = _vision_layer_norm(config)
-        self.norm2 = _vision_layer_norm(config)
+        self.input_layernorm = _vision_layer_norm(config)
+        self.post_attention_layernorm = _vision_layer_norm(config)
         self.ls1 = nn.Parameter(torch.empty(config["hidden_size"]))
         self.ls2 = nn.Parameter(torch.empty(config["hidden_size"]))
 
     def forward(self, x):
-        x = _vision_residual(x, self.ls1, self.norm1, self.attn)
-        return _vision_residual(x, self.ls2, self.norm2, self.mlp)
+        x = _vision_residual(x, self.ls1, self.input_layernorm, self.attn)
+        return _vision_residual(x, self.ls2, self.post_attention_layernorm, self.mlp)
 
 
 class _ChatVision(nn.Module):
@@ -119,7 +119,7 @@ class StandaloneInternVLChat(_ImageTokenDecoder):
         else:
             self.language_model = decoder_class(text)(text)
         self.tied_embedding_key = "language_model." + getattr(
-            self.language_model, "tied_embedding_key", "model.embed_tokens.weight",
+            self.language_model, "tied_embedding_key", "model.token_embedding.weight",
         )
         self.tied_head_key = "language_model." + getattr(self.language_model, "tied_head_key", "lm_head.weight")
         self._text_forward = self.language_model.forward

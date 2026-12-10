@@ -269,17 +269,17 @@ class Raon1MiniModel(Raon1MiniPreTrainedModel):
 
     def __init__(self, config: Raon1MiniConfig) -> None:
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([Raon1MiniDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = Raon1MiniRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.stream_readout = Raon1MiniStreamReadout()
         self.post_init()
 
     def get_input_embeddings(self) -> nn.Embedding:
-        return self.embed_tokens
+        return self.token_embedding
 
     def set_input_embeddings(self, value: nn.Embedding) -> None:
-        self.embed_tokens = value
+        self.token_embedding = value
 
     @merge_with_config_defaults
     @capture_outputs
@@ -297,7 +297,7 @@ class Raon1MiniModel(Raon1MiniPreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Pass exactly one of input_ids or inputs_embeds.")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if cache is not None and not isinstance(cache, Raon1MiniDynamicCache) and not is_dispatch_cache(cache):
             raise TypeError("Raon requires its own hybrid RDA/MLA cache.")
         length = inputs_embeds.shape[1]
@@ -397,10 +397,10 @@ class Raon1MiniForCausalLM(Raon1MiniPreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self) -> nn.Embedding:
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value: nn.Embedding) -> None:
-        self.model.embed_tokens = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self) -> nn.Linear:
         return self.lm_head

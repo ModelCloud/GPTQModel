@@ -7,7 +7,7 @@ Issue #4881: transformers 5.22 builds the Omni thinker with the towers under
 ``thinker.model.visual``/``thinker.model.audio_tower`` and the decoder under
 ``thinker.model.language_model``. A Qwen2.5-Omni and a Qwen3-Omni checkpoint
 instead store ``thinker.visual.*``, ``thinker.audio_tower.*`` and
-``thinker.model.*`` (including ``thinker.model.embed_tokens``). The
+``thinker.model.*`` (including ``thinker.model.token_embedding``). The
 transformers conversion registry carries those renames only for the nested
 ``qwen2_5_omni_thinker``/``qwen3_omni_moe_thinker`` model types, so resolving
 the top-level wrapper finds no map and the lazy loader leaves the embeddings,
@@ -57,7 +57,7 @@ class OmniThinkerCheckpointLayoutMixin:
         Transformers 5.22 keeps the thinker towers under ``thinker.model.*``
         and the decoder under ``thinker.model.language_model.*`` in memory, but
         an Omni checkpoint stores ``thinker.audio_tower.*``,
-        ``thinker.visual.*`` and ``thinker.model.embed_tokens.*``. Saving the
+        ``thinker.visual.*`` and ``thinker.model.token_embedding.*``. Saving the
         in-memory names writes a checkpoint the loader cannot map back, so the
         towers and embeddings reload as ``torch.empty`` garbage.
         """

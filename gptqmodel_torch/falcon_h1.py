@@ -64,7 +64,7 @@ class _HybridLayer(nn.Module):
         x = x + (ssm * self.ssm_out + attn * self.attn_out)
         h = self.pre_ff_layernorm(x)
         mlp = self.feed_forward
-        return x + mlp.down_proj(F.silu(mlp.gate_proj(h) * self.mlp_gate) * mlp.up_proj(h)) * self.mlp_out
+        return x + mlp.down(F.silu(mlp.gate(h) * self.mlp_gate) * mlp.up(h)) * self.mlp_out
 
 
 class StandaloneFalconH1(HybridDecoder):

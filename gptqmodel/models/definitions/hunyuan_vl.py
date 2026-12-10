@@ -61,14 +61,14 @@ class HunYuanVLQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "query_layernorm:!",
-                "q_proj:0",
+                "q:0",
                 "key_layernorm:!",
-                "k_proj:0",
-                "v_proj:0",
-                "o_proj:1",
+                "k:0",
+                "v:0",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 
@@ -89,7 +89,7 @@ class HunYuanVLQModel(BaseQModel):
         core_model = self.model.model
         language_model = core_model.language_model
         self._materialize_module(
-            language_model, "embed_tokens", "model.language_model.embed_tokens"
+            language_model, "token_embedding", "model.language_model.token_embedding"
         )
         self._materialize_module(language_model, "norm", "model.language_model.norm")
         self._materialize_module(
@@ -101,7 +101,7 @@ class HunYuanVLQModel(BaseQModel):
         core_model = self.model.model
         language_model = core_model.language_model
         modules = (
-            (language_model, "embed_tokens"),
+            (language_model, "token_embedding"),
             (language_model, "norm"),
             (language_model, "rotary_emb"),
             (core_model, "vision_tower"),

@@ -173,7 +173,7 @@ class StandaloneMamba(nn.Module, metaclass=StandaloneConfigBoundary):
         self.backbone = nn.Module()
         self.backbone.embeddings = nn.Embedding(cfg["vocab"], width)
         self.backbone.layers = nn.ModuleList(_Block(cfg, i, group, self.mixer) for i in range(cfg["layers_hidden"]))
-        self.backbone.norm_f = _RMSNorm(width, cfg["layer_norm_epsilon"])
+        self.backbone.final_layernorm = _RMSNorm(width, cfg["layer_norm_epsilon"])
         self.lm_head = nn.Linear(width, cfg["vocab"], bias=False)
         if cfg["tie_word_embeddings"]:
             self.lm_head.weight = self.backbone.embeddings.weight
@@ -210,7 +210,7 @@ class StandaloneMamba(nn.Module, metaclass=StandaloneConfigBoundary):
             hidden = layer(hidden, mask, cache)
         if isinstance(cache, _StateCache):
             cache.length += hidden.size(1)
-        hidden = self.backbone.norm_f(hidden.to(self.backbone.norm_f.weight.dtype))
+        hidden = self.backbone.final_layernorm(hidden.to(self.backbone.final_layernorm.weight.dtype))
         return DecoderOutput(self.lm_head(hidden).float(), cache)
 
     def continuous_dispatch(

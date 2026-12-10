@@ -36,7 +36,7 @@ class GptOssExperts(nn.Module):
         self.limit = config.swiglu_limit
         self.gate_up_proj = nn.Parameter(torch.empty(n, h, 2 * d))
         self.gate_up_proj_bias = nn.Parameter(torch.zeros(n, 2 * d))
-        self.down_proj = nn.Parameter(torch.empty(n, d, h))
+        self.down = nn.Parameter(torch.empty(n, d, h))
         self.down_proj_bias = nn.Parameter(torch.zeros(n, h))
 
     def _apply_gate(self, gate_up):
@@ -51,7 +51,7 @@ class GptOssExperts(nn.Module):
             slot, row = torch.where(router_indices.T == i)
             if row.numel():
                 intermediate = tokens[row] @ self.gate_up_proj[i] + self.gate_up_proj_bias[i]
-                update = self._apply_gate(intermediate) @ self.down_proj[i] + self.down_proj_bias[i]
+                update = self._apply_gate(intermediate) @ self.down[i] + self.down_proj_bias[i]
                 output.index_add_(0, row, (update * routing_weights[row, slot, None]).to(output.dtype))
         return output.reshape_as(hidden_states)
 
@@ -120,7 +120,7 @@ class GptOssAttention(LlamaAttention):
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         shape = (*hidden_states.shape[:-1], -1, self.head_dim)
-        q, k, v = [p(hidden_states).reshape(shape).transpose(1, 2) for p in (self.q_proj, self.k_proj, self.v_proj)]
+        q, k, v = [p(hidden_states).reshape(shape).transpose(1, 2) for p in (self.q, self.k, self.v)]
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
@@ -137,7 +137,7 @@ class GptOssAttention(LlamaAttention):
             s_aux=self.sinks,
             **kwargs,
         )
-        return self.o_proj(out.flatten(2)), weights
+        return self.out(out.flatten(2)), weights
 
 
 class GptOssDecoderLayer(mixtral.MixtralDecoderLayer):
@@ -180,7 +180,7 @@ class GptOssPreTrainedModel(mixtral.MixtralPreTrainedModel):
             nn.init.zeros_(module.bias)
         if isinstance(module, GptOssExperts):
             nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            nn.init.normal_(module.down_proj, std=self.config.initializer_range)
+            nn.init.normal_(module.down, std=self.config.initializer_range)
             nn.init.zeros_(module.gate_up_proj_bias)
             nn.init.zeros_(module.down_proj_bias)
         if isinstance(module, GptOssAttention):
@@ -207,7 +207,7 @@ class GptOssModel(GptOssPreTrainedModel, mixtral.MixtralModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one text representation")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

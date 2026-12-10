@@ -24,7 +24,7 @@ class _MiniMaxFullAttention(_PartialRotaryAttention):
 
 class _MiniMaxLightningAttention(_Attention):
     fused_qkv = True
-    output_projection_name = "out_proj"
+    output_projection_name = "out"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, heads, head_dim, group)
@@ -40,7 +40,7 @@ class _MiniMaxLightningAttention(_Attention):
 
     def project_heads(self, x):
         # The published rows interleave the three projections within each head.
-        fused = F.silu(self.qkv_proj(x)).unflatten(-1, (self.heads, 3 * self.head_dim))
+        fused = F.silu(self.qkv(x)).unflatten(-1, (self.heads, 3 * self.head_dim))
         return fused.transpose(1, 2).float().chunk(3, dim=-1)
 
     def forward(self, x, rotations, mask, cache, *, cache_slot=None, recurrent_mask=None):

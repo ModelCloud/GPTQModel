@@ -80,21 +80,21 @@ class _GemmaAttention(_Attention):
 
     def forward(self, x, rotations, mask, cache):
         shape = (*x.shape[:2], -1, self.head_dim)
-        q = self.q_proj(x).reshape(shape).transpose(1, 2)
-        k = self.k_proj(x).reshape(shape).transpose(1, 2)
+        q = self.q(x).reshape(shape).transpose(1, 2)
+        k = self.k(x).reshape(shape).transpose(1, 2)
         if self.layer_type is not None:
             q, k = self.q_norm(q), self.k_norm(k)
             rotations = rotations[self.layer_type]
         q = apply_rotary(q, *rotations)
         k = apply_rotary(k, *rotations)
-        v = self.v_proj(x).reshape(shape).transpose(1, 2)
+        v = self.v(x).reshape(shape).transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
         if self.repeats != 1:
             k = k.repeat_interleave(self.repeats, dim=1)
             v = v.repeat_interleave(self.repeats, dim=1)
         out = _gemma_attention(q, k, v, mask, self.scale, self.softcap)
-        return self.o_proj(out.transpose(1, 2).reshape(*x.shape[:2], -1))
+        return self.out(out.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 
 class _GemmaMLP(_MLP):
@@ -103,8 +103,8 @@ class _GemmaMLP(_MLP):
         self.act_fn = ACT2FN[config["hidden_activation"]]
 
     def forward(self, x):
-        gate = self.act_fn(self.gate_proj(x))
-        return self.down_proj(gate * self.up_proj(x))
+        gate = self.act_fn(self.gate(x))
+        return self.down(gate * self.up(x))
 
 
 class _GemmaLayer(_Layer):
@@ -152,7 +152,7 @@ class StandaloneGemma(_StandaloneDecoder):
         self.window = None if self.mixed_windows else self.layer_windows[0]
         group = packed_group_size(config)
         self.model = nn.Module()
-        self.model.embed_tokens = _GemmaEmbedding(config["vocab"], width)
+        self.model.token_embedding = _GemmaEmbedding(config["vocab"], width)
         self.model.layers = nn.ModuleList(
             self.layer_class(config, i, heads, kv, self.head_dim, group) for i in range(layers)
         )

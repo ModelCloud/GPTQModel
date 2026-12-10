@@ -115,13 +115,13 @@ class MiMoV2MLP(nn.Module):
         self.config = config
         self.hidden_size = config.hidden_size
         self.intermediate_size = config.intermediate_size if intermediate_size is None else intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
+        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states):
-        return self.down_proj(self.act_fn(self.gate_proj(hidden_states)) * self.up_proj(hidden_states))
+        return self.down(self.act_fn(self.gate(hidden_states)) * self.up(hidden_states))
 
 
 class MiMoV2MoEGate(nn.Module):
@@ -267,16 +267,16 @@ class MiMoV2Attention(nn.Module):
 
         attention_bias = config.attention_bias
         if self.projection_layout == "fused_qkv":
-            self.qkv_proj = nn.Linear(
+            self.qkv = nn.Linear(
                 config.hidden_size,
                 self.q_size + self.k_size + self.v_size,
                 bias=attention_bias,
             )
         else:
-            self.q_proj = nn.Linear(config.hidden_size, self.q_size, bias=attention_bias)
-            self.k_proj = nn.Linear(config.hidden_size, self.k_size, bias=attention_bias)
-            self.v_proj = nn.Linear(config.hidden_size, self.v_size, bias=attention_bias)
-        self.o_proj = nn.Linear(self.o_hidden_size, config.hidden_size, bias=False)
+            self.q = nn.Linear(config.hidden_size, self.q_size, bias=attention_bias)
+            self.k = nn.Linear(config.hidden_size, self.k_size, bias=attention_bias)
+            self.v = nn.Linear(config.hidden_size, self.v_size, bias=attention_bias)
+        self.out = nn.Linear(self.o_hidden_size, config.hidden_size, bias=False)
 
     def _forward_attention(
         self,
@@ -341,7 +341,7 @@ class MiMoV2Attention(nn.Module):
             **attention_kwargs,
         )
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        attn_output = self.o_proj(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
     def forward(
@@ -356,12 +356,12 @@ class MiMoV2Attention(nn.Module):
         input_shape = hidden_states.shape[:-1]
 
         if self.projection_layout == "fused_qkv":
-            qkv_states = self.qkv_proj(hidden_states)
+            qkv_states = self.qkv(hidden_states)
             query_states, key_states, value_states = qkv_states.split([self.q_size, self.k_size, self.v_size], dim=-1)
         else:
-            query_states = self.q_proj(hidden_states)
-            key_states = self.k_proj(hidden_states)
-            value_states = self.v_proj(hidden_states)
+            query_states = self.q(hidden_states)
+            key_states = self.k(hidden_states)
+            value_states = self.v(hidden_states)
 
         query_states = query_states.view(*input_shape, self.num_attention_heads, self.head_dim).transpose(1, 2)
         key_states = key_states.view(*input_shape, self.num_key_value_heads, self.head_dim).transpose(1, 2)
@@ -592,13 +592,13 @@ class MiMoVisionPatchEmbed(nn.Module):
 class MiMoVisionSwiGLUMLP(nn.Module):
     def __init__(self, dim: int, intermediate_dim: int, hidden_act: str = "silu"):
         super().__init__()
-        self.gate_proj = nn.Linear(dim, intermediate_dim, bias=True)
-        self.up_proj = nn.Linear(dim, intermediate_dim, bias=True)
-        self.down_proj = nn.Linear(intermediate_dim, dim, bias=True)
+        self.gate = nn.Linear(dim, intermediate_dim, bias=True)
+        self.up = nn.Linear(dim, intermediate_dim, bias=True)
+        self.down = nn.Linear(intermediate_dim, dim, bias=True)
         self.act_fn = ACT2FN[hidden_act]
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class MiMoVisionAttention(nn.Module):
@@ -701,8 +701,8 @@ class MiMoVisionBlock(nn.Module):
         window_size: int = -1,
     ):
         super().__init__()
-        self.norm1 = nn.RMSNorm(dim, eps=rms_norm_eps)
-        self.norm2 = nn.RMSNorm(dim, eps=rms_norm_eps)
+        self.input_layernorm = nn.RMSNorm(dim, eps=rms_norm_eps)
+        self.post_attention_layernorm = nn.RMSNorm(dim, eps=rms_norm_eps)
         self.attn = MiMoVisionAttention(
             dim=dim, num_heads=num_heads, num_kv_heads=num_kv_heads, head_dim=head_dim,
             use_sinks=use_sinks, window_size=window_size,
@@ -717,10 +717,10 @@ class MiMoVisionBlock(nn.Module):
         full_attn: bool = False,
     ) -> torch.Tensor:
         hidden_states = hidden_states + self.attn(
-            self.norm1(hidden_states), cu_seqlens=cu_seqlens,
+            self.input_layernorm(hidden_states), cu_seqlens=cu_seqlens,
             position_embeddings=position_embeddings, full_attn=full_attn,
         )
-        hidden_states = hidden_states + self.mlp(self.norm2(hidden_states))
+        hidden_states = hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
         return hidden_states
 
 
@@ -1009,7 +1009,7 @@ class MiMoV2Model(MiMoV2PreTrainedModel):
         super().__init__(config)
         self.attention_projection_layout = config.attention_projection_layout
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.layers = nn.ModuleList(
             [
                 MiMoV2DecoderLayer(
@@ -1031,10 +1031,10 @@ class MiMoV2Model(MiMoV2PreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embed_tokens
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embed_tokens = value
+        self.token_embedding = value
 
     @merge_with_config_defaults
     @capture_outputs
@@ -1053,7 +1053,7 @@ class MiMoV2Model(MiMoV2PreTrainedModel):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
 
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
 
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
@@ -1108,7 +1108,7 @@ class MiMoV2ForCausalLM(MiMoV2PreTrainedModel, GenerationMixin):
     _supports_sdpa = True
     config_class = MiMoV2Config
     model_class = MiMoV2Model
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_rep"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _keys_to_ignore_on_load_unexpected = [
@@ -1118,7 +1118,7 @@ class MiMoV2ForCausalLM(MiMoV2PreTrainedModel, GenerationMixin):
         r"model\.mtp\..*",
     ]
     _keys_to_ignore_on_load_missing = [
-        r"audio_encoder\.input_local_transformer\.embed_tokens\.weight",
+        r"audio_encoder\.input_local_transformer\.token_embedding\.weight",
     ]
 
     def __init__(self, config):
@@ -1137,10 +1137,10 @@ class MiMoV2ForCausalLM(MiMoV2PreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

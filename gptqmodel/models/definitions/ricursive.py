@@ -103,8 +103,8 @@ class RicursiveQModel(BaseQModel):
     * **Gated attention** adds ``g_proj``, a colwise projection of the same
       hidden states that feeds the sigmoid gate on the attention output.
     * **Per-head Q/K RMSNorm** adds ``q_norm`` / ``k_norm`` inside attention.
-    * **Value residual** (``use_valres``) makes ``v_proj`` read a blend of the
-      first layer's hidden states and the current ones, so ``v_proj`` is the one
+    * **Value residual** (``use_valres``) makes ``v`` read a blend of the
+      first layer's hidden states and the current ones, so ``v`` is the one
       attention projection that does *not* share the q/k/g input tensor.
 
     Every fifth layer is ``full_attention`` (NoPE); the rest are
@@ -126,10 +126,10 @@ class RicursiveQModel(BaseQModel):
         "layers",
         "#",
         {
-            # With `use_valres` `v_proj` reads
+            # With `use_valres` `v` reads
             # `lerp(value_residual, input_layernorm(h), ...)`: folding a scale
             # into this norm changes only the lerp's normalized half, which no
-            # single v_proj weight scale can undo. The norm therefore may not
+            # single v weight scale can undo. The norm therefore may not
             # be a fold source (the effective tree lifts this without valres).
             "input_layernorm": ("input_layernorm:!:norm:nosrc",),
             # `value_res_lambda` is a direct parameter on the attention
@@ -137,23 +137,23 @@ class RicursiveQModel(BaseQModel):
             "self_attn:!": (
                 "q_norm:!:norm",
                 "k_norm:!:norm",
-                # `q_proj`, `k_proj` and `g_proj` all read the input norm.
+                # `q`, `k` and `g_proj` all read the input norm.
                 # `g_proj` is a sigmoid gate applied to the attention output,
-                # not `o_proj`'s input, so it may not be a fold source.
-                # With `use_valres` `v_proj` reads
+                # not `out`'s input, so it may not be a fold source.
+                # With `use_valres` `v` reads
                 # `lerp(value_residual, normed, sigmoid(value_res_lambda))`,
                 # which is not the norm output; keep it in its own stage so it
-                # is quantized without an input-norm fold. `v_proj -> o_proj`
+                # is quantized without an input-norm fold. `v -> out`
                 # stays a valid fold: the sigmoid gate is per channel.
-                "q_proj:0:q:in=x",
-                "k_proj:0:k:in=x",
+                "q:0:q:in=x",
+                "k:0:k:in=x",
                 "g_proj:0:in=x:nosrc",
-                "v_proj:1:v",
-                "o_proj:2:o",
+                "v:1:v",
+                "out:2:o",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
             "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!:norm",),
-            "mlp": ("gate_proj:0:gate:in=x", "up_proj:0:up:in=x", "down_proj:1:down"),
+            "mlp": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!:norm",),
         },
     ]
@@ -161,9 +161,9 @@ class RicursiveQModel(BaseQModel):
     # Quantized projections whose output never reaches another quantized
     # projection's input unchanged: q/k feed the per-head norms and RoPE, g_proj
     # feeds the sigmoid gate. The planner may otherwise pick the last of them as
-    # the "previous op" of the next stage (e.g. `k_proj -> v_proj` when g_proj
+    # the "previous op" of the next stage (e.g. `k -> v` when g_proj
     # is absent), which is not a data-flow edge.
-    _AWQ_NON_PRODUCERS = frozenset({"self_attn.q_proj", "self_attn.k_proj", "self_attn.g_proj"})
+    _AWQ_NON_PRODUCERS = frozenset({"self_attn.q", "self_attn.k", "self_attn.g_proj"})
 
     def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
         """Persist the token rows that seed Ricursive's value residual.
@@ -172,7 +172,7 @@ class RicursiveQModel(BaseQModel):
         embeddings and passes it to each decoder layer positionally. The cached
         layer replay keeps only positional ``hidden_states``, so the residual
         would be lost and attention would read the current hidden state for
-        ``v_proj``. The residual is exactly the (scaled) embedding of these
+        ``v``. The residual is exactly the (scaled) embedding of these
         token ids, so keep the small ids instead of a second hidden-state-sized
         tensor per calibration batch.
         """
@@ -219,7 +219,7 @@ class RicursiveQModel(BaseQModel):
         if not torch.is_tensor(input_ids):
             raise NotImplementedError(
                 "Ricursive calibration replay captured neither `input_ids` nor `value_residual`; "
-                "replaying without it would feed `v_proj` the wrong hidden state."
+                "replaying without it would feed `v` the wrong hidden state."
             )
         residual = _reconstruct_value_residual(self, input_ids, target_device)
         hidden = layer_input[0] if layer_input else None
@@ -239,7 +239,7 @@ class RicursiveQModel(BaseQModel):
         if not torch.is_tensor(input_ids):
             raise NotImplementedError(
                 "Ricursive AWQ replay captured neither `input_ids` nor `value_residual` for "
-                f"`{type(module).__name__}`; the scale search cannot read the wrong v_proj input."
+                f"`{type(module).__name__}`; the scale search cannot read the wrong v input."
             )
         residual = _reconstruct_value_residual(self, input_ids, x.device)
         module_kwargs["value_residual"] = _align_replay_residual(residual, x)
@@ -259,12 +259,12 @@ class RicursiveQModel(BaseQModel):
         if not gated:
             attention = tuple(spec for spec in attention if not spec.startswith("g_proj:"))
         if not valres:
-            # Without the value residual `v_proj` reads the input norm output
+            # Without the value residual `v` reads the input norm output
             # exactly like q/k/g, so the norm is a valid fold source for all of
-            # them and `v_proj` joins their shared-input stage.
+            # them and `v` joins their shared-input stage.
             layer["input_layernorm"] = ("input_layernorm:!:norm",)
             attention = tuple(
-                "v_proj:0:v:in=x" if spec.startswith("v_proj:") else spec for spec in attention
+                "v:0:v:in=x" if spec.startswith("v:") else spec for spec in attention
             )
         layer["self_attn:!"] = attention
         return tree
@@ -272,12 +272,12 @@ class RicursiveQModel(BaseQModel):
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         # The generic planner emits input_layernorm -> q/k/v(/g) (only without
         # the value residual, see `_resolve_effective_module_tree`),
-        # v_proj -> o_proj (the sigmoid gate multiplies per channel, so it
+        # v -> out (the sigmoid gate multiplies per channel, so it
         # commutes with a channel scale), pre_feedforward_layernorm -> gate/up
-        # and up_proj -> down_proj. Drop the groups that are not neutral:
+        # and up -> down. Drop the groups that are not neutral:
         # * a source among q/k/g is a stage-ordering artefact, not a producer;
-        # * `ffn_clamp_threshold` clamps `up_proj`'s output before the product,
-        #   so a channel scale on `up_proj` does not commute with the clamp.
+        # * `ffn_clamp_threshold` clamps `up`'s output before the product,
+        #   so a channel scale on `up` does not commute with the clamp.
         clamp = getattr(getattr(self.model, "config", None), "ffn_clamp_threshold", None)
         kept = []
         for node in super().awq_get_modules_for_scaling(module, input_feat, module_kwargs):
@@ -285,7 +285,7 @@ class RicursiveQModel(BaseQModel):
             source = next((name for name, child in module.named_modules() if child is prev_op), None)
             if source in self._AWQ_NON_PRODUCERS:
                 continue
-            if clamp and source == "mlp.up_proj":
+            if clamp and source == "mlp.up":
                 continue
             kept.append(node)
         return kept

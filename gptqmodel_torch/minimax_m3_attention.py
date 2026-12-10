@@ -43,15 +43,15 @@ class _Indexer(nn.Module):
         self.heads = config["index_n_heads"]
         self.index_dim = config["index_head_dim"]
         width = config["hidden_size"]
-        self.q_proj = packed_linear(config, width, self.heads * self.index_dim, group, False)
-        self.k_proj = packed_linear(config, width, self.index_dim, group, False)
+        self.q = packed_linear(config, width, self.heads * self.index_dim, group, False)
+        self.k = packed_linear(config, width, self.index_dim, group, False)
         self.q_norm = OffsetRMSNorm(self.index_dim, config["rms_norm_eps"])
         self.k_norm = OffsetRMSNorm(self.index_dim, config["rms_norm_eps"])
 
     def forward(self, hidden, rotations):
-        projected = self.q_proj(hidden).unflatten(-1, (self.heads, self.index_dim))
+        projected = self.q(hidden).unflatten(-1, (self.heads, self.index_dim))
         queries = self.q_norm(projected).transpose(1, 2)
-        keys = self.k_norm(self.k_proj(hidden)).unsqueeze(1)
+        keys = self.k_norm(self.k(hidden)).unsqueeze(1)
         return apply_rotary_prefix(queries, *rotations), apply_rotary_prefix(keys, *rotations).squeeze(1)
 
 

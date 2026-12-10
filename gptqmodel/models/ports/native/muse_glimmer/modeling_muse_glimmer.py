@@ -62,22 +62,22 @@ class MuseGlimmerTextAttention(nn.Module):
         h = c.hidden_size
         width = c.attention_heads * c.head_dim
         kv = c.key_value_heads * c.head_dim
-        self.q_proj = nn.Linear(h, width, bias=c.attention_bias)
-        self.k_proj = nn.Linear(h, kv, bias=c.attention_bias)
-        self.v_proj = nn.Linear(h, kv, bias=c.attention_bias)
-        self.o_proj = nn.Linear(width, h, bias=c.attention_bias)
-        self.gate_proj = nn.Linear(h, width, bias=c.attention_bias)
+        self.q = nn.Linear(h, width, bias=c.attention_bias)
+        self.k = nn.Linear(h, kv, bias=c.attention_bias)
+        self.v = nn.Linear(h, kv, bias=c.attention_bias)
+        self.out = nn.Linear(width, h, bias=c.attention_bias)
+        self.gate = nn.Linear(h, width, bias=c.attention_bias)
         self.qk_norm = MuseGlimmerRMSNorm(c.head_dim, c.rms_norm_eps)
 
     def forward(self, x, position_embeddings, attention_mask, cache=None, **kwargs):
         def heads(proj):
             return proj(x).view(*x.shape[:2], -1, self.head_dim).transpose(1, 2)
 
-        q = self.qk_norm(heads(self.q_proj)) * self.config.qk_scale_factor
-        k = self.qk_norm(heads(self.k_proj))
+        q = self.qk_norm(heads(self.q)) * self.config.qk_scale_factor
+        k = self.qk_norm(heads(self.k))
         if self.config.layer_rope_theta[self.layer_idx]:
             q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
-        v = heads(self.v_proj)
+        v = heads(self.v)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -91,7 +91,7 @@ class MuseGlimmerTextAttention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(y.flatten(2) * self.gate_proj(x).sigmoid()), attn
+        return self.out(y.flatten(2) * self.gate(x).sigmoid()), attn
 
 
 class MuseGlimmerTextMLP(ActivatedGatedMLP):
@@ -136,7 +136,7 @@ class MuseGlimmerTextModel(MuseGlimmerPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = MuseGlimmerTextNormedEmbedding(config)
+        self.token_embedding = MuseGlimmerTextNormedEmbedding(config)
         self.layers = nn.ModuleList(MuseGlimmerTextDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = MuseGlimmerRMSNorm(config.hidden_size, config.rms_norm_eps, True)
         self.rotary_emb = Lfm2RotaryEmbedding(config)
@@ -157,7 +157,7 @@ class MuseGlimmerTextModel(MuseGlimmerPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -217,17 +217,17 @@ class MuseGlimmerVisionAttention(nn.Module):
         self.num_key_value_groups = 1
         self.is_causal = False
         self.proj = nn.Linear(c.hidden_size, c.hidden_size)
-        self.q_proj = nn.Linear(c.hidden_size, c.hidden_size)
-        self.k_proj = nn.Linear(c.hidden_size, c.hidden_size)
-        self.v_proj = nn.Linear(c.hidden_size, c.hidden_size)
+        self.q = nn.Linear(c.hidden_size, c.hidden_size)
+        self.k = nn.Linear(c.hidden_size, c.hidden_size)
+        self.v = nn.Linear(c.hidden_size, c.hidden_size)
 
     def forward(self, x, sizes, positions, **kwargs):
         def heads(layer):
             return layer(x).reshape(len(x), -1, self.head_dim)
 
-        q, k = apply_rotary_pos_emb(heads(self.q_proj), heads(self.k_proj), *positions, unsqueeze_dim=1)
+        q, k = apply_rotary_pos_emb(heads(self.q), heads(self.k), *positions, unsqueeze_dim=1)
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        groups = [a.transpose(0, 1).unsqueeze(0).split(sizes, dim=2) for a in (q, k, heads(self.v_proj))]
+        groups = [a.transpose(0, 1).unsqueeze(0).split(sizes, dim=2) for a in (q, k, heads(self.v))]
         outputs = [
             fn(self, a, b, c, None, scaling=self.head_dim**-0.5, is_causal=False, **kwargs)[0]
             for a, b, c in zip(*groups)
@@ -254,14 +254,14 @@ class MuseGlimmerVisionAdapter(MuseGlimmerVisionMLP):
 class MuseGlimmerVisionEncoderLayer(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.norm1 = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
-        self.norm2 = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
+        self.input_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.attn = MuseGlimmerVisionAttention(c)
         self.mlp = MuseGlimmerVisionMLP(c.hidden_size, c.intermediate_size, c.hidden_size, c.hidden_act, True)
 
     def forward(self, x, sizes, positions, **kwargs):
-        x = x + self.attn(self.norm1(x), sizes, positions, **kwargs)
-        return x + self.mlp(self.norm2(x))
+        x = x + self.attn(self.input_layernorm(x), sizes, positions, **kwargs)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class MuseGlimmerVisionModel(MuseGlimmerPreTrainedModel):

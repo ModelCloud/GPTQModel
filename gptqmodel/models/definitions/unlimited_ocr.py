@@ -41,7 +41,7 @@ class UnlimitedOCRQModel(BaseQModel):
     _direct_parameter_names = ("image_newline", "view_separator")
     _base_module_names = (
         "model.vision_tower", "model.multi_modal_projector",
-        "model.language_model.embed_tokens", "model.language_model.norm",
+        "model.language_model.token_embedding", "model.language_model.norm",
         "model.language_model.rotary_emb",
     )
 
@@ -49,13 +49,13 @@ class UnlimitedOCRQModel(BaseQModel):
         "model", "language_model", "layers", "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
                 "gate": ("gate:!",),
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
-                "experts": {"#": ("gate_proj:0", "up_proj:0", "down_proj:1")},
+                "shared_experts": ("gate:0", "up:0", "down:1"),
+                "experts": {"#": ("gate:0", "up:0", "down:1")},
             },
         },
     ]

@@ -24,9 +24,9 @@ class _AdaptedAttention(_MemoryAttention):
     def __init__(self, config, ids):
         super().__init__(config)
         self.hybrid_ordinals = config["hybrid_ordinals"]
-        self.linear_q_adapter_list = _adapters(ids, self.q_proj.in_features, self.q_proj.out_features, config["adapter_rank"])
-        self.linear_k_adapter_list = _adapters(ids, self.k_proj.in_features, self.k_proj.out_features, config["adapter_rank"])
-        self.linear_v_adapter_list = _adapters(ids, self.v_proj.in_features, self.v_proj.out_features, config["adapter_rank"])
+        self.linear_q_adapter_list = _adapters(ids, self.q.in_features, self.q.out_features, config["adapter_rank"])
+        self.linear_k_adapter_list = _adapters(ids, self.k.in_features, self.k.out_features, config["adapter_rank"])
+        self.linear_v_adapter_list = _adapters(ids, self.v.in_features, self.v.out_features, config["adapter_rank"])
 
     def project_qkv(self, x, index):
         base = super().project_qkv(x, index)
@@ -40,13 +40,13 @@ class _AdaptedMLP(nn.Module):
         super().__init__()
         hidden, inner = config["hidden_size"], config["intermediate_size"]
         self.gate_up_proj = nn.Linear(hidden, 2 * inner, bias=False)
-        self.down_proj = nn.Linear(inner, hidden, bias=False)
+        self.down = nn.Linear(inner, hidden, bias=False)
         self.gate_up_proj_adapter_list = _adapters(ids, hidden, 2 * inner, config["adapter_rank"])
         self.activation = ACT2FN[config["hidden_act"]]
 
     def forward(self, x, slot):
         gate, up = (self.gate_up_proj(x) + self.gate_up_proj_adapter_list[slot](x)).chunk(2, dim=-1)
-        return self.down_proj(self.activation(gate) * up)
+        return self.down(self.activation(gate) * up)
 
 
 class _AdaptedMemory(_Memory):

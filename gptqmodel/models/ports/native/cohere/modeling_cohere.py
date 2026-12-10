@@ -90,10 +90,10 @@ class CohereAttention(nn.Module):
         self.is_causal = True
         query_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
         self.use_qk_norm = self._supports_qk_norm and config.use_qk_norm
         if self.use_qk_norm:
             self.q_norm = CohereLayerNorm((config.attention_heads, self.head_dim), config.layer_norm_eps)
@@ -101,9 +101,9 @@ class CohereAttention(nn.Module):
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         shape = (*hidden_states.shape[:-1], -1, self.head_dim)
-        query = self.q_proj(hidden_states).reshape(shape)
-        key = self.k_proj(hidden_states).reshape(shape)
-        value = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
+        query = self.q(hidden_states).reshape(shape)
+        key = self.k(hidden_states).reshape(shape)
+        value = self.v(hidden_states).reshape(shape).transpose(1, 2)
         if self.use_qk_norm:
             query = self.q_norm(query)
             key = self.k_norm(key)
@@ -123,7 +123,7 @@ class CohereAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(context.flatten(2)), weights
+        return self.out(context.flatten(2)), weights
 
 
 class CohereMLP(ActivatedGatedMLP):
@@ -182,7 +182,7 @@ class CohereModel(CoherePreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(self.decoder_class(config, index) for index in range(config.layers_hidden))
         self.norm = self.make_norm(config)
         self.rotary_emb = self.rotary_class(config)
@@ -207,7 +207,7 @@ class CohereModel(CoherePreTrainedModel):
     ):
         if (inputs_embeds is None) == (input_ids is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds.")
-        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -231,7 +231,7 @@ class CohereModel(CoherePreTrainedModel):
 class CohereForCausalLM(CoherePreTrainedModel, GenerationMixin):
     decoder_model_class = CohereModel
     lm_output_class = CausalLMOutputWithPast
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

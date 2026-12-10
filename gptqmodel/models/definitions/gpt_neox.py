@@ -12,7 +12,7 @@ class GPTNeoXQModel(BaseQModel):
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
     )
-    pre_lm_head_norm_module = "gpt_neox.final_layer_norm"
+    pre_lm_head_norm_module = "gpt_neox.final_layernorm"
     # Transformers 5.22 renamed the runtime module to ``lm_head``; the
     # checkpoint still stores ``embed_out.weight`` and is bridged by the
     # class-keyed conversion mapping handled in CheckpointSource.
@@ -24,9 +24,9 @@ class GPTNeoXQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "attention": ("query_key_value:0", "dense:1"),
+            "attention": ("qkv:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # GELU between the two projections is not positively homogeneous.
-            "mlp": ("dense_h_to_4h:0:nosrc", "dense_4h_to_h:1"),
+            "mlp": ("up:0:nosrc", "down:1"),
         }
     ]

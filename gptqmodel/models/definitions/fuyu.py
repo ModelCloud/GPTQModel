@@ -18,7 +18,7 @@ class FuyuQModel(PersimmonQModel):
     pre_lm_head_norm_module = "model.language_model.final_layernorm"
     rotary_embedding = "model.language_model.rotary_emb"
     calibration_device_modules = (
-        "model.language_model.embed_tokens", "model.language_model.rotary_emb", "model.vision_embed_tokens",
+        "model.language_model.token_embedding", "model.language_model.rotary_emb", "model.vision_embed_tokens",
     )
     lazy_checkpoint_aliases = (
         (r"^model\.language_model\.(.+)$", r"language_model.model.\1"),

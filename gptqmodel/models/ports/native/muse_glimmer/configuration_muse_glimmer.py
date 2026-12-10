@@ -51,9 +51,9 @@ class MuseGlimmerVisionConfig(ModelingConfig):
     rope_parameters: dict | None = None
     base_model_tp_plan = {
         "patch_embedder.patch_embedding": "colwise_gather_output",
-        "layers.*.attn.q_proj": "colwise",
-        "layers.*.attn.k_proj": "colwise",
-        "layers.*.attn.v_proj": "colwise",
+        "layers.*.attn.q": "colwise",
+        "layers.*.attn.k": "colwise",
+        "layers.*.attn.v": "colwise",
         "layers.*.attn.proj": "rowwise",
         "layers.*.mlp.fc1": "colwise",
         "layers.*.mlp.fc2": "rowwise",
@@ -95,17 +95,17 @@ class MuseGlimmerTextConfig(ModelingConfig):
 
     model_type = "muse_glimmer_text"
     base_model_tp_plan = {
-        "layers.*.self_attn.q_proj": "colwise",
-        "layers.*.self_attn.k_proj": "colwise",
-        "layers.*.self_attn.v_proj": "colwise",
-        "layers.*.self_attn.gate_proj": "colwise",
-        "layers.*.self_attn.o_proj": "rowwise",
-        "layers.*.mlp.gate_proj": "colwise",
-        "layers.*.mlp.up_proj": "colwise",
-        "layers.*.mlp.down_proj": "rowwise",
+        "layers.*.self_attn.q": "colwise",
+        "layers.*.self_attn.k": "colwise",
+        "layers.*.self_attn.v": "colwise",
+        "layers.*.self_attn.gate": "colwise",
+        "layers.*.self_attn.out": "rowwise",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
     }
     base_model_pp_plan = {
-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
         "norm": (["hidden_states"], ["hidden_states"]),
     }

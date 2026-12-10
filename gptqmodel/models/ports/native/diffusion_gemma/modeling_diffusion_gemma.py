@@ -72,11 +72,11 @@ class DiffusionGemmaAttention(nn.Module):
         size = config.hidden_size
         width = layer.num_attention_heads * self.head_dim
         kv = layer.num_key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(size, width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(size, kv, bias=config.attention_bias)
+        self.q = nn.Linear(size, width, bias=config.attention_bias)
+        self.k = nn.Linear(size, kv, bias=config.attention_bias)
         if self.is_sliding:
-            self.v_proj = nn.Linear(size, kv, bias=config.attention_bias)
-        self.o_proj = nn.Linear(width, size, bias=config.attention_bias)
+            self.v = nn.Linear(size, kv, bias=config.attention_bias)
+        self.out = nn.Linear(width, size, bias=config.attention_bias)
         self.q_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)
         self.v_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps, False)
@@ -96,9 +96,9 @@ class DiffusionGemmaAttention(nn.Module):
         def heads(proj):
             return proj(hidden_states).unflatten(-1, (-1, self.head_dim))
 
-        query = rotate(self.q_norm(heads(self.q_proj)))
-        k = heads(self.k_proj)
-        v = heads(self.v_proj) if self.is_sliding else k
+        query = rotate(self.q_norm(heads(self.q)))
+        k = heads(self.k)
+        v = heads(self.v) if self.is_sliding else k
         key = rotate(self.k_norm(k))
         value = self.v_norm(v).transpose(1, 2)
         if cache is not None:
@@ -114,7 +114,7 @@ class DiffusionGemmaAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0,
             **kwargs,
         )
-        return self.o_proj(context.flatten(2)), weights
+        return self.out(context.flatten(2)), weights
 
 
 class DiffusionGemmaEncoderTextLayer(Gemma4TextDecoderLayer):
@@ -150,7 +150,7 @@ class DiffusionGemmaDecoderTextLayer(DiffusionGemmaEncoderTextLayer):
 
 
 def _make_text_stack(module, config, layer_class):
-    module.embed_tokens = Gemma3TextScaledWordEmbedding(
+    module.token_embedding = Gemma3TextScaledWordEmbedding(
         config.vocab, config.hidden_size, config.pad_token_id, math.sqrt(config.hidden_size)
     )
     module.layers = nn.ModuleList(layer_class(config, i) for i in range(config.layers_hidden))
@@ -190,7 +190,7 @@ class DiffusionGemmaEncoderTextModel(DiffusionGemmaPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -257,7 +257,7 @@ class DiffusionGemmaEncoderModel(DiffusionGemmaPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        x = self.language_model.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.language_model.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         image = (mm_encoder_outputs or {}).get("image")
         if image is None and pixel_values is not None:
             image = self.get_image_features(pixel_values, image_position_ids)
@@ -285,14 +285,14 @@ class DiffusionGemmaSelfConditioning(nn.Module):
         inner = self_conditioning_size(config)
         self.pre_norm = Gemma3nRMSNorm(size, text.rms_norm_eps)
         self.post_norm = Gemma3nRMSNorm(size, text.rms_norm_eps, False)
-        self.gate_proj = nn.Linear(size, inner, bias=False)
-        self.up_proj = nn.Linear(size, inner, bias=False)
-        self.down_proj = nn.Linear(inner, size, bias=False)
+        self.gate = nn.Linear(size, inner, bias=False)
+        self.up = nn.Linear(size, inner, bias=False)
+        self.down = nn.Linear(inner, size, bias=False)
         self.act_fn = ACT2FN[text.hidden_activation]
 
     def forward(self, inputs_embeds, self_conditioning_signal):
         x = self.pre_norm(self_conditioning_signal)
-        y = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        y = self.down(self.act_fn(self.gate(x)) * self.up(x))
         return self.post_norm(inputs_embeds + y)
 
 
@@ -344,10 +344,10 @@ class DiffusionGemmaDecoderModel(DiffusionGemmaPreTrainedModel):
     ):
         if cache is None:
             raise ValueError("The decoder requires an encoder prefix cache")
-        x = self.embed_tokens(decoder_input_ids)
+        x = self.token_embedding(decoder_input_ids)
         signal = torch.zeros_like(x)
         if self_conditioning_logits is not None:
-            signal = (self_conditioning_logits.softmax(-1) @ self.embed_tokens.weight) * self.embed_tokens.embed_scale
+            signal = (self_conditioning_logits.softmax(-1) @ self.token_embedding.weight) * self.token_embedding.embed_scale
             if self_conditioning_mask is not None:
                 signal = signal * self_conditioning_mask[:, None, None].to(x)
         x = self.self_conditioning(x, signal)
@@ -364,9 +364,9 @@ class DiffusionGemmaModel(DiffusionGemmaPreTrainedModel):
         "encoder.language_model.norm.weight": "decoder.norm.weight",
         **{
             r"encoder.language_model.layers\.(?:[^.]+\.)*" + suffix: r"decoder.layers\.(?:[^.]+\.)*" + suffix
-            for suffix in ("weight", "scale", "per_expert_scale", "gate_up_proj", "down_proj")
+            for suffix in ("weight", "scale", "per_expert_scale", "gate_up_proj", "down")
         },
-        "encoder.language_model.embed_tokens.weight": "decoder.embed_tokens.weight",
+        "encoder.language_model.token_embedding.weight": "decoder.token_embedding.weight",
     }
 
     def __init__(self, config):
@@ -384,11 +384,11 @@ class DiffusionGemmaModel(DiffusionGemmaPreTrainedModel):
         return self.decoder
 
     def get_input_embeddings(self):
-        return self.decoder.embed_tokens
+        return self.decoder.token_embedding
 
     def set_input_embeddings(self, new_embeddings):
-        self.decoder.embed_tokens = new_embeddings
-        self.encoder.language_model.embed_tokens = new_embeddings
+        self.decoder.token_embedding = new_embeddings
+        self.encoder.language_model.token_embedding = new_embeddings
 
     @can_return_tuple
     def forward(
@@ -449,7 +449,7 @@ class DiffusionGemmaModel(DiffusionGemmaPreTrainedModel):
 
 class DiffusionGemmaForBlockDiffusion(DiffusionGemmaPreTrainedModel, DiffusionGemmaGenerationMixin):
     generation_config_class = DiffusionGemmaGenerationConfig
-    _tied_weights_keys = {"lm_head.weight": "model.decoder.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

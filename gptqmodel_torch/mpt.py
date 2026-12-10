@@ -24,9 +24,6 @@ class _Block(MptBlock):
 
 
 class _Transformer(nn.Module):
-    @property
-    def embed_tokens(self):
-        return self.wte
 
     @property
     def layers(self):
@@ -34,12 +31,12 @@ class _Transformer(nn.Module):
 
     @property
     def norm(self):
-        return self.norm_f
+        return self.final_layernorm
 
 
 class StandaloneMpt(_StandaloneDecoder):
     family = "mpt"
-    tied_embedding_key = "transformer.wte.weight"
+    tied_embedding_key = "transformer.token_embedding.weight"
     tied_head_key = "lm_head.weight"
 
     def __init__(self, config):
@@ -110,9 +107,9 @@ class StandaloneMpt(_StandaloneDecoder):
         )
         linear = partial(packed_linear, config, group_size=packed_group_size(config))
         self.transformer = _Transformer()
-        self.transformer.wte = nn.Embedding(config["vocab"], width)
+        self.transformer.token_embedding = nn.Embedding(config["vocab"], width)
         self.transformer.blocks = nn.ModuleList(_Block(settings, i, linear=linear) for i in range(config["layers_hidden"]))
-        self.transformer.norm_f = nn.LayerNorm(width, eps=eps, bias=False)
+        self.transformer.final_layernorm = nn.LayerNorm(width, eps=eps, bias=False)
         self.lm_head = nn.Linear(width, config["vocab"], bias=False)
         self.layer_windows = (None,) * config["layers_hidden"]
         self.window = None

@@ -133,7 +133,7 @@ class Zamba2Attention(zamba.ZambaAttention):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(y.reshape(batch, length, -1)), weights
+        return self.out(y.reshape(batch, length, -1)), weights
 
 
 class Zamba2MLP(nn.Module):
@@ -141,7 +141,7 @@ class Zamba2MLP(nn.Module):
         super().__init__()
         self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id :: config.mem_blocks])}
         self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
         self.gate_up_proj_adapter_list = adapters(
             num_fwd_mem_blocks or len(self.layer_dic),
@@ -154,7 +154,7 @@ class Zamba2MLP(nn.Module):
         gate, value = (
             self.gate_up_proj(hidden_state) + self.gate_up_proj_adapter_list[self.layer_dic[layer_idx]](hidden_state)
         ).chunk(2, dim=-1)
-        return self.down_proj(self.act_fn(gate) * value)
+        return self.down(self.act_fn(gate) * value)
 
 
 class Zamba2AttentionDecoderLayer(GradientCheckpointingLayer):

@@ -91,9 +91,9 @@ class InternVLVisionAttention(nn.Module):
         self.head_dim = d // config.attention_heads
         self.is_causal = False
         self.num_key_value_groups = 1
-        self.q_proj = nn.Linear(d, d, bias=config.attention_bias)
-        self.k_proj = nn.Linear(d, d, bias=config.attention_bias)
-        self.v_proj = nn.Linear(d, d, bias=config.attention_bias)
+        self.q = nn.Linear(d, d, bias=config.attention_bias)
+        self.k = nn.Linear(d, d, bias=config.attention_bias)
+        self.v = nn.Linear(d, d, bias=config.attention_bias)
         self.projection_layer = nn.Linear(d, d)
         self.projection_dropout = nn.Dropout(config.projection_dropout) if config.projection_dropout else nn.Identity()
         self.q_norm = LlamaRMSNorm(d, config.layer_norm_eps) if config.use_qk_norm else nn.Identity()
@@ -103,9 +103,9 @@ class InternVLVisionAttention(nn.Module):
         def heads(x):
             return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        q = heads(self.q_norm(self.q_proj(hidden_states)))
-        k = heads(self.k_norm(self.k_proj(hidden_states)))
-        v = heads(self.v_proj(hidden_states))
+        q = heads(self.q_norm(self.q(hidden_states)))
+        k = heads(self.k_norm(self.k(hidden_states)))
+        v = heads(self.v(hidden_states))
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         y, weights = fn(
             self,

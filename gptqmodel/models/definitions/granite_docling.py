@@ -26,14 +26,14 @@ class GraniteDoclingQModel(DeepStackReplayMixin, BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!:norm",),
-            "self_attn": ("q_proj:0:q:in=x", "k_proj:0:k:in=x", "v_proj:0:v:in=x", "o_proj:1:o"),
+            "self_attn": ("q:0:q:in=x", "k:0:k:in=x", "v:0:v:in=x", "out:1:o"),
             "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
-            "mlp": ("gate_proj:0:gate:in=x", "up_proj:0:up:in=x", "down_proj:1:down"),
+            "mlp": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
         },
     ]
 
     def calibration_device_module_paths(self):
-        paths = ("model.vision_model", "model.text_model.embed_tokens", "model.text_model.rotary_emb")
+        paths = ("model.vision_model", "model.text_model.token_embedding", "model.text_model.rotary_emb")
         return paths + (("model.density_router",) if self.model.model.density_router is not None else ())
 
     def awq_fold_declarations(self, layer):

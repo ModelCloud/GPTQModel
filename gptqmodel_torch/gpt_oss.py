@@ -48,20 +48,20 @@ class _GptOssExpert(nn.Module):
         width, inner = config["hidden_size"], config["intermediate_size"]
         if self.native:
             self.gate_up_proj = E8M0Linear(width, 2 * inner)
-            self.down_proj = E8M0Linear(inner, width)
+            self.down = E8M0Linear(inner, width)
         else:
-            self.gate_proj = packed_linear(config, width, inner, group, True)
-            self.up_proj = packed_linear(config, width, inner, group, True)
-            self.down_proj = packed_linear(config, inner, width, group, True)
+            self.gate = packed_linear(config, width, inner, group, True)
+            self.up = packed_linear(config, width, inner, group, True)
+            self.down = packed_linear(config, inner, width, group, True)
 
     def forward(self, tokens):
         if self.native:
             gate, up = self.gate_up_proj(tokens).unflatten(-1, (-1, 2)).unbind(-1)
         else:
-            gate, up = self.gate_proj(tokens), self.up_proj(tokens)
+            gate, up = self.gate(tokens), self.up(tokens)
         gate = gate.clamp_max(self.limit)
         up = up.clamp(-self.limit, self.limit)
-        return self.down_proj((gate * (gate * self.alpha).sigmoid()) * (up + 1))
+        return self.down((gate * (gate * self.alpha).sigmoid()) * (up + 1))
 
 
 class _GptOssMLP(nn.Module):

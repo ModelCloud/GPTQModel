@@ -32,7 +32,7 @@ class _MuseAttention(_Attention):
         self.eps = config["rms_norm_eps"]
         self.query_scale = config["qk_scale_factor"]
         self.theta = config["layer_rope_theta"][index]
-        self.gate_proj = packed_linear(
+        self.gate = packed_linear(
             config, config["hidden_size"], heads * head_dim, group, config.get("attention_bias", False),
         )
 
@@ -44,7 +44,7 @@ class _MuseAttention(_Attention):
         return super().position_qk(q, k, rotations.get(self.theta))
 
     def attention_context(self, x, q, k, v, mask):
-        gate = split_heads(self.gate_proj(x), self.head_dim).sigmoid().transpose(1, 2)
+        gate = split_heads(self.gate(x), self.head_dim).sigmoid().transpose(1, 2)
         return super().attention_context(x, q, k, v, mask) * gate
 
 

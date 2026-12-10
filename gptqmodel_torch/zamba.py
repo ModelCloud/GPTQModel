@@ -60,13 +60,13 @@ class _MemoryAttention(nn.Module):
         self.head_dim = cfg["attention_head_dim"]
         self.groups = heads // kv_heads
         self.scale = (self.head_dim / 2) ** -0.5
-        self.q_proj = nn.Linear(2 * size, heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(2 * size, kv_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(2 * size, kv_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(heads * self.head_dim, size, bias=False)
+        self.q = nn.Linear(2 * size, heads * self.head_dim, bias=False)
+        self.k = nn.Linear(2 * size, kv_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(2 * size, kv_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(heads * self.head_dim, size, bias=False)
 
     def project_qkv(self, x, index):
-        return (self.q_proj(x), self.k_proj(x), self.v_proj(x))
+        return (self.q(x), self.k(x), self.v(x))
 
     def forward(self, x, mask, cache, index, rotations=None):
         q, k, v = (
@@ -84,7 +84,7 @@ class _MemoryAttention(nn.Module):
             is_causal=mask is None and q.size(2) > 1,
             scale=self.scale,
         )
-        return self.o_proj(y.transpose(1, 2).flatten(2))
+        return self.out(y.transpose(1, 2).flatten(2))
 
 
 class _Memory(nn.Module):

@@ -100,7 +100,7 @@ class DeepseekV4Experts(nn.Module):
         self.intermediate_dim = config.moe_intermediate_size
         self.limit = config.swiglu_limit
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
     def _apply_gate(self, gate_up):
@@ -113,7 +113,7 @@ class DeepseekV4Experts(nn.Module):
             slots, rows = torch.where(top_k_index.T == i)
             gate, up = F.linear(hidden_states[rows], self.gate_up_proj[i]).chunk(2, dim=-1)
             feed = self.act_fn(gate.clamp(max=self.limit)) * up.clamp(-self.limit, self.limit)
-            out = F.linear(feed, self.down_proj[i]) * top_k_weights[rows, slots, None]
+            out = F.linear(feed, self.down[i]) * top_k_weights[rows, slots, None]
             result.index_add_(0, rows, out.to(result.dtype))
         return result
 
@@ -180,9 +180,9 @@ class DeepseekV4DecoderLayer(ops.V4LayerForward, GradientCheckpointingLayer):
 class DeepseekV4PreTrainedModel(NativePreTrainedModel):
     _keep_in_fp32_modules = [
         "self_attn.compressor.kv_proj",
-        "self_attn.compressor.gate_proj",
+        "self_attn.compressor.gate",
         "self_attn.compressor.indexer.kv_proj",
-        "self_attn.compressor.indexer.gate_proj",
+        "self_attn.compressor.indexer.gate",
         "self_attn.compressor.indexer.scorer.weights_proj",
     ]
     _keep_in_fp32_modules_strict = [
@@ -234,7 +234,7 @@ class DeepseekV4PreTrainedModel(NativePreTrainedModel):
 class DeepseekV4Model(DeepseekV4PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
         self.layers = nn.ModuleList(DeepseekV4DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = DeepseekV4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = DeepseekV4RotaryEmbedding(config)
@@ -257,7 +257,7 @@ class DeepseekV4Model(DeepseekV4PreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -292,7 +292,7 @@ class DeepseekV4Model(DeepseekV4PreTrainedModel):
 
 
 class DeepseekV4ForCausalLM(DeepseekV4PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

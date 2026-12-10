@@ -65,7 +65,7 @@ class KimiLinearAttention(DeepseekV3Attention):
         self.is_causal = True
         self.scaling = self.qk_head_dim**-0.5
         if self.q_lora_rank is None:
-            self.q_proj = nn.Linear(config.hidden_size, self.num_heads * self.qk_head_dim, bias=False)
+            self.q = nn.Linear(config.hidden_size, self.num_heads * self.qk_head_dim, bias=False)
         else:
             self.q_a_proj = nn.Linear(config.hidden_size, self.q_lora_rank, bias=config.attention_bias)
             self.q_a_layernorm = KimiLinearRMSNorm(self.q_lora_rank)
@@ -77,7 +77,7 @@ class KimiLinearAttention(DeepseekV3Attention):
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
-        self.o_proj = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
 
     def rotate_queries_keys(self, query, key, position_embeddings):
         return query, key
@@ -124,9 +124,9 @@ class KimiLinearDeltaAttention(nn.Module):
         self.num_heads = config.linear_num_heads
         self.conv_kernel_size = config.linear_conv_kernel_dim
         width = self.num_heads * dim
-        self.q_proj = nn.Linear(config.hidden_size, width, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, width, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, width, bias=False)
+        self.q = nn.Linear(config.hidden_size, width, bias=False)
+        self.k = nn.Linear(config.hidden_size, width, bias=False)
+        self.v = nn.Linear(config.hidden_size, width, bias=False)
         self.conv1d = nn.Conv1d(
             3 * width,
             3 * width,
@@ -140,11 +140,11 @@ class KimiLinearDeltaAttention(nn.Module):
         self.g_a_proj = nn.Linear(config.hidden_size, dim, bias=False)
         self.g_b_proj = nn.Linear(dim, width, bias=False)
         self.o_norm = KimiLinearRMSNormGated(dim, config.rms_norm_eps)
-        self.o_proj = nn.Linear(width, config.hidden_size, bias=False)
+        self.out = nn.Linear(width, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
         state = apply_mask_to_padding_states(hidden_states, attention_mask)
-        packed = torch.cat([p(state) for p in (self.q_proj, self.k_proj, self.v_proj)], -1).transpose(1, 2)
+        packed = torch.cat([p(state) for p in (self.q, self.k, self.v)], -1).transpose(1, 2)
         length = packed.size(-1)
         previous = cache is not None and cache.has_previous_state(self.layer_idx)
         memory = cache.get_recurrent_state(self.layer_idx) if previous else None
@@ -162,7 +162,7 @@ class KimiLinearDeltaAttention(nn.Module):
         if cache is not None:
             cache.update_recurrent_state(memory, self.layer_idx)
         gate = self.g_b_proj(self.g_a_proj(state)).view_as(values)
-        return self.o_proj(self.o_norm(values, gate).flatten(2))
+        return self.out(self.o_norm(values, gate).flatten(2))
 
 
 class KimiLinearTopkRouter(DeepseekV3TopkRouter):
@@ -242,7 +242,7 @@ class KimiLinearPreTrainedModel(DeepseekV3PreTrainedModel):
 class KimiLinearModel(KimiLinearPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(KimiLinearDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = KimiLinearRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.gradient_checkpointing = False
@@ -262,7 +262,7 @@ class KimiLinearModel(KimiLinearPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply tokens or embeddings")
-        state = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        state = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if cache is None and use_cache:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

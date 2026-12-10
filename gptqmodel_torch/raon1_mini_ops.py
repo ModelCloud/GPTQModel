@@ -207,9 +207,9 @@ class Raon1MiniRDA(nn.Module):
         self.gate_lower_bound = recurrent.gate_lower_bound
         self.norm_eps = config.rms_norm_eps
         kernel = recurrent.conv_kernel_size
-        self.q_proj = linear(hidden, self.proj_size, bias=False)
-        self.k_proj = linear(hidden, self.proj_size, bias=False)
-        self.v_proj = linear(hidden, self.proj_size, bias=False)
+        self.q = linear(hidden, self.proj_size, bias=False)
+        self.k = linear(hidden, self.proj_size, bias=False)
+        self.v = linear(hidden, self.proj_size, bias=False)
         self.q_conv1d = Raon1MiniShortConv(self.proj_size, kernel)
         self.k_conv1d = Raon1MiniShortConv(self.proj_size, kernel)
         self.v_conv1d = Raon1MiniShortConv(self.proj_size, kernel)
@@ -221,7 +221,7 @@ class Raon1MiniRDA(nn.Module):
         self.A_log = nn.Parameter(torch.zeros(self.num_heads, dtype=torch.float32))
         self.dt_bias = nn.Parameter(torch.zeros(self.proj_size, dtype=torch.float32))
         self.o_norm = Raon1MiniRMSNorm(self.head_dim, config.rms_norm_eps)
-        self.o_proj = linear(self.proj_size, hidden, bias=False)
+        self.out = linear(self.proj_size, hidden, bias=False)
 
     def forward(
         self,
@@ -234,9 +234,9 @@ class Raon1MiniRDA(nn.Module):
         dtype = hidden.dtype
         if token_mask is not None:
             hidden = hidden * token_mask[..., None].to(dtype)
-        q = self.q_proj(hidden)
-        k = self.k_proj(hidden)
-        v = self.v_proj(hidden)
+        q = self.q(hidden)
+        k = self.k(hidden)
+        v = self.v(hidden)
         gate = self.g_proj(hidden)
         beta_raw = self.b_proj(hidden)
         rda_delta = self.rda_w_proj(hidden)
@@ -281,7 +281,7 @@ class Raon1MiniRDA(nn.Module):
         # Per-head RMSNorm then sigmoid output gate, both in fp32, one rounding.
         normed = self.o_norm(out.reshape(-1, self.head_dim), keep_fp32=True)
         gated = (normed * torch.sigmoid(gate.float().reshape(-1, self.head_dim))).to(dtype)
-        return self.o_proj(gated.reshape(batch, seq, self.proj_size))
+        return self.out(gated.reshape(batch, seq, self.proj_size))
 
     @staticmethod
     def store_history(cache, layer_idx, history, seq):
@@ -326,7 +326,7 @@ class Raon1MiniMLA(nn.Module):
         )
         if self.use_output_gate:
             self.g_proj = linear(hidden, self.num_heads * self.v_dim, bias=False)
-        self.o_proj = linear(self.num_heads * self.v_dim, hidden, bias=False)
+        self.out = linear(self.num_heads * self.v_dim, hidden, bias=False)
 
     def forward(
         self,
@@ -381,7 +381,7 @@ class Raon1MiniMLA(nn.Module):
         if self.use_output_gate:
             # The training NoPE path evaluates the gate in the activation dtype.
             context = context * torch.sigmoid(self.g_proj(hidden))
-        return self.o_proj(context.to(dtype))
+        return self.out(context.to(dtype))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -392,20 +392,20 @@ class Raon1MiniMLP(nn.Module):
 
     def __init__(self, config, intermediate_size: int, *, linear=nn.Linear) -> None:
         super().__init__()
-        self.gate_proj = linear(config.hidden_size, intermediate_size, bias=False)
-        self.up_proj = linear(config.hidden_size, intermediate_size, bias=False)
-        self.down_proj = linear(intermediate_size, config.hidden_size, bias=False)
+        self.gate = linear(config.hidden_size, intermediate_size, bias=False)
+        self.up = linear(config.hidden_size, intermediate_size, bias=False)
+        self.down = linear(intermediate_size, config.hidden_size, bias=False)
         self.gate_beta = config.activation_situ_beta
         self.value_beta = config.activation_situ_linear_beta
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:
         act = situ_glu(
-            self.gate_proj(hidden),
-            self.up_proj(hidden),
+            self.gate(hidden),
+            self.up(hidden),
             self.gate_beta,
             self.value_beta,
         )
-        return self.down_proj(act.to(hidden.dtype))
+        return self.down(act.to(hidden.dtype))
 
 
 class Raon1MiniRouter(nn.Module):

@@ -119,13 +119,13 @@ class GriffinMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.intermediate_size // 2
-        self.gate_proj = nn.Linear(config.hidden_size, width)
-        self.up_proj = nn.Linear(config.hidden_size, width)
-        self.down_proj = nn.Linear(width, config.hidden_size)
+        self.gate = nn.Linear(config.hidden_size, width)
+        self.up = nn.Linear(config.hidden_size, width)
+        self.down = nn.Linear(width, config.hidden_size)
         self.act = ACT2FN[config.hidden_activation]
 
     def forward(self, x):
-        return self.down_proj(self.act(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act(self.gate(x)) * self.up(x))
 
 
 class GriffinLayer(nn.Module):
@@ -137,7 +137,7 @@ class GriffinLayer(nn.Module):
             self.temporal_block = RecurrentBlock(config, index)
         else:
             self.temporal_block = StableLmAttention(config, index)
-            self.temporal_block.o_proj = nn.Linear(config.hidden_size, config.hidden_size)
+            self.temporal_block.out = nn.Linear(config.hidden_size, config.hidden_size)
             self.temporal_block.rotary_emb = StableLmRotaryEmbedding(config)
         self.channel_pre_norm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp_block = GriffinMLP(config)
@@ -160,7 +160,7 @@ class RecurrentGemmaModel(LlamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(GriffinLayer(config, i) for i in range(config.layers_hidden))
         self.final_norm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_init()
@@ -169,7 +169,7 @@ class RecurrentGemmaModel(LlamaPreTrainedModel):
                 use_cache=None, output_hidden_states=False, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds.")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if cache is None and (self.config.use_cache if use_cache is None else use_cache):
             cache = DynamicCache(config=self.config)
         seen = cache.get_seq_length() if cache is not None else 0
