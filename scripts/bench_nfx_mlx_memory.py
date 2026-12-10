@@ -7,7 +7,8 @@ Example: python scripts/bench_nfx_mlx_memory.py --shape 64 4096 4096
 Each JSON row describes one fresh process. The first forward includes lazy
 decoding or limb creation. The second includes any layer-owned state retained
 after that forward. All sizes are MLX allocator bytes. Torch packing, process
-RSS, allocator caches and system-wide unified memory are outside this metric.
+RSS and system-wide unified memory are outside this metric. The allocator
+cache at output release is reported separately from the active peak.
 Metal has no native FP64 matmul. The dense FP64 comparator uses the MLX CPU
 stream on the same Apple silicon device.
 """
@@ -84,6 +85,7 @@ def measure(case: str, m: int, k: int, n: int) -> dict:
             "peak_bytes": peak,
             "additional_peak_bytes": peak - before,
             "active_after_output_release_bytes": mx.get_active_memory(),
+            "cache_after_output_release_bytes": mx.get_cache_memory(),
         }
     return result
 
