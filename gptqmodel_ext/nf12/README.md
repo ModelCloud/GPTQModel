@@ -15,6 +15,7 @@ the format specification below.
 NF12 (NyoomFloat12) was created by **Together AI** and introduced in
 *"NyoomFloat12: Accelerating LLM Inference via Lossless 12-bit Weight
 Compression"* by Liberman, Fang, Zhang, Dao, and Fu (Together AI, 2026).
+[NyoomFloat12 paper](https://www.alphaxiv.org/abs/2610.nyoomfloat12.pdf)
 
 The reference implementation and all CUDA kernels in this directory were
 written by **AlpinDale** (Alpin) at [dphnAI/nf12](https://github.com/dphnAI/nf12).
