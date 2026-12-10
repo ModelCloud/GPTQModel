@@ -404,7 +404,7 @@
   "status": "verbatim"
  },
  "gemma3n/configuration_gemma3n.py": {
-  "sha256": "91d787643588520b892069b4c2d84c634f62c18e25a17eb08197b6297bb0b0f8",
+  "sha256": "488a9aa0e03ded6762baac44ab02bdd3cead464087e1c1a8e184f09389d9b7b0",
   "status": "patched"
  },
  "gemma3n/feature_extraction_gemma3n.py": {
@@ -808,7 +808,7 @@
   "status": "verbatim"
  },
  "inkling/configuration_inkling.py": {
-  "sha256": "2c7c4f70dbd0e7a527afe46a7dbd5a5a9776a949d8ab6b645f9f9a6ff9f4a67b",
+  "sha256": "b49a3f7ba13c012b5dc8185c00795529fadecc863e9af634ccf634a5c23bdcee",
   "status": "patched"
  },
  "inkling/feature_extraction_inkling.py": {
@@ -1348,7 +1348,7 @@
   "status": "verbatim"
  },
  "qwen2_5_omni/configuration_qwen2_5_omni.py": {
-  "sha256": "5d37d4c97ac4ba3ea984bb1061365aee3056924a272085116371daef4b7b6fe0",
+  "sha256": "d7472b7d9a9343accb19e5c67fe51f66912b3ef09a44f6c8640110a112bbedf4",
   "status": "patched"
  },
  "qwen2_5_omni/processing_qwen2_5_omni.py": {
