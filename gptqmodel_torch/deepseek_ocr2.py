@@ -136,7 +136,7 @@ class _OcrVision(nn.Module):
 class StandaloneDeepseekOcr2(_ImageTokenDecoder):
     """Decode prepared OCR2 views with a packed grouped-query MoE language model."""
 
-    vision_options = frozenset({"pixel_values_local", "local_patches"})
+    vision_options = frozenset({"pixel_values_local", "num_local_patches"})
     tied_weights = False
 
     def __init__(self, config):

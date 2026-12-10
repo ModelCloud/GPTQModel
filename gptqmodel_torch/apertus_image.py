@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from .dimensions import StandaloneConfigBoundary
 from .model_config import _positive_int
 
 
@@ -105,7 +106,7 @@ class _ImageQuantizer(nn.Module):
         return torch.cat(tuple(scores), dim=1).reshape(batch, height, width)
 
 
-class ApertusImageTokenizer(nn.Module):
+class ApertusImageTokenizer(nn.Module, metaclass=StandaloneConfigBoundary):
     def __init__(self, config):
         super().__init__()
         config = {

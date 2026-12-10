@@ -44,7 +44,7 @@ class WavTokenizerEncoderOutput(ModelOutput):
 class WavTokenizerEncoder(nn.Module):
     def __init__(self, config: WavTokenizerConfig):
         super().__init__()
-        self.layers = wav_encoder_layers(config.to_dict())
+        self.layers = wav_encoder_layers(vars(config))
 
     def forward(self, hidden_states):
         return self.layers(hidden_states)

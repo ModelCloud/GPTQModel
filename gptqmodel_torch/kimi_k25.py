@@ -29,9 +29,9 @@ def _moonvit_config(vision):
         raise ValueError("Kimi K2.5 requires a vision configuration")
     config = dict(vision)
     config["layers_hidden"] = _positive_int(config.get("layers_hidden", 27), "vision_config.layers_hidden")
+    config["attention_heads"] = _positive_int(config.get("attention_heads", 16), "vision_config.attention_heads")
     for native, publisher, default in (
         ("hidden_size", "vt_hidden_size", 1152), ("intermediate_size", "vt_intermediate_size", 4304),
-        ("attention_heads", "vt_num_attention_heads", 16),
         ("pos_emb_height", "init_pos_emb_height", 64), ("pos_emb_width", "init_pos_emb_width", 64),
         ("pos_emb_time", "init_pos_emb_time", 4), ("patch_size", "patch_size", 14),
     ):

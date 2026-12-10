@@ -93,7 +93,7 @@ class _UnlimitedVisionEncoder(nn.Module):
 class StandaloneUnlimitedOcr(_ImageTokenDecoder):
     """Decode tokenized Unlimited-OCR prompts with prepared image views."""
 
-    vision_options = frozenset({"pixel_values_local", "local_patches", "patches_grid"})
+    vision_options = frozenset({"pixel_values_local", "num_local_patches", "patches_grid"})
     auxiliary_tensor_keys = (_PATCH_WEIGHT,)
     tied_weights = False
 
@@ -197,7 +197,7 @@ class StandaloneUnlimitedOcr(_ImageTokenDecoder):
         if input_ids.ndim != 2 or not input_ids.numel():
             raise ValueError("input_ids must have nonempty shape [batch, sequence]")
         local = vision_options.get("pixel_values_local")
-        counts, grids = self._view_groups(pixel_values, local, vision_options.get("local_patches"),
+        counts, grids = self._view_groups(pixel_values, local, vision_options.get("num_local_patches"),
                                           vision_options.get("patches_grid"))
         slots = input_ids == self.image_token_id
         global_side = self.image_size // self.patch_stride

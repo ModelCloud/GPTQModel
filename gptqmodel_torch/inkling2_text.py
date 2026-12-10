@@ -112,7 +112,7 @@ def _settings(source, *, looped):
         if not looped or not isinstance(loop, dict) or loop.get("is_varloop"):
             raise ValueError("Unsupported Inkling 2 loop configuration")
         for field, key in (("layer_index_start", "core_start"), ("layer_index_end", "core_end"),
-                           ("num_passes", "num_passes"), ("gate_rank", "gate_rank")):
+                           ("num_passes", "passes"), ("gate_rank", "gate_rank")):
             config["loop_" + field] = loop.get(key, config["loop_" + field])
         if "fused_message_queries" not in source:
             config["fused_message_queries"] = False

@@ -1,62 +1,27 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Translate checkpoint vocabulary and layer counts at standalone decoder boundaries."""
+"""Translate checkpoint geometry at standalone decoder boundaries."""
 
 # These fields describe model geometry. Quantizer, tokenizer and generation
 # metadata use separate schemas and do not pass through this translation.
 _MODEL_COUNTS = {
+    "num_" + name: name for name in (
+        "attention_heads", "attention_heads_per_layer", "buckets", "channels", "codebooks",
+        "conv_pos_embedding_groups", "conv_pos_embeddings", "dense_blocks", "dense_layers", "expert_group",
+        "expert_groups", "experts", "filters", "global_key_value_heads", "global_layers", "hash_layers",
+        "hashes", "image_with_embedding", "key_value_heads", "key_value_heads_per_layer",
+        "kv_heads_for_linear_attn", "kv_shared_layers", "layers_per_stack", "limited_groups",
+        "ln_in_parallel_attn", "local_experts", "loops", "lstm_layers", "mamba", "mel_bins",
+        "mem_blocks", "memory_tokens", "mtp_layers", "nextn_predict_layers", "passes", "patches",
+        "physical_layers", "pooling_positions", "position_embeddings", "query_groups_list", "res_blocks",
+        "residual_layers", "shared_experts", "sink_tokens", "visual_indicator_tokens",
+    )
+}
+_MODEL_COUNTS.update({
     "swa_num_attention_heads": "swa_attention_heads",
     "swa_num_key_value_heads": "swa_key_value_heads",
-    "num_attention_heads": "attention_heads",
-    "num_attention_heads_per_layer": "attention_heads_per_layer",
-    "num_buckets": "buckets",
-    "num_channels": "channels",
-    "num_codebooks": "codebooks",
-    "num_conv_pos_embedding_groups": "conv_pos_embedding_groups",
-    "num_conv_pos_embeddings": "conv_pos_embeddings",
-    "num_decoder_attention_heads": "decoder_attention_heads",
-    "num_decoder_layers": "decoder_layers",
-    "num_dense_blocks": "dense_blocks",
-    "num_dense_layers": "dense_layers",
-    "num_expert_group": "expert_group",
-    "num_expert_groups": "expert_groups",
-    "num_experts": "experts",
     "num_experts_per_tok": "experts_per_token",
-    "num_filters": "filters",
-    "num_global_key_value_heads": "global_key_value_heads",
-    "num_global_layers": "global_layers",
-    "num_hash_layers": "hash_layers",
-    "num_hashes": "hashes",
-    "num_image_with_embedding": "image_with_embedding",
-    "num_key_value_heads": "key_value_heads",
-    "num_key_value_heads_per_layer": "key_value_heads_per_layer",
-    "num_kv_heads_for_linear_attn": "kv_heads_for_linear_attn",
-    "num_kv_shared_layers": "kv_shared_layers",
-    "num_layers_per_stack": "layers_per_stack",
-    "num_limited_groups": "limited_groups",
-    "num_ln_in_parallel_attn": "ln_in_parallel_attn",
-    "num_local_experts": "local_experts",
-    "num_local_patches": "local_patches",
-    "num_loops": "loops",
-    "num_lstm_layers": "lstm_layers",
-    "num_mamba": "mamba",
-    "num_mel_bins": "mel_bins",
-    "num_mem_blocks": "mem_blocks",
-    "num_memory_tokens": "memory_tokens",
-    "num_mtp_layers": "mtp_layers",
-    "num_nextn_predict_layers": "nextn_predict_layers",
-    "num_physical_layers": "physical_layers",
-    "num_patches": "patches",
-    "num_pooling_positions": "pooling_positions",
-    "num_position_embeddings": "position_embeddings",
-    "num_query_groups_list": "query_groups_list",
-    "num_res_blocks": "res_blocks",
-    "num_residual_layers": "residual_layers",
-    "num_shared_experts": "shared_experts",
-    "num_sink_tokens": "sink_tokens",
-    "num_visual_indicator_tokens": "visual_indicator_tokens",
-}
-
+})
 
 _LAYER_FIELD = {
     **dict.fromkeys(("bloom", "codegen", "ctrl", "decision_transformer", "gpt2", "gpt-sw3", "gpt_bigcode", "gptj",
@@ -89,7 +54,7 @@ _SUBMODELS = frozenset({
     "decoder", "depth_config", "encoder", "encoder_config", "language_config",
     "legacy_vision_config", "llm_config", "projector_config", "sam_config",
     "text_config", "thinker_config", "vision_config", "visual_tokenizer_config",
-    "vit_config", "linear_attn_config", "vlm_config", "vq_config", "whisper_config",
+    "vit_config", "linear_attn_config", "loop_config", "vlm_config", "vq_config", "whisper_config",
 })
 
 
@@ -101,7 +66,7 @@ def _move(config, source, target):
         config[target] = value
 
 
-def _model_counts(result, family, section, source, checkpoint):
+def _model_counts(result, family, section, parent, source, checkpoint):
     fields = _MODEL_COUNTS.copy()
     if family in ("bloom", "codegen", "ctrl", "decision_transformer", "gpt2", "gpt-sw3", "gpt_bigcode",
                   "gptj", "moss", "openai-gpt", "telechat", "xlnet"):
@@ -114,15 +79,24 @@ def _model_counts(result, family, section, source, checkpoint):
         fields["num_heads"] = "heads"
     elif section in ("vision_config", "legacy_vision_config", "linear_attn_config") or family in ("gpt_neo", "gpt_pangu"):
         fields["num_heads"] = "attention_heads"
+        # Many vision families publish the standard num_attention_heads field;
+        # only the windowed transformer towers use the shorter checkpoint name.
+        if checkpoint and section == "vision_config" and parent not in _DEPTH_VISION:
+            fields["num_attention_heads"] = fields.pop("num_heads")
+            if source is not None and "num_heads" in source:
+                fields["num_heads"] = "attention_heads"
+    if section == "vision_config" and parent in ("kimi_k25", "kimi_k3"):
+        fields["vt_num_attention_heads"] = "attention_heads"
+    if section == "audio_config":
+        fields["num_blocks"] = "blocks"
     if section == "linear_attn_config":
         fields["num_kv_heads"] = "key_value_heads"
-    if isinstance(family, str) and family.lower() in ("falcon", "refinedweb", "refinedwebmodel"):
+    if family in ("falcon", "RefinedWeb", "RefinedWebModel", "refinedweb", "refinedwebmodel"):
         fields["num_kv_heads"] = "configured_key_value_heads"
     if family in ("kimi_k3", "kimi_linear"):
         fields["num_experts_per_token"] = "experts_per_token"
-    if family != "prophetnet":
-        fields.pop("num_decoder_layers")
-        fields.pop("num_decoder_attention_heads")
+    if family == "prophetnet":
+        fields.update(num_decoder_layers="decoder_layers", num_decoder_attention_heads="decoder_attention_heads")
     if checkpoint:
         spellings = {value: key for key, value in fields.items()}
         if source is not None:
@@ -136,7 +110,7 @@ def _model_counts(result, family, section, source, checkpoint):
             _move(result, key, name)
 
 
-def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, section_name=None):
+def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, section_name=None, parent=None):
     result = config.copy()
     family = family or config.get("model_type")
     layer_field = layer_field or _LAYER_FIELD.get(family, "num_hidden_layers")
@@ -179,12 +153,12 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             result.pop("vocab_size", None)
         _move(result, vocab_field, "vocab")
         _move(result, "vocab_size", "vocab")
-    _model_counts(result, family, section_name, source, checkpoint)
+    _model_counts(result, family, section_name, parent, source, checkpoint)
     if isinstance(result.get("per_layer_config"), dict):
         declarations = {}
         for layer, overrides in result["per_layer_config"].items():
             values = overrides.copy()
-            _model_counts(values, family, section_name, None, checkpoint)
+            _model_counts(values, family, section_name, parent, None, checkpoint)
             declarations[layer] = values
         result["per_layer_config"] = declarations
     if family == "openvla" and "vision_backbone_kwargs" in result:
@@ -212,7 +186,7 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             elif key == "thinker_config":
                 child_family = result[key].get("model_type", family)
             result[key] = _dimensions(
-                result[key], checkpoint, section if isinstance(section, dict) else None, child_family, child_layer_field, key,
+                result[key], checkpoint, section if isinstance(section, dict) else None, child_family, child_layer_field, key, family,
             )
     return result
 

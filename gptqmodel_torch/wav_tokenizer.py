@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from .dimensions import StandaloneConfigBoundary
 from .model_config import _positive_int
 
 
@@ -93,7 +94,7 @@ class _WavCodebook(nn.Module):
         return wav_code_indices(x.transpose(1, 2), self.embed)
 
 
-class WavTokenizerEncoder(nn.Module):
+class WavTokenizerEncoder(nn.Module, metaclass=StandaloneConfigBoundary):
     def __init__(self, config):
         super().__init__()
         config = {
