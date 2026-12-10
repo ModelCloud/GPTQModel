@@ -15,11 +15,15 @@
 # limitations under the License.
 
 import os
+from dataclasses import dataclass
 from typing import Union
 
 from transformers.utils import logging
 
+from gptqmodel_torch.config_group import FlatConfigGroup
+
 from ..configuration import ModelingConfig
+from ..configuration_group import GroupedConfigMixin
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.whisper.configuration_whisper import WhisperConfig
@@ -60,7 +64,24 @@ class MiniCPMVSliceConfig(ModelingConfig):
         return cls.from_dict(config_dict, **kwargs)
 
 
-class MiniCPMTTSConfig(ModelingConfig):
+@dataclass
+class StreamingAudioWindowConfig(FlatConfigGroup):
+    """Audio frame history and text priming positions for the 4.5 TTS tower."""
+
+    frames: int = 300
+    frame_rate: int = 50
+    initial_text_tokens: int = 10
+
+    wire_fields = {
+        "streaming_sliding_window_audio_window_size": "frames",
+        "streaming_sliding_window_audio_frame_rate": "frame_rate",
+        "streaming_sliding_window_audio_init_text_length": "initial_text_tokens",
+    }
+
+
+class MiniCPMTTSConfig(GroupedConfigMixin, ModelingConfig):
+    StreamingAudioWindowConfig = StreamingAudioWindowConfig
+    config_groups = {"streaming_audio_window": StreamingAudioWindowConfig}
     model_type = "minicpmtts"
 
     def __init__(
@@ -106,9 +127,9 @@ class MiniCPMTTSConfig(ModelingConfig):
         streaming_sliding_window_average_speed: int = 5,
         streaming_sliding_window_fast_speed: int = 7,
         streaming_sliding_window_slow_speed: int = 3,
-        streaming_sliding_window_audio_frame_rate: int = 50,
-        streaming_sliding_window_audio_init_text_length: int = 10,
-        streaming_sliding_window_audio_window_size: int = 300,
+        streaming_sliding_window_audio_frame_rate: int = StreamingAudioWindowConfig.frame_rate,
+        streaming_sliding_window_audio_init_text_length: int = StreamingAudioWindowConfig.initial_text_tokens,
+        streaming_sliding_window_audio_window_size: int = StreamingAudioWindowConfig.frames,
         normalize_projected_hidden: bool = False,
         interleaved: bool = False,
         attention_type: str = "sliding_recompute",
