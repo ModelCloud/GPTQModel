@@ -423,6 +423,21 @@ Pass the same prepared media fields to `processor_inputs` for continuous dispatc
 
 Conversion preserves `model.time_series.*`, `mtp.*`, and `time_series_forecaster.*` at their original names and dtypes. Time-series inputs, the 397B numeric forecasting head, and MTP speculative decoding remain outside the causal text and visual route.
 
+## Raon1-Mini text
+
+The `raon1_mini` route converts the published final and preview MXFP8 checkpoints, or dense Raon1-Mini weights, to AWQ GEMM or GPTQ v2. Use `group_size=32` for the released projection widths. Sequential GPTQ also accepts unpadded token ID calibration rows. Conversion packs the attention and expert projections while preserving the residual-stream selectors, router, steering vectors, and the embedding and output head. [Final MXFP8 release](https://huggingface.co/KRAFTON/Raon-1-mini/tree/cbb5887d8e04eb8f24b587f23e4947abb8f9bb9c) · [Preview MXFP8 release](https://huggingface.co/KRAFTON/Raon-1-mini-preview/tree/1397fd82fa2a526f3a7150c3728f72944c4e4269)
+
+Pass token IDs to `load_checkpoint` inference or continuous dispatch. MLA layers store KV in the pager and RDA layers store their convolution window and recurrent state with each request. The final checkpoint uses its configured default reasoning effort. Supply `reasoning_effort` per direct sequence or when creating a dispatcher. Each dispatcher shares radix prefixes within its configured effort.
+
+```mermaid
+flowchart LR
+    A[Token IDs] --> B[Raon residual streams]
+    B --> C[MLA layers and paged KV]
+    B --> D[RDA layers and recurrent state]
+    C --> E[SiTU experts and output logits]
+    D --> E
+```
+
 ## Decode Mage-VL text, images and video
 
 The `mage_vl` route accepts prepared media and uses the released Qwen3 decoder's one-dimensional text positions. `quantize_checkpoint` supports weight-only AWQ GEMM and GPTQ v2, plus activation-calibrated GPTQ v2 for text and prepared media. It packs 252 language projections and keeps the vision tower and patch merger in floating point. The two published model shards contain 696 tensors. The tensor name and shape SHA-256 is `a3479df8cd696075b9d1b24efeaf20cb569c0770f46425b4170c9debca7c9533`. [Pinned Mage-VL release](https://huggingface.co/microsoft/Mage-VL/tree/d88b153285f1633a61b2f693c59c8576693af185)

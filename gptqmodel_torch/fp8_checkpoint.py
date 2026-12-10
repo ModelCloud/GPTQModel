@@ -102,6 +102,8 @@ class _FP8Weight:
 
     def _read_scale(self, **kwargs):
         scale = self.scale.load(**kwargs)
+        if scale.dtype == torch.uint8:
+            scale = scale.view(torch.float8_e8m0fnu).float()
         if not torch.isfinite(scale).all() or (scale < 0).any():
             raise ValueError(f"{self.name}: expected finite nonnegative FP8 dequantization scales")
         return scale
@@ -112,6 +114,15 @@ def dequantize_block_fp8_index(index, projections, block, *, row_segments=None, 
     return _dequantize_fp8_index(
         index, projections, block, "_scale_inv", torch.float32, row_segments=row_segments, row_orders=row_orders,
     )
+
+
+def dequantize_mxfp8_index(index, projections, *, suffix="_scale_inv"):
+    """Pair E4M3FN matrices with serialized E8M0 scales for one-by-32 weight blocks."""
+    for name in sorted(projections):
+        ref = index.refs.get(name)
+        if ref is None or ref.dtype != torch.float8_e4m3fn:
+            raise ValueError(f"{name}: expected an MXFP8 matrix")
+    return _dequantize_fp8_index(index, projections, (1, 32), suffix, torch.uint8)
 
 
 def dequantize_channel_fp8_index(index, projections):

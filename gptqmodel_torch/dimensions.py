@@ -100,7 +100,7 @@ def _model_counts(result, family, section, parent, source, checkpoint):
         fields["num_kv_heads"] = "key_value_heads"
     if family in ("falcon", "RefinedWeb", "RefinedWebModel", "refinedweb", "refinedwebmodel"):
         fields["num_kv_heads"] = "configured_key_value_heads"
-    if family in ("kimi_k3", "kimi_linear"):
+    if family in ("kimi_k3", "kimi_linear", "raon1_mini"):
         fields["num_experts_per_token"] = "experts_per_token"
     if family == "prophetnet":
         fields.update(num_decoder_layers="decoder_layers", num_decoder_attention_heads="decoder_attention_heads")

@@ -820,6 +820,7 @@ _DECODERS = {
     "kimi_k25": (".kimi_k25", "StandaloneKimiK25"),
     "kimi_linear": (".kimi_linear", "StandaloneKimiLinear"),
     "kimi_k3": (".kimi_k3", "StandaloneKimiK3"),
+    "raon1_mini": (".raon1_mini", "StandaloneRaon1Mini"),
     "laguna": (".laguna", "StandaloneLaguna"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "ctrl": (".classic_gpt", "StandaloneCTRL"),

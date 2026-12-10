@@ -11,11 +11,14 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from gptqmodel_torch.raon1_mini_config import (
+    RELEASED_MLA_LAYERS,
+    RELEASED_RDA_LAYERS,
+    is_raon_moe_layer,
+    validate_mxfp8_source,
+)
+
 from ..configuration import ModelingConfig
-
-
-_RELEASED_RDA_LAYERS = [1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 18, 19, 21, 22, 23]
-_RELEASED_MLA_LAYERS = [4, 8, 12, 16, 20, 24, 25]
 
 
 class Raon1MiniConfig(ModelingConfig):
@@ -82,10 +85,7 @@ class Raon1MiniConfig(ModelingConfig):
                 raise ValueError("Conflicting Raon MXFP8 storage metadata.")
             compressed = kwargs.pop("quantization_config")
         if compressed is not None:
-            if compressed.get("quant_method") != "mxfp8" or compressed.get("weight_block_size") != [1, 32]:
-                raise ValueError("Raon routed MXFP8 storage requires weight_block_size=[1, 32].")
-            if compressed.get("activation_scheme", "dynamic") != "dynamic" or compressed.get("dequantize", False):
-                raise ValueError("Raon keeps MXFP8 storage; load-time dequantization is not supported.")
+            validate_mxfp8_source(compressed)
             if hidden_size % 32 or moe_intermediate_size % 32:
                 raise ValueError("Raon MXFP8 projection widths must be divisible by 32.")
         self.raon_mxfp8_config = compressed
@@ -135,8 +135,8 @@ class Raon1MiniConfig(ModelingConfig):
                 "conv_kernel_size": 4,
                 "full_rank_gate": True,
                 "gate_lower_bound": -5.0,
-                "rda_layers": list(_RELEASED_RDA_LAYERS),
-                "mla_layers": list(_RELEASED_MLA_LAYERS),
+                "rda_layers": list(RELEASED_RDA_LAYERS),
+                "mla_layers": list(RELEASED_MLA_LAYERS),
             }
         self.rda_config = dict(rda_config)
         rda = self.rda_config.get("rda_layers", [])
@@ -162,7 +162,7 @@ class Raon1MiniConfig(ModelingConfig):
     # ---- derived views -------------------------------------------------------------------
     @property
     def rda_num_heads(self) -> int:
-        return int(self.rda_config.get("num_heads", self.num_attention_heads))
+        return int(self.rda_config.get("num_heads", self.attention_heads))
 
     @property
     def rda_head_dim(self) -> int:
@@ -182,9 +182,7 @@ class Raon1MiniConfig(ModelingConfig):
 
     def is_moe_layer(self, layer_idx: int) -> bool:
         """0-based layer index -> True when the MLP is the routed MoE block."""
-        if not self.num_experts:
-            return False
-        return layer_idx >= self.first_k_dense_replace and layer_idx % self.moe_layer_freq == 0
+        return is_raon_moe_layer(layer_idx, self.experts, self.first_k_dense_replace, self.moe_layer_freq)
 
     @property
     def layer_types(self) -> list[str]:
