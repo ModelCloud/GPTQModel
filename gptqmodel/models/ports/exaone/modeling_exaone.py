@@ -26,6 +26,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as expand_grouped_kv
 from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
@@ -80,10 +81,7 @@ class ExaoneRMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(hidden_size))
 
     def forward(self, hidden_states):
-        dtype = hidden_states.dtype
-        hidden_states = hidden_states.float()
-        variance = hidden_states.pow(2).mean(-1, keepdim=True)
-        return self.weight * (hidden_states * torch.rsqrt(variance + self.eps)).to(dtype)
+        return self.weight * rms_norm(hidden_states, self.eps)
 
 
 def apply_rotary_pos_emb(q, k, cos, sin):
