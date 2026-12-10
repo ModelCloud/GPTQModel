@@ -43,10 +43,12 @@ DEFAULT_SHAPES = (
 def bench(fn, warmup: int, iters: int) -> float:
     for _ in range(warmup):
         mx.eval(fn())
-    start = time.perf_counter()
+    best = float("inf")
     for _ in range(iters):
+        start = time.perf_counter()
         mx.eval(fn())
-    return (time.perf_counter() - start) / iters
+        best = min(best, time.perf_counter() - start)
+    return best
 
 
 def tflops(m: int, n: int, k: int, seconds: float) -> float:
@@ -66,7 +68,8 @@ def bytes_nf28(m: int, n: int, k: int) -> float:
 
 
 def bytes_nf57_exact(m: int, n: int, k: int) -> float:
-    return (n * k + m * k) * 12.0 + m * n * 8.0
+    # 2-limb exact path: 2 fp32 limbs per value.
+    return (n * k + m * k) * 8.0 + m * n * 8.0
 
 
 def bytes_nf57_fast(m: int, n: int, k: int) -> float:
@@ -96,6 +99,12 @@ def main() -> None:
     tf32 = os.environ.get("MLX_ENABLE_TF32", "unset")
     print(f"# MLX_ENABLE_TF32={tf32}  device={mx.default_device()}")
 
+    # Ramp the GPU clock before timing so the first measured path is not
+    # penalised relative to later ones.
+    warm = mx.random.normal((2048, 2048)).astype(mx.float32)
+    for _ in range(20):
+        mx.eval(warm @ warm.T)
+
     nf28_rows = []
     nf57_rows = []
     for m, k, n in shapes:
@@ -110,6 +119,10 @@ def main() -> None:
         b28 = mx.array(w32.numpy())
         t28 = bench(lambda: l28(a28), args.warmup, args.iters)
         t_metal32 = bench(lambda: a28 @ b28.T + b32.numpy(), args.warmup, args.iters)
+        # Second round after the native measurement so both see the same
+        # (warmed) GPU clock state; keep the best of the two.
+        t28 = min(t28, bench(lambda: l28(a28), args.warmup, args.iters))
+        t_metal32 = min(t_metal32, bench(lambda: a28 @ b28.T + b32.numpy(), args.warmup, args.iters))
         y28 = np.array(l28(a28))
         y_metal32 = np.array(a28 @ b28.T + b32.numpy())
         nf28_rows.append(
