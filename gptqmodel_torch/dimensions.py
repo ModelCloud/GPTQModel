@@ -14,7 +14,7 @@ from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
 from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
-from .reformer_config import AxialPositionConfig
+from .reformer_config import REFORMER_CONFIG_GROUPS
 
 
 _DELTA_NET_FAMILIES = {
@@ -206,7 +206,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     if family == "nanbeige":
         NgramEmbeddingConfig.translate(result, "ngram_embedding", checkpoint=checkpoint, source=source)
     if family == "reformer":
-        AxialPositionConfig.translate(result, "axial_position", checkpoint=checkpoint, source=source)
+        for name, group in REFORMER_CONFIG_GROUPS.items():
+            group.translate(result, name, checkpoint=checkpoint, source=source)
     if family == "deepseek_v41_text":
         CandidateSelectionConfig.translate(result, "candidate_selection", checkpoint=checkpoint, source=source)
         DSparkConfig.translate(result, "dspark", checkpoint=checkpoint, source=source)
