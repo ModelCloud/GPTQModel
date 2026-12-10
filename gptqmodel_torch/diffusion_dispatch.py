@@ -336,7 +336,10 @@ def _nemotron_blocks(model, ids, budget, eos, options, page_size):
         # The native sampler requires a whole number of blocks. Choose a divisor
         # of the requested budget when the caller did not specify a width.
         from math import gcd
-        opts["block_length"] = gcd(budget, model.config.block_size)
+        opts["block_length"] = gcd(budget, _config_value(model.config, "block_size", 32))
+    if isinstance(model.config, dict):
+        yield from model._generate_blocks(ids, max_new_tokens=budget, page_size=page_size, eos_token_ids=eos, **opts)
+        return
     if len(eos) == 1:
         opts["eos_token_id"] = next(iter(eos))
     cache = BlockDiffusionCache(model.config, ids.size(1) + budget, page_size, full_cache=True)
@@ -433,7 +436,7 @@ class DiffusionDispatch:
         budget = index(max_new_tokens)
         eos = frozenset(map(index, eos_token_ids))
         if self.family == "nemotron_labs_diffusion" and not eos:
-            configured = self.options.get("eos_token_id", self.model.config.eos_token_id)
+            configured = self.options.get("eos_token_id", _config_value(self.model.config, "eos_token_id"))
             if configured is not None:
                 eos = frozenset([configured] if isinstance(configured, int) else configured)
         if not tokens or budget < 1:

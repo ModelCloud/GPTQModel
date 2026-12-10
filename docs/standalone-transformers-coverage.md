@@ -48,7 +48,25 @@ flowchart LR
     E -->|More tokens requested| B
 ```
 
-This route still needs standalone raw-image preprocessing and activation-calibrated packing. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
+For sequential GPTQ, pass unpadded token-ID rows as `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"`. Calibration replays the causal encoder with its mixed attention windows and observed expert routes. The decoder shares those packed projections, and its self-conditioning MLP stays in floating point. Prepared-image calibration, activation-based AWQ scaling, and raw-image preprocessing remain open. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
+
+## Nemotron-Labs Diffusion text
+
+The standalone `nemotron_labs_diffusion` route converts Base and Instruct text checkpoints at 3B, 8B and 14B to weight-only INT4 AWQ GEMM or GPTQ v2. Conversion keeps the checkpoint's `encoder` and `diffusion_head` weight names and copies the published tokenizer assets. The 3B-Base and 8B-Base checkpoints use a shortened 4096-position rotary configuration. The same runtime accepts the extended-context releases. [Publisher model family](https://huggingface.co/collections/nvidia/nemotron-labs-diffusion) · [Pinned 3B-Base release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-3B-Base/tree/4bd78816ba988ca8b71b8f432b00b682572b236c)
+
+Use `model.ar_generate(input_ids, max_new_tokens=32)` for causal generation or `model.generate(input_ids, max_new_tokens=32, block_length=8)` for block refinement. Both return the prompt and generated IDs together with the number of model evaluations reported by the sampler. The block sampler supports causal or bidirectional prompt context, confidence-based unmasking and optional thinking budgets. For continuous diffusion use `model.continuous_dispatch()` and submit token IDs with a per-request budget.
+
+```mermaid
+flowchart LR
+    A[Prompt] --> B[Prefill committed KV]
+    B --> C[Refine masked block]
+    C -->|Draft remains| C
+    C --> D[Commit accepted block]
+    D --> E[Emit tokens]
+    D --> B
+```
+
+Each draft reads the request's paged prefix cache and supplies temporary KV for its current block. Only finalized tokens extend the cache. Cross-request radix reuse, the optional self-speculation adapter, and the Pixtral vision-language checkpoint remain outside this text route.
 
 ## Dream v0
 
@@ -315,7 +333,25 @@ Pass normalized image tiles and sampled video frames in one `pixel_values` tenso
 
 Sequential GPTQ accepts unpadded token ID sequences and mappings containing `input_ids` and prepared `pixel_values`. A supplied `attention_mask` must contain all ones. The calibration path captures projected media before replaying the dense and routed layers. Raw media preprocessing remains separate.
 
-Intern-S1-Pro and Intern-S2 Preview are separate architectures. The Preview checkpoints contain a time-series encoder, hybrid text decoder and draft prediction head, and the 397B release also contains a time-series forecaster. Those checkpoints require a separate standalone route. [Intern-S1-Pro](https://huggingface.co/internlm/Intern-S1-Pro/tree/054ef1ef4bb7eaf0543502954e34dfb082f4fad9) · [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
+Intern-S1-Pro uses the separate `interns1_pro` checkpoint format. [Intern-S1-Pro](https://huggingface.co/internlm/Intern-S1-Pro/tree/054ef1ef4bb7eaf0543502954e34dfb082f4fad9)
+
+## Intern-S2 Preview 35B and 397B
+
+The `intern_s2_preview` route runs text and prepared image and video generation through the shared Qwen3.5-MoE decoder and vision tower. Weight-only AWQ GEMM and GPTQ v2 support the two BF16 releases. The 35B checkpoint uses fused expert banks and the 397B checkpoint stores separate projections. Their normalized causal inventories contain 31,666 and 93,411 tensors, with 30,970 and 92,535 packed projections respectively. [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
+
+Pass `input_ids`, optional `attention_mask`, and paired `pixel_values` and `image_grid_thw` or `pixel_values_videos` and `video_grid_thw`. The decoder identifies image and video slots from the token IDs. For video, keep the publisher's prompt layout. Each temporal patch has a text timestamp, a vision-start token, its spatially merged video tokens, and a vision-end token. The timestamp is the midpoint of the first and last sampled frame in the patch and uses one decimal place. For example, frame indices `[1, 7, 10]` at 5 FPS produce `<0.8 seconds>` and `<2.0 seconds>` with temporal patch size 2 and the last frame repeated. Each timestamped video patch starts its own temporal rotary coordinate.
+
+Pass the same prepared media fields to `processor_inputs` for continuous dispatch. Media coordinates and recurrent state stay with the request. Text-only requests can share radix pages. Sequential GPTQ accepts unpadded token ID rows and mappings containing the same prepared input fields.
+
+Conversion preserves `model.time_series.*`, `mtp.*`, and `time_series_forecaster.*` at their original names and dtypes. Time-series inputs, the 397B numeric forecasting head, and MTP speculative decoding remain outside the causal text and visual route.
+
+## Decode Mage-VL text, images and video
+
+The `mage_vl` route accepts prepared media and uses the released Qwen3 decoder's one-dimensional text positions. `quantize_checkpoint` supports weight-only AWQ GEMM and GPTQ v2, plus activation-calibrated GPTQ v2 for text and prepared media. It packs 252 language projections and keeps the vision tower and patch merger in floating point. The two published model shards contain 696 tensors. The tensor name and shape SHA-256 is `a3479df8cd696075b9d1b24efeaf20cb569c0770f46425b4170c9debca7c9533`. [Pinned Mage-VL release](https://huggingface.co/microsoft/Mage-VL/tree/d88b153285f1633a61b2f693c59c8576693af185)
+
+Pass the native processor's flat `pixel_values`, `image_grid_thw`, and per-patch `patch_positions` to the model or in `processor_inputs` for continuous dispatch. Native video uses the same image fields with frame patches in prompt order. The direct video form uses `pixel_values_videos`, `video_grid_thw`, `patch_positions`, and video placeholders. The vision tower attends independently within each temporal window. Media requests use private KV pages, and text-only requests can reuse radix prefixes.
+
+GPTQ calibration accepts unpadded token IDs and mappings with those prepared media tensors. Conversion copies the processor and tokenizer assets and the optional `streammind_gate.safetensors` file. Raw media preparation, neural-codec processing, and StreamMind gate execution are outside this standalone route.
 
 ## Decode original InternVL chat checkpoints
 
@@ -901,6 +937,33 @@ flowchart TD
 ```
 
 Raw media preprocessing remains in the integrated processor. MiniCPM-V 4.6 has its own checkpoint and media layout.
+
+## Agnes 3.0 Flash Preview
+
+The `agnes` route converts the published BF16 safetensors to INT4 AWQ GEMM or GPTQ v2. The weight index includes the publisher’s `model-parallel-ffn.safetensors` shard. Conversion packs both SwiGLU branches in each layer and keeps the vision tower, recurrent controls, language head, and MTP weights floating point. Sequential GPTQ accepts unpadded text tokens and unpadded prepared image or video requests.
+
+Pass prepared pixels, `image_grid_thw` or `video_grid_thw`, and `mm_token_type_ids` through `processor_inputs` for continuous dispatch. Global attention uses paged KV. Each active request owns its delta-rule and causal-convolution state. Text prompts can reuse radix prefixes. Visual prompts use request-private state and the visual rotary coordinates continue across cached text or new visual chunks. The integrated path handles raw media preparation. The standalone decoder generates tokens without the optional MTP head.
+
+| Operation | Integrated path | Standalone path |
+| --- | --- | --- |
+| Checkpoint loading | `AgnesQModel` loads the indexed checkpoint | `quantize_checkpoint` reads the same shard index and retains the auxiliary MTP tensors |
+| Prefill | `AgnesForConditionalGeneration` embeds patches and creates an `AgnesDynamicCache` | `StandaloneAgnes` reuses the Qwen3.5 vision tower, spatial rotary positions, and request cache |
+| Delta and global layers | `AgnesDecoderLayer` passes state through Transformers caches | The shared hybrid layer maintains the recurrent state and global KV through the native dispatcher |
+
+```mermaid
+flowchart LR
+    A[Published safetensors and index] --> B[quantize_checkpoint]
+    B --> C[Packed Agnes decoder]
+    D[Prepared image or video] --> E[Qwen3VisionTower]
+    E --> F[StandaloneAgnes]
+    G[Text tokens] --> F
+    F --> C
+    C --> H[GatedDeltaNet and recurrent state]
+    C --> I[Global attention and paged KV]
+    C --> J[Main and parallel SwiGLU]
+```
+
+The release contains 1,521 BF16 tensors across 20 indexed files. The runtime owns 1,506 tensors, including 666 packable projections and all 216 parallel FFN weights. The other 15 entries belong to MTP. The checkpoint name, dtype, and shape SHA-256 is `e0317574de4a4fa57b6e3ef6f98b62bf3729b5e4dbce696b4c08183f7d26f0a6`. [Pinned Agnes-AI release](https://huggingface.co/Agnes-AI/Agnes-3.0-Flash/tree/891ce4f9ffb89b22888aa7fcc2bb2f3618867684)
 
 ## Molmo3
 

@@ -235,7 +235,12 @@ batches decode the inner weight and use MLX's matrix multiply instead: that is
 the inner weight in one call, and larger layers decode 2048 output rows at a
 time. The signed Walsh-Hadamard input rotation is a separate Metal kernel; the
 small odd rotation factor is contracted explicitly in FP32 so it stays
-bit-comparable to the Torch path.
+bit-comparable to the Torch path. That kernel gives one lane to each element
+and runs the first five butterflies as `simd_shuffle_xor` in registers; the
+wider strides ping-pong through two threadgroup buffers with one barrier each
+instead of two. A 2048x4096 rotation drops from 0.47 to 0.32 ms and a 512x4096
+one from 0.27 to 0.23 ms, bit-identically. The same kernel serves the SealKV
+replay and the TurboQuant cache.
 
 ### Tetra and CPTC linear dispatch
 
