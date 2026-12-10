@@ -20,26 +20,26 @@ from gptqmodel.models.ports.phi4.modeling_phi4 import Phi4MMForCausalLM
 from tests.test_phi4_local_port import _config, _model
 
 
-PROJECTIONS = ("self_attn.qkv_proj", "self_attn.o_proj", "mlp.gate_up_proj", "mlp.down_proj")
+PROJECTIONS = ("self_attn.qkv", "self_attn.out", "mlp.gate_up_proj", "mlp.down")
 NORMS = ("input_layernorm", "post_attention_layernorm")
 ADAPTERS = tuple(f"{p}.lora_{ab}.{mode}" for p in PROJECTIONS for ab in ("A", "B") for mode in ("vision", "speech"))
 EXPECTED_PLAN = {
     "prefix": "model.layers",
     "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.qkv_proj.base_layer"],
-        ["self_attn.qkv_proj.lora_A.vision:!", "self_attn.qkv_proj.lora_A.speech:!"],
-        ["self_attn.qkv_proj.lora_B.vision:!", "self_attn.qkv_proj.lora_B.speech:!"],
-        ["self_attn.o_proj.base_layer"],
-        ["self_attn.o_proj.lora_A.vision:!", "self_attn.o_proj.lora_A.speech:!"],
-        ["self_attn.o_proj.lora_B.vision:!", "self_attn.o_proj.lora_B.speech:!"],
+        ["self_attn.qkv.base_layer"],
+        ["self_attn.qkv.lora_A.vision:!", "self_attn.qkv.lora_A.speech:!"],
+        ["self_attn.qkv.lora_B.vision:!", "self_attn.qkv.lora_B.speech:!"],
+        ["self_attn.out.base_layer"],
+        ["self_attn.out.lora_A.vision:!", "self_attn.out.lora_A.speech:!"],
+        ["self_attn.out.lora_B.vision:!", "self_attn.out.lora_B.speech:!"],
         ["post_attention_layernorm:!"],
         ["mlp.gate_up_proj.base_layer"],
         ["mlp.gate_up_proj.lora_A.vision:!", "mlp.gate_up_proj.lora_A.speech:!"],
         ["mlp.gate_up_proj.lora_B.vision:!", "mlp.gate_up_proj.lora_B.speech:!"],
-        ["mlp.down_proj.base_layer"],
-        ["mlp.down_proj.lora_A.vision:!", "mlp.down_proj.lora_A.speech:!"],
-        ["mlp.down_proj.lora_B.vision:!", "mlp.down_proj.lora_B.speech:!"],
+        ["mlp.down.base_layer"],
+        ["mlp.down.lora_A.vision:!", "mlp.down.lora_A.speech:!"],
+        ["mlp.down.lora_B.vision:!", "mlp.down.lora_B.speech:!"],
     ],
 }
 
@@ -89,10 +89,10 @@ def test_awq_norm_folds_compensate_modality_loras(mode):
         checked = assert_awq_folds_neutral(Phi4MMGPTQ, model, layer, forward)
         # Each norm folds into the base projection and both input-side adapters
         # of that projection; the previous projection's adapters are not
-        # consumers. Fused qkv/gate_up outputs cannot feed o_proj/down_proj.
+        # consumers. Fused qkv/gate_up outputs cannot feed out/down.
         assert checked == [
-            ("input_layernorm", ["self_attn.qkv_proj.base_layer"],
-             ["self_attn.qkv_proj.lora_A.vision", "self_attn.qkv_proj.lora_A.speech"]),
+            ("input_layernorm", ["self_attn.qkv.base_layer"],
+             ["self_attn.qkv.lora_A.vision", "self_attn.qkv.lora_A.speech"]),
             ("post_attention_layernorm", ["mlp.gate_up_proj.base_layer"],
              ["mlp.gate_up_proj.lora_A.vision", "mlp.gate_up_proj.lora_A.speech"]),
         ]
@@ -103,6 +103,28 @@ def test_awq_norm_folds_compensate_modality_loras(mode):
 RELEASED_HEADER_SHA256 = "a614e91b7668889a00fc95ba7969b5dfc28fd8d87ee855ec8543e63d1680d4f1"
 
 
+def _released_key(name):
+    """Map a canonical runtime key to the released Phi-4-multimodal spelling."""
+    name = name.replace("model.token_embedding.", "model.embed_tokens.")
+    if name.startswith("model.layers."):
+        return (
+            name.replace(".self_attn.qkv.", ".self_attn.qkv_proj.")
+            .replace(".self_attn.out.", ".self_attn.o_proj.")
+            .replace(".mlp.down.", ".mlp.down_proj.")
+        )
+    if ".audio_embed." in name:
+        for leaf in ("q", "k", "v", "out"):
+            name = name.replace(f".self_attn.{leaf}.", f".self_attn.linear_{leaf}.")
+        return name
+    for leaf in ("q", "k", "v", "out"):
+        name = name.replace(f".self_attn.{leaf}.", f".self_attn.{leaf}_proj.")
+    return (
+        name.replace(".img_processor.post_attention_layernorm.", ".img_processor.post_layernorm.")
+        .replace(".input_layernorm.", ".layer_norm1.")
+        .replace(".post_attention_layernorm.", ".layer_norm2.")
+    )
+
+
 def test_complete_pinned_released_tensor_header_inventory():
     released = json.loads((Path(__file__).parents[1] / "fixtures/ports/phi4/released_config.json").read_text())
     config = Phi4MMConfig(**released["config"])
@@ -111,10 +133,14 @@ def test_complete_pinned_released_tensor_header_inventory():
     assert config._attn_implementation == "sdpa"
     with torch.device("meta"):
         model = Phi4MMForCausalLM(config)
-    inventory = sorted((key, list(value.shape)) for key, value in model.state_dict().items() if key != "lm_head.weight")
+    inventory = sorted(
+        (_released_key(key), list(value.shape))
+        for key, value in model.state_dict().items()
+        if key != "lm_head.weight"
+    )
     assert len(inventory) == 2047
     assert hashlib.sha256(json.dumps(inventory).encode()).hexdigest() == RELEASED_HEADER_SHA256
-    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert model.lm_head.weight is model.model.token_embedding.weight
 
 
 def test_explicit_attention_implementation_still_wins_over_the_released_hint():

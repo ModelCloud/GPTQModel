@@ -27,7 +27,24 @@ from ..._const import DEVICE, normalize_device
 from .layers import V41MarlinLinear, V41NativeMXLinear, V41PackedLinear
 
 
+_VISION_RENAMES = (
+    (".attn.wqkv.", ".attn.qkv."),
+    (".attn.wo.", ".attn.out."),
+    (".mlp.w1.", ".mlp.gate_up."),
+    (".mlp.w2.", ".mlp.down."),
+    (".norm1.", ".input_layernorm."),
+    (".norm2.", ".post_attention_layernorm."),
+)
+
+
 def _runtime_key(name):
+    if name.startswith("vision."):
+        if name == "vision.norm.weight":
+            return "vision.final_layernorm.weight"
+        for published, canonical in _VISION_RENAMES:
+            if published in name:
+                return name.replace(published, canonical)
+        return name
     if name.startswith(("layers.", "mtp.")):
         layer, index, leaf = name.split(".", 2)
         for branch in ("attn", "ffn"):

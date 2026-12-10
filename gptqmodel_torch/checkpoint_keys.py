@@ -152,6 +152,20 @@ def canonicalize_moe_router(name):
     return name
 
 
+def canonicalize_checkpoint_key(name):
+    """Map one published checkpoint key onto the canonical runtime key.
+
+    Composes the attention, MoE-router, and embedding/FFN/norm leaf tables in
+    the order the loader applies them. The router rename runs before the leaf
+    table so a released ``mlp.gate_proj`` FFN projection is not mistaken for a
+    router ``mlp.gate``.
+    """
+
+    from .attention_keys import canonicalize_attention_key
+
+    return canonicalize_checkpoint_leaf(canonicalize_moe_router(canonicalize_attention_key(name)))
+
+
 def moe_router_checkpoint_candidates(name):
     """Return the published ``gate`` spelling for a canonical ``router`` leaf."""
 

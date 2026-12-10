@@ -31,7 +31,7 @@ from .model_config import _positive_float, _positive_int
 _PACKED_ATTENTION = ("q.linear", "k.linear", "v.linear", "out.linear", "out.gate")
 _FLOAT32_PARTS = (
     ".conv1d.", ".attention_input.", ".mlp_input.", ".final_input.", ".message_input.",
-    ".forget_gate_proj.", ".message_gate_proj.", ".mlp.gate.",
+    ".forget_gate_proj.", ".message_gate_proj.", ".mlp.router.",
 )
 
 

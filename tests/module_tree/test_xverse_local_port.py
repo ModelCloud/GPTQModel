@@ -14,18 +14,12 @@ from gptqmodel.models.definitions.xverse import XverseQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.xverse import XverseConfig, XverseForCausalLM
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
-from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_moe_router
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.port_assets import read_port_json
 from tests.test_xverse_local_port import PORT, tiny_config, tiny_model
 
 
 INVENTORIES = read_port_json(PORT / "checkpoint_inventories.json")
-
-
-def canonical_key(name):
-    """Map a published checkpoint key to the canonical runtime key."""
-    return canonicalize_checkpoint_leaf(canonicalize_moe_router(canonicalize_attention_key(name)))
 
 
 @pytest.mark.parametrize("release", sorted(INVENTORIES))
@@ -41,9 +35,9 @@ def test_exact_pinned_release_keys_and_available_header_shapes(release):
     with torch.device("meta"):
         model = XverseForCausalLM(config)
     actual = {name: list(t.shape) for name, t in model.state_dict().items()}
-    assert set(actual) == {canonical_key(name) for name in inventory["keys"]}
+    assert set(actual) == {canonicalize_checkpoint_key(name) for name in inventory["keys"]}
     if "state" in inventory:
-        assert actual == {canonical_key(name): item["shape"] for name, item in inventory["state"].items()}
+        assert actual == {canonicalize_checkpoint_key(name): item["shape"] for name, item in inventory["state"].items()}
     assert all(t.device.type == "meta" for t in model.state_dict().values())
     assert len(inventory["revision"]) == 40
     assert config.xverse_rope_type == ("dynamic_256k" if release == "XVERSE-13B-256K" else "default")

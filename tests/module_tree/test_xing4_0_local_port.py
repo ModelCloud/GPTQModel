@@ -16,6 +16,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.xing4_0.configuration_xing4_0 import Xing4_0Config
 from gptqmodel.models.ports.xing4_0.modeling_xing4_0 import Xing4_0ForCausalLM
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.port_assets import read_port_asset, read_port_json
 from tests.test_xing4_0_local_port import ASSETS, tiny_config, tiny_model
 
@@ -31,7 +32,7 @@ def test_full_pinned_release_header_inventory_exact_meta():
         model = Xing4_0QModel.loader.from_config(config, dtype=torch.bfloat16)
     assert type(model) is Xing4_0ForCausalLM
     assert {key: list(value.shape) for key, value in model.state_dict().items()} == {
-        key: entry["shape"] for key, entry in executed.items()}
+        canonicalize_checkpoint_key(key): entry["shape"] for key, entry in executed.items()}
     for key, value in model.state_dict().items():
         assert value.dtype is (torch.float32 if key.endswith("e_score_correction_bias") else torch.bfloat16)
     assert all(entry["dtype"] == ("F32" if name.endswith("e_score_correction_bias") else "BF16")
@@ -58,21 +59,21 @@ def test_real_live_decoder_plan_every_weight_owner_and_exclusion(device, qlora, 
             spec = plan.find(owner)
             assert spec is not None, key
             is_linear = isinstance(layer.get_submodule(owner), torch.nn.Linear)
-            should_quantize = is_linear and owner != "mlp.gate"
+            should_quantize = is_linear and owner != "mlp.router"
             assert spec.quantize == should_quantize, key
             if spec.quantize:
                 assert owner in declared
                 quantized.add(owner)
             else:
                 assert {"!", "?"}.intersection(spec.flags), key
-        attention = ({"self_attn.q_proj"} if qlora is None else {"self_attn.q_a_proj", "self_attn.q_b_proj"}) | {
-            "self_attn.kv_a_proj_with_mqa", "self_attn.kv_b_proj", "self_attn.o_proj"}
-        mlp = {name for name, module in layer.mlp.named_modules() if isinstance(module, torch.nn.Linear) and name != "gate"}
+        attention = ({"self_attn.q"} if qlora is None else {"self_attn.q_a_proj", "self_attn.q_b_proj"}) | {
+            "self_attn.kv_a_proj_with_mqa", "self_attn.kv_b_proj", "self_attn.out"}
+        mlp = {name for name, module in layer.mlp.named_modules() if isinstance(module, torch.nn.Linear) and name != "router"}
         assert quantized == attention | {"mlp." + name for name in mlp}
     assert plan.find("self_attn.q_a_proj").flags == ("0", "in=h")
     assert not plan.find("attn_hc").quantize
-    assert not plan.find("mlp.gate").quantize
-    for invalid in ["self_attn.q_a_proj_suffix", "unrelated.mlp.gate_proj", "mlp.experts.x.gate_proj"]:
+    assert not plan.find("mlp.router").quantize
+    for invalid in ["self_attn.q_a_proj_suffix", "unrelated.mlp.gate", "mlp.experts.x.gate"]:
         assert plan.find(invalid) is None
     assert Xing4_0QModel.fusable is None
 
@@ -103,16 +104,16 @@ def _routed_tiny_model(**kwargs):
 
 
 def _expected_xing_groups(layer, qlora, kv_latent):
-    attention = ["self_attn.q_proj" if qlora is None else "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"]
+    attention = ["self_attn.q" if qlora is None else "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"]
     groups = [("input_layernorm", attention)]
     if kv_latent:
         groups.append(("self_attn.kv_a_layernorm", ["self_attn.kv_b_proj"]))
-    if hasattr(layer.mlp, "gate"):
+    if hasattr(layer.mlp, "router"):
         owners = [f"mlp.experts.{expert}" for expert in range(len(layer.mlp.experts))] + ["mlp.shared_experts"]
-        groups.append(("post_attention_layernorm", [f"{owner}.{name}" for owner in owners for name in ("gate_proj", "up_proj")]))
-        groups += [(f"{owner}.up_proj", [f"{owner}.down_proj"]) for owner in owners]
+        groups.append(("post_attention_layernorm", [f"{owner}.{name}" for owner in owners for name in ("gate", "up")]))
+        groups += [(f"{owner}.up", [f"{owner}.down"]) for owner in owners]
     else:
-        groups += [("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"]), ("mlp.up_proj", ["mlp.down_proj"])]
+        groups += [("post_attention_layernorm", ["mlp.gate", "mlp.up"]), ("mlp.up", ["mlp.down"])]
     return groups
 
 
@@ -130,7 +131,7 @@ def test_awq_scale_folds_preserve_dense_and_moe_hyperconnection_layers(qlora, kv
         assert [(source, targets) for source, targets, _ in checked] == _expected_xing_groups(layer, qlora, kv_latent)
         consumers = {source: consumers for source, _, consumers in checked}
         # The noaux_tc router reads the same normalized MoE input as the experts.
-        assert consumers["post_attention_layernorm"] == (["mlp.gate"] if hasattr(layer.mlp, "gate") else [])
+        assert consumers["post_attention_layernorm"] == (["mlp.router"] if hasattr(layer.mlp, "router") else [])
 
 
 def test_awq_drops_latent_norm_fold_into_the_other_mla_branch():

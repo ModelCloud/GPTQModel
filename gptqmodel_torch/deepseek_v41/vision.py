@@ -20,25 +20,25 @@ class _VisionAttention(nn.Module):
         super().__init__()
         width = config.hidden_size
         self.heads = config.attention_heads
-        self.wqkv = nn.Linear(width, 3 * width, dtype=dtype)
-        self.wo = nn.Linear(width, width, dtype=dtype)
+        self.qkv = nn.Linear(width, 3 * width, dtype=dtype)
+        self.out = nn.Linear(width, width, dtype=dtype)
 
     def forward(self, x, cos, sin):
-        q, k, v = (t.unflatten(-1, (self.heads, -1)).transpose(0, 1) for t in self.wqkv(x).chunk(3, dim=-1))
+        q, k, v = (t.unflatten(-1, (self.heads, -1)).transpose(0, 1) for t in self.qkv(x).chunk(3, dim=-1))
         q, k = _rotate_2d(q, cos, sin), _rotate_2d(k, cos, sin)
         output = F.scaled_dot_product_attention(q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0))
-        return self.wo(output.squeeze(0).transpose(0, 1).flatten(-2))
+        return self.out(output.squeeze(0).transpose(0, 1).flatten(-2))
 
 
 class _VisionMLP(nn.Module):
     def __init__(self, config, dtype):
         super().__init__()
-        self.w1 = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=False, dtype=dtype)
-        self.w2 = nn.Linear(config.intermediate_size, config.hidden_size, bias=False, dtype=dtype)
+        self.gate_up = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=False, dtype=dtype)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False, dtype=dtype)
 
     def forward(self, x):
-        gate, up = self.w1(x).chunk(2, dim=-1)
-        return self.w2(F.silu(gate) * up)
+        gate, up = self.gate_up(x).chunk(2, dim=-1)
+        return self.down(F.silu(gate) * up)
 
 
 class _VisionBlock(nn.Module):
@@ -65,7 +65,7 @@ class V41VisionTower(nn.Module):
         self.patch_embed = nn.Module()
         self.patch_embed.proj = nn.Linear(3 * config.patch_size**2, config.hidden_size, dtype=dtype)
         self.blocks = nn.ModuleList(_VisionBlock(config, dtype) for _ in range(config.layers_hidden))
-        self.norm = V41RMSNorm(config.hidden_size, config.rms_norm_eps, dtype)
+        self.final_layernorm = V41RMSNorm(config.hidden_size, config.rms_norm_eps, dtype)
 
     def forward(self, patches, height, width):
         weight = self.patch_embed.proj.weight
@@ -78,7 +78,7 @@ class V41VisionTower(nn.Module):
         cos, sin = angles.cos(), angles.sin()
         for block in self.blocks:
             x = block(x, cos, sin)
-        return self.norm(x)
+        return self.final_layernorm(x)
 
 
 class V41Aligner(nn.Module):

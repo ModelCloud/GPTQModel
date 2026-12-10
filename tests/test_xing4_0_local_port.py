@@ -13,6 +13,7 @@ from gptqmodel.models.definitions.xing4_0 import Xing4_0QModel
 from gptqmodel.models.ports.xing4_0.configuration_xing4_0 import Xing4_0Config
 from gptqmodel.models.ports.xing4_0.modeling_xing4_0 import Xing4_0ForCausalLM
 from gptqmodel.models.ports.xing4_0.tokenization_xing4_0 import Xing4_0Tokenizer
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.port_assets import read_port_asset, read_port_json
 
 
@@ -48,8 +49,8 @@ def tiny_model(**kwargs):
             for hc in (layer.attn_hc, layer.ffn_hc):
                 hc.hc_base.copy_(torch.linspace(-0.7, 0.8, hc.hc_base.numel()))
                 hc.hc_scale.copy_(torch.tensor([0.4, 0.7, 1.3]))
-            if hasattr(layer.mlp, "gate"):
-                layer.mlp.gate.e_score_correction_bias.copy_(torch.tensor([0.00391319, -0.002332191, 0.001397211, 0.000153939]))
+            if hasattr(layer.mlp, "router"):
+                layer.mlp.router.e_score_correction_bias.copy_(torch.tensor([0.00391319, -0.002332191, 0.001397211, 0.000153939]))
     return model
 
 
@@ -64,7 +65,7 @@ def source_oracle(model, ids, positions=None, keep=None):
     b, s = ids.shape
     if positions is None:
         positions = torch.arange(s).expand(b, -1)
-    x = w["model.embed_tokens.weight"][ids].unsqueeze(2).expand(-1, -1, c.hc_mult, -1)
+    x = w["model.token_embedding.weight"][ids].unsqueeze(2).expand(-1, -1, c.hc_mult, -1)
 
     def linear(x, key):
         return F.linear(x, w[key + ".weight"], w.get(key + ".bias"))
@@ -88,7 +89,7 @@ def source_oracle(model, ids, positions=None, keep=None):
         return post, comb, (pre.unsqueeze(-1) * x).sum(2)
 
     def mlp(x, prefix):
-        return linear(F.silu(linear(x, prefix + ".gate_proj")) * linear(x, prefix + ".up_proj"), prefix + ".down_proj")
+        return linear(F.silu(linear(x, prefix + ".gate")) * linear(x, prefix + ".up"), prefix + ".down")
 
     freq = c.rope_parameters["rope_theta"] ** (-torch.arange(0, c.qk_rope_head_dim, 2).double() / c.qk_rope_head_dim)
     angle = positions.double().unsqueeze(-1) * freq
@@ -107,7 +108,7 @@ def source_oracle(model, ids, positions=None, keep=None):
         z = norm(collapsed, w[p + ".input_layernorm.weight"], c.rms_norm_eps)
         a = p + ".self_attn"
         if c.q_lora_rank is None:
-            q = linear(z, a + ".q_proj")
+            q = linear(z, a + ".q")
         else:
             q = linear(norm(linear(z, a + ".q_a_proj"), w[a + ".q_a_layernorm.weight"], 1e-6), a + ".q_b_proj")
         q = q.reshape(b, s, c.num_attention_heads, c.qk_head_dim).transpose(1, 2)
@@ -126,14 +127,14 @@ def source_oracle(model, ids, positions=None, keep=None):
             allowed = allowed & keep[:, None, None, :].bool()
         scores = scores.masked_fill(~allowed, torch.finfo(torch.float64).min)
         out = (scores.softmax(-1) @ value).transpose(1, 2).reshape(b, s, -1)
-        x = post.unsqueeze(-1) * linear(out, a + ".o_proj").unsqueeze(2) + comb @ x
+        x = post.unsqueeze(-1) * linear(out, a + ".out").unsqueeze(2) + comb @ x
         post, comb, collapsed = hc(x, p + ".ffn_hc")
         z = norm(collapsed, w[p + ".post_attention_layernorm.weight"], c.rms_norm_eps)
         if index < c.first_k_dense_replace:
             out = mlp(z, p + ".mlp")
         else:
-            scores = linear(z, p + ".mlp.gate").sigmoid()
-            ranked = scores + w[p + ".mlp.gate.e_score_correction_bias"]
+            scores = linear(z, p + ".mlp.router").sigmoid()
+            ranked = scores + w[p + ".mlp.router.e_score_correction_bias"]
             selected = ranked.topk(c.num_experts_per_tok, sorted=False).indices
             weights = scores.gather(-1, selected)
             if c.norm_topk_prob:
@@ -235,8 +236,8 @@ def test_public_hostile_maps_real_tokenizer_generation_and_two_dense_cycles(tmp_
 def test_safetensors_assignment_retry_generation_and_optional_outputs(tmp_path, dtype, assign):
     model = tiny_model().to(dtype)
     for layer in model.model.layers:
-        if hasattr(layer.mlp, "gate"):
-            layer.mlp.gate.e_score_correction_bias = layer.mlp.gate.e_score_correction_bias.float()
+        if hasattr(layer.mlp, "router"):
+            layer.mlp.router.e_score_correction_bias = layer.mlp.router.e_score_correction_bias.float()
     fresh = tiny_model()
     fresh.load_state_dict(model.state_dict(), assign=assign)
     if not assign:
@@ -282,22 +283,22 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
                        qk_rope_head_dim=16, qk_nope_head_dim=16,
                        first_k_dense_replace=dense).half()
     for layer in model.model.layers:
-        if hasattr(layer.mlp, "gate"):
-            layer.mlp.gate.e_score_correction_bias = torch.tensor([0.00391319, -0.002332191, 0.001397211, 0.000153939], dtype=torch.float32)
+        if hasattr(layer.mlp, "router"):
+            layer.mlp.router.e_score_correction_bias = torch.tensor([0.00391319, -0.002332191, 0.001397211, 0.000153939], dtype=torch.float32)
     source, marker = checkpoint(tmp_path / "source", model)
     extra = {"model.layers.40.shared_head.norm.weight": torch.arange(4, dtype=torch.bfloat16),
-             "model.layers.40.mlp.gate.e_score_correction_bias": torch.tensor([0.00391319, -0.002332191])}
+             "model.layers.40.mlp.router.e_score_correction_bias": torch.tensor([0.00391319, -0.002332191])}
     payload = tmp_path / "source/model.safetensors"
     save_file(load_file(payload) | extra, payload, metadata={"format": "pt"})
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
     wrapper = GPTQModel.load(str(tmp_path / "source"), quantize_config=qcfg, backend=BACKEND.TORCH,
                             dtype=torch.float16, attn_implementation="eager")
     targets = {name for name, module in source.named_modules() if isinstance(module, torch.nn.Linear)
-               and name.startswith("model.layers.") and not name.endswith(".gate")}
+               and name.startswith("model.layers.") and not name.endswith(".router")}
     # Scale search folds into the decoder norms and compensates the router
     # weight; hyper-connection mixers, router bias and the rest stay exact.
     folded = {f"model.layers.{index}.{name}.weight" for index in range(2)
-              for name in ("input_layernorm", "post_attention_layernorm", "self_attn.kv_a_layernorm", "mlp.gate")}
+              for name in ("input_layernorm", "post_attention_layernorm", "self_attn.kv_a_layernorm", "mlp.router")}
     unchanged = {name: value.clone() for name, value in source.state_dict().items()
                  if name.rsplit(".", 1)[0] not in targets and name not in folded}
     layer_index = {id(layer): index for index, layer in enumerate(wrapper.model.model.layers)}
@@ -312,7 +313,7 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
     monkeypatch.setattr(awq_processor, "apply_scale", record_apply_scale)
     rows = [{"input_ids": [4, 5, 6, 7, 8, 9], "attention_mask": [1] * 6},
             {"input_ids": [11, 10, 9, 8, 7], "attention_mask": [1] * 5}]
-    expected_capture = source.model.embed_tokens.weight[torch.tensor([rows[0]["input_ids"]])].unsqueeze(2).expand(-1, -1, 3, -1)
+    expected_capture = source.model.token_embedding.weight[torch.tensor([rows[0]["input_ids"]])].unsqueeze(2).expand(-1, -1, 3, -1)
     captures = []
 
     def capture(_module, args, kwargs):
@@ -327,7 +328,7 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
     assert captures
     torch.testing.assert_close(captures[0], expected_capture, atol=0, rtol=0)
     for index, layer in enumerate(wrapper.model.model.layers):
-        attention = ("self_attn.q_proj" if qlora is None else "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa")
+        attention = ("self_attn.q" if qlora is None else "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa")
         groups = dict(applied[index])
         assert groups["input_layernorm"] == attention
         # Equal Q/KV LoRA ranks make the planner's latent-norm group unsafe; it
@@ -335,11 +336,11 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
         latent = {name for name in groups if name.startswith("self_attn.") and name.endswith("layernorm")}
         assert latent == (set() if qlora else {"self_attn.kv_a_layernorm"})
         if index < dense:
-            assert groups["post_attention_layernorm"] == ("mlp.gate_proj", "mlp.up_proj")
-            assert groups["mlp.up_proj"] == ("mlp.down_proj",)
+            assert groups["post_attention_layernorm"] == ("mlp.gate", "mlp.up")
+            assert groups["mlp.up"] == ("mlp.down",)
         else:
-            assert {"mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"} <= set(groups["post_attention_layernorm"])
-            assert groups["mlp.shared_experts.up_proj"] == ("mlp.shared_experts.down_proj",)
+            assert {"mlp.shared_experts.gate", "mlp.shared_experts.up"} <= set(groups["post_attention_layernorm"])
+            assert groups["mlp.shared_experts.up"] == ("mlp.shared_experts.down",)
     packed = {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)}
     assert packed == targets
     for name, value in unchanged.items():
@@ -447,7 +448,7 @@ def test_multihead_multishared_hyperconnection_variants_and_left_padded_cache(he
         first = model(ids[:, :3], attention_mask=keep[:, :3], position_ids=positions[:, :3], use_cache=True)
         last = model(ids[:, 3:], attention_mask=keep, position_ids=positions[:, 3:], past_key_values=first.past_key_values)
         torch.testing.assert_close(last.logits, output.logits[:, 3:], atol=4e-7, rtol=3e-5)
-        embedded = model(inputs_embeds=model.model.embed_tokens(ids), attention_mask=keep,
+        embedded = model(inputs_embeds=model.model.token_embedding(ids), attention_mask=keep,
                          position_ids=positions, use_cache=False)
         torch.testing.assert_close(embedded.logits, output.logits, rtol=0, atol=0)
 
@@ -521,7 +522,7 @@ def test_fp8_release_quantization_metadata_keeps_the_dense_architecture():
         model = Xing4_0QModel.loader.from_config(config)
     assert type(model) is Xing4_0ForCausalLM
     assert {key: list(value.shape) for key, value in model.state_dict().items()} == {
-        key: value["shape"] for key, value in dense.items() if not key.startswith("model.layers.40.")}
+        canonicalize_checkpoint_key(key): value["shape"] for key, value in dense.items() if not key.startswith("model.layers.40.")}
 
 
 @pytest.mark.parametrize("groups,topk_group", [(1, 1), (2, 1), (2, 2), (4, 2)])
@@ -529,7 +530,7 @@ def test_router_matches_native_group_limited_noaux_tc_equations(groups, topk_gro
     config = tiny_config(n_routed_experts=8, num_experts_per_tok=2, n_group=groups, topk_group=topk_group,
                          routed_scaling_factor=2.5)
     torch.manual_seed(31)
-    router = Xing4_0ForCausalLM(config).model.layers[1].mlp.gate
+    router = Xing4_0ForCausalLM(config).model.layers[1].mlp.router
     with torch.no_grad():
         router.weight.normal_()
         router.e_score_correction_bias.copy_(torch.linspace(-0.3, 0.2, 8))

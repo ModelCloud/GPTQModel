@@ -606,12 +606,12 @@ class Inkling2LoopSparseMoeBlock(nn.Module):
     def __init__(self, config: Any, experts: nn.Module):
         super().__init__()
         self.experts = experts
-        self.gate = Inkling2LoopTopKRouter(config)
+        self.router = Inkling2LoopTopKRouter(config)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         batch, seq_len, hidden_dim = hidden_states.shape
         flat = hidden_states.view(-1, hidden_dim)
-        _, routing_weights, selected = self.gate(flat)
+        _, routing_weights, selected = self.router(flat)
         routed = self.experts(flat, selected, routing_weights)
         return routed.reshape(batch, seq_len, hidden_dim)
 

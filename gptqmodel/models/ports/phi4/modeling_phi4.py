@@ -193,16 +193,12 @@ class AudioAttention(native.Phi4MultimodalAudioAttention):
         self.v = source.v
         self.out = source.out
 
-    @property
-    def out(self):
-        return self.linear_out
-
     def forward(self, hidden_states, attention_mask, **kwargs):
         batch, length, width = hidden_states.shape
         heads = self.config.attention_heads
         q, k, v = [
             projection(hidden_states).reshape(batch, length, heads, self.head_dim).transpose(1, 2)
-            for projection in (self.linear_q, self.linear_k, self.linear_v)
+            for projection in (self.q, self.k, self.v)
         ]
         scores = (q * self.scaling) @ k.transpose(-1, -2) + attention_mask
         blocked = torch.isneginf(attention_mask)
@@ -210,7 +206,7 @@ class AudioAttention(native.Phi4MultimodalAudioAttention):
         probabilities = scores.softmax(-1).masked_fill(blocked, 0.0)
         probabilities = F.dropout(probabilities, self.attention_dropout, self.training)
         output = (probabilities.to(v.dtype) @ v).transpose(1, 2).reshape(batch, length, width)
-        return self.linear_out(output)
+        return self.out(output)
 
 
 class Phi4MMAudioLayer(nn.Module):
