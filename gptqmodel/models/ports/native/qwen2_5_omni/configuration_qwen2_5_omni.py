@@ -19,6 +19,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..configuration_omni_geometry import OmniSpatialConfig, OmniThinkerSpatialConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import InferredHeadDim
 
@@ -211,7 +212,7 @@ class Qwen2_5OmniTextConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniThinkerConfig(PreTrainedConfig):
+class Qwen2_5OmniThinkerConfig(OmniThinkerSpatialConfig, PreTrainedConfig):
     r"""
     position_id_per_seconds (`int`, *optional*, defaults to 25):
         The increment of position id per second.
@@ -277,7 +278,7 @@ class Qwen2_5OmniThinkerConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniTalkerConfig(PreTrainedConfig):
+class Qwen2_5OmniTalkerConfig(OmniSpatialConfig, PreTrainedConfig):
     r"""
     tts_text_start_token_id (`int`, *optional*, defaults to 151860):
         The tts text start token index to encode the start of tts text.
@@ -532,7 +533,7 @@ class Qwen2_5OmniToken2WavConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniConfig(PreTrainedConfig):
+class Qwen2_5OmniConfig(OmniSpatialConfig, PreTrainedConfig):
     r"""
     thinker_config (`dict`, *optional*):
         Configuration of the underlying thinker sub-model.

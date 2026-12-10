@@ -19,3 +19,23 @@ def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_m
         frequency = (assignments * mask[:, None, None]).sum(0) / mask.sum()
         importance = (probabilities * mask[:, None]).sum(0) / mask.sum()
     return (frequency * importance).sum() * num_experts
+
+
+def masked_load_balancing_loss(gate_logits, num_experts=None, top_k=2, attention_mask=None):
+    """Compute Switch routing loss while retaining the mask's reduction dtype."""
+    if not isinstance(gate_logits, tuple):
+        return 0
+    device = gate_logits[0].device
+    logits = torch.cat([layer.to(device) for layer in gate_logits])
+    probabilities = logits.softmax(-1)
+    assignments = nn.functional.one_hot(probabilities.topk(top_k, dim=-1).indices, num_experts).float()
+    if attention_mask is None:
+        frequency = assignments.mean(0)
+        importance = probabilities.mean(0)
+    else:
+        mask = attention_mask.to(device).reshape(-1).repeat(logits.size(0) // attention_mask.numel())
+        assignment_mask = mask[:, None, None].expand_as(assignments)
+        probability_mask = mask[:, None].expand_as(probabilities)
+        frequency = (assignments * assignment_mask).sum(0) / assignment_mask.sum(0)
+        importance = (probabilities * probability_mask).sum(0) / probability_mask.sum(0)
+    return (frequency * importance).sum() * num_experts

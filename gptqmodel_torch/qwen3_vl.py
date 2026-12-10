@@ -26,12 +26,14 @@ from .qwen3_vl_ops import (
     Qwen3VLVisionMLP,
     Qwen3VLVisionPatchEmbed,
     Qwen3VLVisionPatchMerger,
+    add_deepstack,
     interleaved_multimodal_rotary,
     timestamped_video_grids,
 )
 from .qwen4 import StandaloneQwen4
 from .qwen4_metadata import QWEN4_TEXT_TYPES, qwen4_text_only
 from .qwen4_ple import normalize_ple_index
+from .qwen_config import qwen3_vision_config
 from .qwen_hybrid import StandaloneQwenHybrid
 
 
@@ -47,6 +49,9 @@ class _Block(_VisionBlock):
 class Qwen3VisionTower(nn.Module):
     """Encode processor-ordered patches and return pooled and per-depth language features."""
 
+    merger_class = Qwen3VLVisionPatchMerger
+    deepstack_name = "deepstack_merger_list"
+
     def __init__(self, options):
         super().__init__()
         config = SimpleNamespace(**options)
@@ -61,11 +66,10 @@ class Qwen3VisionTower(nn.Module):
         if self.side**2 != config.num_position_embeddings:
             raise ValueError("Expected a square Qwen3-VL position table")
         self.blocks = nn.ModuleList(_Block(config) for _ in range(config.depth))
-        self.merger = Qwen3VLVisionPatchMerger(config)
+        self.merger = self.merger_class(config)
         self.deepstack_visual_indexes = tuple(config.deepstack_visual_indexes)
-        self.deepstack_merger_list = nn.ModuleList(
-            Qwen3VLVisionPatchMerger(config, True) for _ in self.deepstack_visual_indexes
-        )
+        mergers = nn.ModuleList(self.merger_class(config, True) for _ in self.deepstack_visual_indexes)
+        self.add_module(self.deepstack_name, mergers)
 
     def forward(self, pixels, grid):
         if pixels.ndim != 2 or pixels.size(-1) != self.patch_embed.proj.weight[0].numel():
@@ -92,7 +96,8 @@ class Qwen3VisionTower(nn.Module):
         for i, block in enumerate(self.blocks):
             x = block(x, tables, lengths)
             if i in self.deepstack_visual_indexes:
-                deep.append(self.deepstack_merger_list[self.deepstack_visual_indexes.index(i)](x))
+                merger = self.get_submodule(self.deepstack_name)[self.deepstack_visual_indexes.index(i)]
+                deep.append(merger(x))
         return self.merger(x), deep
 
 
@@ -108,9 +113,7 @@ class DeepStackDecoder:
     def run_layers(self, x, input_ids, rotations, masks, cache, *, visual_pos_masks=None, deepstack_visual_embeds=()):
         for index, (layer, window) in enumerate(zip(self.text_backbone.layers, self.layer_windows)):
             x = layer(x, rotations, masks[window], cache)
-            if index < len(deepstack_visual_embeds):
-                x = x.clone()
-                x[visual_pos_masks] += deepstack_visual_embeds[index].to(x)
+            x = add_deepstack(x, index, visual_pos_masks, deepstack_visual_embeds)
         return x
 
 
@@ -205,24 +208,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         self.image_token_id = config.get("image_token_id", self.media_token_ids[0])
         self.video_token_id = config.get("video_token_id", self.media_token_ids[1])
         self.tokens_per_second = None
-        vision = dict(
-            {
-                "depth": 27,
-                "hidden_size": 1152,
-                "hidden_act": "gelu_pytorch_tanh",
-                "intermediate_size": 4304,
-                "num_heads": 16,
-                "in_channels": 3,
-                "patch_size": 16,
-                "spatial_merge_size": 2,
-                "temporal_patch_size": 2,
-                "out_hidden_size": 3584,
-                "num_position_embeddings": 2304,
-                "deepstack_visual_indexes": [8, 16, 24],
-                **self.vision_defaults,
-            },
-            **vision,
-        )
+        vision = qwen3_vision_config(vision, **self.vision_defaults)
         if not self.has_deepstack:
             vision["deepstack_visual_indexes"] = ()
         if vision["out_hidden_size"] != text["hidden_size"]:
