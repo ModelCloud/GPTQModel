@@ -25,7 +25,7 @@ import numpy as np
 _NF28_GROUP_BYTES = 28
 _NF57_GROUP_BYTES = 57
 _THREADS = 256
-_PANEL_VALUES = 1 << 20
+_PANEL_BYTES = 4 << 20
 
 _HEADER = r"""
 // Related work: P. Mazumder, A. Calotoiu and T. Hoefler, "FP64 Is All You Want,
@@ -490,14 +490,27 @@ def _split2(value):
     return a0, a1
 
 
-def _project_panels(layer, project, stream):
-    """Evaluate one panel at a time so its expanded weights die before the next."""
-    rows = max(1, _PANEL_VALUES // layer.in_features)
+def _panel_budget(layer, dense_bytes):
+    savings = dense_bytes * layer.in_features * layer.out_features - layer.packed.nbytes - layer.escapes.nbytes
+    return min(_PANEL_BYTES, max(1, savings // 2)) if savings > 0 else _PANEL_BYTES
+
+
+def _project_panels(layer, project, stream, batch_rows, weight_bytes, result_bytes, dense_bytes):
+    """Limit decoded rows using the working arrays for this arithmetic mode."""
+    # Allow for decode/split intermediates per weight and partials per output.
+    # Where packing saves space, leave half those bytes for backend workspace.
+    # MLX's allocator cache and vendor workspaces are outside this estimate.
+    k, n = layer.in_features, layer.out_features
+    budget = _panel_budget(layer, dense_bytes)
+    rows = max(1, budget // (k * weight_bytes + batch_rows * result_bytes))
+    # A small projection keeps the single lazy GEMM used by existing callers.
+    if n * k <= 65536 and n * (k * weight_bytes + batch_rows * result_bytes) <= _PANEL_BYTES:
+        rows = n
     if layer.out_features <= rows:
         return project(layer)
 
     packed = layer.packed.reshape(layer.out_features, -1)
-    outputs = []
+    result = None
     for start in range(0, layer.out_features, rows):
         stop = min(start + rows, layer.out_features)
         with mx.stream(stream):
@@ -506,9 +519,15 @@ def _project_panels(layer, project, stream):
                 layer.in_features, stop - start, None if layer.bias is None else layer.bias[start:stop],
             )
         output = project(panel)
-        mx.eval(output)
-        outputs.append(output)
-    return mx.concatenate(outputs, axis=-1, stream=stream)
+        # Only the private result owns its storage. Evaluating each slice
+        # update lets MLX reuse that storage and release the expanded panel.
+        with mx.stream(stream):
+            if result is None:
+                result = mx.zeros((*output.shape[:-1], n), dtype=output.dtype)
+            result[..., start:stop] = output
+            mx.eval(result)
+        del output
+    return result
 
 
 class MlxNF28Linear(nn.Module):
@@ -553,7 +572,10 @@ class MlxNF28Linear(nn.Module):
         """Use exact decoded weight panels with MLX GEMM or the optional GEMV."""
         if x.dtype != mx.float32:
             x = x.astype(mx.float32)
-        return _project_panels(self, lambda panel: panel._project(x, gemv), mx.gpu)
+        return _project_panels(
+            self, lambda panel: panel._project(x, gemv), mx.gpu, x.size // self.in_features,
+            weight_bytes=4, result_bytes=8, dense_bytes=4,
+        )
 
     def _project(self, x, gemv):
         weight = self.decode()
@@ -670,8 +692,35 @@ class MlxNF57Linear(nn.Module):
                 "mx.array(..., dtype=mx.float64) so the fp64 bits are not rounded to fp32"
             )
         fast = fast and not _tf32_enabled()
-        x_parts = _split3(x) if fast or limbs == 3 else _split2(x)
-        return _project_panels(self, lambda panel: panel._emulate_panel(x_parts, fast), mx.cpu)
+        three_limbs = fast or limbs == 3
+        split_bytes = 48 if three_limbs else 32
+        budget = _panel_budget(self, dense_bytes=8)
+        # Tile activation rows as well when the limb split would dominate
+        # the weight savings. Keep full Metal batch tiles together.
+        tiles = max(1, budget // (split_bytes * self.in_features * _NF57_TILE_BIG))
+        rows = tiles * _NF57_TILE_BIG
+
+        def project(x_block):
+            parts = _split3(x_block) if three_limbs else _split2(x_block)
+            return _project_panels(
+                self, lambda panel: panel._emulate_panel(parts, fast), mx.cpu, x_block.shape[0],
+                weight_bytes=split_bytes, result_bytes=64 if fast else 32, dense_bytes=8,
+            )
+
+        if x.shape[0] <= rows:
+            return project(x)
+        with mx.stream(mx.cpu):
+            result = mx.zeros((x.shape[0], self.out_features), dtype=mx.float64)
+        for start in range(0, x.shape[0], rows):
+            stop = min(start + rows, x.shape[0])
+            with mx.stream(mx.cpu):
+                block = x[start:stop]
+            output = project(block)
+            with mx.stream(mx.cpu):
+                result[start:stop] = output
+                mx.eval(result)
+            del output
+        return result
 
     def _emulate_panel(self, x_parts, fast):
         if self.bias is None:
@@ -747,7 +796,9 @@ class MlxNF57Linear(nn.Module):
                 bias = 0.0 if panel.bias is None else panel.bias.astype(mx.float64)
                 return (x @ panel.decode().T) + bias
 
-        return _project_panels(self, project, mx.cpu)
+        return _project_panels(
+            self, project, mx.cpu, x.size // self.in_features, weight_bytes=8, result_bytes=16, dense_bytes=8,
+        )
 
     def __call__(
         self,

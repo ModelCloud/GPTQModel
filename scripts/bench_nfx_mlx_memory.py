@@ -4,9 +4,10 @@
 
 Example: python scripts/bench_nfx_mlx_memory.py --shape 64 4096 4096
 
-Each JSON row describes one fresh process. The first forward includes lazy
-decoding or limb creation. The second includes any layer-owned state retained
-after that forward. All sizes are MLX allocator bytes. Torch packing, process
+Each JSON row describes one fresh process. An unmeasured forward on the same
+shape and execution path primes runtime and compiler caches. NFX preflights
+a separate layer sharing only its packed inputs with the measured layer. Both
+measured forwards include decoding and any call-local scratch. All sizes are MLX allocator bytes. Torch packing, process
 RSS and system-wide unified memory are outside this metric. The allocator
 cache at output release is reported separately from the active peak.
 Metal has no native FP64 matmul. The dense FP64 comparator uses the MLX CPU
@@ -59,14 +60,20 @@ def measure(case: str, m: int, k: int, n: int) -> dict:
             layer = cls.from_torch(weight, bias)
             mx.eval(x, layer.packed, layer.escapes, layer.bias)
 
-            def forward():
+            def forward(module=layer):
                 if fp32:
-                    return layer(x)
-                return layer(x, backend="cpu" if case == "nf57-cpu" else "gpu", fast=case == "nf57-metal-fast")
+                    return module(x)
+                return module(x, backend="cpu" if case == "nf57-cpu" else "gpu", fast=case == "nf57-metal-fast")
 
     del weight, bias
+    if case in ("metal-fp32", "cpu-fp64"):
+        mx.eval(forward())
+    else:
+        prime = cls(layer.packed, layer.escapes, layer.exp_base, k, n, layer.bias)
+        mx.eval(forward(prime))
+        del prime
     result = {
-        "case": case, "M": m, "K": k, "N": n,
+        "case": case, "M": m, "K": k, "N": n, "preflight_forwards": 1,
         "mlx": version("mlx"), "device": mx.device_info(mx.gpu).get("device_name"),
         "MLX_ENABLE_TF32": os.environ.get("MLX_ENABLE_TF32", "unset"),
     }
