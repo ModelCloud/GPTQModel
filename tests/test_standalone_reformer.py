@@ -212,3 +212,20 @@ def test_reformer_published_canonical_inventory(config, count, projections, dige
     assert len(shapes) == count
     assert len(packed) == projections
     assert hashlib.sha256(json.dumps(sorted(shapes.items()), separators=(",", ":")).encode()).hexdigest() == digest
+
+
+def test_reformer_axial_config_round_trip(tmp_path):
+    from gptqmodel.models.ports.reformer import ReformerConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    nested = {"lengths": [4, 8], "widths": [16, 16]}
+    config = ReformerConfig(axial_position=nested, hidden_size=32, max_position_embeddings=32)
+    source = {"model_type": "reformer", "axial_pos_shape": [4, 8], "axial_pos_embds_dim": [16, 16]}
+    normalized = model_dimensions(source)
+    assert config.axial_position == normalized["axial_position"]
+    assert config.axial_position.wire_fields.keys().isdisjoint(vars(config))
+    assert checkpoint_dimensions(normalized, source=source) == source
+    config.save_pretrained(tmp_path)
+    assert ReformerConfig.from_pretrained(tmp_path).axial_position == config.axial_position
+    with pytest.raises(ValueError, match="every axis"):
+        ReformerConfig(axial_position={**nested, "widths": [32]})
