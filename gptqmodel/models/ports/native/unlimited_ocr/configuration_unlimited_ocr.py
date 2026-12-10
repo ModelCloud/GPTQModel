@@ -19,6 +19,9 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.expert_selection import OcrExpertSelectionConfig
+
+from ...configuration_group import GroupedConfigMixin
 from ...configuration import ModelingConfig
 
 
@@ -136,7 +139,7 @@ class UnlimitedOcrVisionConfig(ModelingConfig):
 
 @auto_docstring(checkpoint="baidu/Unlimited-OCR")
 @strict
-class UnlimitedOcrTextConfig(ModelingConfig):
+class UnlimitedOcrTextConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     n_group (`int`, *optional*):
         Number of groups for grouped top-k expert routing.
@@ -160,6 +163,7 @@ class UnlimitedOcrTextConfig(ModelingConfig):
     >>> configuration = model.config
     ```"""
 
+    config_groups = {"expert_selection": OcrExpertSelectionConfig}
     model_type = "unlimited_ocr_text"
 
     # Override DeepseekV2's MLA TP plan with standard MHA projections
