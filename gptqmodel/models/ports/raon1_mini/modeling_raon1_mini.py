@@ -44,6 +44,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from gptqmodel.models.dispatch import is_dispatch_cache
 
 from .configuration_raon1_mini import Raon1MiniConfig
+from .configuration_raon1_mini import normalize_presence_penalty as normalize_presence_penalty
 
 
 logger = logging.get_logger(__name__)
@@ -881,11 +882,15 @@ class Raon1MiniForCausalLM(Raon1MiniPreTrainedModel, GenerationMixin):
             kwargs["generation_config"] = config
         return super().generate(*args, **kwargs)
 
+    def _prepare_generation_config(self, *args, **kwargs):
+        config, model_kwargs = super()._prepare_generation_config(*args, **kwargs)
+        return normalize_presence_penalty(config), model_kwargs
+
     def _get_logits_processor(self, generation_config, input_ids_seq_length=None, *args, **kwargs):
         # Transformers has no presence penalty; generation_config.json sets one (1.5)
         # as the serving default, so apply it ahead of temperature/top-k/top-p as vLLM does.
         processors = super()._get_logits_processor(generation_config, input_ids_seq_length, *args, **kwargs)
-        penalty = getattr(generation_config, "presence_penalty", None)
+        penalty = generation_config.presence_penalty
         if penalty:
             processors.insert(0, Raon1MiniPresencePenaltyLogitsProcessor(float(penalty), input_ids_seq_length))
         return processors
