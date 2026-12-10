@@ -943,6 +943,7 @@ _DECODERS = {
     "qwen": (".qwen", "StandaloneQwen"),
     "qwen2": StandaloneQwen2,
     "qwen2_5_omni": (".qwen2_5_omni", "StandaloneQwen25Omni"),
+    "qwen3_omni_moe": (".qwen3_omni", "StandaloneQwen3OmniMoe"),
     "qwen2_5_vl": (".qwen2_vl", "StandaloneQwen25VL"),
     "qwen2_audio": (".qwen2_audio", "StandaloneQwen2Audio"),
     "voxtral": (".voxtral", "StandaloneVoxtral"),
