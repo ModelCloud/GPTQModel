@@ -107,7 +107,7 @@ class MiniMaxM3VLTopKRouter(nn.Module):
 class MiniMaxM3VLSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.gate = MiniMaxM3VLTopKRouter(config)
+        self.router = MiniMaxM3VLTopKRouter(config)
         self.experts = MiniMaxM3VLExperts(config)
         self.shared_experts = MiniMaxM3VLDenseMLP(config, config.shared_intermediate_size)
         self.scaling = config.routed_scaling_factor
@@ -118,7 +118,7 @@ class MiniMaxM3VLSparseMoeBlock(nn.Module):
         if self.training and self.jitter:
             tokens = tokens * torch.empty_like(tokens).uniform_(1 - self.jitter, 1 + self.jitter)
         shared = self.shared_experts(tokens)
-        _, weights, ids = self.gate(tokens)
+        _, weights, ids = self.router(tokens)
         return (shared + self.scaling * self.experts(tokens, ids, weights)).reshape_as(hidden_states)
 
 

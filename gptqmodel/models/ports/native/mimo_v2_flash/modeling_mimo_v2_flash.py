@@ -65,10 +65,10 @@ class MiMoV2FlashMoE(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.experts = MiMoV2FlashExperts(config)
-        self.gate = MiMoV2FlashTopkRouter(config)
+        self.router = MiMoV2FlashTopkRouter(config)
 
     def forward(self, hidden_states):
-        _, weights, indices = self.gate(hidden_states)
+        _, weights, indices = self.router(hidden_states)
         return self.experts(hidden_states.flatten(0, 1), indices, weights).view_as(hidden_states)
 
 

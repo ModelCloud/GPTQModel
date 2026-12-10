@@ -727,7 +727,7 @@ class KimiSparseMoeBlock(nn.Module):
                 for _ in range(config.experts)
             ],
         )
-        self.gate = KimiMoEGate(config)
+        self.router = KimiMoEGate(config)
         if config.shared_experts is not None:
             intermediate_size = config.moe_intermediate_size * config.shared_experts
             self.shared_experts = KimiMLP(
@@ -755,7 +755,7 @@ class KimiSparseMoeBlock(nn.Module):
     def forward(self, hidden_states):
         identity = hidden_states
         orig_shape = hidden_states.shape
-        topk_idx, topk_weight = self.gate(hidden_states)
+        topk_idx, topk_weight = self.router(hidden_states)
         hidden_states = hidden_states.view(-1, hidden_states.shape[-1])
 
         if self.use_latent_moe:

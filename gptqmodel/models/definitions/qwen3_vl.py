@@ -63,7 +63,7 @@ class Qwen3_VL_MoeQModel(BaseQwen3VLGPTQ):
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
                     "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },

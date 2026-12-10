@@ -39,7 +39,7 @@ _THINKER_LAYER_MODULES = {
     "self_attn": ("q_norm:!", "k_norm:!", "q:0", "k:0", "v:0", "out:1"),
     "post_attention_layernorm": ("post_attention_layernorm:!",),
     "mlp:moe": {
-        "gate": ("gate:!",),  # router gate is tiny and accuracy-sensitive
+        "router": ("router:!",),  # router gate is tiny and accuracy-sensitive
         "experts": {
             "#": ("gate:0", "up:0", "down:1"),
         },

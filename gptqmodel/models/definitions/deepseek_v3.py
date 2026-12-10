@@ -70,7 +70,7 @@ class DeepSeekV3QModel(BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 "": ("gate:0:in=x", "up:0:in=x", "down:1"),
-                "gate": ("gate:!", "e_score_correction_bias:!"),
+                "router": ("router:!", "e_score_correction_bias:!"),
                 "experts": {
                     "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },

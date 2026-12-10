@@ -50,7 +50,7 @@ class Dots3NoteQModel(BaseQModel):
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {"#": ("gate:0:in=x", "up:0:in=x", "down:1")},
                 "shared_experts": ("gate:0", "up:0", "down:1"),
                 "": ("gate:0", "up:0", "down:1"),

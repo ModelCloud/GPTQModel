@@ -32,7 +32,7 @@ class LLaDA2MoeQModel(BaseQModel):
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
-                "gate": ("gate:!", "expert_bias:!"),
+                "router": ("router:!", "expert_bias:!"),
                 "": ("gate:0", "up:0", "down:1"),
                 "shared_experts": ("gate:0", "up:0", "down:1"),
                 "experts": {

@@ -123,11 +123,11 @@ class Qwen3MoeSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.experts = Qwen3MoeExperts(config)
-        self.gate = Qwen3MoeTopKRouter(config)
+        self.router = Qwen3MoeTopKRouter(config)
 
     def forward(self, hidden_states):
         flat = hidden_states.reshape(-1, hidden_states.shape[-1])
-        _, weights, indices = self.gate(flat)
+        _, weights, indices = self.router(flat)
         result = self.experts(flat, indices, weights)
         return result.reshape_as(hidden_states)
 

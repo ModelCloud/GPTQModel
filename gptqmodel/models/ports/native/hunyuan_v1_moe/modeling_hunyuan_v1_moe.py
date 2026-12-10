@@ -64,13 +64,13 @@ class HunYuanMoEV1Gate(nn.Module):
 class HunYuanMoEV1Moe(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.gate = HunYuanMoEV1Gate(config, layer_idx)
+        self.router = HunYuanMoEV1Gate(config, layer_idx)
         self.experts = HunYuanMoEV1Experts(config)
         self.shared_mlp = HunYuanMoEV1MLP(config)
 
     def forward(self, hidden_states):
         tokens = hidden_states.flatten(0, -2)
-        _, weights, indices = self.gate(tokens)
+        _, weights, indices = self.router(tokens)
         routed = self.experts(tokens, indices, weights)
         return self.shared_mlp(hidden_states) + routed.reshape_as(hidden_states)
 

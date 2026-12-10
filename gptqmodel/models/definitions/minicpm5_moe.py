@@ -25,7 +25,7 @@ class MiniCPM5MoeQModel(BaseQModel):
             "self_attn": ("q_gate_proj:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate": ("gate:!", "e_score_correction_bias:!"),
+                "router": ("router:!", "e_score_correction_bias:!"),
                 "shared_experts": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 "experts": {"#": ("gate:0:in=x", "up:0:in=x", "down:1")},
                 "": ("gate:0:in=x", "up:0:in=x", "down:1"),

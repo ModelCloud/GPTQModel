@@ -54,7 +54,7 @@ class MixtralSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.jitter_noise = config.router_jitter_noise
-        self.gate = MixtralTopKRouter(config)
+        self.router = MixtralTopKRouter(config)
         self.experts = MixtralExperts(config)
 
     def forward(self, hidden_states):
@@ -62,7 +62,7 @@ class MixtralSparseMoeBlock(nn.Module):
             noise = torch.empty_like(hidden_states).uniform_(1 - self.jitter_noise, 1 + self.jitter_noise)
             hidden_states = hidden_states * noise
         tokens = hidden_states.flatten(0, 1)
-        _, weights, indices = self.gate(tokens)
+        _, weights, indices = self.router(tokens)
         return self.experts(tokens, indices, weights).reshape_as(hidden_states)
 
 

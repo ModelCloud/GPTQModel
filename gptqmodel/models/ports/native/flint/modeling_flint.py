@@ -45,7 +45,7 @@ class FlintSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.experts = FlintExperts(config)
-        self.gate = FlintTopKRouter(config)
+        self.router = FlintTopKRouter(config)
         self.shared_expert = (
             FlintMLP(config, config.shared_expert_intermediate_size)
             if config.shared_expert_intermediate_size
@@ -54,7 +54,7 @@ class FlintSparseMoeBlock(nn.Module):
 
     def forward(self, hidden_states):
         tokens = hidden_states.flatten(0, 1)
-        _, weights, indices = self.gate(tokens)
+        _, weights, indices = self.router(tokens)
         mixed = self.experts(tokens, indices, weights)
         if self.shared_expert is not None:
             mixed = mixed + self.shared_expert(tokens)

@@ -48,7 +48,7 @@ class GLM4MoEGPTQ(BaseQModel):
             "self_attn": ("q:0:in=x", "q_norm:0:!", "k:0:in=x", "k_norm:0:!", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {  # MoE module - can be Glm4MoeMLP (layer 0) or Glm4MoeMoE (layers 1-46)
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 # Glm4MoeTopKRouter, ~1.6MB float32 per layer.  We really do not quant to quantize this.
                 "experts": {
                     "#": ("gate:0:in=x", "up:0:in=x", "down:1"),

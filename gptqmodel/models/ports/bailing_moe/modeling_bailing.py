@@ -162,12 +162,12 @@ class SparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.experts = nn.ModuleList([MLP(config, config.moe_intermediate_size) for _ in range(config.experts)])
-        self.gate = Gate(config)
+        self.router = Gate(config)
         if config.shared_experts is not None:
             self.shared_experts = MLP(config, config.moe_intermediate_size * config.shared_experts)
 
     def forward(self, x):
-        indices, weights, logits = self.gate(x)
+        indices, weights, logits = self.router(x)
         flat = x.reshape(-1, x.shape[-1])
         # Upstream inference accumulates in the router's FP32 before casting.
         out = torch.zeros(flat.shape, device=x.device, dtype=weights.dtype)

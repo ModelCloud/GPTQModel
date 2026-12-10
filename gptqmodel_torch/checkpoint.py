@@ -303,10 +303,10 @@ def _model_index(index, model, *, fp8_block=None):
 
         index = rename_checkpoint_keys(index, lambda name: rename_attention_projection(name, aliases), "attention projection")
     from .attention_keys import canonicalize_attention_key
-    from .checkpoint_keys import canonicalize_checkpoint_leaf
+    from .checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_moe_router
 
     def canonical(name):
-        renamed = canonicalize_checkpoint_leaf(canonicalize_attention_key(name))
+        renamed = canonicalize_moe_router(canonicalize_checkpoint_leaf(canonicalize_attention_key(name)))
         if renamed == name:
             return name
         # The dense source names a parameter leaf (`weight`), while a quantized

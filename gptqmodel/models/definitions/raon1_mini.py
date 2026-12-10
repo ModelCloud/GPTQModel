@@ -57,7 +57,7 @@ class Raon1MiniQModel(BaseQModel):
                 "": ("gate:0", "up:0", "down:1"),
             },
             "moe:moe": {
-                "gate": ("gate:!", "e_score_correction_bias:!"),
+                "router": ("router:!", "e_score_correction_bias:!"),
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),
                 },

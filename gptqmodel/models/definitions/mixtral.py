@@ -37,7 +37,7 @@ class MixtralQModel(BaseQModel):
             "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp|block_sparse_moe:moe:?": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
                     "#": ("gate|w1:0:in=x", "up|w3:0:in=x", "down|w2:1"),
                 }

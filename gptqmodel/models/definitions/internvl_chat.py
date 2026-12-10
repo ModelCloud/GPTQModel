@@ -93,7 +93,7 @@ class InternVLChatQModel(BaseQModel):
         elif architecture == "Qwen3MoeForCausalLM" and "mlp:moe:?" not in blocks:
             blocks.pop("mlp", None)
             blocks["mlp:moe:?"] = {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {"#": ("gate:0", "up:0", "down:1")},
             }
         return tree

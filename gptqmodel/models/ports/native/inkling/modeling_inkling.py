@@ -164,13 +164,13 @@ class InklingSharedExperts(InklingSharedProjection):
 class InklingMoE(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.gate = InklingTopkRouter(config)
+        self.router = InklingTopkRouter(config)
         self.experts = InklingExperts(config)
         self.shared_experts = InklingSharedExperts(config) if config.n_shared_experts else None
 
     def forward(self, hidden_states):
         tokens = hidden_states.flatten(0, 1)
-        _, weights, ids, shared = self.gate(tokens)
+        _, weights, ids, shared = self.router(tokens)
         x = self.experts(tokens, ids, weights)
         if self.shared_experts is not None:
             x = x + self.shared_experts(tokens, shared)

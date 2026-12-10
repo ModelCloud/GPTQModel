@@ -65,7 +65,7 @@ class InklingMMQModel(BaseQModel):
             "mlp:moe:!": {
                 # Inkling's first decoder blocks use a dense MLP.
                 "": ("gate:0", "up:0", "down:1"),
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),
                 },

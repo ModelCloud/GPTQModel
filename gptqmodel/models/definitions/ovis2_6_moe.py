@@ -41,7 +41,7 @@ class Ovis2_6_MoeQModel(Ovis2_5QModel):
             "self_attn": ("q_norm:!", "k_norm:!", "q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),
                 },
@@ -132,7 +132,7 @@ class Ovis2_6_NextQModel(Ovis2_6_MoeQModel):
             # MLP / MoE
             "mlp:moe": {
                 # MoE router + shared expert (Qwen3NextSparseMoeBlock)
-                "gate": ("gate:!",),  # router gate linear
+                "router": ("router:!",),  # router gate linear
                 "shared_expert_gate": ("shared_expert_gate:!",),
                 # <-- single (1, N) logic projections should not be quantized
                 "shared_expert:0": ("gate:0", "up:0", "down:1"),

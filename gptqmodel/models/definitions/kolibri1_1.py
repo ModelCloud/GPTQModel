@@ -32,7 +32,7 @@ class Kolibri1_1QModel(LoopedLayerCaptureMixin, BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
                 "": ("gate:0", "up:0", "down:1"),
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "shared_experts": ("gate:0", "up:0", "down:1"),
                 "experts": {"#": ("gate:0", "up:0", "down:1")},
             },

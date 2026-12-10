@@ -189,11 +189,11 @@ class ZayaRouter(nn.Module):
 class ZayaSparseMoE(nn.Module):
     def __init__(self, config, idx):
         super().__init__()
-        self.gate = ZayaRouter(config, idx)
+        self.router = ZayaRouter(config, idx)
         self.experts = Qwen3MoeExperts(config)
 
     def forward(self, x, previous):
-        _, weights, indices, state = self.gate(x, previous)
+        _, weights, indices, state = self.router(x, previous)
         return self.experts(x.flatten(0, -2), indices, weights).view_as(x), state
 
 

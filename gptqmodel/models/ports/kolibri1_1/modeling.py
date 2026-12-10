@@ -58,13 +58,13 @@ class Router(nn.Module):
 class Mixture(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.gate = Router(c)
+        self.router = Router(c)
         self.experts = DeepseekV3Experts(c)
         self.shared_experts = DeepseekV3MLP(c, c.shared_expert_intermediate_size)
 
     def forward(self, x):
         flat = x.flatten(0, -2)
-        _, weights, indices = self.gate(flat)
+        _, weights, indices = self.router(flat)
         return self.shared_experts(x) + self.experts(flat, indices, weights).view_as(x)
 
 

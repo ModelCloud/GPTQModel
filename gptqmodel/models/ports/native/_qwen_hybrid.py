@@ -89,14 +89,14 @@ class HybridMoE(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        self.gate = self.router_class(config)
+        self.router = self.router_class(config)
         self.experts = self.experts_class(config)
         self.shared_expert = self.mlp_class(config, config.shared_expert_intermediate_size)
         self.shared_expert_gate = nn.Linear(config.hidden_size, 1, bias=False)
 
     def forward(self, x):
         flat = x.reshape(-1, x.size(-1))
-        _, weights, ids = self.gate(flat)
+        _, weights, ids = self.router(flat)
         routed = self.experts(flat, ids, weights)
         shared = self.shared_expert(flat) * self.shared_expert_gate(flat).sigmoid()
         return (routed + shared).reshape_as(x)

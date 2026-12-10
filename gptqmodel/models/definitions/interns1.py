@@ -82,7 +82,7 @@ class InternS1QModel(BaseQModel):
             if not sparse_layers:
                 return tree
             moe = {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {"#": ("gate:0", "up:0", "down:1")},
             }
             if len(sparse_layers) < text.num_hidden_layers:

@@ -74,7 +74,7 @@ class MiniMaxM3VLGPTQ(BaseQModel):
             "mlp:moe": {
                 # Dense fallback used by early decoder blocks.
                 "": ("gate_up_proj:0", "down:1"),
-                "gate": ("gate:!", "e_score_correction_bias:!"),
+                "router": ("router:!", "e_score_correction_bias:!"),
                 "shared_experts": ("gate_up_proj:0", "down:1"),
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),

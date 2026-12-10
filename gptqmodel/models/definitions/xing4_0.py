@@ -70,7 +70,7 @@ class Xing4_0QModel(BaseQModel):
                 # Dense fallback for the first two layers.
                 "": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 # The router and its correction buffer stay in native dtype.
-                "gate": ("gate:!", "e_score_correction_bias:!"),
+                "router": ("router:!", "e_score_correction_bias:!"),
                 "experts": {
                     "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },

@@ -39,7 +39,7 @@ class SolarOpenQModel(BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 # Router weights and the score-correction bias remain dense.
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 # Match SolarOpenMoE.forward(): routed experts execute before
                 # the shared expert contribution is added.
                 "experts": {

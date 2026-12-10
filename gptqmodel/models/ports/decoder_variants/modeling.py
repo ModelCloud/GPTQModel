@@ -354,7 +354,7 @@ class _AXK1Router(DeepseekV3TopkRouter):
 class _AXK1MoE(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.gate = _AXK1Router(config)
+        self.router = _AXK1Router(config)
         self.experts = DeepseekV3Experts(config)
         self.shared_experts = DeepseekV3MLP(config, config.moe_intermediate_size * config.n_shared_experts)
         self.post_mlp_layernorm = DeepseekV3RMSNorm(config.hidden_size, config.rms_norm_eps)

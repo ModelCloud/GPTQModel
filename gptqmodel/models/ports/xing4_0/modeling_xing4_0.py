@@ -155,7 +155,7 @@ class Xing4_0MoE(nn.Module):
                 for i in range(config.n_routed_experts)
             ]
         )
-        self.gate = Xing4_0TopkRouter(config)
+        self.router = Xing4_0TopkRouter(config)
         self.shared_experts = Xing4_0MLP(
             config=config, intermediate_size=config.moe_intermediate_size * config.n_shared_experts
         )
@@ -181,7 +181,7 @@ class Xing4_0MoE(nn.Module):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         residuals = hidden_states
         orig_shape = hidden_states.shape
-        _, topk_weights, topk_indices = self.gate(hidden_states)
+        _, topk_weights, topk_indices = self.router(hidden_states)
         hidden_states = hidden_states.view(-1, hidden_states.shape[-1])
         hidden_states = self.moe(hidden_states, topk_indices, topk_weights).view(*orig_shape)
         hidden_states = hidden_states + self.shared_experts(residuals)

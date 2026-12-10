@@ -47,7 +47,7 @@ class LagunaQModel(BaseQModel):
                 # custom model code keeps the checkpoint's singular name.
                 "shared_experts": ("gate:0", "up:0", "down:1"),
                 "shared_expert": ("gate:0", "up:0", "down:1"),
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),
                 },

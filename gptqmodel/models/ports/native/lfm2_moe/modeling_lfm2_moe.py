@@ -65,11 +65,11 @@ class Lfm2MoeSparseMoeBlock(nn.Module):
         super().__init__()
         self.register_buffer("expert_bias", torch.zeros(c.experts) if c.use_expert_bias else None)
         self.experts = Lfm2MoeExperts(c)
-        self.gate = Lfm2MoeTopKRouter(c)
+        self.router = Lfm2MoeTopKRouter(c)
 
     def forward(self, x):
         tokens = x.reshape(-1, x.shape[-1])
-        _, weights, indices = self.gate(tokens, self.expert_bias)
+        _, weights, indices = self.router(tokens, self.expert_bias)
         return self.experts(tokens, indices, weights).reshape_as(x)
 
 

@@ -138,11 +138,11 @@ class Ernie4_5_VLMoeSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.num_experts = config.moe_num_experts
-        self.gate = Ernie4_5_VLMoeMoeTopKRouter(config)
+        self.router = Ernie4_5_VLMoeMoeTopKRouter(config)
         self.experts = Ernie4_5_VLMoeMoeExperts(config)
 
     def forward(self, x):
-        logits, weights, indices = self.gate(x)
+        logits, weights, indices = self.router(x)
         return self.experts(x, indices, weights), logits
 
 

@@ -47,7 +47,7 @@ class Qwen3_5_MoeTextQModel(Qwen3MoeQModel):
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "shared_expert_gate": ("shared_expert_gate:!",),
                 "shared_expert:0": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 "experts:0": {

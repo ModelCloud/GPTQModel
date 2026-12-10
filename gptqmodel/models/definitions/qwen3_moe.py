@@ -47,7 +47,7 @@ class Qwen3MoeQModel(BaseQModel):
             "self_attn": ("q_norm:!", "k_norm:!", "q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
-                "gate": ("gate:!",),  # <-- 0.5MB per layer. Not worth quantizing
+                "router": ("router:!",),  # <-- 0.5MB per layer. Not worth quantizing
                 "experts": {
                     "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },

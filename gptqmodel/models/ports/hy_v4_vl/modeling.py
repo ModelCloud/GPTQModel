@@ -200,7 +200,7 @@ class _MoE(DeepseekV32MoE):
     def __init__(self, config):
         nn.Module.__init__(self)
         self.experts = _RoutedExperts(config)
-        self.gate = DeepseekV32TopkRouter(config)
+        self.router = DeepseekV32TopkRouter(config)
         self.shared_experts = DeepseekV32MLP(
             config, intermediate_size=config.moe_intermediate_size * config.n_shared_experts
         )

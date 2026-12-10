@@ -97,14 +97,14 @@ class Cohere2MoeSparseMoeBlock(nn.Module):
         super().__init__()
         self.num_shared_experts = config.shared_experts
         self.shared_expert_combination_strategy = config.shared_expert_combination_strategy
-        self.gate = Cohere2MoeTopKRouter(config)
+        self.router = Cohere2MoeTopKRouter(config)
         self.experts = Cohere2MoeExperts(config)
         if self.num_shared_experts:
             self.shared_experts = Cohere2MoeMLP(config, self.num_shared_experts * config.intermediate_size)
 
     def forward(self, hidden_states):
         flat = hidden_states.reshape(-1, hidden_states.size(-1))
-        _, weights, ids = self.gate(flat)
+        _, weights, ids = self.router(flat)
         output = self.experts(flat, ids, weights)
         if self.num_shared_experts:
             output = output + self.shared_experts(flat)

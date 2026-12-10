@@ -38,7 +38,7 @@ _ROUTED_MODULES = {
     ),
     "mlp": ("gate:!", "up:!", "down:!"),
     "block_sparse_moe:moe": {
-        "gate": ("gate:!",),
+        "router": ("router:!",),
         "routed_expert_down_proj": ("routed_expert_down_proj:!",),
         "routed_expert_up_proj": ("routed_expert_up_proj:!",),
         "routed_expert_norm": ("routed_expert_norm:!",),

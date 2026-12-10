@@ -43,7 +43,7 @@ NEMOTRON_H_LAYER_MODULES = {
     # The SSM conv is checkpoint-owned but is not a quantizable Linear.
     "mixer.conv1d": ("conv1d:!",),
     # Routed top-k router keeps its checkpoint dtype.
-    "mixer.gate": ("gate:!",),
+    "mixer.router": ("router:!",),
     # Shared experts are dense Linears; declare them so they do not stay
     # in the source dtype just because the MoE root is nested. They read the
     # block input norm, and their own `up` is not a fold source: the

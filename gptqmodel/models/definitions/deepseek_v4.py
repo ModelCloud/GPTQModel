@@ -255,7 +255,7 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
             "ffn_hc:!": ("input_norm:!",),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate": ("gate:!", "e_score_correction_bias:!", "tid2eid:!"),
+                "router": ("router:!", "e_score_correction_bias:!", "tid2eid:!"),
                 "experts": {
                     "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
