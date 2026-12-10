@@ -86,7 +86,7 @@ class NfxCudaLinear(NfxDeviceLinear):
     batch is at least ``fast_min_rows`` rows; otherwise it uses the fused tiled
     GEMV.  The dense copy is per-call and never cached.
     With ``fp64_mode="auto"``, CUDA 13.4+ can use dynamic fixed-point cuBLAS
-    for Ada NF57 prefill at K=N=4096 and M>=256. Select ``"native"`` for
+    for Ada NF57 prefill at K=N=4096 and M>=256, or M=64 with bias. Select ``"native"`` for
     native FP64 or ``"fixedpoint"`` to allow emulation on other shapes.
     Floating-point reduction order can differ.
     """
@@ -105,7 +105,7 @@ class NfxCudaLinear(NfxDeviceLinear):
             or (
                 self.fp64_mode == "auto"
                 and self.in_features == self.out_features == 4096
-                and x.shape[0] >= 256
+                and (x.shape[0] >= 256 or (x.shape[0] == 64 and self.bias is not None))
                 and torch.cuda.get_device_capability(x.device) == (8, 9)
             )
         ):
