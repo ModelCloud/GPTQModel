@@ -10,13 +10,14 @@ from safetensors.torch import save_file
 
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import quantize_checkpoint
-from tests.test_standalone_checkpoint_io import _dense
+from tests.test_standalone_checkpoint_io import _dense, legacy_attention_names
 
 
 @pytest.fixture
 def dense_qwen(tmp_path):
     torch.manual_seed(257)
     source, weights = _dense(tmp_path)
+    weights = legacy_attention_names(weights)
     config_file = source / "config.json"
     config = json.loads(config_file.read_text())
     config.update(model_type="qwen2", architectures=["Qwen2ForCausalLM"], num_hidden_layers=2,
