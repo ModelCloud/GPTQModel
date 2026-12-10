@@ -101,7 +101,7 @@ def test_compensated_grad_autocast_and_extreme_activations(layer_cls):
     torch.testing.assert_close(layer(x), x @ w.T, rtol=1e-5, atol=6e-6, equal_nan=True)
 
 
-def test_default_layout_follows_first_batch(layer_cls):
+def test_default_layout_prepares_once_across_decode_and_prefill(layer_cls):
     # A single exact in-window exponent keeps this real dispatch fixture inexpensive to encode.
     weight = torch.ones(4096, 4096)
     layer = layer_cls.from_weight(weight)
@@ -114,3 +114,19 @@ def test_default_layout_follows_first_batch(layer_cls):
     layer.load_state_dict(checkpoint)
     torch.testing.assert_close(layer(x[:1]), x[:1] * 4096)
     assert layer.packed is not None
+    torch.testing.assert_close(layer(x), x * 4096)
+    assert layer.packed is None
+    high = layer._plane_high
+    torch.testing.assert_close(layer(x[:1]), x[:1] * 4096)
+    assert layer._plane_high is high
+
+    layer.load_state_dict(checkpoint)
+    torch.testing.assert_close(layer(x[:1]), x[:1] * 4096)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        replayed = layer(x[:1])
+    torch.testing.assert_close(layer(x), x * 4096)
+    assert layer.packed is not None
+    x[0].mul_(2)
+    graph.replay()
+    torch.testing.assert_close(replayed, x[:1] * 4096)

@@ -92,7 +92,7 @@ class NfxDeviceLinear(NativeLinear):
     FP16 partial products and FP32 accumulation. The runtime planes decode
     bit-exactly and state_dict exports the standard NF28 checkpoint. Shapes
     outside the fused kernels reconstruct the weight for that call. The
-    default "auto" mode chooses a layout for the first inference batch.
+    default "auto" mode can prepare the tiled layout at the first eligible prefill.
     """
 
     load_kernel = staticmethod(_ext.load)
@@ -249,15 +249,15 @@ class NfxDeviceLinear(NativeLinear):
             torch.get_float32_matmul_precision() == "highest"
             and not torch.is_autocast_enabled(x.device.type)
         )
-        if self._auto_pending and full_precision and x.shape[0] and x.is_cuda:
-            # Choose once so mixed batches never trigger repeated repacking or keep two copies.
+        if self._auto_pending and x.is_cuda and not torch.compiler.is_compiling():
             with torch.cuda.device(x.device):
-                if not torch.compiler.is_compiling() and not torch.cuda.is_current_stream_capturing():
-                    rows = x.shape[0]
+                if torch.cuda.is_current_stream_capturing():
+                    # Captured kernels keep the addresses of the canonical buffers for replay.
+                    self._auto_pending = False
+                elif full_precision and self.fast_min_rows <= x.shape[0] < 1024:
                     with _AUTO_LAYOUT_LOCK:
                         if self._auto_pending:
-                            if self.fast_min_rows <= rows < 1024:
-                                self._prepare_planes()
+                            self._prepare_planes()
                             self._auto_pending = False
         packed, escapes = self.packed, self.escapes
         if packed is None:
