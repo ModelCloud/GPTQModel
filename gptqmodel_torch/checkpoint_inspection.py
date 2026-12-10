@@ -12,9 +12,13 @@ from math import prod
 
 from ._checkpoint_registry import CONFIG_FAMILIES, LEGACY_ARCHITECTURES
 from .checkpoint_metadata import checkpoint_config
+from .jev_metadata import BACKBONES, published_decision_config
 
 
 _FAMILIES = {key.casefold(): (key, source) for source, keys in CONFIG_FAMILIES.items() for key in keys}
+# The VLM variant uses the Nemotron-Labs decoder configuration and retains its
+# nested Pixtral settings at the standalone boundary.
+_FAMILIES["nemotron_labs_diffusion_vlm"] = ("nemotron_labs_diffusion_vlm", _FAMILIES["nemotron_labs_diffusion"][1])
 
 
 @dataclass(frozen=True)
@@ -57,6 +61,10 @@ def resolve_config(payload):
 def read_config(directory):
     """Read embedded quantization metadata or the first recognized legacy sidecar."""
     selection = resolve_config(checkpoint_config(directory))
+    if selection.model_type in BACKBONES:
+        decision = published_decision_config(directory, selection.config)
+        if decision is not None:
+            selection = resolve_config(decision)
     if "quantization_config" not in selection.config:
         for filename in ("quantize_config.json", "quant_config.json"):
             metadata = checkpoint_config(directory, filename, optional=True)
@@ -112,6 +120,15 @@ def inspect_checkpoint(directory):
     from .llama import packed_group_size
 
     selected = read_config(directory)
+    if selected.model_type == "kimi_k3":
+        from .kimi_k3_checkpoint import inspect_k3_projections, native_k3_quantization
+
+        if native_k3_quantization(selected.config):
+            refs = _checkpoint_index(directory, model_type=selected.model_type).refs
+            layout, count, parameters = inspect_k3_projections(refs, selected.config)
+            total_bytes = sum(ref.wire.nbytes for ref in refs.values())
+            return CheckpointLayout(selected.model_type, selected.config_class, layout, len(refs), total_bytes,
+                                    count, parameters)
     quant = selected.config.get("quantization_config")
     method = None
     if quant is not None:

@@ -145,7 +145,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
     if tied and seen.intersection(tied):
         seen.update(tied)
     missing = expected.keys() - seen
-    if config["quantization_config"].get("desc_act") is False:
+    if (config.get("quantization_config") or {}).get("desc_act") is False:
         # Without activation ordering, exporters may omit the contiguous group map.
         for key in tuple(missing):
             owner, _, name = key.rpartition(".")

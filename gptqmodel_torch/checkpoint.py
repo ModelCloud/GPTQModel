@@ -39,6 +39,7 @@ _OVIS26_FINAL_VISION_NORM = frozenset(
     "visual_tokenizer.vit.vision_model.post_layernorm." + name for name in ("weight", "bias")
 )
 _BRUMBY_RELEASE_VOCAB_SHAPE = (151936, 5120)
+_BLT_RELEASE_HASH_SHAPE = (3000012, 1024)
 _MOLMO3_RELEASE_VOCAB_SHAPES = ((152064, 2560), (152064, 4096))
 _AUXILIARY = (
     "generation_config.json",
@@ -72,6 +73,8 @@ def _release_weight_budget(index, model_type):
         names, shapes = (_EMBEDDING,), (_MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE,)
     elif model_type == "brumby":
         names, shapes = (_EMBEDDING, _HEAD), (_BRUMBY_RELEASE_VOCAB_SHAPE,)
+    elif model_type == "blt":
+        names, shapes = ("model.encoder_hash_tok_embedding.weight",), (_BLT_RELEASE_HASH_SHAPE,)
     elif model_type == "molmo3":
         names = ("model.language_model.embed_tokens.weight", _HEAD)
         shapes = _MOLMO3_RELEASE_VOCAB_SHAPES
@@ -559,6 +562,10 @@ def _quantize_checkpoint(
         from .kimi_k25_checkpoint import publisher_quantization
 
         publisher_int4 = publisher_quantization(config, group_size, checkpoint_format, calibration_data)
+    elif config.get("model_type") == "kimi_k3":
+        from .kimi_k3_checkpoint import k3_requantization_config
+
+        config = k3_requantization_config(config)
     fp8_block = None
     fp8_channel = False
     fp8_static_tensor = False
@@ -634,7 +641,7 @@ def _quantize_checkpoint(
     if calibrated:
         from .calibration import calibration_plan
 
-        plan = calibration_plan(config.get("model_type"))
+        plan = calibration_plan(config.get("model_type"), config=config)
         if plan is None:
             raise ValueError(f"Standalone GPTQ calibration is unsupported for {config.get('model_type')!r}")
         quant.update(desc_act=desc_act, damp_percent=damp_percent, true_sequential=True)
@@ -670,6 +677,8 @@ def _quantize_checkpoint(
 
         index = musicgen_decoder_index(index)
     index = _model_index(index, model)
+    if config.get("model_type") == "jev":
+        index = model.source_checkpoint_index(source, index)
     if publisher_int4:
         from .kimi_k25_checkpoint import publisher_expert_index
 

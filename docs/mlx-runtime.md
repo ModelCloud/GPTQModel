@@ -508,6 +508,37 @@ Smaller batches are launch-bound and see no change. `paro_rotate_mlx` is
 dominated by the host-to-device copy of its input and by rebuilding the
 partner/pair metadata, so its end-to-end gain is about 1.04x.
 
+### QQQ group update
+
+QQQ's Metal quantizer (`_qqq_quantize_weight_mlx`) walks each 128-wide group
+in column order, exactly like GPTQ: column `k` is quantized, its error is
+divided by `Hinv[k, k]`, and that error updates every later column. The first
+version kept all 128 working values in **one thread's** registers and ran the
+O(G²) update alone, so a 4096x4096 layer only filled 4096 threads.
+
+It now uses the same shape as the GPTQ block kernel. A 128-wide group gets a
+single warp with four contiguous columns per lane, so the per-column error
+broadcast is a `simd_shuffle` and the loop issues no barriers; a shorter
+trailing group (only reachable with `group_size=-1`) keeps a threadgroup
+variant with one lane per column and one barrier per column. The dynamic grid
+reduces the group range with a warp shuffle tree, which is exact for
+`min`/`max`.
+
+The arithmetic is unchanged, so every output — codes, errors, scales and zero
+points — is **bit-identical** to the previous kernel.
+
+| Layer | Group | Before | After | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| 4096x4096 | 128 | 39.8 ms | **24.4 ms** | **1.63x** |
+| 4096x4096 | -1 | 40.2 ms | **24.8 ms** | **1.62x** |
+| 5120x12288 | 128 | 269.1 ms | **225.8 ms** | **1.19x** |
+| 5120x12288 | -1 | 268.6 ms | **225.7 ms** | **1.19x** |
+| 1024x5120 | 128 | 39.4 ms | **17.6 ms** | **2.24x** |
+| 1024x5120 | -1 | 39.4 ms | **15.8 ms** | **2.50x** |
+
+The widest layer gains least because it is bound by re-reading the group's
+128x128 inverse-Hessian block once per row, not by occupancy.
+
 ### TT block-float linear and embedding dispatch
 
 `MlxTTBlockfloatLinear` and `MlxTTBlockfloatEmbedding` read the Tenstorrent

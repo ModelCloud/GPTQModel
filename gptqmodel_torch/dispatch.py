@@ -13,20 +13,29 @@ import torch
 from .compressed_cache import CompressedCacheMixin
 
 
+DEFAULT_PREFIX_STATE_BYTES = 1 << 30
+
+
 class _Page:
     def __init__(self):
         self.layers = {}
         self.sequence_state = {}
         self.indexed = False
         self.children = 0
+        self.prefix_parent = None
+        self.snapshot_bytes = 0
 
 
 class _PrefixPageIndex(OrderedDict):
     """Keep full immutable pages in a bounded radix index."""
 
-    def __init__(self, limit):
+    def __init__(self, limit, state_limit=DEFAULT_PREFIX_STATE_BYTES):
         super().__init__()
+        if type(state_limit) is not int or state_limit < 0:
+            raise ValueError("max_prefix_state_bytes must be a nonnegative integer")
         self.limit = limit
+        self.state_limit = state_limit
+        self.state_bytes = 0
 
     def lookup(self, parent, tokens):
         edge = parent, tokens
@@ -35,30 +44,110 @@ class _PrefixPageIndex(OrderedDict):
             self.move_to_end(edge)
         return page
 
-    def reserve(self, parent):
-        if not self.limit or (parent is not None and not parent.indexed):
+    def _reserve(self, parent, size):
+        if not self.limit or size > self.state_limit or (parent is not None and not parent.indexed):
             return False
-        if len(self) < self.limit:
+        if len(self) < self.limit and self.state_bytes + size <= self.state_limit:
             return True
-        # Active requests keep their page references. Never detach a parent
-        # needed by an indexed child or the page being published.
-        victim = next((edge for edge, page in self.items() if page.children == 0 and page is not parent), None)
-        if victim is None:
+        # This lineage must stay indexed. Check feasibility before removing
+        # any unrelated leaves if the new snapshot would not fit at all.
+        ancestor, required_pages, required_bytes = parent, 1, size
+        while ancestor is not None:
+            required_pages += 1
+            required_bytes += ancestor.snapshot_bytes
+            ancestor = ancestor.prefix_parent
+        if required_pages > self.limit or required_bytes > self.state_limit:
             return False
+        while len(self) >= self.limit or self.state_bytes + size > self.state_limit:
+            victim = next(edge for edge, page in self.items() if page.children == 0 and page is not parent)
+            self._evict(victim)
+        return True
+
+    def _evict(self, victim):
+        # Requests retain references to KV and independent copies of the
+        # state dictionary after the index drops its snapshot.
         evicted = self.pop(victim)
         evicted.indexed = False
+        evicted.prefix_parent = None
+        self.state_bytes -= evicted.snapshot_bytes
+        evicted.snapshot_bytes = 0
         evicted.sequence_state.clear()
         if hasattr(evicted, "window_payloads"):
             evicted.window_payloads.clear()
         if victim[0] is not None:
             victim[0].children -= 1
-        return True
 
-    def publish(self, parent, tokens, page):
+    def publish(self, parent, tokens, page, *, sequence_state=None, window_payloads=None):
+        snapshot = page.sequence_state if sequence_state is None else sequence_state
+        size = sum(tensor.untyped_storage().nbytes() for tensor in snapshot.values()) if snapshot else 0
+        if not self._reserve(parent, size):
+            return False
+        if sequence_state is not None:
+            page.sequence_state = snapshot.copy()
+        if window_payloads is not None:
+            page.window_payloads = window_payloads
         self[parent, tokens] = page
         page.indexed = True
+        page.prefix_parent = parent
+        page.snapshot_bytes = size
+        self.state_bytes += size
         if parent is not None:
             parent.children += 1
+        return True
+
+
+def _clone_page(source):
+    page = _Page()
+    page.layers = {key: tensor.clone() for key, tensor in source.layers.items()}
+    return page
+
+
+def _clone_prompt_tail(pages, windows, length, page_size):
+    pages = list(pages)
+    windows = {layer: entries.copy() for layer, entries in windows.items()}
+    if length % page_size:
+        # The last physical page will grow when the first block is committed.
+        tail = length // page_size
+        pages[tail] = _clone_page(pages[tail])
+        for entries in windows.values():
+            if tail in entries:
+                entries[tail] = _clone_page(entries[tail])
+    return pages, windows
+
+
+class _ExactPrefillIndex:
+    """Bound exact prefill snapshots by their number of physical pages."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.page_count = 0
+        self.entries = OrderedDict()
+
+    def restore(self, key, cache):
+        match = self.entries.get(key)
+        if match is None:
+            return False, None
+        self.entries.move_to_end(key)
+        _, length, layouts, seed_logits = match
+        for row, (pages, windows) in zip(cache.requests, layouts, strict=True):
+            row.position = length
+            row.pages, row.window_pages = _clone_prompt_tail(pages, windows, length, cache.page_size)
+        return True, seed_logits
+
+    def publish(self, key, cache, seed_logits=None):
+        count = sum(len(row.pages) for row in cache.requests)
+        if count > self.limit or key in self.entries:
+            return
+        while self.page_count + count > self.limit:
+            _, (removed, _, _, _) = self.entries.popitem(last=False)
+            self.page_count -= removed
+        length = cache.get_seq_length()
+        layouts = tuple(
+            _clone_prompt_tail(row.pages, row.window_pages, length, cache.page_size) for row in cache.requests
+        )
+        state = seed_logits.clone() if seed_logits is not None else None
+        self.entries[key] = count, length, layouts, state
+        self.page_count += count
 
 
 def _trim_window_pages(req, windows, page_size):
@@ -78,11 +167,11 @@ def _publish_prefix_page(prefix, req, page_size, end):
     if (page := prefix.lookup(parent, tokens)) is not None:
         req.pages[slot] = page
         req.sequence_state = page.sequence_state.copy()
-    elif prefix.reserve(parent):
-        page = req.pages[slot]
-        page.sequence_state = req.sequence_state.copy()
-        page.window_payloads = {layer: pages[page_index] for layer, pages in req.window_pages.items()}
-        prefix.publish(parent, tokens, page)
+    else:
+        prefix.publish(
+            parent, tokens, req.pages[slot], sequence_state=req.sequence_state,
+            window_payloads={layer: pages[page_index] for layer, pages in req.window_pages.items()},
+        )
 
 
 @dataclass
@@ -345,11 +434,13 @@ class ContinuousDispatch:
         conditional=None,
         requires_source=False,
         replay_prefix=False,
+        independent_prefix_replay=False,
         full_prefill=False,
         prompt_only_prefix=False,
         page_size=16,
         max_batch_size=8,
         max_prefix_pages=256,
+        max_prefix_state_bytes=DEFAULT_PREFIX_STATE_BYTES,
         max_prefix_position=None,
         sliding_window=None,
         layer_windows=None,
@@ -374,6 +465,7 @@ class ContinuousDispatch:
         self.conditional = conditional
         self.requires_source = requires_source
         self.replay_prefix = replay_prefix
+        self.independent_prefix_replay = independent_prefix_replay
         self.full_prefill = full_prefill
         self.prompt_only_prefix = prompt_only_prefix
         self.layer_count = layer_count
@@ -388,7 +480,7 @@ class ContinuousDispatch:
         self.max_batch_size = max_batch_size
         self.max_prefix_pages = max_prefix_pages
         self.max_prefix_position = max_prefix_position
-        self._prefix = _PrefixPageIndex(max_prefix_pages)
+        self._prefix = _PrefixPageIndex(max_prefix_pages, max_prefix_state_bytes)
         self._waiting = deque()
         self._active = {}
         self._pending_events = []
@@ -539,8 +631,8 @@ class ContinuousDispatch:
         for ident, req in self._active.items():
             # A conditioned prompt is evaluated in full so the model can replace
             # all image/audio placeholders and establish its positional state.
-            if req.context is not None:
-                group = ("conditioned", ident)
+            if req.context is not None or self.independent_prefix_replay:
+                group = ("private", ident)
             else:
                 group = (
                     "text",

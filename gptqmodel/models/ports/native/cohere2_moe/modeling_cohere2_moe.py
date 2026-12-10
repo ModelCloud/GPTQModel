@@ -23,6 +23,7 @@ from ..cohere2.modeling_cohere2 import (
     Cohere2PreTrainedModel,
     Cohere2RotaryEmbedding,
 )
+from ..dense_mlp import ActivatedGatedMLP
 from .configuration_cohere2_moe import Cohere2MoeConfig
 
 
@@ -40,17 +41,10 @@ def _norm(config):
     return Cohere2MoeLayerNorm(config.hidden_size, config.layer_norm_eps)
 
 
-class Cohere2MoeMLP(nn.Module):
+class Cohere2MoeMLP(ActivatedGatedMLP):
     def __init__(self, config, intermediate_size=None):
-        super().__init__()
         width = intermediate_size or config.intermediate_size
-        self.gate_proj = nn.Linear(config.hidden_size, width, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, width, bias=False)
-        self.down_proj = nn.Linear(width, config.hidden_size, bias=False)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        super().__init__(config.hidden_size, width, config.hidden_act, bias=False)
 
 
 @use_experts_implementation

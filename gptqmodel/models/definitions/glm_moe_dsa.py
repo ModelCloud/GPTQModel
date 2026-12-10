@@ -82,10 +82,8 @@ class GlmMoeDsaQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
         """Bind GLM's exact learned-router ranking for EXL3 recovery."""
 
         del load_quantized_model
-        expected_layers = int(getattr(model.config, "num_hidden_layers", 0))
-        first_routed = int(getattr(model.config, "first_k_dense_replace", 0))
-        expected_routers = expected_layers - first_routed
-        if expected_layers <= 0 or not 0 < expected_routers <= expected_layers:
+        expected_routers = model.config.mlp_layer_types.count("sparse")
+        if not expected_routers:
             raise RuntimeError("GLM learned-router coverage geometry is invalid")
 
         patched = 0

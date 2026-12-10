@@ -202,7 +202,7 @@ class MusicgenDispatch:
             codes = request.prefix_keys[i]
             if (shared := self._prefix.lookup(parent, codes)) is not None:
                 row.pages[i] = shared
-            elif self._prefix.reserve(parent):
+            else:
                 self._prefix.publish(parent, codes, row.pages[i])
 
     def _advance(self, requests):

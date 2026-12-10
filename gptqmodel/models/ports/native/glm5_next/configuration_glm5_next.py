@@ -150,10 +150,14 @@ class Glm5NextTextConfig(PreTrainedConfig):
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
 
+        dense_prefix = kwargs.pop("first_k_dense_replace", 3)
         if self.mlp_layer_types is None:
-            self.mlp_layer_types = ["dense"] * min(3, self.num_hidden_layers) + ["sparse"] * (
-                self.num_hidden_layers - 3
-            )
+            self.mlp_layer_types = ["dense" if index < dense_prefix else "sparse" for index in range(self.num_hidden_layers)]
+
+        if len(self.mlp_layer_types) != self.num_hidden_layers or any(
+            kind not in {"dense", "sparse"} for kind in self.mlp_layer_types
+        ):
+            raise ValueError("GLM-5.3 MLP layer schedule is invalid")
 
         if self.layer_types is None:
             kda_layers = [idx for idx in range(self.num_hidden_layers) if idx % 4 != 3]

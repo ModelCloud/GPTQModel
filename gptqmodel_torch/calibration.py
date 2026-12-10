@@ -547,6 +547,12 @@ class _GatedDeltaPlan(_HybridRoutedPlan):
 
 
 class _QwenHybridPlan(_GatedDeltaPlan):
+    def replay(self, model, layer, hidden, positions, mask):
+        decoder = getattr(model, "calibration_decoder", model)
+        if not getattr(decoder, "causal_full_attention", True):
+            mask = decoder.full_attention_mask(hidden.size(1), 0, hidden.device)
+        return super().replay(model, layer, hidden, positions, mask)
+
     def prepare_embeddings(self, decoder, ids, hidden, positions):
         return decoder.get_input_embeddings()(ids) if hidden is None else hidden
 
@@ -672,6 +678,10 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl_text", "qwen2_5_vl_text"), Ca
 _CALIBRATION_PLANS["molmo3"] = replace(_GATED, layers="model.language_model.layers")
 _CALIBRATION_PLANS["mage_vl"] = replace(
     _GATED, layers="model.language_model.layers", extra_embeddings=("model.visual",), prepared_media=True,
+)
+_CALIBRATION_PLANS["muse_glimmer"] = CalibrationPlan(
+    ((*_GROUPS[0], "self_attn.gate_proj"), *_GROUPS[1:]), layers="model.language_model.layers",
+    extra_embeddings=("model.vision_tower", "model.vision_adapter", "model.vision_projection"), prepared_media=True,
 )
 _CALIBRATION_PLANS.update(dict.fromkeys(("deci", "nemotron-nas"), _DeciPlan()))
 _CALIBRATION_PLANS.update(dict.fromkeys(("lfm2", "lfm3"), _LfmPlan()))
@@ -846,7 +856,7 @@ _CALIBRATION_PLANS.update({
 _CALIBRATION_PLANS["qwen_drive"] = _CALIBRATION_PLANS["qwen3_5"]
 
 
-def calibration_plan(model_type):
+def calibration_plan(model_type, *, config=None):
     if not isinstance(model_type, str):
         return None
     family = model_type.lower()
@@ -854,6 +864,14 @@ def calibration_plan(model_type):
         from .inkling2_calibration import inkling2_calibration_plan
 
         return inkling2_calibration_plan(family)
+    if family == "jev":
+        text = (config or {}).get("text_config")
+        if isinstance(text, dict) and text.get("model_type") == "qwen3_5":
+            return replace(
+                _CALIBRATION_PLANS["qwen3_5"], layers="backbone.model.language_model.layers",
+                extra_embeddings=("backbone.model.visual",),
+            )
+        return replace(_QWEN_HYBRID, layers="backbone.model.layers")
     return _CALIBRATION_PLANS.get(family)
 
 

@@ -9,7 +9,6 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
-from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward
 from gptqmodel_torch.ernie45_layers import ernie_rotary_qk
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -17,6 +16,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import CausalMaskDecoderForward528, PreNormDecoderForward
+from ..dense_mlp import ActivatedGatedMLP
 from .configuration_ernie4_5 import Ernie4_5Config
 
 
@@ -83,19 +83,10 @@ class Ernie4_5Attention(nn.Module):
         return self.o_proj(context.reshape(batch, length, -1)), weights
 
 
-class Ernie4_5MLP(nn.Module):
+class Ernie4_5MLP(ActivatedGatedMLP):
     def __init__(self, config):
-        super().__init__()
+        super().__init__(config.hidden_size, config.intermediate_size, config.hidden_act, bias=config.use_bias)
         self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.use_bias)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.use_bias)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.use_bias)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
 class Ernie4_5RMSNorm(LlamaRMSNorm):
