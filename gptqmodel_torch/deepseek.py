@@ -184,6 +184,7 @@ def _fp32_router_keys(model, *, layers="model.layers"):
 class _DeepseekLayer(_Layer):
     attention_class = _LatentAttention
     routed_mlp_class = _RoutedMLP
+    dense_mlp_class = _MLP
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group, *, attention=None):
         nn.Module.__init__(self)
@@ -191,7 +192,8 @@ class _DeepseekLayer(_Layer):
             self.attention_class(config, index, heads, kv_heads, head_dim, group) if attention is None else attention
         )
         sparse = config["mlp_layer_types"][index] != "dense"
-        self.mlp = self.routed_mlp_class(config, group) if sparse and config["n_routed_experts"] else _MLP(config, group)
+        mlp = self.routed_mlp_class if sparse and config["n_routed_experts"] else self.dense_mlp_class
+        self.mlp = mlp(config, group)
         self.input_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
         self.post_attention_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
 

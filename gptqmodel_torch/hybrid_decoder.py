@@ -65,6 +65,9 @@ class HybridDecoder(_StandaloneDecoder):
     def run_layer(self, layer, x, context, mask, recurrent_mask, cache):
         return layer(x, context, mask, recurrent_mask, cache)
 
+    def finish_layers(self, x, context):
+        return x
+
     def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None):
         recurrent_mask = None
         if isinstance(padding, dict):
@@ -78,4 +81,4 @@ class HybridDecoder(_StandaloneDecoder):
         if start is not None:
             # Sequential hybrids may have a recurrent layer at index zero, or no attention layers.
             cache.seen = start + x.size(1)
-        return x
+        return self.finish_layers(x, context)

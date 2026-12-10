@@ -112,6 +112,15 @@ def inspect_checkpoint(directory):
     from .llama import packed_group_size
 
     selected = read_config(directory)
+    if selected.model_type == "kimi_k3":
+        from .kimi_k3_checkpoint import inspect_k3_projections, native_k3_quantization
+
+        if native_k3_quantization(selected.config):
+            refs = _checkpoint_index(directory, model_type=selected.model_type).refs
+            layout, count, parameters = inspect_k3_projections(refs, selected.config)
+            total_bytes = sum(ref.wire.nbytes for ref in refs.values())
+            return CheckpointLayout(selected.model_type, selected.config_class, layout, len(refs), total_bytes,
+                                    count, parameters)
     quant = selected.config.get("quantization_config")
     method = None
     if quant is not None:
