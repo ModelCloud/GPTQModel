@@ -272,3 +272,30 @@ def test_linear_rejects_wrong_dtype():
     layer = nfx_hip.NfxHipLinear.from_weight(weight)
     with pytest.raises(TypeError):
         layer(torch.randn(1, 16, dtype=torch.float64, device="cuda"))
+
+
+def test_flat_plane_gemv_outlier_bounds_and_stream():
+    mod = nfx_hip.load()
+    # Tag zero selects raw-table entry zero. The last column instead
+    # references entry 16, which is outside the one-element table.
+    high = torch.zeros(4096, 4096, dtype=torch.uint16, device="cuda")
+    mid = torch.zeros_like(high, dtype=torch.uint8)
+    mid[:, -1] = 1
+    tail = torch.zeros(4096, 2048, dtype=torch.uint8, device="cuda")
+    raw = torch.ones(1, dtype=torch.float32, device="cuda").view(torch.int32)
+    x = torch.ones(1, 4096, device="cuda")
+    bias = torch.arange(4096, dtype=torch.float32, device="cuda")
+    with pytest.raises(RuntimeError, match="flat NF28 layout"):
+        mod.flat28_gemv(x, high, mid, tail, raw, 63, 65536, bias)
+    with pytest.raises(RuntimeError, match="flat NF28 buffer"):
+        mod.flat28_gemv(x, high, mid, tail, raw.cpu(), 63, 0, bias)
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        y = mod.flat28_gemv(x, high, mid, tail, raw, 63, 0, bias)
+    for value in (1., 2.):
+        raw.view(torch.float32).fill_(value)
+        graph.replay()
+        expected = 4096 * value + bias
+        expected[-1] = bias[-1]
+        torch.testing.assert_close(y[0], expected, rtol=0, atol=0)

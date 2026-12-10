@@ -151,6 +151,11 @@ class NfxDeviceLinear(NativeLinear):
                 planes.tag == -2 and (self.in_features, self.out_features) in ((4096, 4096), (4096, 8192), (8192, 8192))
                 and _ext.available()
             )
+            self._hip_plane_gemv = False
+            if torch.version.hip and -1 <= planes.tag < 65536 and self.in_features == self.out_features == 4096:
+                from . import hip
+
+                self._hip_plane_gemv = hip.available()
             self._plane_tag = planes.tag
             self._plane_weight_scale = planes.weight_scale
             self.packed = self.escapes = None
@@ -276,6 +281,19 @@ class NfxDeviceLinear(NativeLinear):
                 output = _ext.load().tiled28_gemv(
                     x.resolve_neg().contiguous(), self._plane_high, self._plane_mid, self._plane_tail,
                     self._plane_outliers, self.exp_base, bias.resolve_neg().contiguous() if bias is not None else None,
+                )
+                return output.reshape(shape)
+            if (
+                self._hip_plane_gemv and self.fast and full_precision and x.shape[0] == 1 and x.is_cuda
+                and torch.cuda.get_device_properties(x.device).gcnArchName.split(":")[0] in ("gfx1200", "gfx1201")
+                and not (torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad)))
+            ):
+                from . import hip
+
+                output = hip.load().flat28_gemv(
+                    x.resolve_neg().contiguous(), self._plane_high, self._plane_mid, self._plane_tail,
+                    self._plane_outliers, self.exp_base, self._plane_tag,
+                    bias.resolve_neg().contiguous() if bias is not None else None,
                 )
                 return output.reshape(shape)
             planes = self._planes()
