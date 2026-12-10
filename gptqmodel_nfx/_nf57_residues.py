@@ -63,7 +63,7 @@ def _merge(C, Y, start, m: tl.constexpr, width: tl.constexpr, n: tl.constexpr,
     idx = tl.program_id(0)*128 + tl.arange(0, 128)
     fraction = tl.full((128,), 0, tl.float32)
     limbs = ()
-    for i in tl.static_range(11):
+    for _ in tl.static_range(11):
         limbs += (tl.full((128,), 0, tl.int32),)
     for j in tl.static_range(25):
         residue = tl.load(C + j*m*width + idx) % primes[j]
