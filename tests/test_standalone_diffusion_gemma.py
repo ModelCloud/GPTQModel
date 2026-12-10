@@ -13,6 +13,8 @@ from tests.test_standalone_beam import unpack_weights
 from tests.test_torch_diffusion_dispatch import _drain
 
 
+_CALIBRATION_ROWS = [[4, 5, 6, 7, 8, 9, 10, 11, 12], [7, 4, 3, 15, 6, 16, 9, 1]]
+
 @pytest.fixture(scope="module")
 def release_layout(tmp_path_factory):
     from gptqmodel.models.ports.native.diffusion_gemma.configuration_diffusion_gemma import DiffusionGemmaConfig
@@ -70,15 +72,30 @@ def _oracle(packed, checkpoint_format, config):
     return reference
 
 
-@pytest.mark.parametrize("checkpoint_format", ["gemm", "gptq_v2"])
+@pytest.mark.parametrize(
+    ("checkpoint_format", "calibrated"), [("gemm", False), ("gptq_v2", False), ("gptq_v2", True)],
+    ids=["awq-weight-only", "gptq-weight-only", "gptq-calibrated"],
+)
 @torch.inference_mode()
-def test_packed_model_matches_encoder_canvas_and_native_sampler(release_layout, tmp_path, checkpoint_format):
+def test_packed_model_matches_encoder_canvas_and_native_sampler(release_layout, tmp_path, checkpoint_format, calibrated):
     source, config = release_layout
-    packed = quantize_checkpoint(source, tmp_path / checkpoint_format, group_size=16, checkpoint_format=checkpoint_format)
+    calibration = _CALIBRATION_ROWS if calibrated else None
+    packed = quantize_checkpoint(
+        source, tmp_path / checkpoint_format, group_size=16, checkpoint_format=checkpoint_format,
+        calibration_data=calibration, desc_act=calibrated,
+    )
     model = load_checkpoint(packed, dtype=torch.float32)
     reference = _oracle(packed, checkpoint_format, config)
     assert model.lm_head.weight is model.token_embedding.weight
     assert model.text_backbone.self_conditioning.gate_proj.out_features == 48
+    if calibrated:
+        source_weights = load_file(source / "model.safetensors")
+        gate = model.text_backbone.self_conditioning.gate_proj
+        torch.testing.assert_close(
+            gate.weight, source_weights["model.decoder.self_conditioning.gate_proj.weight"], atol=0, rtol=0,
+        )
+        attention = model.text_backbone.layers[0].self_attn
+        assert not torch.equal(attention.q_proj.g_idx, torch.arange(32, dtype=torch.int32) // 16)
     ids = torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11, 12], [12, 11, 10, 9, 8, 7, 6, 5, 4]])
     cache = BlockDiffusionCache(model.text_config, 14, 2)
     control = BlockDiffusionCache(config.text_config, 14, 2)
@@ -151,9 +168,13 @@ def test_prepared_images_match_native_bidirectional_encoding(release_layout, tmp
     events = _drain(dispatcher, 1)
     assert [token for _, token, _ in events] == expected[0, 6:11].tolist()
 
-def test_radix_reuses_only_complete_text_pages(release_layout, tmp_path, monkeypatch):
+@pytest.mark.parametrize("calibrated", [False, True], ids=["awq-weight-only", "gptq-calibrated"])
+def test_radix_reuses_only_complete_text_pages(release_layout, tmp_path, monkeypatch, calibrated):
     source, _ = release_layout
-    packed = quantize_checkpoint(source, tmp_path / "gemm", group_size=16)
+    packed = quantize_checkpoint(
+        source, tmp_path / "packed", group_size=16, checkpoint_format="gptq_v2" if calibrated else "gemm",
+        calibration_data=_CALIBRATION_ROWS if calibrated else None, desc_act=calibrated,
+    )
     model = load_checkpoint(packed, dtype=torch.float32)
     options = {"max_denoising_steps": 2}
     dispatch = model.continuous_dispatch(page_size=2, max_prefix_pages=5, generation_kwargs=options)

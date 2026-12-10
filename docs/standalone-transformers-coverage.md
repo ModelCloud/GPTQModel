@@ -48,7 +48,7 @@ flowchart LR
     E -->|More tokens requested| B
 ```
 
-This route still needs standalone raw-image preprocessing and activation-calibrated packing. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
+For sequential GPTQ, pass unpadded token-ID rows as `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"`. Calibration replays the causal encoder with its mixed attention windows and observed expert routes. The decoder shares those packed projections, and its self-conditioning MLP stays in floating point. Prepared-image calibration, activation-based AWQ scaling, and raw-image preprocessing remain open. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
 
 ## Nemotron-Labs Diffusion text
 
