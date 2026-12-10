@@ -567,7 +567,7 @@ def linear_bf16_fp32(x: torch.Tensor, weight: NF12Weight,
     """
     _require_triton()
     if not x.is_cuda or x.dtype != torch.bfloat16 or x.ndim < 1:
-        raise ValueError("gptqmodel_nf12.linear_bf16_fp32 needs a CUDA BF16 activation")
+        raise ValueError("gptqmodel_nfx.nf12.linear_bf16_fp32 needs a CUDA BF16 activation")
     if x.shape[-1] != weight.shape[1] or x.device != weight.device:
         raise ValueError("activation shape/device does not match NF12 weight")
     n, k = weight.shape
@@ -669,7 +669,7 @@ def linear_fp32(x: torch.Tensor, weight: NF12Weight,
     """
     _require_triton()
     if not x.is_cuda or x.dtype != torch.float32 or x.ndim < 1:
-        raise ValueError("gptqmodel_nf12.linear_fp32 needs a CUDA FP32 activation")
+        raise ValueError("gptqmodel_nfx.nf12.linear_fp32 needs a CUDA FP32 activation")
     if x.shape[-1] != weight.shape[1] or x.device != weight.device:
         raise ValueError("activation shape/device does not match NF12 weight")
     if bias is not None and (bias.dtype != torch.float32 or bias.shape != (weight.shape[0],)

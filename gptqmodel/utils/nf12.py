@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compatibility shim over GPTQModel's lightweight vendored NF12 runtime.
 
-New inference consumers should import :mod:`gptqmodel_nf12` directly. Keeping
+New inference consumers should import :mod:`gptqmodel_nfx.nf12` directly. Keeping
 this module preserves the established quantizer and qlinear call sites while
 making the GPTQModel wheel the only source of native NF12 support.
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import torch
 
-import gptqmodel_nf12
+from gptqmodel_nfx import nf12
 
 
 log = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ def load() -> bool:
         _ERROR = "NF12 native kernels require an available CUDA device."
         return False
     try:
-        gptqmodel_nf12.load()
+        nf12.load()
     except Exception as exc:  # noqa: BLE001 - optional accelerator
         _ERROR = f"{type(exc).__name__}: {exc}"
         log.debug("NF12 native extension unavailable: %s", _ERROR)
@@ -49,7 +49,7 @@ def build_directory() -> Path | None:
     """Return the vendored JIT build directory, if one was used."""
     # Imported on demand: the JIT builder is optional and its platform imports
     # must not gate the portable NF12 path (#5382).
-    from gptqmodel_nf12 import _jit
+    from gptqmodel_nfx.nf12 import _jit
 
     return _jit._directory
 
@@ -57,14 +57,14 @@ def build_directory() -> Path | None:
 def encode(weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, int]:
     if not load():
         raise RuntimeError(_ERROR or "NF12 native extension is unavailable")
-    result = gptqmodel_nf12.encode(weight)
+    result = nf12.encode(weight)
     return result.packed, result.escapes, result.exp_base
 
 
 def decode(packed: torch.Tensor, escapes: torch.Tensor, exp_base: int) -> torch.Tensor:
     if not load():
         raise RuntimeError(_ERROR or "NF12 native extension is unavailable")
-    return gptqmodel_nf12.decode(gptqmodel_nf12.NF12Weight(packed, escapes, exp_base))
+    return nf12.decode(nf12.NF12Weight(packed, escapes, exp_base))
 
 
 def decode_fp32(packed: torch.Tensor, escapes: torch.Tensor, exp_base: int) -> torch.Tensor:
@@ -72,7 +72,7 @@ def decode_fp32(packed: torch.Tensor, escapes: torch.Tensor, exp_base: int) -> t
 
     if not load():
         raise RuntimeError(_ERROR or "NF12 native extension is unavailable")
-    return gptqmodel_nf12.decode_fp32(gptqmodel_nf12.NF12Weight(packed, escapes, exp_base))
+    return nf12.decode_fp32(nf12.NF12Weight(packed, escapes, exp_base))
 
 
 def sub_fp32(packed: torch.Tensor, escapes: torch.Tensor, exp_base: int,
@@ -81,14 +81,14 @@ def sub_fp32(packed: torch.Tensor, escapes: torch.Tensor, exp_base: int,
 
     if not load():
         raise RuntimeError(_ERROR or "NF12 native extension is unavailable")
-    return gptqmodel_nf12.sub_fp32(gptqmodel_nf12.NF12Weight(packed, escapes, exp_base), wq)
+    return nf12.sub_fp32(nf12.NF12Weight(packed, escapes, exp_base), wq)
 
 
 def linear(x: torch.Tensor, packed: torch.Tensor, escapes: torch.Tensor,
            exp_base: int, bias: torch.Tensor | None = None) -> torch.Tensor:
     if not load():
         raise RuntimeError(_ERROR or "NF12 native extension is unavailable")
-    return gptqmodel_nf12.linear(x, gptqmodel_nf12.NF12Weight(packed, escapes, exp_base), bias)
+    return nf12.linear(x, nf12.NF12Weight(packed, escapes, exp_base), bias)
 
 
 __all__ = ["available", "build_directory", "decode", "decode_fp32", "encode", "last_error", "linear",

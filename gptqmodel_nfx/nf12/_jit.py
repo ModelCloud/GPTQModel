@@ -81,13 +81,13 @@ def _lock_file(handle) -> None:
 def _source_root() -> Path:
     package = Path(__file__).resolve().parent
     # In an editable checkout and in a wheel the vendored sources live next
-    # to this top-level Python package.
-    for root in (package / "_src", package.parent / "gptqmodel_ext" / "nf12"):
+    # to the ``gptqmodel_nfx`` package, two levels above this module.
+    for root in (package / "_src", package.parents[1] / "gptqmodel_ext" / "nf12"):
         if ((root / "CMakeLists.txt").is_file() and (root / "csrc").is_dir()
                 and (root / "include").is_dir()):
             return root
     raise ImportError(
-        "gptqmodel_nf12: native binaries and CUDA sources are missing; reinstall GPTQModel "
+        "gptqmodel_nfx.nf12: native binaries and CUDA sources are missing; reinstall GPTQModel "
         "or use a source checkout"
     )
 

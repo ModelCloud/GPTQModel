@@ -20,7 +20,7 @@ import time
 
 import pytest
 
-from gptqmodel_nf12 import _jit
+from gptqmodel_nfx.nf12 import _jit
 
 
 @pytest.fixture(autouse=True)
@@ -113,7 +113,7 @@ def test_an_old_cmake_is_reported_before_any_build(monkeypatch):
 
 def test_a_toolchain_without_tools_is_reported():
     _jit.reset_runtime_cache()
-    import gptqmodel_nf12._jit as jit
+    import gptqmodel_nfx.nf12._jit as jit
 
     problem = None
     original = jit._build_tools

@@ -17,7 +17,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-import gptqmodel_nf12 as nf12
+from gptqmodel_nfx import nf12
 from tests.accelerator_gates import nf12_skip_reason, requires_nvidia_cuda
 from tests.nf12_embedding_cases import (
     OBSERVED_LITE_PREFILL_CASES,
@@ -118,7 +118,7 @@ def test_native_embedding_preserves_row_bits_and_shape():
 
 
 def test_repeat4_uses_single_copy_from_preloaded_legacy_namespace(monkeypatch):
-    from gptqmodel_nf12 import _library, api
+    from gptqmodel_nfx.nf12 import _library, api
 
     bits = torch.tensor([[-32768, 0x7FC1, 1, -1], [0, 1, 2, 3]], dtype=torch.int16)
     single = bits.view(torch.bfloat16).reshape(2, 1, 4)
@@ -147,7 +147,7 @@ def test_repeat4_uses_single_copy_from_preloaded_legacy_namespace(monkeypatch):
 )
 def test_preloaded_partial_namespace_is_reused_without_a_second_load(monkeypatch):
     """A legacy namespace must not trigger a JIT/load attempt (#3886)."""
-    from gptqmodel_nf12 import _library
+    from gptqmodel_nfx.nf12 import _library
 
     legacy = SimpleNamespace(embedding=lambda *args: None, decode=lambda *args: None)
     monkeypatch.setattr(torch.ops, "nf12", legacy)
@@ -172,7 +172,7 @@ def test_preloaded_partial_namespace_is_reused_without_a_second_load(monkeypatch
     not requires_nvidia_cuda(), reason="the native NF12 loader is NVIDIA CUDA only"
 )
 def test_require_reports_only_the_missing_operator(monkeypatch):
-    from gptqmodel_nf12 import _library
+    from gptqmodel_nfx.nf12 import _library
 
     legacy = SimpleNamespace(embedding=lambda *args: None)
     monkeypatch.setattr(torch.ops, "nf12", legacy)
@@ -477,7 +477,7 @@ def test_prepared_fp32_gate_matches_b1_and_fp64_oracle(n):
     packed = nf12.encode(dense)
     nf12.prepare_fp32_gate(packed)
     nf12.prepare_fp32_gate(packed)
-    from gptqmodel_nf12._fp32 import _get_gate_view
+    from gptqmodel_nfx.nf12._fp32 import _get_gate_view
     meta, low, escapes = _get_gate_view(packed)
     assert meta.dtype == torch.int32 and low.dtype == torch.uint8
     assert escapes.dtype == torch.int16
@@ -499,7 +499,7 @@ def test_prepared_fp32_gate_matches_b1_and_fp64_oracle(n):
 
 
 def test_prepared_fp32_gate_discards_replaced_and_modified_weight():
-    from gptqmodel_nf12._fp32 import _get_gate_view
+    from gptqmodel_nfx.nf12._fp32 import _get_gate_view
 
     device = _cuda()
     dense = torch.full((128, 5120), 0.03125, dtype=torch.bfloat16, device=device)

@@ -29,8 +29,8 @@ def _forbidden_capability(*args, **kwargs):
 
 @pytest.fixture
 def nf12_loader(monkeypatch, tmp_path):
-    import gptqmodel_nf12 as nf12
-    from gptqmodel_nf12 import _jit, _library
+    from gptqmodel_nfx import nf12
+    from gptqmodel_nfx.nf12 import _jit, _library
 
     _set_family(monkeypatch, None)
     monkeypatch.setattr(torch.version, "cuda", "13.0")
@@ -282,7 +282,7 @@ def test_nf12_reports_the_missing_source_build_tools(monkeypatch, nf12_loader):
 
 
 def test_nf12_build_failure_is_not_cached_as_a_skip(monkeypatch):
-    import gptqmodel_nf12 as nf12
+    from gptqmodel_nfx import nf12
 
     attempts = []
 
@@ -303,7 +303,7 @@ def test_nf12_build_failure_is_not_cached_as_a_skip(monkeypatch):
 
 
 def test_nf12_passes_when_the_native_load_succeeds(monkeypatch):
-    import gptqmodel_nf12 as nf12
+    from gptqmodel_nfx import nf12
 
     _set_family(monkeypatch, None)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -318,7 +318,7 @@ def test_nf12_passes_when_the_native_load_succeeds(monkeypatch):
 def test_nf12_nvcc_honors_cudacxx(monkeypatch, tmp_path, override):
     from torch.utils import cpp_extension
 
-    from gptqmodel_nf12 import _jit
+    from gptqmodel_nfx.nf12 import _jit
 
     # Tool probing is memoized per process; this test changes the environment.
     _jit.reset_runtime_cache()

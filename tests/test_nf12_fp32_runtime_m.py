@@ -34,7 +34,7 @@ import torch
 triton = pytest.importorskip("triton")
 tl = pytest.importorskip("triton.language")
 
-from gptqmodel_nf12 import _fp32  # noqa: E402
+from gptqmodel_nfx.nf12 import _fp32  # noqa: E402
 
 
 ROUTER_N, ROUTER_K = 64, 2048
@@ -267,16 +267,16 @@ def _nf12_native_ready() -> bool:
     if not torch.cuda.is_available() or torch.version.hip is not None:
         return False
     try:
-        import gptqmodel_nf12
+        from gptqmodel_nfx import nf12
 
-        return bool(gptqmodel_nf12.available())
+        return bool(nf12.available())
     except Exception:  # noqa: BLE001 - an unloadable optional accelerator is a skip
         return False
 
 
 @pytest.mark.skipif(not _nf12_native_ready(), reason="needs the native NVIDIA-CUDA NF12 kernels")
 def test_cuda_launchers_match_former_kernels_bitwise_and_share_variants():
-    import gptqmodel_nf12 as nf12
+    from gptqmodel_nfx import nf12
 
     generator = torch.Generator(device="cuda").manual_seed(5393)
     router = nf12.encode(

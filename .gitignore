@@ -256,6 +256,7 @@ gptqmodel_ext/exllamav2/hip/
 !gptqmodel_ext/nf12_hip/nf12_format_hip.cuh
 !gptqmodel_ext/nf12_hip/nf12_validation.cuh
 !gptqmodel_ext/nf12_hip/nf12_torch.cpp
+!gptqmodel_ext/nfx/nfx_hip.cu
 
 # Tenstorrent bf8/bf4 HIP emulation. Hand-written, not hipified from CUDA.
 !gptqmodel_ext/tt_blockfloat_hip/tt_blockfloat_hip.h

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Regenerate ``gptqmodel_nf12/abi.py`` from an nf12 checkout.
+"""Regenerate ``gptqmodel_nfx/nf12/abi.py`` from an nf12 checkout.
 
 The pin records the ABI upstream *exposes* -- the declarations in
 ``include/nf12/nf12.h``, the torch schemas in ``csrc/torch/ops.cpp``, the symbol
@@ -274,8 +274,8 @@ def main() -> int:
     parser.add_argument("--source", required=True, help="path to an nf12 checkout")
     parser.add_argument(
         "--output",
-        default=str(pathlib.Path(__file__).resolve().parent.parent / "gptqmodel_nf12" / "abi.py"),
-        help="file to write (default: gptqmodel_nf12/abi.py)",
+        default=str(pathlib.Path(__file__).resolve().parent.parent / "gptqmodel_nfx" / "nf12" / "abi.py"),
+        help="file to write (default: gptqmodel_nfx/nf12/abi.py)",
     )
     args = parser.parse_args()
     text = build(pathlib.Path(args.source).resolve())

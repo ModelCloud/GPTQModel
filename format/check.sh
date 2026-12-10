@@ -31,6 +31,7 @@ ruff --version
 # excluded in pyproject.toml; the hand-written registry files are named here.
 ruff check \
   gptqmodel \
+  gptqmodel_nfx \
   gptqmodel/models/ports/native/auto/__init__.py \
   gptqmodel/models/ports/native/auto/_registry.py \
   docs/eora \

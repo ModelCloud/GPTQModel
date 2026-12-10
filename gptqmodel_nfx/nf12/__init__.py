@@ -1,12 +1,18 @@
 # SPDX-FileCopyrightText: 2026 AlpinDale and the nf12 contributors
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""GPTQModel's lightweight NF12 inference API for BF16 weights.
+"""NF12: lossless 12-bit BF16 weights, codec plus native inference API.
 
-The native libraries are built from GPTQModel's vendored sources on first use.
-Importing this package does not initialize the full GPTQModel framework.
+Two layers live here:
+
+* :mod:`gptqmodel_nfx.nf12.codec` -- the pure-Torch reference codec. It is
+  importable without CUDA and is what quantization and CPU inference use.
+* This module -- the native inference API. Its CUDA libraries are built from
+  GPTQModel's vendored sources on first use, so importing it does not
+  initialize the full GPT-QModel framework.
 """
 
+from . import codec  # pure-Torch reference codec, also reachable as .codec
 from ._library import available, available_ops, has_ops, library_path, load, require
 from .api import (
     NF12Weight,
@@ -51,6 +57,7 @@ __all__ = [
     "NF12Weight",
     "available",
     "available_ops",
+    "codec",
     "decode",
     "decode_fp32",
     "embedding",
@@ -58,8 +65,8 @@ __all__ = [
     "encode",
     "encode_moe",
     "fused_moe",
-    "library_path",
     "has_ops",
+    "library_path",
     "linear",
     "linear_bf16_fp32",
     "linear_bf16t",
@@ -76,9 +83,9 @@ __all__ = [
     "pack_bf16t",
     "pack_bf16t_moe",
     "prepare_fp32_gate",
+    "require",
     "rowmajor_embedding",
     "rowmajor_pack",
-    "require",
     "sub_fp32",
     "verify_weights",
 ]

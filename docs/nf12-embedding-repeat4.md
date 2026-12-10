@@ -2,7 +2,7 @@
 
 Lite's released checkpoint has `hc_mult=4`. Its initial activation path
 materializes four identical BF16 copies after an embedding lookup. The
-`gptqmodel_nf12.embedding_repeat4` wrapper uses the native operation when it is
+`gptqmodel_nfx.nf12.embedding_repeat4` wrapper uses the native operation when it is
 registered: it looks up each packed row once, decodes it in registers, and
 writes all four activation copies in one CUDA launch. It returns
 `[*ids.shape, 4, K]` and preserves the bits of
@@ -13,7 +13,7 @@ the wrapper uses its single-copy packed lookup and repeats that activation.
 ```mermaid
 flowchart TD
     A["Lite embedding_hc with HC=4"] --> B{"Weight is NF12?"}
-    B -- yes --> C["gptqmodel_nf12.embedding_repeat4"]
+    B -- yes --> C["gptqmodel_nfx.nf12.embedding_repeat4"]
     B -- no --> F["Torch F.embedding + repeat"]
     C --> D{"Native repeat4 op registered?"}
     D -- yes --> E["torch.ops.nf12.embedding_repeat4"]
@@ -35,7 +35,7 @@ flowchart TD
 | Native lookup | `embedding_kernel` wrote one row to `p.out` | `embedding_kernel<..., Repeats=4>` writes four copies from the same decoded registers |
 | Other HC values or dense weight | Torch lookup and repeat | Existing Torch lookup and repeat |
 | Persistent weight | Packed bytes and escapes | Same packed bytes and escapes; no expanded weight cache |
-| Older loaded NF12 operator library | `gptqmodel_nf12/api.py:206` called the missing `embedding_repeat4` op and raised `AttributeError` | `api.embedding_repeat4` checks the registered op and repeats the legacy single-copy activation when needed |
+| Older loaded NF12 operator library | `gptqmodel_nfx/nf12/api.py:206` called the missing `embedding_repeat4` op and raised `AttributeError` | `api.embedding_repeat4` checks the registered op and repeats the legacy single-copy activation when needed |
 
 The legacy branch retains no decoded weight. Its single-copy activation is
 temporary; the returned four-copy activation is the same shape and BF16 bits

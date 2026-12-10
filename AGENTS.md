@@ -21,7 +21,7 @@ CPU and accelerator backends. Under `gptqmodel/`, start in:
 | Weight loading, placement, checkpoint-backed shell materialization (`CheckpointSource`) | `weight_loader/` |
 | Packing, devices, P2P, threading and writers | `utils/` |
 
-Native extensions: `gptqmodel_ext/`, `gptqmodel_nf12/`. Tests: `tests/`
+Native extensions: `gptqmodel_ext/`, `gptqmodel_nfx/nf12/`. Tests: `tests/`
 (model plans: `tests/module_tree/`). Benchmarks in `scripts/` are not unit
 tests. Mechanism references and diagrams live in `docs/`.
 

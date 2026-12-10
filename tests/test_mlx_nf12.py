@@ -237,7 +237,7 @@ def test_nf12_mlx_embedding_matches_the_table():
 def test_nf12_embedding_preserves_escapes_and_full_width_ids(monkeypatch, width, count, id_dtype, row_major):
     from gptqmodel.nn_modules.qlinear import mlx_nf12
     from gptqmodel.utils import nf12_codec
-    from gptqmodel_nf12 import NF12Weight
+    from gptqmodel_nfx.nf12 import NF12Weight
 
     if row_major and not mlx_nf12._is_m5_ultra():
         pytest.skip("NF12 row-major dispatch is tuned for M5 Ultra")
@@ -338,7 +338,7 @@ def test_nf12_fp32_router_preserves_mantissa_bits():
 def test_nf12_tied_embedding_projects_from_packed_table():
     from gptqmodel.nn_modules.qlinear.mlx_nf12 import MlxNF12Embedding
     from gptqmodel.utils import nf12_codec
-    from gptqmodel_nf12 import NF12Weight
+    from gptqmodel_nfx.nf12 import NF12Weight
 
     # Row lookup and the tied projection consume one packed representation.
     weight = torch.full((528, 2048), 0.5, dtype=torch.bfloat16)
@@ -365,7 +365,7 @@ def test_nf12_embedding_in_mlx_llama(tied):
 
     from gptqmodel.nn_modules.qlinear.mlx_nf12 import MlxNF12Embedding
     from gptqmodel.utils.nf12_codec import encode
-    from gptqmodel_nf12 import NF12Weight
+    from gptqmodel_nfx.nf12 import NF12Weight
 
     args = ModelArgs(
         model_type="llama", vocab_size=128, hidden_size=64, intermediate_size=128,

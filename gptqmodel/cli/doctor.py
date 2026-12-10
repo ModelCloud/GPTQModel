@@ -393,7 +393,7 @@ def _extension_checks() -> List[Check]:
     nf12_ready = False
     nf12_dir = None
     try:
-        from gptqmodel_nf12 import _jit  # noqa: PLC0415 - optional native package
+        from gptqmodel_nfx.nf12 import _jit  # noqa: PLC0415 - optional native package
 
         nf12_dir = _jit.cache_directory()
         nf12_ready = _jit.cache_ready()

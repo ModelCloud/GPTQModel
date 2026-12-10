@@ -6,7 +6,7 @@ adds operations, but every name upstream exposes keeps its signature, struct
 layout, operator schema and export, so a library built from either tree is
 callable through the same ABI.
 
-`gptqmodel_nf12/abi.py` pins that surface for one upstream commit and
+`gptqmodel_nfx/nf12/abi.py` pins that surface for one upstream commit and
 `tests/test_nf12_abi_parity.py` re-parses the vendored copies to prove it still
 matches. A changed signature, struct field or schema is an ABI break for every
 prebuilt library and shows up as a test failure instead of a runtime mismatch.
@@ -36,7 +36,7 @@ new entry point cannot appear without an explicit edit.
 Upstream builds ROCm and CUDA from one header (`NF12_HIP` aliases
 `hipStream_t`/`hipError_t` onto the CUDA spellings) and registers both under
 `torch.ops.nf12`. This tree registers ROCm under `torch.ops.nf12_hip`
-(`gptqmodel_ext/nf12_hip/nf12_torch.cpp`), and `gptqmodel_nf12/kernels.py`
+(`gptqmodel_ext/nf12_hip/nf12_torch.cpp`), and `gptqmodel_nfx/nf12/kernels.py`
 records both registries. The schemas match op for op, so moving to one
 namespace is a rename on the Python side plus a registration change in the HIP
 translation unit — not an ABI change. Until then, a consumer that switches
@@ -48,7 +48,7 @@ backends must switch the namespace too.
 git clone https://github.com/dphnAI/nf12 /tmp/nf12
 git -C /tmp/nf12 checkout <commit>
 python tools/generate_nf12_abi.py --source /tmp/nf12
-git diff gptqmodel_nf12/abi.py        # review: any change here is an ABI change
+git diff gptqmodel_nfx/nf12/abi.py        # review: any change here is an ABI change
 pytest tests/test_nf12_abi_parity.py
 NF12_SOURCE=/tmp/nf12 pytest tests/test_nf12_abi_parity.py -k regenerator
 ```

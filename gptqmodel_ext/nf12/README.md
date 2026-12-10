@@ -91,7 +91,7 @@ The integration also includes:
 * `gptqmodel/utils/nf12_codec.py` is an independent pure-Torch port of the
   upstream reference codec. It is used for quantization on every device and
   as the inference oracle/fallback.
-* `gptqmodel_nf12` lazily builds these sources with CMake
+* `gptqmodel_nfx.nf12` lazily builds these sources with CMake
   (`NF12_BUILD_TORCH=ON`) and exposes linear, embedding, MoE, and packed FP32
   projections without requiring a separate upstream `nf12` installation.
   `gptqmodel/utils/nf12.py` delegates legacy GPTQModel call sites to it.
@@ -118,4 +118,4 @@ The build produces two objects:
 | `libnf12_torch.so` | the `torch.ops.nf12` bindings; links `libnf12.so` |
 
 The `nf12` op namespace and shared-library names match upstream's. The
-`gptqmodel_nf12` package owns the source-keyed build cache.
+`gptqmodel_nfx.nf12` package owns the source-keyed build cache.

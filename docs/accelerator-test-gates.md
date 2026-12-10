@@ -142,7 +142,7 @@ queries, ordinal selection, missing tools, the source builder's `CUDACXX`
 precedence and propagated NF12 build failures. It also covers loaded and
 registered operators, packaged libraries and ready JIT caches with no compiler
 lookup, plus binary-load failures with missing tools. A native regression in
-`tests/test_gptqmodel_nf12_api.py` runs NF12 linear after tool lookup is disabled.
+`tests/test_gptqmodel_nfx_nf12_api.py` runs NF12 linear after tool lookup is disabled.
 `tests/test_swordfish_test_devices.py` checks all three
 setup consumers and runs timing and graph tests on a non-current CUDA device.
 The graph test changes its inputs between replays; the timing tests check that
@@ -172,7 +172,7 @@ Measured on 2026-11-13 with the GIL disabled:
 
 The full set comprises `test_accelerator_gates.py`,
 `test_swordfish_test_devices.py`, the three Swordfish suites and
-`test_gptqmodel_nf12_api.py`. Native Swordfish execution was architecture-skipped
+`test_gptqmodel_nfx_nf12_api.py`. Native Swordfish execution was architecture-skipped
 and remains unvalidated in this run. NF12 native CUDA tests executed; ROCm skips
 are intentional for these CUDA-only suites.
 
@@ -182,7 +182,7 @@ Validation command, run separately with each runtime:
 PYTHON_GIL=0 python -m pytest -q tests/test_accelerator_gates.py \
   tests/test_swordfish_test_devices.py tests/kernels/test_swordfish.py \
   tests/kernels/test_swordfish_speed.py tests/kernels/test_swordfish_speed_deepseek_v4.py \
-  tests/test_gptqmodel_nf12_api.py
+  tests/test_gptqmodel_nfx_nf12_api.py
 ```
 
 Introduced with [PR #3805](https://github.com/ModelCloud/GPTQModel/pull/3805).

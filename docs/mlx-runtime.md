@@ -686,13 +686,13 @@ load and decode those rows cooperatively for TensorOps. Keep that format for
 all linear weights, including untied output heads.
 
 Use `MlxNF12Embedding.from_weight` with a canonical
-`gptqmodel_nf12.NF12Weight` and pass `tied=True` if the model calls the embedding
+`gptqmodel_nfx.nf12.NF12Weight` and pass `tied=True` if the model calls the embedding
 module's `as_linear` method for logits.
 
 ```python
 from gptqmodel.nn_modules.qlinear.mlx_nf12 import MlxNF12Embedding
 
-# Each weight is a canonical gptqmodel_nf12.NF12Weight.
+# Each weight is a canonical gptqmodel_nfx.nf12.NF12Weight.
 shared = MlxNF12Embedding.from_weight(tied_weight, tied=True)
 untied = MlxNF12Embedding.from_weight(input_weight, tied=False)
 
