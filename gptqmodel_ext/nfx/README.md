@@ -27,10 +27,12 @@ Use `gptqmodel_nfx.cpu.NfxCpuLinear` for x86 CPUs and `gptqmodel_nfx.hip.NfxHipL
 
 The first native call uses the local C++ compiler, nvcc or hipcc to build the corresponding extension in PyTorch's JIT cache. Only the packed weight, escape table, exponent base and optional bias are needed between calls.
 
+Small batches decode groups inside the dot product. At larger M, exact weight decoding into a temporary tensor lets the backend use its dense GEMM. The default crossover is 64 input rows on GPU and 256 on CPU. GPU layers accept `fast=False` to force the fused path or `fast_min_rows` to tune the crossover. The HIP `fp64_mode="dd"` path always uses compensated FP32 arithmetic. CPU layers accept `force_scalar=True` to exercise scalar decoding and projection.
+
 ## Byte layout for NF28 and NF57
 
 Each group stores eight five-bit sign/exponent fields in five bytes, followed by eight complete mantissas. A field is `(sign << 4) | (exponent - 2 * exp_base)`. Fields are emitted most-significant bit first. Stream bit `b` occupies bit `b % 8` of byte `b // 8`. Five zero metadata bytes signal an escape. Bytes 5 through 8 then contain the little-endian uint32 index of a row of eight original bit patterns.
 
 ## Measuring throughput
 
-Run `scripts/bench_nfx_cpu.py`, `scripts/bench_nfx_cuda.py` or `scripts/bench_nfx_hip.py` from the checkout with its root on `PYTHONPATH`. Compare a packed forward and a dense projection at the same M, K, N and precision. Effective GB/s estimates logical tensor bytes divided by time. Cache reuse and repeated loads can make this differ from measured DRAM traffic.
+From the checkout, run `PYTHONPATH=. python scripts/bench_nfx_native.py cuda --k 4096 --n 4096 --rows 1 64 256 --variants --decimal-samples 16`. Select `cpu` or `hip` for the other backends. The script compares the packed forward and dense projection using the same inputs and bias. Effective GB/s estimates logical tensor bytes divided by time. Cache reuse and repeated loads can make this differ from measured DRAM traffic.
