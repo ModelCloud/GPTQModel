@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 TINY_DEFAULTS = {
     "hidden_size": 64,
-    "num_hidden_layers": 4,
+    "layers_hidden": 4,
     "num_attention_heads": 4,
     "num_key_value_heads": 2,
     "head_dim": 16,
@@ -40,7 +40,7 @@ TINY_DEFAULTS = {
     "shared_expert_intermediate_size": 16,
     "num_experts": 8,
     "num_experts_per_tok": 2,
-    "vocab_size": 128,
+    "vocab": 128,
     "max_position_embeddings": 64,
     "linear_num_key_heads": 2,
     "linear_num_value_heads": 4,
@@ -124,9 +124,9 @@ def main():
     if args.dry_run:
         print(json.dumps(config.to_dict(), indent=2, default=str))
         print(
-            f"hidden={config.hidden_size} layers={config.num_hidden_layers} "
+            f"hidden={config.hidden_size} layers={config.layers_hidden} "
             f"experts={config.num_experts} top_k={config.num_experts_per_tok} "
-            f"vocab={config.vocab_size}"
+            f"vocab={config.vocab}"
         )
         return
 
