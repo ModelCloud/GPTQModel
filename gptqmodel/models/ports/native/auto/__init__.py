@@ -11,6 +11,7 @@ never registers anything with Transformers.
 
 from importlib import import_module
 
+from transformers import __version__ as _FRAMEWORK_VERSION
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.configuration_utils import SubConfigSpec as _FrameworkSubConfigSpec
 
@@ -261,7 +262,7 @@ def _checkpoint_model_type(model_id_or_path, **kwargs):
     # Forward the selector so the model_type is read from the same file the
     # loader will read.
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only", "gguf_file") if key in kwargs}
-    payload = read_model_config_metadata(model_id_or_path, **kwargs)
+    payload = read_model_config_metadata(model_id_or_path, config_format_version=_FRAMEWORK_VERSION, **kwargs)
     if payload is None:
         payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **selection)
     # LeRobot's published PI05 policy uses `type` as its discriminator.

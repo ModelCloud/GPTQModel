@@ -21,6 +21,7 @@ from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/sup
     PreTrainedConfig,
     PreTrainedModel,
 )
+from transformers import __version__ as _FRAMEWORK_VERSION
 from transformers.initialization import no_init_weights
 from transformers.utils import cached_file
 
@@ -637,7 +638,7 @@ def _validate_selected_gguf(model_id_or_path, kwargs):
 
 def _model_config_payload(model_id_or_path, **kwargs):
     """Read standard checkpoint metadata without constructing a framework config."""
-    payload = read_model_config_metadata(model_id_or_path, **kwargs)
+    payload = read_model_config_metadata(model_id_or_path, config_format_version=_FRAMEWORK_VERSION, **kwargs)
     if payload is not None:
         return payload
     payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)

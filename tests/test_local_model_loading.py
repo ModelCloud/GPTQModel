@@ -235,8 +235,19 @@ def test_local_config_and_loader_win_over_auto_map_even_with_bypass(tmp_path, mo
     del model
 
 
+@pytest.fixture
+def block_generic_config_probe(monkeypatch):
+    read_config = PreTrainedConfig.get_config_dict.__func__
+
+    def typed_config_only(cls, *args, **kwargs):
+        assert cls is not PreTrainedConfig, "Model dispatch must read metadata in GPT-QModel"
+        return read_config(cls, *args, **kwargs)
+
+    monkeypatch.setattr(PreTrainedConfig, "get_config_dict", classmethod(typed_config_only))
+
+
 @pytest.mark.parametrize("source_kind", ["local", "cached_hub"])
-def test_config_selection_uses_subfolder_for_policy_and_dispatch(tmp_path, monkeypatch, source_kind):
+def test_config_selection_uses_subfolder_for_policy_and_dispatch(tmp_path, source_kind, block_generic_config_probe):
     options = {"subfolder": "nested"}
     if source_kind == "cached_hub":
         source = "gptqmodel/config-probe-fixture"
@@ -256,31 +267,67 @@ def test_config_selection_uses_subfolder_for_policy_and_dispatch(tmp_path, monke
         source = str(root)
     checkpoint(root, "llama")
     marker = checkpoint(root / "nested", "qwen2")
-    read_config = PreTrainedConfig.get_config_dict.__func__
-
-    def typed_config_only(cls, *args, **kwargs):
-        assert cls is not PreTrainedConfig, "Local config dispatch must read metadata in GPT-QModel"
-        return read_config(cls, *args, **kwargs)
-
-    monkeypatch.setattr(PreTrainedConfig, "get_config_dict", classmethod(typed_config_only))
     assert load_model_config(source, trust_remote_code=True, **options).model_type == "qwen2"
     assert check_and_get_model_definition(source, trust_remote_code=True, **options).__name__ == "Qwen2QModel"
     assert not marker.exists()
 
 
-def test_version_selected_config_drives_dispatch(tmp_path):
-    (tmp_path / "config.json").write_text(json.dumps({
-        "model_type": "unported_fixture",
-        "configuration_files": ["config.5.0.0.json"],
+@pytest.mark.parametrize("versioned", [False, True])
+def test_version_selected_config_drives_dispatch(tmp_path, versioned, block_generic_config_probe):
+    options = {"subfolder": "nested"}
+    root = tmp_path / "repo"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    (root / "config.json").write_text(json.dumps({"model_type": "llama"}))
+    (nested / "config.json").write_text(json.dumps({
+        "model_type": "llama" if versioned else "qwen2",
+        "hidden_size": 64,
+        "num_attention_heads": 4,
+        "configuration_files": ["config.99.0.0.json", "config.5.0.0.json"] if versioned else ["config.99.0.0.json"],
     }))
-    (tmp_path / "config.5.0.0.json").write_text(json.dumps({
-        "model_type": "llama",
+    (nested / "config.5.0.0.json").write_text(json.dumps({
+        "model_type": "qwen2",
         "hidden_size": 32,
         "num_attention_heads": 4,
     }))
 
-    assert load_model_config(tmp_path).hidden_size == 32
-    assert check_and_get_model_definition(str(tmp_path)).__name__ == "LlamaQModel"
+    assert load_model_config(root, **options).hidden_size == (32 if versioned else 64)
+    assert check_and_get_model_definition(str(root), **options).__name__ == "Qwen2QModel"
+
+
+def test_version_selected_hub_config_stays_in_first_snapshot(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
+
+    repo_id = "gptqmodel/versioned-config-fixture"
+    repo = tmp_path / "models--gptqmodel--versioned-config-fixture"
+    snapshots = repo / "snapshots"
+    refs = repo / "refs"
+    refs.mkdir(parents=True)
+    ref = refs / "main"
+    first, second = "a" * 40, "b" * 40
+    ref.write_text(first)
+    filename = "config.5.0.0.json"
+    for revision, width in ((first, 32), (second, 64)):
+        subfolder = snapshots / revision / "decoder"
+        subfolder.mkdir(parents=True)
+        (subfolder / "config.json").write_text(json.dumps({"configuration_files": ["config.json", filename]}))
+        (subfolder / filename).write_text(json.dumps({"model_type": "qwen2", "hidden_size": width}))
+
+    download = huggingface_hub.hf_hub_download
+
+    def advance_ref(repo_id, filename, **kwargs):
+        path = download(repo_id, filename, **kwargs)
+        if filename == "config.json":
+            ref.write_text(second)
+        return path
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", advance_ref)
+    assert read_model_config_metadata(
+        repo_id, revision="main", subfolder="decoder", local_files_only=True, cache_dir=tmp_path,
+    ) == {"model_type": "qwen2", "hidden_size": 32}
+    assert ref.read_text() == second
 
 
 def _gguf_config(path, architecture="llama"):
