@@ -54,3 +54,13 @@ def test_stock_transformers_liquid_config_builds_decoder_layers():
     model = Lfm2ForCausalLM(lfm2)
     assert model.config.attention_gate_mode is None
     assert model.config.num_attention_heads_per_layer == [4, 4]
+
+
+def test_liquid_ffn_rounding_matches_across_loaders():
+    from gptqmodel_torch.lfm_config import lfm2_config
+
+    fields = {"layers_hidden": 2, "intermediate_size": 17, "block_ffn_dim_multiplier": 1.5, "block_multiple_of": 8}
+    typed = Lfm2Config(**fields)
+    standalone = lfm2_config(fields)
+    assert typed.ffn_width == standalone["intermediate_size"] == 16
+    assert typed.intermediate_size == fields["intermediate_size"] == 17

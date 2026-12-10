@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-import math
+from gptqmodel_torch.lfm_config import adjusted_ffn_width
 
 from .decoder_geometry import DecoderGeometryOverrides, InferredHeadDim
 
@@ -28,8 +28,7 @@ class LiquidFeedForwardConfig(DecoderGeometryOverrides):
         super().__post_init__(**kwargs)
         width = self.intermediate_size
         if self.block_auto_adjust_ff_dim:
-            width = int(int(2 * width / 3) * self.block_ffn_dim_multiplier)
-            width = math.ceil(width / self.block_multiple_of) * self.block_multiple_of
+            width = adjusted_ffn_width(width, self.block_ffn_dim_multiplier, self.block_multiple_of)
         self.ffn_width = width
 
 
@@ -63,8 +62,7 @@ def normalize_liquid_decoder_config(config):
     if not hasattr(config, "ffn_width"):
         width = config.intermediate_size
         if getattr(config, "block_auto_adjust_ff_dim", False):
-            width = int(int(2 * width / 3) * getattr(config, "block_ffn_dim_multiplier", 1.0))
-            multiple = getattr(config, "block_multiple_of", 256)
-            width = math.ceil(width / multiple) * multiple
+            width = adjusted_ffn_width(width, getattr(config, "block_ffn_dim_multiplier", 1.0),
+                                       getattr(config, "block_multiple_of", 256))
         config.ffn_width = width
     return config
