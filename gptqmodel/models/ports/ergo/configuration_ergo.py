@@ -12,7 +12,7 @@ class ErgoConfig(PreTrainedConfig):
         num_attention_heads=64, num_key_value_heads=8, first_dense_intermediate_size=32768,
         num_dense_blocks=1, moe_intermediate_size=4096, shared_intermediate_size=8192,
         num_experts=256, num_experts_per_tok=8, moe_routed_scaling_factor=8**0.5,
-        max_position_embeddings=524288, initializer_range=0.02, rms_norm_eps=1e-12,
+        head_dim=None, max_position_embeddings=524288, initializer_range=0.02, rms_norm_eps=1e-12,
         use_cache=True, rope_parameters=None, sliding_window=512, global_attention_every_n_layers=4,
         global_attention_scale=None, layer_types=None, mlp_layer_types=None,
         pad_token_id=0, eos_token_id=1, bos_token_id=2, tie_word_embeddings=False, expert_format="dense", **kwargs,
@@ -30,6 +30,9 @@ class ErgoConfig(PreTrainedConfig):
         self.num_hidden_layers = num_hidden_layers
         self.num_attention_heads = num_attention_heads
         self.num_key_value_heads = num_key_value_heads
+        # Ergo reuses gemma3's rotary embedding, which reads ``config.head_dim`` directly.
+        # Normalize it here (matching ErgoAttention) so the config always exposes it.
+        self.head_dim = head_dim or hidden_size // num_attention_heads
         self.first_dense_intermediate_size = first_dense_intermediate_size
         self.num_dense_blocks = num_dense_blocks
         self.moe_intermediate_size = moe_intermediate_size
