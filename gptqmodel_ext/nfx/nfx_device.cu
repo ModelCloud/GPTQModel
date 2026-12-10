@@ -12,6 +12,7 @@
 // precision rather than emulating it with fp32 limbs.
 
 #include <torch/extension.h>
+#include <optional>
 
 #include <cuda_runtime.h>
 
@@ -357,11 +358,14 @@ torch::Tensor nfx_decode57_bits(torch::Tensor packed, torch::Tensor escapes, int
 }
 
 torch::Tensor nfx_linear28(torch::Tensor x, torch::Tensor packed, torch::Tensor escapes,
-                           int64_t exp_base, torch::Tensor bias, int64_t mtile, int64_t threads) {
+                           int64_t exp_base, torch::Tensor bias, int64_t mtile,
+                           std::optional<int64_t> requested_threads) {
   check_linear(x, packed, bias, torch::kFloat32);
   const int64_t m_rows = x.size(0);
   const int64_t k = x.size(1);
   const int64_t n_cols = packed.size(0);
+  const bool short_gemv = m_rows == 1 && mtile == 8 && k == 4096;
+  const int64_t threads = requested_threads.value_or(short_gemv ? 64 : 128);
   check_weight(packed, escapes, exp_base, n_cols, k, NF28_GROUP_BYTES, 4);
   TORCH_CHECK(mtile == 4 || mtile == 8 || mtile == 16 || mtile == 32, "unsupported mtile");
   TORCH_CHECK(threads >= 32 && threads <= 1024 && (threads & (threads - 1)) == 0,
@@ -399,11 +403,15 @@ torch::Tensor nfx_linear28(torch::Tensor x, torch::Tensor packed, torch::Tensor 
 }
 
 torch::Tensor nfx_linear57(torch::Tensor x, torch::Tensor packed, torch::Tensor escapes,
-                           int64_t exp_base, torch::Tensor bias, int64_t mtile, int64_t threads) {
+                           int64_t exp_base, torch::Tensor bias, int64_t mtile,
+                           std::optional<int64_t> requested_threads) {
   check_linear(x, packed, bias, torch::kFloat64);
   const int64_t m_rows = x.size(0);
   const int64_t k = x.size(1);
   const int64_t n_cols = packed.size(0);
+  // Two eight-weight groups per thread for the measured GEMV widths.
+  const bool tuned_gemv = m_rows == 1 && mtile == 8 && (k == 4096 || k == 8192);
+  const int64_t threads = requested_threads.value_or(tuned_gemv ? k / (2 * NFX_GROUP) : 128);
   check_weight(packed, escapes, exp_base, n_cols, k, NF57_GROUP_BYTES, 4);
   TORCH_CHECK(mtile == 4 || mtile == 8 || mtile == 16, "unsupported mtile");
   TORCH_CHECK(threads >= 32 && threads <= 1024 && (threads & (threads - 1)) == 0,
@@ -456,8 +464,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
         py::arg("threads") = 256);
   m.def("linear28", &nfx_linear28, "NF28 fp32 linear", py::arg("x"), py::arg("packed"),
         py::arg("escapes"), py::arg("exp_base"), py::arg("bias"), py::arg("mtile"),
-        py::arg("threads") = 128);
+        py::arg("threads") = py::none());
   m.def("linear57", &nfx_linear57, "NF57 fp64 linear", py::arg("x"), py::arg("packed"),
         py::arg("escapes"), py::arg("exp_base"), py::arg("bias"), py::arg("mtile"),
-        py::arg("threads") = 128);
+        py::arg("threads") = py::none());
 }

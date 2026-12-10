@@ -525,7 +525,7 @@ torch::Tensor nfx_linear28(torch::Tensor x, torch::Tensor packed, torch::Tensor 
   const uint8_t* wp = packed.data_ptr<uint8_t>();
   const float* bp = bias.data_ptr<float>();
   float* op = out.data_ptr<float>();
-  switch (mtile) {
+  switch (m_rows == 1 && k <= 4096 ? 1 : mtile) {
     case 1: launch_linear28<1>(xp, wp, esc, (uint32_t)exp_base, bp, m_rows, n_cols, k, op); break;
     case 2: launch_linear28<2>(xp, wp, esc, (uint32_t)exp_base, bp, m_rows, n_cols, k, op); break;
     case 4: launch_linear28<4>(xp, wp, esc, (uint32_t)exp_base, bp, m_rows, n_cols, k, op); break;
@@ -569,7 +569,7 @@ torch::Tensor nfx_linear57(torch::Tensor x, torch::Tensor packed, torch::Tensor 
                                      bp, m_rows, n_cols, k, op); break;
     }
   } else {
-    switch (mtile) {
+    switch (m_rows == 1 && k <= 4096 ? 1 : mtile) {
       case 1: launch_linear57_native<1>(xp, wp, esc, (uint32_t)exp_base, total_bytes,
                                            bp, m_rows, n_cols, k, op); break;
       case 2: launch_linear57_native<2>(xp, wp, esc, (uint32_t)exp_base, total_bytes,
