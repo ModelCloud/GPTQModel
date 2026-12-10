@@ -516,7 +516,31 @@ Weight-only INT4 AWQ GEMM and GPTQ v2 cover 5,572 language projections in each r
 
 ## Gemma 4 media inputs
 
-Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts.
+Standalone `gemma4` consumes flattened RGB patches with two-axis positions for images and video. Its audio inputs use batched mel spectrograms and time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch.
+
+`Gemma4ImageProcessor` prepares raw still images for regular Gemma 4 checkpoints and GEV-26B-Decide. It reads the local image processor and tokenizer assets before resizing Pillow images or uint8 RGB CHW tensors. It expands each `<|image|>` marker in a rendered prompt and uses Tokenicer for tokenization.
+
+```python
+from gptqmodel_torch.gemma4_image import Gemma4ImageProcessor
+
+prepare = Gemma4ImageProcessor.from_checkpoint(checkpoint_dir)
+inputs = prepare("Describe <|image|>.", images=image)
+output = model(**inputs)
+```
+
+Pass `add_special_tokens=False` when the rendered chat template already inserts its special tokens. Video, audio, and Gemma 4 Unified continue to take prepared tensors from their respective preprocessing paths. [Published Gemma 4 processor assets](https://huggingface.co/google/gemma-4-26B-A4B-it/tree/4d7ae4984b7db7de8f8457170b3f1a419ee76d52)
+
+```mermaid
+flowchart LR
+    A[Raw images] --> B[Gemma4ImageProcessor]
+    B --> C[Padded RGB patches and positions]
+    D[Rendered prompt with image markers] --> B
+    B --> E[Expanded prompt]
+    E --> F[Tokenicer]
+    F --> G[Token IDs and media types]
+    C --> H[Standalone conditional prefill]
+    G --> H
+```
 
 Gemma 4 and Gemma 4 Unified replace image, video, and audio placeholder IDs with the text configuration's padding ID before embedding. Text-only continuous dispatch uses the same substitution for prompt tokens and generated tokens while preserving the IDs returned to the caller. Prepared media enters the existing conditional prefill path.
 
@@ -1062,7 +1086,7 @@ For a publisher PyTorch archive, use `torch.load(path, weights_only=True, map_lo
 
 Inference takes batched `states`, `actions`, `returns_to_go`, `timesteps`, and an optional binary `attention_mask`. Read `state_preds`, `action_preds`, and `return_preds` on the result. Sequential GPTQ accepts mappings with the same input fields as `calibration_data` and collects statistics on valid timesteps. This trajectory prediction API requires no tokenizer.
 
-GEV publishes 1,013 BF16 backbone and vision tensors, 410 FP32 adapter factors covering 205 dense projections, and two FP32 decision-head tensors. Its decoder packs 11,725 projections after exposing the fused expert bank rows. The backbone shares the released Gemma 4 26B-A4B weight-header digest. [Pinned GEV release](https://huggingface.co/autotrust/GEV-26B-Decide/tree/eea849038e792cd09aa731d59d586f0eaf2c18f6)
+GEV publishes 1,013 BF16 backbone and vision tensors, 410 FP32 adapter factors covering 205 dense projections, and two FP32 decision-head tensors. Its decoder packs 11,725 projections after exposing the fused expert bank rows. The backbone shares the released Gemma 4 26B-A4B weight-header digest. The released GEV still-image assets work with the [native Gemma 4 image processor](#gemma-4-media-inputs). [Pinned GEV release](https://huggingface.co/autotrust/GEV-26B-Decide/tree/eea849038e792cd09aa731d59d586f0eaf2c18f6)
 
 ## OpenVLA-7B action prediction
 
