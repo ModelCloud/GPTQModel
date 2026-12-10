@@ -991,3 +991,24 @@ def test_engram_config_group_preserves_checkpoint_schema(tmp_path):
         normalized = model_dimensions(source)
         assert normalized["text_config"]["engram"].heads == (2 if text else 0)
         assert checkpoint_dimensions(normalized, source=source)["text_config"] == ({"engram_n_heads": 2} if text else {})
+
+
+@pytest.mark.parametrize("source_layer,expected", [(-1, None), (None, None), (0, 0), (2, 2)])
+def test_candidate_selection_config_boundaries(source_layer, expected, tmp_path):
+    from gptqmodel.models.ports.deepseek_v41_flash.configuration import DeepSeekV41TextConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    nested = {"source_layer_id": source_layer, "block_size": 4, "topk_blocks": 3}
+    wire = {"candidate_" + member: value for member, value in nested.items()}
+    config = DeepSeekV41TextConfig(**wire)
+    group = config.candidate_selection
+    assert group.source_layer_id == expected
+    assert group == DeepSeekV41TextConfig(candidate_selection=nested).candidate_selection
+    assert wire.keys().isdisjoint(vars(config))
+    config.save_pretrained(tmp_path)
+    assert DeepSeekV41TextConfig.from_pretrained(tmp_path).candidate_selection == group
+    for text in (wire, {"candidate_selection": nested}):
+        source = {"model_type": "deepseek_v41", "text_config": text}
+        normalized = model_dimensions(source)
+        assert normalized["text_config"]["candidate_selection"] == group
+        assert checkpoint_dimensions(normalized, source=source)["text_config"] == group.to_checkpoint()

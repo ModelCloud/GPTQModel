@@ -92,15 +92,10 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module, metaclass=StandaloneConfigBo
             "rope_theta": 10000.0,
             "rope_parameters": None,
             "use_cache": True,
-            "candidate_source_layer_id": None,
-            "candidate_topk_blocks": 0,
-            "candidate_block_size": 1,
             "nextn_predict_layers": 0,
             "dspark_target_layer_ids": (),
             **config["text_config"],
         }
-        if text.get("candidate_source_layer_id") == -1:
-            text["candidate_source_layer_id"] = None
         vision = config.get("vision_config")
         specs = config.get("gptqmodel_v41_projections") or {}
         check_source(config.get("gptqmodel_v41_source_quantization") if specs else config["quantization_config"])
