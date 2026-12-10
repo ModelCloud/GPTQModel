@@ -231,10 +231,10 @@ class MiMoV2Attention(nn.Module):
 
 
         if is_swa:
-            self.head_dim = config.swa_head_dim
-            self.v_head_dim = config.swa_v_head_dim
-            self.num_attention_heads = config.swa_num_attention_heads
-            self.num_key_value_heads = config.swa_num_key_value_heads
+            self.head_dim = config.sliding_attention.head_dim
+            self.v_head_dim = config.sliding_attention.value_dim
+            self.num_attention_heads = config.sliding_attention.attention_heads
+            self.num_key_value_heads = config.sliding_attention.key_value_heads
         else:
             self.head_dim = config.head_dim
             self.v_head_dim = config.v_head_dim
@@ -441,7 +441,7 @@ class MiMoV2RotaryEmbedding(nn.Module):
         self.config.rope_parameters = copy(config.rope_parameters)
         if is_swa:
             self.config.rope_theta = config.swa_rope_theta
-            self.config.head_dim = config.swa_head_dim
+            self.config.head_dim = config.sliding_attention.head_dim
             if self.config.rope_parameters:
                 self.config.rope_parameters["rope_theta"] = self.config.rope_theta
         self.rope_init_fn = (

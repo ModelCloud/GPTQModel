@@ -19,12 +19,13 @@ class _MiMoV2Attention(_PartialRotaryAttention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         self.kind = config["layer_types"][index]
         sliding = self.kind == "sliding_attention"
-        heads, kv_heads, head_dim, value_dim = config["attention_dimensions"][self.kind]
-        super().__init__(config, index, heads, kv_heads, head_dim, group, value_head_dim=value_dim)
+        projection = config[self.kind]
+        super().__init__(config, index, projection.attention_heads, projection.key_value_heads, projection.head_dim,
+                         group, value_head_dim=projection.value_dim)
         sink = config["add_swa_attention_sink_bias" if sliding else "add_full_attention_sink_bias"]
-        self.attention_sink_bias = nn.Parameter(torch.zeros(heads)) if sink else None
+        self.attention_sink_bias = nn.Parameter(torch.zeros(projection.attention_heads)) if sink else None
         self.value_scale = config["attention_value_scale"]
-        self.scale = head_dim**-0.5
+        self.scale = projection.head_dim**-0.5
 
     def project_qkv(self, hidden):
         q, k, v = super().project_qkv(hidden)
@@ -75,7 +76,7 @@ class _MiMoV2TextDecoder(_GroupedExpertDecoder):
         super().__init__(dict(settings, rope_parameters=None))
         self.config["rope_parameters"] = rotary
         self.rotary = LayerRotaryEmbedding(
-            settings, {kind: widths[2] for kind, widths in settings["attention_dimensions"].items()},
+            settings, {kind: settings[kind].head_dim for kind in set(settings["layer_types"])},
             rotary, default_factor=0.334,
         )
         self.keep_in_fp32 = _fp32_router_keys(self)
