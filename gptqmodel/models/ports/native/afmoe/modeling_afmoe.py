@@ -209,3 +209,14 @@ class AfmoeModel(AfmoePreTrainedModel, mla.DeepseekV3Model):
 
 class AfmoeForCausalLM(AfmoePreTrainedModel, mla.DeepseekV3ForCausalLM):
     decoder_class = AfmoeModel
+
+    def __init__(self, config):
+        # Upstream transformers.AfmoeConfig omits fields that the vendored
+        # DeepSeek MLP/expert stack reads directly. Normalize them here so the
+        # modeling code can keep reading normalized attributes.
+        fields = vars(config)
+        if "mlp_bias" not in fields:
+            config.mlp_bias = False
+        if "n_routed_experts" not in fields:
+            config.n_routed_experts = config.num_experts
+        super().__init__(config)
