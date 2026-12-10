@@ -8,6 +8,7 @@ from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
 from .gemma3n_altup_config import AltUpConfig
 from .gemma_ple_config import GemmaPleConfig
+from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
 from .reformer_config import AxialPositionConfig
 
@@ -179,6 +180,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
     if family == "gemma3n_text":
         AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
+    if family == "nanbeige":
+        NgramEmbeddingConfig.translate(result, "ngram_embedding", checkpoint=checkpoint, source=source)
     if family == "reformer":
         AxialPositionConfig.translate(result, "axial_position", checkpoint=checkpoint, source=source)
     if family == "deepseek_v41_text":

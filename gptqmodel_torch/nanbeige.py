@@ -38,11 +38,12 @@ class StandaloneNanbeige(_ScaledRotaryDecoder):
                 raise ValueError(f"Nanbeige {name} must be a boolean")
         for name in (
             "enable_depth_attention", "enable_hyper_connection", "enable_double_loop_split", "loop_share_kv",
-            "insert_ngram_layer_idx", "ngram_insert_all_layers", "emb_neighbor_num", "emb_split_num",
-            "ngram_vocab_size_ratio",
         ):
             if options.get(name):
                 raise ValueError(f"Standalone Nanbeige does not support {name}")
+        ngram = options["ngram_embedding"]
+        if ngram.enabled or ngram.all_layers or ngram.layer_ids:
+            raise ValueError("Standalone Nanbeige does not support n-gram embedding or layer fusion")
         self.loops = _positive_int(options.get("loops", 1), "loops")
         layers = _positive_int(options["layers_hidden"], "layers_hidden")
         physical = _positive_int(options.get("physical_layers", layers), "physical_layers")

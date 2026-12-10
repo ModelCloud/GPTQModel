@@ -299,8 +299,8 @@ class SinkhornKnopp(torch.autograd.Function):
 class NanbeigeNgramLayerFusion(nn.Module):
     def __init__(self, config: NanbeigeConfig):
         super().__init__()
-        self.fusion_size = config.ngram_layer_downproject_size or config.hidden_size
-        if config.ngram_layer_downproject_size is None:
+        self.fusion_size = config.ngram_embedding.downproject_dim or config.hidden_size
+        if config.ngram_embedding.downproject_dim is None:
             self.hidden_down_proj = None
             self.output_proj = None
         else:
@@ -520,10 +520,7 @@ class NgramCache(DynamicCache):
     def __init__(self, config=None):
         super().__init__()
         self.ngram_context = None
-        if config is not None and config.emb_neighbor_num is not None:
-            self.max_context_len = config.emb_neighbor_num - 1
-        else:
-            self.max_context_len = 0
+        self.max_context_len = config.ngram_embedding.history_length if config is not None else 0
 
     def update_ngram_context(self, new_tokens: torch.Tensor) -> None:
         if self.max_context_len == 0:
@@ -547,39 +544,30 @@ class NanbeigeNgramEmbedding(nn.Module):
         super().__init__()
         self.config = config
         self.word_embeddings = base_embeddings
-        self.m = config.ngram_vocab_size_ratio * config.vocab
-        self.k = config.emb_split_num
-        self.n = config.emb_neighbor_num
-        self.tp = config.emb_tp_num
-        self.ngram_mod_force_prime = config.ngram_mod_force_prime
-        self.ngram_fused_mode = config.ngram_fused_mode
-        self.ngram_hash_base = _ngram_hash_base(config.vocab, self.ngram_mod_force_prime)
+        self.ngram = config.ngram_embedding
+        self.ngram_hash_base = _ngram_hash_base(config.vocab, self.ngram.force_prime)
         self._init_ngram_embeddings()
         self._vocab_mods_cache = None
-        self.use_compressed_tokenizer = config.ngram_compressed_tokenizer
 
     def _init_ngram_embeddings(self) -> None:
-        num_embedders = self.k * (self.n - 1)
-        ngram_hidden_size = (
-            self.config.ngram_embedding_hidden_size
-            if self.config.ngram_embedding_hidden_size is not None
-            else self.config.hidden_size
-        )
-        emb_dim = ngram_hidden_size // num_embedders
+        num_embedders = self.ngram.tables
+        emb_dim = self.ngram.table_dim(self.config.hidden_size)
         embedders = []
         post_projs = []
-        self._ngram_vocab_dims = _ngram_embedding_vocab_sizes(self.m, num_embedders, self.ngram_mod_force_prime)
+        vocab_target = self.ngram.vocab_ratio * self.config.vocab
+        self._ngram_vocab_dims = _ngram_embedding_vocab_sizes(vocab_target, num_embedders, self.ngram.force_prime)
+        tp = self.ngram.tensor_parallel
         for vocab_size in self._ngram_vocab_dims:
-            padded_vocab_size = (vocab_size + self.tp - 1) // self.tp * self.tp
+            padded_vocab_size = (vocab_size + tp - 1) // tp * tp
             emb = nn.Embedding(padded_vocab_size, emb_dim, padding_idx=self.config.pad_token_id)
             proj = (
-                nn.Linear(emb_dim, self.config.hidden_size, bias=False) if self.ngram_fused_mode == "average" else None
+                nn.Linear(emb_dim, self.config.hidden_size, bias=False) if self.ngram.fusion == "average" else None
             )
             embedders.append(emb)
             if proj is not None:
                 post_projs.append(proj)
         self.embedders = nn.ModuleList(embedders)
-        if self.ngram_fused_mode == "concat":
+        if self.ngram.fusion == "concat":
             self.concat_proj = nn.Linear(emb_dim * num_embedders, self.config.hidden_size, bias=False)
             self.post_projs = nn.ModuleList()
         else:
@@ -612,9 +600,9 @@ class NanbeigeNgramEmbedding(nn.Module):
         if self._vocab_mods_cache is not None:
             return self._vocab_mods_cache
         vocab_mods = {}
-        for i in range(2, self.n + 1):
-            for j in range(self.k):
-                index = (i - 2) * self.k + j
+        for i in range(2, self.ngram.order + 1):
+            for j in range(self.ngram.splits):
+                index = (i - 2) * self.ngram.splits + j
                 emb_vocab_dim = self._ngram_vocab_dims[index]
                 mods = []
                 power_mod = 1
@@ -649,22 +637,22 @@ class NanbeigeNgramEmbedding(nn.Module):
     ) -> torch.Tensor:
         seq_len = input_ids.size(-1)
         if ngram_context is not None:
-            context = torch.cat([ngram_context[..., -(self.n - 1) :], input_ids], dim=-1)
+            context = torch.cat([ngram_context[..., -self.ngram.history_length :], input_ids], dim=-1)
         else:
             context = input_ids
         device = self.word_embeddings.weight.device
-        if self.use_compressed_tokenizer and lookup_table is not None:
+        if self.ngram.compressed_tokenizer and lookup_table is not None:
             compressed_context = self._compress_input_ids(context, lookup_table)
         else:
             compressed_context = context
         vocab_mods = self._precompute_vocab_mods()
         shifted_ids = {}
         eos_mask = None if self.config.eos_token_id is None else context == self.config.eos_token_id
-        for i in range(2, self.n + 1):
+        for i in range(2, self.ngram.order + 1):
             shifted_ids[i] = self._shift_right_ignore_eos(
                 compressed_context, i - 1, eos_token_id=self.config.eos_token_id, eos_mask=eos_mask
             )
-        if self.ngram_fused_mode == "average":
+        if self.ngram.fusion == "average":
             x = torch.zeros(
                 input_ids.shape[0],
                 seq_len,
@@ -675,26 +663,26 @@ class NanbeigeNgramEmbedding(nn.Module):
         else:
             x = None
         ngram_embedding_parts = []
-        for i in range(2, self.n + 1):
-            for j in range(self.k):
-                index = (i - 2) * self.k + j
+        for i in range(2, self.ngram.order + 1):
+            for j in range(self.ngram.splits):
+                index = (i - 2) * self.ngram.splits + j
                 emb_vocab_dim = self._ngram_vocab_dims[index]
                 ngram_ids = self._get_ngram_ids(compressed_context, shifted_ids, vocab_mods[i, j], ngram=i)
                 new_ids = (ngram_ids % emb_vocab_dim)[..., -seq_len:]
                 embedder_device = self.embedders[index].weight.device
                 x_ngram = self.embedders[index](new_ids.to(embedder_device))
-                if self.ngram_fused_mode == "concat":
+                if self.ngram.fusion == "concat":
                     ngram_embedding_parts.append(x_ngram.to(device))
                     continue
                 proj_device = self.post_projs[index].weight.device
                 x_proj = self.post_projs[index](x_ngram.to(proj_device))
                 x = x + x_proj.to(x.device)
-        if self.ngram_fused_mode == "concat":
+        if self.ngram.fusion == "concat":
             concat_device = self.concat_proj.weight.device
             x_concat = torch.cat(ngram_embedding_parts, dim=-1).to(concat_device)
             return self.concat_proj(x_concat).to(device)
         if average:
-            x = x / (self.k * (self.n - 1))
+            x = x / self.ngram.tables
         return x
 
     def forward(
@@ -706,18 +694,18 @@ class NanbeigeNgramEmbedding(nn.Module):
     ) -> Union[torch.Tensor, Tuple[torch.Tensor, Optional[torch.Tensor]]]:
         x = self.word_embeddings(input_ids.to(self.word_embeddings.weight.device)).clone()
         ngram_embeddings = None
-        if return_ngram_embeddings or not self.config.skip_ngram_for_input:
+        if return_ngram_embeddings or not self.ngram.skip_input:
             ngram_embeddings = self.compute_ngram_embeddings(
                 input_ids,
                 ngram_context=ngram_context,
                 lookup_table=lookup_table,
-                average=self.ngram_fused_mode == "average",
+                average=self.ngram.fusion == "average",
             )
-            if not self.config.skip_ngram_for_input:
-                if self.ngram_fused_mode == "concat":
+            if not self.ngram.skip_input:
+                if self.ngram.fusion == "concat":
                     x = x + ngram_embeddings
                 else:
-                    x = (x + ngram_embeddings * (self.k * (self.n - 1))) / (1 + self.k * (self.n - 1))
+                    x = (x + ngram_embeddings * self.ngram.tables) / (1 + self.ngram.tables)
         if return_ngram_embeddings:
             return (x, ngram_embeddings)
         return x
@@ -1134,14 +1122,9 @@ class NanbeigeModel(NanbeigePreTrainedModel):
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
         self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
-        if (
-            config.emb_neighbor_num is not None
-            and config.emb_split_num is not None
-            and (config.ngram_vocab_size_ratio is not None)
-        ):
+        if config.ngram_embedding.enabled:
             self.ngram_embeddings = NanbeigeNgramEmbedding(config, self.embed_tokens)
-            use_compressed_tokenizer = config.ngram_compressed_tokenizer
-            if use_compressed_tokenizer:
+            if config.ngram_embedding.compressed_tokenizer:
                 lookup_table = torch.arange(config.vocab, dtype=torch.long)
                 self.register_buffer("lookup_table", lookup_table, persistent=True)
             else:
@@ -1156,8 +1139,8 @@ class NanbeigeModel(NanbeigePreTrainedModel):
                 str(layer_idx): NanbeigeNgramLayerFusion(config)
                 for layer_idx in (
                     range(physical)
-                    if config.ngram_insert_all_layers
-                    else config.insert_ngram_layer_idx
+                    if config.ngram_embedding.all_layers
+                    else config.ngram_embedding.layer_ids
                 )
             }
         )
@@ -1300,7 +1283,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
             cache.update_ngram_context(input_ids)
         elif use_cache and self.ngram_embeddings is not None and is_dispatch_cache(cache):
             history = input_ids if ngram_context is None else torch.cat((ngram_context, input_ids), -1)
-            width = self.config.emb_neighbor_num - 1
+            width = self.config.ngram_embedding.history_length
             cache.update_recurrent_state(history[..., -width:], "nanbeige_ngram")
         if position_ids is None:
             position_ids = torch.arange(
