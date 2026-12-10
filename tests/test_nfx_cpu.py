@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
@@ -32,6 +35,24 @@ def test_available_reports_toolchain():
     _require()
     assert cpu.available()
     assert cpu.load() is not None
+
+
+def test_fresh_cpu_worker_uses_published_binary():
+    _require()
+    cpu.load()
+    subprocess.run(
+        [sys.executable, "-c", "import sys; from gptqmodel_nfx import cpu; "
+         "cpu.load(); assert 'torch.utils.cpp_extension' not in sys.modules"],
+        check=True,
+    )
+
+
+def test_cpu_cache_respects_directory_and_compiler_flags(tmp_path, monkeypatch):
+    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path))
+    directory = cpu._cache_directory()
+    assert tmp_path in directory.parents
+    monkeypatch.setenv("CXXFLAGS", "-march=native")
+    assert cpu._cache_directory() != directory
 
 
 def test_nf28_decode_random_is_bit_exact():

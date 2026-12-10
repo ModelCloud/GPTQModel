@@ -90,6 +90,18 @@ def _pack_fixed(values: torch.Tensor, width: int) -> torch.Tensor:
     The count and width must make a byte-aligned group; callers guarantee it.
     """
 
+    if values.device.type == "cpu":
+        import numpy as np
+
+        # The wire takes each field MSB first, then places successive bits LSB
+        # first in each byte. NumPy's byte packing avoids an int64 per bit.
+        nbytes = next(size for size in (1, 2, 4, 8) if width <= size * 8)
+        words = np.asarray(values.numpy(), dtype=f">u{nbytes}", order="C")
+        octets = words.view(np.uint8).reshape(*words.shape, nbytes)
+        bits = np.unpackbits(octets, axis=-1)[..., -width:]
+        stream = bits.reshape(*words.shape[:-1], words.shape[-1] * width)
+        return torch.from_numpy(np.packbits(stream, axis=-1, bitorder="little"))
+
     shape = values.shape[:-1]
     count = values.shape[-1]
     shifts = torch.arange(width - 1, -1, -1, device=values.device, dtype=torch.int64)

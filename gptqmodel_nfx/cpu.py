@@ -13,8 +13,12 @@ exact 64-bit patterns and runs a native double-precision linear.
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import os
 import shutil
+import sysconfig
+import tempfile
 from pathlib import Path
 
 import torch
@@ -59,7 +63,31 @@ def last_error() -> str | None:
     return _loader.error
 
 
-def _build(name: str, openmp: bool):
+def _cache_directory() -> Path:
+    # CPU inference need not initialize torch's accelerator toolchain discovery
+    # on a cache hit. Include the native sources and build ABI in its identity.
+    from torch._appdirs import user_cache_dir
+
+    root = source_root()
+    digest = hashlib.sha256()
+    for path in (Path(__file__), root / "nfx_cpu.cpp", root / "nfx_format.h"):
+        digest.update(path.read_bytes())
+    compiler = os.environ.get("CXX") or "c++"
+    compiler_path = shutil.which(compiler.split()[0])
+    configuration = (
+        sysconfig.get_config_var("SOABI"), sysconfig.get_platform(),
+        torch.__version__, torch.version.git_version, torch._C.__file__,
+        Path(torch._C.__file__).stat().st_mtime_ns, torch._C._GLIBCXX_USE_CXX11_ABI,
+        compiler, compiler_path, Path(compiler_path).stat().st_mtime_ns if compiler_path else None,
+        *(os.environ.get(key) for key in ("CC", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS",
+                                          "CPATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH")),
+    )
+    digest.update(repr(configuration).encode())
+    cache = os.environ.get("TORCH_EXTENSIONS_DIR") or user_cache_dir(appname="torch_extensions")
+    return Path(cache).expanduser().resolve() / "gptqmodel_nfx_cpu" / digest.hexdigest()
+
+
+def _build(name: str, openmp: bool, directory: Path):
     from torch.utils.cpp_extension import load as _load
 
     root = source_root()
@@ -68,8 +96,10 @@ def _build(name: str, openmp: bool):
     if openmp:
         cflags.append("-fopenmp")
         ldflags.append("-fopenmp")
+    directory.mkdir(parents=True, exist_ok=True)
     return _load(
         name=name,
+        build_directory=str(directory),
         sources=[str(root / "nfx_cpu.cpp")],
         extra_include_paths=[str(root)],
         extra_cflags=cflags,
@@ -79,11 +109,36 @@ def _build(name: str, openmp: bool):
 
 
 def _build_module():
+    directory = _cache_directory()
+    suffix = ".pyd" if os.name == "nt" else ".so"
+    names = ("gptqmodel_nfx_cpu", "gptqmodel_nfx_cpu_noomp")
+    for name in names:
+        artifact = directory / (name + suffix)
+        if artifact.is_file():
+            try:
+                spec = importlib.util.spec_from_file_location(name, artifact)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+            except (ImportError, OSError):
+                # Use the normal builder to recover a damaged published copy.
+                pass
+
+    # PyTorch and Ninja serialize compilation in the variant's build directory.
+    # Publish only a completely linked and successfully imported binary.
     try:
-        return _build("gptqmodel_nfx_cpu", openmp=True)
+        module = _build(names[0], True, directory / names[0])
     except Exception:
-        # A toolchain without libgomp still gets the serial path.
-        return _build("gptqmodel_nfx_cpu_noomp", openmp=False)
+        module = _build(names[1], False, directory / names[1])
+    artifact = directory / (module.__name__ + suffix)
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
+        temp = Path(output.name)
+    try:
+        shutil.copyfile(module.__file__, temp)
+        os.replace(temp, artifact)
+    finally:
+        temp.unlink(missing_ok=True)
+    return module
 
 
 def load():
