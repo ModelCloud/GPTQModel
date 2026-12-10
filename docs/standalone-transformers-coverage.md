@@ -66,7 +66,9 @@ flowchart LR
     D --> B
 ```
 
-Each draft reads the request's paged prefix cache and supplies temporary KV for its current block. Only finalized tokens extend the cache. Cross-request radix reuse, the optional self-speculation adapter, and the Pixtral vision-language checkpoint remain outside this text route.
+Each draft reads the request's paged prefix cache and supplies temporary KV for its current block. Only finalized tokens extend the cache. Continuous dispatch reuses prompt KV when the ordered batch of complete prompts and the attention mode match. The generation budget can change between runs. Partial prompt or batch matches run a full prefill, since bidirectional context depends on every prompt token and different prefill shapes can alter reduced-precision results. Each request receives its own writable tail page. Set `max_prefix_pages=0` to disable cross-request reuse.
+
+The optional self-speculation adapter and the Pixtral vision-language checkpoint remain outside this text route.
 
 ## Dream v0
 

@@ -6,6 +6,7 @@ import torch
 
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
+from gptqmodel_torch.dispatch import _ExactPrefillIndex
 from tests.test_nemotron_labs_diffusion_local_port import Model, tiny_model
 from tests.test_standalone_beam import unpack_weights
 from tests.test_torch_diffusion_dispatch import _drain
@@ -84,3 +85,69 @@ def test_packed_nemotron_labs_diffusion_matches_encoder_and_sampler(source, tmp_
     assert engine.cancel("reuse")
     engine.submit("reuse", ids[0], max_new_tokens=4, eos_token_ids=[first, (first + 1) % config.vocab_size])
     assert _drain(engine, 1) == [("reuse", first, True)]
+
+
+@pytest.mark.parametrize("fmt", ["gemm", "gptq_v2"])
+@pytest.mark.parametrize("causal", [True, False], ids=["causal", "bidirectional"])
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_nemotron_prefill_cache_matches_block_logits_across_cohorts(source, tmp_path, fmt, causal, device, monkeypatch):
+    directory, _ = source
+    packed = quantize_checkpoint(directory, tmp_path / fmt, group_size=16, checkpoint_format=fmt)
+    model = load_checkpoint(packed, device=device, dtype=torch.bfloat16)
+    options = {"block_length": 4, "causal_context": causal, "temperature": 0.2}
+    warm = model.continuous_dispatch(page_size=2, max_prefix_pages=12, generation_kwargs=options)
+    cold = model.continuous_dispatch(page_size=2, max_prefix_pages=0, generation_kwargs=options)
+    assert isinstance(warm._prefix, _ExactPrefillIndex)
+    prompt = [4, 6, 8, 5, 10, 13, 9]
+    alternate = prompt[:-1] + [11]
+    calls = []
+    forward = model.forward
+
+    def trace(ids, *args, **kwargs):
+        length = kwargs["cache"].get_seq_length()
+        output = forward(ids, *args, **kwargs)
+        calls.append((length, tuple(ids.shape), output.logits.clone()))
+        return output
+
+    monkeypatch.setattr(model, "forward", trace)
+
+    def run(dispatch, prompts, budget, seed=115):
+        calls.clear()
+        torch.manual_seed(seed)
+        for i, row in enumerate(prompts):
+            dispatch.submit(i, row, max_new_tokens=budget)
+        return _drain(dispatch, len(prompts)), calls.copy()
+
+    def compare(prompts, budget, *, hit, seed=115):
+        expected, baseline = run(cold, prompts, budget, seed)
+        actual, observed = run(warm, prompts, budget, seed)
+        assert actual == expected
+        assert baseline[0][:2] == (0, (len(prompts), len(prompts[0])))
+        if hit:
+            assert observed[0][0] == len(prompts[0])
+            baseline = baseline[1:]
+        for (length, shape, logits), (ref_length, ref_shape, ref_logits) in zip(observed, baseline, strict=True):
+            assert (length, shape) == (ref_length, ref_shape)
+            torch.testing.assert_close(logits, ref_logits, atol=0, rtol=0)
+
+    compare([prompt], 4, hit=False)
+    compare([prompt], 8, hit=True, seed=217)
+    compare([alternate], 4, hit=False)
+    compare([prompt, alternate], 4, hit=False)
+    compare([prompt, alternate], 8, hit=True, seed=512)
+    compare([alternate, prompt], 4, hit=False)
+    assert warm._prefix.page_count == 8
+    compare([prompt], 4, hit=False)
+
+    calls.clear()
+    warm.submit("cancelled", prompt, max_new_tokens=8)
+    assert warm.step() == []
+    assert not calls
+    warm.submit("late", [11, 14], max_new_tokens=4)
+    assert warm.step() == []
+    assert (0, (1, 2)) in [call[:2] for call in calls]
+    assert warm.cancel("cancelled")
+    assert all(request == "late" for request, _, _ in _drain(warm, 1))
+    compare([prompt], 4, hit=True)

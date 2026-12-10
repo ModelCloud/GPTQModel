@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dispatch finalized tokens from native text diffusion samplers."""
 
-from collections import OrderedDict, deque
+from collections import deque
 from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -13,6 +13,7 @@ import torch
 
 from .dispatch import (
     _BatchCache,
+    _ExactPrefillIndex,
     _Page,
     _PrefixPageIndex,
     _publish_prefix_page,
@@ -128,52 +129,6 @@ class BlockDiffusionCache:
         return self.layers[layer_idx].append(key_states, value_states)
 
 
-def _clone_page(source):
-    page = _Page()
-    page.layers = {key: tensor.clone() for key, tensor in source.layers.items()}
-    return page
-
-
-def _clone_prompt_tail(pages, windows, length, page_size):
-    pages = list(pages)
-    windows = {layer: entries.copy() for layer, entries in windows.items()}
-    if length % page_size:
-        # The last physical page will grow when the first canvas is committed.
-        tail = length // page_size
-        pages[tail] = _clone_page(pages[tail])
-        for entries in windows.values():
-            if tail in entries:
-                entries[tail] = _clone_page(entries[tail])
-    return pages, windows
-
-
-class _GemmaFullPromptIndex:
-    """Bound exact prefill snapshots by their number of physical pages."""
-
-    def __init__(self, limit):
-        self.limit = limit
-        self.page_count = 0
-        self.entries = OrderedDict()
-
-    def lookup(self, key):
-        match = self.entries.get(key)
-        if match is not None:
-            self.entries.move_to_end(key)
-            return match[1]
-        return None
-
-    def publish(self, key, rows, page_size):
-        count = sum(len(row.pages) for row in rows)
-        if count > self.limit or key in self.entries:
-            return
-        while self.page_count + count > self.limit:
-            _, (removed, _) = self.entries.popitem(last=False)
-            self.page_count -= removed
-        layouts = tuple(_clone_prompt_tail(row.pages, row.window_pages, row.position, page_size) for row in rows)
-        self.entries[key] = count, layouts
-        self.page_count += count
-
-
 class _GemmaPagedHistory:
     """Causal encoder pages with an optional shared text-prefix index."""
 
@@ -188,14 +143,10 @@ class _GemmaPagedHistory:
         prompts = ids.tolist() if prefix is not None else [[] for _ in ids]
         self.rows = [_PageRequest(tokens, 0, frozenset()) for tokens in prompts]
         self.cache = _BatchCache(self.rows, page_size, len(windows), layer_windows=windows)
-        self.exact = isinstance(prefix, _GemmaFullPromptIndex)
+        self.exact = isinstance(prefix, _ExactPrefillIndex)
         self.prompt_key = tuple(map(tuple, prompts)) if self.exact else None
         if self.exact:
-            layouts = self.prefix.lookup(self.prompt_key)
-            if layouts is not None:
-                for row, (pages, windows) in zip(self.rows, layouts, strict=True):
-                    row.position = ids.size(1)
-                    row.pages, row.window_pages = _clone_prompt_tail(pages, windows, row.position, self.page_size)
+            self.prefix.restore(self.prompt_key, self.cache)
         elif self.prefix is not None:
             self._restore_prompts()
 
@@ -241,7 +192,7 @@ class _GemmaPagedHistory:
                     _publish_prefix_page(self.prefix, row, self.page_size, position)
             _trim_window_pages(row, self.windows, self.page_size)
         if prompt and self.exact:
-            self.prefix.publish(self.prompt_key, self.rows, self.page_size)
+            self.prefix.publish(self.prompt_key, self.cache)
 
 
 def gemma_encoder_masks(text_config, cache, position, query_length, dtype, vision_groups=None):
@@ -330,7 +281,7 @@ def _gemma_canvases(model, ids, budget, _eos, options, page_size, prefix_index):
         )
 
 
-def _nemotron_blocks(model, ids, budget, eos, options, page_size):
+def _nemotron_blocks(model, ids, budget, eos, options, page_size, prefix_index, prompt_key):
     opts = dict(options)
     if "block_length" not in opts:
         # The native sampler requires a whole number of blocks. Choose a divisor
@@ -338,7 +289,10 @@ def _nemotron_blocks(model, ids, budget, eos, options, page_size):
         from math import gcd
         opts["block_length"] = gcd(budget, _config_value(model.config, "block_size", 32))
     if isinstance(model.config, dict):
-        yield from model._generate_blocks(ids, max_new_tokens=budget, page_size=page_size, eos_token_ids=eos, **opts)
+        yield from model._generate_blocks(
+            ids, max_new_tokens=budget, page_size=page_size, eos_token_ids=eos,
+            prefix_index=prefix_index, prompt_key=prompt_key, **opts,
+        )
         return
     if len(eos) == 1:
         opts["eos_token_id"] = next(iter(eos))
@@ -404,14 +358,16 @@ class DiffusionDispatch:
         self.device = torch.device(model.device)
         self.stream = torch.cuda.current_stream(self.device) if self.device.type == "cuda" else None
         self.family = _config_value(model.config, "model_type").lower()
-        # Reduced-precision CUDA projections may round differently with a
-        # shorter suffix or a different number and ordering of expert rows.
+        # Bidirectional Nemotron prefill depends on the entire prompt. Gemma's
+        # reduced-precision CUDA projections depend on the batch and suffix shape.
         exact_prefill = (
+            self.family == "nemotron_labs_diffusion" and isinstance(model.config, dict)
+        ) or (
             self.family == "diffusion_gemma" and self.device.type == "cuda"
             and callable(getattr(model, "_generate_canvases", None))
             and model.dtype in (torch.float16, torch.bfloat16)
         )
-        prefix_type = _GemmaFullPromptIndex if exact_prefill else _PrefixPageIndex
+        prefix_type = _ExactPrefillIndex if exact_prefill else _PrefixPageIndex
         self._prefix = prefix_type(max_prefix_pages) if max_prefix_pages else None
         text_config = _config_value(model.config, "text_config") if self.family == "diffusion_gemma" else model.config
         self.vocab_size = _config_value(text_config, "vocab_size")
@@ -487,7 +443,8 @@ class DiffusionDispatch:
                     if not other.processor_inputs and (len(other.tokens), other.budget, other.eos) == (len(first.tokens), first.budget, first.eos):
                         rows.append(other)
                         self._waiting.remove(other)
-            ids = torch.tensor([r.tokens for r in rows], device=self.device)
+            prompts = tuple(r.tokens for r in rows)
+            ids = torch.tensor(prompts, device=self.device)
             options = self.options
             if first.processor_inputs:
                 if first.processor_ready is not None:
@@ -499,7 +456,7 @@ class DiffusionDispatch:
             if self.family == "diffusion_gemma":
                 steps = _gemma_canvases(*arguments, self._prefix)
             elif self.family == "nemotron_labs_diffusion":
-                steps = _nemotron_blocks(*arguments)
+                steps = _nemotron_blocks(*arguments, self._prefix, prompts)
             else:
                 steps = _native_refinement(*arguments, self._prefix)
             self._cohorts.append((rows, steps))
