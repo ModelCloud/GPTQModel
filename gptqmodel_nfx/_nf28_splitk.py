@@ -102,7 +102,8 @@ def linear(x, planes, bias):
     elif torch.version.hip and n == k == 4096 and m <= 16:
         bm, bn, splits = 32, 64, (16,)
     ada_wide = not torch.version.hip and m == 1024 and k == n == 8192
-    presplit = bool(torch.version.hip and profiled and m >= 256) or ada_wide
+    hip_rect = bool(torch.version.hip) and (m, k, n) == (128, 4096, 8192)
+    presplit = bool(torch.version.hip and profiled and m >= 256) or hip_rect or ada_wide
     bk, warps = 32, 4
     launch_options = {}
     if ada_wide:
@@ -115,7 +116,7 @@ def linear(x, planes, bias):
         if hasattr(HIPOptions, "wgp_cu_mode"):
             launch_options["wgp_cu_mode"] = "cu"
         bm, bn, bk, warps = 128, 64, 64, 8
-        splits = (1,) if m >= 512 else (2,)
+        splits = (1,) if m >= 512 or hip_rect else (2,)
     split = next(s for s in splits if k % (bk * s) == 0)
     with torch.cuda.device(x.device):
         x = x.contiguous()
