@@ -386,9 +386,9 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         # share their block with `moe_statics`, so the generic planner does not
         # see them. Compensate both whenever that norm absorbs a scale.
         routers = [
-            f"mlp.{family}.gate"
+            f"mlp.{family}.router"
             for family in ("text_moe", "vision_moe")
-            if hasattr(getattr(mlp, family, None), "gate")
+            if hasattr(getattr(mlp, family, None), "router")
         ]
         if not routers:
             return nodes

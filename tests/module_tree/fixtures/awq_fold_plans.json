@@ -632,12 +632,24 @@
   },
   "dots3_note": {
     "default": {
-      "error": "RuntimeError: Dots3 router count mismatch: 0 != 45"
+      "layers": {
+        "model.layers": [
+        {"layers": "0", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj", "self_attn.indexer.wk"], "consumers": ["self_attn.indexer.weights_proj"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}]},
+        {"layers": "1,5,9,13,17,21,25,29,33,37,41,45", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj", "self_attn.indexer.wk"], "consumers": ["self_attn.indexer.weights_proj"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 255], "each": ["mlp.experts.#.gate", "mlp.experts.#.up"]}], "consumers": ["mlp.router"], "boundary": "mlp", "feature": "mlp.experts.0.gate", "status": "ok"}]},
+        {"layers": "2-4,6-8,10-12,14-16,18-20,22-24,26-28,30-32,34-36,38-40,42-44", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 255], "each": ["mlp.experts.#.gate", "mlp.experts.#.up"]}], "consumers": ["mlp.router"], "boundary": "mlp", "feature": "mlp.experts.0.gate", "status": "ok"}]}
+        ]
+      }
     }
   },
   "dots3_note_text": {
     "default": {
-      "error": "RuntimeError: Dots3 router count mismatch: 0 != 45"
+      "layers": {
+        "model.layers": [
+        {"layers": "0", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj", "self_attn.indexer.wk"], "consumers": ["self_attn.indexer.weights_proj"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}]},
+        {"layers": "1,5,9,13,17,21,25,29,33,37,41,45", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj", "self_attn.indexer.wk"], "consumers": ["self_attn.indexer.weights_proj"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 255], "each": ["mlp.experts.#.gate", "mlp.experts.#.up"]}], "consumers": ["mlp.router"], "boundary": "mlp", "feature": "mlp.experts.0.gate", "status": "ok"}]},
+        {"layers": "2-4,6-8,10-12,14-16,18-20,22-24,26-28,30-32,34-36,38-40,42-44", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 255], "each": ["mlp.experts.#.gate", "mlp.experts.#.up"]}], "consumers": ["mlp.router"], "boundary": "mlp", "feature": "mlp.experts.0.gate", "status": "ok"}]}
+        ]
+      }
     }
   },
   "dream": {
@@ -720,7 +732,7 @@
       "layers": {
         "model.language_model.layers": [
         {"layers": "0", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.up"], "consumers": ["mlp.gate"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]},
-        {"layers": "1-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.shared_experts.gate"], "boundary": "mlp", "feature": "mlp.shared_experts.gate", "status": "ok"}]}
+        {"layers": "1-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.shared_experts.gate", {"#": [0, 63], "each": ["mlp.text_moe.experts.#.gate", "mlp.text_moe.experts.#.up"]}, {"#": [0, 63], "each": ["mlp.vision_moe.experts.#.gate", "mlp.vision_moe.experts.#.up"]}, "mlp.shared_experts.up"], "consumers": ["mlp.text_moe.router", "mlp.vision_moe.router"], "boundary": "mlp", "feature": "mlp.shared_experts.gate", "status": "ok"}]}
         ]
       }
     }
@@ -1045,12 +1057,23 @@
   },
   "glm5_next": {
     "default": {
-      "error": "RuntimeError: GLM-5.3 learned-router coverage mismatch: patched=0 expected=43"
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-2", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "consumers": ["self_attn.b_proj", "self_attn.forget_gate.f_a_proj", "self_attn.g_a_proj"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]},
+        {"layers": "3,7,11,15,19,23,27,31,35,39,43,45", "groups": [{"source": "self_attn.kv_b_proj", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "drop:width"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 287], "each": ["mlp.experts.#.gate", "mlp.experts.#.up"]}], "consumers": ["mlp.router"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"#": [0, 287], "each": [{"source": "mlp.experts.#.up", "targets": ["mlp.experts.#.down"], "boundary": null, "feature": "mlp.experts.#.down", "status": "ok"}]}]},
+        {"layers": "4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "consumers": ["self_attn.b_proj", "self_attn.forget_gate.f_a_proj", "self_attn.g_a_proj"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "post_attention_layernorm", "targets": [{"#": [0, 287], "each": ["mlp.experts.#.gate", "mlp.experts.#.up"]}], "consumers": ["mlp.router"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"#": [0, 287], "each": [{"source": "mlp.experts.#.up", "targets": ["mlp.experts.#.down"], "boundary": null, "feature": "mlp.experts.#.down", "status": "ok"}]}]}
+        ]
+      }
     }
   },
   "glm_moe_dsa": {
     "default": {
-      "error": "RuntimeError: GLM learned-router recovery coverage mismatch: patched=0 expected=75"
+      "layers": {
+        "model.layers": [
+        {"layers": "0-2", "groups": [{"source": "post_attention_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}]},
+        {"layers": "3-77", "groups": [{"source": "post_attention_layernorm", "targets": [{"#": [0, 255], "each": ["mlp.experts.#.gate", "mlp.experts.#.up"]}], "consumers": ["mlp.router"], "boundary": "mlp", "feature": "mlp.experts.0.gate", "status": "ok"}]}
+        ]
+      }
     }
   },
   "glm_ocr": {
@@ -1157,7 +1180,7 @@
     "default": {
       "layers": {
         "transformer.h": [
-        {"layers": "0-27", "raise": "ValueError: awq_folds ['attn.v']: first target is not a quantized block member", "groups": []}
+        {"layers": "0-27", "groups": [{"source": "attn.v", "targets": ["attn.out"], "boundary": null, "feature": "attn.out", "status": "ok"}]}
         ]
       }
     }
@@ -1735,7 +1758,7 @@
       "spec": {"fixture": "fixtures/ports/native_parity/lfm2_moe.json", "key": ["config"]},
       "layers": {
         "model.layers": [
-        {"layers": "0", "raise": "ValueError: awq_folds ['self_attn.v']: first target is not a quantized block member", "groups": []},
+        {"layers": "0", "groups": [{"source": "operator_norm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "self_attn.v", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "ok"}, {"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}, {"source": "feed_forward.w3", "targets": ["feed_forward.w2"], "boundary": null, "feature": "feed_forward.w2", "status": "ok"}]},
         {"layers": "1", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": [{"#": [0, 7], "each": ["feed_forward.experts.#.gate", "feed_forward.experts.#.up"]}], "consumers": ["feed_forward.router"], "boundary": "feed_forward", "feature": "feed_forward.experts.0.gate", "status": "ok"}]}
         ]
       }
@@ -2642,11 +2665,19 @@
   },
   "phi4mm": {
     "default": {
-      "error": "AttributeError: 'Phi4MultimodalAudioAttention' object has no attribute 'q_proj'"
+      "layers": {
+        "model.layers": [
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.qkv.base_layer"], "consumers": ["self_attn.qkv.lora_A.vision", "self_attn.qkv.lora_A.speech"], "boundary": "self_attn", "feature": "self_attn.qkv.base_layer", "partial_replay": true, "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate_up_proj.base_layer"], "consumers": ["mlp.gate_up_proj.lora_A.vision", "mlp.gate_up_proj.lora_A.speech"], "boundary": "mlp", "feature": "mlp.gate_up_proj.base_layer", "partial_replay": true, "status": "ok"}]}
+        ]
+      }
     },
     "released": {
       "spec": {"fixture": "fixtures/ports/phi4/released_config.json", "key": ["config"]},
-      "error": "AttributeError: 'Phi4MultimodalAudioAttention' object has no attribute 'q_proj'"
+      "layers": {
+        "model.layers": [
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.qkv.base_layer"], "consumers": ["self_attn.qkv.lora_A.vision", "self_attn.qkv.lora_A.speech"], "boundary": "self_attn", "feature": "self_attn.qkv.base_layer", "partial_replay": true, "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate_up_proj.base_layer"], "consumers": ["mlp.gate_up_proj.lora_A.vision", "mlp.gate_up_proj.lora_A.speech"], "boundary": "mlp", "feature": "mlp.gate_up_proj.base_layer", "partial_replay": true, "status": "ok"}]}
+        ]
+      }
     }
   },
   "phimoe": {

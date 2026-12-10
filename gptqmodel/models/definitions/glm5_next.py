@@ -326,7 +326,7 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
         expected = _expert_layer_count(config)
         patched = 0
         for name, module in model.named_modules():
-            if not name.endswith(".mlp.gate"):
+            if not name.endswith(".mlp.router"):
                 continue
             correction = getattr(module, "e_score_correction_bias", None)
             if not isinstance(correction, torch.Tensor):

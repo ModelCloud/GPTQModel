@@ -122,12 +122,12 @@ class DeepseekV4SparseMoeBlock(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.is_hash = config.mlp_layer_types[layer_idx] == "hash_moe"
-        self.gate = (DeepseekV4HashRouter if self.is_hash else DeepseekV4TopKRouter)(config)
+        self.router = (DeepseekV4HashRouter if self.is_hash else DeepseekV4TopKRouter)(config)
         self.experts = DeepseekV4Experts(config)
         self.shared_experts = DeepseekV4MLP(config)
 
     def forward(self, hidden_states, input_ids=None):
-        logits, weights, ids = self.gate(hidden_states, input_ids) if self.is_hash else self.gate(hidden_states)
+        logits, weights, ids = self.router(hidden_states, input_ids) if self.is_hash else self.router(hidden_states)
         selected = self.experts(hidden_states.flatten(0, 1), ids, weights)
         return self.shared_experts(hidden_states) + selected.reshape_as(hidden_states)
 

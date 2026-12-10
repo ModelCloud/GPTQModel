@@ -29,9 +29,9 @@ class GptJQModel(BaseQModel):
             # attention output projection is added to the residual, and the MLP
             # output projection follows the GELU.
             "input_layernorm": ("input_layernorm:!:nosrc",),
-            "attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out_proj:1:nosrc"),
+            "attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1:nosrc"),
             "mlp": ("fc_in:0:nosrc", "fc_out:1"),
         }
     ]
-    # `out_proj` carries no o role.
+    # `out` carries no o role.
     awq_folds = (AWQFoldDeclaration("attn.v", "attn.out"),)
