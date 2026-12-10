@@ -487,6 +487,27 @@ reads that flag array instead.
 Measured on an M5 Ultra with MLX 0.32.5. The whole regularizer drops from 5.89
 to 5.41 ms for `q_proj`, on top of the blockwise RMS change above.
 
+### Paro rotation stages
+
+Paro applies `krot` pairwise Givens stages inside one threadgroup, one lane per
+channel. Both rotation kernels (`paro_rotate_mlx` for the transformed-domain
+weight, `_rotate_fused` for the activation path) used to write the stage result
+into a second buffer and copy it back into the first, which costs two barriers
+per stage. They now ping-pong between two buffers: a stage reads one and writes
+the other, so it costs **one** barrier. The first barrier before the loop is
+gone as well, because each lane writes only its own slot before it.
+
+The stage order and arithmetic are unchanged, so the result is bit-identical.
+
+| Kernel | Shape | Before | After | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| `paro_rotate_mlx` | 5120x12288, krot 8, group 128 | 1.66 ms | **1.41 ms** | **1.17x** |
+| `_rotate_fused` | 2048x4096, krot 8, group 128 | 0.52 ms | **0.44 ms** | **1.18x** |
+
+Smaller batches are launch-bound and see no change. `paro_rotate_mlx` is
+dominated by the host-to-device copy of its input and by rebuilding the
+partner/pair metadata, so its end-to-end gain is about 1.04x.
+
 ### TT block-float linear and embedding dispatch
 
 `MlxTTBlockfloatLinear` and `MlxTTBlockfloatEmbedding` read the Tenstorrent
