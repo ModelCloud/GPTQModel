@@ -26,6 +26,8 @@ import torch.nn.functional as F
 import torch.nn.utils.parametrize as P
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 
+from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
+
 from ....utils.image import load_bytes_from_url, load_image_from_url
 from .cache import cache_from_pairs, cache_length, cache_pairs, set_layer_states
 
@@ -377,14 +379,6 @@ def torch_clone_recursive(obj):
         return tuple(torch_clone_recursive(v) for v in obj)
     else:
         raise ValueError(f"Unsupported type: {type(obj)}")
-
-
-def rotate_half(x: torch.Tensor) -> torch.Tensor:
-    """Rotate half the hidden dims of the input for RoPE."""
-    dim = x.shape[-1]
-    x1 = x[..., : dim // 2]
-    x2 = x[..., dim // 2 :]
-    return torch.cat((-x2, x1), dim=-1)
 
 
 @dataclass
