@@ -176,7 +176,11 @@ def test_staged_upload_rolls_back_and_preserves_caller_storage(layer_cls, monkey
     original = layer.packed
     expected = original.cpu()
     x = torch.ones(16, 8192, device="cuda")
-    uploading, resume = Event(), Event()
+    uploading, reading, resume = Event(), Event(), Event()
+
+    def read_checkpoint():
+        reading.set()
+        return layer.state_dict()
 
     def fail_upload(planes, device):
         assert planes.high.device.type == "cpu"
@@ -189,12 +193,14 @@ def test_staged_upload_rolls_back_and_preserves_caller_storage(layer_cls, monkey
         projection = executor.submit(layer, x)
         try:
             assert uploading.wait(60)
-            checkpoint = executor.submit(layer.state_dict)
+            checkpoint = executor.submit(read_checkpoint)
+            assert reading.wait(60)
         finally:
             resume.set()
         with pytest.raises(RuntimeError, match="simulated upload failure"):
             projection.result()
-        assert torch.equal(checkpoint.result()["packed"].cpu(), expected)
+        saved = checkpoint.result()["packed"]
+        assert saved.device == x.device and torch.equal(saved.cpu(), expected)
     assert layer.packed.device == x.device and layer._auto_pending
     torch.testing.assert_close(layer(x), torch.full((16, 64), 8192., device=x.device), rtol=0., atol=0.)
     assert torch.equal(original.cpu(), expected) and layer.packed is None
