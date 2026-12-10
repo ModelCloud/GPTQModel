@@ -3,28 +3,9 @@
 """Tensor operations shared by the fused and converted DBRX checkpoints."""
 
 import torch
-from torch.nn import functional as F
 
-from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
-from gptqmodel_torch.nn import apply_rotary
+from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
-
-
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    cosine = cos.unsqueeze(unsqueeze_dim)
-    sine = sin.unsqueeze(unsqueeze_dim)
-    return apply_rotary(q, cosine, sine), apply_rotary(k, cosine, sine)
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    keys = repeat_kv(key, module.num_key_value_groups)
-    scores = (query @ keys.transpose(-2, -1)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = F.softmax(scores, dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = F.dropout(weights, dropout, training=module.training)
-    context = weights @ repeat_kv(value, module.num_key_value_groups)
-    return context.transpose(1, 2).contiguous(), weights
 
 
 def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_mask=None):
