@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""MLX / Metal NF28 (FP32) and NF57 (FP64) decode and inference tests."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+
+
+mx = pytest.importorskip("mlx.core")
+
+requires_metal = pytest.mark.skipif(
+    not mx.metal.is_available(),
+    reason="MLX Metal backend is unavailable",
+)
+
+
+def _bits(t: torch.Tensor) -> np.ndarray:
+    dtype = np.uint32 if t.dtype == torch.float32 else np.uint64
+    return t.detach().cpu().numpy().view(dtype)
+
+
+@requires_metal
+def test_nf28_mlx_decode_is_bit_exact():
+    from nfx.mlx import MlxNF28Linear
+
+    torch.manual_seed(0)
+    weight = torch.randn(16, 64, dtype=torch.float32)
+    layer = MlxNF28Linear.from_torch(weight)
+    decoded = np.array(layer.decode())
+    assert np.array_equal(decoded.view(np.uint32), _bits(weight))
+
+
+@requires_metal
+def test_nf28_mlx_linear_is_fp32_accurate():
+    from nfx.mlx import MlxNF28Linear
+
+    torch.manual_seed(1)
+    weight = torch.randn(32, 64, dtype=torch.float32)
+    bias = torch.randn(32, dtype=torch.float32)
+    x = torch.randn(4, 64, dtype=torch.float32)
+    layer = MlxNF28Linear.from_torch(weight, bias)
+    y = np.array(layer(mx.array(x.numpy())))
+    ref = (x @ weight.T + bias).numpy()
+    # fp32 FMA in a different reduction order, not TF32.
+    assert np.allclose(y, ref, rtol=1e-5, atol=1e-5)
+
+
+@requires_metal
+def test_nf28_mlx_handles_escapes():
+    from nfx.mlx import MlxNF28Linear
+
+    weight = torch.ones(2, 16, dtype=torch.float32)
+    weight[0, 0] = 2.0**-100
+    weight[0, 1] = 2.0**100
+    layer = MlxNF28Linear.from_torch(weight)
+    assert np.array_equal(np.array(layer.decode()).view(np.uint32), _bits(weight))
+
+
+@requires_metal
+def test_nf57_mlx_decode_is_bit_exact():
+    from nfx.mlx import MlxNF57Linear
+
+    torch.manual_seed(2)
+    weight = torch.randn(16, 64, dtype=torch.float64)
+    layer = MlxNF57Linear.from_torch(weight)
+    decoded = np.array(layer.decode())
+    assert np.array_equal(decoded.view(np.uint64), _bits(weight))
+
+
+@requires_metal
+def test_nf57_mlx_emulated_linear_matches_fp64():
+    from nfx.mlx import MlxNF57Linear
+
+    torch.manual_seed(3)
+    weight = torch.randn(32, 64, dtype=torch.float64)
+    bias = torch.randn(32, dtype=torch.float64)
+    x = torch.randn(4, 64, dtype=torch.float64)
+    layer = MlxNF57Linear.from_torch(weight, bias)
+    y = np.array(layer(mx.array(x.numpy(), dtype=mx.float64)))
+    ref = (x @ weight.T + bias).numpy()
+    # Emulated fp64 on Metal: three fp32 limbs + double-double accumulation.
+    assert np.allclose(y, ref, rtol=1e-11, atol=1e-12)
+
+
+@requires_metal
+def test_nf57_mlx_cpu_fp64_path_matches_torch():
+    from nfx.mlx import MlxNF57Linear
+
+    torch.manual_seed(4)
+    weight = torch.randn(16, 32, dtype=torch.float64)
+    bias = torch.randn(16, dtype=torch.float64)
+    x = torch.randn(3, 32, dtype=torch.float64)
+    layer = MlxNF57Linear.from_torch(weight, bias)
+    y = np.array(layer(mx.array(x.numpy(), dtype=mx.float64), emulate=False))
+    ref = (x @ weight.T + bias).numpy()
+    assert np.allclose(y, ref, rtol=1e-14, atol=1e-14)
+
+
+@requires_metal
+def test_nf57_mlx_handles_escapes():
+    from nfx.mlx import MlxNF57Linear
+
+    weight = torch.zeros(2, 16, dtype=torch.float64) + 1.0
+    weight[0, 0] = torch.finfo(torch.float64).tiny
+    weight[0, 1] = torch.finfo(torch.float64).max
+    layer = MlxNF57Linear.from_torch(weight)
+    assert np.array_equal(np.array(layer.decode()).view(np.uint64), _bits(weight))

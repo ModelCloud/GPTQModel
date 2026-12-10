@@ -1,0 +1,432 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Packed NF28 (FP32) and NF57 (FP64) inference on MLX / Metal.
+
+NF28 decodes 28-bit groups to ``float32`` in a Metal kernel and runs the GEMM
+on the GPU with MLX's fp32 matmul.  Weights are reconstructed bit exactly, so
+the only difference from a dense fp32 layer is GEMM reduction order.
+
+NF57 decodes 57-bit groups to their exact 64-bit patterns in a Metal kernel.
+Apple Metal has no fp64 arithmetic, so the fp64 GEMM is emulated on the GPU
+with the Ozaki-style limb decomposition used by
+"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"
+(arXiv:2609.37693): split each fp64 value into three fp32 limbs, multiply the
+six low-order limb pairs on the GPU, and accumulate in double-double so the
+result carries fp64-level accuracy instead of silently rounding to fp32.
+The exact CPU fp64 path remains available via ``emulate=False``.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+import mlx.core as mx
+import mlx.nn as nn
+import numpy as np
+
+
+_NF28_GROUP_BYTES = 28
+_NF57_GROUP_BYTES = 57
+_THREADS = 256
+
+_HEADER = r"""
+inline uint nfx_load_bits(device const uchar* p, uint bit_off, uint width) {
+  uint v = 0;
+  for (uint k = 0; k < width; ++k) {
+    uint b = bit_off + k;
+    uint bit = (p[b >> 3] >> (b & 7)) & 1u;
+    v |= bit << (width - 1 - k);
+  }
+  return v;
+}
+
+inline ulong nfx_load_bits64(device const uchar* p, uint bit_off, uint width) {
+  ulong v = 0;
+  for (uint k = 0; k < width; ++k) {
+    uint b = bit_off + k;
+    ulong bit = (p[b >> 3] >> (b & 7)) & 1u;
+    v |= bit << (width - 1 - k);
+  }
+  return v;
+}
+
+// Add the exact pair (b, be) to a double-double accumulator (ah, al).
+inline void nfx_dd_add(thread float& ah, thread float& al, float b, float be) {
+  float s = ah + b;
+  float bb = s - ah;
+  float e = (ah - (s - bb)) + (b - bb);
+  float t = al + (e + be);
+  float r = s + t;
+  float rr = t - (r - s);
+  ah = r;
+  al = rr;
+}
+"""
+
+_NF28_SOURCE = r"""
+uint gid = thread_position_in_grid.x;
+uint K = (uint)dims[1];
+uint groups_per_row = K / 8u;
+uint row = gid / groups_per_row;
+uint gcol = gid % groups_per_row;
+device const uchar* g = packed + (ulong)gid * 28ul;
+uint base = (uint)exp_base[0];
+uint meta[8];
+uint mant[8];
+bool escaped = true;
+for (uint i = 0; i < 8; ++i) {
+  meta[i] = nfx_load_bits(g, i * 5u, 5u);
+  mant[i] = nfx_load_bits(g + 5, i * 23u, 23u);
+  if (meta[i] != 0u) escaped = false;
+}
+device float* dst = out + (ulong)row * K + (ulong)gcol * 8ul;
+if (escaped) {
+  uint idx = (uint)g[5] | ((uint)g[6] << 8) | ((uint)g[7] << 16) | ((uint)g[8] << 24);
+  for (uint i = 0; i < 8; ++i) dst[i] = as_type<float>(escapes[(ulong)idx * 8ul + i]);
+} else {
+  for (uint i = 0; i < 8; ++i) {
+    uint sign = meta[i] >> 4;
+    uint off = meta[i] & 15u;
+    uint exp = 2u * base + off;
+    dst[i] = as_type<float>((sign << 31) | (exp << 23) | mant[i]);
+  }
+}
+"""
+
+_NF57_SOURCE = r"""
+uint gid = thread_position_in_grid.x;
+uint K = (uint)dims[1];
+uint groups_per_row = K / 8u;
+uint row = gid / groups_per_row;
+uint gcol = gid % groups_per_row;
+device const uchar* g = packed + (ulong)gid * 57ul;
+ulong base = (ulong)exp_base[0];
+ulong meta[8];
+ulong mant[8];
+bool escaped = true;
+for (uint i = 0; i < 8; ++i) {
+  meta[i] = nfx_load_bits64(g, i * 5u, 5u);
+  mant[i] = nfx_load_bits64(g + 5, i * 52u, 52u);
+  if (meta[i] != 0ul) escaped = false;
+}
+device ulong* dst = out + (ulong)row * K + (ulong)gcol * 8ul;
+if (escaped) {
+  ulong idx = (ulong)g[5] | ((ulong)g[6] << 8) | ((ulong)g[7] << 16) | ((ulong)g[8] << 24);
+  for (uint i = 0; i < 8; ++i) dst[i] = escapes[idx * 8ul + i];
+} else {
+  for (uint i = 0; i < 8; ++i) {
+    ulong sign = meta[i] >> 4;
+    ulong off = meta[i] & 15ul;
+    ulong exp = 2ul * base + off;
+    dst[i] = (sign << 63) | (exp << 52) | mant[i];
+  }
+}
+"""
+
+# fp64-emulated GEMV.  Each fp64 operand is split into three fp32 limbs; the
+# six low-order limb pairs reproduce the fp64 product and a double-double
+# accumulator carries the reduction.  This follows the limb/Ozaki direction of
+# "FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"
+# (arXiv:2609.37693) for hardware without fp64 units.  Metal has no fp64, so
+# every value here is fp32.
+_NF57_GEMV_SOURCE = r"""
+uint gid = thread_position_in_grid.x;
+uint M = (uint)dims[0];
+uint N = (uint)dims[1];
+uint K = (uint)dims[2];
+uint m = gid / N;
+uint n = gid % N;
+
+float ah = 0.0f;
+float al = 0.0f;
+
+for (uint k = 0; k < K; ++k) {
+  uint xo = m * K + k;
+  uint wo = n * K + k;
+  float a0 = x0[xo], a1 = x1[xo], a2 = x2[xo];
+  float wb0 = w0[wo], wb1 = w1[wo], wb2 = w2[wo];
+  float ps[6];
+  float es[6];
+  ps[0] = a0 * wb0; es[0] = fma(a0, wb0, -ps[0]);
+  ps[1] = a1 * wb0; es[1] = fma(a1, wb0, -ps[1]);
+  ps[2] = a0 * wb1; es[2] = fma(a0, wb1, -ps[2]);
+  ps[3] = a2 * wb0; es[3] = fma(a2, wb0, -ps[3]);
+  ps[4] = a1 * wb1; es[4] = fma(a1, wb1, -ps[4]);
+  ps[5] = a0 * wb2; es[5] = fma(a0, wb2, -ps[5]);
+  for (uint t = 0; t < 6; ++t) {
+    nfx_dd_add(ah, al, ps[t], es[t]);
+  }
+}
+
+float bt[3] = {bias0[n], bias1[n], bias2[n]};
+for (uint t = 0; t < 3; ++t) {
+  nfx_dd_add(ah, al, bt[t], 0.0f);
+}
+
+out_hi[gid] = ah;
+out_lo[gid] = al;
+"""
+
+# Exact fp32 GEMV.  MLX's fp32 matmul uses TF32 on Apple GPUs (10-bit
+# mantissa), which would silently drop NF28's low mantissa bits.  This kernel
+# uses plain fp32 FMA so the decoded weight is consumed at full fp32 precision.
+_NF28_GEMV_SOURCE = r"""
+uint gid = thread_position_in_grid.x;
+uint M = (uint)dims[0];
+uint N = (uint)dims[1];
+uint K = (uint)dims[2];
+uint m = gid / N;
+uint n = gid % N;
+float acc = 0.0f;
+for (uint k = 0; k < K; ++k) {
+  acc = fma(x[m * K + k], w[n * K + k], acc);
+}
+out[gid] = acc + bias[n];
+"""
+
+
+@lru_cache(maxsize=1)
+def _nf28_decode_kernel():
+    return mx.fast.metal_kernel(
+        name="gptqmodel_nf28_decode",
+        input_names=["packed", "escapes", "exp_base", "dims"],
+        output_names=["out"],
+        header=_HEADER,
+        source=_NF28_SOURCE,
+    )
+
+
+@lru_cache(maxsize=1)
+def _nf57_decode_kernel():
+    return mx.fast.metal_kernel(
+        name="gptqmodel_nf57_decode",
+        input_names=["packed", "escapes", "exp_base", "dims"],
+        output_names=["out"],
+        header=_HEADER,
+        source=_NF57_SOURCE,
+    )
+
+
+@lru_cache(maxsize=1)
+def _nf57_gemv_kernel():
+    return mx.fast.metal_kernel(
+        name="gptqmodel_nf57_gemv_fp64_emulated",
+        input_names=["x0", "x1", "x2", "w0", "w1", "w2", "bias0", "bias1", "bias2", "dims"],
+        output_names=["out_hi", "out_lo"],
+        header=_HEADER,
+        source=_NF57_GEMV_SOURCE,
+        compile_options={"math_mode": "safe"},
+    )
+
+
+@lru_cache(maxsize=1)
+def _nf28_gemv_kernel():
+    return mx.fast.metal_kernel(
+        name="gptqmodel_nf28_gemv_fp32",
+        input_names=["x", "w", "bias", "dims"],
+        output_names=["out"],
+        source=_NF28_GEMV_SOURCE,
+        compile_options={"math_mode": "safe"},
+    )
+
+
+def _grid(groups: int) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    return (groups, 1, 1), (min(_THREADS, max(1, groups)), 1, 1)
+
+
+def _split3(value):
+    """Split an fp64 MLX array into three exact fp32 limbs on the CPU stream."""
+
+    with mx.stream(mx.cpu):
+        hi = value.astype(mx.float64)
+        a0 = hi.astype(mx.float32)
+        rest = hi - a0.astype(mx.float64)
+        a1 = rest.astype(mx.float32)
+        rest = rest - a1.astype(mx.float64)
+        a2 = rest.astype(mx.float32)
+    return a0, a1, a2
+
+
+class MlxNF28Linear(nn.Module):
+    """Lossless FP32 linear backed by an NF28-packed weight."""
+
+    def __init__(
+        self,
+        packed,
+        escapes,
+        exp_base: int,
+        in_features: int,
+        out_features: int,
+        bias=None,
+    ) -> None:
+        super().__init__()
+        self.in_features = int(in_features)
+        self.out_features = int(out_features)
+        self.packed = packed
+        self.escapes = escapes
+        self.exp_base = int(exp_base)
+        self.bias = bias
+
+    def decode(self):
+        """Reconstruct the exact ``[out_features, in_features]`` fp32 weight."""
+
+        groups = self.packed.size // _NF28_GROUP_BYTES
+        grid, threadgroup = _grid(groups)
+        return _nf28_decode_kernel()(
+            inputs=[
+                self.packed,
+                self.escapes,
+                mx.array([self.exp_base], dtype=mx.int32),
+                mx.array([self.out_features, self.in_features], dtype=mx.int32),
+            ],
+            output_shapes=[(self.out_features, self.in_features)],
+            output_dtypes=[mx.float32],
+            grid=grid,
+            threadgroup=threadgroup,
+        )[0]
+
+    def __call__(self, x):
+        weight = self.decode()
+        if x.dtype != mx.float32:
+            x = x.astype(mx.float32)
+        bias = self.bias
+        if bias is None:
+            bias = mx.zeros((self.out_features,), dtype=mx.float32)
+        rows = int(x.shape[0])
+        out = _nf28_gemv_kernel()(
+            inputs=[x, weight, bias, mx.array([rows, self.out_features, self.in_features], dtype=mx.int32)],
+            output_shapes=[(rows, self.out_features)],
+            output_dtypes=[mx.float32],
+            grid=(rows * self.out_features, 1, 1),
+            threadgroup=(min(_THREADS, max(1, rows * self.out_features)), 1, 1),
+        )[0]
+        return out
+
+    @classmethod
+    def from_torch(cls, weight, bias=None) -> "MlxNF28Linear":
+        from nfx import nf28
+
+        packed, escapes, exp_base = nf28.encode(weight.detach().cpu())
+        return cls(
+            mx.array(packed.numpy()),
+            mx.array(escapes.numpy().astype(np.uint32)),
+            exp_base,
+            weight.shape[1],
+            weight.shape[0],
+            None if bias is None else mx.array(bias.detach().cpu().numpy()),
+        )
+
+
+class MlxNF57Linear(nn.Module):
+    """Lossless FP64 linear backed by an NF57-packed weight.
+
+    The Metal kernel reconstructs the exact 64-bit patterns.  By default the
+    fp64 GEMM is emulated on the GPU with three fp32 limbs and double-double
+    accumulation; pass ``emulate=False`` to run exact fp64 on the CPU stream.
+    """
+
+    def __init__(
+        self,
+        packed,
+        escapes,
+        exp_base: int,
+        in_features: int,
+        out_features: int,
+        bias=None,
+    ) -> None:
+        super().__init__()
+        self.in_features = int(in_features)
+        self.out_features = int(out_features)
+        self.packed = packed
+        self.escapes = escapes
+        self.exp_base = int(exp_base)
+        self.bias = bias
+        self._limbs = None
+
+    def decode_bits(self):
+        """Exact ``[out_features, in_features]`` uint64 bit patterns on GPU."""
+
+        groups = self.packed.size // _NF57_GROUP_BYTES
+        grid, threadgroup = _grid(groups)
+        return _nf57_decode_kernel()(
+            inputs=[
+                self.packed,
+                self.escapes,
+                mx.array([self.exp_base], dtype=mx.int32),
+                mx.array([self.out_features, self.in_features], dtype=mx.int32),
+            ],
+            output_shapes=[(self.out_features, self.in_features)],
+            output_dtypes=[mx.uint64],
+            grid=grid,
+            threadgroup=threadgroup,
+        )[0]
+
+    def decode(self):
+        """Reconstruct the exact ``[out_features, in_features]`` fp64 weight."""
+
+        with mx.stream(mx.cpu):
+            return self.decode_bits().view(mx.float64)
+
+    def _weight_limbs(self):
+        if self._limbs is None:
+            with mx.stream(mx.cpu):
+                weight = self.decode_bits().view(mx.float64)
+            self._limbs = _split3(weight)
+        return self._limbs
+
+    def _emulated(self, x):
+        if x.dtype != mx.float64:
+            raise TypeError(
+                "MlxNF57Linear requires float64 activations; build them with "
+                "mx.array(..., dtype=mx.float64) so the fp64 bits are not rounded to fp32"
+            )
+        with mx.stream(mx.cpu):
+            x64 = x.astype(mx.float64)
+        x0, x1, x2 = _split3(x64)
+        w0, w1, w2 = self._weight_limbs()
+        if self.bias is None:
+            with mx.stream(mx.cpu):
+                bias = mx.zeros((self.out_features,), dtype=mx.float64)
+        else:
+            with mx.stream(mx.cpu):
+                bias = self.bias.astype(mx.float64)
+        b0, b1, b2 = _split3(bias)
+
+        rows = int(x.shape[0])
+        out_hi, out_lo = _nf57_gemv_kernel()(
+            inputs=[x0, x1, x2, w0, w1, w2, b0, b1, b2,
+                    mx.array([rows, self.out_features, self.in_features], dtype=mx.int32)],
+            output_shapes=[(rows, self.out_features), (rows, self.out_features)],
+            output_dtypes=[mx.float32, mx.float32],
+            grid=(rows * self.out_features, 1, 1),
+            threadgroup=(min(_THREADS, max(1, rows * self.out_features)), 1, 1),
+        )
+        with mx.stream(mx.cpu):
+            return out_hi.astype(mx.float64) + out_lo.astype(mx.float64)
+
+    def __call__(self, x, *, emulate: bool = True):
+        if emulate:
+            return self._emulated(x)
+        with mx.stream(mx.cpu):
+            weight = self.decode_bits().view(mx.float64)
+            y = x.astype(mx.float64) @ weight.T
+            if self.bias is not None:
+                y = y + self.bias.astype(mx.float64)
+        return y
+
+    @classmethod
+    def from_torch(cls, weight, bias=None) -> "MlxNF57Linear":
+        from nfx import nf57
+
+        packed, escapes, exp_base = nf57.encode(weight.detach().cpu())
+        return cls(
+            mx.array(packed.numpy()),
+            mx.array(escapes.numpy().astype(np.uint64)),
+            exp_base,
+            weight.shape[1],
+            weight.shape[0],
+            None if bias is None else mx.array(bias.detach().cpu().numpy(), dtype=mx.float64),
+        )
+
+
+__all__ = ["MlxNF28Linear", "MlxNF57Linear"]
