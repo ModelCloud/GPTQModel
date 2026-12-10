@@ -6,11 +6,12 @@ _LAYER_FIELD = {
     **dict.fromkeys(("bloom", "codegen", "ctrl", "decision_transformer", "gpt2", "gpt-sw3", "gpt_bigcode", "gptj",
                      "moss", "openai-gpt", "telechat", "xlnet"), "n_layer"),
     **dict.fromkeys(("dbrx", "dbrx_converted", "mpt", "xlm"), "n_layers"),
-    **dict.fromkeys(("moss_transcribe_diarize_audio", "qwen2_audio_encoder", "qwen2_5_omni_audio_encoder",
+    **dict.fromkeys(("minicpmo_audio", "moss_transcribe_diarize_audio", "qwen2_audio_encoder", "qwen2_5_omni_audio_encoder",
                      "qwen3_omni_moe_audio_encoder"), "encoder_layers"),
     **dict.fromkeys(("chatglm", "exaone", "gpt_neo", "gpt_pangu", "xglm"), "num_layers"),
 }
 _AUDIO_ENCODERS = {
+    "minicpmo": "minicpmo_audio",
     "moss_transcribe_diarize": "moss_transcribe_diarize_audio",
     "qwen2_audio": "qwen2_audio_encoder",
     "qwen2_5_omni": "qwen2_5_omni_audio_encoder",

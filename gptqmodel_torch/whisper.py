@@ -116,7 +116,7 @@ class _WhisperDecoder(_SourceDecoder):
         self.tied_weights = cfg.get("tie_word_embeddings", True)
         self.model = nn.Module()
         if self.requires_source:
-            self.model.encoder = _WhisperEncoder(cfg)
+            self.model.encoder = _WhisperEncoder({**cfg, "layers_hidden": cfg["encoder_layers"]})
         decoder = self.model.decoder = nn.Module()
         decoder.embed_tokens = nn.Embedding(cfg["vocab"], width)
         decoder.embed_positions = nn.Embedding(cfg["max_target_positions"], width)
