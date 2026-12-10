@@ -174,10 +174,27 @@ class _Attention(nn.Module):
         self.add_module(self.q_norm_name, _RMSNorm(head_dim, eps))
         self.add_module(self.k_norm_name, _RMSNorm(head_dim, eps))
 
-    def project_qkv(self, x):
+    # Resolve the registered checkpoint slots so in-place packing can replace them.
+    @property
+    def q(self):
+        return self._modules[self.query_projection_name]
+
+    @property
+    def k(self):
+        return self.k_proj
+
+    @property
+    def v(self):
+        return self.v_proj
+
+    @property
+    def qkv(self):
+        return self._modules[self.fused_projection_name]
+
+    def project_qkv(self, hidden):
         if self.fused_qkv:
-            return getattr(self, self.fused_projection_name)(x).split(self.qkv_sizes, dim=-1)
-        return getattr(self, self.query_projection_name)(x), self.k_proj(x), self.v_proj(x)
+            return self.qkv(hidden).split(self.qkv_sizes, dim=-1)
+        return self.q(hidden), self.k(hidden), self.v(hidden)
 
     def position_qk(self, q, k, rotations):
         if rotations is None:
@@ -187,9 +204,9 @@ class _Attention(nn.Module):
     def project_heads(self, x):
         return self.reshape_qkv_heads(*self.project_qkv(x))
 
-    def reshape_qkv_heads(self, query, key, value):
-        q, k = split_heads(query, self.head_dim), split_heads(key, self.head_dim)
-        v = value.unflatten(-1, (k.size(-2), -1))
+    def reshape_qkv_heads(self, q, k, v):
+        q, k = split_heads(q, self.head_dim), split_heads(k, self.head_dim)
+        v = v.unflatten(-1, (k.size(-2), -1))
         if self.per_head_qk_norm:
             q = getattr(self, self.q_norm_name)(q)
             k = getattr(self, self.k_norm_name)(k)

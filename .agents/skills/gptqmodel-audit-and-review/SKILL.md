@@ -55,6 +55,12 @@ and link any corresponding repository issues.
 
 ## Review the root cause and its consumers
 
+- For modeling reviews, check the changed modules, config, tensors, and
+  operations against the [modeling vocabulary](../../../MODELING_VOCABULARY.md).
+  Require the existing term or an amendment with a defined meaning in the
+  same PR. Check that checkpoint spellings and framework signatures still
+  resolve at their boundaries.
+
 - Trace the violated invariant back to the code that owns it. Search for
   callers, sibling implementations, and shared helpers outside the diff before
   proposing a fix. A bad output can originate in an earlier stage.
