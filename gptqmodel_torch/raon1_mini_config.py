@@ -48,7 +48,7 @@ def raon_layout(config):
     if not isinstance(rda, dict) or rda.get("full_rank_gate", True) is not True:
         raise ValueError("Raon requires full-rank delta-attention output gates")
     linear, attention = rda.get("rda_layers", ()), rda.get("mla_layers", ())
-    count = config["num_hidden_layers"]
+    count = config["layers_hidden"]
     if (
         not isinstance(linear, (tuple, list)) or not isinstance(attention, (tuple, list))
         or not all(type(i) is int for i in (*linear, *attention))

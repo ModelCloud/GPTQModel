@@ -23,13 +23,13 @@ class StandaloneRaon1Mini(HybridDecoder):
     def __init__(self, config):
         layout = raon_layout(config)
         layers, self._efforts, self._default_effort = reasoning_effort_fields(
-            config.get("reasoning_effort_steering"), config["num_hidden_layers"], layout.is_moe_layer,
+            config.get("reasoning_effort_steering"), config["layers_hidden"], layout.is_moe_layer,
         )
 
         def build(backbone, settings, heads, kv_heads, head_dim, group):
             linear = partial(packed_linear, settings, group_size=group)
             backbone.layers = torch.nn.ModuleList(
-                Raon1MiniLayer(layout, index, linear=linear) for index in range(settings["num_hidden_layers"])
+                Raon1MiniLayer(layout, index, linear=linear) for index in range(settings["layers_hidden"])
             )
             for index in layers:
                 register_steering(backbone.layers[index], layout.hidden_size)
