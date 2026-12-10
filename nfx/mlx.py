@@ -620,7 +620,7 @@ class MlxNF57Linear(nn.Module):
             self._limbs2 = _split2(weight)
         return self._limbs2
 
-    def _emulated(self, x, *, fast: bool = False):
+    def _emulated(self, x, *, fast: bool = False, limbs: int = 2):
         if x.dtype != mx.float64:
             raise TypeError(
                 "MlxNF57Linear requires float64 activations; build them with "
@@ -656,12 +656,20 @@ class MlxNF57Linear(nn.Module):
                 for part in parts[1:]:
                     acc = acc + part.astype(mx.float64)
                 return acc + bias
-        x0, x1 = _split2(x64)
-        w0, w1 = self._weight_limbs2()
-        b0, b1 = _split2(bias)
-        out_hi, out_lo = _nf57_gemv_tg2_kernel()(
-            inputs=[x0, x1, w0, w1, b0, b1,
-                    mx.array([rows, self.out_features, self.in_features, total], dtype=mx.int32)],
+        if limbs == 3:
+            x0, x1, x2 = _split3(x64)
+            w0, w1, w2 = self._weight_limbs()
+            b0, b1, b2 = _split3(bias)
+            kernel = _nf57_gemv_tg_kernel()
+            inputs = [x0, x1, x2, w0, w1, w2, b0, b1, b2]
+        else:
+            x0, x1 = _split2(x64)
+            w0, w1 = self._weight_limbs2()
+            b0, b1 = _split2(bias)
+            kernel = _nf57_gemv_tg2_kernel()
+            inputs = [x0, x1, w0, w1, b0, b1]
+        out_hi, out_lo = kernel(
+            inputs=[*inputs, mx.array([rows, self.out_features, self.in_features, total], dtype=mx.int32)],
             output_shapes=[(rows, self.out_features), (rows, self.out_features)],
             output_dtypes=[mx.float32, mx.float32],
             grid=(groups * _THREADS, 1, 1),
@@ -685,7 +693,15 @@ class MlxNF57Linear(nn.Module):
             y = y + self._bias64
         return y
 
-    def __call__(self, x, *, emulate: bool = True, fast: bool = False, backend: str = "auto"):
+    def __call__(
+        self,
+        x,
+        *,
+        emulate: bool = True,
+        fast: bool = False,
+        backend: str = "auto",
+        limbs: int = 2,
+    ):
         """Run the fp64 projection.
 
         ``backend="auto"`` uses the exact GPU GEMV for tiny batches and the
@@ -701,7 +717,7 @@ class MlxNF57Linear(nn.Module):
         if backend == "cpu":
             return self._cpu_fp64(x)
         if backend == "gpu":
-            return self._emulated(x)
+            return self._emulated(x, limbs=limbs)
         # The AMX-backed CPU fp64 GEMM is the fastest exact backend on this
         # host for every shape we measured; the Metal GEMV wins only for very
         # large single-row projections.  Default to the native path so NF57 is
