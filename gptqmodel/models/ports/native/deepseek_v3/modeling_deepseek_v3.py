@@ -7,6 +7,7 @@ import math
 import torch
 
 from gptqmodel_torch.expert_selection import typed_selection
+from gptqmodel_torch.mla_config import typed_projection
 from torch import nn
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
@@ -58,12 +59,13 @@ class DeepseekV3Attention(nn.Module):
         self.layer_idx = layer_idx
         self.num_heads = config.attention_heads
         self.num_key_value_groups = 1
-        self.qk_nope_head_dim = config.qk_nope_head_dim
-        self.qk_rope_head_dim = config.qk_rope_head_dim
+        projection = typed_projection(config)
+        self.qk_nope_head_dim = projection.content_dim
+        self.qk_rope_head_dim = projection.rotary_dim
         self.qk_head_dim = self.qk_nope_head_dim + self.qk_rope_head_dim
-        self.kv_lora_rank = config.kv_lora_rank
-        self.q_lora_rank = config.q_lora_rank
-        self.v_head_dim = config.v_head_dim
+        self.kv_lora_rank = projection.key_value_rank
+        self.q_lora_rank = projection.query_rank
+        self.v_head_dim = projection.value_dim
         self.is_causal = True
         self.scaling = yarn_apply_mscale(config.rope_parameters, self.qk_head_dim**-0.5)
         query_width = self.num_heads * self.qk_head_dim

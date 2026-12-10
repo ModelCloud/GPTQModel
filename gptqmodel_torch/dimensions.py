@@ -9,8 +9,9 @@ from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
 from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig
 from .gemma3n_altup_config import AltUpConfig
-from .gemma3n_conformer_config import ConformerAttentionConfig
+from .gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
 from .gemma_ple_config import GemmaPleConfig
+from .hybrid_mamba_config import ZambaMixerConfig
 from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
 from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
 from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
@@ -19,6 +20,7 @@ from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
 from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
+from .qwen_vision_window import VisionWindowConfig
 from .reformer_config import REFORMER_CONFIG_GROUPS
 
 
@@ -167,6 +169,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         if isinstance(result.get("indexer"), Qwen4IndexerConfig):
             indexer_type = type(result["indexer"])
         indexer_type.translate(result, "indexer", checkpoint=checkpoint, source=source)
+    if family == "zamba":
+        ZambaMixerConfig.translate(result, "mixer", checkpoint=checkpoint, source=source)
     delta_family = QWEN4_TEXT_TYPES.get(family, family) if "text_config" not in result else family
     if delta_family in _DELTA_NET_FAMILIES:
         _DELTA_NET_FAMILIES[delta_family].translate(result, "delta_net", checkpoint=checkpoint, source=source)
@@ -237,11 +241,23 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
     if family == "gemma3n_audio":
         ConformerAttentionConfig.translate(result, "conformer_attention", checkpoint=checkpoint, source=source)
+        SubsamplingConvConfig.translate(result, "subsampling_conv", checkpoint=checkpoint, source=source)
     if family == "gemma3n_text":
         AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
+    if family in ("qwen2_5_vl_vision", "qwen2_5_omni_vision_encoder", "exaone4_5_vision") or (
+        section_name == "vision_config" and parent in ("qwen2_5_vl", "qwen2_5_omni", "qwen2_5_omni_thinker", "exaone4_5")
+    ):
+        if "attention_window" in result or VisionWindowConfig.wire_fields.keys() & result.keys():
+            VisionWindowConfig.translate(result, "attention_window", checkpoint=checkpoint, source=source)
     if family == "nanbeige":
         NgramEmbeddingConfig.translate(result, "ngram_embedding", checkpoint=checkpoint, source=source)
     if family == "reformer":
+        for name in ("buckets", "hashes"):
+            _move(result, name, "num_" + name)
+        if source is not None and ("buckets" in source or "hashes" in source):
+            source = source.copy()
+            for name in ("buckets", "hashes"):
+                _move(source, name, "num_" + name)
         for name, group in REFORMER_CONFIG_GROUPS.items():
             group.translate(result, name, checkpoint=checkpoint, source=source)
     if family == "deepseek_v41_text":

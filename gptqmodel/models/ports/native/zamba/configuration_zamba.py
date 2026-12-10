@@ -16,18 +16,19 @@
 # limitations under the License.
 """Zamba model configuration"""
 
-import math
-
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import remap_legacy_layer_types
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.hybrid_mamba_config import ZambaMixerConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 
 
 @auto_docstring(checkpoint="Zyphra/Zamba-7B-v1")
 @strict
-class ZambaConfig(ModelingConfig):
+class ZambaConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     attention_hidden_size (`int`, *optional*):
         Dimension of the hidden representations of the inputs to the Attention layer.
@@ -52,6 +53,9 @@ class ZambaConfig(ModelingConfig):
     layers_block_type (`str`, *optional*):
         Alias for `layer_types` which is kept for BC purposes.
     """
+
+    MixerConfig = ZambaMixerConfig
+    config_groups = {"mixer": MixerConfig}
 
     model_type = "zamba"
     attribute_map = {"layer_types": "layers_block_type", "head_dim": "attention_head_dim"}
@@ -96,7 +100,6 @@ class ZambaConfig(ModelingConfig):
     def __post_init__(self, **kwargs):
         self.attention_hidden_size = self.attention_hidden_size or 2 * self.hidden_size
         self.attention_head_dim = self.attention_head_dim or 2 * self.hidden_size // self.num_attention_heads
-        self.mamba_dt_rank = math.ceil(self.hidden_size / 16) if self.mamba_dt_rank == "auto" else self.mamba_dt_rank
 
         if self.layers_block_type is None:
             self.layers_block_type = [

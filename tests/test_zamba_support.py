@@ -99,3 +99,27 @@ def test_zamba_capture_and_replay_kwargs_preserve_original_hidden_states_and_lay
     assert torch.equal(replay_kwargs["attention_mask"], attention_mask)
     assert torch.equal(replay_kwargs["causal_mask"], causal_mask)
     assert replay_kwargs["layer_idx"] == 5
+
+
+def test_mixer_geometry_checkpoint_overrides_and_incremental_edits(tmp_path):
+    import pytest
+
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    options = {"hidden_size": 64, "mamba_dt_rank": "auto", "mamba_expand": 2, "n_mamba_heads": 4}
+    cfg = ZambaConfig(**options)
+    assert cfg.mixer.time_step_rank == 4 and cfg.mixer.heads == 4
+    assert cfg.to_dict() == ZambaConfig(hidden_size=64, mixer={"expand": 2, "heads": 4}).to_dict()
+    cfg.n_mamba_heads = 3
+    cfg.mamba_expand = 3
+    assert cfg.mixer.heads == cfg.mixer.expand == 3
+    cfg.save_pretrained(tmp_path)
+    restored = ZambaConfig.from_pretrained(tmp_path, mixer={"state_size": 12})
+    assert restored.mixer.state_size == 12 and restored.to_dict()["mamba_d_state"] == 12
+    assert "mixer" not in restored.to_dict()
+    source = {"model_type": "zamba", **options}
+    runtime = model_dimensions(source)
+    assert runtime["mixer"].time_step_rank == 4
+    assert checkpoint_dimensions(runtime, source=source) == source
+    with pytest.raises(ValueError, match="Conflicting"):
+        ZambaConfig(mixer={"heads": 4}, n_mamba_heads=2)

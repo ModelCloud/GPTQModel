@@ -257,10 +257,10 @@ class _Vision(nn.Module):
         if width % config["attention_heads"] or self.head_dim % 4:
             raise ValueError("Vision rotary attention requires head width divisible by four")
         self.theta = config["rope_parameters"]["rope_theta"]
-        self.window = config["window_size"] // (patch * self.merge) if windowed else None
+        self.window = config["attention_window"].pixels // (patch * self.merge) if windowed else None
         if windowed and self.window < 1:
             raise ValueError("Vision window must cover at least one merge block")
-        self.full = config["fullatt_block_indexes"]
+        self.full = config["attention_window"].full_attention_layers if windowed else ()
         if not windowed:
             config = {**config, "intermediate_size": int(config["mlp_ratio"] * width)}
         self.blocks = nn.ModuleList(

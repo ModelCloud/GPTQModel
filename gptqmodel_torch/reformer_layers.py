@@ -97,7 +97,9 @@ class ChunkAttention(nn.Module):
 
     def buckets(self, q, mask, rounds, generator, cache=None, layer_idx=0, previous=None):
         length = self.chunks.length
-        count = self.config.buckets if cache is None else cache.factors.get(layer_idx, self.config.buckets)
+        count = self.config.lsh_hash.buckets
+        if cache is not None:
+            count = cache.factors.get(layer_idx, count)
         if count is None:
             bits = max(1, (2 * q.shape[2] // length).bit_length() - 1)
             count = 2**bits
@@ -138,10 +140,11 @@ class ChunkAttention(nn.Module):
 
     def forward(self, x, mask, num_hashes=None, cache=None, layer_idx=0, valid_length=None, hash_seed=None):
         chunk_length = self.chunks.length
+        rounds = (num_hashes or self.config.lsh_hash.rounds) if self.kind == "lsh" else 1
         if cache is not None:
             merged = cache.append_states(layer_idx, x[:, :valid_length])
             if cache.length:
-                return self.cached_step(x, merged, mask, num_hashes, cache, layer_idx)
+                return self.cached_step(x, merged, mask, rounds, cache, layer_idx)
         q = self.project(self.query_key if self.kind == "lsh" else self.query, x)
         v = self.project(self.value, x)
         if self.kind == "lsh":
@@ -158,7 +161,6 @@ class ChunkAttention(nn.Module):
         if t <= chunk_length:
             out, _ = self.attend(q, k, v, index, index, mask[:, None])
         else:
-            rounds = (num_hashes or self.config.hashes) if self.kind == "lsh" else 1
             if self.kind == "lsh":
                 generator = self.rotation_generator(q, cache, layer_idx, hash_seed)
                 codes = self.buckets(q, mask, rounds, generator, cache, layer_idx)
@@ -187,14 +189,14 @@ class ChunkAttention(nn.Module):
         return out[:, :, :length].transpose(1, 2).flatten(-2)
 
     def rotation_generator(self, q, cache, layer_idx, seed=None):
-        seed = self.config.hash_seed if seed is None else seed
+        seed = self.config.lsh_hash.seed if seed is None else seed
         if seed is None and cache is not None:
             if layer_idx not in cache.generators:
                 cache.generators[layer_idx] = int(torch.empty((), dtype=torch.int64).random_().item())
             seed = cache.generators[layer_idx]
         return torch.Generator(device=q.device).manual_seed(seed) if seed is not None else None
 
-    def cached_step(self, current, all_states, mask, num_hashes, cache, layer_idx):
+    def cached_step(self, current, all_states, mask, rounds, cache, layer_idx):
         length = self.chunks.length
         b, t, _ = all_states.shape
         if current.shape[1] != 1:
@@ -214,7 +216,6 @@ class ChunkAttention(nn.Module):
             normalized = k * torch.rsqrt(k.square().mean(-1, keepdim=True) + 1e-6) / math.sqrt(self.width)
             positions = torch.arange(t, device=q.device).expand(b, self.heads, -1)
             old = cache.buckets_cache.get(layer_idx)
-            rounds = num_hashes or self.config.hashes
             if old is None:
                 result, _ = self.attend(q, normalized, v, last, positions, mask[:, None])
                 if t >= length:

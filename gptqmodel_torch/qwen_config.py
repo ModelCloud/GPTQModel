@@ -4,6 +4,7 @@
 
 from .dimensions import model_dimensions
 from .model_config import _positive_float, _positive_int, _rope_config, rotary_parameters
+from .qwen_vision_window import VisionWindowConfig
 
 
 def qwen_hybrid_config(config, architectures):
@@ -129,13 +130,13 @@ _WINDOWED_VISION_DEFAULTS = {
     "spatial_merge_size": 2,
     "in_channels": 3,
     "hidden_act": "silu",
-    "window_size": 112,
-    "fullatt_block_indexes": (7, 15, 23, 31),
 }
 
 
-def qwen_vision_config(config, **defaults):
+def qwen_vision_config(config, *, windowed=True, **defaults):
     vision = {**_WINDOWED_VISION_DEFAULTS, **defaults, **config}
+    if windowed:
+        VisionWindowConfig.translate(vision, "attention_window", checkpoint=False)
     vision["rope_parameters"] = {"rope_theta": 10000.0, **(vision.get("rope_parameters") or {})}
     return vision
 
@@ -201,7 +202,7 @@ def qwen2_vl_config(config, family, architecture):
     text["tie_word_embeddings"] = bool(config.get("tie_word_embeddings") or text.get("tie_word_embeddings"))
     windowed = family == "qwen2_5_vl"
     vision = qwen_vision_config(
-        config.get("vision_config") or {}, embed_dim=1280, mlp_ratio=4,
+        config.get("vision_config") or {}, windowed=windowed, embed_dim=1280, mlp_ratio=4,
         hidden_act="silu" if windowed else "quick_gelu",
     )
     if vision.get("model_type") not in (None, family, family + "_vision"):

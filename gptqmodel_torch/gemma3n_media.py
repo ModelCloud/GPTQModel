@@ -28,17 +28,17 @@ class Gemma3nAudioCumulativeGroupNorm(nn.Module):
 
 
 class Gemma3nAudioSSCPConvBlock(nn.Module):
-    def __init__(self, config, index, inputs):
+    def __init__(self, subsampling, index, inputs):
         super().__init__()
-        channels = config.sscp_conv_channel_size[index]
+        channels = subsampling.channels[index]
         self.conv = nn.Conv2d(
             inputs,
             channels,
-            config.sscp_conv_kernel_size[index],
-            stride=config.sscp_conv_stride_size[index],
+            subsampling.kernels[index],
+            stride=subsampling.strides[index],
             bias=False,
         )
-        self.norm = Gemma3nAudioCumulativeGroupNorm(channels, config.sscp_conv_group_norm_eps)
+        self.norm = Gemma3nAudioCumulativeGroupNorm(channels, subsampling.norm_eps)
         self.activation = nn.ReLU()
 
     def forward(self, features):
@@ -50,12 +50,13 @@ class Gemma3nAudioSSCPConvBlock(nn.Module):
 class Gemma3nAudioSubSampleConvProjection(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.conv_0 = Gemma3nAudioSSCPConvBlock(config, 0, 1)
-        self.conv_1 = Gemma3nAudioSSCPConvBlock(config, 1, config.sscp_conv_channel_size[0])
+        subsampling = config.subsampling_conv
+        self.conv_0 = Gemma3nAudioSSCPConvBlock(subsampling, 0, 1)
+        self.conv_1 = Gemma3nAudioSSCPConvBlock(subsampling, 1, subsampling.channels[0])
         bins = config.input_feat_size
-        for _, stride in config.sscp_conv_stride_size:
+        for _, stride in subsampling.strides:
             bins = math.ceil(bins / stride)
-        self.input_proj_linear = nn.Linear(bins * config.sscp_conv_channel_size[1], config.hidden_size, bias=False)
+        self.input_proj_linear = nn.Linear(bins * subsampling.channels[1], config.hidden_size, bias=False)
 
     def forward(self, mel):
         features = self.conv_1(self.conv_0(mel.unsqueeze(1)))
@@ -236,7 +237,7 @@ class AudioTower:
 
     def encode_audio(self, audio_mel, audio_mel_mask):
         x = self.subsample_conv_projection(audio_mel)
-        stride = math.prod(s[0] for s in self.config.sscp_conv_stride_size)
+        stride = math.prod(s[0] for s in self.config.subsampling_conv.strides)
         indices = (torch.arange(x.shape[1], device=x.device) * stride).clamp_max(audio_mel_mask.shape[1] - 1)
         mask = audio_mel_mask.index_select(1, indices)
         for layer in self.conformer:

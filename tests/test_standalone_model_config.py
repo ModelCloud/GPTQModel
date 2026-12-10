@@ -339,3 +339,16 @@ def test_latent_projection_normalizes_direct_and_low_rank_queries(query_rank):
     assert "latent_projection" not in wire
     with pytest.raises(ValueError, match="Conflicting"):
         model_dimensions({**source, "v_head_dim": 32})
+
+
+@pytest.mark.parametrize("family", ["qwen2_5_vl", "qwen2_5_omni_thinker", "exaone4_5"])
+def test_windowed_vision_schedule_round_trips_both_forms(family):
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    flat = {"window_size": 24, "fullatt_block_indexes": [1, 3]}
+    grouped = {"attention_window": {"pixels": 24, "full_attention_layers": [1, 3]}}
+    source = {"model_type": family, "vision_config": flat}
+    cfg = model_dimensions(source)
+    assert cfg == model_dimensions({"model_type": family, "vision_config": grouped})
+    assert checkpoint_dimensions(cfg, source=source) == source
+    assert cfg["vision_config"]["attention_window"].full_attention_layers == [1, 3]

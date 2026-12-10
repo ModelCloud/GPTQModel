@@ -25,14 +25,17 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.qwen_vision_window import VisionWindowConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
 @strict
-class Qwen2_5_VLVisionConfig(AxialVisionConfig, ModelingConfig):
+class Qwen2_5_VLVisionConfig(GroupedConfigMixin, AxialVisionConfig, ModelingConfig):
     r"""
     tokens_per_second (`int`, *optional*, defaults to 41):
         Number of tokens to merge for each second of video.
@@ -44,6 +47,8 @@ class Qwen2_5_VLVisionConfig(AxialVisionConfig, ModelingConfig):
         Indices of layers with full attention
     """
 
+    VisionWindowConfig = VisionWindowConfig
+    config_groups = {"attention_window": VisionWindowConfig}
     model_type = "qwen2_5_vl_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"
@@ -59,9 +64,9 @@ class Qwen2_5_VLVisionConfig(AxialVisionConfig, ModelingConfig):
     spatial_merge_size: int = 2
     temporal_patch_size: int | list[int] | tuple[int, int] = 2
     tokens_per_second: int = 4
-    window_size: int = 112
+    window_size: int = VisionWindowConfig.pixels
     out_hidden_size: int = 3584
-    fullatt_block_indexes: list[int] | tuple[int, ...] = (7, 15, 23, 31)
+    fullatt_block_indexes: list[int] | tuple[int, ...] = VisionWindowConfig.full_attention_layers
     initializer_range: float = 0.02
     rope_parameters: dict | None = None
 
