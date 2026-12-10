@@ -53,8 +53,9 @@ def _fused_rotation_kernel():
         input_names=["x", "partner", "cosine", "sine", "channel_scales"],
         output_names=["rotated"],
         source="""
-            threadgroup float current[GROUP_SIZE];
-            threadgroup float next_values[GROUP_SIZE];
+            // Ping-pong buffers: each stage reads one buffer and writes the
+            // other, so a stage costs one barrier instead of two.
+            threadgroup float buffers[2][GROUP_SIZE];
 
             uint lane = thread_position_in_threadgroup.x;
             uint row_group = threadgroup_position_in_grid.x;
@@ -63,21 +64,20 @@ def _fused_rotation_kernel():
             uint column = group * GROUP_SIZE + lane;
             uint index = row * K + column;
 
-            current[lane] = float(x[index]) * float(channel_scales[column]);
+            buffers[0][lane] = float(x[index]) * float(channel_scales[column]);
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
             for (uint stage = 0; stage < KROT; ++stage) {
                 uint metadata_index = stage * K + column;
-                next_values[lane] = metal::fma(
-                    current[partner[metadata_index]],
+                uint source = stage & 1u;
+                buffers[source ^ 1u][lane] = metal::fma(
+                    buffers[source][partner[metadata_index]],
                     sine[metadata_index],
-                    current[lane] * cosine[metadata_index]
+                    buffers[source][lane] * cosine[metadata_index]
                 );
                 threadgroup_barrier(mem_flags::mem_threadgroup);
-                current[lane] = next_values[lane];
-                threadgroup_barrier(mem_flags::mem_threadgroup);
             }
-            rotated[index] = current[lane];
+            rotated[index] = buffers[KROT & 1u][lane];
         """,
     )
 

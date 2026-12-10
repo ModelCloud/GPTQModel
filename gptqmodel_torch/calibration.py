@@ -347,7 +347,8 @@ class _RoutedGatedPlan(CalibrationPlan):
 
     def expert_phases(self, layer):
         routed = layer.get_submodule(self.routed_path)
-        experts = tuple(f"{self.routed_path}.experts.{i}" for i in range(len(routed.experts)))
+        expert_path = f"{self.routed_path}.experts" if self.routed_path else "experts"
+        experts = tuple(f"{expert_path}.{i}" for i in range(len(routed.experts)))
         phases = (
             _CalibrationPhase(tuple((f"{expert}.gate_proj", f"{expert}.up_proj") for expert in experts), expert=True),
             _CalibrationPhase(tuple((f"{expert}.down_proj",) for expert in experts), expert=True),
@@ -361,6 +362,21 @@ class _RoutedGatedPlan(CalibrationPlan):
                     for group in self.shared_groups
                 )
         return phases
+
+
+class _DiffusionGemmaPlan(_RoutedGatedPlan):
+    def attention_groups(self, layer):
+        qkv = ("self_attn.q_proj", "self_attn.k_proj")
+        if hasattr(layer.self_attn, "v_proj"):
+            qkv += ("self_attn.v_proj",)
+        return (qkv, ("self_attn.o_proj",))
+
+    def layer_inputs(self, layer):
+        return (f"model.encoder.language_model.layers.{layer.self_attn.index}",)
+
+    def replay(self, model, layer, hidden, rotations, mask, **layer_inputs):
+        encoder = model.get_submodule(self.layer_inputs(layer)[0])
+        return layer(hidden, rotations[layer.self_attn.kind], mask, None, encoder.layer_scalar)
 
 
 class _MiniMax01Plan(_RoutedGatedPlan):
@@ -554,6 +570,19 @@ class _QwenOmniPlan(_RoutedGatedPlan):
         return add_deepstack(hidden, layer.self_attn.index, visual_pos_masks, deepstack_visual_embeds)
 
 
+class _AgnesPlan(_Qwen35MediaPlan):
+    def layer_groups(self, layer):
+        if layer.linear:
+            attention = (("delta_attn.in_proj_qkv", "delta_attn.in_proj_z"), ("delta_attn.out_proj",))
+        else:
+            attention = tuple(tuple(name.replace("self_attn", "global_attn") for name in group) for group in _GROUPS[:2])
+        mlp_inputs, output = _GROUPS[2:]
+        if layer.mlp.parallel_ffn is None:
+            return [*attention, mlp_inputs, output]
+        inputs = (*mlp_inputs, "mlp.parallel_ffn.gate_proj", "mlp.parallel_ffn.up_proj")
+        return [*attention, inputs, output, ("mlp.parallel_ffn.down_proj",)]
+
+
 class _LfmPlan(_HybridPlan):
     def layer_groups(self, layer):
         if hasattr(layer, "conv"):
@@ -659,6 +688,9 @@ _CALIBRATION_PLANS["minimax_m3_vl"] = _MiniMaxM3Plan(
     layers="model.language_model.layers", shared_path="mlp.shared_experts", prepared_media=True,
     extra_embeddings=("model.vision_tower", "model.multi_modal_projector", "model.patch_merge_mlp"),
 )
+_CALIBRATION_PLANS["diffusion_gemma"] = _DiffusionGemmaPlan(
+    layers="model.decoder.layers", routed_path="", shared_path="mlp",
+)
 _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
     (("attention.query_key_value",), ("attention.dense",), *_GROUPS[2:]), shared_path="mlp.shared_experts",
 )
@@ -691,6 +723,9 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_5", "qwen3_5_moe", "intern_s2_pr
 )))
 _CALIBRATION_PLANS["zdtaichu5_0"] = _Qwen35MediaPlan(
     layers="model.language_model.layers", extra_embeddings=("vision_model", "mlp1"), prepared_media=True,
+)
+_CALIBRATION_PLANS["agnes"] = _AgnesPlan(
+    layers="model.language_model.layers", extra_embeddings=("model.visual",), prepared_media=True,
 )
 _CALIBRATION_PLANS["minicpmv4_6"] = replace(
     _QWEN_HYBRID, layers="model.language_model.layers",
@@ -797,6 +832,9 @@ _CALIBRATION_PLANS.update({
         "transformer.h", ("transformer.word_embeddings_layernorm",),
     ),
 })
+
+
+_CALIBRATION_PLANS["qwen_drive"] = _CALIBRATION_PLANS["qwen3_5"]
 
 
 def calibration_plan(model_type):

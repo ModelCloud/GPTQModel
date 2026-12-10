@@ -28,6 +28,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.paged_stream import append_stream, read_stream
 
 from .configuration_hymba import HymbaConfig
@@ -40,10 +41,7 @@ class HymbaRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states):
-        x = hidden_states.float()
-        return self.weight * (x * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.variance_epsilon)).to(
-            hidden_states.dtype
-        )
+        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
 
 
 class PerheadHymbaRMSNorm(HymbaRMSNorm):

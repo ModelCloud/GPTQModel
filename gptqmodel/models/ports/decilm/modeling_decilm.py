@@ -32,6 +32,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_gqa_forward as eager_attention_forward
 from gptqmodel_torch.deci_sink import nas_attention_mask, rerotate
+from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
@@ -222,9 +223,7 @@ class DeciLMRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, x):
-        value = x.float()
-        value = value * torch.rsqrt(value.square().mean(-1, keepdim=True) + self.variance_epsilon)
-        return self.weight * value.to(x.dtype)
+        return self.weight * rms_norm(x, self.variance_epsilon)
 
 
 class DeciLMMLP(nn.Module):

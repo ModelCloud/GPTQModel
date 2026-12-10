@@ -48,7 +48,7 @@ flowchart LR
     E -->|More tokens requested| B
 ```
 
-This route still needs standalone raw-image preprocessing and activation-calibrated packing. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
+For sequential GPTQ, pass unpadded token-ID rows as `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"`. Calibration replays the causal encoder with its mixed attention windows and observed expert routes. The decoder shares those packed projections, and its self-conditioning MLP stays in floating point. Prepared-image calibration, activation-based AWQ scaling, and raw-image preprocessing remain open. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
 
 ## Nemotron-Labs Diffusion text
 
@@ -781,6 +781,19 @@ flowchart LR
 
 The three release inventories each have 19,743 Thinker tensors and 18,624 packable projection matrices. Their canonical name-and-shape SHA-256 digest is `d7864d3ae82a296313c40e5c9942e35a77a13ffcee990aaf73c49fc41b55c1b1`. The Thinker’s vision and audio weights stay in their source precision during conversion. Sequential GPTQ releases the media towers after preparing embeddings and retains only the inputs needed by language-layer replay.
 
+## Generate Qwen-Drive VLM answers from prepared media
+
+`quantize_checkpoint` accepts the published root `qwen_drive` checkpoint with its nested `vlm_config` and `vlm.*` tensor names. The existing Qwen3.5 vision-language decoder serves text, images, and video through paged continuous dispatch. Complete text prompt pages can be reused through the radix index, and media-conditioned requests retain private KV and recurrent state. Weight-only AWQ GEMM and GPTQ v2 are supported, along with sequential GPTQ using text IDs or prepared media. The published tied input and output embedding remains shared after reload. [Pinned Qwen-Drive release](https://huggingface.co/Qwen/Qwen-Drive-1.0-4B/tree/28484089a7cc8c335cf5089fb0745cf7c49b6eaa)
+
+```mermaid
+flowchart LR
+    A[Qwen-Drive root config and vlm weights] --> B[Shared Qwen3.5 standalone VLM]
+    C[Prepared tokens and media tensors] --> B
+    B --> D[Packed generation with paged cache]
+```
+
+The planner and perception modules ship separately from the VLM root checkpoint. Raw media preparation is provided by the integrated tooling.
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
@@ -963,6 +976,33 @@ flowchart TD
 ```
 
 Raw media preprocessing remains in the integrated processor. MiniCPM-V 4.6 has its own checkpoint and media layout.
+
+## Agnes 3.0 Flash Preview
+
+The `agnes` route converts the published BF16 safetensors to INT4 AWQ GEMM or GPTQ v2. The weight index includes the publisher’s `model-parallel-ffn.safetensors` shard. Conversion packs both SwiGLU branches in each layer and keeps the vision tower, recurrent controls, language head, and MTP weights floating point. Sequential GPTQ accepts unpadded text tokens and unpadded prepared image or video requests.
+
+Pass prepared pixels, `image_grid_thw` or `video_grid_thw`, and `mm_token_type_ids` through `processor_inputs` for continuous dispatch. Global attention uses paged KV. Each active request owns its delta-rule and causal-convolution state. Text prompts can reuse radix prefixes. Visual prompts use request-private state and the visual rotary coordinates continue across cached text or new visual chunks. The integrated path handles raw media preparation. The standalone decoder generates tokens without the optional MTP head.
+
+| Operation | Integrated path | Standalone path |
+| --- | --- | --- |
+| Checkpoint loading | `AgnesQModel` loads the indexed checkpoint | `quantize_checkpoint` reads the same shard index and retains the auxiliary MTP tensors |
+| Prefill | `AgnesForConditionalGeneration` embeds patches and creates an `AgnesDynamicCache` | `StandaloneAgnes` reuses the Qwen3.5 vision tower, spatial rotary positions, and request cache |
+| Delta and global layers | `AgnesDecoderLayer` passes state through Transformers caches | The shared hybrid layer maintains the recurrent state and global KV through the native dispatcher |
+
+```mermaid
+flowchart LR
+    A[Published safetensors and index] --> B[quantize_checkpoint]
+    B --> C[Packed Agnes decoder]
+    D[Prepared image or video] --> E[Qwen3VisionTower]
+    E --> F[StandaloneAgnes]
+    G[Text tokens] --> F
+    F --> C
+    C --> H[GatedDeltaNet and recurrent state]
+    C --> I[Global attention and paged KV]
+    C --> J[Main and parallel SwiGLU]
+```
+
+The release contains 1,521 BF16 tensors across 20 indexed files. The runtime owns 1,506 tensors, including 666 packable projections and all 216 parallel FFN weights. The other 15 entries belong to MTP. The checkpoint name, dtype, and shape SHA-256 is `e0317574de4a4fa57b6e3ef6f98b62bf3729b5e4dbce696b4c08183f7d26f0a6`. [Pinned Agnes-AI release](https://huggingface.co/Agnes-AI/Agnes-3.0-Flash/tree/891ce4f9ffb89b22888aa7fcc2bb2f3618867684)
 
 ## Molmo3
 
