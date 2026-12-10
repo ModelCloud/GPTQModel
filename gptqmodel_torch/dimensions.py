@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translate checkpoint geometry at standalone decoder boundaries."""
 
+from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
+
+
 # These fields describe model geometry. Quantizer, tokenizer and generation
 # metadata use separate schemas and do not pass through this translation.
 _MODEL_COUNTS = {
@@ -22,8 +25,6 @@ _MODEL_COUNTS.update({
     "swa_num_key_value_heads": "swa_key_value_heads",
     "num_experts_per_tok": "experts_per_token",
 })
-
-from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
 
 
 _LAYER_FIELD = {
