@@ -27,12 +27,12 @@ Use `gptqmodel_nfx.cpu.NfxCpuLinear` for x86 CPUs and `gptqmodel_nfx.hip.NfxHipL
 
 The first native call uses the local C++ compiler, nvcc or hipcc to build the corresponding extension in PyTorch's JIT cache. Projection layers retain compressed weights and an optional bias between calls.
 
-Small batches decode groups inside the dot product. On x86 CPUs with the required AVX-512 extensions, batches of at least 64 rows use fused block decoding and matrix multiplication. Other CPU prefill paths can decode into a temporary dense matrix. `force_scalar=True` exercises scalar decoding and projection.
+Small batches decode groups inside the dot product. On x86 CPUs with AVX-512 VBMI, full-precision inference uses fused block decoding and matrix multiplication from 16 rows for K and N in {4096, 8192}, and from 64 rows for other widths. Other CPU prefill paths can decode into a temporary dense matrix. `force_scalar=True` exercises scalar decoding and projection.
 
 GPU layers accept `fast=False` to force the fused path or `fast_min_rows` to change the default prefill threshold of 64 rows. The prefill implementation depends on the GPU, shape and dtype.
 
-- NF28 on the RTX 4090 can overlap FP32 weight-panel decoding and GEMM. On Ada (sm_89), CUDA 13.4+ can select cuBLAS dynamic fixed-point emulation when K and N are each 4096 or 8192, and M≥256 or M=64 with bias. Large NF57 projections decode successive output panels and write directly into the output. Use `fp64_mode="native"` for native FP64 arithmetic.
-- On the R9700 (gfx1201), the guarded INT8 digit path covers K=N=4096 with M=64, 256, 512 or 1024, and K=N=8192 with M=512. It uses Triton and a zero-workspace hipBLASLt integer product. Unsupported ranges and unavailable emulation use the fused packed FP64 kernel for eligible 64-row projections or bounded native FP64 panels for larger batches. The digit path accepts zero or magnitudes from 2⁻²⁸ inclusive to 16 exclusive. `fp64_mode="native"` selects native FP64 and `fp64_mode="dd"` selects two-limb FP32 arithmetic.
+- NF28 on the RTX 4090 can overlap FP32 weight-panel decoding and GEMM. On Ada (sm_89), CUDA 13.4+ can select cuBLAS dynamic fixed-point emulation when K and N are each 4096 or 8192, and M≥256 or M=64 with bias. Large NF57 projections decode successive output panels and write directly into the output. For eligible FP64 inputs at K=N=4096 with M in {64, 128, 256, 512, 1024}, or at M=64, K=4096, N=8192, the Ada path encodes residues modulo 25 primes, uses INT8 GEMMs, and reconstructs the dot product in FP64. Selected other 4096/8192-wide prefills use signed INT8 digit products. The measured phase peaks below include temporary operand panels and intermediate products. Use `fp64_mode="native"` for native FP64 arithmetic.
+- On the R9700 (gfx1201), the guarded INT8 digit path covers M=64, 128, 256, 512 and 1024 when N=4096 and K is 4096 or 8192. At N=8192 it covers M=64, 128 and 256 for K=4096, and M=64, 128, 256 and 512 for K=8192. It uses Triton and a zero-workspace hipBLASLt integer product. Unsupported ranges and unavailable emulation use the fused packed FP64 kernel for eligible 64- and 128-row projections or bounded native FP64 panels for larger batches. The digit path accepts zero or magnitudes from 2⁻²⁸ inclusive to 16 exclusive. `fp64_mode="native"` selects native FP64 and `fp64_mode="dd"` selects two-limb FP32 arithmetic.
 - GPU NF28 defaults to `fp32_mode="auto"`. On Ada and RDNA4, the layer starts with the canonical packed layout. For layers whose input and output widths are each 4096 or 8192, its first eligible eager prefill (16 through 1024 rows by default) prepares the compensated layout. A single-token warmup leaves this choice open. Starting graph capture before prefill keeps the native layout so replay can reuse its buffer addresses. After preparation all batch sizes share the same compressed weight until checkpoint reload. Use `fp32_mode="native"` for native arithmetic or `"compensated"` to request the tiled layout explicitly. Both decode the original FP32 bits. Compensated prefill uses three FP16 products with FP32 accumulation and can round differently. Preparation is a one-time cost at the first eligible prefill in auto mode. Ada and the larger RDNA4 projections stage the replacement layout in host RAM. During upload, host RAM also holds the original canonical bytes for recovery if allocation fails. The conversion waits for outstanding GPU work before releasing the old storage. Callers that retain checkpoint tensors on the GPU continue to own those allocations.
 
 ## Byte layout for NF28 and NF57
@@ -59,7 +59,215 @@ PYTHONPATH=. taskset -c 32,34,37,43,44,45,47,48,50,52,53,54,56,57,58,59 \
   --rows 1 64 256 1024 --warmup 4 --samples 16 --iters 1 --interleave
 ```
 
+## Throughput against the earlier kernels and native dense
+
+Each cell gives **earlier → current TFLOPS**, followed by **current / earlier** and **current / dense** throughput ratios. Ratios above 1.00× indicate a faster current NFX forward. The earlier kernel is revision `f9b8b4ae2` and the current dispatch is revision `a01cc140a`. Dense is biased `torch.nn.functional.linear` in the source precision on the same device. Throughput counts 2MKN operations per forward. The column headings give K × N.
+
+The three paths rotate within each timing round and share one set of weights, bias and inputs generated with seed 7639. Timings exclude packing, compilation and initial layout preparation. The first M=1 row precedes prefill and the final M=1 row reuses the same layers after prefill. The CPU run uses the same 16 pinned EPYC cores for all paths. Values near parity can vary between runs.
+
+```mermaid
+flowchart TD
+    A[Packed NF28 or NF57 projection] --> B{Backend and source dtype}
+    B -->|CPU FP32 or FP64| C[AVX-512 VBMI block decode and GEMM for eligible prefill]
+    B -->|GPU FP32| D[Packed GEMV or compensated prefill with FP32 accumulation]
+    B -->|GPU FP64| E{Eligible shape and finite operand range}
+    E -->|Selected Ada prefill shapes| F[Residue encoding, INT8 GEMMs, FP64 reconstruction]
+    E -->|Selected Ada or RDNA4 shapes| G[Signed INT8 digit GEMMs and FP64 reconstruction]
+    E -->|Other input or mode| H[Fused native projection or fixed-point / native panel GEMMs]
+```
+
+### AMD EPYC
+
+#### NF28 vs FP32
+
+| M | 4096 × 4096 (TFLOPS) | 4096 × 8192 (TFLOPS) | 8192 × 4096 (TFLOPS) | 8192 × 8192 (TFLOPS) |
+|---|---:|---:|---:|---:|
+| 1 | 0.0649 → 0.0868 (1.339× / 13.381×) | 0.0324 → 0.0477 (1.471× / 6.426×) | 0.0389 → 0.0396 (1.017× / 3.325×) | 0.0249 → 0.0221 (0.888× / 3.221×) |
+| 16 | 0.0724 → 0.4 (5.523× / 2.142×) | 0.0684 → 0.364 (5.325× / 1.955×) | 0.0649 → 0.31 (4.778× / 1.603×) | 0.0664 → 0.301 (4.533× / 1.567×) |
+| 32 | 0.0846 → 0.883 (10.438× / 2.637×) | 0.0692 → 0.633 (9.137× / 2.029×) | 0.0703 → 0.593 (8.436× / 1.884×) | 0.0706 → 0.576 (8.154× / 2.140×) |
+| 64 | 0.812 → 0.915 (1.126× / 2.453×) | 0.728 → 0.764 (1.049× / 1.845×) | 1.12 → 1.13 (1.009× / 1.925×) | 0.596 → 0.674 (1.131× / 1.647×) |
+| 128 | 1.02 → 0.879 (0.864× / 1.610×) | 1.2 → 1.14 (0.949× / 2.029×) | 1.69 → 1.58 (0.934× / 2.108×) | 0.884 → 0.961 (1.087× / 2.103×) |
+| 256 | 1.11 → 1.29 (1.165× / 2.050×) | 1.39 → 1.49 (1.072× / 2.248×) | 1.92 → 1.78 (0.924× / 2.109×) | 1.27 → 1.32 (1.037× / 2.158×) |
+| 512 | 1.44 → 1.43 (0.987× / 1.908×) | 1.52 → 1.54 (1.015× / 2.098×) | 2.27 → 2.29 (1.008× / 2.080×) | 1.34 → 1.35 (1.012× / 1.963×) |
+| 1024 | 1.62 → 1.58 (0.977× / 1.895×) | 1.02 → 1.21 (1.180× / 2.029×) | 1.34 → 1.35 (1.007× / 1.755×) | 1.29 → 1.31 (1.011× / 1.760×) |
+| 1 after prefill | 0.0115 → 0.0413 (3.599× / 3.300×) | 0.0255 → 0.0316 (1.241× / 4.624×) | 0.0267 → 0.0378 (1.414× / 5.590×) | 0.0258 → 0.0275 (1.067× / 4.047×) |
+
+Of 36 timed cases, 29 matched or exceeded the earlier kernel and 36 matched or exceeded dense. Geometric mean speedups were 1.658× over the earlier kernel and 2.415× over dense. Maximum relative L2 error against CPU FP64 was 4.15e-07.
+
+In a repeat with 24 rounds over all six invocation orders, M128 at 4096² measured 0.957× the earlier kernel (0.864× in the table), and M128 at K4096/N8192 measured 0.888× (0.949× in the table). The CPU C++ implementation and compiler optimization flags were identical for these shapes.
+
+#### NF57 vs FP64
+
+| M | 4096 × 4096 (TFLOPS) | 4096 × 8192 (TFLOPS) | 8192 × 4096 (TFLOPS) | 8192 × 8192 (TFLOPS) |
+|---|---:|---:|---:|---:|
+| 1 | 0.0142 → 0.0145 (1.017× / 3.593×) | 0.0164 → 0.0178 (1.081× / 2.896×) | 0.013 → 0.0145 (1.114× / 3.496×) | 0.0136 → 0.0139 (1.022× / 2.212×) |
+| 16 | 0.0411 → 0.171 (4.167× / 1.114×) | 0.0386 → 0.158 (4.093× / 1.048×) | 0.0375 → 0.162 (4.323× / 0.965×) | 0.037 → 0.173 (4.671× / 1.016×) |
+| 32 | 0.0465 → 0.297 (6.390× / 1.074×) | 0.0427 → 0.279 (6.541× / 1.018×) | 0.0412 → 0.298 (7.248× / 1.038×) | 0.037 → 0.293 (7.910× / 1.085×) |
+| 64 | 0.402 → 0.457 (1.137× / 1.383×) | 0.468 → 0.478 (1.020× / 1.133×) | 0.454 → 0.466 (1.026× / 1.203×) | 0.468 → 0.468 (1.000× / 1.143×) |
+| 128 | 0.69 → 0.663 (0.961× / 1.709×) | 0.641 → 0.646 (1.007× / 1.244×) | 0.903 → 0.879 (0.973× / 1.408×) | 0.902 → 0.895 (0.992× / 1.412×) |
+| 256 | 0.702 → 0.728 (1.037× / 1.521×) | 0.834 → 0.852 (1.022× / 1.501×) | 1.08 → 1.11 (1.025× / 1.592×) | 1.04 → 1.06 (1.013× / 1.493×) |
+| 512 | 0.781 → 0.791 (1.013× / 1.632×) | 0.856 → 0.85 (0.993× / 1.544×) | 0.959 → 1.08 (1.128× / 1.724×) | 1.07 → 1.06 (0.995× / 1.426×) |
+| 1024 | 0.716 → 0.709 (0.989× / 1.542×) | 0.64 → 0.604 (0.944× / 1.550×) | 0.651 → 0.663 (1.019× / 1.557×) | 1.06 → 1.06 (1.000× / 1.448×) |
+| 1 after prefill | 0.0199 → 0.018 (0.905× / 4.275×) | 0.0125 → 0.0128 (1.024× / 3.450×) | 0.0134 → 0.0132 (0.985× / 3.562×) | 0.0141 → 0.0147 (1.046× / 2.328×) |
+
+Of 36 timed cases, 26 matched or exceeded the earlier kernel and 35 matched or exceeded dense. Geometric mean speedups were 1.478× over the earlier kernel and 1.601× over dense. Maximum relative L2 error against CPU FP64 was 3.12e-15.
+
+The main run measured 0.965× dense at M16/K8192/N4096 and a second 16-core placement measured 1.059×. For M16 at 8192² the second placement measured 0.987× dense.
+
+### NVIDIA GeForce RTX 4090
+
+#### NF28 vs FP32
+
+| M | 4096 × 4096 (TFLOPS) | 4096 × 8192 (TFLOPS) | 8192 × 4096 (TFLOPS) | 8192 × 8192 (TFLOPS) |
+|---|---:|---:|---:|---:|
+| 1 | 1.49 → 1.47 (0.989× / 1.163×) | 0.53 → 0.53 (1.000× / 1.243×) | 0.53 → 0.53 (1.001× / 1.248×) | 0.546 → 0.546 (1.001× / 1.284×) |
+| 16 | 16.4 → 16.5 (1.008× / 1.650×) | 7.2 → 7.28 (1.011× / 1.238×) | 8.1 → 8.1 (1.001× / 1.194×) | 7.7 → 7.68 (0.998× / 1.191×) |
+| 32 | 26.1 → 24.3 (0.930× / 1.716×) | 15 → 15 (1.002× / 1.162×) | 15.7 → 15.7 (0.998× / 1.303×) | 15.7 → 15.7 (1.001× / 1.153×) |
+| 64 | 35.4 → 35 (0.990× / 1.182×) | 26.3 → 26.2 (0.995× / 1.171×) | 28.8 → 28.9 (1.003× / 1.152×) | 28.6 → 28.6 (1.000× / 1.185×) |
+| 128 | 41.2 → 40.8 (0.992× / 1.225×) | 35.6 → 35.5 (0.997× / 1.028×) | 38.2 → 38.2 (1.002× / 1.157×) | 38.4 → 38.4 (0.999× / 1.140×) |
+| 256 | 52.3 → 52.7 (1.008× / 1.406×) | 48.2 → 48 (0.996× / 1.306×) | 49.7 → 49.7 (0.999× / 1.388×) | 50.2 → 50.1 (1.000× / 1.397×) |
+| 512 | 44.1 → 43 (0.974× / 1.241×) | 49.6 → 48.6 (0.980× / 1.075×) | 46.9 → 46.4 (0.989× / 1.228×) | 45.1 → 45.9 (1.018× / 1.002×) |
+| 1024 | 46.6 → 48.9 (1.051× / 1.145×) | 51.2 → 51.7 (1.008× / 1.122×) | 46.3 → 47.2 (1.019× / 0.990×) | 31.9 → 30.1 (0.942× / 1.263×) |
+| 1 after prefill | 1.48 → 1.51 (1.018× / 1.132×) | 0.612 → 0.613 (1.001× / 1.439×) | 0.615 → 0.615 (1.000× / 1.437×) | 0.614 → 0.61 (0.994× / 2.762×) |
+
+Of 36 timed cases, 18 matched or exceeded the earlier kernel and 35 matched or exceeded dense. Geometric mean speedups were 0.997× over the earlier kernel and 1.258× over dense. Maximum relative L2 error against CPU FP64 was 3.15e-07.
+
+In the 13-round run, M32 at 4096² and M1024 at 8192² reached 0.930× and 0.942× the earlier kernel. A separate 18-round run rotating all six path orders measured 0.998× and 1.014× for the same cases.
+
+#### NF57 vs FP64
+
+| M | 4096 × 4096 (TFLOPS) | 4096 × 8192 (TFLOPS) | 8192 × 4096 (TFLOPS) | 8192 × 8192 (TFLOPS) |
+|---|---:|---:|---:|---:|
+| 1 | 0.236 → 0.235 (0.999× / 1.026×) | 0.254 → 0.254 (1.001× / 1.161×) | 0.238 → 0.237 (0.999× / 1.007×) | 0.249 → 0.249 (1.000× / 1.121×) |
+| 16 | 0.648 → 0.647 (0.999× / 1.511×) | 0.62 → 0.645 (1.040× / 1.135×) | 0.673 → 0.673 (1.000× / 1.437×) | 0.682 → 0.682 (1.000× / 1.094×) |
+| 32 | 0.712 → 0.711 (1.000× / 0.768×) | 0.604 → 0.604 (1.000× / 0.568×) | 0.674 → 0.674 (1.000× / 0.721×) | 0.683 → 0.676 (0.990× / 0.549×) |
+| 64 | 1.19 → 1.84 (1.543× / 1.775×) | 1.07 → 1.92 (1.786× / 1.558×) | 1.06 → 1.4 (1.316× / 1.150×) | 1.08 → 1.62 (1.499× / 1.301×) |
+| 128 | 1.15 → 3.5 (3.037× / 2.839×) | 1.14 → 1.69 (1.476× / 1.377×) | 1.15 → 1.51 (1.306× / 1.216×) | 1.16 → 1.87 (1.613× / 1.498×) |
+| 256 | 2.25 → 5.91 (2.626× / 4.781×) | 1.19 → 1.55 (1.298× / 1.251×) | 1.2 → 1.52 (1.271× / 1.226×) | 1.21 → 1.6 (1.321× / 1.272×) |
+| 512 | 4.36 → 6.36 (1.458× / 5.138×) | 1.22 → 2.97 (2.441× / 2.397×) | 1.2 → 2.2 (1.832× / 1.798×) | 1.23 → 3.04 (2.483× / 2.436×) |
+| 1024 | 6.94 → 7.24 (1.043× / 5.872×) | 1.23 → 4.23 (3.443× / 3.411×) | 1.23 → 2.95 (2.397× / 2.374×) | 1.24 → 4.37 (3.533× / 3.499×) |
+| 1 after prefill | 0.24 → 0.24 (0.999× / 1.040×) | 0.256 → 0.256 (0.999× / 1.149×) | 0.245 → 0.245 (1.001× / 1.033×) | 0.253 → 0.254 (1.002× / 1.122×) |
+
+Of 36 timed cases, 28 matched or exceeded the earlier kernel and 32 matched or exceeded dense. Geometric mean speedups were 1.392× over the earlier kernel and 1.499× over dense. Maximum relative L2 error against CPU FP64 was 3.05e-15.
+
+For M128 at 4096², 16 dot products checked against a 90-digit decimal reference gave relative L2 errors of 9.59e−17 for NF57 and 8.49e−16 for native GPU FP64. At M512 the corresponding errors were 7.31e−17 and 1.42e−15.
+
+### AMD Radeon AI PRO R9700
+
+#### NF28 vs FP32
+
+| M | 4096 × 4096 (TFLOPS) | 4096 × 8192 (TFLOPS) | 8192 × 4096 (TFLOPS) | 8192 × 8192 (TFLOPS) |
+|---|---:|---:|---:|---:|
+| 1 | 0.769 → 0.92 (1.196× / 2.699×) | 0.351 → 0.351 (1.000× / 1.192×) | 0.347 → 0.347 (1.000× / 1.153×) | 0.356 → 0.355 (0.997× / 1.149×) |
+| 16 | 5.5 → 5.45 (0.990× / 1.727×) | 4.57 → 4.56 (0.997× / 1.204×) | 4.89 → 4.88 (0.998× / 1.438×) | 4.95 → 4.88 (0.986× / 1.215×) |
+| 32 | 7.99 → 8.13 (1.018× / 1.309×) | 8.92 → 9.01 (1.010× / 1.203×) | 9.1 → 9.14 (1.004× / 1.365×) | 9.71 → 9.62 (0.991× / 1.206×) |
+| 64 | 16.2 → 16.4 (1.014× / 1.270×) | 16.3 → 16.2 (1.000× / 1.093×) | 17.9 → 18 (1.005× / 1.327×) | 17.7 → 17.5 (0.990× / 1.104×) |
+| 128 | 21 → 20.3 (0.968× / 1.678×) | 20.8 → 24.7 (1.186× / 1.129×) | 21.1 → 21.3 (1.008× / 1.850×) | 20.6 → 20.5 (0.993× / 1.724×) |
+| 256 | 25.5 → 25.3 (0.992× / 1.140×) | 24.2 → 24.4 (1.007× / 1.051×) | 25.8 → 25.7 (0.995× / 1.157×) | 24.5 → 24.5 (1.003× / 1.045×) |
+| 512 | 24.7 → 25.3 (1.025× / 1.036×) | 25.6 → 25.7 (1.004× / 1.058×) | 26.4 → 26.5 (1.004× / 1.125×) | 25.4 → 25.7 (1.013× / 1.078×) |
+| 1024 | 25.3 → 25.5 (1.007× / 1.044×) | 26.2 → 26.4 (1.007× / 1.068×) | 27 → 27.2 (1.009× / 1.143×) | 25.8 → 26 (1.006× / 1.084×) |
+| 1 after prefill | 0.687 → 0.687 (1.000× / 2.111×) | 0.396 → 0.397 (1.001× / 1.334×) | 0.396 → 0.397 (1.002× / 1.324×) | 0.405 → 0.405 (1.002× / 1.317×) |
+
+Of 36 timed cases, 21 matched or exceeded the earlier kernel and 36 matched or exceeded dense. Geometric mean speedups were 1.011× over the earlier kernel and 1.276× over dense. Maximum relative L2 error against CPU FP64 was 4.41e-07.
+
+In a separate activation sequence, both revisions entered the guarded FP32 fallback at M1024 and measured about 0.36× dense. The compensated-path ratios depend on activation range.
+
+#### NF57 vs FP64
+
+| M | 4096 × 4096 (TFLOPS) | 4096 × 8192 (TFLOPS) | 8192 × 4096 (TFLOPS) | 8192 × 8192 (TFLOPS) |
+|---|---:|---:|---:|---:|
+| 1 | 0.14 → 0.143 (1.025× / 11.495×) | 0.154 → 0.153 (0.998× / 11.895×) | 0.149 → 0.151 (1.010× / 11.941×) | 0.153 → 0.153 (1.002× / 11.634×) |
+| 16 | 0.449 → 0.446 (0.995× / 2.234×) | 0.45 → 0.451 (1.002× / 2.195×) | 0.523 → 0.511 (0.978× / 2.558×) | 0.519 → 0.513 (0.988× / 2.504×) |
+| 32 | 0.449 → 0.444 (0.991× / 1.125×) | 0.451 → 0.431 (0.956× / 1.058×) | 0.519 → 0.498 (0.960× / 1.258×) | 0.512 → 0.483 (0.944× / 1.183×) |
+| 64 | 0.693 → 0.816 (1.178× / 1.026×) | 0.705 → 0.835 (1.184× / 1.022×) | 0.681 → 0.897 (1.317× / 1.136×) | 0.7 → 0.888 (1.269× / 1.097×) |
+| 128 | 0.763 → 0.978 (1.282× / 1.194×) | 0.768 → 0.991 (1.290× / 1.202×) | 0.76 → 1.08 (1.423× / 1.330×) | 0.761 → 1.08 (1.414× / 1.316×) |
+| 256 | 1.23 → 1.21 (0.979× / 1.463×) | 0.719 → 1.24 (1.728× / 1.680×) | 0.799 → 1.29 (1.610× / 1.560×) | 0.718 → 1.29 (1.792× / 1.733×) |
+| 512 | 0.733 → 1.25 (1.701× / 1.682×) | 0.807 → 0.802 (0.993× / 0.973×) | 0.741 → 1.28 (1.723× / 1.722×) | 0.786 → 1.26 (1.607× / 1.578×) |
+| 1024 | 1.21 → 1.19 (0.983× / 1.515×) | 0.841 → 0.845 (1.004× / 0.993×) | 0.809 → 1.25 (1.550× / 1.548×) | 0.815 → 0.823 (1.009× / 0.992×) |
+| 1 after prefill | 0.141 → 0.143 (1.008× / 11.490×) | 0.156 → 0.153 (0.980× / 11.472×) | 0.153 → 0.153 (1.002× / 11.801×) | 0.151 → 0.151 (1.002× / 11.545×) |
+
+Of 36 timed cases, 24 matched or exceeded the earlier kernel and 33 matched or exceeded dense. Geometric mean speedups were 1.163× over the earlier kernel and 2.243× over dense. Maximum relative L2 error against CPU FP64 was 3.04e-15.
+
+At M32 and K=N=8192 the full sweep measured 0.944× the earlier kernel. Two isolated reruns with opposite timing orders measured 0.999× and 0.999×.
+
+## Peak memory for the revised dispatch
+
+Each dense / NFX cell shows the absolute phase peak in MiB for an independently measured projection. A separate process primes compilation before each fresh worker. CPU checkpoints contain dense FP32/FP64 or canonical packed tensors, and CPU figures are Linux RSS. GPU figures cover PyTorch allocated and reserved bytes. They include layer storage, input, output and allocator-visible scratch.
+
+### AMD EPYC
+
+| Format | M | K | N | Load | First forward | Warm forward |
+|---|---:|---:|---:|---:|---:|---:|
+| NF28 | 16 | 4096 | 4096 | 637.9 / 630.3 | 647.2 / 633.2 | 647.5 / 633.2 |
+| NF28 | 32 | 4096 | 4096 | 638.1 / 630.6 | 650.8 / 633.7 | 651.3 / 633.7 |
+| NF28 | 16 | 4096 | 8192 | 702.1 / 686.2 | 717.7 / 689.4 | 717.7 / 689.4 |
+| NF28 | 32 | 4096 | 8192 | 702.1 / 686.5 | 724.4 / 690.2 | 724.4 / 690.2 |
+| NF28 | 16 | 8192 | 4096 | 702.1 / 686.4 | 711.4 / 689.3 | 711.7 / 689.3 |
+| NF28 | 32 | 8192 | 4096 | 702.7 / 686.9 | 715.3 / 690.1 | 715.8 / 690.1 |
+| NF28 | 16 | 8192 | 8192 | 830.1 / 798.6 | 845.7 / 801.7 | 845.7 / 801.7 |
+| NF28 | 32 | 8192 | 8192 | 830.7 / 799.0 | 853.0 / 802.7 | 853.0 / 802.7 |
+| NF57 | 16 | 4096 | 4096 | 702.1 / 688.5 | 711.8 / 692.6 | 712.3 / 692.6 |
+| NF57 | 32 | 4096 | 4096 | 702.6 / 688.8 | 713.3 / 693.5 | 714.3 / 693.5 |
+| NF57 | 16 | 4096 | 8192 | 830.1 / 802.5 | 846.1 / 807.1 | 847.1 / 807.1 |
+| NF57 | 32 | 4096 | 8192 | 830.5 / 803.0 | 846.1 / 806.7 | 848.0 / 808.7 |
+| NF57 | 16 | 8192 | 4096 | 830.6 / 803.1 | 840.3 / 807.3 | 840.8 / 807.3 |
+| NF57 | 32 | 8192 | 4096 | 831.6 / 804.0 | 842.2 / 808.7 | 843.2 / 808.7 |
+| NF57 | 16 | 8192 | 8192 | 1086.8 / 1031.3 | 1102.8 / 1036.0 | 1103.8 / 1036.0 |
+| NF57 | 32 | 8192 | 8192 | 1087.8 / 1032.3 | 1103.2 / 1036.1 | 1105.2 / 1038.1 |
+
+16 of 16 measured configurations had strictly lower NFX peaks in every phase and reported metric.
+
+### NVIDIA GeForce RTX 4090
+
+| Format | M | K | N | Load | First forward | Warm forward | Load reserved | First reserved | Warm reserved |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| NF57 | 64 | 4096 | 4096 | 130.0 / 116.7 | 133.0 / 141.7 | 133.0 / 141.7 | 150.0 / 136.0 | 150.0 / 150.0 | 150.0 / 150.0 |
+| NF57 | 128 | 4096 | 4096 | 132.0 / 118.7 | 137.0 / 152.7 | 137.0 / 152.7 | 150.0 / 136.0 | 150.0 / 170.0 | 150.0 / 170.0 |
+| NF57 | 256 | 4096 | 4096 | 136.0 / 122.7 | 145.0 / 176.6 | 145.0 / 176.6 | 150.0 / 136.0 | 150.0 / 196.0 | 150.0 / 196.0 |
+| NF57 | 512 | 4096 | 4096 | 144.0 / 130.7 | 161.0 / 192.6 | 161.0 / 192.6 | 146.0 / 132.0 | 162.0 / 212.0 | 162.0 / 212.0 |
+| NF57 | 1024 | 4096 | 4096 | 160.0 / 146.7 | 193.0 / 250.9 | 193.0 / 250.9 | 162.0 / 148.0 | 194.0 / 264.0 | 194.0 / 264.0 |
+| NF57 | 64 | 4096 | 8192 | 258.1 / 230.8 | 263.1 / 257.8 | 263.1 / 257.8 | 278.0 / 250.0 | 278.0 / 264.0 | 278.0 / 264.0 |
+| NF57 | 128 | 4096 | 8192 | 260.1 / 232.8 | 269.1 / 261.3 | 269.1 / 261.3 | 278.0 / 250.0 | 278.0 / 282.0 | 278.0 / 282.0 |
+| NF57 | 64 | 8192 | 4096 | 260.0 / 232.8 | 263.0 / 250.2 | 263.0 / 250.2 | 278.0 / 250.0 | 278.0 / 270.0 | 278.0 / 270.0 |
+| NF57 | 128 | 8192 | 4096 | 264.0 / 236.8 | 269.0 / 262.7 | 269.0 / 262.7 | 278.0 / 250.0 | 278.0 / 268.0 | 278.0 / 268.0 |
+| NF57 | 256 | 8192 | 4096 | 272.0 / 244.8 | 281.0 / 274.7 | 281.0 / 274.7 | 274.0 / 246.0 | 294.0 / 284.0 | 294.0 / 284.0 |
+| NF57 | 128 | 8192 | 8192 | 520.1 / 465.0 | 529.1 / 505.5 | 529.1 / 505.5 | 534.0 / 478.0 | 534.0 / 522.0 | 534.0 / 522.0 |
+
+5 of 11 measured configurations had strictly lower NFX peaks in every phase and reported metric.
+
+At K=N=4096 the updated NF57 residue path uses more allocated memory than dense FP64. The same path reduces both allocated and reserved peaks relative to the earlier NF57 implementation. Each entry below is the earlier NF57 peak → current NF57 peak, in MiB.
+
+| M | First allocated (MiB) | First reserved (MiB) | Warm allocated (MiB) | Warm reserved (MiB) |
+|---:|---:|---:|---:|---:|
+| 64 | 246.1 → 141.7 | 264.0 → 150.0 | 246.1 → 141.7 | 264.0 → 150.0 |
+| 128 | 251.1 → 152.7 | 264.0 → 170.0 | 251.1 → 152.7 | 264.0 → 170.0 |
+| 256 | 258.1 → 176.6 | 264.0 → 196.0 | 258.1 → 176.6 | 264.0 → 196.0 |
+| 512 | 274.1 → 192.6 | 280.0 → 212.0 | 274.1 → 192.6 | 280.0 → 212.0 |
+| 1024 | 306.1 → 250.9 | 328.0 → 264.0 | 306.1 → 250.9 | 328.0 → 264.0 |
+
+### AMD Radeon AI PRO R9700
+
+| Format | M | K | N | Load | First forward | Warm forward | Load reserved | First reserved | Warm reserved |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| NF28 | 128 | 4096 | 8192 | 130.0 / 114.7 | 214.0 / 120.0 | 214.0 / 120.0 | 150.0 / 134.0 | 230.0 / 134.0 | 230.0 / 134.0 |
+| NF57 | 128 | 4096 | 4096 | 132.0 / 118.7 | 168.0 / 143.1 | 168.0 / 143.1 | 150.0 / 136.0 | 182.0 / 156.0 | 182.0 / 156.0 |
+| NF57 | 64 | 4096 | 8192 | 258.1 / 230.8 | 294.1 / 259.3 | 294.1 / 258.3 | 278.0 / 250.0 | 310.0 / 266.0 | 310.0 / 266.0 |
+| NF57 | 128 | 4096 | 8192 | 260.1 / 232.8 | 300.1 / 261.3 | 300.1 / 261.3 | 278.0 / 250.0 | 310.0 / 282.0 | 310.0 / 282.0 |
+| NF57 | 256 | 4096 | 8192 | 264.1 / 236.8 | 312.1 / 288.3 | 312.1 / 288.3 | 278.0 / 250.0 | 326.0 / 302.0 | 326.0 / 302.0 |
+| NF57 | 64 | 8192 | 4096 | 260.0 / 232.8 | 294.0 / 280.2 | 294.0 / 280.2 | 278.0 / 250.0 | 310.0 / 296.0 | 310.0 / 296.0 |
+| NF57 | 128 | 8192 | 4096 | 264.0 / 236.8 | 300.0 / 273.2 | 300.0 / 273.2 | 278.0 / 250.0 | 310.0 / 294.0 | 310.0 / 294.0 |
+| NF57 | 256 | 8192 | 4096 | 272.0 / 244.8 | 312.0 / 306.2 | 312.0 / 306.2 | 274.0 / 246.0 | 326.0 / 320.0 | 326.0 / 320.0 |
+| NF57 | 512 | 8192 | 4096 | 288.0 / 260.8 | 336.0 / 330.2 | 336.0 / 330.2 | 290.0 / 262.0 | 338.0 / 334.0 | 338.0 / 334.0 |
+| NF57 | 1024 | 8192 | 4096 | 320.0 / 292.8 | 384.0 / 378.2 | 384.0 / 378.2 | 322.0 / 294.0 | 386.0 / 382.0 | 386.0 / 382.0 |
+| NF57 | 64 | 8192 | 8192 | 516.1 / 461.0 | 552.1 / 510.5 | 552.1 / 510.5 | 534.0 / 478.0 | 566.0 / 524.0 | 566.0 / 524.0 |
+| NF57 | 128 | 8192 | 8192 | 520.1 / 465.0 | 560.1 / 505.5 | 560.1 / 505.5 | 534.0 / 478.0 | 566.0 / 522.0 | 566.0 / 522.0 |
+| NF57 | 256 | 8192 | 8192 | 528.1 / 473.0 | 576.1 / 542.5 | 576.1 / 542.5 | 530.0 / 474.0 | 578.0 / 546.0 | 578.0 / 546.0 |
+
+13 of 13 measured configurations had strictly lower NFX peaks in every phase and reported metric.
+
 ## Peak memory per projection
+
+The following 33-pair memory audit measured revision `412740972`. The revised-dispatch measurements above cover later kernel changes.
 
 Each cell reports **dense / NFX** in MiB. NF28 uses dense FP32 and NF57 uses dense FP64. The Linux benchmarks use matching weights, bias and input (seed 7639) and PyTorch 2.16.0.dev20261130. Before each measurement, a disposable process exercises the exact projection configuration and populates the on-disk compilation caches. A fresh worker then measures load, first forward, and warm forward after two additional calls. Each forward peak includes the output. Runtime initialization and layout conversion remain in their respective phases. The workers retain allocator caches between phases.
 
@@ -156,7 +364,7 @@ These earlier 16-core `from_weight()` runs measure offline conversion: a dense i
 | NF28 | 512 | 8192 | 8192 | 256.0 / 224.2 | 845.5 / 1079.9 | 869.0 / 830.4 | 884.8 / 843.6 |
 | NF57 | 512 | 8192 | 8192 | 512.1 / 456.5 | 1116.5 / 1586.8 | 1143.6 / 1084.9 | 1143.6 / 1084.9 |
 
-### Warm throughput with the bounded-memory kernels
+### Warm throughput at revision `412740972`
 
 Paired public forwards use the same weights, input, bias and native dense baseline. The relative L2 error compares the NFX result to CPU FP64.
 
