@@ -32,14 +32,10 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_gqa
 from gptqmodel_torch.deci_sink import nas_attention_mask, rerotate
+from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
 from .configuration_decilm import DeciLMConfig
-
-
-def rotate_half(x):
-    a, b = x.chunk(2, dim=-1)
-    return torch.cat((-b, a), dim=-1)
 
 
 def project(linear, x, tp, output_split=False):
