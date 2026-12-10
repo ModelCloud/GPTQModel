@@ -1655,16 +1655,16 @@ def _routed_experts_forward(self, hidden_states, top_k_index, top_k_weights):
         expert = getattr(self, str(expert_idx))
         top_k_pos, token_idx = torch.where(expert_mask[expert_idx])
         current_state = hidden_states[token_idx]
-        if hasattr(expert, "gate_proj"):
-            gate_out = expert.gate_proj(current_state)
-            up_out = expert.up_proj(current_state)
+        if hasattr(expert, "gate"):
+            gate_out = expert.gate(current_state)
+            up_out = expert.up(current_state)
             if hasattr(self, "_apply_gate"):
                 current = self._apply_gate(torch.cat([gate_out, up_out], dim=-1))
             else:
                 current = self.act_fn(gate_out) * up_out
         else:
-            current = self.act_fn(expert.up_proj(current_state))
-        current = expert.down_proj(current) * top_k_weights[token_idx, top_k_pos, None]
+            current = self.act_fn(expert.up(current_state))
+        current = expert.down(current) * top_k_weights[token_idx, top_k_pos, None]
         final_hidden_states.index_add_(0, token_idx, current.to(final_hidden_states.dtype))
 
     return final_hidden_states.reshape(shape)
