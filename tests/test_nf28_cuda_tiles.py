@@ -24,7 +24,7 @@ def test_cuda_tiles_preserve_escape_bits_and_compute_ragged_bias():
     weight = torch.randn(128, 192, device=device, generator=gen)
     # Two escaped lanes share one tail byte. Negative exponent adjustments
     # occur on both sides of a 64x64 tile boundary.
-    weight[62:66, 63:65] = torch.tensor([2.**-29, -2.**-27], device=device)
+    weight[62:66, 63:65] = torch.tensor([2.**-25, -2.**-26], device=device)
     packed, escapes, base = nf28.encode(weight, 57)
     planes = prepare_nf28_planes(packed, escapes, base, *weight.shape)
     assert planes is not None and planes.tag == -2 and planes.wmma_safe
@@ -66,3 +66,19 @@ def test_cuda_tiles_preserve_nonfinite_payloads():
     x = torch.ones(1, 128, device=device)
     result = try_linear(x, planes)
     torch.testing.assert_close(result, x @ weight.T, rtol=0., atol=0., equal_nan=True)
+
+
+def test_tiny_operands_take_fp32_fallback():
+    pytest.importorskip("triton")
+    from gptqmodel_nfx import cuda
+
+    device = torch.device("cuda")
+    gen = torch.Generator(device=device).manual_seed(32)
+    w = (1. + torch.rand(64, 128, generator=gen, device=device)) * (2.**-32)
+    x = (1. + torch.rand(64, 128, generator=gen, device=device)) * (2.**-32)
+    x[0, 1:] = 0.
+    module = cuda.NfxCudaLinear.from_weight(w, device=device, fp32_mode="compensated")
+    ref = x.double() @ w.double().T
+    actual = module(x).double()
+    torch.testing.assert_close(actual, ref, atol=0., rtol=3.e-6)
+    torch.testing.assert_close(actual[0], ref[0], atol=0., rtol=1.e-7)

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import torch
 
 from . import nf28
+from .core import encode_matrix
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,7 @@ class NF28Planes:
 
     def canonical(self) -> tuple[torch.Tensor, torch.Tensor, int]:
         """Encode a standard NF28 checkpoint with the original matrix exponent base."""
-        return nf28.encode(self.decode(), self.exp_base)
+        return encode_matrix(self.decode(), nf28.SPEC, self.exp_base, chunk_groups=8192)
 
 
 def prepare_nf28_planes(
@@ -85,8 +86,8 @@ def prepare_nf28_planes(
         rows = slice(start, start + 64)
         bits = nf28.decode(packed[rows], escapes, exp_base).view(torch.int32).T
         magnitude = bits & 0x7fffffff
-        # [2^-32, 128] and zero fit the scaled FP16 split used by the WMMA kernel.
-        safe &= ((magnitude == 0) | ((magnitude >= (95 << 23)) & (magnitude <= (134 << 23)))).all()
+        # [2^-26, 15] and zero fit the scaled FP16 split used by the WMMA kernel.
+        safe &= ((magnitude == 0) | ((magnitude >= (101 << 23)) & (magnitude <= 0x41700000))).all()
         delta = (magnitude >> 23) - 2 * exp_base
         exceptional = (delta < 0) | (delta > 15)
         kk, nn = exceptional.nonzero(as_tuple=True)

@@ -18,7 +18,7 @@ def _row_flags(X, Flags, K: tl.constexpr, BLOCK: tl.constexpr):
         k = block * BLOCK + offsets
         x = tl.load(X + m * K + k, mask=k < K, other=0.)
         mag = x.to(tl.uint32, bitcast=True) & 0x7fffffff
-        unsafe |= (mag > 0x43000000) | ((mag != 0) & (mag < 0x2f800000))
+        unsafe |= (mag > 0x41700000) | ((mag != 0) & (mag < 0x32800000))
     tl.store(Flags + m, tl.max(unsafe.to(tl.int32), 0))
 
 
@@ -44,8 +44,8 @@ def _partial(
         k = part * (K // SPLIT) + tl.arange(0, BK)
         for block in range(K // SPLIT // BK):
             kk = k + block * BK
-            x = tl.load(X + m[:, None] * K + kk[None, :], mask=m[:, None] < M, other=0.) * 256.
-            w = _load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG) * 256.
+            x = tl.load(X + m[:, None] * K + kk[None, :], mask=m[:, None] < M, other=0.) * 4096.
+            w = _load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG) * 4096.
             xh = x.to(tl.float16)
             wh = w.to(tl.float16)
             xl = ((x - xh.to(tl.float32)) * 2048.).to(tl.float16)
@@ -53,7 +53,7 @@ def _partial(
             correction = tl.dot(xh, wl)
             correction = tl.dot(xl, wh, correction)
             acc += tl.dot(xh, wh) + correction * (1. / 2048.)
-        acc *= 1. / 65536.
+        acc *= 1. / 16777216.
     tl.store(Partials + (part * M + m[:, None]) * N + n[None, :], acc, mask=m[:, None] < M)
 
 

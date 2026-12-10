@@ -64,9 +64,9 @@ def _linear(
         x = tl.load(X + m[:, None] * K + kk[None, :], mask=m[:, None] < M, other=0.)
         # Unsigned bit comparisons also catch infinity and all NaN payloads.
         mag = x.to(tl.uint32, bitcast=True) & 0x7FFFFFFF
-        unsafe |= (mag > 0x43000000) | ((mag != 0) & (mag < 0x2F800000))
-        x = x * 256.
-        w = w * 256.
+        unsafe |= (mag > 0x41700000) | ((mag != 0) & (mag < 0x32800000))
+        x = x * 4096.
+        w = w * 4096.
         xh = x.to(tl.float16)
         wh = w.to(tl.float16)
         xl = ((x - xh.to(tl.float32)) * 2048.).to(tl.float16)
@@ -76,7 +76,7 @@ def _linear(
         # Finish each tile in FP32 to avoid long tensor-core accumulations.
         partial = tl.dot(xh, wh) + cross * (1. / 2048.)
         acc += partial
-    acc *= 1. / 65536.
+    acc *= 1. / 16777216.
     if tl.max(tl.max(unsafe.to(tl.int32), 1), 0):
         # Compute the whole tile in FP32 if a narrowed operand could overflow,
         # underflow, or propagate an invalid value into the residual.
@@ -113,7 +113,8 @@ def _gemv(x, planes, bias):
 
     m, k = x.shape
     n = planes.high.shape[1]
-    split = next(s for s in (64, 32, 16, 8, 4, 2, 1) if k % (s * 64) == 0)
+    splits = (64, 32, 16, 8, 4, 2, 1) if torch.version.hip else (16, 8, 4, 2, 1)
+    split = next(s for s in splits if k % (s * 64) == 0)
     with torch.cuda.device(x.device):
         partials = x.new_empty(split, m, n)
         y = x.new_empty(m, n)
