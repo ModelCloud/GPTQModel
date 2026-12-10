@@ -208,7 +208,7 @@ def test_scalar_fallback_nf28():
 def test_prefill_preserves_projection_dtype_and_hooks(dtype):
     weight = torch.randn(4, 24, dtype=dtype)
     x = torch.randn(2, 128, 24, dtype=dtype)
-    layer = _layer(weight, force_scalar=True)
+    layer = _layer(weight)
     outputs = []
     layer.register_forward_hook(lambda module, inputs, output: outputs.append(output))
     with torch.autocast("cpu", dtype=torch.bfloat16):

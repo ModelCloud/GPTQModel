@@ -332,12 +332,15 @@ static void check_weight(const torch::Tensor& packed, const torch::Tensor& escap
   TORCH_CHECK(base >= 0 && base <= (fp64 ? NF57_MAX_EXP_BASE : NF28_MAX_EXP_BASE),
               "exponent base out of range");
   const auto* bytes = packed.data_ptr<uint8_t>();
-  for (int64_t i = 0; i < packed.numel(); i += stride) {
-    const auto* group = bytes + i;
-    if (!(load_le64_impl(group) & ((1ull << 40) - 1))) {
-      TORCH_CHECK(escape_index(group) < escapes.size(0), "escape index out of bounds");
-    }
+  const int64_t groups = packed.numel() / stride;
+  const int64_t escape_rows = escapes.size(0);
+  int invalid = 0;
+#pragma omp parallel for schedule(static) reduction(|:invalid) if(groups > 8192)
+  for (int64_t i = 0; i < groups; ++i) {
+    const auto* group = bytes + i * stride;
+    invalid |= !(load_le64_impl(group) & ((1ull << 40) - 1)) && escape_index(group) >= escape_rows;
   }
+  TORCH_CHECK(!invalid, "escape index out of bounds");
 }
 
 
