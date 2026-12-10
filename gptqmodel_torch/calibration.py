@@ -561,9 +561,9 @@ class _AgnesPlan(_Qwen35MediaPlan):
             attention = tuple(tuple(name.replace("self_attn", "global_attn") for name in group) for group in _GROUPS[:2])
         mlp_inputs, output = _GROUPS[2:]
         if layer.mlp.parallel_ffn is None:
-            return (*attention, mlp_inputs, output)
+            return [*attention, mlp_inputs, output]
         inputs = (*mlp_inputs, "mlp.parallel_ffn.gate_proj", "mlp.parallel_ffn.up_proj")
-        return (*attention, inputs, output, ("mlp.parallel_ffn.down_proj",))
+        return [*attention, inputs, output, ("mlp.parallel_ffn.down_proj",)]
 
 
 class _LfmPlan(_HybridPlan):

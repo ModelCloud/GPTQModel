@@ -23,17 +23,6 @@ class _AgnesDelta(GatedDeltaNet):
         return l2norm(q), l2norm(k), False
 
 
-class _ParallelFFN(_MLP):
-    def __init__(self, config, group):
-        super().__init__(config, group)
-        width = config["parallel_ffn_intermediate_size"]
-        self.parallel_ffn = _MLP({**config, "intermediate_size": width}, group) if width else None
-
-    def forward(self, x):
-        main = super().forward(x)
-        return main if self.parallel_ffn is None else main + self.parallel_ffn(x)
-
-
 class _AgnesLayer(_Layer):
     recurrent_attention_name = "delta_attn"
     global_attention_name = "global_attn"
@@ -41,7 +30,15 @@ class _AgnesLayer(_Layer):
 
     @staticmethod
     def create_mlp(config, index, group):
-        return _ParallelFFN(config, group)
+        mlp = _MLP(config, group)
+        width = config["parallel_ffn_intermediate_size"]
+        mlp.parallel_ffn = _MLP({**config, "intermediate_size": width}, group) if width else None
+        return mlp
+
+    def feed_forward(self, x):
+        main = self.mlp(x)
+        parallel = self.mlp.parallel_ffn
+        return main if parallel is None else main + parallel(x)
 
 
 class _AgnesText(StandaloneQwenHybrid):

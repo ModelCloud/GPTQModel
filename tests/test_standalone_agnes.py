@@ -66,7 +66,8 @@ def _media(device):
 
 def _oracle_weights(oracle, packed, fmt, dtype):
     weights = dict(checkpoint_tensors(packed))
-    assert weights.pop("mtp.fc.weight").dtype == dtype
+    mtp_weight = weights.pop("mtp.fc.weight")
+    assert mtp_weight.dtype == dtype
     state = oracle.state_dict()
     for key, value in weights.items():
         if key in state:

@@ -138,6 +138,9 @@ class _Layer(nn.Module):
             )
         return _MLP(config, group)
 
+    def feed_forward(self, x):
+        return self.mlp(x)
+
     def forward(self, x, rotary, mask, recurrent_mask, cache):
         normalized = self.input_layernorm(x)
         if self.linear:
@@ -147,7 +150,7 @@ class _Layer(nn.Module):
             attn = getattr(self, self.global_attention_name)
             update = attn(normalized, rotary, mask, cache)
         x = x + update
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.feed_forward(self.post_attention_layernorm(x))
 
 
 class _QwenHybridDecoder(RecurrentDecoder):
