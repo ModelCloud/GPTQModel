@@ -76,15 +76,34 @@ def test_radix_limits_preserve_an_unextendable_prefix_and_evict_unrelated_leaves
     "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"),
 )))
 def test_radix_admission_owns_an_evicted_recurrent_snapshot(device):
-    def forward(input_ids, attention_mask, cache, **kwargs):
-        previous = cache.get_recurrent_state(0)
-        state = input_ids[:, -1:].float() + (0 if previous is None else previous)
-        cache.update_recurrent_state(state, 0)
-        token = state[:, 0].long().remainder(10)
-        return SimpleNamespace(logits=torch.nn.functional.one_hot(token, 10)[:, None])
+    from gptqmodel_torch.recurrent import RecurrentDecoder
 
-    dispatch = ContinuousDispatch(forward, device=device, dtype=torch.float32, model_masks=True, page_size=2,
-                                  max_prefix_pages=4, max_prefix_state_bytes=4)
+    class AddingDecoder(RecurrentDecoder):
+        states_per_layer = 1
+
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding.from_pretrained(torch.arange(10, dtype=torch.float32)[:, None])
+
+        def get_input_embeddings(self):
+            return self.embedding
+
+        def get_blocks(self):
+            return (self.sum_tokens,)
+
+        @staticmethod
+        def sum_tokens(hidden, state=None):
+            totals = hidden.cumsum(dim=1)
+            if state is not None:
+                totals = totals + state[0][:, None]
+            return totals, (totals[:, -1],)
+
+        @staticmethod
+        def project_logits(hidden):
+            return torch.nn.functional.one_hot(hidden.squeeze(-1).long().remainder(10), 10)
+
+    model = AddingDecoder().to(device).eval()
+    dispatch = model.continuous_dispatch(page_size=2, max_prefix_pages=4, max_prefix_state_bytes=4)
     dispatch.submit("first", [1, 2, 3], max_new_tokens=1)
     assert dispatch.step() == dispatch.step() == []
     assert dispatch.step() == [("first", 6, True)]
