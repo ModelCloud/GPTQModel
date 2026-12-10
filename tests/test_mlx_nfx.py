@@ -137,3 +137,31 @@ def test_nf57_mlx_handles_escapes():
     weight[0, 1] = torch.finfo(torch.float64).max
     layer = MlxNF57Linear.from_torch(weight)
     assert np.array_equal(np.array(layer.decode()).view(np.uint64), _bits(weight))
+
+
+@requires_metal
+@pytest.mark.parametrize("mode", ["fp32", "gemv", "cpu", "gpu", "three", "fast"])
+def test_mlx_panel_projection_preserves_full_k_and_escape_indices(monkeypatch, mode):
+    from gptqmodel_nfx import mlx as backend
+
+    fp32 = mode in ("fp32", "gemv")
+    cls = backend.MlxNF28Linear if fp32 else backend.MlxNF57Linear
+    dtype = torch.float32 if fp32 else torch.float64
+    rng = torch.Generator().manual_seed(31)
+    weight = torch.randn(7, 64, dtype=dtype, generator=rng)
+    # Force escaped groups in multiple panels and a final partial panel.
+    weight[::2, 0] = 2.0**-40
+    bias = torch.randn(7, dtype=dtype, generator=rng)
+    x = torch.randn(3, 64, dtype=dtype, generator=rng)
+    with mx.stream(mx.cpu):
+        a = mx.array(x.numpy(), dtype=mx.float32 if fp32 else mx.float64)
+    layer = cls.from_torch(weight, bias)
+    options = {
+        "fp32": {}, "gemv": {"gemv": True}, "cpu": {"backend": "cpu"}, "gpu": {"backend": "gpu"},
+        "three": {"backend": "gpu", "limbs": 3}, "fast": {"fast": True},
+    }[mode]
+    reference = np.array(layer(a, **options))
+    monkeypatch.setattr(backend, "_PANEL_VALUES", 2 * weight.shape[1])
+    result = np.array(layer(a, **options))
+    tolerance = 2e-5 if fp32 or mode == "fast" else 1e-11
+    np.testing.assert_allclose(result, reference, rtol=tolerance, atol=tolerance)

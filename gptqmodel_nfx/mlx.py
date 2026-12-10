@@ -25,6 +25,7 @@ import numpy as np
 _NF28_GROUP_BYTES = 28
 _NF57_GROUP_BYTES = 57
 _THREADS = 256
+_PANEL_VALUES = 1 << 20
 
 _HEADER = r"""
 // Related work: P. Mazumder, A. Calotoiu and T. Hoefler, "FP64 Is All You Want,
@@ -489,6 +490,27 @@ def _split2(value):
     return a0, a1
 
 
+def _project_panels(layer, project, stream):
+    """Evaluate one panel at a time so its expanded weights die before the next."""
+    rows = max(1, _PANEL_VALUES // layer.in_features)
+    if layer.out_features <= rows:
+        return project(layer)
+
+    packed = layer.packed.reshape(layer.out_features, -1)
+    outputs = []
+    for start in range(0, layer.out_features, rows):
+        stop = min(start + rows, layer.out_features)
+        with mx.stream(stream):
+            panel = type(layer)(
+                packed[start:stop], layer.escapes, layer.exp_base,
+                layer.in_features, stop - start, None if layer.bias is None else layer.bias[start:stop],
+            )
+        output = project(panel)
+        mx.eval(output)
+        outputs.append(output)
+    return mx.concatenate(outputs, axis=-1, stream=stream)
+
+
 class MlxNF28Linear(nn.Module):
     """Lossless FP32 linear backed by an NF28-packed weight."""
 
@@ -508,16 +530,13 @@ class MlxNF28Linear(nn.Module):
         self.escapes = escapes
         self.exp_base = int(exp_base)
         self.bias = bias
-        self._decoded = None
 
     def decode(self):
         """Reconstruct the exact ``[out_features, in_features]`` fp32 weight."""
 
-        if self._decoded is not None:
-            return self._decoded
         groups = self.packed.size // _NF28_GROUP_BYTES
         grid, threadgroup = _grid(groups)
-        self._decoded = _nf28_decode_kernel()(
+        return _nf28_decode_kernel()(
             inputs=[
                 self.packed,
                 self.escapes,
@@ -529,20 +548,15 @@ class MlxNF28Linear(nn.Module):
             grid=grid,
             threadgroup=threadgroup,
         )[0]
-        return self._decoded
 
     def __call__(self, x, *, gemv: bool = False):
-        """Project ``x`` through the decoded weight.
-
-        By default this calls MLX's fp32 GEMM on bit-exact decoded weights,
-        i.e. the same kernel as a dense fp32 layer, so NF28 is at parity with
-        native Metal fp32.  ``gemv=True`` selects the threadgroup GEMV, which
-        is faster for some single-row shapes and slower for others.
-        """
-
-        weight = self.decode()
+        """Use exact decoded weight panels with MLX GEMM or the optional GEMV."""
         if x.dtype != mx.float32:
             x = x.astype(mx.float32)
+        return _project_panels(self, lambda panel: panel._project(x, gemv), mx.gpu)
+
+    def _project(self, x, gemv):
+        weight = self.decode()
         rows = int(x.shape[0])
         if not _tf32_enabled():
             if gemv and rows <= 8:
@@ -588,11 +602,12 @@ class MlxNF28Linear(nn.Module):
     @classmethod
     def from_torch(cls, weight, bias=None) -> "MlxNF28Linear":
         from gptqmodel_nfx import nf28
+        from gptqmodel_nfx.core import encode_matrix
 
-        packed, escapes, exp_base = nf28.encode(weight.detach().cpu())
+        packed, escapes, exp_base = encode_matrix(weight.detach().cpu(), nf28.SPEC, chunk_groups=8192)
         return cls(
             mx.array(packed.numpy()),
-            mx.array(escapes.numpy().astype(np.uint32)),
+            mx.array(escapes.numpy().view(np.uint32)),
             exp_base,
             weight.shape[1],
             weight.shape[0],
@@ -603,9 +618,8 @@ class MlxNF28Linear(nn.Module):
 class MlxNF57Linear(nn.Module):
     """Lossless FP64 linear backed by an NF57-packed weight.
 
-    The Metal kernel reconstructs the exact 64-bit patterns.  By default the
-    fp64 GEMM is emulated on the GPU with three fp32 limbs and double-double
-    accumulation; pass ``emulate=False`` to run exact fp64 on the CPU stream.
+    The Metal decoder reconstructs the exact 64-bit patterns. The default
+    projection uses CPU FP64. Explicit GPU modes use FP32 limbs.
     """
 
     def __init__(
@@ -624,10 +638,6 @@ class MlxNF57Linear(nn.Module):
         self.escapes = escapes
         self.exp_base = int(exp_base)
         self.bias = bias
-        self._limbs = None
-        self._limbs2 = None
-        self._decoded64 = None
-        self._bias64 = None
 
     def decode_bits(self):
         """Exact ``[out_features, in_features]`` uint64 bit patterns on GPU."""
@@ -653,28 +663,17 @@ class MlxNF57Linear(nn.Module):
         with mx.stream(mx.cpu):
             return self.decode_bits().view(mx.float64)
 
-    def _weight_limbs(self):
-        if self._limbs is None:
-            with mx.stream(mx.cpu):
-                weight = self.decode_bits().view(mx.float64)
-            self._limbs = _split3(weight)
-        return self._limbs
-
-    def _weight_limbs2(self):
-        if self._limbs2 is None:
-            with mx.stream(mx.cpu):
-                weight = self.decode_bits().view(mx.float64)
-            self._limbs2 = _split2(weight)
-        return self._limbs2
-
     def _emulated(self, x, *, fast: bool = False, limbs: int = 2):
         if x.dtype != mx.float64:
             raise TypeError(
                 "MlxNF57Linear requires float64 activations; build them with "
                 "mx.array(..., dtype=mx.float64) so the fp64 bits are not rounded to fp32"
             )
-        with mx.stream(mx.cpu):
-            x64 = x.astype(mx.float64)
+        fast = fast and not _tf32_enabled()
+        x_parts = _split3(x) if fast or limbs == 3 else _split2(x)
+        return _project_panels(self, lambda panel: panel._emulate_panel(x_parts, fast), mx.cpu)
+
+    def _emulate_panel(self, x_parts, fast):
         if self.bias is None:
             with mx.stream(mx.cpu):
                 bias = mx.zeros((self.out_features,), dtype=mx.float64)
@@ -682,12 +681,12 @@ class MlxNF57Linear(nn.Module):
             with mx.stream(mx.cpu):
                 bias = self.bias.astype(mx.float64)
 
-        rows = int(x.shape[0])
+        rows = int(x_parts[0].shape[0])
         total = rows * self.out_features
         groups = min(total, (2**31 - 1) // _THREADS)
-        if fast and not _tf32_enabled():
-            x0, x1, x2 = _split3(x64)
-            w0, w1, w2 = self._weight_limbs()
+        if fast:
+            x0, x1, x2 = x_parts
+            w0, w1, w2 = _split3(self.decode())
             with mx.stream(mx.gpu):
                 parts = [
                     x0 @ w0.T,
@@ -703,16 +702,16 @@ class MlxNF57Linear(nn.Module):
                 for part in parts[1:]:
                     acc = acc + part.astype(mx.float64)
                 return acc + bias
-        if limbs == 3:
-            x0, x1, x2 = _split3(x64)
-            w0, w1, w2 = self._weight_limbs()
+        if len(x_parts) == 3:
+            x0, x1, x2 = x_parts
+            w0, w1, w2 = _split3(self.decode())
             b0, b1, b2 = _split3(bias)
             kernel = _nf57_gemv_tg_kernel()
             inputs = [x0, x1, x2, w0, w1, w2, b0, b1, b2]
             dims = [rows, self.out_features, self.in_features, total]
         else:
-            x0, x1 = _split2(x64)
-            w0, w1 = self._weight_limbs2()
+            x0, x1 = x_parts
+            w0, w1 = _split2(self.decode())
             b0, b1 = _split2(bias)
             inputs = [x0, x1, w0, w1, b0, b1]
             if rows < _NF57_TILE_M:
@@ -741,18 +740,14 @@ class MlxNF57Linear(nn.Module):
 
     def _cpu_fp64(self, x):
         with mx.stream(mx.cpu):
-            if self._decoded64 is None:
-                self._decoded64 = self.decode_bits().view(mx.float64)
-            if self._bias64 is None:
-                self._bias64 = (
-                    mx.zeros((self.out_features,), dtype=mx.float64)
-                    if self.bias is None
-                    else self.bias.astype(mx.float64)
-                )
-            weight = self._decoded64
-            y = x.astype(mx.float64) @ weight.T
-            y = y + self._bias64
-        return y
+            x = x.astype(mx.float64)
+
+        def project(panel):
+            with mx.stream(mx.cpu):
+                bias = 0.0 if panel.bias is None else panel.bias.astype(mx.float64)
+                return (x @ panel.decode().T) + bias
+
+        return _project_panels(self, project, mx.cpu)
 
     def __call__(
         self,
@@ -763,14 +758,7 @@ class MlxNF57Linear(nn.Module):
         backend: str = "auto",
         limbs: int = 2,
     ):
-        """Run the fp64 projection.
-
-        ``backend="auto"`` uses the exact GPU GEMV for tiny batches and the
-        native CPU fp64 GEMM otherwise; on this host the AMX-backed CPU path
-        is faster once M reaches a handful of rows, so this keeps NF57 at
-        parity with the best exact backend.  ``"gpu"``/``"cpu"`` force one.
-        """
-
+        """Use CPU FP64 for auto/cpu or select Metal limb arithmetic with gpu/fast."""
         if not emulate:
             return self._cpu_fp64(x)
         if fast:
@@ -779,21 +767,17 @@ class MlxNF57Linear(nn.Module):
             return self._cpu_fp64(x)
         if backend == "gpu":
             return self._emulated(x, limbs=limbs)
-        # The AMX-backed CPU fp64 GEMM is the fastest exact backend on this
-        # host for every shape we measured; the Metal GEMV wins only for very
-        # large single-row projections.  Default to the native path so NF57 is
-        # never slower than the best exact backend, and keep the Metal kernel
-        # available via backend="gpu".
         return self._cpu_fp64(x)
 
     @classmethod
     def from_torch(cls, weight, bias=None) -> "MlxNF57Linear":
         from gptqmodel_nfx import nf57
+        from gptqmodel_nfx.core import encode_matrix
 
-        packed, escapes, exp_base = nf57.encode(weight.detach().cpu())
+        packed, escapes, exp_base = encode_matrix(weight.detach().cpu(), nf57.SPEC, chunk_groups=8192)
         return cls(
             mx.array(packed.numpy()),
-            mx.array(escapes.numpy().astype(np.uint64)),
+            mx.array(escapes.numpy().view(np.uint64)),
             exp_base,
             weight.shape[1],
             weight.shape[0],
