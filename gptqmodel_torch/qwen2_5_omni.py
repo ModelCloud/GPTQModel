@@ -23,8 +23,8 @@ from .qwen3_vl_ops import merge_deepstack
 from .qwen_config import qwen25_omni_config
 
 
-def _audio_chunks(recordings, window):
-    chunks = [chunk for frames in recordings for chunk in frames.split(2 * window)]
+def _audio_chunks(recordings, chunk_frames):
+    chunks = [chunk for frames in recordings for chunk in frames.split(chunk_frames)]
     return pad_sequence(chunks, batch_first=True).transpose(1, 2), [chunk.size(0) for chunk in chunks]
 
 
@@ -35,8 +35,7 @@ class _ChunkedAudioEncoder(nn.Module):
         super().__init__()
         width = config["d_model"]
         self.num_mel_bins = config["mel_bins"]
-        self.window = config["n_window"]
-        self.max_positions = config["max_source_positions"]
+        self.audio_window = config["audio_window"]
         self.conv1, self.conv2 = log_mel_convolutions(config["mel_bins"], width)
         self.layers = nn.ModuleList(
             _AudioLayer(config, ACT2FN[config["activation_function"]], clamp_overflow_only=False)
@@ -48,7 +47,7 @@ class _ChunkedAudioEncoder(nn.Module):
 
     def forward(self, recordings):
         sizes = [(frames.size(0) + 1) // 2 for frames in recordings]
-        padded, chunk_lengths = _audio_chunks(recordings, self.window)
+        padded, chunk_lengths = _audio_chunks(recordings, self.audio_window.chunk_frames)
         x = log_mel_frames(padded.to(self.conv1.weight), self.conv1, self.conv2, frame_lengths=chunk_lengths)
         frame_index = torch.arange(x.size(1), device=x.device)
         x = x + audio_sinusoids(x.size(1), x.size(-1), x.device).to(x)

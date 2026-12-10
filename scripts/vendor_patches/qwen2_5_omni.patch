@@ -1,6 +1,6 @@
 --- a/qwen2_5_omni/configuration_qwen2_5_omni.py
 +++ b/qwen2_5_omni/configuration_qwen2_5_omni.py
-@@ -14,16 +14,25 @@
+@@ -14,16 +14,26 @@
  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  # See the License for the specific language governing permissions and
  # limitations under the License.
@@ -17,6 +17,7 @@
 -@strict
 -class Qwen2_5OmniVisionEncoderConfig(PreTrainedConfig):
 +from gptqmodel_torch.config_group import FlatConfigGroup
++from gptqmodel_torch.qwen_omni_audio_window import AudioWindowConfig
 +
 +from ...configuration import ModelingConfig
 +from ...configuration_group import GroupedConfigMixin
@@ -31,16 +32,25 @@
      r"""
      window_size (`int`, *optional*, defaults to 11):
          Size of windows.
-@@ -70,7 +79,7 @@
+@@ -70,7 +80,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
  @strict
 -class Qwen2_5OmniAudioEncoderConfig(PreTrainedConfig):
-+class Qwen2_5OmniAudioEncoderConfig(ModelingConfig):
++class Qwen2_5OmniAudioEncoderConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      max_source_positions (`int`, *optional*, defaults to 1500):
          The maximum sequence length of log-mel filter-bank features that this model might ever be used with.
-@@ -118,10 +127,14 @@
+@@ -94,6 +104,8 @@
+     >>> configuration = model.config
+     ```"""
+ 
++    AudioWindowConfig = AudioWindowConfig
++    config_groups = {"audio_window": AudioWindowConfig}
+     model_type = "qwen2_5_omni_audio_encoder"
+     attribute_map = {
+         "num_hidden_layers": "encoder_layers",
+@@ -118,10 +130,14 @@
      n_window: int = 100
      output_dim: int = 3584
  
@@ -59,7 +69,7 @@
      r"""
      Example:
  
-@@ -169,6 +182,7 @@
+@@ -169,6 +185,7 @@
      intermediate_size: int = 18944
      num_hidden_layers: int = 28
      num_attention_heads: int = 28
@@ -67,7 +77,7 @@
      num_key_value_heads: int | None = 4
      hidden_act: str = "silu"
      max_position_embeddings: int = 32768
-@@ -204,7 +218,7 @@
+@@ -204,7 +221,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
  @strict
@@ -76,7 +86,7 @@
      r"""
      position_id_per_seconds (`int`, *optional*, defaults to 25):
          The increment of position id per second.
-@@ -268,9 +282,32 @@
+@@ -268,9 +285,32 @@
      tie_word_embeddings: bool = False
  
  
@@ -112,7 +122,7 @@
      r"""
      tts_text_start_token_id (`int`, *optional*, defaults to 151860):
          The tts text start token index to encode the start of tts text.
-@@ -316,6 +353,8 @@
+@@ -316,6 +356,8 @@
      >>> configuration = model.config
      ```"""
  
@@ -121,7 +131,7 @@
      model_type = "qwen2_5_omni_talker"
      default_theta = 1000000.0
      attribute_map = {
-@@ -329,13 +368,13 @@
+@@ -329,13 +371,13 @@
      image_token_index: int = 151655
      video_token_index: int = 151656
      vocab_size: int = 8448
@@ -142,7 +152,7 @@
      vision_start_token_id: int = 151652
      vision_end_token_id: int = 151653
      embedding_size: int = 3584
-@@ -383,7 +422,7 @@
+@@ -383,7 +425,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
  @strict
@@ -151,7 +161,7 @@
      r"""
      ff_mult (`int`, *optional*, defaults to 2):
          The multiplier for the feedforward layer in each transformer block.
-@@ -448,7 +487,7 @@
+@@ -448,7 +490,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
  @strict
@@ -160,7 +170,7 @@
      r"""
      mel_dim (`int`, *optional*, defaults to 80):
          The dimension of the mel-spectrogram.
-@@ -476,7 +515,7 @@
+@@ -476,7 +518,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
  @strict
@@ -169,7 +179,7 @@
      r"""
      dit_config ([`DiT_Args`], *optional*):
          Configuration class for the Diffusion Transformer (DiT) module responsible for generating mel-spectrograms.
-@@ -525,7 +564,7 @@
+@@ -525,7 +567,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
  @strict
@@ -178,7 +188,7 @@
      r"""
      thinker_config (`dict`, *optional*):
          Configuration of the underlying thinker sub-model.
-@@ -565,6 +604,10 @@
+@@ -565,6 +607,10 @@
      >>> configuration = model.config
      ```
      """

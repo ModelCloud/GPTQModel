@@ -4,6 +4,7 @@
 
 from .dimensions import model_dimensions
 from .model_config import _positive_float, _positive_int, _rope_config, rotary_parameters
+from .qwen_omni_audio_window import AudioWindowConfig, SpatialAudioWindowConfig
 
 
 def qwen_hybrid_config(config, architectures):
@@ -79,7 +80,6 @@ _QWEN_AUDIO_DEFAULTS = {
     "encoder_attention_heads": 20,
     "layers_hidden": 32,
     "mel_bins": 128,
-    "max_source_positions": 1500,
     "activation_function": "gelu",
 }
 
@@ -92,7 +92,7 @@ def qwen2_audio_config(config):
         ["Qwen2AudioForConditionalGeneration"],
     ):
         raise ValueError("Expected Qwen2AudioForConditionalGeneration")
-    audio = {**_QWEN_AUDIO_DEFAULTS, **(config.get("audio_config") or {})}
+    audio = {**_QWEN_AUDIO_DEFAULTS, "max_source_positions": 1500, **(config.get("audio_config") or {})}
     text = {
         "model_type": "qwen2",
         "hidden_size": 4096,
@@ -212,15 +212,16 @@ def qwen2_vl_config(config, family, architecture):
 
 
 def _omni_audio_config(config, text_width):
-    settings = {**_QWEN_AUDIO_DEFAULTS, "n_window": 100, "output_dim": text_width, **config}
+    settings = {**_QWEN_AUDIO_DEFAULTS, "output_dim": text_width, **config}
+    AudioWindowConfig.translate(settings, "audio_window", checkpoint=False)
     width = _positive_int(settings["d_model"], "audio d_model")
     if (
         width < 4 or width % 2 or settings["output_dim"] != text_width
         or settings.get("model_type") not in (None, "qwen2_5_omni_audio_encoder")
     ):
         raise ValueError("Qwen2.5-Omni requires its chunked audio encoder and the text output width")
-    window = _positive_int(settings["n_window"], "audio n_window")
-    max_positions = _positive_int(settings["max_source_positions"], "audio max_source_positions")
+    window = _positive_int(settings["audio_window"].half_window, "audio n_window")
+    max_positions = _positive_int(settings["audio_window"].max_positions, "audio max_source_positions")
     if window > max_positions:
         raise ValueError("Audio chunks exceed the sinusoidal position table")
     return settings
@@ -291,18 +292,22 @@ def qwen3_omni_config(config):
     vision = qwen3_vision_config(thinker["vision_config"], out_hidden_size=width)
     audio = {
         **_QWEN_AUDIO_DEFAULTS, "downsample_hidden_size": 480, "output_dim": width,
-        "n_window": 50, "n_window_infer": 800, "conv_chunksize": 500,
+        "n_window_infer": 800, "conv_chunksize": 500,
         **thinker["audio_config"],
     }
+    SpatialAudioWindowConfig.translate(audio, "audio_window", checkpoint=False)
+    window = audio["audio_window"]
     if vision["out_hidden_size"] != width or vision.get("model_type") not in (None, "qwen3_omni_moe_vision_encoder"):
         raise ValueError("Qwen3-Omni vision output must match the thinker width")
     if audio["output_dim"] != width or audio.get("model_type") not in (None, "qwen3_omni_moe_audio_encoder"):
         raise ValueError("Qwen3-Omni audio output must match the thinker width")
-    for key in ("d_model", "mel_bins", "n_window", "n_window_infer", "conv_chunksize", "max_source_positions",
+    for key in ("d_model", "mel_bins", "n_window_infer", "conv_chunksize",
                 "downsample_hidden_size", "layers_hidden", "encoder_attention_heads", "encoder_ffn_dim"):
         _positive_int(audio[key], f"audio {key}")
-    if (audio["d_model"] < 4 or audio["d_model"] % 2 or audio["n_window_infer"] < 2 * audio["n_window"]
-            or audio["max_source_positions"] < (2 * audio["n_window"] + 7) // 8):
+    for name, member in window.to_checkpoint().items():
+        _positive_int(member, f"audio {name}")
+    if (audio["d_model"] < 4 or audio["d_model"] % 2 or audio["n_window_infer"] < window.chunk_frames
+            or window.max_positions < (window.chunk_frames + 7) // 8):
         raise ValueError("Invalid Qwen3-Omni audio position or attention window dimensions")
     thinker.update(text_config=text, vision_config=vision, audio_config=audio)
     return {**config, "thinker_config": thinker}

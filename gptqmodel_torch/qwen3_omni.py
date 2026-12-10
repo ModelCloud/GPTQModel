@@ -23,7 +23,7 @@ class _SpatialAudioEncoder(nn.Module):
         super().__init__()
         width, channels = config["d_model"], config["downsample_hidden_size"]
         self.num_mel_bins = config["mel_bins"]
-        self.window = config["n_window"]
+        self.audio_window = config["audio_window"]
         self.attention_frames = config["n_window_infer"]
         self.conv_chunksize = config["conv_chunksize"]
         self.conv2d1 = nn.Conv2d(1, channels, 3, stride=2, padding=1)
@@ -40,10 +40,10 @@ class _SpatialAudioEncoder(nn.Module):
         self.proj2 = nn.Linear(width, text_width)
 
     def token_counts(self, lengths):
-        return [spatial_audio_token_count(length, 2 * self.window) for length in lengths]
+        return [spatial_audio_token_count(length, self.audio_window.chunk_frames) for length in lengths]
 
     def forward(self, recordings):
-        padded, lengths = _audio_chunks(recordings, self.window)
+        padded, lengths = _audio_chunks(recordings, self.audio_window.chunk_frames)
         encoded = []
         for x in padded[:, None].to(self.conv2d1.weight).split(self.conv_chunksize):
             x = F.gelu(self.conv2d1(x))
@@ -55,7 +55,7 @@ class _SpatialAudioEncoder(nn.Module):
         lengths = [(length + 7) // 8 for length in lengths]
         packed = torch.cat([chunk[:length] for chunk, length in zip(x, lengths, strict=True)])
         frame_lengths = [recording.size(0) for recording in recordings]
-        groups = spatial_audio_attention_lengths(frame_lengths, 2 * self.window, self.attention_frames)
+        groups = spatial_audio_attention_lengths(frame_lengths, self.audio_window.chunk_frames, self.attention_frames)
         x = pad_sequence(packed.split(groups), batch_first=True)
         valid = torch.arange(x.size(1), device=x.device)[None] < x.new_tensor(groups, dtype=torch.long)[:, None]
         for layer in self.layers:
