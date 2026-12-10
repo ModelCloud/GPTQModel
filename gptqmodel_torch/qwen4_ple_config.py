@@ -50,10 +50,8 @@ class Qwen4PLEConfig(FlatConfigGroup):
         object.__setattr__(self, "layer_ids", list(self.layer_ids or ()))
 
 
-def normalize_qwen4_ple(config, *, sort_layers=False):
+def normalize_qwen4_ple(config):
     ple = Qwen4PLEConfig.from_config(config, "ple")
-    if sort_layers:
-        ple = replace(ple, layer_ids=sorted(set(ple.layer_ids)))
     if ple.embed_dim is None and "hidden_size" in config:
         ple = replace(ple, embed_dim=config["hidden_size"])
     return {key: value for key, value in config.items() if key not in QWEN4_PLE_FIELDS} | {"ple": ple}
