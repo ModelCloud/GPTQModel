@@ -20,13 +20,16 @@ from huggingface_hub.dataclasses import strict
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.ssd_config import BambaMixerConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="ibm-granite/granite-speech-3.2-8b")
 @strict
-class GraniteMoeHybridConfig(InferredHeadDim, ModelingConfig):
+class GraniteMoeHybridConfig(GroupedConfigMixin, InferredHeadDim, ModelingConfig):
     r"""
     embedding_multiplier (`float`, *optional*, defaults to 1.0):
         embedding multiplier.
@@ -52,6 +55,9 @@ class GraniteMoeHybridConfig(InferredHeadDim, ModelingConfig):
     >>> # Accessing the model configuration
     >>> configuration = model.config
     ```"""
+
+    MixerConfig = BambaMixerConfig
+    config_groups = {"mixer": MixerConfig}
 
     model_type = "granitemoehybrid"
     attribute_map = {"layers_block_type": "layer_types"}

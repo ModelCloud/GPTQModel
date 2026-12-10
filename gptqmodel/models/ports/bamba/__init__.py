@@ -6,7 +6,10 @@ from transformers import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
 
+from gptqmodel_torch.ssd_config import BambaMixerConfig
+
 from ...dispatch import is_dispatch_cache
+from ..configuration_group import GroupedConfigMixin
 from ..native.granitemoehybrid.modeling_granitemoehybrid import (
     GraniteMoeHybridMambaLayer,
     GraniteMoeHybridModel,
@@ -17,7 +20,9 @@ from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaMLP, LlamaPreTr
 from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
 
 
-class BambaConfig(LlamaConfig):
+class BambaConfig(GroupedConfigMixin, LlamaConfig):
+    MixerConfig = BambaMixerConfig
+    config_groups = {"mixer": MixerConfig}
     model_type = "bamba"
     vocab_size: int = 128000
     intermediate_size: int = 14336
@@ -61,7 +66,8 @@ class BambaBlock(GradientCheckpointingLayer):
         self.feed_forward = LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.pre_ff_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        if config.layer_types[index] == "full_attention":
+        self.full_attention = config.layer_types[index] == "full_attention"
+        if self.full_attention:
             self.self_attn = StableLmAttention(config, index)
             if config.attention_bias:
                 self.self_attn.o_proj = nn.Linear(config.hidden_size, config.hidden_size)
@@ -70,7 +76,7 @@ class BambaBlock(GradientCheckpointingLayer):
 
     def forward(self, hidden_states, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
         x = self.input_layernorm(hidden_states)
-        if hasattr(self, "self_attn"):
+        if self.full_attention:
             delta, _ = self.self_attn(x, attention_mask=attention_mask, cache=cache,
                                       position_embeddings=position_embeddings, **kwargs)
         else:

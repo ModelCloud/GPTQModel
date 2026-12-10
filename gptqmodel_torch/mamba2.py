@@ -13,30 +13,6 @@ from .mamba2_ops import gated_rms_norm, selective_scan
 
 
 class _Mixer(nn.Module):
-    @classmethod
-    def from_hybrid_config(cls, config, index, group, *, default_head_dim="auto"):
-        width = config["hidden_size"] * config.get("mamba_expand", 2)
-        heads = _positive_int(config.get("mamba_n_heads", 128), "mamba_n_heads")
-        head_dim = config.get("mamba_d_head", default_head_dim)
-        return cls(
-            {
-                **config,
-                "intermediate_size": width,
-                "heads": heads,
-                "head_dim": width // heads if head_dim == "auto" else head_dim,
-                "n_groups": config.get("mamba_n_groups", 1),
-                "state_size": config.get("mamba_d_state", 256),
-                "conv_kernel": config.get("mamba_d_conv", 4),
-                "chunk_size": config.get("mamba_chunk_size", 256),
-                "time_step_limit": config.get("time_step_limit") or (0.0, math.inf),
-                "layer_norm_epsilon": config["rms_norm_eps"],
-                "use_bias": config.get("mamba_proj_bias", False),
-                "use_conv_bias": config.get("mamba_conv_bias", True),
-            },
-            index,
-            group,
-        )
-
     def __init__(self, config, index, group):
         super().__init__()
         self.index = index

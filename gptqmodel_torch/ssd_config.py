@@ -33,3 +33,15 @@ class Zamba2MixerConfig(FlatConfigGroup):
             "conv_kernel": self.conv_kernel, "chunk_size": self.chunk_size,
             "use_conv_bias": self.conv_bias, "use_bias": self.projection_bias,
         }
+
+
+@dataclass(frozen=True)
+class BambaMixerConfig(Zamba2MixerConfig):
+    heads: int = 128
+    state_size: int = 256
+
+    wire_fields = {
+        "mamba_n_heads": "heads", "mamba_n_groups": "groups", "mamba_d_state": "state_size",
+        "mamba_d_conv": "conv_kernel", "mamba_chunk_size": "chunk_size", "mamba_conv_bias": "conv_bias",
+        "mamba_proj_bias": "projection_bias",
+    }

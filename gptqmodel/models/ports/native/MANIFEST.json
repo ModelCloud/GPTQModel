@@ -720,7 +720,7 @@
   "status": "verbatim"
  },
  "granitemoehybrid/configuration_granitemoehybrid.py": {
-  "sha256": "5b4e87e55c7a807e98cb4c756ea62b6ebf2fab344bfea9c4081ef7f87b4d28a8",
+  "sha256": "ccd88607fcbf5d681c3cb4b7f43307a3bf02d280bfb5da0cfba979cd30bfefaa",
   "status": "patched"
  },
  "helium/__init__.py": {
