@@ -1496,7 +1496,7 @@
   "status": "verbatim"
  },
  "qwen4_exp/configuration_qwen4_exp.py": {
-  "sha256": "700329e50f7838a59c9ae86fd0c1c6b2b960440f771a850a9544f8018a06abdf",
+  "sha256": "beb91a95bec2a4f8788d0488be78d6c2295bbac44a8a8ea7a1bd859e04cc827f",
   "status": "patched"
  },
  "radio/__init__.py": {
@@ -1648,7 +1648,7 @@
   "status": "verbatim"
  },
  "unlimited_ocr/configuration_unlimited_ocr.py": {
-  "sha256": "b83875e3219f7e1780751627386dcd430d72f3f6b1de23c66ccd76af18d1ed98",
+  "sha256": "f098816682a76e616d52c65ace51b9a52c587d712e74f2d0656b330e00bfbe45",
   "status": "patched"
  },
  "unlimited_ocr/generation_unlimited_ocr.py": {
