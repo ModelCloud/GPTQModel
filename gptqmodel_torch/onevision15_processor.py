@@ -41,7 +41,9 @@ class _FramePatches:
     def __call__(self, frames):
         height, width = frames.shape[-2:]
         block = self.patch * self.merge
-        target = aligned_image_size(height, width, block, self.min_pixels, self.max_pixels) if self.resize else (height, width)
+        target = (height, width)
+        if self.resize:
+            target = aligned_image_size(height, width, block, self.min_pixels, self.max_pixels, multiply_downscale=True)
         if any(dim % block for dim in target):
             raise ValueError("OneVision frames must contain complete spatial merge blocks")
         frames = _normalize_rgb(_resize_rgb(frames, target, self.mode), *self.normalization).float()

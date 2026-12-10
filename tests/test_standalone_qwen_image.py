@@ -27,7 +27,7 @@ def test_qwen_raw_image_processor_matches_reference(tmp_path, family, patch, mea
 
     vision = {"patch_size": patch, "spatial_merge_size": 2, "temporal_patch_size": 2}
     processor = {"patch_size": patch, "merge_size": 2, "temporal_patch_size": 2, "image_mean": mean,
-                 "size": {"shortest_edge": 64, "longest_edge": 192}}
+                 "size": {"shortest_edge": 64, "longest_edge": 256}}
     tok = _tiny_tokenizer("")
     tok.save_pretrained(tmp_path)
     if family == "qwen2_vl":
@@ -53,10 +53,14 @@ def test_qwen_raw_image_processor_matches_reference(tmp_path, family, patch, mea
     (tmp_path / filename).write_text(json.dumps(metadata))
     raw = QwenVLImageProcessor.from_checkpoint(tmp_path)
     images = _images()
+    if family == "qwen3_5":
+        images[-1] = torch.full((3, 65, 65), 37, dtype=torch.uint8)
     actual = raw(_PROMPT, images=images, add_special_tokens=False)
     expected = Qwen2VLImageProcessor(**processor)(images, return_tensors="pt")
     torch.testing.assert_close(actual["image_grid_thw"], expected["image_grid_thw"], atol=0, rtol=0)
     torch.testing.assert_close(actual["pixel_values"], expected["pixel_values"], atol=0, rtol=0)
+    if family == "qwen3_5":
+        assert actual["image_grid_thw"][-1].tolist() == [1, 4, 4]
     counts = [int(t * h * w) // 4 for t, h, w in expected["image_grid_thw"].tolist()]
     ids = tok.encode(
         "a<|vision_start|>" + "<|image_pad|>" * counts[0] + "<|vision_end|>b<|vision_start|>"

@@ -7,7 +7,7 @@ import math
 import torch
 
 
-def aligned_image_size(height, width, block, min_pixels, max_pixels):
+def aligned_image_size(height, width, block, min_pixels, max_pixels, *, multiply_downscale=False):
     if max(height, width) > 200 * min(height, width):
         raise ValueError("Image aspect ratio must be at most 200")
     dims = height, width
@@ -17,8 +17,15 @@ def aligned_image_size(height, width, block, min_pixels, max_pixels):
         scale = math.sqrt(min_pixels / (height * width))
         return tuple(math.ceil(dim * scale / block) * block for dim in dims)
     if area > max_pixels:
-        scale = math.sqrt(max_pixels / (height * width))
-        return tuple(max(1, math.floor(dim * scale / block)) * block for dim in dims)
+        if multiply_downscale:
+            scale = math.sqrt(max_pixels / (height * width))
+            scaled = tuple(dim * scale for dim in dims)
+        else:
+            # Qwen floors the result of division. Reciprocal multiplication can
+            # round to the other side of an exact patch boundary.
+            reduction = math.sqrt((height * width) / max_pixels)
+            scaled = tuple(dim / reduction for dim in dims)
+        return tuple(max(1, math.floor(dim / block)) * block for dim in scaled)
     return aligned
 
 
