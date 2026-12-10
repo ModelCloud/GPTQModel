@@ -614,6 +614,35 @@ Input features have shape `[1, num_mel_bins, 2 * max_source_positions]`. The enc
 
 For a decoder-only `WhisperForCausalLM` checkpoint, supply `input_ids` directly. To condition on already encoded audio, pass `encoder_outputs=(hidden_states,)` to each forward call or `processor_inputs={"encoder_outputs": (hidden_states,)}` once at dispatch submission. Each source has shape `[1, source_length, d_model]`. Omit the source for text-only generation. A dispatcher can interleave both kinds of request.
 
+## Prepare MiniCPM-o PCM audio
+
+`MiniCPMOWaveformProcessor` reads the acoustic metadata from a local MiniCPM-o 2.6 or 4.5 checkpoint. Pass floating-point mono PCM at unit amplitude or signed int16 PCM. Both published models use 16 kHz audio. A single tensor or flat list forms one prompt. For a batch, pass a list of recording lists and use an empty list for each prompt without audio. When adjacent recordings are fragments of the same input, give them the same `audio_parts` ID within that prompt.
+
+```python
+from gptqmodel_torch.minicpmo_audio import MiniCPMOWaveformProcessor
+
+processor = MiniCPMOWaveformProcessor.from_checkpoint("/path/to/packed-minicpmo")
+audio = processor([first_recording, second_recording], sampling_rate=16000)
+media_inputs = {**audio, "audio_bounds": audio_bounds}
+```
+
+The processor returns padded `audio_features` and one `audio_feature_lens` tensor per prompt. Pass these with the prompt's half-open `audio_bounds` to the standalone MiniCPM-o model or as `processor_inputs` at dispatch submission. Each segment contributes `((frames + 1) // 2) // audio_pool_step` text embeddings. Use pool step 2 for published 2.6 and 5 for published 4.5.
+
+| Step | Integrated PCM preparation | Standalone PCM preparation |
+| --- | --- | --- |
+| Acoustic features | Whisper feature extractor | Shared standalone Whisper waveform frontend |
+| Variable-length prompts | Split, trim, and pad in the MiniCPM-o processor | Split and trim each recording, then preserve frame lengths by prompt |
+
+```mermaid
+flowchart LR
+    A[Grouped mono PCM] --> B[Join consecutive parts and split into segments]
+    B --> C[Shared Whisper log-Mel frontend]
+    C --> D[Trim by frame mask and pad feature rows]
+    D --> E[Prepared audio with original prompt grouping]
+```
+
+[MiniCPM-o 2.6](https://huggingface.co/openbmb/MiniCPM-o-2_6/tree/cf0b69a6118cd3b2c90bb37f3f4366e2fba802ab) · [MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5/tree/fb09628e98b1f55d8d5b863e0eccfcdd11bff499)
+
 ## Decode text from prepared Voxtral audio
 
 Convert a local Voxtral Mini 3B or Small 24B checkpoint with `quantize_checkpoint` and load it with `load_checkpoint`. AWQ GEMM and GPTQ v2 pack the Llama text projections and keep the audio tower and projector dense. The 13 pinned shard headers contain 762 Mini tensors and 852 Small tensors. [Voxtral Mini 3B](https://huggingface.co/mistralai/Voxtral-Mini-3B-2507/tree/3060fe34b35ba5d44202ce9ff3c097642914f8f3) · [Voxtral Small 24B](https://huggingface.co/mistralai/Voxtral-Small-24B-2507/tree/da5b42409f279fdd92febee0511a6c32828569c1)
@@ -984,7 +1013,7 @@ The physical checkpoint inventory matched all 779 released tensor names and shap
 
 The standalone `minicpmo` route converts the dense releases to AWQ GEMM or GPTQ and runs checkpoint-backed Qwen text generation on CPU and CUDA. GPTQ calibration accepts prepared media. The published MiniCPM-o 2.6 GPTQ and int4 layouts use legacy GPTQ v1 with group sizes 128 and -1, respectively. [Pinned MiniCPM-o 2.6](https://huggingface.co/openbmb/MiniCPM-o-2_6/tree/cf0b69a6118cd3b2c90bb37f3f4366e2fba802ab) · [Pinned MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5/tree/fb09628e98b1f55d8d5b863e0eccfcdd11bff499) · [Pinned 2.6 GPTQ](https://huggingface.co/openbmb/MiniCPM-o-2_6-GPTQ/tree/ba795d708ba49abccab280c398adb9b81384608c) · [Pinned 2.6 int4](https://huggingface.co/openbmb/MiniCPM-o-2_6-int4/tree/0dac4ba024fef378b225a964d15a5a62d3394c47)
 
-Pass normalized image tiles or sampled video frames to `prepare_tiles`. It returns `pixel_values` and `tgt_sizes`. Supply `image_bound` with one list of half-open prompt spans per row. For audio, pass padded log-Mel `audio_features` with shape `[recordings, mel_bins, frames]`, original frame counts grouped by prompt in `audio_feature_lens`, and the token spans in `audio_bounds`. Use these inputs for direct decoding, GPTQ calibration, or `continuous_dispatch`. Text requests can reuse radix prefixes, while media requests use private prompt pages. Raw media preparation, speech output, and live duplex streaming use the integrated route. Conversion preserves the speech tensors at their source precision.
+Pass normalized image tiles or sampled video frames to `prepare_tiles`. It returns `pixel_values` and `tgt_sizes`. Supply `image_bound` with one list of half-open prompt spans per row. For audio, pass padded log-Mel `audio_features` with shape `[recordings, mel_bins, frames]`, original frame counts grouped by prompt in `audio_feature_lens`, and the token spans in `audio_bounds`. Use these inputs for direct decoding, GPTQ calibration, or `continuous_dispatch`. Text requests can reuse radix prefixes, while media requests use private prompt pages. The integrated route handles raw image and video preparation, speech output, and live duplex streaming. Conversion preserves the speech tensors at their source precision. [Prepare raw PCM audio](#prepare-minicpm-o-pcm-audio).
 
 | Operation | Previous standalone path | MiniCPM-o standalone path |
 | --- | --- | --- |
