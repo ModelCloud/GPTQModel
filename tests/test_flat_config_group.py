@@ -55,6 +55,10 @@ def test_gemma3n_altup_runtime_and_checkpoint_round_trip(tmp_path):
     assert old.to_dict() == modern.to_dict()
     assert modern.altup == feature
     assert feature.wire_fields.keys().isdisjoint(vars(modern))
+    combined = Gemma3nTextConfig(ple={"vocab": 128, "embed_dim": 8}, altup=feature)
+    assert combined.ple.vocab == 128 and combined.ple.embed_dim == 8
+    assert combined.altup == feature
+    assert combined.to_dict()["hidden_size_per_layer_input"] == 8
     modern.altup_active_idx = 2
     assert modern.altup.active_index == 2
     modern.save_pretrained(tmp_path)

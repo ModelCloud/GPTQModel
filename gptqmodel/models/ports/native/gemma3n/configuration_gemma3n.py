@@ -15,15 +15,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from collections.abc import Sequence
-from typing import Any, ClassVar
+from typing import Any
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.utils import auto_docstring
 
 from gptqmodel.utils.dependency import require_timm_version
-
 from gptqmodel_torch.gemma3n_altup_config import AltUpConfig
+from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
@@ -71,6 +70,9 @@ class Gemma3nTextConfig(GroupedConfigMixin, ModelingConfig):
     ```
     """
 
+    PleConfig = GemmaPleConfig
+    AltUpConfig = AltUpConfig
+    config_groups = {"ple": GemmaPleConfig, "altup": AltUpConfig}
     model_type = "gemma3n_text"
     base_model_tp_plan = {
         "layers.*.self_attn.q_proj": "colwise",
@@ -115,9 +117,6 @@ class Gemma3nTextConfig(GroupedConfigMixin, ModelingConfig):
     default_theta = {"global": 1_000_000.0, "local": 10_000.0}
     vocab_size_per_layer_input: int = 262_144
     hidden_size_per_layer_input: int = 256
-    AltUpConfig: ClassVar = AltUpConfig
-    config_groups = {"altup": AltUpConfig}
-
     altup_active_idx: int = 0
     altup_coef_clip: float = 120.0
     altup_correct_scale: bool = True

@@ -152,7 +152,7 @@ class Gemma4TextDecoderLayer(Gemma4UnifiedTextDecoderLayer):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         size = config.hidden_size
-        self.hidden_size_per_layer_input = config.hidden_size_per_layer_input
+        self.hidden_size_per_layer_input = config.ple.embed_dim
         if self.hidden_size_per_layer_input:
             self.act_fn = ACT2FN[config.hidden_activation]
             self.per_layer_input_gate = nn.Linear(size, self.hidden_size_per_layer_input, bias=False)
@@ -230,11 +230,11 @@ class Gemma4TextModel(Gemma4UnifiedTextModel, Gemma4PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        size = self.hidden_size_per_layer_input = config.hidden_size_per_layer_input
+        size = self.hidden_size_per_layer_input = config.ple.embed_dim
         if size:
             width = config.layers_hidden * size
             self.embed_tokens_per_layer = Gemma3TextScaledWordEmbedding(
-                config.vocab_size_per_layer_input, width, config.pad_token_id, math.sqrt(size)
+                config.ple.vocab, width, config.pad_token_id, math.sqrt(size)
             )
             self.per_layer_model_projection = nn.Linear(config.hidden_size, width, bias=False)
             self.per_layer_projection_norm = Gemma3nRMSNorm(size, config.rms_norm_eps)

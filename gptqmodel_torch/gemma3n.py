@@ -90,7 +90,7 @@ class StandaloneGemma3nText(StandaloneGemma4Text):
             layer.altup.router_input_scale = torch.tensor(1 / self.config["hidden_size"], device=device)
 
     def lookup_per_layer_inputs(self, ids):
-        valid = (ids >= 0) & (ids < self.config["vocab_size_per_layer_input"])
+        valid = (ids >= 0) & (ids < self.config["ple"].vocab)
         return super().lookup_per_layer_inputs(torch.where(valid, ids, 0))
 
     def run_layers(self, x, input_ids, rotations, masks, cache, *, per_layer_inputs=None):

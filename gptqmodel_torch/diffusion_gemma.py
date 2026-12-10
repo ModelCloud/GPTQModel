@@ -163,7 +163,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
             raise ValueError("DiffusionGemma requires tied text weights and causal text encoding")
         self.text_config = gemma4_decoder_config(
             {**text, "model_type": "diffusion_gemma_text", "attention_k_eq_v": True, "final_logit_softcapping": text.get("final_logit_softcapping", 30.0)},
-            "diffusion_gemma_text", None, final_full_attention=True, uses_per_layer_inputs=False,
+            "diffusion_gemma_text", None, final_full_attention=True,
         )
         self.config = {**config, "text_config": self.text_config, "tie_word_embeddings": True}
         settings = self.text_config

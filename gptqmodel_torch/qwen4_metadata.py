@@ -7,6 +7,7 @@ from typing import Any
 
 from .dimensions import checkpoint_dimensions
 from .model_config import _positive_float, _positive_int
+from .qwen4_ple_config import QWEN4_TEXT_TYPES, checkpoint_qwen4_ple
 from .qwen_config import QWEN_HEAD_DEFAULTS
 
 
@@ -75,7 +76,7 @@ def is_qwen4_35b_config(config: Any) -> bool:
 
     text = _text_config_of(config)
     if isinstance(text, dict):
-        text = checkpoint_dimensions(text)
+        text = checkpoint_qwen4_ple(checkpoint_dimensions(text))
     checks = {
         **QWEN4_35B_TEXT_CONFIG,
         **QWEN4_35B_INDEXER_CONFIG,
@@ -87,14 +88,7 @@ def is_qwen4_35b_config(config: Any) -> bool:
 
 
 _MOE_ARCHITECTURES = {"qwen4_exp_text": "Qwen4ExpForCausalLM", "qwen4_moe_text": "Qwen4MoeForCausalLM"}
-QWEN4_TEXT_TYPES = {
-    "qwen4": "qwen4_text",
-    "qwen4_dense": "qwen4_text",
-    "qwen4dense": "qwen4_text",
-    "qwen4_exp": "qwen4_exp_text",
-    "qwen4_moe": "qwen4_moe_text",
-    "qwen4moe": "qwen4_moe_text",
-}
+
 
 
 def qwen4_text_only(config):
@@ -148,25 +142,20 @@ def normalize_qwen4_text_config(config):
             raise ValueError("num_experts_per_tok exceeds num_experts")
         if not config.get("indexer_n_heads"):
             raise ValueError("Qwen4 routed text requires indexed attention")
-        if config.get("engram_bits") is not None:
+        if config["ple"].engram_bits is not None:
             raise ValueError("Expected floating-point Qwen4 PLE embeddings")
-        if config.get("ple_layer_ids"):
-            for key in (
-                "split_ngram_parts",
-                "ple_embed_dim",
-                "ngram_size",
-                "heads_per_ngram",
-                "make_ngram_vocab_size_divisible_by",
-                "ngram_vocab_size_base",
-                "ple_conv_kernel_size",
+        if config["ple"].layer_ids:
+            ple = config["ple"]
+            for name, value in (
+                ("split_parts", ple.split_parts), ("embed_dim", ple.embed_dim),
+                ("ngram_size", ple.ngram_size), ("heads_per_ngram", ple.heads_per_ngram),
+                ("vocab_multiple", ple.vocab_multiple), ("vocab_base", ple.vocab_base),
+                ("conv_kernel_size", ple.conv_kernel_size),
             ):
-                _positive_int(config.get(key), key)
-            if config["ngram_size"] < 2 or config["ple_embed_dim"] % (
-                (config["ngram_size"] - 1) * config["heads_per_ngram"]
-            ):
+                _positive_int(value, f"ple.{name}")
+            if ple.ngram_size < 2 or ple.embed_dim % ((ple.ngram_size - 1) * ple.heads_per_ngram):
                 raise ValueError("Invalid Qwen4 PLE embedding dimensions")
-        config.setdefault("seed", 1234)
-    elif config.get("experts") or config.get("ple_layer_ids"):
+    elif config.get("experts") or config["ple"].layer_ids:
         raise ValueError("Qwen4 dense text requires a dense feed-forward network without PLE")
     config.setdefault("hidden_act", "silu")
     if config["hidden_act"] != "silu" or config.get("output_gate_type") not in (None, "sigmoid", "silu"):
@@ -226,7 +215,7 @@ def normalize_qwen4_text_config(config):
         raise ValueError("Invalid Qwen4 indexed rotary dimension")
     sections = rope.get("mrope_section", [24, 20, 20])
     theta = _positive_float(rope.get("rope_theta", config.get("rope_theta", 10000)), "rope_theta")
-    ple_layers = config.get("ple_layer_ids") or []
+    ple_layers = config["ple"].layer_ids
     if any(
         type(i) is not int or not 1 <= i <= count or config["layer_types"][i - 1] != "linear_attention"
         for i in ple_layers
@@ -234,7 +223,6 @@ def normalize_qwen4_text_config(config):
         raise ValueError("Qwen4 PLE requires distinct one-based linear-attention layer indices")
 
     config["layer_types"] = ["indexed_attention" if kind == "full_attention" else kind for kind in config["layer_types"]]
-    config["ple_layer_ids"] = ple_layers
     config.setdefault("attention_bias", False)
     config.setdefault("norm_topk_prob", True)
     config.setdefault("tie_word_embeddings", False)

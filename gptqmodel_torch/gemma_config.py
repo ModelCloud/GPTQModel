@@ -53,8 +53,6 @@ def gemma3n_text_config(config):
         "hidden_activation": "gelu_pytorch_tanh",
         "rms_norm_eps": 1e-6,
         "tie_word_embeddings": True,
-        "hidden_size_per_layer_input": 256,
-        "vocab_size_per_layer_input": 262144,
         "kv_shared_layers": 15,
         "laurel_rank": 64,
         "final_logit_softcapping": 30.0,
@@ -155,7 +153,7 @@ def gemma_mlp_activation(config):
     return activation
 
 
-def gemma4_decoder_config(config, family, architecture, *, final_full_attention, uses_per_layer_inputs):
+def gemma4_decoder_config(config, family, architecture, *, final_full_attention):
     config = model_dimensions(config)
     if config.get("model_type") != family or config.get("architectures") not in (
         None,
@@ -196,8 +194,6 @@ def gemma4_decoder_config(config, family, architecture, *, final_full_attention,
         raise ValueError("Each shared Gemma 4 attention type requires a preceding KV producer")
     cfg["layer_types"] = schedule
     cfg["sliding_window"] = window
-    cfg["hidden_size_per_layer_input"] = cfg.get("hidden_size_per_layer_input", 256) if uses_per_layer_inputs else 0
-    cfg.setdefault("vocab_size_per_layer_input", 262144)
     rotary = cfg.get("rope_parameters") or {
         "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
         "full_attention": {"rope_type": "proportional", "partial_rotary_factor": 0.25, "rope_theta": 1000000.0},
