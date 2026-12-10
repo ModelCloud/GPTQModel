@@ -420,7 +420,7 @@
   "status": "verbatim"
  },
  "gemma4/configuration_gemma4.py": {
-  "sha256": "d4e164de24104bc72b56c1f813d22d2afd24dd1d60382f0075655f443844c30e",
+  "sha256": "4add447d253bcb210af93021987506fb74d9e059568d7dcbe7291af549fe4cac",
   "status": "patched"
  },
  "gemma4/feature_extraction_gemma4.py": {

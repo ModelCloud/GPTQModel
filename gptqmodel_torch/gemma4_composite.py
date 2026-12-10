@@ -9,6 +9,7 @@ from torch import nn
 
 from .gemma4 import StandaloneGemma4Text
 from .gemma4_media import AudioTowerLayers, Gemma4ClippableLinear, VisionTowerLayers
+from .gemma4_patch_config import VisionPatchConfig
 from .gemma4_unified import StandaloneGemma4Unified, _Projection
 from .gemma4_window_config import AudioWindowConfig
 
@@ -27,9 +28,7 @@ class _VisionTower(VisionTowerLayers, nn.Module):
                 "hidden_activation": "gelu_pytorch_tanh",
                 "rms_norm_eps": 1e-6,
                 "attention_dropout": 0.0,
-                "pooling_kernel_size": 3,
-                "patch_size": 16,
-                "position_embedding_size": 10240,
+                "patches": VisionPatchConfig(),
                 "use_clipped_linears": False,
                 "standardize": False,
                 **cfg,
