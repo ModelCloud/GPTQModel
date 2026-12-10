@@ -6,10 +6,12 @@ import json
 import pytest
 from huggingface_hub.errors import StrictDataclassFieldValidationError
 
+from gptqmodel.models.ports.native.bart.configuration_bart import BartConfig
 from gptqmodel.models.ports.native.gpt2.configuration_gpt2 import GPT2Config
 from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
 from gptqmodel.models.ports.native.llava.configuration_llava import LlavaConfig
 from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
+from gptqmodel.models.ports.native.voxtral.configuration_voxtral import VoxtralConfig
 
 
 def test_model_geometry_precedes_family_normalization_and_round_trips(tmp_path):
@@ -57,6 +59,8 @@ def test_nested_checkpoint_and_per_layer_names(tmp_path):
     assert wire["num_hidden_layers"] == 2 and wire["vocab_size"] == 96
     assert "layers_hidden" not in wire and "vocab" not in wire
     assert LlavaConfig.from_pretrained(tmp_path).text_config.layers_hidden == 2
+    assert LlavaConfig.from_pretrained(tmp_path, text_config={"layers_hidden": 3}).text_config.layers_hidden == 3
+    assert VoxtralConfig(text_config={"layers_hidden": 2, "vocab": 96}).text_config.layers_hidden == 2
 
     for field in ("vocab", "vocab_size"):
         config = Qwen2Config(layers_hidden=2, vocab=32)
@@ -65,3 +69,10 @@ def test_nested_checkpoint_and_per_layer_names(tmp_path):
             _ = config.vocab
         assert [part.vocab for part in config.per_layer_config] == [32, 64]
         assert config.to_dict()["per_layer_config"] == {"1": {"vocab_size": 64}}
+
+
+def test_flat_encoder_decoder_config_projects_its_own_layer_count():
+    config = BartConfig(encoder_layers=3, decoder_layers=2)
+    assert config.layers_hidden == config.get_text_config(encoder=True).layers_hidden == 3
+    assert config.get_text_config(decoder=True).layers_hidden == 2
+    assert config.to_dict()["encoder_layers"] == 3 and config.to_dict()["decoder_layers"] == 2

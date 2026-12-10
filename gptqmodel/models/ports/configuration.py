@@ -45,21 +45,36 @@ class ModelingConfig(PreTrainedConfig):
 
         @wraps(init)
         def init_with_model_fields(self, *args, **options):
-            for field in cls.sub_configs_defaults or ():
-                part = options.get(field)
-                if isinstance(part, PreTrainedConfig) and not isinstance(part, ModelingConfig):
-                    options[field] = part.to_dict()
-            for legacy, name in _MODEL_FIELDS.items():
-                if name in options:
-                    key = cls._checkpoint_fields[name]
-                    value = options.pop(name)
-                    for alias in {legacy, key}:
-                        if alias in options and options.pop(alias) != value:
-                            raise ValueError(f"Conflicting {name} and {alias} configuration values")
-                    options[cls._constructor_fields[name]] = value
+            cls._normalize_subconfigs(options)
+            cls._normalize_names(options, cls._constructor_fields)
             init(self, *args, **options)
 
         cls.__init__ = init_with_model_fields
+
+    @classmethod
+    def _normalize_names(cls, options, target_fields):
+        for legacy, name in _MODEL_FIELDS.items():
+            if name in options:
+                value = options.pop(name)
+                for alias in {legacy, cls._checkpoint_fields[name]}:
+                    if alias in options and options.pop(alias) != value:
+                        raise ValueError(f"Conflicting {name} and {alias} configuration values")
+                options[target_fields[name]] = value
+
+    @classmethod
+    def _normalize_subconfigs(cls, options):
+        for field, spec in (cls.sub_configs_defaults or {}).items():
+            part = options.get(field)
+            if isinstance(part, PreTrainedConfig) and not isinstance(part, ModelingConfig):
+                options[field] = part.to_dict()
+            elif isinstance(part, dict) and part.keys() & _MODEL_FIELDS.values():
+                child = spec.config_class
+                if not issubclass(child, PreTrainedConfig):
+                    child = spec.get_config_class(part.get("model_type", spec.model_type))
+                if issubclass(child, ModelingConfig):
+                    # Merge family defaults and loader overrides in the checkpoint's vocabulary.
+                    options[field] = part.copy()
+                    child._normalize_names(options[field], child._checkpoint_fields)
 
     def __setattr__(self, key, value):
         if key in self._checkpoint_fields:
@@ -68,17 +83,25 @@ class ModelingConfig(PreTrainedConfig):
         else:
             super().__setattr__(key, value)
 
+    def __delattr__(self, key):
+        # Framework encoder/decoder views remove a checkpoint field before renaming it.
+        target = self.attribute_map.get(key, key)
+        super().__delattr__(target if target in _MODEL_FIELDS.values() else key)
+
     @classmethod
     def from_dict(cls, config_dict, **kwargs):
         # Geometry overrides participate in family validation and schedule construction.
         config_dict = config_dict.copy()
+        cls._normalize_subconfigs(kwargs)
         for legacy, name in _MODEL_FIELDS.items():
             if name in kwargs:
                 key = cls._checkpoint_fields[name]
                 config_dict.pop(legacy, None)
                 config_dict.pop(name, None)
                 config_dict.pop(key, None)
-                config_dict[cls._constructor_fields[name]] = kwargs.pop(name)
+                override = {field: kwargs.pop(field) for field in {key, legacy, name} if field in kwargs}
+                cls._normalize_names(override, cls._constructor_fields)
+                config_dict.update(override)
         return super().from_dict(config_dict, **kwargs)
 
     @PreTrainedConfig.per_layer_config.setter
