@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen4 per-layer n-gram embeddings and their published checkpoint fields."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import ClassVar
 
 from .config_group import FlatConfigGroup
@@ -35,7 +35,7 @@ QWEN4_PLE_FIELDS = {
 @dataclass(frozen=True)
 class Qwen4PLEConfig(FlatConfigGroup):
     wire_fields: ClassVar = QWEN4_PLE_FIELDS
-    layer_ids: tuple[int, ...] = ()
+    layer_ids: list[int] = field(default_factory=list)
     embed_dim: int | None = None
     conv_kernel_size: int = 4
     ngram_size: int = 3
@@ -47,13 +47,13 @@ class Qwen4PLEConfig(FlatConfigGroup):
     engram_bits: int | None = None
 
     def __post_init__(self):
-        object.__setattr__(self, "layer_ids", tuple(self.layer_ids or ()))
+        object.__setattr__(self, "layer_ids", list(self.layer_ids or ()))
 
 
 def normalize_qwen4_ple(config, *, sort_layers=False):
     ple = Qwen4PLEConfig.from_config(config, "ple")
     if sort_layers:
-        ple = replace(ple, layer_ids=tuple(sorted(set(ple.layer_ids))))
+        ple = replace(ple, layer_ids=sorted(set(ple.layer_ids)))
     if ple.embed_dim is None and "hidden_size" in config:
         ple = replace(ple, embed_dim=config["hidden_size"])
     return {key: value for key, value in config.items() if key not in QWEN4_PLE_FIELDS} | {"ple": ple}
