@@ -17,6 +17,8 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.lfm_config import lfm3_layer_types
+
 from ...configuration import ModelingConfig
 from ..liquid_config import LiquidDecoderConfig
 
@@ -95,10 +97,7 @@ class Lfm3Config(LiquidDecoderConfig, ModelingConfig):
                 },
             }
         if self.layer_types is None:
-            self.layer_types = [
-                "full_attention" if i % 4 == 2 else "sliding_attention" if i % 4 == 0 and i > 0 else "conv"
-                for i in range(self.num_hidden_layers)
-            ]
+            self.layer_types = lfm3_layer_types(self.layers_hidden)
 
         super().__post_init__(**kwargs)
 
