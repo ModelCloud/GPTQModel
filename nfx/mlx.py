@@ -498,13 +498,21 @@ class MlxNF28Linear(nn.Module):
         )[0]
         return self._decoded
 
-    def __call__(self, x):
+    def __call__(self, x, *, gemv: bool = False):
+        """Project ``x`` through the decoded weight.
+
+        By default this calls MLX's fp32 GEMM on bit-exact decoded weights,
+        i.e. the same kernel as a dense fp32 layer, so NF28 is at parity with
+        native Metal fp32.  ``gemv=True`` selects the threadgroup GEMV, which
+        is faster for some single-row shapes and slower for others.
+        """
+
         weight = self.decode()
         if x.dtype != mx.float32:
             x = x.astype(mx.float32)
         rows = int(x.shape[0])
         if not _tf32_enabled():
-            if rows <= 8:
+            if gemv and rows <= 8:
                 bias = self.bias
                 if bias is None:
                     bias = mx.zeros((self.out_features,), dtype=mx.float32)
