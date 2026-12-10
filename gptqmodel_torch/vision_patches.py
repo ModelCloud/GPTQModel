@@ -7,6 +7,40 @@ import math
 import torch
 
 
+def aligned_image_size(height, width, block, min_pixels, max_pixels, *, multiply_downscale=False):
+    if max(height, width) > 200 * min(height, width):
+        raise ValueError("Image aspect ratio must be at most 200")
+    dims = height, width
+    aligned = tuple(round(dim / block) * block for dim in dims)
+    area = math.prod(aligned)
+    if area < min_pixels:
+        scale = math.sqrt(min_pixels / (height * width))
+        return tuple(math.ceil(dim * scale / block) * block for dim in dims)
+    if area > max_pixels:
+        if multiply_downscale:
+            scale = math.sqrt(max_pixels / (height * width))
+            scaled = tuple(dim * scale for dim in dims)
+        else:
+            # Qwen floors the result of division. Reciprocal multiplication can
+            # round to the other side of an exact patch boundary.
+            reduction = math.sqrt((height * width) / max_pixels)
+            scaled = tuple(dim / reduction for dim in dims)
+        return tuple(max(1, math.floor(dim / block)) * block for dim in scaled)
+    return aligned
+
+
+def frame_patch_rows(frames, patch, merge, *, temporal_repeat=1):
+    """Flatten spatial patches in merge-block order, repeating each still frame if needed."""
+    count, channels, height, width = frames.shape
+    if any(dim % (patch * merge) for dim in (height, width)):
+        raise ValueError("Frames must contain complete spatial merge blocks")
+    tiles = frames.unfold(2, patch, patch).unfold(3, patch, patch)
+    tiles = tiles.unflatten(2, (-1, merge)).unflatten(4, (-1, merge))
+    tiles = tiles.permute(0, 2, 4, 3, 5, 1, 6, 7)
+    tiles = tiles.unsqueeze(-3).expand(*tiles.shape[:-2], temporal_repeat, patch, patch)
+    return tiles.reshape(-1, channels * temporal_repeat * patch**2), (count, height // patch, width // patch)
+
+
 def patch_position_ids(mask, side):
     height = mask[:, :, 0].sum(-1).clamp_min(1)
     width = mask[:, 0, :].sum(-1).clamp_min(1)
