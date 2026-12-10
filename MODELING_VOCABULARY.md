@@ -3,10 +3,10 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Modeling vocabulary
 
-This is the shared vocabulary for model internals in `gptqmodel/models/ports`
-and `gptqmodel_torch`. It covers config fields, modules, tensor operands, and
-operations. Native and standalone implementations use the same term for the
-same concept.
+This is the normative vocabulary for model internals in
+`gptqmodel/models/ports` and `gptqmodel_torch`. It covers config fields,
+modules, parameters, tensor operands, and operations. Native and standalone
+implementations use one term for one concept.
 
 Use the canonical identifier when adding or editing modeling code. If a
 concept is missing, amend this file in the same PR that introduces it. Define
@@ -15,27 +15,161 @@ difference affects shapes, parameter ownership, cache behavior, or semantics.
 Search the existing implementations and reuse the shared operation when its
 contract fits.
 
-## Checkpoint and framework boundaries
+## Normative naming rules
 
-| Boundary | Rule |
+These rules apply to config consumed by modeling, registered modules,
+parameters, buffers, local variables that carry the same concept, and modeling
+operation names.
+
+- Use lowercase `snake_case`. Established short attention names `q`, `k`,
+  `v`, and `qkv` are canonical. Do not expand them into checkpoint spellings.
+- Name a module for the concept it owns. Register split attention projections
+  as `self.q`, `self.k`, and `self.v`. Register a fused projection as
+  `self.qkv`. Do not use `q_proj`, `proj_q`, `query_key_value`, or another
+  synonym as the runtime module name.
+- A parameter path is the registered module path plus its parameter leaf.
+  Runtime `q` therefore owns `q.weight`, not a second logical name such as
+  `q_proj.weight`.
+- Counts use the plural noun being counted. Use `layers_hidden`, `vocab`,
+  `attention_heads`, `key_value_heads`, `experts`, and `experts_per_token`.
+  Do not add `num_` to a count. Do not use `_size` for a cardinality.
+  `hidden_size` and `intermediate_size` describe widths rather than counts.
+- Use one name for one semantic quantity. If two quantities differ by scope,
+  layout, ownership, or execution, qualify the name rather than introducing a
+  synonym. Examples include `decoder_layers_hidden`, `swa_attention_heads`,
+  `expert_width`, and `value_head_dim`.
+- Use nouns for config fields, modules, parameters, and tensors. Use verbs for
+  operations, such as `project_qkv`, `split_heads`, `position_qk`,
+  `repeat_kv`, `update_kv`, `route`, and `project_logits`.
+- Use plural names for collections and singular names for one item.
+  `layers`, `experts`, and `position_ids` are collections. `layer`, `expert`,
+  and `position_id` identify one item.
+- Do not encode a metric unit in a count name. Put the unit in the field
+  definition, for example `sliding_window` counts tokens and `patch_size`
+  measures pixels.
+- Do not use `getattr`, `hasattr`, `config.get`, membership checks, or
+  alternate-key branches to discover model geometry in modeling code. Config
+  normalization must produce one explicit value, including explicit `None` or
+  `False` for a disabled feature.
+- Do not inspect checkpoint paths, legacy config keys, or framework aliases in
+  a model forward path. Those are boundary concerns.
+- A family-specific concept may use a family-qualified canonical term. It may
+  not reuse a shared term with different semantics.
+
+An alias is an ingress or egress spelling. It is not a second modeling term.
+An alias map must identify one canonical runtime target and must reject
+conflicting declarations.
+
+## Config and checkpoint boundaries
+
+Modeling starts after config normalization and ends before checkpoint
+serialization.
+
+| Stage | Owning code | Required behavior |
+| --- | --- | --- |
+| Config load | `gptqmodel_torch/dimensions.py`, `gptqmodel_torch/model_config.py`, typed `ModelingConfig` classes, and `FlatConfigGroup.from_config` | Translate published and legacy keys, resolve defaults, validate the complete group, and construct explicit runtime fields. |
+| Config save | `checkpoint_dimensions`, `ModelingConfig.to_dict`, and `FlatConfigGroup.to_checkpoint` | Emit the family's published schema while retaining omitted versus explicit-null behavior. |
+| Weight load | `gptqmodel/models/definitions`, `lazy_checkpoint_aliases`, `checkpoint_key_for_load`, and `gptqmodel.weight_loader.translate` | Resolve external tensor paths and layouts into the canonical runtime module tree. |
+| Weight save | `checkpoint_key_for_save`, conversion maps, and the checkpoint writer | Map canonical runtime paths to the selected published checkpoint schema. New GPT-QModel exports use canonical paths where the schema permits them. |
+| Framework integration | Model wrapper and public forward signature | Adapt required framework names such as `inputs_embeds`, `attention_mask`, `past_key_values`, and `hidden_states` before internal modeling. |
+
+The runtime tree has one spelling for each module. Compatibility tables may
+recognize multiple external spellings, but they must converge before model
+construction. Calibration, packing, quantization replacement, cache logic,
+and forward code consume only the canonical tree.
+
+Follow the [re-fusion contract](contracts/model/refusion.md) when a checkpoint
+container is split or rebuilt.
+
+### Config ingress and egress
+
+The following mappings are representative. A family may add more at its
+config boundary, but it must use the same canonical target when the semantics
+match.
+
+| Runtime field | External or legacy spellings |
 | --- | --- |
-| Config load | Resolve published keys, legacy aliases, defaults, and layout choices before constructing their modeling consumers. Use `model_dimensions` for standalone model dimensions and `ModelingConfig` for typed ports. Use the existing config-group machinery for structured runtime config and its wire mapping. |
-| Config save | Emit the model's published schema, including any supported distinction between omitted and explicitly null values. `checkpoint_dimensions` is the standalone dimension export boundary. |
-| Parameter load and save | Preserve tensor layout and the meaning of each stored weight, including fused layouts. Register each projection under its canonical runtime name and save that name in new checkpoints. Accept earlier names such as `q_proj.weight` and `query_key_value.weight` through the checkpoint loader. Calibration, packing, and replacement use the registered names. Follow the [re-fusion contract](contracts/model/refusion.md) when a container is split or rebuilt. |
-| Framework integration | Keep required names such as `inputs_embeds`, `attention_mask`, `past_key_values`, and `hidden_states` at the API boundary. Adapt them when handing off to internal methods. |
+| `layers_hidden` | `num_hidden_layers`, `num_layers`, `n_layer`, `n_layers`, and `depth` when the section is a physical layer stack |
+| `vocab` | `vocab_size`, `padded_vocab_size`, and family vocabulary-table row counts when they identify the same quantity |
+| `attention_heads` | `num_attention_heads`, `num_heads`, `n_head`, and `n_heads` |
+| `key_value_heads` | `num_key_value_heads`, `num_kv_heads`, and family-specific KV-head counts |
+| `experts` | `num_experts`, `n_routed_experts`, and `num_local_experts` when they identify the routed population |
+| `experts_per_token` | `num_experts_per_tok` and `num_experts_per_token` |
+| `shared_experts` | `num_shared_experts` and `n_shared_experts` |
+| `intermediate_size` | `ffn_hidden_size`, `encoder_ffn_dim`, and `decoder_ffn_dim` when they identify the feed-forward inner width |
+| `hidden_size` | `d_model`, `n_embd`, `n_embed`, and `embedding_dim` when they identify the residual width |
+| `text_config` | `language_config` and `llm_config` after tower normalization |
+| `rope_parameters` | `rope_scaling`, with `type` normalized to `rope_type` |
+| `dtype` | `torch_dtype` |
 
-Modeling consumes resolved config and uses direct field access. Keep checks
-for alternate key names and optional attribute presence in the config or
-checkpoint boundary. An explicit disabled value in a normalized config
-represents a valid feature state.
+When a published field is not a model dimension, keep its published name at
+the boundary and expose a typed runtime field only when modeling needs a
+stable concept. Do not hide an unresolved external spelling behind an
+attribute fallback.
+
+## Runtime config contract
+
+Modeling consumes resolved config and uses direct field access. An explicit
+disabled value in a normalized config represents a valid feature state.
+
+## Registered modules and parameters
+
+The canonical module leaf is also the exported runtime tensor segment. A
+boundary adapter may translate an external name, but the module registry and
+forward path use the canonical leaf.
+
+| Scope | Canonical runtime names | Rule |
+| --- | --- | --- |
+| Text tower | `text` in `node_path`, `model` in a standalone state-dict prefix | `.text` is logical tower identity. Registered tensor paths retain the framework hierarchy. |
+| Layer stack | `layers`, one `layer` logical segment per physical block | Use the zero-based physical index in `node_path`. |
+| Attention container | `self_attn` | Its logical node name is `attention`. |
+| Split attention projections | `q`, `k`, `v` | Each owns its own `weight` and optional `bias`. |
+| Fused attention projection | `qkv` | Stored row order belongs to the checkpoint mapping. |
+| Attention output | `out` | Use one output projection leaf inside the attention module. |
+| Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
+| Feed-forward projections | `gate`, `up`, `down` | Use `gate_up` for a fused gate/up module with a defined layout. |
+| Block norms | `input_layernorm`, `post_attention_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. |
+| Token embedding | `token_embedding` | The operation name is `embed`. The framework hook remains `get_input_embeddings`. |
+| Position embedding | `position_embedding`, `rotary_embeddings` | Use the first for a learned position table and the second for rotary tables. |
+| Output head | `lm_head` | A task-specific classifier uses a qualified head name. |
+| Routing | `router`, `experts`, `shared_experts` | A routed expert population and a shared population are separate concepts. |
+| Vision patch encoder | `patch_embedding` | Use `patch_grid` for grid geometry. |
+| State-space block | `mixer`, `conv`, `dt_proj`, `state` | Qualify the state when more than one recurrence exists. |
+| Quantized linear parameters | `weight`, `bias`, `qweight`, `qzeros`, `scales`, `g_idx` | Parameter leaves describe storage, not a second module identity. |
+
+### Tensor ingress mappings
+
+These are common compatibility spellings. Apply them only when the external
+tensor has the same role and layout. A different role needs a distinct
+canonical term.
+
+| Canonical runtime path | Common external paths |
+| --- | --- |
+| `q.weight` | `q_proj.weight`, `query.weight`, `wq.weight`, `q_lin.weight`, `linear_q.weight`, `to_q.weight` |
+| `k.weight` | `k_proj.weight`, `key.weight`, `wk.weight`, `k_lin.weight`, `linear_k.weight`, `to_k.weight` |
+| `v.weight` | `v_proj.weight`, `value.weight`, `wv.weight`, `v_lin.weight`, `linear_v.weight`, `to_v.weight` |
+| `qkv.weight` | `qkv_proj.weight`, `query_key_value.weight`, `wqkv.weight`, `c_attn.weight`, and `in_proj.weight` when the projection is one fused QKV block |
+| `out.weight` | `o_proj.weight`, `out_proj.weight`, `wo.weight`, `out_lin.weight`, and `to_out.weight` inside attention |
+| `gate.weight`, `up.weight`, `down.weight` | `gate_proj`, `up_proj`, and `down_proj`, or `w1`, `w3`, and `w2` when the family uses SwiGLU semantics |
+| `gate_up.weight` | `gate_up_proj.weight` and equivalent fused gate/up paths with a declared layout |
+| `token_embedding.weight` | `embed_tokens.weight`, `word_embeddings.weight`, `wte.weight`, `tok_embeddings.weight`, and `embedding.weight` when they identify the token table |
+| `input_layernorm.weight` | `ln_1.weight`, `norm1.weight`, and `layer_norm1.weight` when they normalize block input |
+| `post_attention_layernorm.weight` | `post_layernorm.weight`, `norm2.weight`, and `layer_norm2.weight` when they normalize the attention/MLP boundary |
+| `final_layernorm.weight` | `ln_f.weight`, `norm_f.weight`, and `final_layer_norm.weight` |
+
+Alias matching belongs in the checkpoint loader. Modeling code must not try
+several spellings or inspect whether a module exists.
 
 ## Module identity
 
 Give each module a `node_name` and a root-relative `node_path` when assembling
 the model tree. The name is the registered leaf, such as `q` or `qkv`.
-The path starts with a dot. Use `.` for the model root and `.text` for its text
-tower. Use `layer` followed by the zero-based physical index for the layer
-stack. For example, the first text layer's query projection has
+The path starts with a dot. Use `.` for the model root and `.text` for the
+language-model tower in a composite model. The `text` segment matches the
+normalized `text_config` and names the text modality alongside `vision` and
+`audio`. Use `lang` only for a human language or locale, such as a tokenizer's
+`lang_code`. Use `layer` followed by the zero-based physical index for the
+layer stack. For example, the first text layer's query projection has
 `node_name="q"` and `node_path=".text.layer.0.attention.q"`.
 
 Keep the identity on the module. Build it once from the assembled tree and
@@ -43,6 +177,10 @@ retain it during replacement at the same slot, including when packing
 replaces a linear. Treat the identity as runtime metadata. Tensor keys still
 follow the registered module hierarchy, e.g.
 `model.layers.0.self_attn.q.weight`.
+
+The registered hierarchy and the logical path serve different consumers.
+`node_path` is stable across model families and quantization replacement.
+State-dict paths remain the actual registered hierarchy.
 
 ## Common dimensions
 
@@ -53,13 +191,53 @@ follow the registered module hierarchy, e.g.
 | `vocabulary.embedding_rows`, `vocabulary.output_rows`, `vocabulary.visible_tokens` | Token embedding rows, physical LM head rows, and visible token logits when these dimensions differ. |
 | `hidden_size` | Width of the residual stream. |
 | `intermediate_size` | Inner width of the feed-forward block. `ffn_width` is the resolved Liquid feed-forward width. |
+| `expert_width`, `shared_expert_width` | Inner widths of routed and shared expert feed-forward blocks. |
 | `attention_heads`, `key_value_heads` | Query head count and the number of KV heads before repetition. |
 | `head_dim`, `value_head_dim` | Channels per query/key head and the separate value-head dimension when it can differ. |
+| `experts`, `experts_per_token`, `shared_experts` | Routed expert population, selected experts per token, and the separate shared population. |
+| `max_positions` | Maximum position count for a table or cache. Use a qualified form when several tables have different limits. |
 | `batch`, `length` | Batch size and sequence length in a scope with one sequence. Qualify lengths when multiple sequences are present. |
 
 Use the established geometry field when it already identifies the quantity.
 For new count fields, name what is counted without a `num_` prefix. Preserve
 an explicit dimension or axis when it distinguishes two quantities.
+
+## Structured config groups
+
+Flat checkpoint fields that describe one feature belong in one typed runtime
+group. The group is the modeling interface. Its wire mapping is the only place
+that knows the family's external field names.
+
+| Runtime group | Members |
+| --- | --- |
+| `vocabulary` | `embedding_rows`, `output_rows`, `visible_tokens` |
+| `latent_projection` | `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, `query_rank` |
+| `sliding_attention` | `attention_heads`, `key_value_heads`, `head_dim` |
+| `expert_selection` | `groups`, `selected_groups`, `experts_per_token`, `normalize_weights`, `scale` |
+| `delta_net` | `key_heads`, `value_heads`, `key_head_dim`, `value_head_dim`, `conv_kernel_dim` |
+| `mixer` | Mixer-specific `expand`, `state_size`, `conv_kernel`, `time_step_rank`, `conv_bias`, `projection_bias`, `heads`, `groups`, and `chunk_size` |
+| `ple` | Family-specific per-layer embedding geometry, including `layer_ids`, `embed_dim`, `conv_kernel_size`, `ngram_size`, `heads_per_ngram`, `vocab_base`, `vocab_multiple`, `seed`, `split_parts`, and `engram_bits` |
+| `engram` | `layer_ids`, `table_rows`, `max_ngram_size`, `vocab`, `heads`, `head_dim`, `pad_token_id`, `compressed_vocab` |
+| `ngram_embedding` | `order`, `splits`, `vocab_ratio`, `force_prime`, `embedding_dim`, `fusion`, `tensor_parallel`, `compressed_tokenizer`, `skip_input`, `layer_ids`, `all_layers`, `downproject_dim` |
+| `dspark` | `target_layer_ids`, `block_size`, `noise_token_id`, `markov_rank`, `routed_experts`, `experts_per_token` |
+| `candidate_selection` | `source_layer_id`, `topk_blocks`, `block_size` |
+| `indexer` | `heads`, `key_value_heads`, `head_dim`, `budget`, `compress_ratio` |
+| `loop` | `start`, `end`, `passes` |
+| `altup` | `inputs`, `active_index`, `coefficient_clip`, `correct_scale` |
+| `conformer_attention` | `heads`, `chunk_size`, `context_left`, `context_right`, `logit_cap` |
+| `subsampling_conv` | `channels`, `norm_eps`, `kernels`, `strides` |
+| `patches` | `edge`, `pooling_kernel`, `positions` |
+| `patch_embedding` | `embedding_dim`, `positions` |
+| `patch_grid` | `patch_edge`, `merge_edge`, `frames_per_patch`, `max_image_edge` |
+| `attention_window` | Window geometry used by vision or audio attention |
+| `audio_window`, `streaming_audio_window` | Audio chunk and streaming-cache window geometry |
+| `relative_position` | `buckets`, `max_distance` |
+| `axial_position`, `local_chunks`, `lsh_chunks`, `lsh_hash` | Reformer position, locality, and hashing geometry |
+
+Add a member to the existing group when its shape, ownership, and semantics
+match. Add a new group when the feature owns a different algorithm or
+checkpoint schema. Do not add another flat runtime field merely to preserve an
+external spelling.
 
 ## Attention and position
 
@@ -77,8 +255,9 @@ an explicit dimension or axis when it distinguishes two quantities.
 | `indexer`, `candidate_selection` | An auxiliary operator that selects attention positions or groups, and the DeepSeek V4.1 policy for reusing selected blocks. |
 
 Register `self.q`, `self.k`, and `self.v` directly for split projections.
-Register `self.qkv` for a fused projection. The registered module is the
-single owner of its parameters and yields the path written on export.
+Register `self.qkv` for a fused projection and `self.out` for the attention
+output projection. The registered module is the single owner of its parameters
+and yields the path written on export.
 
 ```python
 def project_qkv(self, hidden):
@@ -98,6 +277,7 @@ def project_qkv(self, hidden):
 | `router`, `experts`, `shared_experts`, `experts_per_token` | The routing operation or module, the routed and shared expert populations, and the number of selected experts per token. |
 | `expert_selection` | Settings that control grouped routing. The shared config uses `groups`, `selected_groups`, `experts_per_token`, `normalize_weights`, and `scale`. |
 | `ple`, `engram`, `ngram_embedding` | Per-layer embeddings, DeepSeek Engram hashing and embeddings, and Nanbeige n-gram embeddings. Keep each embedding algorithm's geometry under its feature group. |
+| `route`, `expert_output` | Select routed experts and combine their output. Keep routing weights separate from normalized attention weights. |
 
 ## Cache, recurrence, and decoding
 
@@ -110,6 +290,7 @@ def project_qkv(self, hidden):
 | `mixer`, `delta_net`, `recurrent_attention` | State-space mixer settings, shared gated DeltaNet settings, and Raon recurrent-attention settings. The recurrence determines the state layout. |
 | `prefill`, `decode` | Process a prompt to establish cache state, and continue from the state as new tokens arrive. |
 | `loop`, `dspark` | Inkling's physical repeated-layer interval and DeepSeek V4.1's draft settings. |
+| `logits_to_keep` | Number of final token logits requested by the framework. Use it directly in the output-head path. |
 
 ## Vision, audio, and nested towers
 
@@ -121,6 +302,8 @@ def project_qkv(self, hidden):
 | `attention_window`, `audio_window`, `streaming_audio_window` | Window geometry for a particular encoder or streaming cache. Give each field a defined unit at the owning config boundary. |
 | `subsampling_conv`, `conformer_attention` | Gemma 3n audio subsampling convolution and Conformer attention settings. |
 | `speech_tokens` | Token IDs for the talker's codec prompt and stopping rules. |
+| `modality_projector` | A learned projection between a non-text tower and the text tower. Qualify source and target when a model has more than one. |
+| `image_token_id`, `video_token_id`, `audio_token_id` | Modality placeholder IDs in the token sequence. Use `vision_start_token_id` and `vision_end_token_id` for delimiters. |
 
 ## Review and amendments
 
@@ -130,6 +313,11 @@ def project_qkv(self, hidden):
 - Verify terms against the actual operator and its callers. When an
   amendment renames an existing concept, update affected consumers with
   the amendment.
+- Reject a modeling patch that adds an alias branch, alternate config
+  spelling, or `getattr`-style optional field lookup. Move the resolution to
+  the owning config or checkpoint boundary.
+- Verify that every registered projection uses its canonical leaf and that
+  replacement modules retain both `node_name` and `node_path`.
 - For a migration across a checkpoint or framework boundary, verify the
   public loader, module inventory, and save/reload under the existing
   schema. Review packed and cached paths when affected.
