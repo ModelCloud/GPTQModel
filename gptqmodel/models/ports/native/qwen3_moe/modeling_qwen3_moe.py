@@ -113,6 +113,11 @@ class Qwen3MoeTopKRouter(nn.Module):
         self.hidden_dim = config.hidden_size
         self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim))
 
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
     def forward(self, hidden_states):
         logits = nn.functional.linear(hidden_states.reshape(-1, self.hidden_dim), self.weight)
         weights, indices = softmax_expert_topk(logits, self.top_k, self.norm_topk_prob)

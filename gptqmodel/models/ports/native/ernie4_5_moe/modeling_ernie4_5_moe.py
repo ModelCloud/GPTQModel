@@ -95,6 +95,11 @@ class Ernie4_5_MoeSparseMoeBlock(nn.Module):
         width = config.moe_num_shared_experts * config.moe_intermediate_size
         self.shared_experts = Ernie4_5_MoeMLP(config, width) if width else None
 
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
     def forward(self, hidden_states):
         flat = hidden_states.reshape(-1, self.hidden_dim)
         _, weights, indices = self.router(flat)

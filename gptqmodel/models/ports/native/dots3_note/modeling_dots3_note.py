@@ -214,6 +214,11 @@ class Dots3NoteTextModel(Dots3NotePreTrainedModel, mla.DeepseekV3Model):
     @merge_with_config_defaults
     @capture_outputs
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
     def forward(
         self,
         input_ids=None,

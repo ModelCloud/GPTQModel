@@ -29,6 +29,11 @@ class Lfm2MoeExperts(nn.Module):
         self.num_experts = c.experts
         self.weight_on_input = False
 
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
     def forward(self, x, indices, weights):
         out = torch.zeros_like(x)
         for i in range(self.down.shape[0]):

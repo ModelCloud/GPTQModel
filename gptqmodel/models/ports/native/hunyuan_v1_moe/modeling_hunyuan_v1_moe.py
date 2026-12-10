@@ -57,6 +57,11 @@ class HunYuanMoEV1Gate(nn.Module):
         self.wg = nn.Linear(config.hidden_size, config.experts, bias=False, dtype=torch.float32)
         self.top_k = config.moe_topk[layer_idx] if isinstance(config.moe_topk, list) else config.moe_topk
 
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
     def forward(self, x):
         return hunyuan_route(self.wg, x, self.top_k)
 
