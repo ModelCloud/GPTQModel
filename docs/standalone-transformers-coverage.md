@@ -345,6 +345,14 @@ Pass the same prepared media fields to `processor_inputs` for continuous dispatc
 
 Conversion preserves `model.time_series.*`, `mtp.*`, and `time_series_forecaster.*` at their original names and dtypes. Time-series inputs, the 397B numeric forecasting head, and MTP speculative decoding remain outside the causal text and visual route.
 
+## Decode Mage-VL text, images and video
+
+The `mage_vl` route accepts prepared media and uses the released Qwen3 decoder's one-dimensional text positions. `quantize_checkpoint` supports weight-only AWQ GEMM and GPTQ v2, plus activation-calibrated GPTQ v2 for text and prepared media. It packs 252 language projections and keeps the vision tower and patch merger in floating point. The two published model shards contain 696 tensors. The tensor name and shape SHA-256 is `a3479df8cd696075b9d1b24efeaf20cb569c0770f46425b4170c9debca7c9533`. [Pinned Mage-VL release](https://huggingface.co/microsoft/Mage-VL/tree/d88b153285f1633a61b2f693c59c8576693af185)
+
+Pass the native processor's flat `pixel_values`, `image_grid_thw`, and per-patch `patch_positions` to the model or in `processor_inputs` for continuous dispatch. Native video uses the same image fields with frame patches in prompt order. The direct video form uses `pixel_values_videos`, `video_grid_thw`, `patch_positions`, and video placeholders. The vision tower attends independently within each temporal window. Media requests use private KV pages, and text-only requests can reuse radix prefixes.
+
+GPTQ calibration accepts unpadded token IDs and mappings with those prepared media tensors. Conversion copies the processor and tokenizer assets and the optional `streammind_gate.safetensors` file. Raw media preparation, neural-codec processing, and StreamMind gate execution are outside this standalone route.
+
 ## Decode original InternVL chat checkpoints
 
 Use the `internvl_chat` route for the OpenGVLab `InternVLChatModel` checkpoint layout.

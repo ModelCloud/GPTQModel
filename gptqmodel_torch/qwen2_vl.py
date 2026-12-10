@@ -97,7 +97,7 @@ class StandaloneQwenVLText(_Text):
         raise NotImplementedError("Headless Qwen2-VL returns features. Token generation requires a trained LM head.")
 
 
-def _vision_grid(grid, merge, device, *, patch_count=None):
+def _vision_grid_sizes(grid, merge, *, patch_count=None):
     if grid is None or grid.ndim != 2 or grid.size(1) != 3 or not grid.size(0):
         raise ValueError("Vision grid must have shape [media, 3]")
     sizes = grid.tolist()
@@ -105,7 +105,11 @@ def _vision_grid(grid, merge, device, *, patch_count=None):
         raise ValueError("Vision grids must contain complete spatial merge blocks")
     if patch_count is not None and sum(t * h * w for t, h, w in sizes) != patch_count:
         raise ValueError("Vision grid volume must match the number of patches")
-    for t, h, w in sizes:
+    return sizes
+
+
+def _vision_grid(grid, merge, device, *, patch_count=None):
+    for t, h, w in _vision_grid_sizes(grid, merge, patch_count=patch_count):
         yield t, h, w, _patch_coordinates(h, w, merge, device)
 
 
@@ -226,6 +230,17 @@ class _Block(nn.Module):
         return x + self.mlp(self.norm2(x))
 
 
+class _VisionPatchMerger(nn.Module):
+    def __init__(self, norm, merged_width, out_width):
+        super().__init__()
+        self.ln_q = norm
+        self.mlp = nn.Sequential(nn.Linear(merged_width, merged_width), nn.GELU(), nn.Linear(merged_width, out_width))
+
+    def forward(self, x):
+        x = self.ln_q(x).reshape(-1, self.mlp[0].in_features)
+        return self.mlp(x)
+
+
 class _Vision(nn.Module):
     def __init__(self, config, windowed, *, kv_heads=None, split_qkv=False):
         super().__init__()
@@ -248,11 +263,9 @@ class _Vision(nn.Module):
         self.blocks = nn.ModuleList(
             _Block(config, width, windowed, kv_heads, split_qkv=split_qkv) for _ in range(config["depth"])
         )
-        self.merger = nn.Module()
-        self.merger.ln_q = (_RMSNorm if windowed else nn.LayerNorm)(width, eps=1e-6)
-        merged = width * self.merge**2
+        norm = (_RMSNorm if windowed else nn.LayerNorm)(width, eps=1e-6)
         out = config["out_hidden_size"] if windowed else config["hidden_size"]
-        self.merger.mlp = nn.Sequential(nn.Linear(merged, merged), nn.GELU(), nn.Linear(merged, out))
+        self.merger = _VisionPatchMerger(norm, width * self.merge**2, out)
 
     def forward(self, pixels, grid):
         proj = self.patch_embed.proj
@@ -289,7 +302,7 @@ class _Vision(nn.Module):
         tables = _vision_rotary(coords, self.head_dim, self.theta)
         for idx, block in enumerate(self.blocks):
             x = block(x, tables, windows if self.window and idx not in self.full else lengths)
-        pooled = self.merger.mlp(self.merger.ln_q(x).reshape(-1, self.merger.mlp[0].in_features))
+        pooled = self.merger(x)
         return pooled[torch.argsort(order, stable=True)] if self.window else pooled
 
 
