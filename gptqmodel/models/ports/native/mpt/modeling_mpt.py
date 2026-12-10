@@ -45,8 +45,8 @@ class MptPreTrainedModel(NativePreTrainedModel):
 class MptModel(MptPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.wte = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.blocks = nn.ModuleList(MptBlock(config, index) for index in range(config.num_hidden_layers))
+        self.wte = nn.Embedding(config.vocab, config.hidden_size)
+        self.blocks = nn.ModuleList(MptBlock(config, index) for index in range(config.layers_hidden))
         self.norm_f = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon, bias=False)
         self.gradient_checkpointing = False
         self.post_init()
@@ -96,8 +96,8 @@ class MptForCausalLM(TransformerCausalLMForward, MptPreTrainedModel, GenerationM
     def __init__(self, config):
         super().__init__(config)
         self.transformer = MptModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
 

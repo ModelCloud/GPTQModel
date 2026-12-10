@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 from transformers import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 
 
-class LlavaOnevision15VisionConfig(PreTrainedConfig):
+class LlavaOnevision15VisionConfig(ModelingConfig):
     model_type = "llava_onevision1_5_vision"
-    attribute_map = {"num_attention_heads": "num_heads"}
+    attribute_map = {"num_attention_heads": "num_heads", "num_hidden_layers": "depth"}
     depth: int = 24
     hidden_size: int = 1024
     intermediate_size: int = 4096
@@ -28,7 +29,7 @@ class LlavaOnevision15VisionConfig(PreTrainedConfig):
         super().__post_init__(**kwargs)
 
 
-class LlavaOnevision15Config(PreTrainedConfig):
+class LlavaOnevision15Config(ModelingConfig):
     model_type = "llava_onevision1_5"
     sub_configs_defaults = {"vision_config": LlavaOnevision15VisionConfig, "text_config": Qwen3Config}
     vision_config: dict | PreTrainedConfig | None = None

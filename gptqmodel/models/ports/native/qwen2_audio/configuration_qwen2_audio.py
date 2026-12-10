@@ -18,13 +18,14 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
 
 @auto_docstring(checkpoint="Qwen/Qwen2-Audio-7B")
 @strict
-class Qwen2AudioEncoderConfig(PreTrainedConfig):
+class Qwen2AudioEncoderConfig(ModelingConfig):
     r"""
     max_source_positions (`int`, *optional*, defaults to 1500):
         The maximum sequence length of log-mel filter-bank features that this model might ever be used with.
@@ -69,7 +70,7 @@ class Qwen2AudioEncoderConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2-Audio-7B")
 @strict
-class Qwen2AudioConfig(PreTrainedConfig):
+class Qwen2AudioConfig(ModelingConfig):
     r"""
     Example:
 

@@ -90,8 +90,8 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(self.layer_class(config, layer) for layer in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(self.layer_class(config, layer) for layer in range(config.layers_hidden))
         self.has_sliding_layers = any(layer.self_attn.layer_type == "sliding_attention" for layer in self.layers)
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)
@@ -358,7 +358,7 @@ class ConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.composite_class(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_image_features(self, pixel_values, image_grid_thw=None, **kwargs):

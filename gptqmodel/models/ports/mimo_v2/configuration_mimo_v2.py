@@ -17,8 +17,9 @@
 
 from copy import deepcopy
 
-from transformers.configuration_utils import PretrainedConfig
 from transformers.utils import logging
+
+from ..configuration import ModelingConfig
 
 
 logger = logging.get_logger(__name__)
@@ -71,7 +72,15 @@ def _speech_channels(value, count):
     return [int(value)] * count
 
 
-class MiMoV2Config(PretrainedConfig):
+class MiMoVisionConfig(dict):
+    """The vision encoder's checkpoint mapping, also exposed to the processor."""
+
+    @property
+    def layers_hidden(self):
+        return self["depth"]
+
+
+class MiMoV2Config(ModelingConfig):
 
     model_type = "mimo_v2"
     keys_to_ignore_at_inference = ["cache"]
@@ -229,8 +238,13 @@ class MiMoV2Config(PretrainedConfig):
             raise ValueError("moe_layer_freq length must match num_hidden_layers")
         self.moe_layer_freq = moe_layer_freq
 
-        self.vision_config = vision = _to_plain_dict(vision_config)
+        self.vision_config = vision = MiMoVisionConfig(_to_plain_dict(vision_config))
         if vision:
+            if "layers_hidden" in vision:
+                count = vision.pop("layers_hidden")
+                if "depth" in vision and vision["depth"] != count:
+                    raise ValueError("Conflicting MiMo vision depth and layers_hidden")
+                vision["depth"] = count
             vision.setdefault("num_key_value_heads", vision["num_heads"])
             vision.setdefault("qk_channels", 64)
             vision.setdefault("spatial_merge_size", 2)

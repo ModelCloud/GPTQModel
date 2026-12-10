@@ -3,17 +3,18 @@
 """xLSTM Large from the stabilized matrix-memory recurrence."""
 
 from torch import nn
-from transformers import GenerationMixin, PreTrainedConfig
+from transformers import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 
 from gptqmodel_torch.xlstm_blocks import FeedForward as FeedForward
 from gptqmodel_torch.xlstm_blocks import MatrixMemory as MatrixMemory
 from gptqmodel_torch.xlstm_blocks import Norm, soft_cap, xLSTMBlock
 
+from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 
 
-class xLSTMConfig(PreTrainedConfig):
+class xLSTMConfig(ModelingConfig):
     model_type = "xlstm"
     vocab_size: int = 50304
     hidden_size: int = 4096
@@ -43,7 +44,8 @@ class xLSTMConfig(PreTrainedConfig):
 
     def __post_init__(self, **kwargs):
         self.embedding_dim = self.hidden_size if self.embedding_dim is None else self.embedding_dim
-        self.num_blocks = self.num_hidden_layers if self.num_blocks is None else self.num_blocks
+        self.num_blocks = self.layers_hidden if self.num_blocks is None else self.num_blocks
+        self.layers_hidden = self.num_blocks
         super().__post_init__(**kwargs)
 
 
@@ -67,8 +69,8 @@ class xLSTMModel(NativePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embeddings = nn.Embedding(config.vocab_size, config.embedding_dim)
-        self.blocks = nn.ModuleList(xLSTMBlock(config) for _ in range(config.num_blocks))
+        self.embeddings = nn.Embedding(config.vocab, config.embedding_dim)
+        self.blocks = nn.ModuleList(xLSTMBlock(config) for _ in range(config.layers_hidden))
         self.out_norm = Norm(config.embedding_dim, config) if config.add_out_norm else nn.Identity()
         self.post_init()
 
@@ -99,7 +101,7 @@ class xLSTMForCausalLM(NativePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.backbone = xLSTMModel(config)
-        self.lm_head = nn.Linear(config.embedding_dim, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.embedding_dim, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -109,5 +111,5 @@ class xLSTMForCausalLM(NativePreTrainedModel, GenerationMixin):
         out = self.backbone(input_ids, inputs_embeds=inputs_embeds, cache=cache, use_cache=use_cache, **kwargs)
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = soft_cap(self.lm_head(out.last_hidden_state[:, indices]).float(), self.config.output_logit_soft_cap)
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size) if labels is not None else None
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab) if labels is not None else None
         return CausalLMOutputWithPast(logits=logits, loss=loss, cache=out.cache)

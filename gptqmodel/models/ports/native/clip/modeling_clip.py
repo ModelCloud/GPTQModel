@@ -95,7 +95,7 @@ class CLIPVisionEmbeddings(nn.Module):
 class CLIPTextEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.token_embedding = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.position_embedding = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.register_buffer("position_ids", torch.arange(config.max_position_embeddings)[None], persistent=False)
 
@@ -178,7 +178,7 @@ class CLIPEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.layers = nn.ModuleList(CLIPEncoderLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(CLIPEncoderLayer(config) for _ in range(config.layers_hidden))
 
     def forward(self, inputs_embeds, attention_mask=None, **kwargs):
         hidden = inputs_embeds
@@ -213,7 +213,7 @@ class CLIPPreTrainedModel(NativePreTrainedModel):
                 init.normal_(table.weight, std=module.config.initializer_range * factor)
         elif isinstance(module, (CLIPAttention, CLIPMLP)):
             config = module.config
-            residual_std = (2 * config.num_hidden_layers * config.hidden_size) ** -0.5 * factor
+            residual_std = (2 * config.layers_hidden * config.hidden_size) ** -0.5 * factor
             if isinstance(module, CLIPAttention):
                 for linear in (module.q_proj, module.k_proj, module.v_proj):
                     init.normal_(linear.weight, std=residual_std)

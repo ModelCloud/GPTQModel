@@ -9,7 +9,6 @@ from typing import List, Optional, Tuple
 
 import torch
 from torch import nn
-from transformers import PreTrainedModel
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.utils import logging
@@ -17,6 +16,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 from .configuration import ZDTaichu5_0_Config
 
@@ -40,7 +40,7 @@ class RMSNorm(nn.Module):
         return rms_norm_with_float32_gain(x, self.weight.float(), self.eps)
 
 
-class ZDTaichu5_0_ForConditionalGeneration(PreTrainedModel, GenerationMixin):
+class ZDTaichu5_0_ForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     config_class = ZDTaichu5_0_Config
     main_input_name = "input_ids"
     _supports_sdpa = True

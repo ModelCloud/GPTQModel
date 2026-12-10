@@ -3,8 +3,10 @@
 
 from transformers import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 
-class Molmo3TextConfig(PreTrainedConfig):
+
+class Molmo3TextConfig(ModelingConfig):
     model_type = "molmo3_text"
     base_config_key = "text_config"
 
@@ -28,7 +30,7 @@ class Molmo3TextConfig(PreTrainedConfig):
         super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)
 
 
-class Molmo3VisionConfig(PreTrainedConfig):
+class Molmo3VisionConfig(ModelingConfig):
     model_type = "molmo3_vision"
     base_config_key = "vision_config"
 
@@ -51,7 +53,7 @@ class Molmo3VisionConfig(PreTrainedConfig):
         super().__init__(**kwargs)
 
 
-class Molmo3AdapterConfig(PreTrainedConfig):
+class Molmo3AdapterConfig(ModelingConfig):
     model_type = "molmo3_adapter"
     base_config_key = "adapter_config"
 
@@ -70,7 +72,7 @@ class Molmo3AdapterConfig(PreTrainedConfig):
         super().__init__(**kwargs)
 
 
-class Molmo3Config(PreTrainedConfig):
+class Molmo3Config(ModelingConfig):
     model_type = "molmo3"
     attribute_map = {"image_token_id": "image_patch_id", "video_token_id": "image_patch_id"}
     sub_configs = {"text_config": Molmo3TextConfig, "vision_config": Molmo3VisionConfig, "adapter_config": Molmo3AdapterConfig}

@@ -19,12 +19,13 @@
 # Adapted for Transformers 5 by ModelCloud.ai, 2026. See NOTICE.
 """LLaDA2 MoE model configuration"""
 
-from transformers.configuration_utils import PreTrainedConfig
 
 from gptqmodel_torch.llada_sampling import LLADA_VERSIONS
 
+from ..configuration import ModelingConfig
 
-class LLaDA2MoeConfig(PreTrainedConfig):
+
+class LLaDA2MoeConfig(ModelingConfig):
     model_type = "llada2_moe"
 
     def __init__(

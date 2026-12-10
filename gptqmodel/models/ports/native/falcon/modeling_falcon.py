@@ -184,8 +184,8 @@ class FalconPreTrainedModel(NativePreTrainedModel):
 class FalconModel(FalconPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.word_embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.h = nn.ModuleList(FalconDecoderLayer(config, index) for index in range(config.num_hidden_layers))
+        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size)
+        self.h = nn.ModuleList(FalconDecoderLayer(config, index) for index in range(config.layers_hidden))
         self.ln_f = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.rotary_emb = FalconRotaryEmbedding(config) if not config.alibi else None
         self.gradient_checkpointing = False
@@ -250,8 +250,8 @@ class FalconForCausalLM(TransformerCausalLMForward, FalconPreTrainedModel, Gener
     def __init__(self, config):
         super().__init__(config)
         self.transformer = FalconModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
 

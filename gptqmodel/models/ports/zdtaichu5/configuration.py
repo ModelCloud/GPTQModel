@@ -5,13 +5,12 @@
 
 from copy import deepcopy
 
-from transformers import PreTrainedConfig
-
+from ..configuration import ModelingConfig
 from ..native.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 from .cradio_config import RADIOConfig
 
 
-class ZDTaichu5_0_Config(PreTrainedConfig):
+class ZDTaichu5_0_Config(ModelingConfig):
     model_type = "zdtaichu5_0"
     sub_configs = {"llm_config": Qwen3_5TextConfig, "vision_config": RADIOConfig}
 

@@ -111,7 +111,7 @@ class Gemma3nTextAttention(nn.Module):
         self.scaling = 1.0
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        first_shared = config.num_hidden_layers - config.num_kv_shared_layers
+        first_shared = config.layers_hidden - config.num_kv_shared_layers
         self.is_kv_shared_layer = layer_idx >= first_shared
         self.store_full_length_kv = (
             not self.is_kv_shared_layer and self.layer_type not in config.layer_types[layer_idx + 1 : first_shared]
@@ -242,12 +242,12 @@ class Gemma3nTextModel(Gemma3nPreTrainedModel):
         size = self.hidden_size = config.hidden_size
         small = self.hidden_size_per_layer_input = config.hidden_size_per_layer_input
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.embed_tokens = Gemma3TextScaledWordEmbedding(config.vocab_size, size, self.padding_idx, math.sqrt(size))
-        self.layers = nn.ModuleList(Gemma3nTextDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.vocab_size = config.vocab
+        self.embed_tokens = Gemma3TextScaledWordEmbedding(config.vocab, size, self.padding_idx, math.sqrt(size))
+        self.layers = nn.ModuleList(Gemma3nTextDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Gemma3nRMSNorm(size, config.rms_norm_eps)
         self.rotary_emb = Gemma3RotaryEmbedding(config)
-        width = config.num_hidden_layers * small
+        width = config.layers_hidden * small
         self.embed_tokens_per_layer = Gemma3TextScaledWordEmbedding(
             config.vocab_size_per_layer_input, width, self.padding_idx, math.sqrt(small)
         )
@@ -341,8 +341,8 @@ class Gemma3nForCausalLM(Gemma3nPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Gemma3nTextModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     forward = Gemma3ForCausalLM.forward
@@ -371,7 +371,7 @@ class Gemma3nModel(MediaInputs, Gemma3nPreTrainedModel):
         self.audio_tower = Gemma3nAudioEncoder(config.audio_config)
         self.embed_vision = Gemma3nMultimodalEmbedder(config.vision_config, config.text_config)
         self.embed_audio = Gemma3nMultimodalEmbedder(config.audio_config, config.text_config)
-        self.vocab_size = config.text_config.vocab_size
+        self.vocab_size = config.text_config.vocab
         self.vocab_size_per_layer_input = config.text_config.vocab_size_per_layer_input
         self.post_init()
 
@@ -426,7 +426,7 @@ class Gemma3nForConditionalGeneration(Gemma3nPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Gemma3nModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_image_features(self, pixel_values, **kwargs):

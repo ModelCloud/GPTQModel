@@ -74,9 +74,15 @@ def _select_draft_tokens(logits, missing, scheduled, threshold, temperature):
 class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
     family = "nemotron_labs_diffusion"
     auxiliary_files = ("linear_spec_lora/adapter_config.json", "linear_spec_lora/adapter_model.safetensors")
+    diffusion_processor_inputs = frozenset()
+    seed_causal_blocks = True
+    count_block_commits = True
+    truncate_at_eos = True
 
     def __init__(self, config):
-        if config.get("sliding_window") is not None or config.get("vision_config") is not None:
+        if config.get("sliding_window") is not None or (
+            config.get("vision_config") is not None and not self.diffusion_processor_inputs
+        ):
             raise ValueError("Nemotron-Labs Diffusion requires the full-attention text checkpoint")
         self.default_diffusion = config.get("dlm_paradigm", "bidirectional") != "autoregressive"
         self.block_size = _positive_int(config.get("block_size", 32), "block_size")
@@ -114,6 +120,10 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
     def _new_cache(self, batch, page_size):
         return _History(batch, _positive_int(page_size, "page_size"), self.config["num_hidden_layers"])
 
+    @staticmethod
+    def _bidirectional_mask(values, key_length):
+        return torch.ones((1, 1, 1, key_length), device=values.device, dtype=torch.bool)
+
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None, cache=None, use_cache=False,
         *, inputs_embeds=None, diffusion_lm=None, use_causal_mask=False,
@@ -130,7 +140,7 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
         prefix = history.get_seq_length() if history is not None else 0
         width = values.size(1)
         if attention_mask is None and not causal:
-            attention_mask = torch.ones((1, 1, 1, prefix + width), device=values.device, dtype=torch.bool)
+            attention_mask = self._bidirectional_mask(values, prefix + width)
         elif attention_mask is not None:
             if attention_mask.ndim == 2 and not causal:
                 if attention_mask.shape != (values.size(0), prefix + width):
@@ -172,23 +182,32 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
     def _thinking_rows(generated, end_token):
         return ~(generated == end_token).any(-1)
 
-    def _prefill(self, prompt, history, causal_context, diffusion, prefix_index, prompt_key):
-        key = causal_context, prompt_key
+    def _prefill(self, prompt, history, diffusion, capture_logits, prefix_index, prompt_key, processor_inputs):
+        if processor_inputs:
+            prefix_index = None
+        key = diffusion, capture_logits, prompt_key
         if prefix_index is not None:
-            matched, seed_logits = prefix_index.restore(key, history)
+            matched, last_logits = prefix_index.restore(key, history)
             if matched:
-                return seed_logits
-        logits = self(prompt, cache=history, use_cache=True, diffusion_lm=diffusion and not causal_context).logits
-        seed_logits = logits[:, -1] if causal_context else None
+                return last_logits
+        logits = self(prompt, cache=history, use_cache=True, diffusion_lm=diffusion, **processor_inputs).logits
+        last_logits = logits[:, -1] if capture_logits else None
         if prefix_index is not None:
-            prefix_index.publish(key, history, seed_logits)
-        return seed_logits
+            prefix_index.publish(key, history, last_logits)
+        return last_logits
+
+    def _processor_inputs(self, pixel_values, image_sizes):
+        if pixel_values is None and image_sizes is None:
+            return {}
+        if not self.diffusion_processor_inputs or pixel_values is None or image_sizes is None:
+            raise ValueError("Prepared vision input requires the VLM checkpoint, pixel_values and image_sizes")
+        return {"pixel_values": pixel_values, "image_sizes": image_sizes}
 
     def _generate_blocks(
         self, prompt_ids=None, max_new_tokens=128, block_length=32, threshold=None, causal_context=True,
         temperature=0.0, eos_token_id=None, max_thinking_tokens=None, end_think_token_id=None,
         *, input_ids=None, inputs=None, attention_mask=None, page_size=16, eos_token_ids=None,
-        prefix_index=None, prompt_key=None,
+        prefix_index=None, prompt_key=None, pixel_values=None, image_sizes=None, steps=None, shift_logits=False,
     ):
         supplied = [item for item in (prompt_ids, input_ids, inputs) if item is not None]
         if len(supplied) != 1:
@@ -199,13 +218,25 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
         terminal_ids = torch.as_tensor(eos, dtype=prompt.dtype, device=prompt.device)
         if max_new_tokens % _positive_int(block_length, "block_length"):
             raise ValueError("max_new_tokens must be divisible by block_length")
+        if steps is None:
+            passes_per_block = block_length
+        else:
+            count = max_new_tokens // block_length
+            passes_per_block, remainder = divmod(_positive_int(steps, "steps"), count)
+            if remainder:
+                raise ValueError("steps must be divisible by the number of generated blocks")
         if attention_mask is not None and (attention_mask.shape != prompt.shape or not attention_mask.bool().all()):
             raise ValueError("Diffusion generation requires unpadded prompts")
         history = self._new_cache(prompt.size(0), page_size)
         diffuse = causal_context or self.default_diffusion
-        seed_logits = self._prefill(prompt, history, causal_context, diffuse, prefix_index, prompt_key)
-        seed = _next_id(seed_logits, temperature) if causal_context else None
-        del seed_logits
+        sample_seed = causal_context and self.seed_causal_blocks
+        media = self._processor_inputs(pixel_values, image_sizes)
+        last_logits = self._prefill(
+            prompt, history, diffuse and not causal_context, sample_seed or shift_logits, prefix_index, prompt_key, media,
+        )
+        seed = _next_id(last_logits, temperature) if sample_seed else None
+        context_logits = last_logits.clone() if shift_logits else None
+        del last_logits
         output = prompt.new_empty(prompt.size(0), max_new_tokens)
         nfe = 0
         yield None
@@ -219,12 +250,14 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
                 block[rows, max(0, max_thinking_tokens - start)] = end_think_token_id
             masked = block == self.mask_token_id
             total = masked.sum(-1)
-            floor, extra = total.div(block_length, rounding_mode="floor"), total.remainder(block_length)
-            for step in range(block_length):
+            floor, extra = total.div(passes_per_block, rounding_mode="floor"), total.remainder(passes_per_block)
+            for step in range(passes_per_block):
                 missing = block == self.mask_token_id
                 if not missing.any():
                     break
                 logits = self(block, cache=history, diffusion_lm=diffuse).logits
+                if shift_logits:
+                    logits = torch.cat((context_logits[:, None], logits[:, :-1]), dim=1)
                 proposed, accepted = _select_draft_tokens(logits, missing, floor + (step < extra), threshold, temperature)
                 block[accepted] = proposed[accepted]
                 nfe += 1
@@ -235,26 +268,32 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
                     if (terminal.any(-1) & ~((block == self.mask_token_id) & before).any(-1)).any():
                         break
             logits = self(block, cache=history, use_cache=True, diffusion_lm=diffuse and not causal_context).logits
-            nfe += 1
-            if causal_context:
+            nfe += self.count_block_commits
+            if sample_seed:
                 seed = _next_id(logits[:, -1], temperature)
+            if shift_logits:
+                context_logits = logits[:, -1].clone()
             yield block
             if eos:
                 visible = output[:, : start + block_length]
                 terminal = torch.isin(visible, terminal_ids)
                 if terminal.any(-1).all():
-                    length = terminal.long().argmax(-1).max().item() + 1
-                    return torch.cat((prompt, output[:, :length]), -1), nfe
+                    if self.truncate_at_eos:
+                        length = terminal.long().argmax(-1).max().item() + 1
+                        visible = visible[:, :length]
+                    return torch.cat((prompt, visible), -1), nfe
         return torch.cat((prompt, output), -1), nfe
 
     @torch.inference_mode()
     def generate(self, prompt_ids=None, max_new_tokens=128, block_length=32, threshold=None, causal_context=True,
                  temperature=0.0, eos_token_id=None, max_thinking_tokens=None, end_think_token_id=None, *,
-                 input_ids=None, inputs=None, attention_mask=None, pad_token_id=None, page_size=16):
+                 input_ids=None, inputs=None, attention_mask=None, pad_token_id=None, page_size=16,
+                 pixel_values=None, image_sizes=None, steps=None, shift_logits=False):
         sampler = self._generate_blocks(
             prompt_ids, max_new_tokens, block_length, threshold, causal_context, temperature, eos_token_id,
             max_thinking_tokens, end_think_token_id, input_ids=input_ids, inputs=inputs,
-            attention_mask=attention_mask, page_size=page_size,
+            attention_mask=attention_mask, page_size=page_size, pixel_values=pixel_values, image_sizes=image_sizes,
+            steps=steps, shift_logits=shift_logits,
         )
         while True:
             try:
@@ -264,13 +303,15 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
 
     @torch.inference_mode()
     def ar_generate(self, prompt_ids, max_new_tokens=128, temperature=0.0, eos_token_id=None,
-                    max_thinking_tokens=None, end_think_token_id=None, *, page_size=16):
+                    max_thinking_tokens=None, end_think_token_id=None, *, page_size=16, pixel_values=None, image_sizes=None):
         eos = self._decode_options(prompt_ids, max_new_tokens, temperature, eos_token_id)
         history = self._new_cache(prompt_ids.size(0), page_size)
         result = prompt_ids.new_empty(prompt_ids.size(0), max_new_tokens)
         current = prompt_ids
+        media = self._processor_inputs(pixel_values, image_sizes)
         for step in range(max_new_tokens):
-            logits = self(current, use_cache=True, cache=history, diffusion_lm=False).logits
+            logits = self(current, use_cache=True, cache=history, diffusion_lm=False, **media).logits
+            media = {}
             current = _next_id(logits[:, -1], temperature)
             if end_think_token_id is not None and max_thinking_tokens is not None and step >= max_thinking_tokens:
                 current[self._thinking_rows(result[:, :step], end_think_token_id)] = end_think_token_id

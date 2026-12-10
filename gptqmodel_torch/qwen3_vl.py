@@ -156,6 +156,8 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
     family = "qwen3_vl"
     family_aliases = ()
     text_type_aliases = ()
+    vision_type_aliases = ()
+    architecture_aliases = ()
     architecture = "Qwen3VLForConditionalGeneration"
     text_class = _Text
     text_type = "qwen3"
@@ -169,10 +171,9 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
 
     def __init__(self, config):
         nn.Module.__init__(self)
+        architectures = ([name] for name in (self.architecture, *self.architecture_aliases))
         if config.get("model_type") not in (self.family, *self.family_aliases) or config.get("architectures") not in (
-            None,
-            [],
-            [self.architecture],
+            None, [], *architectures,
         ):
             raise ValueError(f"Expected {self.architecture}")
         self.config = dict(config)
@@ -190,7 +191,9 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         }
         vision = dict(config.get("vision_config") or {})
         text_types = (None, self.family + "_text", *self.text_type_aliases)
-        vision_types = (None, self.family + "_vision", self.family if self.vision_uses_family_type else None)
+        vision_types = (None, self.family + "_vision", *self.vision_type_aliases)
+        if self.vision_uses_family_type:
+            vision_types += (self.family,)
         if text.get("model_type") not in text_types or vision.get("model_type") not in vision_types:
             raise ValueError("Unexpected Qwen3-VL text or vision architecture")
         text.pop("architectures", None)
@@ -221,7 +224,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         decoder = self._attach_decoder(text, self.text_class)
         self.text_config = decoder.config
 
-    def normalize_checkpoint_index(self, index):
+    def normalize_checkpoint_index(self, index, *, expert_fp8_block=None):
         index = super().normalize_checkpoint_index(index)
         if self.expert_count_key is None:
             return index
@@ -232,7 +235,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             config["hidden_size"],
             config["moe_intermediate_size"],
             self.family,
-            layers="model.language_model.layers",
+            layers="model.language_model.layers", fp8_block=expert_fp8_block,
         )
 
     def _visual_features(self, pixels, grid):
@@ -345,6 +348,9 @@ class StandaloneInternS2Preview(StandaloneQwen35VLMoe):
     auxiliary_tensor_prefixes = (
         *StandaloneQwen35VLMoe.auxiliary_tensor_prefixes, "model.time_series.", "time_series_forecaster.",
     )
+
+    def normalize_block_fp8_checkpoint_index(self, index, block):
+        return self.normalize_checkpoint_index(index, expert_fp8_block=block)
 
     def _positions(self, ids, types, mask, image_grid, video_grid, seconds):
         # The released processor's optional token types identify image slots only.

@@ -103,7 +103,7 @@ class Qwen3OmniMoeCode2WavTransformerModel(Qwen2Model, Qwen3OmniMoePreTrainedMod
     def __init__(self, config):
         Qwen2PreTrainedModel.__init__(self, config)
         self.layers = nn.ModuleList(
-            Qwen3OmniMoeCode2WavTransformerLayer(config, i) for i in range(config.num_hidden_layers)
+            Qwen3OmniMoeCode2WavTransformerLayer(config, i) for i in range(config.layers_hidden)
         )
         self.norm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen2RotaryEmbedding(config)

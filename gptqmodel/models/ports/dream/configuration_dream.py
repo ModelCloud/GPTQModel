@@ -15,14 +15,15 @@
 # limitations under the License.
 """Dream model configuration"""
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import logging
+
+from ..configuration import ModelingConfig
 
 
 logger = logging.get_logger(__name__)
 
 
-class DreamConfig(PreTrainedConfig):
+class DreamConfig(ModelingConfig):
     model_type = "Dream"
     keys_to_ignore_at_inference = ["cache"]
 

@@ -186,8 +186,11 @@ def test_glm_moe_dsa_tiny_model_matches_definition():
     assert hasattr(expert0, "down_proj")
 
 
-def test_glm_moe_dsa_binds_exact_router_recovery_ranking():
+@pytest.mark.parametrize("schedule", [None, ["sparse", "dense", "dense", "sparse"]])
+def test_glm_moe_dsa_binds_exact_router_recovery_ranking(schedule):
     config = _tiny_glm_moe_dsa_config()
+    if schedule is not None:
+        config = GlmMoeDsaConfig.from_dict({**config.to_dict(), "mlp_layer_types": schedule})
     model = GlmMoeDsaForCausalLM(config).eval()
     model_def = GlmMoeDsaQModel.__new__(GlmMoeDsaQModel)
     assert model_def.after_model_load(model) is model

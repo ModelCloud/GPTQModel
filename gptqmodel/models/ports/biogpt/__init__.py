@@ -4,7 +4,6 @@
 import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -14,12 +13,13 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..configuration import ModelingConfig
 from ..native.bart.modeling_bart import BartScaledWordEmbedding
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.opt.modeling_opt import OPTAttention, OPTPreTrainedModel
 
 
-class BioGptConfig(PreTrainedConfig):
+class BioGptConfig(ModelingConfig):
     model_type = "biogpt"
     vocab_size: int = 42384
     hidden_size: int = 1024
@@ -73,9 +73,9 @@ class BioGptModel(OPTPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         scale = config.hidden_size**0.5 if config.scale_embedding else 1.0
-        self.embed_tokens = BartScaledWordEmbedding(config.vocab_size, config.hidden_size, config.pad_token_id, scale)
+        self.embed_tokens = BartScaledWordEmbedding(config.vocab, config.hidden_size, config.pad_token_id, scale)
         self.embed_positions = nn.Embedding(config.max_position_embeddings + 2, config.hidden_size)
-        self.layers = nn.ModuleList(BioGptDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(BioGptDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.layer_norm = nn.LayerNorm(config.hidden_size)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
         self.gradient_checkpointing = False
@@ -113,7 +113,7 @@ class BioGptForCausalLM(OPTPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.biogpt = BioGptModel(config)
-        self.output_projection = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.output_projection = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @property

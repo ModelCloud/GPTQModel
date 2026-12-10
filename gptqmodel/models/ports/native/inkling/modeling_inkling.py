@@ -242,9 +242,9 @@ class InklingTextModel(InklingPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.embed_tokens = InklingNormedEmbedding(
-            config.vocab_size, config.hidden_size, config.pad_token_id, config.rms_norm_eps
+            config.vocab, config.hidden_size, config.pad_token_id, config.rms_norm_eps
         )
-        self.layers = nn.ModuleList(InklingDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(InklingDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = InklingRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.gradient_checkpointing = False
         self.post_init()
@@ -318,7 +318,7 @@ class InklingVisionModel(InklingPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.encoder_layers = inkling_image_layers(
-            config.text_hidden_size, config.num_channels, config.temporal_patch_size, config.patch_size, config.n_layers,
+            config.text_hidden_size, config.num_channels, config.temporal_patch_size, config.patch_size, config.layers_hidden,
         )
         self.final_norm = InklingRMSNorm(config.text_hidden_size, config.rms_norm_eps)
         self.post_init()
@@ -417,7 +417,7 @@ class InklingForCausalLM(InklingPreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.model = self.model_class(config)
         text_cfg = config.get_text_config()
-        self.vocab_size = text_cfg.unpadded_vocab_size or text_cfg.vocab_size
+        self.vocab_size = text_cfg.unpadded_vocab_size or text_cfg.vocab
         self.lm_head = nn.Linear(text_cfg.hidden_size, self.vocab_size, bias=False)
         self.post_init()
 

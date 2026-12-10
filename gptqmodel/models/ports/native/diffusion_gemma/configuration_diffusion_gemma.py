@@ -23,6 +23,7 @@ from transformers.utils import auto_docstring, logging
 
 from gptqmodel_torch.diffusion_gemma_config import self_conditioning_width
 
+from ...configuration import ModelingConfig
 from ..auto import (
     AutoConfig,
     SubConfigSpec,  # package-local registry
@@ -42,7 +43,7 @@ def self_conditioning_size(config):
 
 @auto_docstring(checkpoint="google/diffusiongemma-26B-A4B-it")
 @strict
-class DiffusionGemmaTextConfig(PreTrainedConfig):
+class DiffusionGemmaTextConfig(ModelingConfig):
     r"""
     use_bidirectional_attention (`str`, *optional*):
         Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
@@ -167,7 +168,7 @@ class DiffusionGemmaTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/diffusiongemma-26B-A4B-it")
 @strict
-class DiffusionGemmaConfig(PreTrainedConfig):
+class DiffusionGemmaConfig(ModelingConfig):
     r"""
     boi_token_id (`int`, *optional*, defaults to 255999):
         The begin-of-image token index to wrap the image prompt.

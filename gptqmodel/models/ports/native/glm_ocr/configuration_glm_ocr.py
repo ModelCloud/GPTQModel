@@ -19,13 +19,14 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="zai-org/GLM-OCR")
 @strict
-class GlmOcrVisionConfig(AxialVisionConfig, PreTrainedConfig):
+class GlmOcrVisionConfig(AxialVisionConfig, ModelingConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 4096):
         The output hidden size of the vision model.
@@ -70,7 +71,7 @@ class GlmOcrVisionConfig(AxialVisionConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="zai-org/GLM-OCR")
 @strict
-class GlmOcrTextConfig(InferredHeadDim, PreTrainedConfig):
+class GlmOcrTextConfig(InferredHeadDim, ModelingConfig):
     r"""
     Example:
 
@@ -133,7 +134,7 @@ class GlmOcrTextConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="zai-org/GLM-OCR")
 @strict
-class GlmOcrConfig(PreTrainedConfig):
+class GlmOcrConfig(ModelingConfig):
     r"""
     image_start_token_id (`int`, *optional*, defaults to 59256):
         The image start token index to encode the start of image.

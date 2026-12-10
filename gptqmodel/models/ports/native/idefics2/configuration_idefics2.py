@@ -18,6 +18,7 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring, logging
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
@@ -27,7 +28,7 @@ logger = logging.get_logger(__name__)
 
 @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
 @strict
-class Idefics2VisionConfig(PreTrainedConfig):
+class Idefics2VisionConfig(ModelingConfig):
     r"""
     Example:
 
@@ -63,7 +64,7 @@ class Idefics2VisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
 @strict
-class Idefics2PerceiverConfig(PreTrainedConfig):
+class Idefics2PerceiverConfig(ModelingConfig):
     r"""
     resampler_n_latents (`int`, *optional*, defaults to 64):
         Number of latent embeddings to resample ("compress") the input sequence to (usually < 128).
@@ -99,7 +100,7 @@ class Idefics2PerceiverConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
 @strict
-class Idefics2Config(PreTrainedConfig):
+class Idefics2Config(ModelingConfig):
     r"""
     perceiver_config (`IdeficsPerceiverConfig` or `dict`, *optional*):
         Custom perceiver config or dict

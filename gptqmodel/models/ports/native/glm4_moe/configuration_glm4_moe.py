@@ -14,10 +14,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 from ..mlp_schedule import DensePrefixMLPConfig
@@ -25,7 +25,7 @@ from ..mlp_schedule import DensePrefixMLPConfig
 
 @auto_docstring(checkpoint="zai-org/GLM-4.5")
 @strict
-class Glm4MoeConfig(DensePrefixMLPConfig, InferredHeadDim, PreTrainedConfig):
+class Glm4MoeConfig(DensePrefixMLPConfig, InferredHeadDim, ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.

@@ -222,7 +222,7 @@ class RadioPreTrainedModel(NativePreTrainedModel):
 class RadioEncoder(RadioPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.layer = nn.ModuleList(RadioLayer(config) for _ in range(config.num_hidden_layers))
+        self.layer = nn.ModuleList(RadioLayer(config) for _ in range(config.layers_hidden))
         self.post_init()
 
     @merge_with_config_defaults

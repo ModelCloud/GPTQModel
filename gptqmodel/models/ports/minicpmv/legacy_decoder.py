@@ -21,7 +21,7 @@ from ..native.llama.modeling_llama import LlamaDecoderLayer, LlamaForCausalLM, L
 class MiniCPMDecoderLayer(LlamaDecoderLayer):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
-        self.gain = config.scale_depth / math.sqrt(config.num_hidden_layers)
+        self.gain = config.scale_depth / math.sqrt(config.layers_hidden)
 
     def forward(self, hidden_states, **kwargs):
         attn, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
@@ -32,7 +32,7 @@ class MiniCPMDecoderLayer(LlamaDecoderLayer):
 class MiniCPMModel(LlamaModel):
     def __init__(self, config):
         super().__init__(config)
-        self.layers = nn.ModuleList([MiniCPMDecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.layers = nn.ModuleList([MiniCPMDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.post_init()
 
     def forward(self, input_ids=None, inputs_embeds=None, **kwargs):
@@ -59,6 +59,6 @@ class MiniCPMForCausalLM(LlamaForCausalLM):
         logits = self.lm_head(hidden[:, indices] / (self.config.hidden_size / self.config.dim_model_base)).float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         return CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values,
                                       hidden_states=outputs.hidden_states, attentions=outputs.attentions)

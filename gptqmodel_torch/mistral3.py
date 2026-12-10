@@ -53,6 +53,11 @@ class _PixtralVision(nn.Module):
         self.transformer = nn.Module()
         self.transformer.layers = nn.ModuleList(_PixtralBlock(config) for _ in range(config.num_hidden_layers))
 
+    def initialize_runtime_buffers(self, device):
+        with torch.device(device):
+            self.rotary_emb.inv_freq = self.rotary_emb.frequencies()
+            self.rotary_emb.original_inv_freq = self.rotary_emb.inv_freq.clone()
+
     def forward(self, pixels, sizes, layer):
         patches = self.patch_conv(pixels.to(self.patch_conv.weight))
         depth = len(self.transformer.layers)
@@ -74,6 +79,33 @@ class _PixtralVision(nn.Module):
         return torch.cat(outputs)
 
 
+def _build_pixtral(config, text):
+    vision = dict(config["vision_config"])
+    if vision.get("model_type", "pixtral") != "pixtral":
+        raise ValueError("Expected a Pixtral vision configuration")
+    vision.setdefault("num_channels", 3)
+    vision.setdefault("hidden_act", "gelu")
+    vision["head_dim"] = vision["hidden_size"] // vision["num_attention_heads"]
+    vision.setdefault("rope_parameters", {"rope_theta": vision.get("rope_theta", 10000.0)})
+    args = SimpleNamespace(
+        vision_config=SimpleNamespace(**vision),
+        text_config=SimpleNamespace(**text),
+        spatial_merge_size=config.get("spatial_merge_size", 2),
+        vision_feature_layer=config.get("vision_feature_layer", -1),
+        projector_hidden_act=config.get("projector_hidden_act", "gelu"),
+        multimodal_projector_bias=config.get("multimodal_projector_bias", False),
+    )
+    return _PixtralVision(args.vision_config), Mistral3MultiModalProjector(args)
+
+
+def _pixtral_image_features(vision, projector, pixel_values, sizes, layer):
+    if isinstance(layer, (tuple, list)) and len(layer) == 1:
+        layer = layer[0]
+    if not isinstance(layer, int):
+        raise ValueError("Pixtral spatial patch merger expects a single feature layer")
+    return projector(vision(pixel_values, sizes, layer), sizes)
+
+
 class StandaloneMistral3(_ImageTokenDecoder):
     vision_options = frozenset({"image_sizes", "vision_feature_layer"})
     normalize_checkpoint_index = staticmethod(_normalize_image_checkpoint_index)
@@ -81,45 +113,25 @@ class StandaloneMistral3(_ImageTokenDecoder):
     def __init__(self, config):
         super().__init__()
         text = dict(config["text_config"])
-        v = dict(config["vision_config"])
-        if text.get("model_type", "mistral") != "mistral" or v.get("model_type", "pixtral") != "pixtral":
-            raise ValueError("Standalone Mistral 3 requires Mistral text and Pixtral vision")
+        if text.get("model_type", "mistral") != "mistral":
+            raise ValueError("Standalone Mistral 3 requires Mistral text")
         text.update(model_type="mistral", quantization_config=config.get("quantization_config"))
         self.tied_weights = bool(text.get("tie_word_embeddings", config.get("tie_word_embeddings", False)))
         text["tie_word_embeddings"] = self.tied_weights
         text.setdefault("rms_norm_eps", 1e-5)
-        v.setdefault("num_channels", 3)
-        v.setdefault("hidden_act", "gelu")
-        v["head_dim"] = v["hidden_size"] // v["num_attention_heads"]
-        v.setdefault("rope_parameters", {"rope_theta": v.get("rope_theta", 10000.0)})
         self.feature_layer = config.get("vision_feature_layer", -1)
         self.image_token_id = config.get("image_token_id", config.get("image_token_index", 10))
         self.config = dict(config)
-        args = SimpleNamespace(
-            vision_config=SimpleNamespace(**v),
-            text_config=SimpleNamespace(**text),
-            spatial_merge_size=config.get("spatial_merge_size", 2),
-            vision_feature_layer=self.feature_layer,
-            projector_hidden_act=config.get("projector_hidden_act", "gelu"),
-            multimodal_projector_bias=config.get("multimodal_projector_bias", False),
-        )
         self.model = nn.Module()
-        self.model.vision_tower = _PixtralVision(args.vision_config)
-        self.model.multi_modal_projector = Mistral3MultiModalProjector(args)
+        self.model.vision_tower, self.model.multi_modal_projector = _build_pixtral(config, text)
         self._attach_decoder(text, StandaloneMistral)
 
     def initialize_runtime_buffers(self, device):
-        rotary = self.model.vision_tower.rotary_emb
-        with torch.device(device):
-            rotary.inv_freq = rotary.frequencies()
-            rotary.original_inv_freq = rotary.inv_freq.clone()
+        self.model.vision_tower.initialize_runtime_buffers(device)
 
     def get_image_features(self, pixel_values, image_sizes, vision_feature_layer=None):
         sizes = torch.as_tensor(image_sizes).tolist()
         layer = self.feature_layer if vision_feature_layer is None else vision_feature_layer
-        if isinstance(layer, (tuple, list)) and len(layer) == 1:
-            layer = layer[0]
-        if not isinstance(layer, int):
-            raise ValueError("Mistral 3 spatial patch merger expects a single feature layer")
-        features = self.model.vision_tower(pixel_values, sizes, layer)
-        return self.model.multi_modal_projector(features, sizes).unsqueeze(0)
+        return _pixtral_image_features(
+            self.model.vision_tower, self.model.multi_modal_projector, pixel_values, sizes, layer,
+        ).unsqueeze(0)

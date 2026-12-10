@@ -3,17 +3,17 @@
 """Conditional Transformer Language Model with sinusoidal position encoding."""
 import torch
 from torch import nn
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from ..absolute_decoder import AbsoluteDecoder
+from ..configuration import ModelingConfig
 from ..native.gpt2.modeling_gpt2 import GPT2LMHeadModel, GPT2PreTrainedModel
 from ..native.llama.modeling_llama import eager_attention_forward
 
 
-class CTRLConfig(PreTrainedConfig):
+class CTRLConfig(ModelingConfig):
     model_type = "ctrl"
     attribute_map = {"hidden_size": "n_embd", "num_hidden_layers": "n_layer",
                      "num_attention_heads": "n_head", "max_position_embeddings": "n_positions"}
@@ -76,9 +76,9 @@ class CTRLModel(AbsoluteDecoder, GPT2PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.w = nn.Embedding(config.vocab_size, config.n_embd)
+        self.w = nn.Embedding(config.vocab, config.n_embd)
         self.embed_scale = config.n_embd**0.5
-        self.h = nn.ModuleList(CTRLDecoderLayer(config, i) for i in range(config.n_layer))
+        self.h = nn.ModuleList(CTRLDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
         self.dropout = nn.Dropout(config.embd_pdrop)
         self.gradient_checkpointing = False
@@ -104,5 +104,5 @@ class CTRLLMHeadModel(GPT2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = CTRLModel(config)
-        self.lm_head = nn.Linear(config.n_embd, config.vocab_size)
+        self.lm_head = nn.Linear(config.n_embd, config.vocab)
         self.post_init()

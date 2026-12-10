@@ -261,8 +261,8 @@ class Lfm2Model(Lfm2PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = self.rotary_class(config)
         setattr(
             self,
@@ -322,7 +322,7 @@ class Lfm2ForCausalLM(Lfm2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.model_class(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
@@ -350,7 +350,7 @@ class Lfm2ForCausalLM(Lfm2PreTrainedModel, GenerationMixin):
         )
         logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, logits_to_keep))
         loss = (
-            self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
             if labels is not None
             else None
         )

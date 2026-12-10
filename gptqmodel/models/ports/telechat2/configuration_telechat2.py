@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """TeleChat configuration, adapted to Transformers 5."""
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class Telechat2Config(PreTrainedConfig):
+class Telechat2Config(ModelingConfig):
     model_type = "telechat"
     keys_to_ignore_at_inference = ["cache"]
     attribute_map = {"num_hidden_layers": "n_layer", "num_attention_heads": "n_head"}

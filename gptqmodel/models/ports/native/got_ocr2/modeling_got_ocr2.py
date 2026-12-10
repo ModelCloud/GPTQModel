@@ -193,7 +193,7 @@ class GotOcr2VisionEncoder(GotOcr2PreTrainedModel):
         self.patch_embed = GotOcr2PatchEmbeddings(config)
         self.layers = nn.ModuleList(
             GotOcr2VisionLayer(config, 0 if i in config.global_attn_indexes else config.window_size)
-            for i in range(config.num_hidden_layers)
+            for i in range(config.layers_hidden)
         )
         self.neck = GotOcr2VisionNeck(config)
         self.post_init()

@@ -104,11 +104,11 @@ def _rope_config(config):
         "hunyuan_v1_dense", "hunyuan_v1_moe", "brumby",
     ) and kind in ("linear", "dynamic")
     longrope = kind == "longrope" and config["model_type"] == "llama"
-    ministral = config["model_type"] in ("ministral3", "nemotron_labs_diffusion")
+    ministral = config["model_type"] in ("ministral3", "nemotron_labs_diffusion", "nemotron_labs_diffusion_vlm")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear or longrope) and not (
         kind == "yarn" and (mla or ministral or config["model_type"] in (
             "dream", "qwen2", "qwen3", "qwen3_moe", "mellum", "olmo3", "exaone", "exaone4", "solar_open",
-            "laguna", "gpt_oss", "k2_horizon", "klear", "brumby",
+            "laguna", "gpt_oss", "k2_horizon", "klear", "brumby", "qwen3_5_text", "qwen3_5_moe_text",
         ))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")
@@ -251,6 +251,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "diffllama": "DiffLlama",
         "nemotron_h": "NemotronH",
         "nemotron_labs_diffusion": "NemotronLabsDiffusion",
+        "nemotron_labs_diffusion_vlm": "NemotronLabsDiffusionVLM",
         "nemotron_h_puzzle": "NemotronHPuzzle",
         "falcon_h1": "FalconH1",
         "flex_olmo": "FlexOlmo",
@@ -288,6 +289,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "mimo": "MiMo",
         "mimo_v2": "MiMoV2",
         "mimo_v2_flash": "MiMoV2Flash",
+        "muse_glimmer_text": "MuseGlimmerText",
         "qwen2_moe": "Qwen2Moe",
         "qwen3_moe": "Qwen3Moe",
         "klear": "KlearMoe",
@@ -316,18 +318,21 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     mixed_schedule = family in ("afmoe", "exaone_moe", "ergo") or family in (
         "cohere2", "cohere2_moe", "cohere_compass_text", "cwm", "granite_swa", "granitemoe_swa", "mellum",
         "dots1", "laguna", "gpt_oss", "dory", "flint", "mimo_v2", "mimo_v2_flash", "beam", "hy_v3", "ricursive",
-        "spark2_5", "ouro", "olmo3", "inkling2_text", "inkling2_loop_text",
+        "spark2_5", "ouro", "olmo3", "inkling2_text", "inkling2_loop_text", "muse_glimmer_text",
     )
     uses_qwen_windows = family in ("brumby", "mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
-    architecture = {"dream": "DreamModel", "nemotron_labs_diffusion": "NemotronLabsDiffusionModel"}.get(
-        family, title + "ForCausalLM",
-    )
+    architecture = {
+        "dream": "DreamModel",
+        "nemotron_labs_diffusion": "NemotronLabsDiffusionModel",
+        "nemotron_labs_diffusion_vlm": "NemotronLabsDiffusionVLMModel",
+    }.get(family, title + "ForCausalLM")
     if config.get("architectures") and config["architectures"] != [architecture]:
         raise ValueError(f"Standalone{title} requires a {architecture} checkpoint")
     if family not in (
-        "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "nemotron_labs_diffusion", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
+        "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "nemotron_labs_diffusion", "nemotron_labs_diffusion_vlm",
+        "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
         "recurrent_gemma", "ergo", "spark2_5", "inkling_text",
     ) and config.get("hidden_act", "silu") != "silu":
@@ -369,7 +374,10 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
             )
         )
         or config.get("attention_logit_softcapping")
-        or (family not in ("beam", "nanochat", "inkling2_text", "inkling2_loop_text") and config.get("final_logit_softcapping"))
+        or (
+            family not in ("beam", "nanochat", "inkling2_text", "inkling2_loop_text", "muse_glimmer_text")
+            and config.get("final_logit_softcapping")
+        )
     ):
         raise ValueError(f"Unsupported {title} decoder configuration")
     if config.get("pretraining_tp", 1) != 1:

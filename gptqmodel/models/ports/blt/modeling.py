@@ -4,11 +4,33 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+from gptqmodel_torch.blt_ops import (
+    additive_mask as _additive,
+)
+from gptqmodel_torch.blt_ops import (
+    byte_embeddings,
+    entropy_patches,
+    normalize_empty_attention_queries,
+    patch_lengths_from_entropies,
+)
+from gptqmodel_torch.blt_ops import (
+    causal_mask as _causal,
+)
+from gptqmodel_torch.blt_ops import (
+    patch_ids as _patch_ids,
+)
+from gptqmodel_torch.blt_ops import (
+    patch_membership as _membership,
+)
+from gptqmodel_torch.blt_ops import (
+    positions as _positions,
+)
+from gptqmodel_torch.nn import rotate_pairs
 
 from ..native.auto import NativePreTrainedModel
 from ..native.llama.modeling_llama import (
@@ -29,54 +51,6 @@ from .configuration import (
 )
 
 
-def _positions(x):
-    return torch.arange(x.shape[1], device=x.device)[None, :]
-
-
-def _causal(x, window=None, valid=None):
-    pos = _positions(x)
-    delta = pos[:, :, None] - pos[:, None, :]
-    allowed = delta >= 0
-    if window is not None:
-        allowed &= delta < window
-    if valid is not None:
-        allowed = allowed & valid[:, None, :].bool()
-    return _additive(allowed[:, None], x.dtype)
-
-
-def _additive(allowed, dtype):
-    return torch.zeros_like(allowed, dtype=dtype).masked_fill_(~allowed, torch.finfo(dtype).min)
-
-
-def _patch_ids(lengths, size):
-    positions = torch.arange(size, device=lengths.device)
-    return torch.searchsorted(
-        lengths.cumsum(1).contiguous(), positions.expand(lengths.size(0), -1).contiguous(), right=True
-    ).clamp_max(lengths.shape[1] - 1)
-
-
-def _membership(ids, count, splits):
-    index = torch.arange(count, device=ids.device).repeat_interleave(splits)
-    return ids.unsqueeze(-1) == index
-
-
-# The published hash tables are indexed by a signed 64-bit rolling polynomial,
-# using one table per pair of hash function and byte n-gram size.
-_PRIMES = (
-    1000000007,
-    5915587277,
-    1500450271,
-    3267000013,
-    5754853343,
-    4093082899,
-    9576890767,
-    3628273133,
-    2860486313,
-    5463458053,
-    3367900313,
-)
-
-
 class _BltSelfAttention(LlamaAttention):
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, **kwargs):
         def heads(proj):
@@ -86,11 +60,10 @@ class _BltSelfAttention(LlamaAttention):
         cos = cos[..., : self.head_dim // 2].unsqueeze(1)
         sin = sin[..., : self.head_dim // 2].unsqueeze(1)
 
-        def rotate(x):
-            a, b = x.unflatten(-1, (-1, 2)).unbind(-1)
-            return torch.stack((a * cos - b * sin, a * sin + b * cos), dim=-1).flatten(-2)
-
-        query, key, value = rotate(heads(self.q_proj)), rotate(heads(self.k_proj)), heads(self.v_proj)
+        query = rotate_pairs(heads(self.q_proj), sin, cos)
+        key = rotate_pairs(heads(self.k_proj), sin, cos)
+        value = heads(self.v_proj)
+        query, attention_mask = normalize_empty_attention_queries(query, attention_mask)
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         out, weights = backend(
             self,
@@ -122,7 +95,7 @@ class _Backbone(NativePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.layers = nn.ModuleList(_BltBlock(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(_BltBlock(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = LlamaRotaryEmbedding(config)
 
 
@@ -146,10 +119,11 @@ class _CrossAttention(nn.Module):
             return tensor.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         key = self.k_norm(context)
+        query, mask = normalize_empty_attention_queries(heads(self.q_proj(self.q_norm(x))), mask)
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         result, _ = backend(
             self,
-            heads(self.q_proj(self.q_norm(x))),
+            query,
             heads(self.k_proj(key)),
             heads(self.v_proj(key)),
             mask,
@@ -164,37 +138,12 @@ class BltPatcher(_Backbone):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
-    @staticmethod
-    def patch_lengths_from_entropies(entropies, length, patch_size=None, threshold=None, max_patch_length=None):
-        # The initial byte forms its own patch. Uncertainty after byte t begins
-        # a new patch at t+1. Padding in the patch dimension has zero length.
-        if length == 0:
-            raise ValueError("BLT entropy patching needs at least one byte")
-        if patch_size is None:
-            return torch.ones_like(entropies, dtype=torch.long)
-        if threshold is None:
-            raise ValueError("BLT entropy patching requires patching_threshold")
-        ends = entropies > threshold
-        ends[:, 0] = True
-        positions = torch.arange(1, length + 1, device=entropies.device)[None, :]
-        if max_patch_length is not None:
-            if max_patch_length < 1:
-                raise ValueError("max_patch_length must be positive")
-            # Split long patches from their most recent entropy boundary.
-            previous = F.pad(torch.where(ends, positions, 0)[:, :-1], (1, 0)).cummax(-1).values
-            ends |= (positions - previous).remainder(max_patch_length) == 0
-            ends[:, -1] = True
-        slots = ends.long().cumsum(1)
-        count = int(slots[:, -1].max()) + (max_patch_length is None)
-        boundaries = slots.new_full((ends.shape[0], count), length)
-        rows, columns = ends.nonzero(as_tuple=True)
-        boundaries[rows, slots[rows, columns] - 1] = columns + 1
-        return boundaries.diff(dim=1, prepend=boundaries.new_zeros((ends.shape[0], 1)))
+    patch_lengths_from_entropies = staticmethod(patch_lengths_from_entropies)
 
     def forward(
         self,
@@ -228,11 +177,11 @@ class BltLocalEncoder(_Backbone):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
         self.patch_embedding_projection = nn.Linear(
             config.hidden_size, config.cross_attn_k * config.hidden_size, bias=False
         )
-        count = config.num_hidden_layers if config.cross_attn_all_layers else 1
+        count = config.layers_hidden if config.cross_attn_all_layers else 1
         self.cross_attn_layers = nn.ModuleList(_CrossAttention(config) for _ in range(count))
         self.post_init()
 
@@ -281,7 +230,7 @@ class BltLocalDecoder(_Backbone):
         self.patch_embedding_projection = nn.Linear(
             config.hidden_size_global, config.cross_attn_k * config.hidden_size, bias=False
         )
-        count = config.num_hidden_layers if config.cross_attn_all_layers else 1
+        count = config.layers_hidden if config.cross_attn_all_layers else 1
         self.cross_attn_layers = nn.ModuleList(_CrossAttention(config) for _ in range(count))
         self.post_init()
 
@@ -319,20 +268,11 @@ class BltModel(NativePreTrainedModel):
         return self.local_encoder.embed_tokens
 
     def _byte_embeddings(self, ids):
-        x = self.local_encoder.embed_tokens(ids)
-        vocab = self.config.encoder_hash_byte_group_vocab
-        sizes = self.config.encoder_hash_byte_group_size
-        for f in range(self.config.encoder_hash_byte_group_nb_functions):
-            prime = _PRIMES[f % len(_PRIMES)]
-            for idx, n in enumerate(sizes):
-                # The newest byte occupies the highest power. int64 overflow is
-                # part of the checkpoint index format, before reduction by vocab.
-                windows = F.pad(ids, (n - 1, 0)).unfold(1, n, 1)
-                h = windows[..., -1]
-                for j in range(n - 2, -1, -1):
-                    h = h * prime + windows[..., j]
-                x = x + self.encoder_hash_tok_embedding(h.remainder(vocab) + vocab * (f * len(sizes) + idx))
-        return x
+        return byte_embeddings(
+            ids, self.local_encoder.embed_tokens, self.encoder_hash_tok_embedding,
+            self.config.encoder_hash_byte_group_vocab, self.config.encoder_hash_byte_group_size,
+            self.config.encoder_hash_byte_group_nb_functions,
+        )
 
     def forward(
         self,
@@ -351,19 +291,10 @@ class BltModel(NativePreTrainedModel):
             raise ValueError("BLT patching requires input byte IDs")
         x = self._byte_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
         if patch_lengths is None:
-            # The entropy model has its own byte-length attention matrix. Bound
-            # peak memory by running it in the checkpoint's patcher batch size.
-            rows = []
-            with torch.no_grad():
-                for batch in input_ids.split(self.config.patching_batch_size):
-                    _, lengths, _ = self.patcher(
-                        batch,
-                        patch_size=self.config.patch_size,
-                        threshold=self.config.patching_threshold,
-                        max_patch_length=self.config.max_patch_length,
-                    )
-                    rows.extend(lengths.unbind())
-            patch_lengths = nn.utils.rnn.pad_sequence(rows, batch_first=True)
+            patch_lengths = entropy_patches(
+                self.patcher, input_ids, self.config.patching_batch_size, self.config.patch_size,
+                self.config.patching_threshold, self.config.max_patch_length,
+            )
         patch_lengths = patch_lengths.to(x.device)
         count = patch_lengths.shape[1]
         ids = _patch_ids(patch_lengths, x.shape[1])
@@ -425,6 +356,6 @@ class BltForCausalLM(NativePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = BltModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.decoder_config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.decoder_config.hidden_size, config.vocab, bias=False)
         self.post_init()

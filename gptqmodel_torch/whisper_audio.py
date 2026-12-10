@@ -47,6 +47,14 @@ def _pcm_batch(waveform):
     return waveform
 
 
+def _pcm_float(pcm):
+    if pcm.dtype == torch.int16:
+        return pcm.float() / 32768
+    if not pcm.is_floating_point():
+        raise ValueError("Expected floating point or int16 PCM")
+    return pcm
+
+
 class WhisperWaveformProcessor:
     """Prepare float PCM (unit amplitude) or signed int16 PCM at the configured rate."""
 
@@ -97,11 +105,7 @@ class WhisperWaveformProcessor:
         padded = torch.full((len(waveform), self.samples), self.padding, device=device, dtype=torch.float32)
         lengths = []
         for row, pcm in enumerate(waveform):
-            pcm = pcm[: self.samples]
-            if pcm.dtype == torch.int16:
-                pcm = pcm.float() / 32768
-            elif not pcm.is_floating_point():
-                raise ValueError("Expected floating point or int16 PCM")
+            pcm = _pcm_float(pcm[: self.samples])
             padded[row, : pcm.numel()] = pcm
             lengths.append(pcm.numel())
         starts = torch.arange(self.frames, device=device) * self.hop_length

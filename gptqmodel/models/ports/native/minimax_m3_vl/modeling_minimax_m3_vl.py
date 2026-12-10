@@ -352,7 +352,7 @@ def language_output(model, output, attention_mask, labels, logits_to_keep, outpu
     config = model.config.get_text_config()
     logits = model.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
     loss = (
-        model.loss_function(logits=logits, labels=labels, vocab_size=config.vocab_size, **kwargs)
+        model.loss_function(logits=logits, labels=labels, vocab_size=config.vocab, **kwargs)
         if labels is not None
         else None
     )
@@ -494,7 +494,7 @@ class MiniMaxM3VLVisionModel(MiniMaxM3VLPreTrainedModel):
         super().__init__(config)
         self.embeddings = MiniMaxM3VLVisionEmbeddings(config)
         self.pre_layrnorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.layers = nn.ModuleList(MiniMaxM3VLVisionEncoderLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(MiniMaxM3VLVisionEncoderLayer(config) for _ in range(config.layers_hidden))
         self.rotary_emb = MiniMaxM3VLVisionRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
@@ -618,7 +618,7 @@ class MiniMaxM3SparseForConditionalGeneration(MiniMaxM3VLPreTrainedModel, Genera
     def __init__(self, config):
         super().__init__(config)
         self.model = MiniMaxM3VLModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_image_features(self, pixel_values, image_grid_thw, **kwargs):

@@ -15,13 +15,14 @@
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="dots-studio/dots3-note-prev")
 @strict
-class Dots3NoteVisionConfig(PreTrainedConfig):
+class Dots3NoteVisionConfig(ModelingConfig):
     r"""
     mlp_layer_types (`list[str]`, *optional*):
         Dense or sparse MLP for each layer. Expert counts are specified through `per_layer_config`.
@@ -104,7 +105,7 @@ class Dots3NoteVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="dots-studio/dots3-note-prev")
 @strict
-class Dots3NoteAudioConfig(PreTrainedConfig):
+class Dots3NoteAudioConfig(ModelingConfig):
     r"""
     feature_size (`int`, *optional*, defaults to 128):
         Number of log-mel filter-bank channels.
@@ -179,7 +180,7 @@ class Dots3NoteAudioConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="dots-studio/dots3-note-prev")
 @strict
-class Dots3NoteTextConfig(PreTrainedConfig):
+class Dots3NoteTextConfig(ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups into which routed experts are partitioned during selection.
@@ -380,7 +381,7 @@ class Dots3NoteTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="dots-studio/dots3-note-prev")
 @strict
-class Dots3NoteConfig(PreTrainedConfig):
+class Dots3NoteConfig(ModelingConfig):
     model_type = "dots3_note"
     sub_configs_defaults = {
         "text_config": Dots3NoteTextConfig,

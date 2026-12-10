@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 import json
+import shutil
 
 import pytest
 import torch
@@ -9,20 +10,25 @@ from safetensors.torch import load_file
 from tests.test_standalone_llama import _worker, assert_greedy_decoding
 
 
-def test_standalone_marin_matches_released_shape_inventory():
+@pytest.mark.parametrize("model_type", ["qwen3", "marin"])
+def test_standalone_marin_matches_released_shape_inventory(model_type):
+    from gptqmodel_torch.calibration import calibration_plan
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.checkpoint_inspection import resolve_config
-    from gptqmodel_torch.llama import StandaloneQwen3, decoder_class
+    from gptqmodel_torch.llama import StandaloneMarin, StandaloneQwen3, decoder_class
     from tests.port_assets import read_port_json
     from tests.test_qwen3_local_port import FIXTURES, asset
 
     config = resolve_config(json.loads(asset("marin", "config.json"))).config
     assert config["model_type"] == "qwen3"
+    config["model_type"] = model_type
     config["quantization_config"] = {"quant_method": "gptq", "checkpoint_format": "gptq_v2", "bits": 4, "group_size": 128}
     cls = decoder_class(config)
-    assert cls is StandaloneQwen3
+    assert cls is (StandaloneQwen3 if model_type == "qwen3" else StandaloneMarin)
     with torch.device("meta"):
         model = cls(config)
+    assert model.config["model_type"] == model_type
+    assert calibration_plan(model_type) is calibration_plan("qwen3")
     shapes, projections = _source_shapes(model)
     released = read_port_json(FIXTURES / "marin-headers.json")
     assert shapes == {name: tuple(item["shape"]) for name, item in released.items()}
@@ -97,3 +103,28 @@ def test_production_qwen3_matches_standalone_qk_norm_and_cached_decode(qwen3_che
     for logits in outputs.values():
         torch.testing.assert_close(logits, expected, atol=1e-3, rtol=2e-3)
     assert_greedy_decoding(standalone, reference)
+
+
+def test_marin_alias_loads_packed_qwen3_with_identical_dispatch(qwen3_checkpoint, tmp_path):
+    from gptqmodel_torch import load_checkpoint
+
+    alias = shutil.copytree(qwen3_checkpoint, tmp_path / "marin")
+    config_file = alias / "config.json"
+    config = json.loads(config_file.read_text())
+    config["model_type"] = "marin"
+    config_file.write_text(json.dumps(config))
+    ids = torch.tensor([[4, 5, 6, 7]])
+
+    def probe(path):
+        model = load_checkpoint(path, device="cpu", dtype=torch.float32)
+        dispatcher = model.continuous_dispatch(page_size=2)
+        dispatcher.submit("text", ids[0].tolist(), max_new_tokens=3)
+        with torch.inference_mode():
+            output = model(ids, use_cache=True)
+        tokens = [token for _ in range(8) for _, token, _ in dispatcher.step()]
+        return output.logits, tokens
+
+    original, original_tokens = probe(qwen3_checkpoint)
+    renamed, renamed_tokens = probe(alias)
+    torch.testing.assert_close(renamed, original, atol=0, rtol=0)
+    assert renamed_tokens == original_tokens

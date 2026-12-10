@@ -11,7 +11,7 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation import LogitsProcessor, LogitsProcessorList
@@ -21,6 +21,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from gptqmodel_torch.nn import rms_norm
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_qwen import QWenConfig
 
 
@@ -180,7 +181,7 @@ class QWenBlock(nn.Module):
         return hidden_states + self.mlp(self.ln_2(hidden_states)), weights
 
 
-class QWenPreTrainedModel(PreTrainedModel):
+class QWenPreTrainedModel(TypedPreTrainedModel):
     config_class = QWenConfig
     base_model_prefix = "transformer"
     _no_split_modules = ["QWenBlock"]
@@ -202,9 +203,9 @@ class QWenModel(QWenPreTrainedModel):
         super().__init__(config)
         if config.use_cache_quantization:
             raise ValueError("Legacy uint8 Qwen cache is unqualified; use_cache_quantization=False")
-        self.wte = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.wte = nn.Embedding(config.vocab, config.hidden_size)
         self.drop = nn.Dropout(config.emb_dropout_prob)
-        self.h = nn.ModuleList([QWenBlock(config, idx) for idx in range(config.num_hidden_layers)])
+        self.h = nn.ModuleList([QWenBlock(config, idx) for idx in range(config.layers_hidden)])
         self.ln_f = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.post_init()
 
@@ -333,7 +334,7 @@ class QWenLMHeadModel(QWenPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = QWenModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @classmethod
@@ -378,7 +379,7 @@ class QWenLMHeadModel(QWenPreTrainedModel, GenerationMixin):
         if labels is not None:
             full = self.lm_head(result.last_hidden_state) if logits_to_keep else logits
             loss = F.cross_entropy(
-                full[:, :-1].float().reshape(-1, self.config.vocab_size), labels[:, 1:].to(full.device).reshape(-1)
+                full[:, :-1].float().reshape(-1, self.config.vocab), labels[:, 1:].to(full.device).reshape(-1)
             )
         output = CausalLMOutputWithPast(
             loss=loss,

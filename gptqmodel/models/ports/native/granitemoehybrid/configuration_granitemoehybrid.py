@@ -17,16 +17,16 @@
 """GraniteMoeHybrid model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="ibm-granite/granite-speech-3.2-8b")
 @strict
-class GraniteMoeHybridConfig(InferredHeadDim, PreTrainedConfig):
+class GraniteMoeHybridConfig(InferredHeadDim, ModelingConfig):
     r"""
     embedding_multiplier (`float`, *optional*, defaults to 1.0):
         embedding multiplier.

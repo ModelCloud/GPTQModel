@@ -78,8 +78,8 @@ class NanoChatModel(LlamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(NanoChatDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(NanoChatDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = NanoChatRotaryEmbedding(config)
         self.norm = _norm(config.hidden_size, config)
         self.gradient_checkpointing = False
@@ -101,6 +101,6 @@ class NanoChatForCausalLM(LlamaForCausalLM):
     def __init__(self, config):
         LlamaPreTrainedModel.__init__(self, config)
         self.model = NanoChatModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-        self.vocab_size = config.vocab_size
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.vocab_size = config.vocab
         self.post_init()

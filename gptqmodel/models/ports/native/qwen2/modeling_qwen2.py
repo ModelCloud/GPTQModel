@@ -105,9 +105,9 @@ class Qwen2Model(Qwen2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList(Qwen2DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Qwen2DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen2RotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -149,8 +149,8 @@ class Qwen2ForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Qwen2Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
@@ -160,7 +160,7 @@ class Qwen2ForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
         output = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
                             cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
         logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs) if labels is not None else None
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs) if labels is not None else None
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache,
                                       hidden_states=output.hidden_states, attentions=output.attentions)
 

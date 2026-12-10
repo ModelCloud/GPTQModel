@@ -11,11 +11,12 @@ from transformers import PreTrainedConfig
 from transformers.decision import DecisionConfig, DecisionMixin, Question
 from transformers.utils import ModelOutput, cached_file, can_return_tuple
 
+from ..configuration import ModelingConfig
 from ..native.auto import AutoConfig, AutoModel, NativePreTrainedModel, NativeProcessor, SubConfigSpec
 from .templates import bare_template, readout_template
 
 
-class JevConfig(PreTrainedConfig):
+class JevConfig(ModelingConfig):
     model_type = "jev"
     sub_configs = {"text_config": SubConfigSpec(AutoConfig, model_type="qwen3_5_text")}
     extra_files = ("head.safetensors", "readout.safetensors")

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
-from ..dispatch import ContinuousBatcher, ContinuousDispatch
+from ..dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
 from ..gptq import GPTQLinear
 from ..outputs import DecoderOutput
 from .backbone import V41Backbone
@@ -164,7 +164,9 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module):
             output_mtp_features,
         )
 
-    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
+    def continuous_dispatch(
+        self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, max_prefix_state_bytes=DEFAULT_PREFIX_STATE_BYTES,
+    ):
         return ContinuousDispatch(
             self,
             device=self.device,
@@ -175,6 +177,7 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module):
             page_size=page_size,
             max_batch_size=max_batch_size,
             max_prefix_pages=max_prefix_pages,
+            max_prefix_state_bytes=max_prefix_state_bytes,
         )
 
     def continuous_batcher(self, **kwargs):

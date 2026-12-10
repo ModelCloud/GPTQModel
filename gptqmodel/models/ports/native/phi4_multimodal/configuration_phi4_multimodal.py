@@ -21,12 +21,13 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="microsoft/Phi-4-multimodal-instruct")
 @strict
-class Phi4MultimodalVisionConfig(PreTrainedConfig):
+class Phi4MultimodalVisionConfig(ModelingConfig):
     r"""
     crop_size (`int`, *optional*, defaults to 448):
         Crop size for the input images.
@@ -62,7 +63,7 @@ class Phi4MultimodalVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="microsoft/Phi-4-multimodal-instruct")
 @strict
-class Phi4MultimodalAudioConfig(PreTrainedConfig):
+class Phi4MultimodalAudioConfig(ModelingConfig):
     r"""
     num_blocks (`int`, *optional*, defaults to 24):
         Number of hidden layers in the Transformer encoder.
@@ -113,6 +114,7 @@ class Phi4MultimodalAudioConfig(PreTrainedConfig):
     ```"""
 
     model_type = "phi4_multimodal_audio"
+    attribute_map = {"num_hidden_layers": "num_blocks"}
 
     hidden_size: int = 1024
     intermediate_size: int = 1536
@@ -154,7 +156,7 @@ class Phi4MultimodalAudioConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="microsoft/Phi-4-multimodal-instruct")
 @strict
-class Phi4MultimodalConfig(InferredHeadDim, PreTrainedConfig):
+class Phi4MultimodalConfig(InferredHeadDim, ModelingConfig):
     r"""
     original_max_position_embeddings (`int`, *optional*, defaults to 4096):
         The maximum sequence length that this model was trained with. This is used to determine the size of the

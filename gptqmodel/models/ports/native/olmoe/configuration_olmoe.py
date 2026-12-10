@@ -15,16 +15,16 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="allenai/OLMoE-1B-7B-0924")
 @strict
-class OlmoeConfig(InferredHeadDim, PreTrainedConfig):
+class OlmoeConfig(InferredHeadDim, ModelingConfig):
     r"""
     clip_qkv (`float`, *optional*):
         If not `None`, elements of query, key and value attention states are clipped so that their

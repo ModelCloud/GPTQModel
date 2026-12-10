@@ -5,11 +5,11 @@
 from dataclasses import field
 
 from torch import nn
-from transformers import PreTrainedConfig
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.output_capturing import OutputRecorder
 
+from ..configuration import ModelingConfig
 from ..native.glm4_moe.modeling_glm4_moe import (
     Glm4MoeDecoderLayer,
     Glm4MoeForCausalLM,
@@ -23,7 +23,7 @@ from ..native.glm4_moe.modeling_glm4_moe import (
 from ..native.llama.modeling_llama import LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward
 
 
-class MiniCPM5MoeConfig(PreTrainedConfig):
+class MiniCPM5MoeConfig(ModelingConfig):
     model_type = "minicpm5_moe"
     attribute_map = {"num_local_experts": "n_routed_experts"}
     vocab_size: int = 130560
@@ -129,8 +129,8 @@ class MiniCPM5MoeModel(Glm4MoeModel):
 
     def __init__(self, config):
         Glm4MoePreTrainedModel.__init__(self, config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(MiniCPM5DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(MiniCPM5DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Glm4MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -146,6 +146,6 @@ class MiniCPM5MoeForCausalLM(Glm4MoeForCausalLM):
     def __init__(self, config):
         Glm4MoePreTrainedModel.__init__(self, config)
         self.model = MiniCPM5MoeModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()

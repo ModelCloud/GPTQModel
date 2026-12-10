@@ -14,13 +14,14 @@
 # GPT-QModel adaptation: package-owned loading and Transformers 5 execution.
 # Pinned source and modifications: NOTICE.
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ..configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="LiquidAI/LFM3-VL-1.9B-Preview")
 @strict
-class Lfm3VlVisionConfig(PreTrainedConfig):
+class Lfm3VlVisionConfig(ModelingConfig):
     r"""
     layer_types (`list[str]`, *optional*):
         Per-layer operator type, each one of `"full_attention"` or `"conv"`. Defaults to two gated convolution

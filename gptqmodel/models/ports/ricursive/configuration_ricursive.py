@@ -4,10 +4,10 @@
 
 from copy import copy
 
-from transformers import PretrainedConfig
+from ..configuration import ModelingConfig
 
 
-class RicursiveConfig(PretrainedConfig):
+class RicursiveConfig(ModelingConfig):
     """
     Configuration for the Ricursive transformer.
 

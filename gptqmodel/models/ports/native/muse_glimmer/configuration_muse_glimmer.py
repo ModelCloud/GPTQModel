@@ -19,10 +19,12 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
+
 
 @auto_docstring(checkpoint="meta-models/Muse-Glimmer-30B")
 @strict
-class MuseGlimmerVisionConfig(PreTrainedConfig):
+class MuseGlimmerVisionConfig(ModelingConfig):
     r"""
     pos_emb_height (`int`, *optional*):
         Initial position embedding height.
@@ -73,7 +75,7 @@ class MuseGlimmerVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="meta-models/Muse-Glimmer-30B")
 @strict
-class MuseGlimmerTextConfig(PreTrainedConfig):
+class MuseGlimmerTextConfig(ModelingConfig):
     r"""
     final_logit_softcapping (`float`, *optional*, defaults to 20.0):
         scaling factor when applying tanh softcapping on the logits.
@@ -166,7 +168,7 @@ class MuseGlimmerTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="meta-models/Muse-Glimmer-30B")
 @strict
-class MuseGlimmerConfig(PreTrainedConfig):
+class MuseGlimmerConfig(ModelingConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 6144):
         Output dimension of the vision encoder after patch merging (input width of the multimodal projection).

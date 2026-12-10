@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from transformers import PretrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.gemma.configuration_gemma import GemmaConfig
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
 
@@ -14,7 +15,7 @@ def _local_config(value, config_class):
     return config_class(**value)
 
 
-class PI05VisionLanguageConfig(PretrainedConfig):
+class PI05VisionLanguageConfig(ModelingConfig):
     model_type = "paligemma"
     sub_configs = {"vision_config": SiglipVisionConfig, "text_config": GemmaConfig}
     attribute_map = {"image_token_id": "image_token_index"}
@@ -64,7 +65,7 @@ class PI05VisionLanguageConfig(PretrainedConfig):
         self.text_config.use_bidirectional_attention = True
 
 
-class PI05Config(PretrainedConfig):
+class PI05Config(ModelingConfig):
     model_type = "pi05"
     sub_configs = {"vlm_config": PI05VisionLanguageConfig, "dit_config": GemmaConfig}
 

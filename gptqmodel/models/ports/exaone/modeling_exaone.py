@@ -11,7 +11,7 @@ from functools import wraps
 
 import torch
 from torch import nn
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer, StaticLayer
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -30,6 +30,7 @@ from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_exaone import ExaoneConfig
 
 
@@ -210,7 +211,7 @@ class ExaoneBlock(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.ln_2(hidden_states))
 
 
-class ExaonePreTrainedModel(PreTrainedModel):
+class ExaonePreTrainedModel(TypedPreTrainedModel):
     config_class = ExaoneConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -240,9 +241,9 @@ class ExaonePreTrainedModel(PreTrainedModel):
 class ExaoneModel(ExaonePreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.wte = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.wte = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.drop = nn.Dropout(float(config.embed_dropout))
-        self.h = nn.ModuleList([ExaoneBlock(config, i) for i in range(config.num_layers)])
+        self.h = nn.ModuleList([ExaoneBlock(config, i) for i in range(config.layers_hidden)])
         self.ln_f = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.rotary = ExaoneRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -309,7 +310,7 @@ class ExaoneForCausalLM(ExaonePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = ExaoneModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_output_embeddings(self):
@@ -331,7 +332,7 @@ class ExaoneForCausalLM(ExaonePreTrainedModel, GenerationMixin):
         logits = self.lm_head(outputs.last_hidden_state[:, indices]).float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
             logits = logits.to(outputs.last_hidden_state.dtype)
             loss = loss.to(outputs.last_hidden_state.dtype)
         return CausalLMOutputWithPast(

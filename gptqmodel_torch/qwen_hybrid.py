@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .attention import repeat_kv, split_gated_query
-from .llama import _MLP, packed_group_size, packed_linear
+from .llama import _MLP, _rotary_inv_freq, packed_group_size, packed_linear
 from .mixtral import normalize_expert_index
 from .nn import apply_rotary_prefix, rotary_cos_sin
 from .outputs import DecoderOutput
@@ -69,7 +69,7 @@ class _Attention(nn.Module):
         self.q_norm = OffsetRMSNorm(self.dim, config["rms_norm_eps"])
         self.k_norm = OffsetRMSNorm(self.dim, config["rms_norm_eps"])
 
-    def forward(self, x, rotary, mask, cache):
+    def forward(self, x, rotary, mask, cache, *, cache_index=None):
         q, gate = split_gated_query(self.q_proj(x), self.dim)
         q = self.q_norm(q).transpose(1, 2)
         k = self.k_norm(self.k_proj(x).reshape(*x.shape[:2], -1, self.dim)).transpose(1, 2)
@@ -77,7 +77,7 @@ class _Attention(nn.Module):
         cos, sin = rotary
         q, k = apply_rotary_prefix(q, cos, sin), apply_rotary_prefix(k, cos, sin)
         if cache is not None:
-            k, v = cache.update(k, v, self.index)
+            k, v = cache.update(k, v, self.index if cache_index is None else cache_index)
         k, v = repeat_kv(k, self.repeats), repeat_kv(v, self.repeats)
         scores = (q @ k.transpose(-1, -2)) * self.dim**-0.5
         if mask is None:
@@ -141,15 +141,16 @@ class _Layer(nn.Module):
     def feed_forward(self, x):
         return self.mlp(x)
 
-    def forward(self, x, rotary, mask, recurrent_mask, cache):
+    def attention_branch(self, x, rotary, mask, recurrent_mask, cache, *, cache_index=None):
         normalized = self.input_layernorm(x)
         if self.linear:
             attn = getattr(self, self.recurrent_attention_name)
-            update = attn(normalized, cache=cache, attention_mask=recurrent_mask)
-        else:
-            attn = getattr(self, self.global_attention_name)
-            update = attn(normalized, rotary, mask, cache)
-        x = x + update
+            return attn(normalized, cache=cache, attention_mask=recurrent_mask, cache_index=cache_index)
+        attn = getattr(self, self.global_attention_name)
+        return attn(normalized, rotary, mask, cache, cache_index=cache_index)
+
+    def forward(self, x, rotary, mask, recurrent_mask, cache, *, cache_index=None):
+        x = x + self.attention_branch(x, rotary, mask, recurrent_mask, cache, cache_index=cache_index)
         return x + self.feed_forward(self.post_attention_layernorm(x))
 
 
@@ -161,9 +162,8 @@ class _QwenHybridDecoder(RecurrentDecoder):
         return self.model.layers
 
     def rotary_embeddings(self, positions, dtype):
-        exponent = torch.arange(0, self.rotary_dim, 2, device=positions.device, dtype=torch.float32) / self.rotary_dim
-        frequency = 1 / self.theta**exponent
-        cos, sin = rotary_cos_sin(positions, frequency, dtype)
+        frequency = _rotary_inv_freq(self.rotary_dim, self.rotary, positions.device)
+        cos, sin = rotary_cos_sin(positions, frequency, dtype, self.rotary.get("attention_factor", 1.0))
         if positions.ndim == 3:
             cos, sin = (interleaved_multimodal_rotary(v, self.sections) for v in (cos, sin))
         return cos.unsqueeze(1), sin.unsqueeze(1)
@@ -171,6 +171,8 @@ class _QwenHybridDecoder(RecurrentDecoder):
 
 class StandaloneQwenHybrid(_QwenHybridDecoder):
     layer_class = _Layer
+    has_language_head = True
+    causal_full_attention = True
     architectures = {
         "qwen3_next": "Qwen3NextForCausalLM",
         "qwen3_5_text": "Qwen3_5ForCausalLM",
@@ -179,16 +181,18 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
 
     def __init__(self, config):
         super().__init__()
-        config, self.rotary_dim, self.sections, self.theta = qwen_hybrid_config(config, self.architectures)
+        config, self.rotary_dim, self.sections, self.rotary = qwen_hybrid_config(config, self.architectures)
         self.config = config
-        group = packed_group_size(config)
+        group = packed_group_size(config) if config.get("quantization_config") is not None else None
         self.model = nn.Module()
         self.model.embed_tokens = nn.Embedding(config["vocab_size"], config["hidden_size"])
         self.model.layers = nn.ModuleList(self.layer_class(config, i, group) for i in range(config["num_hidden_layers"]))
         self.layer_windows = (None,) * len(self.model.layers)
         self.model.norm = OffsetRMSNorm(config["hidden_size"], config["rms_norm_eps"])
-        self.lm_head = nn.Linear(config["hidden_size"], config["vocab_size"], bias=False)
-        if config["tie_word_embeddings"]:
+        self.lm_head = (
+            nn.Linear(config["hidden_size"], config["vocab_size"], bias=False) if self.has_language_head else nn.Identity()
+        )
+        if self.has_language_head and config["tie_word_embeddings"]:
             self.lm_head.weight = self.model.embed_tokens.weight
         self.eval()
 
@@ -215,6 +219,11 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
             self.config["moe_intermediate_size"],
             self.config["model_type"],
         )
+
+    def full_attention_mask(self, length, past, device):
+        if self.causal_full_attention:
+            return _causal_mask(length, past, device)
+        return torch.ones((1, past + length), device=device, dtype=torch.bool)
 
     @staticmethod
     def _recurrent_padding_mask(attention_mask, length, past):
@@ -249,15 +258,19 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
         if position_ids.shape[-1] != length or position_ids.shape[-2] not in (1, batch):
             raise ValueError("Position IDs must match the current tokens")
         rotary = self.rotary_embeddings(position_ids, x.dtype)
-        mask = _causal_mask(length, past, x.device)
+        mask = self.full_attention_mask(length, past, x.device)
         recurrent_mask = None
         if attention_mask is not None:
             if attention_mask.shape != (batch, end):
                 raise ValueError("Padding mask must cover the entire cached prefix and current tokens")
             mask = mask & attention_mask[:, None, None, :].bool()
             recurrent_mask = self._recurrent_padding_mask(attention_mask, length, past)
-        for layer in self.model.layers:
-            x = layer(x, rotary, mask, recurrent_mask, cache)
+        x = self.run_visits(x, rotary, mask, recurrent_mask, cache)
         if isinstance(cache, _HybridCache):
             cache.length = end
         return DecoderOutput(self.lm_head(self.model.norm(x)), cache)
+
+    def run_visits(self, hidden, rotary, mask, recurrent_mask, cache):
+        for layer in self.model.layers:
+            hidden = layer(hidden, rotary, mask, recurrent_mask, cache)
+        return hidden

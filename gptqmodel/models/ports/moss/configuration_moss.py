@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """MOSS Moon-003 configuration, adapted for Transformers 5."""
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class MossConfig(PreTrainedConfig):
+class MossConfig(ModelingConfig):
     model_type = "moss"
     keys_to_ignore_at_inference = ["cache"]
     attribute_map = {

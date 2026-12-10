@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import weakref
 from types import SimpleNamespace
 
 import pytest
 import torch
 
-from gptqmodel_torch.dispatch import ContinuousBatcher, ContinuousDispatch
+from gptqmodel_torch.dispatch import ContinuousBatcher, ContinuousDispatch, _Page, _PrefixPageIndex
 
 
 class RecordingDecoder:
@@ -52,6 +53,80 @@ def test_prefix_eviction_preserves_live_pages(capacity):
     for _ in range(4):
         assert dispatch.step() == []
     assert dispatch.step() == [(1, 5, True), (2, 5, True)]
+
+
+def test_radix_limits_preserve_an_unextendable_prefix_and_evict_unrelated_leaves():
+    prefix = _PrefixPageIndex(limit=3, state_limit=24)
+    root, child, sibling = _Page(), _Page(), _Page()
+    assert prefix.publish(None, (1,), root, sequence_state={"state": torch.ones(2)})
+    assert prefix.publish(root, (2,), child, sequence_state={"state": torch.ones(2)})
+    assert prefix.publish(None, (3,), sibling, sequence_state={"state": torch.ones(2)})
+    assert prefix.state_bytes == 24
+    assert not prefix.publish(child, (4,), _Page(), sequence_state={"state": torch.ones(3)})
+    assert prefix.lookup(None, (3,)) is sibling
+    assert not prefix.publish(None, (4,), _Page(), sequence_state={"state": torch.ones(7)[:1]})
+    assert len(prefix) == 3 and prefix.state_bytes == 24
+    assert prefix.lookup(None, (1,)) is root
+    assert prefix.publish(None, (5,), _Page(), sequence_state={"state": torch.ones(4)})
+    assert len(prefix) == 2 and prefix.state_bytes == 24
+    assert not child.indexed and not sibling.indexed and root.indexed
+
+
+@pytest.mark.parametrize("device", ("cpu", pytest.param(
+    "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"),
+)))
+def test_radix_admission_owns_an_evicted_recurrent_snapshot(device):
+    from gptqmodel_torch.recurrent import RecurrentDecoder
+
+    class AddingDecoder(RecurrentDecoder):
+        states_per_layer = 1
+
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding.from_pretrained(torch.arange(10, dtype=torch.float32)[:, None])
+
+        def get_input_embeddings(self):
+            return self.embedding
+
+        def get_blocks(self):
+            return (self.sum_tokens,)
+
+        @staticmethod
+        def sum_tokens(hidden, state=None):
+            totals = hidden.cumsum(dim=1)
+            if state is not None:
+                totals = totals + state[0][:, None]
+            return totals, (totals[:, -1],)
+
+        @staticmethod
+        def project_logits(hidden):
+            return torch.nn.functional.one_hot(hidden.squeeze(-1).long().remainder(10), 10)
+
+    model = AddingDecoder().to(device).eval()
+    dispatch = model.continuous_dispatch(page_size=2, max_prefix_pages=4, max_prefix_state_bytes=4)
+    dispatch.submit("first", [1, 2, 3], max_new_tokens=1)
+    assert dispatch.step() == dispatch.step() == []
+    assert dispatch.step() == [("first", 6, True)]
+    page = dispatch._prefix.lookup(None, (1, 2))
+    stored = weakref.ref(page.sequence_state["recurrent", 0, 0])
+    dispatch.submit("borrowed", [1, 2, 7], max_new_tokens=1)
+    dispatch._admit()
+    assert dispatch._active["borrowed"].position == 2
+    assert dispatch._prefix.publish(None, (4, 5), _Page(), sequence_state={"state": torch.ones(1, device=device)})
+    assert not page.sequence_state and stored() is not None
+    assert dispatch.step() == [("borrowed", 0, True)]
+    assert stored() is None
+
+
+def test_zero_recurrent_budget_keeps_dense_pages_under_page_limit():
+    prefix = _PrefixPageIndex(limit=1, state_limit=0)
+    page = _Page()
+    assert prefix.publish(None, (1,), page)
+    assert not prefix.publish(None, (2,), _Page(), sequence_state={"state": torch.ones(1)})
+    assert prefix.lookup(None, (1,)) is page
+    assert not prefix.publish(page, (3,), _Page())
+    assert prefix.publish(None, (4,), _Page())
+    assert not page.indexed and len(prefix) == 1 and prefix.state_bytes == 0
 
 
 def test_worker_recovers_from_failed_forward_and_closes():

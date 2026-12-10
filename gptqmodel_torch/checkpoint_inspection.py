@@ -12,9 +12,13 @@ from math import prod
 
 from ._checkpoint_registry import CONFIG_FAMILIES, LEGACY_ARCHITECTURES
 from .checkpoint_metadata import checkpoint_config
+from .jev_metadata import BACKBONES, published_decision_config
 
 
 _FAMILIES = {key.casefold(): (key, source) for source, keys in CONFIG_FAMILIES.items() for key in keys}
+# The VLM variant uses the Nemotron-Labs decoder configuration and retains its
+# nested Pixtral settings at the standalone boundary.
+_FAMILIES["nemotron_labs_diffusion_vlm"] = ("nemotron_labs_diffusion_vlm", _FAMILIES["nemotron_labs_diffusion"][1])
 
 
 @dataclass(frozen=True)
@@ -57,6 +61,10 @@ def resolve_config(payload):
 def read_config(directory):
     """Read embedded quantization metadata or the first recognized legacy sidecar."""
     selection = resolve_config(checkpoint_config(directory))
+    if selection.model_type in BACKBONES:
+        decision = published_decision_config(directory, selection.config)
+        if decision is not None:
+            selection = resolve_config(decision)
     if "quantization_config" not in selection.config:
         for filename in ("quantize_config.json", "quant_config.json"):
             metadata = checkpoint_config(directory, filename, optional=True)
@@ -106,12 +114,39 @@ def _projection_shape(name, parts, method, group_size, desc_act):
     return width * channels
 
 
+def _sensenova_embedding_shape(name, parts, config, quant):
+    import torch
+
+    from .sensenova_loop_ops import awq_embedding_layout
+
+    text = config["text_config"]
+    width, vocab = text["hidden_size"], text["vocab_size"]
+    _, layout = awq_embedding_layout(quant["embedding"], width, vocab)
+    if parts.keys() != layout.keys():
+        raise ValueError(f"{name}: expected exactly qweight, qzeros, and scales")
+    for key, shape in layout.items():
+        ref = parts[key]
+        dtypes = {torch.float16, torch.float32, torch.bfloat16} if key == "scales" else {torch.int32}
+        if tuple(ref.shape) != shape or ref.dtype not in dtypes:
+            raise ValueError(f"{name}.{key}: incompatible row-major AWQ embedding header")
+    return width * vocab
+
+
 def inspect_checkpoint(directory):
     """Check safetensors index, packed companion tensors, shapes and dtypes for any registered family."""
     from .checkpoint import _checkpoint_index
     from .llama import packed_group_size
 
     selected = read_config(directory)
+    if selected.model_type == "kimi_k3":
+        from .kimi_k3_checkpoint import inspect_k3_projections, native_k3_quantization
+
+        if native_k3_quantization(selected.config):
+            refs = _checkpoint_index(directory, model_type=selected.model_type).refs
+            layout, count, parameters = inspect_k3_projections(refs, selected.config)
+            total_bytes = sum(ref.wire.nbytes for ref in refs.values())
+            return CheckpointLayout(selected.model_type, selected.config_class, layout, len(refs), total_bytes,
+                                    count, parameters)
     quant = selected.config.get("quantization_config")
     method = None
     if quant is not None:
@@ -135,7 +170,11 @@ def inspect_checkpoint(directory):
     for name, parts in projections.items():
         if f"{name}.weight" in refs:
             raise ValueError(f"{name}: both packed and dense weights are present")
-        count += _projection_shape(name, parts, method, group_size, quant.get("desc_act"))
+        if (selected.model_type == "sensenova_loop" and name in ("model.language_model.embed_tokens", "model.embed_tokens")
+                and method == "awq" and quant.get("embedding") is not None):
+            count += _sensenova_embedding_shape(name, parts, selected.config, quant)
+        else:
+            count += _projection_shape(name, parts, method, group_size, quant.get("desc_act"))
     return CheckpointLayout(
         selected.model_type,
         selected.config_class,

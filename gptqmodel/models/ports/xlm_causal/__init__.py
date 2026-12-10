@@ -5,7 +5,6 @@ from dataclasses import replace
 import torch
 from torch import nn
 from transformers.cache_utils import DynamicCache
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.core_model_loading import WeightRenaming
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -13,10 +12,11 @@ from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.modeling_utils import PreTrainedModel
 from transformers.utils.generic import can_return_tuple
 
+from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 
 
-class XLMConfig(PreTrainedConfig):
+class XLMConfig(ModelingConfig):
     model_type = "xlm"
     attribute_map = {
         "hidden_size": "emb_dim",
@@ -54,7 +54,7 @@ class XLMConfig(PreTrainedConfig):
 
 def release_names(config):
     paths = {}
-    for i in range(config.n_layers):
+    for i in range(config.layers_hidden):
         for block, leaves in [
             ("attentions", ("q_lin", "k_lin", "v_lin", "out_lin")),
             ("ffns", ("lin1", "lin2")),
@@ -123,19 +123,19 @@ class XLMWithLMHeadModel(NativePreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.transformer = nn.Module()
         t = self.transformer
-        t.embeddings = nn.Embedding(config.vocab_size, config.emb_dim, padding_idx=config.pad_token_id)
+        t.embeddings = nn.Embedding(config.vocab, config.emb_dim, padding_idx=config.pad_token_id)
         t.position_embeddings = nn.Embedding(config.max_position_embeddings, config.emb_dim)
         if config.use_lang_emb and config.n_langs > 1:
             t.lang_embeddings = nn.Embedding(config.n_langs, config.emb_dim)
         t.layer_norm_emb = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
-        t.layers = nn.ModuleList(_Layer(config, i) for i in range(config.n_layers))
+        t.layers = nn.ModuleList(_Layer(config, i) for i in range(config.layers_hidden))
         self.pred_layer = nn.Module()
         if config.asm:
             self.pred_layer.proj = nn.AdaptiveLogSoftmaxWithLoss(
-                config.emb_dim, config.vocab_size, config.asm_cutoffs, div_value=config.asm_div_value, head_bias=True
+                config.emb_dim, config.vocab, config.asm_cutoffs, div_value=config.asm_div_value, head_bias=True
             )
         else:
-            self.pred_layer.proj = nn.Linear(config.emb_dim, config.vocab_size)
+            self.pred_layer.proj = nn.Linear(config.emb_dim, config.vocab)
         self.dropout = nn.Dropout(config.dropout)
         self.post_init()
         if config.sinusoidal_embeddings:

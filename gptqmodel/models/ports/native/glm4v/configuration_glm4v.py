@@ -18,13 +18,14 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="zai-org/GLM-4.1V-9B-Thinking")
 @strict
-class Glm4vVisionConfig(AxialVisionConfig, PreTrainedConfig):
+class Glm4vVisionConfig(AxialVisionConfig, ModelingConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 4096):
         The output hidden size of the vision model.
@@ -69,7 +70,7 @@ class Glm4vVisionConfig(AxialVisionConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="zai-org/GLM-4.1V-9B-Thinking")
 @strict
-class Glm4vTextConfig(InferredHeadDim, PreTrainedConfig):
+class Glm4vTextConfig(InferredHeadDim, ModelingConfig):
     r"""
     Example:
 
@@ -130,7 +131,7 @@ class Glm4vTextConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="zai-org/GLM-4.1V-9B-Thinking")
 @strict
-class Glm4vConfig(PreTrainedConfig):
+class Glm4vConfig(ModelingConfig):
     r"""
     image_start_token_id (`int`, *optional*, defaults to 151339):
         The image start token index to encode the start of image.

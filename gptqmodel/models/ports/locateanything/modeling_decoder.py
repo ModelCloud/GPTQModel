@@ -177,7 +177,7 @@ class LocateAnythingQwen2Model(Qwen2Model):
         )
         hidden_states = inputs_embeds
         position_embeddings = self.rotary_emb(hidden_states, position_ids)
-        for decoder_layer in self.layers[: self.config.num_hidden_layers]:
+        for decoder_layer in self.layers[: self.config.layers_hidden]:
             hidden_states = decoder_layer(
                 hidden_states,
                 attention_mask=mask,
@@ -198,8 +198,8 @@ class LocateAnythingQwen2ForCausalLM(LocateAnythingGenerationMixin, Qwen2ForCaus
     def __init__(self, config: Qwen2Config):
         Qwen2PreTrainedModel.__init__(self, config)
         self.model = LocateAnythingQwen2Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple

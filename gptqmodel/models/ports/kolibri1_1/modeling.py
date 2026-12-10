@@ -216,8 +216,8 @@ class Kolibri1_1Model(KolibriPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         c = config
-        self.embed_tokens = nn.Embedding(c.vocab_size, c.hidden_size, padding_idx=c.pad_token_id)
-        self.layers = nn.ModuleList([Layer(c, i) for i in range(c.num_hidden_layers)])
+        self.embed_tokens = nn.Embedding(c.vocab, c.hidden_size, padding_idx=c.pad_token_id)
+        self.layers = nn.ModuleList([Layer(c, i) for i in range(c.layers_hidden)])
         self.rotary_emb = Qwen3RotaryEmbedding(c)
         self.norm = Qwen3RMSNorm(c.hidden_size, c.rms_norm_eps)
         self.post_init()
@@ -280,7 +280,7 @@ class Kolibri1_1ForCausalLM(KolibriPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Kolibri1_1Model(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -309,7 +309,7 @@ class Kolibri1_1ForCausalLM(KolibriPreTrainedModel, GenerationMixin):
         selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(encoded.last_hidden_state[:, selection])
         loss = (
-            self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
             if labels is not None
             else None
         )

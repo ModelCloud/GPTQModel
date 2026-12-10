@@ -13,13 +13,14 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen2.modeling_qwen2 import (
     Qwen2MLP,
     Qwen2RMSNorm,
@@ -105,7 +106,7 @@ class OuroAttention(nn.Module):
         v = self.v_proj(hidden_states).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if past_key_values is not None:
-            k, v = past_key_values.update(k, v, current_ut * self.config.num_hidden_layers + self.layer_idx)
+            k, v = past_key_values.update(k, v, current_ut * self.config.layers_hidden + self.layer_idx)
         # Masks are built for config._attn_implementation, so the kernel must match it.
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -145,7 +146,7 @@ class OuroDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class OuroPreTrainedModel(PreTrainedModel):
+class OuroPreTrainedModel(TypedPreTrainedModel):
     config_class = OuroConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -158,8 +159,8 @@ class OuroPreTrainedModel(PreTrainedModel):
 class OuroModel(OuroPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([OuroDecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([OuroDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = Qwen2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen2RotaryEmbedding(config)
         self.total_ut_steps = config.total_ut_steps
@@ -251,7 +252,7 @@ class OuroForCausalLM(OuroPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = OuroModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.early_exit_step = config.early_exit_step
         self.early_exit_threshold = config.early_exit_threshold
         self.post_init()
@@ -318,7 +319,7 @@ class OuroForCausalLM(OuroPreTrainedModel, GenerationMixin):
             logits = self.lm_head(slice_logits_to_keep(selected, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,

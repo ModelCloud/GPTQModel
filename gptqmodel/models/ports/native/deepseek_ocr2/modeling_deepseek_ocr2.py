@@ -93,7 +93,7 @@ class DeepseekOcr2VisionEncoder(NativePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.layers = nn.ModuleList(Qwen2DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Qwen2DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen2RotaryEmbedding(config)
         self.post_init()

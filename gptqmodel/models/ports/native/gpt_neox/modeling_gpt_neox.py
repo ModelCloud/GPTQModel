@@ -147,11 +147,11 @@ class GPTNeoXPreTrainedModel(NativePreTrainedModel):
 class GPTNeoXModel(GPTNeoXPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.padding_idx = config.pad_token_id
         self.embed_in = nn.Embedding(self.vocab_size, config.hidden_size)
         self.emb_dropout = nn.Dropout(config.hidden_dropout)
-        self.layers = nn.ModuleList(GPTNeoXLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(GPTNeoXLayer(config, i) for i in range(config.layers_hidden))
         self.final_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.rotary_emb = GPTNeoXRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -210,8 +210,8 @@ class GPTNeoXForCausalLM(GPTNeoXPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.gpt_neox = GPTNeoXModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")

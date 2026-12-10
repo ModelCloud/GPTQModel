@@ -22,7 +22,7 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple, logging
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -35,6 +35,7 @@ from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_nanbeige import NanbeigeConfig
 
 
@@ -85,13 +86,13 @@ def _ngram_hash_base(vocab_size: int, force_prime: bool) -> int:
 
 
 def _get_loop_cache_layer_idx(
-    layer_idx: Optional[int], loop_idx: int, num_hidden_layers: int, cache_layer_idx: Optional[int] = None
+    layer_idx: Optional[int], loop_idx: int, layers_hidden: int, cache_layer_idx: Optional[int] = None
 ) -> int:
     if layer_idx is None:
         raise ValueError("layer_idx must be set when loop-aware caching is enabled.")
     if cache_layer_idx is not None:
         return cache_layer_idx
-    return layer_idx + loop_idx * num_hidden_layers
+    return layer_idx + loop_idx * layers_hidden
 
 
 def _apply_loop_shared_kv(
@@ -201,44 +202,44 @@ def _apply_depth_attention_then_update_cache(
     )
     if past_key_values is not None and (not skip_cache_update):
         cache_layer_idx = _get_loop_cache_layer_idx(
-            layer_idx, loop_idx, config.num_hidden_layers, loop_cache_layer_idx
+            layer_idx, loop_idx, config.layers_hidden, loop_cache_layer_idx
         )
         key_states, value_states = past_key_values.update(key_states, value_states, cache_layer_idx)
     return (key_states, value_states)
 
 
-def _get_double_loop_split_layer_order(num_hidden_layers: int, loop_middle_layers: Optional[int] = None) -> List[int]:
+def _get_double_loop_split_layer_order(layers_hidden: int, loop_middle_layers: Optional[int] = None) -> List[int]:
     return [
         layer_idx
         for layer_idx, _ in _get_double_loop_split_layer_order_with_mhc_loop_indices(
-            num_hidden_layers, loop_middle_layers
+            layers_hidden, loop_middle_layers
         )
     ]
 
 
 def _get_double_loop_split_layer_order_with_mhc_loop_indices(
-    num_hidden_layers: int, loop_middle_layers: Optional[int] = None
+    layers_hidden: int, loop_middle_layers: Optional[int] = None
 ) -> List[Tuple[int, Optional[int]]]:
-    if num_hidden_layers <= 0:
-        raise ValueError("enable_double_loop_split requires num_hidden_layers to be greater than 0.")
+    if layers_hidden <= 0:
+        raise ValueError("enable_double_loop_split requires layers_hidden to be greater than 0.")
     if loop_middle_layers is None:
-        if num_hidden_layers % 2 != 0:
+        if layers_hidden % 2 != 0:
             raise ValueError(
-                "enable_double_loop_split requires num_hidden_layers to be divisible by 2 when loop_middle_layers is not set."
+                "enable_double_loop_split requires layers_hidden to be divisible by 2 when loop_middle_layers is not set."
             )
-        loop_middle_layers = num_hidden_layers // 2
+        loop_middle_layers = layers_hidden // 2
     if loop_middle_layers <= 0:
         raise ValueError("loop_middle_layers must be greater than 0.")
-    if num_hidden_layers % loop_middle_layers != 0:
-        raise ValueError("loop_middle_layers must be a factor of num_hidden_layers.")
-    first_unlooped_layers = (num_hidden_layers - loop_middle_layers) // 2
+    if layers_hidden % loop_middle_layers != 0:
+        raise ValueError("loop_middle_layers must be a factor of layers_hidden.")
+    first_unlooped_layers = (layers_hidden - loop_middle_layers) // 2
     middle_start = first_unlooped_layers
     middle_end = middle_start + loop_middle_layers
-    middle_repeats = (num_hidden_layers + loop_middle_layers) // loop_middle_layers
+    middle_repeats = (layers_hidden + loop_middle_layers) // loop_middle_layers
     return (
         [(idx, None) for idx in range(0, middle_start)]
         + [(idx, repeat_idx) for repeat_idx in range(middle_repeats) for idx in range(middle_start, middle_end)]
-        + [(idx, None) for idx in range(middle_end, num_hidden_layers)]
+        + [(idx, None) for idx in range(middle_end, layers_hidden)]
     )
 
 
@@ -546,13 +547,13 @@ class NanbeigeNgramEmbedding(nn.Module):
         super().__init__()
         self.config = config
         self.word_embeddings = base_embeddings
-        self.m = config.ngram_vocab_size_ratio * config.vocab_size
+        self.m = config.ngram_vocab_size_ratio * config.vocab
         self.k = config.emb_split_num
         self.n = config.emb_neighbor_num
         self.tp = config.emb_tp_num
         self.ngram_mod_force_prime = config.ngram_mod_force_prime
         self.ngram_fused_mode = config.ngram_fused_mode
-        self.ngram_hash_base = _ngram_hash_base(config.vocab_size, self.ngram_mod_force_prime)
+        self.ngram_hash_base = _ngram_hash_base(config.vocab, self.ngram_mod_force_prime)
         self._init_ngram_embeddings()
         self._vocab_mods_cache = None
         self.use_compressed_tokenizer = config.ngram_compressed_tokenizer
@@ -879,7 +880,7 @@ class NanbeigeAttention(nn.Module):
         if depth_attention_kv_cache is None:
             if past_key_values is not None and (not skip_cache_update):
                 cache_layer_idx = _get_loop_cache_layer_idx(
-                    self.layer_idx, loop_idx, self.config.num_hidden_layers, loop_cache_layer_idx
+                    self.layer_idx, loop_idx, self.config.layers_hidden, loop_cache_layer_idx
                 )
                 key_states, value_states = past_key_values.update(key_states, value_states, cache_layer_idx)
             key_states, value_states = _apply_loop_shared_kv(
@@ -997,12 +998,12 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
             self.mlp_mhc_loop_hcs = None
 
     def _get_mhc_loop_count(self) -> int:
-        physical = self.config.num_hidden_layers
+        physical = self.config.layers_hidden
         loop_middle_layers = self.config.loop_middle_layers
         return (physical + loop_middle_layers) // loop_middle_layers
 
     def _get_mhc_loop_middle_bounds(self) -> Tuple[int, int]:
-        physical = self.config.num_hidden_layers
+        physical = self.config.layers_hidden
         loop_middle_layers = self.config.loop_middle_layers
         first_unlooped_layers = (physical - loop_middle_layers) // 2
         return (first_unlooped_layers, first_unlooped_layers + loop_middle_layers)
@@ -1085,7 +1086,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class NanbeigePreTrainedModel(PreTrainedModel):
+class NanbeigePreTrainedModel(TypedPreTrainedModel):
     config_class = NanbeigeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -1131,8 +1132,8 @@ class NanbeigeModel(NanbeigePreTrainedModel):
     def __init__(self, config: NanbeigeConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab_size = config.vocab
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         if (
             config.emb_neighbor_num is not None
             and config.emb_split_num is not None
@@ -1141,14 +1142,14 @@ class NanbeigeModel(NanbeigePreTrainedModel):
             self.ngram_embeddings = NanbeigeNgramEmbedding(config, self.embed_tokens)
             use_compressed_tokenizer = config.ngram_compressed_tokenizer
             if use_compressed_tokenizer:
-                lookup_table = torch.arange(config.vocab_size, dtype=torch.long)
+                lookup_table = torch.arange(config.vocab, dtype=torch.long)
                 self.register_buffer("lookup_table", lookup_table, persistent=True)
             else:
                 self.lookup_table = None
         else:
             self.ngram_embeddings = None
             self.lookup_table = None
-        physical = config.num_hidden_layers
+        physical = config.layers_hidden
         self.layers = nn.ModuleList([NanbeigeDecoderLayer(config, layer_idx) for layer_idx in range(physical)])
         self.ngram_layer_fusion = nn.ModuleDict(
             {
@@ -1182,14 +1183,14 @@ class NanbeigeModel(NanbeigePreTrainedModel):
     def _get_layer_order(self) -> List[int]:
         if self.config.enable_double_loop_split:
             return _get_double_loop_split_layer_order(
-                self.config.num_hidden_layers, self.config.loop_middle_layers
+                self.config.layers_hidden, self.config.loop_middle_layers
             )
         return list(range(len(self.layers)))
 
     def _get_layer_execution_order(self) -> List[Tuple[int, Optional[int]]]:
         if self.config.enable_double_loop_split:
             return _get_double_loop_split_layer_order_with_mhc_loop_indices(
-                self.config.num_hidden_layers, self.config.loop_middle_layers
+                self.config.layers_hidden, self.config.loop_middle_layers
             )
         return [(layer_idx, None) for layer_idx in range(len(self.layers))]
 
@@ -1219,7 +1220,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
             return 0
         max_seq_length = 0
         for loop_idx in range(self._get_num_loops()):
-            layer_idx = loop_idx * self.config.num_hidden_layers
+            layer_idx = loop_idx * self.config.layers_hidden
             max_seq_length = max(max_seq_length, past_key_values.get_seq_length(layer_idx))
         return max_seq_length
 
@@ -1383,8 +1384,8 @@ class NanbeigeForCausalLM(NanbeigePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = NanbeigeModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -1432,7 +1433,7 @@ class NanbeigeForCausalLM(NanbeigePreTrainedModel, GenerationMixin):
         logits = self.lm_head(outputs.last_hidden_state[:, indices, :]).float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,

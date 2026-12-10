@@ -8,7 +8,6 @@ from typing import Optional, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from transformers import PreTrainedModel
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
@@ -27,6 +26,7 @@ from gptqmodel_torch.llama_layers import clamped_glu
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.ricursive import ripple_attention_gate, ripple_rotary, ripple_value_input
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_ricursive import RicursiveConfig
 
 
@@ -293,7 +293,7 @@ class RicursiveDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.post_feedforward_layernorm(ff_output)
 
 
-class RicursivePreTrainedModel(PreTrainedModel):
+class RicursivePreTrainedModel(TypedPreTrainedModel):
     config_class = RicursiveConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -306,9 +306,9 @@ class RicursivePreTrainedModel(PreTrainedModel):
 class RicursiveModel(RicursivePreTrainedModel):
     def __init__(self, config: RicursiveConfig):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
         self.layers = nn.ModuleList(
-            [RicursiveDecoderLayer(config, i) for i in range(config.num_hidden_layers)]
+            [RicursiveDecoderLayer(config, i) for i in range(config.layers_hidden)]
         )
         self.norm = RicursiveRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
@@ -393,7 +393,7 @@ class RicursiveForCausalLM(RicursivePreTrainedModel, GenerationMixin):
     def __init__(self, config: RicursiveConfig):
         super().__init__(config)
         self.model = RicursiveModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):

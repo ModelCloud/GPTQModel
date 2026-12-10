@@ -89,6 +89,7 @@ class DispatchModel:
     family: str
     cache_keyword: str
     replay_prefix: bool
+    independent_prefix_replay: bool
     model_masks: bool
     full_prefill: bool
 
@@ -226,6 +227,7 @@ def resolve_dispatch_model(model, *, forward=None):
         family,
         keyword,
         replay,
+        family == "blt",
         not mixed,
         full_prefill,
     )

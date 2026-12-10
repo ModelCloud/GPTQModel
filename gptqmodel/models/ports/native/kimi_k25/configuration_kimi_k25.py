@@ -17,13 +17,14 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
 
 @auto_docstring(checkpoint="moonshotai/Kimi-K2.6")
 @strict
-class Kimi_K25VisionConfig(PreTrainedConfig):
+class Kimi_K25VisionConfig(ModelingConfig):
     r"""
     pos_emb_height (`int`, *optional*):
         Initial position embedding height.
@@ -53,7 +54,7 @@ class Kimi_K25VisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="moonshotai/Kimi-K2.6")
 @strict
-class Kimi_K25Config(PreTrainedConfig):
+class Kimi_K25Config(ModelingConfig):
     r"""
     projection_hidden_size (`int`, *optional*, defaults to `1152`):
         The output hidden size for multimodal projector.

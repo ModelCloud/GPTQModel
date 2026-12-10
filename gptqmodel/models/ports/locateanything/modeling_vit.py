@@ -3,7 +3,6 @@
 # Clean-room implementation from cleanroom/locateanything/SPEC.md; see NOTICE.
 """Integrated MoonViT wrapper for LocateAnything."""
 
-from transformers.modeling_utils import PreTrainedModel
 
 from gptqmodel_torch.locateanything_vision import (
     MoonViT,
@@ -13,10 +12,11 @@ from gptqmodel_torch.locateanything_vision import (
     rope_2d_frequencies,
 )
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_locateanything import MoonViTConfig
 
 
-class MoonViTPreTrainedModel(MoonViT, PreTrainedModel):
+class MoonViTPreTrainedModel(MoonViT, TypedPreTrainedModel):
     config_class = MoonViTConfig
     config: MoonViTConfig
     base_model_prefix = "vision_model"

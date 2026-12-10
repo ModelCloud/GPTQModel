@@ -1,9 +1,12 @@
+
+from ..configuration import ModelingConfig
+
+
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from transformers import PreTrainedConfig
 
 
-class ErgoConfig(PreTrainedConfig):
+class ErgoConfig(ModelingConfig):
     model_type = "ergo"
     keys_to_ignore_at_inference = ["cache"]
 

@@ -1,9 +1,12 @@
+
+from ..configuration import ModelingConfig
+
+
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from transformers import PreTrainedConfig
 
 
-class Kolibri1_1Config(PreTrainedConfig):
+class Kolibri1_1Config(ModelingConfig):
     model_type = "kolibri1_1"
     attribute_map = {
         "num_experts": "num_local_experts",

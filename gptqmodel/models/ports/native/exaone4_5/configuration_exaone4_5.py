@@ -18,6 +18,7 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..auto import (
     AutoConfig,
     SubConfigSpec,  # package-local registry
@@ -27,7 +28,7 @@ from ..configuration_vision_geometry import AxialVisionConfig
 
 @auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.5-33B")
 @strict
-class Exaone4_5_VisionConfig(AxialVisionConfig, PreTrainedConfig):
+class Exaone4_5_VisionConfig(AxialVisionConfig, ModelingConfig):
     r"""
     window_size (`int`, *optional*, defaults to 11):
         Size of windows.
@@ -61,7 +62,7 @@ class Exaone4_5_VisionConfig(AxialVisionConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.5-33B")
 @strict
-class Exaone4_5_Config(PreTrainedConfig):
+class Exaone4_5_Config(ModelingConfig):
     model_type = "exaone4_5"
     sub_configs_defaults = {
         "vision_config": Exaone4_5_VisionConfig,

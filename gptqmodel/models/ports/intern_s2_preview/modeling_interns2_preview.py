@@ -27,13 +27,14 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling, ModelOutput
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple, logging, torch_compilable_check
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3_5_moe.modeling_qwen3_5_moe import (
     Qwen3_5MoePreTrainedModel,
     eager_attention_forward,
@@ -184,7 +185,7 @@ class InternS2PreviewTimeSeriesEncoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class InternS2PreviewTimeSeriesEncoder(PreTrainedModel):
+class InternS2PreviewTimeSeriesEncoder(TypedPreTrainedModel):
     config: InternS2PreviewTimeSeriesConfig
     base_model_prefix = "model"
     main_input_name = "input_features"
@@ -213,7 +214,7 @@ class InternS2PreviewTimeSeriesEncoder(PreTrainedModel):
         self.embed_positions = nn.Embedding(self.max_source_positions, self.embed_dim)
 
         self.layers = nn.ModuleList(
-            [InternS2PreviewTimeSeriesEncoderLayer(config) for _ in range(config.encoder_layers)]
+            [InternS2PreviewTimeSeriesEncoderLayer(config) for _ in range(config.layers_hidden)]
         )
         self.layer_norm = nn.LayerNorm(config.d_model)
 
@@ -443,7 +444,7 @@ class InternS2PreviewTimeSeriesProjector(nn.Module):
         return hidden_states
 
 
-class InternS2PreviewTimeSeriesModel(PreTrainedModel):
+class InternS2PreviewTimeSeriesModel(TypedPreTrainedModel):
     main_input_name = "time_series_signals"
     config_class = InternS2PreviewTimeSeriesConfig
     _no_split_modules = ["InternS2PreviewTimeSeriesEncoderLayer"]
@@ -556,7 +557,7 @@ class InternS2PreviewCausalLMOutputWithPast(ModelOutput):
     r"""
     loss (`torch.FloatTensor` of shape `(1,)`, *optional*, returned when `labels` is provided):
         Language modeling loss (for next-token prediction).
-    logits (`torch.FloatTensor` of shape `(batch_size, sequence_length, config.vocab_size)`):
+    logits (`torch.FloatTensor` of shape `(batch_size, sequence_length, config.vocab)`):
         Prediction scores of the language modeling head (scores for each vocabulary token before SoftMax).
     past_key_values (`Cache`, *optional*, returned when `use_cache=True` is passed or when `config.use_cache=True`):
         It is a [`~cache_utils.Cache`] instance. For more details, see our [kv cache guide](https://huggingface.co/docs/transformers/en/kv_cache).
@@ -956,7 +957,7 @@ class InternS2PreviewForConditionalGeneration(InternS2PreviewPreTrainedModel, Ge
     def __init__(self, config):
         super().__init__(config)
         self.model = InternS2PreviewModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
 
         self.post_init()
 
@@ -1020,8 +1021,8 @@ class InternS2PreviewForConditionalGeneration(InternS2PreviewPreTrainedModel, Ge
         r"""
         labels (`torch.LongTensor` of shape `(batch_size, sequence_length)`, *optional*):
             Labels for computing the masked language modeling loss. Indices should either be in `[0, ...,
-            config.vocab_size]` or -100 (see `input_ids` docstring). Tokens with indices set to `-100` are ignored
-            (masked), the loss is only computed for the tokens with labels in `[0, ..., config.vocab_size]`.
+            config.vocab]` or -100 (see `input_ids` docstring). Tokens with indices set to `-100` are ignored
+            (masked), the loss is only computed for the tokens with labels in `[0, ..., config.vocab]`.
         image_grid_thw (`torch.LongTensor` of shape `(num_images, 3)`, *optional*):
             The temporal, height and width of feature shape of each image in LLM.
         video_grid_thw (`torch.LongTensor` of shape `(num_videos, 3)`, *optional*):
@@ -1093,7 +1094,7 @@ class InternS2PreviewForConditionalGeneration(InternS2PreviewPreTrainedModel, Ge
 
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab)
 
         aux_loss = None
         if kwargs.get("output_router_logits", False):

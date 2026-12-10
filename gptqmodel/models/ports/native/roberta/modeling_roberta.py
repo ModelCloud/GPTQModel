@@ -38,7 +38,7 @@ class RobertaEmbeddings(nn.Module):
         super().__init__()
         width = config.hidden_size
         self.padding_idx = config.pad_token_id
-        self.word_embeddings = nn.Embedding(config.vocab_size, width, self.padding_idx)
+        self.word_embeddings = nn.Embedding(config.vocab, width, self.padding_idx)
         self.token_type_embeddings = nn.Embedding(config.type_vocab_size, width)
         self.LayerNorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
@@ -197,7 +197,7 @@ class RobertaEncoder(nn.Module):
         super().__init__()
         self.config = config
         self.gradient_checkpointing = False
-        self.layer = nn.ModuleList(RobertaLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layer = nn.ModuleList(RobertaLayer(config, i) for i in range(config.layers_hidden))
 
     def forward(
         self,
@@ -312,7 +312,7 @@ class RobertaLMHead(nn.Module):
         super().__init__()
         self.dense = nn.Linear(config.hidden_size, config.hidden_size)
         self.layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.decoder = nn.Linear(config.hidden_size, config.vocab_size)
+        self.decoder = nn.Linear(config.hidden_size, config.vocab)
         self.bias = self.decoder.bias
 
     def forward(self, hidden_states):
@@ -370,7 +370,7 @@ class RobertaForCausalLM(_RobertaLanguageModel, GenerationMixin):
             **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, logits_to_keep))
-        loss = self.loss_function(logits, labels, self.config.vocab_size, **kwargs) if labels is not None else None
+        loss = self.loss_function(logits, labels, self.config.vocab, **kwargs) if labels is not None else None
         return CausalLMOutputWithCrossAttentions(
             loss=loss,
             logits=logits,

@@ -2,10 +2,10 @@
 # Modified by ModelCloud.ai for Transformers 5; see NOTICE and LICENSE.
 """Original Qwen checkpoint configuration (Qwen/Qwen-7B@ef3c5c9c)."""
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class QWenConfig(PreTrainedConfig):
+class QWenConfig(ModelingConfig):
     model_type = "qwen"
     keys_to_ignore_at_inference = ["cache"]
 

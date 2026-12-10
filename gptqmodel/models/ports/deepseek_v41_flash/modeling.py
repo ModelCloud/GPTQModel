@@ -6,7 +6,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 import torch
-from transformers import PreTrainedModel
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
@@ -25,6 +24,7 @@ from gptqmodel_torch.deepseek_v41.backbone import (
     _draft_config as _draft_config,
 )
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration import DeepSeekV41FlashConfig
 
 
@@ -36,7 +36,7 @@ class V41CausalLMOutput(CausalLMOutputWithPast):
     mtp_features: torch.Tensor | None = None
 
 
-class DeepSeekV41FlashForCausalLM(V41Backbone, PreTrainedModel, GenerationMixin):
+class DeepSeekV41FlashForCausalLM(V41Backbone, TypedPreTrainedModel, GenerationMixin):
     config_class = DeepSeekV41FlashConfig
     _no_split_modules = ["V41DecoderLayer", "V41DraftLayer", "V41VisionTower", "V41Aligner"]
     _is_stateful = True

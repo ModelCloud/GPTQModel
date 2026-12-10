@@ -17,13 +17,14 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="Salesforce/codegen-2B-mono")
 @strict
-class CodeGenConfig(PreTrainedConfig):
+class CodeGenConfig(ModelingConfig):
     r"""
     n_ctx (`int`, *optional*, defaults to 2048):
         Unused. Kept for backward compatibility with existing checkpoints.

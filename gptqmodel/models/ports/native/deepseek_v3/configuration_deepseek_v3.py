@@ -19,16 +19,16 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..mlp_schedule import DensePrefixMLPConfig
 
 
 @auto_docstring(checkpoint="bzantium/tiny-deepseek-v3")
 @strict
-class DeepseekV3Config(DensePrefixMLPConfig, PreTrainedConfig):
+class DeepseekV3Config(DensePrefixMLPConfig, ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 8):
         Number of groups for routed experts.

@@ -30,6 +30,25 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Recurrent radix cache memory
+
+Continuous dispatch retains up to 1 GiB of recurrent and compression state in the radix prefix index by default. The existing page-count limit also applies. Standalone causal, recurrent, Mamba, DeepSeek V4, and DeepSeek V4.1 decoders can change this limit with `model.continuous_dispatch(max_prefix_state_bytes=...)`. Set it to zero to reuse only prefixes with no saved state. This limit applies to snapshots held for future prefix reuse. Active requests keep their own state and KV pages for the duration of decoding.
+
+| Prefix index operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Publish a completed prefix page | Enforce the page-count limit | Enforce both page count and retained state bytes |
+| Extend an indexed prefix | Retain every ancestor | Check whether the complete lineage fits before evicting unrelated leaves |
+| Evict a leaf | Release index-owned references | Also subtract the leaf's retained state bytes |
+
+```mermaid
+flowchart LR
+    A[Completed prefix page] --> B[Measure saved state storage]
+    B --> C{Does the full lineage fit?}
+    C -->|Yes| D[Evict least recently used unrelated leaves as needed]
+    D --> E[Publish snapshot]
+    C -->|No| F[Keep page private to the active request]
+```
+
 ## DiffusionGemma
 
 The standalone `diffusion_gemma` route converts the tied BF16 DiffusionGemma checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. Use group size 64 with the published 26B-A4B checkpoint. Its 704-wide expert projections do not align to group size 128. Conversion keeps the tied token embedding, routers and vision tower in floating point. The released index contains 1,047 physical tensors and expands to 11,728 packable projections after splitting the expert banks. [Pinned DiffusionGemma release](https://huggingface.co/google/diffusiongemma-26B-A4B-it/tree/cd40195554d3cfcb56f34b9adfb66efc790ed5b6)
@@ -54,6 +73,8 @@ For sequential GPTQ, pass unpadded token-ID rows as `calibration_data` to `quant
 
 The standalone `nemotron_labs_diffusion` route converts Base and Instruct text checkpoints at 3B, 8B and 14B to weight-only INT4 AWQ GEMM or GPTQ v2. Conversion keeps the checkpoint's `encoder` and `diffusion_head` weight names and copies the published tokenizer assets. The 3B-Base and 8B-Base checkpoints use a shortened 4096-position rotary configuration. The same runtime accepts the extended-context releases. [Publisher model family](https://huggingface.co/collections/nvidia/nemotron-labs-diffusion) · [Pinned 3B-Base release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-3B-Base/tree/4bd78816ba988ca8b71b8f432b00b682572b236c)
 
+For sequential GPTQ v2, supply unpadded token-ID rows through `calibration_data`. Calibration replays layers in the checkpoint's causal or bidirectional attention mode and accepts the model's mask token in diffusion calibration rows.
+
 Use `model.ar_generate(input_ids, max_new_tokens=32)` for causal generation or `model.generate(input_ids, max_new_tokens=32, block_length=8)` for block refinement. Both return the prompt and generated IDs together with the number of model evaluations reported by the sampler. The block sampler supports causal or bidirectional prompt context, confidence-based unmasking and optional thinking budgets. For continuous diffusion use `model.continuous_dispatch()` and submit token IDs with a per-request budget.
 
 ```mermaid
@@ -68,7 +89,15 @@ flowchart LR
 
 Each draft reads the request's paged prefix cache and supplies temporary KV for its current block. Only finalized tokens extend the cache. Continuous dispatch reuses prompt KV when the ordered batch of complete prompts and the attention mode match. The generation budget can change between runs. Partial prompt or batch matches run a full prefill, since bidirectional context depends on every prompt token and different prefill shapes can alter reduced-precision results. Each request receives its own writable tail page. Set `max_prefix_pages=0` to disable cross-request reuse.
 
-The optional self-speculation adapter and the Pixtral vision-language checkpoint remain outside this text route.
+The optional self-speculation adapter remains outside this route.
+
+### Nemotron-Labs Diffusion VLM
+
+The standalone `nemotron_labs_diffusion_vlm` route converts the released 8B decoder to weight-only INT4 AWQ GEMM or GPTQ v2 and keeps the Pixtral vision tower and projector in floating point. Pass normalized `pixel_values`, integer `image_sizes` in height-width order, and token IDs with the expanded image placeholders (ID 19). The number of placeholder tokens per image is the product of its height and width in merged 28-pixel patches. The runtime consumes prepared tensors. The publisher documents image resizing, pixel normalization and prompt construction. [Pinned VLM release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-VLM-8B/tree/adca93d16471c1e07d594ae444d23e1876f6b365)
+
+Use `model.generate(ids, max_new_tokens=32, steps=32, block_length=8, shift_logits=False, pixel_values=pixels, image_sizes=sizes)` for direct diffusion generation. Continuous dispatch accepts `pixel_values` and `image_sizes` as tensors in each request's `processor_inputs`. The vision tower runs once during prefill. Drafts and finalized blocks read that request's own paged KV. Text-only requests on the same checkpoint can reuse exact text prefills.
+
+Sequential GPTQ v2 also accepts prepared image samples in `calibration_data`. Each such sample contains `input_ids`, `pixel_values` and `image_sizes`. Calibration runs the floating-point Pixtral tower once per prepared sample and uses the resulting prompt embeddings to fit the decoder projections.
 
 ## Dream v0
 
@@ -339,7 +368,9 @@ Intern-S1-Pro uses the separate `interns1_pro` checkpoint format. [Intern-S1-Pro
 
 ## Intern-S2 Preview 35B and 397B
 
-The `intern_s2_preview` route runs text and prepared image and video generation through the shared Qwen3.5-MoE decoder and vision tower. Weight-only AWQ GEMM and GPTQ v2 support the two BF16 releases. The 35B checkpoint uses fused expert banks and the 397B checkpoint stores separate projections. Their normalized causal inventories contain 31,666 and 93,411 tensors, with 30,970 and 92,535 packed projections respectively. [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
+The `intern_s2_preview` route runs text and prepared image and video generation through the shared Qwen3.5-MoE decoder and vision tower. Weight-only AWQ GEMM and GPTQ v2 support the BF16 and block-scaled FP8 releases. The 35B checkpoint uses fused expert banks and the 397B checkpoint stores separate projections. Their normalized causal inventories contain 31,666 and 93,411 tensors, with 30,970 and 92,535 packed projections respectively. [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
+
+The FP8 sources store E4M3 weights with FP32 scales for 128 × 128 blocks. Conversion reads matching expert weight and scale ranges from each fused 35B bank and uses the same bounded dequantizer for the split 397B projections. The 397B FP8 release's auxiliary tensors belong to its MTP head. [Intern-S2 Preview FP8](https://huggingface.co/internlm/Intern-S2-Preview-FP8/tree/c7a82dbb395728279411dc0aa2b11b75428f09b4) · [Intern-S2 Preview 397B FP8](https://huggingface.co/internlm/Intern-S2-Preview-397B-FP8/tree/b9b98067e5a0cea541b9e4a2739c0aa7a5ddb667)
 
 Pass `input_ids`, optional `attention_mask`, and paired `pixel_values` and `image_grid_thw` or `pixel_values_videos` and `video_grid_thw`. The decoder identifies image and video slots from the token IDs. For video, keep the publisher's prompt layout. Each temporal patch has a text timestamp, a vision-start token, its spatially merged video tokens, and a vision-end token. The timestamp is the midpoint of the first and last sampled frame in the patch and uses one decimal place. For example, frame indices `[1, 7, 10]` at 5 FPS produce `<0.8 seconds>` and `<2.0 seconds>` with temporal patch size 2 and the last frame repeated. Each timestamped video patch starts its own temporal rotary coordinate.
 
@@ -354,6 +385,14 @@ The `mage_vl` route accepts prepared media and uses the released Qwen3 decoder's
 Pass the native processor's flat `pixel_values`, `image_grid_thw`, and per-patch `patch_positions` to the model or in `processor_inputs` for continuous dispatch. Native video uses the same image fields with frame patches in prompt order. The direct video form uses `pixel_values_videos`, `video_grid_thw`, `patch_positions`, and video placeholders. The vision tower attends independently within each temporal window. Media requests use private KV pages, and text-only requests can reuse radix prefixes.
 
 GPTQ calibration accepts unpadded token IDs and mappings with those prepared media tensors. Conversion copies the processor and tokenizer assets and the optional `streammind_gate.safetensors` file. Raw media preparation, neural-codec processing, and StreamMind gate execution are outside this standalone route.
+
+## Decode Muse Glimmer text, images and video
+
+The `muse_glimmer` route packs 416 language projections in AWQ GEMM or GPTQ v2 and keeps the vision tower and adapter in floating point. The two published BF16 shards contain 1,436 tensors. The name and shape map has SHA-256 `f1e91a76b9a02f0865ae7722a4b4227e3899075b65192aa8739b8dda16d91363`. [Pinned Muse Glimmer release](https://huggingface.co/meta-models/Muse-Glimmer-30B/tree/1297fd7dfeac4598948a5d15886968435c81c2b7)
+
+Pass flattened raster-order `pixel_values` and `image_grid_thw` for images, or `pixel_values_videos` and `video_grid_thw` for video. Use one `[frames, height, width]` patch grid per item and expand each item to `frames * height * width / 4` image or video placeholders. Continuous dispatch accepts the same prepared fields in `processor_inputs`. Media requests keep their KV private, and text requests can reuse radix pages for both sliding and full attention.
+
+For activation-calibrated GPTQ, pass unpadded token IDs or mappings containing those prepared inputs as `calibration_data`. Raw media preprocessing and DFlash speculative decoding require a separate route.
 
 ## Decode original InternVL chat checkpoints
 
@@ -410,6 +449,18 @@ Weight-only INT4 AWQ GEMM and GPTQ v2 cover 5,572 language projections in each r
 ## Gemma 4 media inputs
 
 Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts. The regular route currently supports the dense Gemma 4 text decoder.
+
+Gemma 4 and Gemma 4 Unified replace image, video, and audio placeholder IDs with the text configuration's padding ID before embedding. Text-only continuous dispatch uses the same substitution for prompt tokens and generated tokens while preserving the IDs returned to the caller. Prepared media enters the existing conditional prefill path.
+
+```mermaid
+flowchart LR
+    A[Queued token IDs] --> B{Prepared media}
+    B -->|No| C[Map placeholders to the text padding ID]
+    C --> D[Paged text decoder]
+    B -->|Yes| E[Conditional prefill with media]
+    E --> D
+    D --> F[Emit original sampled IDs]
+```
 
 ## Gemma 3n text, image, and audio
 
@@ -594,6 +645,35 @@ while not finished:
 Input features have shape `[1, num_mel_bins, 2 * max_source_positions]`. The encoder runs once per submitted segment. Each request retains its own encoder-attention keys and values while the decoder reuses its self-attention pages. The waveform processor accepts unit-amplitude floating point or signed int16 PCM at the configured sampling rate. It right-pads or truncates each recording to one segment and returns float32 features and a frame attention mask on the input device. A two-dimensional tensor represents a batch of mono recordings. A list can contain recordings of different lengths. Callers handle resampling, long-form segmentation, token suppression and timestamp postprocessing.
 
 For a decoder-only `WhisperForCausalLM` checkpoint, supply `input_ids` directly. To condition on already encoded audio, pass `encoder_outputs=(hidden_states,)` to each forward call or `processor_inputs={"encoder_outputs": (hidden_states,)}` once at dispatch submission. Each source has shape `[1, source_length, d_model]`. Omit the source for text-only generation. A dispatcher can interleave both kinds of request.
+
+## Prepare MiniCPM-o PCM audio
+
+`MiniCPMOWaveformProcessor` reads the acoustic metadata from a local MiniCPM-o 2.6 or 4.5 checkpoint. Pass floating-point mono PCM at unit amplitude or signed int16 PCM. Both published models use 16 kHz audio. A single tensor or flat list forms one prompt. For a batch, pass a list of recording lists and use an empty list for each prompt without audio. When adjacent recordings are fragments of the same input, give them the same `audio_parts` ID within that prompt.
+
+```python
+from gptqmodel_torch.minicpmo_audio import MiniCPMOWaveformProcessor
+
+processor = MiniCPMOWaveformProcessor.from_checkpoint("/path/to/packed-minicpmo")
+audio = processor([first_recording, second_recording], sampling_rate=16000)
+media_inputs = {**audio, "audio_bounds": audio_bounds}
+```
+
+The processor returns padded `audio_features` and one `audio_feature_lens` tensor per prompt. Pass these with the prompt's half-open `audio_bounds` to the standalone MiniCPM-o model or as `processor_inputs` at dispatch submission. Each segment contributes `((frames + 1) // 2) // audio_pool_step` text embeddings. Use pool step 2 for published 2.6 and 5 for published 4.5.
+
+| Step | Integrated PCM preparation | Standalone PCM preparation |
+| --- | --- | --- |
+| Acoustic features | Whisper feature extractor | Shared standalone Whisper waveform frontend |
+| Variable-length prompts | Split, trim, and pad in the MiniCPM-o processor | Split and trim each recording, then preserve frame lengths by prompt |
+
+```mermaid
+flowchart LR
+    A[Grouped mono PCM] --> B[Join consecutive parts and split into segments]
+    B --> C[Shared Whisper log-Mel frontend]
+    C --> D[Trim by frame mask and pad feature rows]
+    D --> E[Prepared audio with original prompt grouping]
+```
+
+[MiniCPM-o 2.6](https://huggingface.co/openbmb/MiniCPM-o-2_6/tree/cf0b69a6118cd3b2c90bb37f3f4366e2fba802ab) · [MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5/tree/fb09628e98b1f55d8d5b863e0eccfcdd11bff499)
 
 ## Decode text from prepared Voxtral audio
 
@@ -829,7 +909,45 @@ python -c 'import json; r=json.load(open("/tmp/gptqmodel-standalone.json"))["mix
 
 For an exact registry-key gate, add `--require-all`. The command writes the entire report, prints every missing or unimportable registration, and exits with status 1 if any remain. This gate measures **selection and import coverage**. It runs before checkpoint loading or model construction.
 
-The report gives the published repository and revision when a pinned checkpoint uses a different model type. Marin-32B Base declares `qwen3` and uses the Qwen3 standalone decoder and calibrated GPTQ plan. The exact-key gate still lists `marin` because the loader rejects that spelling in checkpoint metadata. [Pinned Marin-32B Base config](https://huggingface.co/marin-community/marin-32b-base/blob/f19b346615212ff9a6d92c10861a9cdb100cbf97/config.json)
+The report gives the published repository and revision when a pinned checkpoint uses a different model type. Marin-32B Base declares `qwen3`. The standalone loader and calibrated GPTQ accept both the published `qwen3` type and the integrated registry's `marin` alias with the same Qwen3 layout. [Pinned Marin-32B Base config](https://huggingface.co/marin-community/marin-32b-base/blob/f19b346615212ff9a6d92c10861a9cdb100cbf97/config.json)
+
+## JEV and D3 option scoring
+
+The `jev` route converts the text JEV-9B release and the multimodal D3 release to INT4 AWQ GEMM or GPTQ. Sequential GPTQ accepts unpadded token IDs and takes prepared image and video inputs for D3. The JEV-9B converter folds the published adapter into selected decoder weights before packing. Both decision heads stay in FP32, along with JEV-9B's decay and gated normalization parameters. The scorer exposes the decision head and omits the vocabulary projection.
+
+Call the loaded model with `input_ids`, `marks`, `num_options`, and `question_type_ids`. Each mark is the one-based position of the token whose hidden state the head reads. Question types 0, 1, and 2 correspond to `noul`, `choice`, and `score`. Provide equally shaped mark, count, and type tensors. The output returns flat `logits` and `probabilities` in row and question order. Split either tensor by the flattened option counts. The model applies each question's temperature once when computing its probabilities.
+
+D3 accepts `pixel_values` with `image_grid_thw`, `pixel_values_videos` with `video_grid_thw`, and matching `mm_token_type_ids`. It evaluates global attention over the complete unmasked input while its recurrent layers remain causal. Prompts and pixels must already be prepared. This scorer evaluates each batch in one forward pass. Generation and its continuous dispatcher apply to autoregressive decoders. The Gemma-backed GEV release and integrated `JevConfig` exports still use the integrated path.
+
+| Operation | Integrated path | Standalone path |
+| --- | --- | --- |
+| Resolve published assets | `JevConfig` reads the legacy judge or readout sidecar | `read_config` validates and records the option ranges, temperatures, and attention mode |
+| Convert checkpoint | `JevQModel` loads the backbone and separate decision head | `quantize_checkpoint` merges linear LoRA when declared, packs decoder projections, and retains the FP32 head |
+| Score the complete input | `JevForDecision` gathers hidden states from the integrated backbone | `StandaloneJev` reuses the native Qwen3.5 backbone and returns option logits and calibrated probabilities |
+
+```mermaid
+flowchart LR
+    A[Backbone and decision assets] --> B[read_config]
+    B --> C{Valid head metadata}
+    C -->|No| D[ValueError]
+    C -->|Yes| E[quantize_checkpoint]
+    E --> F[Fold declared LoRA and pack decoder projections]
+    F --> G[load_checkpoint]
+    G --> H[StandaloneJev]
+    I[Prepared tokens, marks, options and media] --> H
+    H --> J[Native Qwen3.5 hidden states]
+    J --> K[FP32 readout and per-question softmax]
+```
+
+JEV-9B publishes 427 backbone tensors across five indexed shards, two FP32 decision-head tensors, and 400 FP32 adapter factors for its 200 packed projections. Its name, dtype, and shape SHA-256 across those assets is `7f9c32468d67d0ec64892144ae13b0ecc3c952d428b68b669a3badc3edae9b4c`. D3 publishes 1,183 BF16 tensors across 11 indexed shards and one FP32 readout, with 400 packed projections. Its corresponding SHA-256 is `5c3a7c053c5188f1f41cd329ce0c7809e23ae2f6673881a4b853c9fda97519ce`. [Pinned JEV-9B release](https://huggingface.co/autotrust/AutoTrust-Decider-Mini-9B/tree/7ac669b8fb476ba926491e3d1c39f9330d68dbed) · [Pinned D3 release](https://huggingface.co/vllm-sr/d3/tree/62f07e54c6c3a5ff5f695107377edc43e1a86ea8)
+
+## Decision Transformer trajectory prediction
+
+The `decision_transformer` route packs the GPT-2 trajectory encoder in AWQ GEMM or GPTQ v2. It keeps the timestep, return, state, and action embeddings and the three prediction heads in floating point. Older release archives store their causal mask as a buffer. Conversion validates that fixed mask before omitting it from the packed checkpoint. [Pinned Hopper release](https://huggingface.co/edbeeching/decision-transformer-gym-hopper-medium/tree/8224ec324200b150f10287b8c8c525224e62f319)
+
+For a publisher PyTorch archive, use `torch.load(path, weights_only=True, map_location="cpu")` and save the returned tensor mapping to `model.safetensors` with DataShoal alongside the original `config.json`. Pass that folder to `quantize_checkpoint`.
+
+Inference takes batched `states`, `actions`, `returns_to_go`, `timesteps`, and an optional binary `attention_mask`. Read `state_preds`, `action_preds`, and `return_preds` on the result. Sequential GPTQ accepts mappings with the same input fields as `calibration_data` and collects statistics on valid timesteps. This trajectory prediction API requires no tokenizer.
 
 ## OpenVLA-7B action prediction
 
@@ -880,6 +998,32 @@ flowchart TD
 Supply `pixel_values` as normalized `[patches, 3, patch_size, patch_size]` tensors and `image_grid_hws` as one even `[height, width]` patch-grid row per image. The prepared token row has one image placeholder per projected feature. The model also accepts precomputed `visual_features`. `generate_tokens` takes one unpadded prompt and returns the new token IDs for `slow`, `fast`, or `hybrid` generation. Proposal rounds commit only the real prefix K/V and can emit a complete block at the token budget boundary. `continuous_dispatch` interleaves ordinary autoregressive requests, with request-private image pages and radix reuse for text. Raw media preprocessing, chat rendering, and decoding the generated IDs into image coordinates remain caller operations.
 
 Both released BF16 shards match the 770 runtime tensor names and shapes and contain 3,830,665,968 parameters. Conversion packs 252 language projections and preserves the release's separate `vocab.json` and `merges.txt`, token and processor metadata, and chat template. The canonical tensor name and shape SHA-256 is `67fc345c4957c37e6208f139cb5ac39cd039cb3e95bf00589d6d1f781b4d81cc`.
+
+## Byte Latent Transformer byte generation
+
+The `blt` route converts the public BLT-1B Hugging Face-layout checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. It packs the global patch transformer's 175 projections. The entropy patcher, local byte encoder and decoder, n-gram hash table, and byte embedding and output head retain their stored floating-point checkpoint representation. [Pinned BLT-1B conversion](https://huggingface.co/itazap/blt-1b-hf/tree/91aa6b8e168046ad91e517d2191e1e974f50cc01) · [BLT paper](https://aclanthology.org/2025.acl-long.453/)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense checkpoint conversion and packed reload | Registry metadata | AWQ GEMM and GPTQ v2 |
+| Entropy-patched byte generation | Integrated model | Standalone direct scoring and continuous byte dispatch |
+| BLT replay dispatch | Grouped equal-length requests | Independent prefix replay for each request |
+
+```mermaid
+flowchart LR
+    B[Byte prefix] --> P[Entropy patcher]
+    B --> H[Hashed n-grams and local byte encoder]
+    P --> M[Pool encoder bytes into patches]
+    H --> M
+    M --> G[Packed global transformer]
+    G --> D[Decode bytes with shifted patch membership]
+    D --> N[Append the next byte and recompute patch boundaries]
+    N --> B
+```
+
+Use the retained `tokenizer.json` with `load_tokenizer` for prepared byte IDs, or pass a byte-ID row directly to `generate_tokens`. Batched `forward` evaluates entropy in `patching_batch_size` chunks and preserves whole-batch patch padding. The shifted decoder membership can depend on that padded width. Fully masked byte and patch attention rows use uniform weights on CPU and CUDA. Continuous dispatch replays the complete prefix independently for each request so admitting another request cannot change emitted bytes. BLT publishes no KV pages or radix entries. The full-prefix execution preserves its last patch and shifted byte-to-patch associations when a byte changes the boundary.
+
+The published checkpoint contains 510 tensors and 4,633,391,872 stored parameters. Its FP32 `model.encoder_hash_tok_embedding.weight` is 3,000,012 by 1,024 and accounts for 12,288,049,152 bytes. The matching released shape is eligible for a per-tensor loader budget. The canonical tensor name and shape SHA-256 is `dcf11022a57166fc51e7f364d2e6a077c1a96c84c47172e8516b3f79d122c507`. Activation-calibrated standalone conversion and the publisher's separately distributed native-format BLT checkpoints remain outside this route.
 
 ## What the audit measures
 
@@ -935,7 +1079,7 @@ The physical checkpoint inventory matched all 779 released tensor names and shap
 
 The standalone `minicpmo` route converts the dense releases to AWQ GEMM or GPTQ and runs checkpoint-backed Qwen text generation on CPU and CUDA. GPTQ calibration accepts prepared media. The published MiniCPM-o 2.6 GPTQ and int4 layouts use legacy GPTQ v1 with group sizes 128 and -1, respectively. [Pinned MiniCPM-o 2.6](https://huggingface.co/openbmb/MiniCPM-o-2_6/tree/cf0b69a6118cd3b2c90bb37f3f4366e2fba802ab) · [Pinned MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5/tree/fb09628e98b1f55d8d5b863e0eccfcdd11bff499) · [Pinned 2.6 GPTQ](https://huggingface.co/openbmb/MiniCPM-o-2_6-GPTQ/tree/ba795d708ba49abccab280c398adb9b81384608c) · [Pinned 2.6 int4](https://huggingface.co/openbmb/MiniCPM-o-2_6-int4/tree/0dac4ba024fef378b225a964d15a5a62d3394c47)
 
-Pass normalized image tiles or sampled video frames to `prepare_tiles`. It returns `pixel_values` and `tgt_sizes`. Supply `image_bound` with one list of half-open prompt spans per row. For audio, pass padded log-Mel `audio_features` with shape `[recordings, mel_bins, frames]`, original frame counts grouped by prompt in `audio_feature_lens`, and the token spans in `audio_bounds`. Use these inputs for direct decoding, GPTQ calibration, or `continuous_dispatch`. Text requests can reuse radix prefixes, while media requests use private prompt pages. Raw media preparation, speech output, and live duplex streaming use the integrated route. Conversion preserves the speech tensors at their source precision.
+Pass normalized image tiles or sampled video frames to `prepare_tiles`. It returns `pixel_values` and `tgt_sizes`. Supply `image_bound` with one list of half-open prompt spans per row. For audio, pass padded log-Mel `audio_features` with shape `[recordings, mel_bins, frames]`, original frame counts grouped by prompt in `audio_feature_lens`, and the token spans in `audio_bounds`. Use these inputs for direct decoding, GPTQ calibration, or `continuous_dispatch`. Text requests can reuse radix prefixes, while media requests use private prompt pages. The integrated route handles raw image and video preparation, speech output, and live duplex streaming. Conversion preserves the speech tensors at their source precision. [Prepare raw PCM audio](#prepare-minicpm-o-pcm-audio).
 
 | Operation | Previous standalone path | MiniCPM-o standalone path |
 | --- | --- | --- |
@@ -1237,6 +1381,32 @@ flowchart LR
 Image and video patches have shape `[patches, channels, height, width]`. Supply `pixel_values` and `image_grid_thw` for images, and `pixel_values_videos` and `video_grid_thw` for videos. The publisher format also accepts mixed patches and grids as `pixel_values` and `grid_thws` using the same media placeholder for images and clips. For continuous dispatch, pass the prepared tensors in `processor_inputs`. Text-only requests retain radix prefix reuse.
 
 The release contains 208,550 raw tensors across 64 shards, including 69,120 packed expert projections and 335 floating vision and projector tensors. Expert storage averages 4.500 bits per weight in the publisher format and 4.637 in GPTQ v2, including scales and layout metadata. The installed-wheel check uses one routed text layer, two released experts, one vision block, and the complete projector at their original widths. Raw media preprocessing and Kimi K3 checkpoint formats are outside this route. [Pinned Kimi K2.5 release](https://huggingface.co/moonshotai/Kimi-K2.5/tree/94b44e57fb4797fde1c1872bed70aef3c93a07f6)
+
+## SenseNova Loop text and vision generation
+
+The `sensenova_loop` route uses the native Qwen3.5 vision tower and hybrid decoder for prepared images and videos. The final release and Preview use 32 physical decoder layers. Layers 4 through 27 run twice, giving 56 visits with 14 KV slots for full attention and 42 recurrent slots for gated-delta attention. mHC routes the residual streams in FP32. Text-only dispatch reuses radix pages and their recurrent snapshots. Prepared media requests retain their own cache and rotary positions.
+
+| Operation | Before | Current |
+| --- | --- | --- |
+| Convert BF16 final or Preview | Integrated SenseNova Loop port | Standalone weight-only AWQ GEMM or GPTQ conversion, with prepared-media GPTQ calibration across both visits |
+| Load the publisher's AWQ checkpoint | Publisher-specific runtime | Standalone AWQ GEMM projections and output head, plus row-major INT4 lookup for requested input rows |
+| Dispatch text and prepared images or video | Integrated hybrid cache | Native paged KV and recurrent state per execution visit |
+
+```mermaid
+flowchart LR
+    A[Checkpoint] --> B["fixed_visit_plan"]
+    B --> C["StandaloneSenseNovaLoop"]
+    B --> D[Reject an invalid loop or mHC interval]
+    E[Prepared pixels, grids, and token types] --> F[Qwen3.5 visual prefill]
+    F --> C
+    C --> G["_LoopText.run_visits"]
+    G --> H[Request KV and recurrent slots by visit]
+    B --> I["_LayerwiseCalibration.repeated"]
+    I --> J[Fit each physical layer once from all its visits]
+    J --> K[Replay the packed loop before calibrating the suffix]
+```
+
+Supply `pixel_values`, `image_grid_thw`, `pixel_values_videos`, `video_grid_thw`, and `mm_token_type_ids` as appropriate. Pass the same tensors as `processor_inputs` for continuous dispatch. The converter passes through the embedded `mtp.*` entries and dormant adaptive loop-gate data. Generation uses the configured fixed count. The route covers prepared media and unquantized KV. Raw-media preprocessing, speculative MTP generation, and the publisher's GGUF export remain outside this path. [Final release](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb) · [Preview](https://huggingface.co/sensenova/SenseNova-Loop-9B-Preview/tree/89d7970926e215f8da61726700cd026ccffbb6cb) · [AWQ release](https://huggingface.co/sensenova/SenseNova-Loop-9B-AWQ/tree/0ccc4290c3b6bd724183598d860ce8c795a9d412) · [LightLLM embedding reference](https://github.com/ModelTC/LightLLM/blob/a5216fb1e1ca1a50fc97595d9a1eccdb9bdf1896/lightllm/models/sensenova_loop/triton_kernel/awq.py)
 
 ## MiniMax M2 text generation
 
@@ -2041,6 +2211,16 @@ flowchart LR
 ```
 
 Packed verification covers reduced models and bounded subsets of released weights. The Solar Open 2 released shape inventory contains 47,019 tensors with SHA-256 `7d52b485b3108c3cecba8dff1b1ace109441c81c0165680a6b08533234d15467`. Kimi Linear Base and Instruct each have 20,493 tensors and share shape SHA-256 `135e270a6a14cc431b828823a8b0abe2d3155305c2b7121fc1546fd17b915c66`. A radix snapshot at Solar Open 2's released width includes 144 MiB of FP32 KDA matrices across its 36 recurrent layers. The dispatcher caps the number of retained snapshots with `max_prefix_pages`. [Solar Open 2](https://huggingface.co/upstage/Solar-Open2-250B/tree/9190fbe63a2ad8e17fc766ccceb36de7c66f004b) · [Kimi Linear Base](https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Base/tree/dbe5e2512131accfd15c022abc096910e16e95ab) · [Kimi Linear Instruct](https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Instruct/tree/919416f364ebe0eaf6733decbe0ad9f89b77001a)
+
+### Decode Kimi K3 text, images, and video
+
+`load_checkpoint` accepts Kimi K3's released compressed-tensors MXFP4 checkpoint for text decoding. It keeps the routed experts in packed E2M1 with one E8M0 scale per 32 values. The Torch reference path decodes bounded weight tiles during each projection. The remaining language weights use the selected activation dtype, with FP32 KDA state and the checkpoint's padded decay vectors trimmed after validating the zero tail.
+
+K3 combines KDA, gated NoPE MLA, SiTU latent experts, and block attention residuals. Each forward builds the residual bank across decoder layers. The generation cache retains the KDA memory and convolution history and paged latent MLA keys and values. Continuous dispatch supports interleaved text and radix reuse. At released dimensions, the 69 recurrent layers hold 414 MiB of FP32 memory matrices per request, before convolution history and attention pages. `max_prefix_pages` limits retained pages, and `max_prefix_state_bytes` limits retained recurrent snapshots.
+
+`quantize_checkpoint` can convert the released source to weight-only AWQ GEMM or GPTQ. It decodes the source experts by bounded row tiles and preserves tokenizer, processor and vision checkpoint data on export. Activation-calibrated conversion and the vendor's MXFP8 activation path have separate numerical requirements. The 96 released shard headers contain 497,220 tensors and 247,296 MXFP4 projections. [Pinned Kimi K3 release](https://huggingface.co/moonshotai/Kimi-K3/tree/f831ab66814297da540d832a5235f8e904f29d06)
+
+The released MoonViT-V2 tower and projector accept prepared `pixel_values` shaped as `[patches, channels, height, width]` and `grid_thws` with one time, height and width triple per image or video. Each media placeholder expands to the projected spatial features after temporal pooling. Direct cached decoding accepts either the original or expanded attention mask, followed by the new tokens. Pass the same prepared values as `processor_inputs` to continuous dispatch. Media requests keep private pages, and text requests still use the shared radix cache.
 
 The registered TrOCR, MVP, and BigBird-Pegasus causal heads can condition on prepared encoder hidden states. RoCBert accepts prompt-aligned shape and pronunciation IDs along with tokens, preserving those features for each request. GLM-4 MoE and Sarvam-30B use the released expert layouts, and Sarvam's fused source query, key, and value rows are read as bounded safetensors ranges. Youtu uses DeepSeek-style latent KV and a separate calibration group for each low-rank projection input.
 

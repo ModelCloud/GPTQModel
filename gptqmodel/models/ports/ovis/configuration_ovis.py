@@ -10,6 +10,7 @@ from gptqmodel_torch.visual_tokens import OVIS_IMAGE_ATOM_ID as IMAGE_ATOM_ID  #
 from gptqmodel_torch.visual_tokens import OVIS_IMAGE_INDICATOR_IDS as IMAGE_INDICATOR_IDS  # noqa: F401
 from gptqmodel_torch.visual_tokens import OVIS_IMAGE_TOKEN_ID as IMAGE_TOKEN_ID  # noqa: F401
 
+from ..configuration import ModelingConfig
 from ..native.clip.configuration_clip import CLIPVisionConfig
 from ..native.gemma2.configuration_gemma2 import Gemma2Config
 from ..native.llama.configuration_llama import LlamaConfig
@@ -32,7 +33,7 @@ def native_config(value, classes, default):
     return classes[model_type](**payload)
 
 
-class BaseVisualTokenizerConfig(PretrainedConfig):
+class BaseVisualTokenizerConfig(ModelingConfig):
     sub_configs = {"backbone_config": SiglipVisionConfig}
 
     def __init__(self, vocab_size=16384, tokenize_function="softmax", tau=1.0, depths=None,
@@ -80,7 +81,7 @@ VISUAL_CONFIGS = {"siglip_visual_tokenizer": SiglipVisualTokenizerConfig,
                   "clip_visual_tokenizer": ClipVisualTokenizerConfig}
 
 
-class OvisConfig(PretrainedConfig):
+class OvisConfig(ModelingConfig):
     model_type = "ovis"
     sub_configs = {"llm_config": PretrainedConfig, "visual_tokenizer_config": BaseVisualTokenizerConfig}
 

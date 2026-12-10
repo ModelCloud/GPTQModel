@@ -14,13 +14,14 @@
 # GPT-QModel adaptation: package-owned loading and Transformers 5 execution.
 # Pinned source and modifications: NOTICE.
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ..configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="LiquidAI/LFM3-1.7B-Preview")
 @strict
-class Lfm3Config(PreTrainedConfig):
+class Lfm3Config(ModelingConfig):
     r"""
     rope_parameters (`dict[str, RopeParameters]`, *optional*):
         RoPE parameters keyed by attention layer type, for example `{"full_attention": {"rope_type": "default",

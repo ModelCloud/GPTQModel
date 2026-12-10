@@ -11,7 +11,7 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
@@ -20,6 +20,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_pangu import GPTPanguConfig
 
 
@@ -134,7 +135,7 @@ class GPTPanguBlock(nn.Module):
         return (hidden_states,) + (attention[1:] if use_cache else attention[2:])
 
 
-class GPTPanguPreTrainedModel(PreTrainedModel):
+class GPTPanguPreTrainedModel(TypedPreTrainedModel):
     config_class = GPTPanguConfig
     base_model_prefix = "transformer"
     _no_split_modules = ["GPTPanguBlock"]
@@ -149,18 +150,18 @@ class GPTPanguPreTrainedModel(PreTrainedModel):
             init.ones_(module.weight)
             init.zeros_(module.bias)
         elif isinstance(module, (GPTPanguAttention, GPTPanguMLP)):
-            std = self.config.initializer_range / math.sqrt(2 * self.config.num_layers)
+            std = self.config.initializer_range / math.sqrt(2 * self.config.layers_hidden)
             init.normal_(module.c_proj.weight, std=std)
 
 
 class GPTPanguModel(GPTPanguPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.wte = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.wte = nn.Embedding(config.vocab, config.hidden_size)
         self.wpe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.wqe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.drop = nn.Dropout(config.embd_pdrop)
-        self.h = nn.ModuleList([GPTPanguBlock(config, i) for i in range(config.num_layers)])
+        self.h = nn.ModuleList([GPTPanguBlock(config, i) for i in range(config.layers_hidden)])
         self.ln_f = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.post_init()
 
@@ -275,7 +276,7 @@ class GPTPanguForCausalLM(GPTPanguPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = GPTPanguModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):

@@ -128,7 +128,7 @@ class VoxtralForConditionalGeneration(VoxtralPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.model_class(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_audio_features(self, *args, **kwargs):
@@ -140,7 +140,7 @@ class VoxtralForConditionalGeneration(VoxtralPreTrainedModel, GenerationMixin):
         out = self.model(input_ids=input_ids, input_features=input_features, attention_mask=attention_mask,
                          position_ids=position_ids, cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
         logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs)
+        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs)
         extra = {"audio_hidden_states": out.audio_hidden_states} if "audio_hidden_states" in self.output_class.__dataclass_fields__ else {}
         return self.output_class(loss=loss, logits=logits, cache=out.cache, hidden_states=out.hidden_states, attentions=out.attentions, **extra)
 

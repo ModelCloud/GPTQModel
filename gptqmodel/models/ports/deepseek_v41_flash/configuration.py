@@ -1,15 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from transformers import PreTrainedConfig
 
 from gptqmodel_torch.deepseek_v41.schedule import attention_schedule
+
+from ..configuration import ModelingConfig
 
 
 __all__ = ["DeepSeekV41FlashConfig", "DeepSeekV41TextConfig", "DeepSeekV41VisionConfig", "attention_schedule"]
 
 
-class DeepSeekV41TextConfig(PreTrainedConfig):
+class DeepSeekV41TextConfig(ModelingConfig):
     model_type = "deepseek_v41_text"
     max_position_embeddings: int = 1048576
     rope_theta: float = 10000.0
@@ -40,12 +41,12 @@ class DeepSeekV41TextConfig(PreTrainedConfig):
         super().__post_init__(**kwargs)
 
 
-class DeepSeekV41VisionConfig(PreTrainedConfig):
+class DeepSeekV41VisionConfig(ModelingConfig):
     model_type = "deepseek_v41_vision"
     rms_norm_eps: float = 1e-6
 
 
-class DeepSeekV41FlashConfig(PreTrainedConfig):
+class DeepSeekV41FlashConfig(ModelingConfig):
     model_type = "deepseek_v41"
     sub_configs = {"text_config": DeepSeekV41TextConfig, "vision_config": DeepSeekV41VisionConfig}
     text_config: DeepSeekV41TextConfig | dict | None = None

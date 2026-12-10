@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-from transformers import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.deepseek_v32.configuration_deepseek_v32 import DeepseekV32Config
 from ..native.hunyuan_vl.configuration_hunyuan_vl import HunYuanVLVisionConfig
 
@@ -63,7 +63,7 @@ class HYV4VLVisionConfig(HunYuanVLVisionConfig):
         super().__post_init__(**kwargs)
 
 
-class HYV4VLConfig(PreTrainedConfig):
+class HYV4VLConfig(ModelingConfig):
     model_type = "hy_v4_vl"
     sub_configs = {"text_config": HYV4VLTextConfig, "vision_config": HYV4VLVisionConfig}
     text_config: dict | HYV4VLTextConfig | None = None

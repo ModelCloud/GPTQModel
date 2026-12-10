@@ -98,7 +98,7 @@ class GlmAsrEncoder(GlmAsrPreTrainedModel):
         super().__init__(config)
         self.conv1 = nn.Conv1d(config.num_mel_bins, config.hidden_size, 3, padding=1)
         self.conv2 = nn.Conv1d(config.hidden_size, config.hidden_size, 3, stride=2, padding=1)
-        self.layers = nn.ModuleList(GlmAsrEncoderLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(GlmAsrEncoderLayer(config) for _ in range(config.layers_hidden))
         self.norm = nn.LayerNorm(config.hidden_size)
         self.rotary_emb = GlmAsrRotaryEmbedding(config)
         self.gradient_checkpointing = False

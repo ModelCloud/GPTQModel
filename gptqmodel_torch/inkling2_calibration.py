@@ -3,8 +3,9 @@
 """GPTQ replay for Inkling 2 block residuals and the shared Mini loop core."""
 
 from dataclasses import dataclass
+from functools import partial
 
-from torch import Tensor, nn
+from torch import Tensor
 
 from .calibration import _CalibrationPhase, _RoutedGatedPlan
 from .inkling2_checkpoint import _ScaledExpertRows
@@ -95,29 +96,10 @@ class _Inkling2LoopPlan(_Inkling2Plan):
         yield from replay.sequential(0, start)
         message_input = decoder.text_backbone.message_input
         replay.load(message_input, self.layers.removesuffix(".layers") + ".message_input")
-        phases = {index: replay.prepare_layer(index, lazy=True) for index in range(start, end)}
-        records = {index: [] for index in phases}
+        def run(layer, hidden, blocks, messages, positions):
+            return _run_layer(layer, hidden, blocks, messages, positions, layer.self_attn.sliding_window)
 
-        def capture(index, hidden, blocks, messages, positions):
-            records[index].append((hidden, blocks, messages, positions))
-
-        # Capture source activations for every visit from the same packed prefix.
-        _replay_core(replay, capture)
-        for index, layer_phases in phases.items():
-            layer = replay.layers[index]
-            contexts = records.pop(index)
-
-            def run(hidden, visit):
-                _, blocks, messages, positions = contexts[visit]
-                return _run_layer(layer, hidden, blocks, messages, positions, layer.self_attn.sliding_window)
-
-            yield from replay.fit(index, layer_phases, [item[0] for item in contexts], run)
-            contexts.clear()
-
-        # The suffix observes the final traversal of the packed core.
-        _replay_core(replay)
-        for index in phases:
-            replay.layers[index] = nn.Identity()
+        yield from replay.repeated(start, end, partial(_replay_core, replay), run)
         message_input.to_empty(device="meta")
         yield from replay.sequential(end, len(replay.layers))
 

@@ -1,8 +1,11 @@
+
+from ..configuration import ModelingConfig
+
+
 # Copyright (c) 2023-2024 DeepSeek. Distributed under LICENSE-CODE (MIT).
-from transformers import PreTrainedConfig
 
 
-class DeepseekV2Config(PreTrainedConfig):
+class DeepseekV2Config(ModelingConfig):
     r"""
     This is the configuration class to store the configuration of a [`DeepseekV2Model`]. It is used to instantiate an DeepSeek
     model according to the specified arguments, defining the model architecture. Instantiating a configuration with the

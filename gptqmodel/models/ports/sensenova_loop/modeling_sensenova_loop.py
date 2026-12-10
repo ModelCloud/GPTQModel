@@ -18,7 +18,6 @@ unchanged.
 """
 
 import copy
-import math
 
 import torch
 from torch import nn
@@ -29,6 +28,8 @@ from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.sensenova_loop_ops import MHCRouter, mhc_residual_layer, sinkhorn
 
 from ...dispatch import is_dispatch_cache
 from ..native.qwen3_5.modeling_qwen3_5 import (
@@ -51,84 +52,6 @@ _NO_SPLIT = ["Qwen3_5DecoderLayer", "SenseNovaLoopMHCDecoderLayer", "Qwen3_5Visi
 _IGNORE_UNEXPECTED = [r"^mtp.*", r"(^|\.)language_model\.loop_gate\."]
 
 
-def sinkhorn(logits, iterations):
-    """Normalize routing logits across rows and columns in log space."""
-
-    logits = logits.float()
-    for _ in range(iterations):
-        logits = logits - torch.logsumexp(logits, dim=-1, keepdim=True)
-        logits = logits - torch.logsumexp(logits, dim=-2, keepdim=True)
-    return logits.exp()
-
-
-class MHCRouter(nn.Module):
-    """FP32 residual-stream router: ``pre`` read weights, ``post`` write weights and a stream mix."""
-
-    _INITIAL_PRE = {2: (0.25, 0.75), 4: (0.0625, 0.1875, 0.25, 0.5)}
-
-    def __init__(self, dim, settings):
-        super().__init__()
-        self.streams = settings["streams"]
-        self.iterations = settings["iterations"]
-        self.fixed_identity = settings["fixed_identity"]
-        self.pre_scale = settings.get("pre_scale", 1.0)
-        output_size = 2 * self.streams + (0 if self.fixed_identity else self.streams**2)
-        self.weight = nn.Parameter(torch.empty(output_size, self.streams * dim, dtype=torch.float32))
-        self.bias = nn.Parameter(torch.empty(output_size, dtype=torch.float32))
-
-    def initial_bias(self):
-        """Upstream initialization: logit pre-weights, zero post logits and a dominant mix diagonal."""
-
-        streams = self.streams
-        bias = torch.zeros(self.bias.shape, dtype=torch.float32)
-        bias[:streams] = torch.logit(torch.tensor(self._INITIAL_PRE[streams], dtype=torch.float32))
-        if not self.fixed_identity:
-            diagonal = math.log((1 - (streams - 1) / 16) * 16)
-            bias[2 * streams:] = (torch.eye(streams) * diagonal).flatten()
-        return bias
-
-    def _apply(self, fn, recurse=True):
-        # Upstream contract: model-wide dtype casts never demote the routers.
-        def keep_fp32(tensor):
-            result = fn(tensor)
-            if tensor.is_floating_point() and result.dtype != torch.float32:
-                if tensor.device.type == "meta" and result.device.type != "meta":
-                    return torch.empty_like(result, dtype=torch.float32)
-                return tensor.to(device=result.device, dtype=torch.float32)
-            return result
-
-        return super()._apply(keep_fp32, recurse=recurse)
-
-    def forward(self, residual):
-        if self.weight.dtype != torch.float32 or self.bias.dtype != torch.float32:
-            raise RuntimeError("mHC routers require FP32 parameters")
-        with torch.autocast(device_type=residual.device.type, enabled=False):
-            flat = residual.flatten(-2).float()
-            normalized = flat * torch.rsqrt(flat.square().mean(-1, keepdim=True) + 1e-6)
-            logits = nn.functional.linear(normalized, self.weight, self.bias)
-            streams = self.streams
-            pre = logits[..., :streams].sigmoid()
-            post = 2 * logits[..., streams:2 * streams].sigmoid()
-            if self.fixed_identity:
-                mix = torch.eye(streams, device=flat.device, dtype=torch.float32).expand(
-                    *flat.shape[:-1], streams, streams
-                )
-            else:
-                mix = sinkhorn(logits[..., 2 * streams:].unflatten(-1, (streams, streams)), self.iterations)
-            branch = torch.matmul(pre.to(residual.dtype).unsqueeze(-2), residual).squeeze(-2)
-            if self.pre_scale != 1.0:
-                branch = branch * self.pre_scale
-        return branch, post, mix
-
-    @staticmethod
-    def merge(residual, branch, post, mix):
-        """Mix residual streams and add the branch output to each stream."""
-
-        with torch.autocast(device_type=residual.device.type, enabled=False):
-            mixed_residual = torch.matmul(mix.to(residual.dtype), residual)
-            return mixed_residual + post.to(branch.dtype).unsqueeze(-1) * branch.unsqueeze(-2)
-
-
 class SenseNovaLoopMHCDecoderLayer(Qwen3_5DecoderLayer):
     """Native Qwen3.5 layer whose residual is ``streams`` parallel copies routed by two mHC routers.
 
@@ -141,40 +64,31 @@ class SenseNovaLoopMHCDecoderLayer(Qwen3_5DecoderLayer):
         self.layer_idx = layer_idx
         self.mhc_start = mhc["start"]
         self.mhc_end = mhc["end"]
-        self.mhc_streams = mhc["streams"]
         self.mhc_attn = MHCRouter(config.hidden_size, mhc)
         self.mhc_ffn = MHCRouter(config.hidden_size, mhc)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, position_ids=None,
                 past_key_values=None, **kwargs):
-        if self.layer_idx == self.mhc_start:
-            residual = hidden_states.unsqueeze(-2).expand(
-                *hidden_states.shape[:-1], self.mhc_streams, hidden_states.shape[-1]
-            ).contiguous()
-        else:
-            residual = hidden_states.unflatten(-1, (self.mhc_streams, -1))
-
-        branch, post, mix = self.mhc_attn(residual)
-        branch = self.input_layernorm(branch)
-        if self.block_type == "linear_attention":
-            branch = self.linear_attn(
-                hidden_states=branch, cache_params=past_key_values, attention_mask=attention_mask, **kwargs
-            )
-        else:
-            branch, _ = self.self_attn(
+        def attention(branch):
+            branch = self.input_layernorm(branch)
+            if self.block_type == "linear_attention":
+                return self.linear_attn(
+                    hidden_states=branch, cache_params=past_key_values, attention_mask=attention_mask, **kwargs
+                )
+            return self.self_attn(
                 hidden_states=branch,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
                 past_key_values=past_key_values,
                 position_embeddings=position_embeddings,
                 **kwargs,
-            )
-        residual = MHCRouter.merge(residual, branch, post, mix)
+            )[0]
 
-        branch, post, mix = self.mhc_ffn(residual)
-        branch = self.mlp(self.post_attention_layernorm(branch))
-        residual = MHCRouter.merge(residual, branch, post, mix)
-        return residual.mean(-2) if self.layer_idx == self.mhc_end - 1 else residual.flatten(-2)
+        return mhc_residual_layer(
+            hidden_states, self.mhc_attn, self.mhc_ffn, attention,
+            lambda x: self.mlp(self.post_attention_layernorm(x)),
+            open_streams=self.layer_idx == self.mhc_start, close_streams=self.layer_idx == self.mhc_end - 1,
+        )
 
 
 class _VisitCache:
@@ -260,12 +174,12 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
     def __init__(self, config, loop_plan, mhc=None):
         Qwen3_5PreTrainedModel.__init__(self, config)
         mhc_range = range(mhc["start"], mhc["end"]) if mhc is not None else range(0)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(
             [
                 SenseNovaLoopMHCDecoderLayer(config, index, mhc) if index in mhc_range
                 else Qwen3_5DecoderLayer(config, index)
-                for index in range(config.num_hidden_layers)
+                for index in range(config.layers_hidden)
             ]
         )
         self.norm = Qwen3_5RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -274,7 +188,7 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
         self.loop_plan = tuple(loop_plan)
         # Cache layout in execution order; the physical layer config is untouched.
         cache_config = copy.deepcopy(config)
-        cache_config.num_hidden_layers = len(self.loop_plan)
+        cache_config.layers_hidden = len(self.loop_plan)
         cache_config.layer_types = [config.layer_types[index] for index in self.loop_plan]
         self._loop_cache_config = cache_config
         self.post_init()
@@ -382,7 +296,7 @@ class SenseNovaLoopForConditionalGeneration(Qwen3_5ForConditionalGeneration):
     def __init__(self, config):
         Qwen3_5PreTrainedModel.__init__(self, config)
         self.model = SenseNovaLoopModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     _init_weights = torch.no_grad()(_init_sensenova_weights)

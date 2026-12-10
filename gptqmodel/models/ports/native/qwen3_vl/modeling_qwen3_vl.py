@@ -132,7 +132,7 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         self.patch_embed = self.patch_class(config)
         self.pos_embed = nn.Embedding(config.num_position_embeddings, config.hidden_size)
         self.rotary_emb = self.rotary_class(config)
-        self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.depth))
+        self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.layers_hidden))
         self.merger = self.merger_class(config)
         if self.has_deepstack:
             self.deepstack_visual_indexes = config.deepstack_visual_indexes

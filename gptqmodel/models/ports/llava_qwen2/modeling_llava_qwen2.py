@@ -40,7 +40,7 @@ class LlavaQwen2ForCausalLM(LlavaMultimodalMixin, Qwen2ForCausalLM):
         # Keep the original flat model.layers and root lm_head ownership.
         super(Qwen2ForCausalLM, self).__init__(config)
         self.model = LlavaQwen2Model(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def _init_weights(self, module):
