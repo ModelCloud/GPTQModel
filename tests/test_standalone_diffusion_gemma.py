@@ -7,7 +7,7 @@ from safetensors.torch import load_file
 
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
-from gptqmodel_torch.diffusion_dispatch import BlockDiffusionCache
+from gptqmodel_torch.diffusion_dispatch import BlockDiffusionCache, _GemmaFullPromptIndex
 from tests.test_diffusion_gemma_support import _tiny_config
 from tests.test_standalone_beam import unpack_weights
 from tests.test_torch_diffusion_dispatch import _drain
@@ -205,3 +205,56 @@ def test_radix_reuses_only_complete_text_pages(release_layout, tmp_path, monkeyp
     torch.manual_seed(79)
     assert actual == _drain(control, 1)
     assert committed == [(0, 6, 1), (0, 6, 1)]
+
+def test_exact_prompt_cache_preserves_bulk_prefill_across_cohorts(release_layout, tmp_path, monkeypatch):
+    source, _ = release_layout
+    packed = quantize_checkpoint(source, tmp_path / "gemm", group_size=16)
+    model = load_checkpoint(packed, dtype=torch.float32)
+    options = {"max_denoising_steps": 2}
+    hot = model.continuous_dispatch(page_size=2, max_prefix_pages=0, generation_kwargs=options)
+    cold = model.continuous_dispatch(page_size=2, max_prefix_pages=0, generation_kwargs=options)
+    hot._prefix = _GemmaFullPromptIndex(16)
+    passes = []
+    encode = model.encode
+
+    def trace(ids, cache, **kwargs):
+        passes.append((cache.get_seq_length(), tuple(ids.shape)))
+        return encode(ids, cache, **kwargs)
+
+    monkeypatch.setattr(model, "encode", trace)
+    prompt = [4, 5, 6, 7, 8, 9, 10]
+    other = prompt[:-1] + [11]
+
+    def run(engine, rows, budget):
+        torch.manual_seed(86)
+        for i, row in enumerate(rows):
+            engine.submit(i, row, max_new_tokens=budget)
+        return _drain(engine, len(rows))
+
+    run(hot, [prompt], 1)
+    assert passes == [(0, (1, 7))]
+    passes.clear()
+    assert run(hot, [prompt], 5) == run(cold, [prompt], 5)
+    assert passes == [(7, (1, 4)), (0, (1, 7)), (7, (1, 4))]
+    passes.clear()
+    assert run(hot, [other], 3) == run(cold, [other], 3)
+    assert passes == [(0, (1, 7)), (0, (1, 7))]
+    passes.clear()
+    assert run(hot, [prompt, other], 3) == run(cold, [prompt, other], 3)
+    assert passes == [(0, (2, 7)), (0, (2, 7))]
+    passes.clear()
+    assert run(hot, [prompt, other], 5) == run(cold, [prompt, other], 5)
+    assert passes == [(7, (2, 4)), (0, (2, 7)), (7, (2, 4))]
+    passes.clear()
+    assert run(hot, [other, prompt], 3) == run(cold, [other, prompt], 3)
+    assert passes == [(0, (2, 7)), (0, (2, 7))]
+    assert hot._prefix.page_count <= 16
+
+    passes.clear()
+    hot.submit("long", prompt, max_new_tokens=5)
+    assert hot.step() == []
+    hot.submit("short", [13, 14], max_new_tokens=2)
+    assert hot.step() == []
+    assert passes == [(0, (1, 7)), (0, (1, 2))]
+    assert hot.cancel("long")
+    assert [name for name, _, _ in _drain(hot, 1)] == ["short", "short"]
