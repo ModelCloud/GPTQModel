@@ -20,8 +20,9 @@ import types
 from typing import List, Optional, Union
 
 from tokenizers import AddedToken
-from transformers import AutoConfig, PretrainedConfig
 from transformers.utils.hub import cached_file
+
+from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
 
 def candidate_ids(token_list: List[Union[str, int]], vocab: dict) -> List[Optional[int]]:
@@ -47,58 +48,45 @@ def config_path(obj) -> Optional[str]:
     return path
 
 
-def auto_config(path, trust_remote) -> Optional[PretrainedConfig]:
+def auto_config(path, trust_remote):
+    config_dict = _load_config_dict(path)
+    if config_dict is not None:
+        return _namespace_config_from_dict(config_dict, path)
+
     try:
+        from transformers import AutoConfig
+
         config = AutoConfig.from_pretrained(path, trust_remote_code=trust_remote)
     except Exception:
-        config_dict = _load_config_dict(path)
-        if config_dict is None:
-            # Tokenizer-only bundles and malformed local configs should not block tokenizer loading.
-            return None
-
-        # Transformers can be strict about custom fields, while this repo keeps
-        # heterogeneous checkpoints locally. Keep the raw JSON payload for best-effort
-        # config compatibility.
-        config = _namespace_from_dict(config_dict)
-        if "_name_or_path" not in config_dict:
-            config._name_or_path = path
-
-        # Preserve multimodal nested text config to keep compatibility with callers
-        # that expect `get_text_config()`.
-        text_config = getattr(config, "text_config", None)
-        if text_config is not None:
-
-            def _get_text_config():
-                return text_config
-
-            config.get_text_config = _get_text_config
-
-        return config
-
-    model_config = None
-    if isinstance(config, PretrainedConfig):
-        model_config = config
-    return model_config
+        # Tokenizer-only bundles and malformed local configs should not block tokenizer loading.
+        return None
+    return config
 
 
 def _load_config_dict(path) -> Optional[dict]:
-    if not isinstance(path, str) or not os.path.isdir(path):
-        return None
-
-    config_path = os.path.join(path, "config.json")
-    if not os.path.exists(config_path):
-        return None
-
     try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = read_model_config_metadata(path)
     except Exception:
         return None
 
-    if not isinstance(data, dict):
-        return None
+    return data if isinstance(data, dict) else None
 
-    return data
+
+def _namespace_config_from_dict(data: dict, path):
+    config = _namespace_from_dict(data)
+    if "_name_or_path" not in data:
+        config._name_or_path = path
+
+    # Preserve multimodal nested text config for callers that expect this method.
+    text_config = getattr(config, "text_config", None)
+    if text_config is not None:
+
+        def _get_text_config():
+            return text_config
+
+        config.get_text_config = _get_text_config
+
+    return config
 
 
 def _namespace_from_dict(data: dict):

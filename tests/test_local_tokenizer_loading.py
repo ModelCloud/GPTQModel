@@ -59,6 +59,30 @@ def _config():
     )
 
 
+def test_tokenizer_auto_config_uses_package_metadata(tmp_path, monkeypatch):
+    from gptqmodel_torch.tokenization.util import auto_config
+
+    (tmp_path / "config.json").write_text(json.dumps({
+        "model_type": "internlm",
+        "hidden_size": 16,
+        "text_config": {"model_type": "internlm", "hidden_size": 16},
+    }))
+    called = False
+
+    def reject_framework_config(*_args, **_kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("tokenizer config must use the package metadata reader")
+
+    monkeypatch.setattr(AutoConfig, "from_pretrained", reject_framework_config)
+    config = auto_config(str(tmp_path), trust_remote=False)
+
+    assert called is False
+    assert config.model_type == "internlm"
+    assert config._name_or_path == str(tmp_path)
+    assert config.get_text_config().hidden_size == 16
+
+
 def _hostile_metadata(path):
     marker = path / "CHECKPOINT_PYTHON_EXECUTED"
     (path / "checkpoint_python.py").write_text(
