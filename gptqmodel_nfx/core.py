@@ -95,6 +95,7 @@ def _pack_fixed(values: torch.Tensor, width: int) -> torch.Tensor:
         try:
             import numpy as np
         except ImportError:
+            # The Torch implementation below also supports installations without NumPy.
             pass
 
     if np is not None:

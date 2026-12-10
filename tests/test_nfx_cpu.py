@@ -40,11 +40,13 @@ def test_available_reports_toolchain():
 def test_fresh_cpu_worker_uses_published_binary():
     _require()
     cpu.load()
-    subprocess.run(
-        [sys.executable, "-c", "import sys; from gptqmodel_nfx import cpu; "
-         "cpu.load(); assert 'torch.utils.cpp_extension' not in sys.modules"],
-        check=True,
+    script = (
+        "import sys\n"
+        "from gptqmodel_nfx import cpu\n"
+        "cpu.load()\n"
+        "assert 'torch.utils.cpp_extension' not in sys.modules\n"
     )
+    subprocess.run([sys.executable, "-c", script], check=True)
 
 
 def test_cpu_cache_respects_directory_and_compiler_flags(tmp_path, monkeypatch):
