@@ -140,63 +140,11 @@ if (escaped) {
 # "FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"
 # (arXiv:2609.37693) for hardware without fp64 units.  Metal has no fp64, so
 # every value here is fp32.
-_NF57_GEMV_SOURCE = r"""
-uint gid = thread_position_in_grid.x;
-uint M = (uint)dims[0];
-uint N = (uint)dims[1];
-uint K = (uint)dims[2];
-uint m = gid / N;
-uint n = gid % N;
 
-float ah = 0.0f;
-float al = 0.0f;
-
-for (uint k = 0; k < K; ++k) {
-  uint xo = m * K + k;
-  uint wo = n * K + k;
-  float a0 = x0[xo], a1 = x1[xo], a2 = x2[xo];
-  float wb0 = w0[wo], wb1 = w1[wo], wb2 = w2[wo];
-  float ps[6];
-  float es[6];
-  ps[0] = a0 * wb0; es[0] = fma(a0, wb0, -ps[0]);
-  ps[1] = a1 * wb0; es[1] = fma(a1, wb0, -ps[1]);
-  ps[2] = a0 * wb1; es[2] = fma(a0, wb1, -ps[2]);
-  ps[3] = a2 * wb0; es[3] = fma(a2, wb0, -ps[3]);
-  ps[4] = a1 * wb1; es[4] = fma(a1, wb1, -ps[4]);
-  ps[5] = a0 * wb2; es[5] = fma(a0, wb2, -ps[5]);
-  for (uint t = 0; t < 6; ++t) {
-    nfx_dd_add(ah, al, ps[t], es[t]);
-  }
-}
-
-float bt[3] = {bias0[n], bias1[n], bias2[n]};
-for (uint t = 0; t < 3; ++t) {
-  nfx_dd_add(ah, al, bt[t], 0.0f);
-}
-
-out_hi[gid] = ah;
-out_lo[gid] = al;
-"""
-
-# Exact fp32 GEMV.  MLX's fp32 matmul uses TF32 on Apple GPUs (10-bit
-# mantissa), which would silently drop NF28's low mantissa bits.  This kernel
-# uses plain fp32 FMA so the decoded weight is consumed at full fp32 precision.
-_NF28_GEMV_SOURCE = r"""
-uint gid = thread_position_in_grid.x;
-uint M = (uint)dims[0];
-uint N = (uint)dims[1];
-uint K = (uint)dims[2];
-uint m = gid / N;
-uint n = gid % N;
-float acc = 0.0f;
-for (uint k = 0; k < K; ++k) {
-  acc = fma(x[m * K + k], w[n * K + k], acc);
-}
-out[gid] = acc + bias[n];
-"""
-
-# Coalesced threadgroup-per-output fp32 GEMV for small M.  MLX's GEMM is
-# tuned for large M; at M=1 it leaves bandwidth on the table.
+# Coalesced threadgroup-per-output fp32 GEMV.  MLX's fp32 matmul uses TF32 on
+# Apple GPUs (10-bit mantissa), which would silently drop NF28's low mantissa
+# bits; this kernel uses plain fp32 FMA so the weight is consumed exactly.
+# MLX's GEMM is also tuned for large M and leaves bandwidth at M=1.
 _NF28_GEMV_TG_SOURCE = r"""
 uint tg0 = threadgroup_position_in_grid.x;
 uint tg_stride = threadgroups_per_grid.x;
@@ -359,18 +307,6 @@ for (uint tg = tg0; tg < total; tg += tg_stride) {
 
 
 @lru_cache(maxsize=1)
-def _nf57_gemv_kernel():
-    return mx.fast.metal_kernel(
-        name="gptqmodel_nf57_gemv_fp64_emulated",
-        input_names=["x0", "x1", "x2", "w0", "w1", "w2", "bias0", "bias1", "bias2", "dims"],
-        output_names=["out_hi", "out_lo"],
-        header=_HEADER,
-        source=_NF57_GEMV_SOURCE,
-        compile_options={"math_mode": "safe"},
-    )
-
-
-@lru_cache(maxsize=1)
 def _nf57_gemv_tg_kernel():
     return mx.fast.metal_kernel(
         name="gptqmodel_nf57_gemv_fp64_emulated_tg",
@@ -390,17 +326,6 @@ def _nf57_gemv_tg2_kernel():
         output_names=["out_hi", "out_lo"],
         header=_HEADER,
         source=_NF57_GEMV_TG2_SOURCE,
-        compile_options={"math_mode": "safe"},
-    )
-
-
-@lru_cache(maxsize=1)
-def _nf28_gemv_kernel():
-    return mx.fast.metal_kernel(
-        name="gptqmodel_nf28_gemv_fp32",
-        input_names=["x", "w", "bias", "dims"],
-        output_names=["out"],
-        source=_NF28_GEMV_SOURCE,
         compile_options={"math_mode": "safe"},
     )
 
@@ -537,14 +462,20 @@ class MlxNF28Linear(nn.Module):
         bias = self.bias
         if bias is None:
             bias = mx.zeros((self.out_features,), dtype=mx.float32)
-        out = _nf28_gemv_kernel()(
-            inputs=[x, weight, bias, mx.array([rows, self.out_features, self.in_features], dtype=mx.int32)],
+        total = rows * self.out_features
+        groups = min(total, (2**31 - 1) // _THREADS)
+        return _nf28_gemv_tg_kernel()(
+            inputs=[
+                x,
+                weight,
+                bias,
+                mx.array([rows, self.out_features, self.in_features, total], dtype=mx.int32),
+            ],
             output_shapes=[(rows, self.out_features)],
             output_dtypes=[mx.float32],
-            grid=(rows * self.out_features, 1, 1),
-            threadgroup=(min(_THREADS, max(1, rows * self.out_features)), 1, 1),
+            grid=(groups * _THREADS, 1, 1),
+            threadgroup=(_THREADS, 1, 1),
         )[0]
-        return out
 
     @classmethod
     def from_torch(cls, weight, bias=None) -> "MlxNF28Linear":

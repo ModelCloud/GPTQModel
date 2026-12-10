@@ -60,6 +60,21 @@ def test_nf28_mlx_handles_escapes():
 
 
 @requires_metal
+def test_nf28_mlx_gemv_option_matches_default():
+    from nfx.mlx import MlxNF28Linear
+
+    torch.manual_seed(7)
+    weight = torch.randn(16, 64, dtype=torch.float32)
+    bias = torch.randn(16, dtype=torch.float32)
+    x = torch.randn(2, 64, dtype=torch.float32)
+    layer = MlxNF28Linear.from_torch(weight, bias)
+    default = np.array(layer(mx.array(x.numpy())))
+    gemv = np.array(layer(mx.array(x.numpy()), gemv=True))
+    # Both consume bit-exact weights; only the reduction order differs.
+    assert np.allclose(gemv, default, rtol=1e-5, atol=1e-5)
+
+
+@requires_metal
 def test_nf57_mlx_decode_is_bit_exact():
     from nfx.mlx import MlxNF57Linear
 
@@ -97,6 +112,20 @@ def test_nf57_mlx_cpu_fp64_path_matches_torch():
     y = np.array(layer(mx.array(x.numpy(), dtype=mx.float64), emulate=False))
     ref = (x @ weight.T + bias).numpy()
     assert np.allclose(y, ref, rtol=1e-14, atol=1e-14)
+
+
+@requires_metal
+def test_nf57_mlx_three_limb_mode_is_accurate():
+    from nfx.mlx import MlxNF57Linear
+
+    torch.manual_seed(8)
+    weight = torch.randn(16, 32, dtype=torch.float64)
+    bias = torch.randn(16, dtype=torch.float64)
+    x = torch.randn(3, 32, dtype=torch.float64)
+    layer = MlxNF57Linear.from_torch(weight, bias)
+    y = np.array(layer(mx.array(x.numpy(), dtype=mx.float64), backend="gpu", limbs=3))
+    ref = (x @ weight.T + bias).numpy()
+    assert np.allclose(y, ref, rtol=1e-11, atol=1e-12)
 
 
 @requires_metal

@@ -51,6 +51,23 @@ def bench(fn, warmup: int, iters: int) -> float:
     return best
 
 
+def bench_pair(fn_a, fn_b, warmup: int, iters: int) -> tuple[float, float]:
+    """Time two callables interleaved so both see the same GPU clock state."""
+
+    for _ in range(warmup):
+        mx.eval(fn_a())
+        mx.eval(fn_b())
+    best_a = best_b = float("inf")
+    for _ in range(iters):
+        start = time.perf_counter()
+        mx.eval(fn_a())
+        best_a = min(best_a, time.perf_counter() - start)
+        start = time.perf_counter()
+        mx.eval(fn_b())
+        best_b = min(best_b, time.perf_counter() - start)
+    return best_a, best_b
+
+
 def tflops(m: int, n: int, k: int, seconds: float) -> float:
     return 2.0 * m * n * k / seconds / 1e12
 
@@ -98,6 +115,9 @@ def main() -> None:
 
     tf32 = os.environ.get("MLX_ENABLE_TF32", "unset")
     print(f"# MLX_ENABLE_TF32={tf32}  device={mx.default_device()}")
+    if tf32 == "1":
+        print("# note: with TF32 on, NF57 fast falls back to the exact GEMV,")
+        print("#       and NF28 falls back to the exact fp32 GEMV.")
 
     # Ramp the GPU clock before timing so the first measured path is not
     # penalised relative to later ones.
@@ -117,12 +137,9 @@ def main() -> None:
         l28 = MlxNF28Linear.from_torch(w32, b32)
         a28 = mx.array(x32.numpy())
         b28 = mx.array(w32.numpy())
-        t28 = bench(lambda: l28(a28), args.warmup, args.iters)
-        t_metal32 = bench(lambda: a28 @ b28.T + b32.numpy(), args.warmup, args.iters)
-        # Second round after the native measurement so both see the same
-        # (warmed) GPU clock state; keep the best of the two.
-        t28 = min(t28, bench(lambda: l28(a28), args.warmup, args.iters))
-        t_metal32 = min(t_metal32, bench(lambda: a28 @ b28.T + b32.numpy(), args.warmup, args.iters))
+        t28, t_metal32 = bench_pair(
+            lambda: l28(a28), lambda: a28 @ b28.T + b32.numpy(), args.warmup, args.iters
+        )
         y28 = np.array(l28(a28))
         y_metal32 = np.array(a28 @ b28.T + b32.numpy())
         nf28_rows.append(
@@ -153,7 +170,9 @@ def main() -> None:
                 m, k, n,
                 tflops(m, n, k, t57e), gbs(bytes_nf57_exact(m, n, k), t57e),
                 tflops(m, n, k, t57a),
-                tflops(m, n, k, t57f), gbs(bytes_nf57_fast(m, n, k), t57f),
+                # With TF32 on, `fast` runs the exact GEMV, so count its bytes.
+                tflops(m, n, k, t57f),
+                gbs(bytes_nf57_exact(m, n, k) if tf32 == "1" else bytes_nf57_fast(m, n, k), t57f),
                 tflops(m, n, k, t64), gbs(bytes_fp64(m, n, k), t64),
                 *errors(y57e, y64), *errors(y57f, y64),
             )
