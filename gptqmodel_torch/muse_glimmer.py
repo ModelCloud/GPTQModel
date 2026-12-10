@@ -36,9 +36,9 @@ class _MuseAttention(_Attention):
             config, config["hidden_size"], heads * head_dim, group, config.get("attention_bias", False),
         )
 
-    def reshape_qkv_heads(self, query, key, value):
-        query, key, value = super().reshape_qkv_heads(query, key, value)
-        return rms_norm(query, self.eps) * self.query_scale, rms_norm(key, self.eps), value
+    def reshape_qkv_heads(self, q, k, v):
+        q, k, v = super().reshape_qkv_heads(q, k, v)
+        return rms_norm(q, self.eps) * self.query_scale, rms_norm(k, self.eps), v
 
     def position_qk(self, q, k, rotations):
         return super().position_qk(q, k, rotations.get(self.theta))

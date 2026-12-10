@@ -25,6 +25,17 @@ Native extensions: `gptqmodel_ext/`, `gptqmodel_nf12/`. Tests: `tests/`
 (model plans: `tests/module_tree/`). Benchmarks in `scripts/` are not unit
 tests. Mechanism references and diagrams live in `docs/`.
 
+## Modeling vocabulary
+
+All model ports and standalone implementations must follow
+[MODELING_VOCABULARY.md](MODELING_VOCABULARY.md). Use its canonical module,
+field, tensor, and operation names in new code and in existing modeling code
+you change. Split query, key, and value projections use `q`, `k`, and `v`
+internally. Preserve published checkpoint keys and framework signatures at
+their boundaries. If the vocabulary lacks a concept, amend it in the same PR.
+Apply the [model-porting skill](.agents/skills/gptqmodel-model-porting/SKILL.md)
+when changing modeling in either runtime.
+
 ## Contracts
 
 [`contracts/`](contracts/README.md) holds fixed runtime contracts. Contracts

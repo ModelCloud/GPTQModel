@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 name: gptqmodel-model-porting
-description: Independently implement a model in gptqmodel/models/ports on the Transformers 5.26 ABI. Use external modeling only as a behavioral reference. Apply when adding a model, alias or definition, or when editing any port.
+description: Independently implement a model in gptqmodel/models/ports on the Transformers 5.26 ABI. Use external modeling only as a behavioral reference. Apply when adding a model, alias or definition, or when editing a typed port or standalone model.
 ---
 
 # Model porting on the Transformers 5.26 ABI
@@ -71,6 +71,20 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    adapt external source, including Hugging Face Transformers modeling,
    configuration, or processor modules. The release and reference specify
    the behavior. The GPT-QModel implementation owns the code and structure.
+
+## Modeling vocabulary
+
+Read the [repository modeling vocabulary](../../../MODELING_VOCABULARY.md)
+before adding or editing a model in either runtime. Use the same module,
+config field, tensor, and operation names as existing consumers with the same
+semantics. For split attention projections and operands, use `q`, `k`, and
+`v`. Reuse the corresponding shared operation when its contract fits.
+
+Resolve checkpoint spellings, defaults, and optional layouts at config or
+checkpoint ingress. Keep published parameter paths and framework signatures
+at their boundaries. When a concept needs a new term, amend the vocabulary
+in the same PR and define its role and any relevant shape or unit. Review the
+changed modeling code against the vocabulary before publishing.
 
 ## Procedure
 
