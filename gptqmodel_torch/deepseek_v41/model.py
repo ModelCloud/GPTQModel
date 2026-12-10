@@ -93,7 +93,6 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module, metaclass=StandaloneConfigBo
             "rope_parameters": None,
             "use_cache": True,
             "nextn_predict_layers": 0,
-            "dspark_target_layer_ids": (),
             **config["text_config"],
         }
         vision = config.get("vision_config")

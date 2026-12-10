@@ -1012,3 +1012,35 @@ def test_candidate_selection_config_boundaries(source_layer, expected, tmp_path)
         normalized = model_dimensions(source)
         assert normalized["text_config"]["candidate_selection"] == group
         assert checkpoint_dimensions(normalized, source=source)["text_config"] == group.to_checkpoint()
+
+
+def test_dspark_config_resolves_draft_overrides_and_round_trips(tmp_path):
+    from gptqmodel.models.ports.deepseek_v41_flash.configuration import DeepSeekV41TextConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    settings = DeepSeekV41TextConfig.DSparkConfig(
+        target_layer_ids=[0, 2], block_size=3, noise_token_id=30, markov_rank=8,
+    )
+    wire = settings.to_checkpoint()
+    config = DeepSeekV41TextConfig(
+        dspark=settings, layers_hidden=3, vocab=32, n_routed_experts=4, experts_per_token=2,
+        compress_ratios=[0] * 4, nextn_predict_layers=1,
+    )
+    assert wire.keys().isdisjoint(vars(config))
+    assert config.dspark == DeepSeekV41TextConfig(**wire).dspark == settings
+    assert config.dspark.draft_config(config).experts_per_token == 2
+    config.dspark_n_routed_experts, config.dspark_num_experts_per_tok = 2, 1
+    draft = config.dspark.draft_config(config)
+    assert (draft.n_routed_experts, draft.experts_per_token) == (2, 1)
+    assert (config.n_routed_experts, config.experts_per_token) == (4, 2)
+    config.save_pretrained(tmp_path)
+    payload = json.loads((tmp_path / "config.json").read_text())
+    assert "dspark" not in payload and payload["dspark_num_experts_per_tok"] == 1
+    assert DeepSeekV41TextConfig.from_pretrained(tmp_path).dspark == config.dspark
+    for text in ({}, {"dspark_block_size": 3}, {"dspark": {"block_size": 3}}):
+        source = {"model_type": "deepseek_v41", "text_config": text}
+        normalized = model_dimensions(source)
+        assert normalized["text_config"]["dspark"].block_size == (3 if text else 0)
+        assert checkpoint_dimensions(normalized, source=source)["text_config"] == ({"dspark_block_size": 3} if text else {})
+    with pytest.raises(ValueError, match="Conflicting dspark_block_size"):
+        DeepSeekV41TextConfig(dspark={"block_size": 4}, dspark_block_size=2)

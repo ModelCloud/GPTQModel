@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """DeepSeek V4.1 Flash backbone, cache transitions, and visual prefill."""
 
-from copy import copy
-
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -46,11 +44,11 @@ class V41DraftLayer(V41DecoderLayer):
         super().__init__(config, dtype, config.layers_hidden + stage, (0, None, None), vision=vision)
         width = config.hidden_size
         if stage == 0:
-            self.main_proj = V41PackedLinear(width * len(config.dspark_target_layer_ids), width)
+            self.main_proj = V41PackedLinear(width * len(config.dspark.target_layer_ids), width)
             self.main_norm = V41RMSNorm(width, config.rms_norm_eps, dtype)
         if stage == config.nextn_predict_layers - 1:
             self.norm = V41RMSNorm(width, config.rms_norm_eps, dtype)
-            rank, vocab_size = config.dspark_markov_rank, config.vocab
+            rank, vocab_size = config.dspark.markov_rank, config.vocab
             self.markov_head = nn.ModuleDict({
                 "embed": nn.Embedding(vocab_size, rank, dtype=dtype),
                 "head": nn.Linear(rank, vocab_size, bias=False, dtype=torch.float32),
@@ -58,24 +56,6 @@ class V41DraftLayer(V41DecoderLayer):
             self.confidence_head = nn.ModuleDict({
                 "proj": nn.Linear(width + rank, 1, bias=False, dtype=torch.float32),
             })
-
-
-def _draft_config(text):
-    targets = text.dspark_target_layer_ids
-    depth = text.nextn_predict_layers
-    if (
-        depth < 0 or not targets or len(set(targets)) != len(targets)
-        or any(not 0 <= target < text.layers_hidden for target in targets)
-        or text.dspark_block_size < 1 or not 0 <= text.dspark_noise_token_id < text.vocab
-        or text.dspark_markov_rank < 1 or any(text.compress_ratios[text.layers_hidden:text.layers_hidden + depth])
-    ):
-        raise ValueError("Invalid DeepSeek V4.1 dSpark configuration")
-    config = copy(text)
-    config.n_routed_experts = text.dspark_n_routed_experts or text.n_routed_experts
-    config.experts_per_token = text.dspark_num_experts_per_tok or text.experts_per_token
-    if not 0 < config.experts_per_token <= config.n_routed_experts:
-        raise ValueError("Invalid DeepSeek V4.1 dSpark expert counts")
-    return config
 
 
 class V41Backbone:
@@ -102,7 +82,7 @@ class V41Backbone:
         self.engram_hash = None
         self.mtp = nn.ModuleList()
         if text.nextn_predict_layers:
-            draft = _draft_config(text)
+            draft = text.dspark.draft_config(text)
             self.mtp.extend(
                 V41DraftLayer(draft, dtype, stage, vision=vision) for stage in range(text.nextn_predict_layers)
             )
@@ -202,7 +182,7 @@ class V41Backbone:
                 raise ValueError("DeepSeek V4.1 Engram requires token IDs for every input embedding")
             engram_context, engram_tail = self.engram_hash.prepare(ids.to(self.device), active_cache.engram_tail, image_mask)
 
-        targets = self.config.text_config.dspark_target_layer_ids if output_mtp_features and not self.is_calibrating() else ()
+        targets = self.config.text_config.dspark.target_layer_ids if output_mtp_features and not self.is_calibrating() else ()
         taps = {}
         state = V41AttentionState()
         pre = hidden.new_zeros((batch, length, streams), dtype=torch.float32)
@@ -264,7 +244,7 @@ class V41Backbone:
         if (
             not isinstance(cache, DeepSeekV41FlashCache)
             or start_pos != cache.draft_length or start_pos + length > cache.length
-            or batch != cache.batch_size or length < 1 or width != text.hidden_size * len(text.dspark_target_layer_ids)
+            or batch != cache.batch_size or length < 1 or width != text.hidden_size * len(text.dspark.target_layer_ids)
             or input_ids.shape != (batch,) or temperature < 0
         ):
             raise ValueError("Invalid DeepSeek V4.1 draft inputs or cache position")
@@ -284,24 +264,24 @@ class V41Backbone:
             return None
 
         input_ids = input_ids.to(self.device)
-        tokens = input_ids.new_full((batch, text.dspark_block_size), text.dspark_noise_token_id)
+        tokens = input_ids.new_full((batch, text.dspark.block_size), text.dspark.noise_token_id)
         tokens[:, 0] = input_ids
         hidden = self.embed(tokens).unsqueeze(-2).expand(-1, -1, text.hc_mult, -1)
         pre = hidden.new_zeros((*tokens.shape, text.hc_mult), dtype=torch.float32)
         pre[..., 0] = 1
         for layer, window in zip(self.mtp, windows):
             device = window.device
-            positions = torch.arange(start_pos + length, start_pos + length + text.dspark_block_size, device=device)
+            positions = torch.arange(start_pos + length, start_pos + length + text.dspark.block_size, device=device)
             hidden, pre = layer(hidden.to(device), pre.to(device), positions, window, None, None)
 
         last = self.mtp[-1]
         hidden = collapse_streams(hidden, pre)
         logits = self.head(last.norm(hidden).to(self.head.weight)).to(hidden.device)
         start_tokens = input_ids.to(hidden.device)
-        tokens = start_tokens.new_empty(batch, text.dspark_block_size + 1)
+        tokens = start_tokens.new_empty(batch, text.dspark.block_size + 1)
         tokens[:, 0] = start_tokens
         embeddings = []
-        for position in range(text.dspark_block_size):
+        for position in range(text.dspark.block_size):
             markov = last.markov_head["embed"](tokens[:, position])
             embeddings.append(markov)
             scores = logits[:, position]
