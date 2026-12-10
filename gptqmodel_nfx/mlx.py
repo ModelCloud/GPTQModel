@@ -467,7 +467,7 @@ def _tf32_enabled() -> bool:
 
 
 def _split3(value):
-    """Split an fp64 MLX array into three exact fp32 limbs on the CPU stream."""
+    """Split an FP64 array into three FP32 limbs on the CPU, within FP32 range."""
 
     with mx.stream(mx.cpu):
         hi = value.astype(mx.float64)
@@ -638,10 +638,11 @@ class MlxNF28Linear(nn.Module):
 
 
 class MlxNF57Linear(nn.Module):
-    """Lossless FP64 linear backed by an NF57-packed weight.
+    """FP64 linear backed by a losslessly stored NF57 weight.
 
     The Metal decoder reconstructs the exact 64-bit patterns. The default
-    projection uses CPU FP64. Explicit GPU modes use FP32 limbs.
+    projection uses CPU FP64. Explicit GPU modes approximate the dot product
+    using FP32 limbs and assemble the FP64 result on the CPU.
     """
 
     def __init__(
