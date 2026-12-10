@@ -192,7 +192,8 @@ def try_linear(x, planes, bias=None):
         return None
     profiled = k in (4096, 8192) and n in (4096, 8192)
     small = not torch.version.hip and m <= 32 and profiled
-    if not small and (torch.version.hip or m < 128 or (m in (128, 256) and profiled)):
+    if not small and (torch.version.hip or m < 128 or (m in (128, 256) and profiled)
+                      or (m == 1024 and k == n == 8192)):
         from ._nf28_splitk import linear
 
         return linear(x, planes, bias)

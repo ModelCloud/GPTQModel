@@ -101,10 +101,15 @@ def linear(x, planes, bias):
         bm, bn, splits = 128, 64, (2,)
     elif torch.version.hip and n == k == 4096 and m <= 16:
         bm, bn, splits = 32, 64, (16,)
-    presplit = bool(torch.version.hip and profiled and m >= 256)
+    ada_wide = not torch.version.hip and m == 1024 and k == n == 8192
+    presplit = bool(torch.version.hip and profiled and m >= 256) or ada_wide
     bk, warps = 32, 4
     launch_options = {}
-    if presplit:
+    if ada_wide:
+        bm, bn, bk, warps, splits = 128, 64, 32, 8, (1,)
+    elif not torch.version.hip and (m, k, n) == (64, 8192, 4096):
+        bk, splits = 64, (4,)
+    elif presplit:
         from triton.backends.amd.compiler import HIPOptions
 
         if hasattr(HIPOptions, "wgp_cu_mode"):
