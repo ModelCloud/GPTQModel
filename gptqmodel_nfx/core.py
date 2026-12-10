@@ -153,6 +153,21 @@ def _chunks(numel: int, size: int):
         yield slice(start, min(start + size, numel))
 
 
+def validate_escape_indices(packed: torch.Tensor, limit: int, spec: NFXSpec) -> None:
+    """Reject corrupt group indices with bounded scratch and one device readback."""
+    groups = packed.reshape(-1, spec.group_bytes)
+    meta_bytes = GROUP * (1 + spec.delta_bits) // 8
+    invalid = torch.zeros((), dtype=torch.bool, device=groups.device)
+    for rows in groups.split(1 << 15):
+        escaped = (rows[:, :meta_bytes] == 0).all(dim=1)
+        index = rows[:, meta_bytes + 3].long()
+        for byte in range(meta_bytes + 2, meta_bytes - 1, -1):
+            index.bitwise_left_shift_(8).bitwise_or_(rows[:, byte])
+        invalid.logical_or_((escaped & (index >= limit)).any())
+    if invalid.item():
+        raise ValueError("escape index out of range")
+
+
 def encode_matrix(
     w: torch.Tensor,
     spec: NFXSpec,

@@ -16,7 +16,7 @@ import threading
 import torch
 
 from . import _ext, format_for
-from .core import encode_matrix
+from .core import encode_matrix, validate_escape_indices
 
 
 _DEFAULT_MTILE = 8
@@ -196,16 +196,7 @@ class NfxDeviceLinear(NativeLinear):
     def _validate_escape_indices(self):
         """Reject corrupt checkpoints once, before asynchronous inference."""
 
-        width = format_for(self.dtype).GROUP_BYTES
-        groups = self.packed.reshape(-1, width)
-        limit = self.escapes.shape[0]
-        for rows in groups.split(1 << 18):
-            escaped = (rows[:, :5] == 0).all(dim=1)
-            index = rows[:, 8].long()
-            for byte in (7, 6, 5):
-                index = (index << 8) | rows[:, byte]
-            if (escaped & (index >= limit)).any().item():
-                raise ValueError("escape index out of range")
+        validate_escape_indices(self.packed, self.escapes.shape[0], format_for(self.dtype).SPEC)
 
     @classmethod
     def from_weight(
