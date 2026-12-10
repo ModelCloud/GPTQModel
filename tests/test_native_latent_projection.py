@@ -6,10 +6,15 @@ import pytest
 from gptqmodel.models.ports.native.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
 from gptqmodel.models.ports.native.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config
 from gptqmodel.models.ports.native.deepseek_v32.configuration_deepseek_v32 import DeepseekV32Config
+from gptqmodel.models.ports.native.glm4_moe_lite.configuration_glm4_moe_lite import Glm4MoeLiteConfig
+from gptqmodel.models.ports.native.glm_moe_dsa.configuration_glm_moe_dsa import GlmMoeDsaConfig
+from gptqmodel.models.ports.native.longcat_flash.configuration_longcat_flash import LongcatFlashConfig
+from gptqmodel.models.ports.native.minicpm3.configuration_minicpm3 import MiniCPM3Config
 from gptqmodel_torch.mla_config import LatentProjectionConfig
 
 
-@pytest.mark.parametrize("family", [DeepseekV2Config, DeepseekV3Config, DeepseekV32Config])
+@pytest.mark.parametrize("family", [DeepseekV2Config, DeepseekV3Config, DeepseekV32Config, LongcatFlashConfig,
+                                    MiniCPM3Config, Glm4MoeLiteConfig, GlmMoeDsaConfig])
 def test_typed_projection_wire_and_updates(family):
     projection = LatentProjectionConfig(16, 32, 24, 48, 64)
     wire = projection.to_checkpoint()

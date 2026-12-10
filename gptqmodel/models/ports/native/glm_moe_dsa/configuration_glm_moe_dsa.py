@@ -18,13 +18,16 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.mla_config import LatentProjectionConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..mlp_schedule import DensePrefixMLPConfig
 
 
 @auto_docstring(checkpoint="zai-org/GLM-5")
 @strict
-class GlmMoeDsaConfig(DensePrefixMLPConfig, ModelingConfig):
+class GlmMoeDsaConfig(GroupedConfigMixin, DensePrefixMLPConfig, ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.
@@ -56,6 +59,8 @@ class GlmMoeDsaConfig(DensePrefixMLPConfig, ModelingConfig):
     >>> configuration = model.config
     ```"""
 
+    config_groups = {"latent_projection": LatentProjectionConfig}
+    LatentProjectionConfig = LatentProjectionConfig
     model_type = "glm_moe_dsa"
 
     base_model_tp_plan = {

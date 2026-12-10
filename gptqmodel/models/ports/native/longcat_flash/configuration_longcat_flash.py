@@ -20,12 +20,15 @@ from huggingface_hub.dataclasses import strict
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.mla_config import LatentProjectionConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 
 
 @auto_docstring(checkpoint="meituan-longcat/LongCat-Flash-Chat")
 @strict
-class LongcatFlashConfig(ModelingConfig):
+class LongcatFlashConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     num_layers (`int`, *optional*, defaults to 28):
         Number of decoder layers. Each holds two attention sublayers, so
@@ -55,6 +58,8 @@ class LongcatFlashConfig(ModelingConfig):
     ```
     """
 
+    config_groups = {"latent_projection": LatentProjectionConfig}
+    LatentProjectionConfig = LatentProjectionConfig
     model_type = "longcat_flash"
     attribute_map = {
         "num_local_experts": "n_routed_experts",

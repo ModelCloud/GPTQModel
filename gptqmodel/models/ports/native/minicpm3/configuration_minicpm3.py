@@ -21,12 +21,15 @@ from huggingface_hub.dataclasses import strict
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.mla_config import LatentProjectionConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 
 
 @auto_docstring(checkpoint="openbmb/MiniCPM3-4B")
 @strict
-class MiniCPM3Config(ModelingConfig):
+class MiniCPM3Config(GroupedConfigMixin, ModelingConfig):
     r"""
     kv_lora_rank (`int`, *optional*, defaults to 256):
         Rank of the low-rank KV projection in multi-head latent attention.
@@ -61,6 +64,8 @@ class MiniCPM3Config(ModelingConfig):
     ```
     """
 
+    config_groups = {"latent_projection": LatentProjectionConfig}
+    LatentProjectionConfig = LatentProjectionConfig
     model_type = "minicpm3"
 
     base_model_tp_plan = {

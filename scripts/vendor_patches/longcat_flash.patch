@@ -1,6 +1,6 @@
 --- a/longcat_flash/configuration_longcat_flash.py
 +++ b/longcat_flash/configuration_longcat_flash.py
-@@ -17,15 +17,15 @@
+@@ -17,15 +17,18 @@
  """LongCat Flash model configuration"""
  
  from huggingface_hub.dataclasses import strict
@@ -9,17 +9,29 @@
  from transformers.modeling_rope_utils import RopeParameters
  from transformers.utils import auto_docstring
 +
++from gptqmodel_torch.mla_config import LatentProjectionConfig
++
 +from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
  
  
  @auto_docstring(checkpoint="meituan-longcat/LongCat-Flash-Chat")
  @strict
 -class LongcatFlashConfig(PreTrainedConfig):
-+class LongcatFlashConfig(ModelingConfig):
++class LongcatFlashConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      num_layers (`int`, *optional*, defaults to 28):
          Number of decoder layers. Each holds two attention sublayers, so
-@@ -83,6 +83,8 @@
+@@ -55,6 +58,8 @@
+     ```
+     """
+ 
++    config_groups = {"latent_projection": LatentProjectionConfig}
++    LatentProjectionConfig = LatentProjectionConfig
+     model_type = "longcat_flash"
+     attribute_map = {
+         "num_local_experts": "n_routed_experts",
+@@ -83,6 +88,8 @@
          "norm": (["hidden_states"], ["hidden_states"]),
      }
  
@@ -28,7 +40,7 @@
      vocab_size: int = 131072
      hidden_size: int = 6144
      num_layers: int = 28
-@@ -99,6 +101,7 @@
+@@ -99,6 +106,7 @@
      tie_word_embeddings: bool = False
      rope_parameters: RopeParameters | dict | None = None
      attention_bias: bool = False
@@ -36,7 +48,7 @@
      attention_dropout: float | int = 0.0
      ffn_hidden_size: int = 12288
      q_lora_rank: int = 1536
-@@ -114,6 +117,10 @@
+@@ -114,6 +122,10 @@
      zero_expert_num: int = 256
      expert_ffn_hidden_size: int = 2048
      routed_scaling_factor: float = 6.0
