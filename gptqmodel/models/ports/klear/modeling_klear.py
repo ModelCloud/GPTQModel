@@ -57,7 +57,7 @@ class KlearSparseMoeBlock(nn.Module):
         self.num_experts, self.top_k, self.norm_topk_prob = (
             config.experts, config.experts_per_token, config.norm_topk_prob
         )
-        self.gate = nn.Linear(config.hidden_size, config.experts, bias=False)
+        self.router = nn.Linear(config.hidden_size, config.experts, bias=False)
         self.experts = nn.ModuleList([KlearMLP(config, config.moe_intermediate_size) for _ in range(config.experts)])
         self.shared_experts = KlearMLP(config, config.moe_intermediate_size * config.n_shared_experts)
         self.coefficient = nn.Linear(config.hidden_size, 2)
@@ -66,7 +66,7 @@ class KlearSparseMoeBlock(nn.Module):
     def forward(self, hidden_states):
         residual = hidden_states
         flat = hidden_states.reshape(-1, hidden_states.shape[-1])
-        router_logits = F.linear(flat.float(), self.gate.weight.float())
+        router_logits = F.linear(flat.float(), self.router.weight.float())
         probabilities = torch.sigmoid(router_logits)
         selected = torch.topk(probabilities + self.expert_bias.unsqueeze(0), self.top_k, dim=-1).indices
         weights = probabilities.gather(-1, selected)

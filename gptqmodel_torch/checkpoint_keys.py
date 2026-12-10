@@ -122,10 +122,30 @@ def canonicalize_checkpoint_leaf(name):
     return _replace_leaf(parts, leaf_index, canonical)
 
 
+_MOE_ROUTER_PARENTS = frozenset({
+    "block_sparse_moe",
+    "feed_forward",
+    "mixer",
+    "mlp",
+    "moe",
+    "sparse_moe",
+})
+
+
 def canonicalize_moe_router(name):
-    """Map a published ``mlp.gate`` router path onto the canonical ``mlp.router``."""
-    if ".mlp.gate." in name:
-        return name.replace(".mlp.gate.", ".mlp.router.")
+    """Map a published ``<moe-root>.gate`` router path onto the canonical ``.router``.
+
+    Every caller validates the renamed module against the runtime tree, so a
+    dense ``mlp.gate`` feed-forward projection keeps its name.
+    """
+
+    parts = name.split(".")
+    for index in range(1, len(parts)):
+        if parts[index] != "gate" or parts[index - 1] not in _MOE_ROUTER_PARENTS:
+            continue
+        updated = list(parts)
+        updated[index] = "router"
+        return ".".join(updated)
     return name
 
 

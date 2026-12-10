@@ -28,7 +28,7 @@ def biased_sigmoid_route(logits, correction, top_k, *, normalize=True):
 
 
 class SparseExpertMLP(nn.Module):
-    router_name = "gate"
+    router_name = "router"
     expert_class = _MLP
     reduce_slots = False
 
