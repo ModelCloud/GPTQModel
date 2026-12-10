@@ -77,7 +77,7 @@ class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniPreTrainedM
         talker_top_k=40,
         talker_top_p=0.8,
         talker_temperature=0.9,
-        talker_eos_token_id=(8292, 8294),
+        talker_eos_token_id=None,
         talker_repetition_penalty=1.05,
         **kwargs,
     ):
@@ -91,7 +91,6 @@ class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniPreTrainedM
             top_k=talker_top_k,
             top_p=talker_top_p,
             temperature=talker_temperature,
-            eos_token_id=talker_eos_token_id,
             repetition_penalty=talker_repetition_penalty,
             use_audio_in_video=use_audio_in_video,
         )
@@ -103,16 +102,19 @@ class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniPreTrainedM
         out = self.thinker.generate(
             input_ids=input_ids, **thinker, output_hidden_states=True, return_dict_in_generate=True
         )
-        cfg = self.config.talker_config
+        tokens = self.config.talker_config.speech_tokens
+        if talker_eos_token_id is None:
+            talker_eos_token_id = (tokens.codec_pad, tokens.codec_end)
+        talker["eos_token_id"] = talker_eos_token_id
         hidden = [step[0] + step[-1] for step in out.hidden_states]
         embed = self.thinker.get_input_embeddings()
-        specials = input_ids.new_tensor([voice["bos_token"], cfg.tts_text_end_token_id, cfg.tts_text_pad_token_id])
+        specials = input_ids.new_tensor([voice["bos_token"], tokens.text_end, tokens.text_pad])
         bos, eos, pad = embed(specials)[None].split(1, dim=1)
         text_ids = torch.cat(
             (input_ids, specials[:1][None], out.sequences[:, input_ids.size(1) : input_ids.size(1) + 1]), dim=1
         )
-        codec = torch.full_like(text_ids, cfg.tts_codec_mask_token_id)
-        codec[:, -2:] = codec.new_tensor([cfg.tts_codec_pad_token_id, cfg.tts_codec_start_token_id])
+        codec = torch.full_like(text_ids, tokens.codec_mask)
+        codec[:, -2:] = codec.new_tensor([tokens.codec_pad, tokens.codec_start])
         prompt = torch.cat((hidden[0], bos, hidden[1]), dim=1)
         trailing = torch.cat((*hidden[2:], eos, pad), dim=1)
         mask = thinker.get("attention_mask")
@@ -123,7 +125,7 @@ class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniPreTrainedM
             input_text_ids=text_ids,
             inputs_embeds=prompt,
             thinker_reply_part=trailing,
-            pad_token_id=cfg.tts_codec_pad_token_id,
+            pad_token_id=tokens.codec_pad,
             **talker,
         )
         codes = codes[:, codec.size(1) :]

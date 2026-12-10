@@ -392,3 +392,32 @@ def test_mixed_load_control_still_rejects_a_corrupted_bf16_parameter(tmp_path):
             api_name="test.load",
             require_uniform_dtype=True,
         )
+
+
+@pytest.mark.parametrize("stop", [None, 43])
+def test_qwen25_omni_talker_uses_checkpoint_markers_and_stop_override(monkeypatch, stop):
+    from types import SimpleNamespace
+
+    cfg = _tiny_qwen2_5_omni_config()
+    cfg.talker_config.speech_tokens = {"text_end": 10, "text_pad": 11}
+    tokens = cfg.talker_config.speech_tokens
+    saved = cfg.to_dict()["talker_config"]
+    assert "speech_tokens" not in saved and saved["tts_text_end_token_id"] == 10
+    assert Qwen2_5OmniConfig.from_dict(cfg.to_dict()).talker_config.speech_tokens == tokens
+    model = Qwen2_5OmniForConditionalGeneration(cfg).eval()
+    model.speaker_map["Chelsie"] = {"bos_token": 9, "cond": torch.zeros(1), "ref_mel": torch.zeros(1)}
+    ids = torch.tensor([[3, 4]])
+    hidden = [torch.zeros(1, 2, 64), torch.zeros(1, 1, 64)]
+    result = SimpleNamespace(sequences=torch.tensor([[3, 4, 5]]), hidden_states=[(x, x) for x in hidden])
+    monkeypatch.setattr(model.thinker, "generate", lambda **kwargs: result)
+
+    def generate_codes(input_ids, **kwargs):
+        assert input_ids.tolist() == [[134, 134, 133, 131]]
+        assert kwargs["pad_token_id"] == 133
+        assert kwargs["eos_token_id"] == ((133, 132) if stop is None else stop)
+        return torch.cat((input_ids, torch.tensor([[42, 132 if stop is None else stop]])), dim=1)
+
+    monkeypatch.setattr(model.talker, "generate", generate_codes)
+    monkeypatch.setattr(model.token2wav, "forward", lambda codes, **kwargs: codes)
+    _, codes = model.generate(ids, talker_eos_token_id=stop)
+    assert codes.tolist() == [[42]]
