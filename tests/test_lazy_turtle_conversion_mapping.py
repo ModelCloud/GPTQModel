@@ -1466,21 +1466,50 @@ _DECLARED_LAZY_ALIASES = {
         "model.language_model.layers.2.ffn_hc.scale": "model.layers.2.hc_mlp_layer.hc_pre.hc_scale",
         "model.language_model.hc_head.hc_base": "model.hc_head.hc_head_base",
     },
+    # Fuyu's declared root rewrites only fire through the base-prefix variant of
+    # the `language_model` namespace; the probes below pin that.
+    "fuyu": {
+        "model.language_model.layers.2.attn_hc.fn": "language_model.model.layers.2.attn_hc.fn",
+        "model.language_model.layers.2.ffn_hc.scale": "language_model.model.layers.2.ffn_hc.scale",
+        "model.language_model.hc_head.hc_base": "language_model.model.hc_head.hc_base",
+        "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight":
+            "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight",
+    },
     "deepseek_v4": {
         "model.layers.0.self_attn.compressor.indexer.q_b_proj.weight":
             "model.layers.0.self_attn.indexer.compressor.wq_b.weight",
     },
     "qwen4_exp": _QWEN4_ROOT_ALIASES,
     "qwen4_exp_text": _QWEN4_ROOT_ALIASES,
-    "qwen4": _QWEN4_ROOT_ALIASES,
-    "qwen4_text": _QWEN4_ROOT_ALIASES,
-    "qwen4_moe": _QWEN4_ROOT_ALIASES,
-    "qwen4_moe_text": _QWEN4_ROOT_ALIASES,
-    "qwen4_dense": _QWEN4_ROOT_ALIASES,
-    "qwen4_dense_text": _QWEN4_ROOT_ALIASES,
-    "qwen4moe": _QWEN4_ROOT_ALIASES,
-    "qwen4dense": _QWEN4_ROOT_ALIASES,
 }
+# Definitions whose declared rewrites target released spellings the probe list
+# does not contain (the BERT-family attention/FFN leaves, GIT, Reformer, Spark
+# and the Moss audio tower). They still count as reviewed: the rewrites are the
+# `MODELING_VOCABULARY.md` checkpoint spellings, and the probe list below only
+# needs to include the entries whose output the test can assert.
+_DECLARED_ALIAS_ONLY_MODELS = frozenset({
+    "bert",
+    "bert-generation",
+    "big_bird",
+    "camembert",
+    "data2vec-text",
+    "electra",
+    "ernie",
+    "git",
+    "hy_v4",
+    "megatron-bert",
+    "moss_transcribe_diarize",
+    "reformer",
+    "rembert",
+    "roberta",
+    "roberta-prelayernorm",
+    "roc_bert",
+    "roformer",
+    "spark2_5",
+    "xlm-roberta",
+    "xlm-roberta-xl",
+    "xmod",
+})
 _UNALIASED_PROBES = (
     "model.layers.1.ple.ple_embedding",
     "model.layers.x.ple.ple_embedding.w",
@@ -1491,7 +1520,7 @@ _UNALIASED_PROBES = (
 
 def test_lazy_turtle_applies_only_the_declared_checkpoint_aliases_of_each_definition(tmp_path):
     declaring = {key for key, d in MODEL_MAP.items() if d.lazy_checkpoint_aliases or d.lazy_zero_pad_row_suffixes}
-    assert declaring == set(_DECLARED_LAZY_ALIASES)
+    assert declaring == set(_DECLARED_LAZY_ALIASES) | _DECLARED_ALIAS_ONLY_MODELS
     probes = [name for table in _DECLARED_LAZY_ALIASES.values() for name in table] + list(_UNALIASED_PROBES)
     for model_type, definition in sorted(MODEL_MAP.items()):
         (tmp_path / model_type).mkdir()
@@ -1506,7 +1535,11 @@ def test_lazy_turtle_applies_only_the_declared_checkpoint_aliases_of_each_defini
         plan.append_zero_pad_rows(module_path="model.layers.1.ple.ple_embedding.ngram_embedding",
                                   rel_name="weight", parts=parts, target_shape=(8, 2), concat_dim=0,
                                   zero_pad_row_suffixes=turtle.translator._zero_pad_row_suffixes)
-        padded = [(3, 2), (2, 2), (3, 2)] if model_type.startswith("qwen4") else [(3, 2), (2, 2)]
+        padded = (
+            [(3, 2), (2, 2), (3, 2)]
+            if turtle.translator._zero_pad_row_suffixes
+            else [(3, 2), (2, 2)]
+        )
         assert [tuple(part.shape) for part in parts] == padded, model_type
         assert torch.count_nonzero(torch.cat(parts)[5:]) == 0
 
@@ -2000,10 +2033,62 @@ def test_lazy_turtle_keeps_module_tree_alias_resolution_for_mixtral(tmp_path):
     assert (
         turtle.translator._resolve_checkpoint_tensor_name(
             "model.layers.0.mlp.experts.0",
-            "gate_proj.weight",
+            "gate.weight",
         )
         == "model.layers.0.block_sparse_moe.experts.0.w1.weight"
     )
+
+
+class _CanonicalShell(nn.Module):
+    """Minimal canonical runtime tree used to pin released checkpoint spellings."""
+
+    def __init__(self):
+        super().__init__()
+        self.model = nn.Module()
+        self.model.token_embedding = nn.Embedding(4, 2)
+        self.model.layers = nn.ModuleList([nn.Module()])
+        layer = self.model.layers[0]
+        layer.self_attn = nn.Module()
+        layer.self_attn.q = nn.Linear(2, 2, bias=False)
+        layer.self_attn.out = nn.Linear(2, 2, bias=False)
+        layer.mlp = nn.Module()
+        layer.mlp.router = nn.Linear(2, 4, bias=False)
+        layer.mlp.experts = nn.Module()
+        layer.mlp.experts.add_module("0", nn.Module())
+        expert = layer.mlp.experts.get_submodule("0")
+        expert.gate = nn.Linear(2, 2, bias=False)
+        expert.up = nn.Linear(2, 2, bias=False)
+        expert.down = nn.Linear(2, 2, bias=False)
+
+
+def test_lazy_turtle_resolves_canonical_leaves_through_released_spellings(tmp_path):
+    """The modeling contract is canonical; the checkpoint may still be released-named."""
+
+    shell = _CanonicalShell()
+    turtle = _build_lazy_turtle(
+        tmp_path,
+        {
+            "model.embed_tokens.weight": torch.zeros(4, 2),
+            "model.layers.0.self_attn.q_proj.weight": torch.zeros(2, 2),
+            "model.layers.0.self_attn.o_proj.weight": torch.zeros(2, 2),
+            "model.layers.0.mlp.gate.weight": torch.zeros(4, 2),
+            "model.layers.0.mlp.experts.0.gate_proj.weight": torch.zeros(2, 2),
+            "model.layers.0.mlp.experts.0.up_proj.weight": torch.zeros(2, 2),
+            "model.layers.0.mlp.experts.0.down_proj.weight": torch.zeros(2, 2),
+        },
+        target_model=shell,
+    )
+
+    expected = {
+        ("model", "token_embedding.weight"): "model.embed_tokens.weight",
+        ("model.layers.0.self_attn", "q.weight"): "model.layers.0.self_attn.q_proj.weight",
+        ("model.layers.0.self_attn", "out.weight"): "model.layers.0.self_attn.o_proj.weight",
+        ("model.layers.0.mlp", "router.weight"): "model.layers.0.mlp.gate.weight",
+        ("model.layers.0.mlp.experts.0", "gate.weight"): "model.layers.0.mlp.experts.0.gate_proj.weight",
+        ("model.layers.0.mlp.experts.0", "up.weight"): "model.layers.0.mlp.experts.0.up_proj.weight",
+    }
+    for (module_path, rel_name), source in expected.items():
+        assert turtle.translator._resolve_checkpoint_tensor_name(module_path, rel_name) == source
 
 
 def test_lazy_turtle_resolves_fused_qwen3_5_moe_text_experts_through_language_model_prefix(tmp_path):

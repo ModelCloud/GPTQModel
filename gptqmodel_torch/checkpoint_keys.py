@@ -129,6 +129,19 @@ def canonicalize_moe_router(name):
     return name
 
 
+def moe_router_checkpoint_candidates(name):
+    """Return the published ``gate`` spelling for a canonical ``router`` leaf."""
+
+    parts = name.split(".")
+    for index in range(len(parts) - 1, -1, -1):
+        if parts[index] != "router":
+            continue
+        updated = list(parts)
+        updated[index] = "gate"
+        return (".".join(updated),)
+    return ()
+
+
 def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
     """Exact source -> runtime key renames for a direct Transformers load.
 

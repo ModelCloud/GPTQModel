@@ -338,6 +338,10 @@ class CheckpointTranslator:
         self._base_model_prefix = getattr(target_model, "base_model_prefix", None)
         if not isinstance(self._base_model_prefix, str) or not self._base_model_prefix:
             self._base_model_prefix = None
+        # Canonical runtime leaves (`token_embedding`, `q`, `up`, ...) are
+        # resolved back to their published checkpoint spellings through the
+        # same alias tables the load/save boundaries use.
+        self._target_model = target_model
         alias_items = self._normalize_runtime_to_checkpoint_renamings(conversion_aliases)
         self._runtime_to_checkpoint_renamings = tuple(alias_items)
         self._runtime_to_checkpoint_converters = self._normalize_runtime_to_checkpoint_converters(conversion_aliases)
@@ -979,6 +983,21 @@ class CheckpointTranslator:
         # rules authored in bare namespaces (e.g. `layers.*`) can still match
         # shell paths rooted at `model.layers.*`, and vice versa.
         add_with_base_prefix_variants(name)
+
+        # Canonical runtime leaves are the modeling contract; the checkpoint may
+        # still spell them the released way (`token_embedding` -> `embed_tokens`,
+        # `q` -> `q_proj`, `up` -> `up_proj`). Expand those spellings here so a
+        # lazy shell materializes the tensor instead of leaving it on `meta`.
+        from gptqmodel_torch.attention_keys import attention_checkpoint_key_candidates
+        from gptqmodel_torch.checkpoint_keys import checkpoint_leaf_candidates, moe_router_checkpoint_candidates
+
+        for candidate in tuple(candidates):
+            for aliased in attention_checkpoint_key_candidates(candidate):
+                add(aliased)
+            for aliased in moe_router_checkpoint_candidates(candidate):
+                add(aliased)
+            for aliased in checkpoint_leaf_candidates(candidate, self._target_model):
+                add(aliased)
 
         # Apply the reversed HF renaming chain once in both directions:
         # 1) declared order
