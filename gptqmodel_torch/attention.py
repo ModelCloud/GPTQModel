@@ -56,6 +56,12 @@ def expanded_eager_attention(module, query, key, value, attention_mask, scaling,
     return eager_attention(module, query, key, value, attention_mask, scaling, dropout)
 
 
+def sliced_mask_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    if attention_mask is not None:
+        attention_mask = attention_mask[:, :, :, :key.size(-2)]
+    return expanded_eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+
+
 def eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     scores = (query @ key.transpose(-2, -1)) * scaling
     if attention_mask is not None:
