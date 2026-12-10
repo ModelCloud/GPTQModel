@@ -21,7 +21,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.nn import select_multimodal_rotary
 from gptqmodel_torch.qwen3_vl_ops import merge_deepstack
 
-from .configuration_video_timing import normalize_video_timing
+from .configuration_vision_geometry import normalize_video_timing
 from .qwen2.modeling_qwen2 import (
     Qwen2Attention,
     Qwen2DecoderLayer,

@@ -128,7 +128,6 @@ class Qwen3VLMoeVisionConfig(AxialVisionConfig, PreTrainedConfig):
         Indexed of layers for deepstack embeddings.
     """
 
-    tokens_per_second = None
     model_type = "qwen3_vl_moe_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"

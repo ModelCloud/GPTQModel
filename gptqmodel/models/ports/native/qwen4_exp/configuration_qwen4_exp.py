@@ -18,6 +18,8 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..configuration_vision_geometry import AxialVisionConfig
+
 
 @auto_docstring(checkpoint="Qwen/Qwen4-Exp")
 @strict
@@ -254,7 +256,7 @@ class Qwen4ExpTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen4-Exp")
 @strict
-class Qwen4ExpVisionConfig(PreTrainedConfig):
+class Qwen4ExpVisionConfig(AxialVisionConfig, PreTrainedConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 3584):
         The output hidden size of the vision model.
@@ -262,7 +264,6 @@ class Qwen4ExpVisionConfig(PreTrainedConfig):
         The maximum sequence length that this model might ever be used with
     """
 
-    tokens_per_second = None
     model_type = "qwen4_exp_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"

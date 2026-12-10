@@ -129,7 +129,6 @@ class Qwen3_5VisionConfig(AxialVisionConfig, PreTrainedConfig):
         The maximum sequence length that this model might ever be used with
     """
 
-    tokens_per_second = None
     model_type = "qwen3_5_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"

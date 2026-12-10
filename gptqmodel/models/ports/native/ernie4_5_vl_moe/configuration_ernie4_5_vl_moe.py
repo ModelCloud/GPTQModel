@@ -32,7 +32,6 @@ class Ernie4_5_VLMoeVisionConfig(AxialVisionConfig, PreTrainedConfig):
         The size used for merge along the temporal dimension.
     """
 
-    tokens_per_second = None
     model_type = "ernie4_5_vl_moe_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"

@@ -44,7 +44,6 @@ class Glm4vVisionConfig(AxialVisionConfig, PreTrainedConfig):
     >>> configuration = model.config
     ```"""
 
-    tokens_per_second = None
     model_type = "glm4v_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"

@@ -16,7 +16,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids
 
 from .. import _qwen2_vision as vision
-from ..configuration_video_timing import normalize_video_timing
+from ..configuration_vision_geometry import normalize_video_timing
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
 from ..ernie4_5_moe import modeling_ernie4_5_moe as core
 from .configuration_ernie4_5_vl_moe import Ernie4_5_VLMoeConfig, Ernie4_5_VLMoeTextConfig, Ernie4_5_VLMoeVisionConfig

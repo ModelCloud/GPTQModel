@@ -56,7 +56,6 @@ class HunYuanVLVisionConfig(PreTrainedConfig):
     1152
     ```"""
 
-    tokens_per_second = None
     model_type = "hunyuan_vl_vision"
     base_config_key = "vision_config"
     attribute_map = {"attention_heads": "num_attention_heads", "layer_norm_eps": "rms_norm_eps"}

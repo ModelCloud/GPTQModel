@@ -141,7 +141,6 @@ class Glm4vMoeVisionConfig(AxialVisionConfig, PreTrainedConfig):
     >>> configuration = model.config
     ```"""
 
-    tokens_per_second = None
     model_type = "glm4v_moe_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"
