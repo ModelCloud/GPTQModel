@@ -466,10 +466,14 @@ def quantize_moshi_temporal_checkpoint(
     )
 
 
-def quantize_musicgen_decoder_checkpoint(source, destination, *, group_size=128, checkpoint_format="gemm"):
+def quantize_musicgen_decoder_checkpoint(
+    source, destination, *, group_size=128, checkpoint_format="gemm",
+    calibration_data=None, damp_percent=0.01, desc_act=False,
+):
     """Extract and pack the codebook decoder from a MusicGen or MusicGen Melody checkpoint."""
     return _quantize_checkpoint(
         source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family="musicgen",
+        calibration_data=calibration_data, damp_percent=damp_percent, desc_act=desc_act,
     )
 
 
