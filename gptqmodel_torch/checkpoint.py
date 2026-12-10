@@ -289,7 +289,11 @@ def rename_checkpoint_prefixes(index, aliases, family):
     return rename_checkpoint_keys(index, rename, family)
 
 
-def _model_index(index, model):
+def _model_index(index, model, *, fp8_block=None):
+    if fp8_block is not None:
+        normalize_fp8 = getattr(model, "normalize_block_fp8_checkpoint_index", None)
+        if normalize_fp8 is not None:
+            return normalize_fp8(index, fp8_block)
     normalize = getattr(model, "normalize_checkpoint_index", None)
     return normalize(index) if normalize is not None else index
 
@@ -575,6 +579,7 @@ def _quantize_checkpoint(
             "axk2", "bailing_hybrid", "deepseek_v3", "dots3_note", "dots3_note_text", "glm5_next", "glm_moe_dsa", "kimi_k2",
             "kolibri1", "kolibri1_1", "longcat_flash",
             "mimo_v2", "mimo_v2_flash", "minimax_m2",
+            "intern_s2_preview",
         )
         and isinstance(source_quant, dict)
         and source_quant.get("quant_method") == "fp8"
@@ -676,7 +681,7 @@ def _quantize_checkpoint(
         from .musicgen import musicgen_decoder_index
 
         index = musicgen_decoder_index(index)
-    index = _model_index(index, model)
+    index = _model_index(index, model, fp8_block=fp8_block)
     if config.get("model_type") == "jev":
         index = model.source_checkpoint_index(source, index)
     if publisher_int4:

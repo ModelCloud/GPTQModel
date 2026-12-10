@@ -32,7 +32,7 @@ with torch.inference_mode():
 
 ## Recurrent radix cache memory
 
-Continuous dispatch retains up to 1 GiB of recurrent and compression state in the radix prefix index by default. The existing page-count limit also applies. The shared causal decoder accepts `model.continuous_dispatch(max_prefix_state_bytes=...)` to change the byte limit. Set it to zero to reuse only prefixes with no saved state. This limit applies to snapshots held for future prefix reuse. Active requests keep their own state and KV pages for the duration of decoding.
+Continuous dispatch retains up to 1 GiB of recurrent and compression state in the radix prefix index by default. The existing page-count limit also applies. Standalone causal, recurrent, Mamba, DeepSeek V4, and DeepSeek V4.1 decoders can change this limit with `model.continuous_dispatch(max_prefix_state_bytes=...)`. Set it to zero to reuse only prefixes with no saved state. This limit applies to snapshots held for future prefix reuse. Active requests keep their own state and KV pages for the duration of decoding.
 
 | Prefix index operation | Previous behavior | Current behavior |
 | --- | --- | --- |
@@ -364,7 +364,9 @@ Intern-S1-Pro uses the separate `interns1_pro` checkpoint format. [Intern-S1-Pro
 
 ## Intern-S2 Preview 35B and 397B
 
-The `intern_s2_preview` route runs text and prepared image and video generation through the shared Qwen3.5-MoE decoder and vision tower. Weight-only AWQ GEMM and GPTQ v2 support the two BF16 releases. The 35B checkpoint uses fused expert banks and the 397B checkpoint stores separate projections. Their normalized causal inventories contain 31,666 and 93,411 tensors, with 30,970 and 92,535 packed projections respectively. [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
+The `intern_s2_preview` route runs text and prepared image and video generation through the shared Qwen3.5-MoE decoder and vision tower. Weight-only AWQ GEMM and GPTQ v2 support the BF16 and block-scaled FP8 releases. The 35B checkpoint uses fused expert banks and the 397B checkpoint stores separate projections. Their normalized causal inventories contain 31,666 and 93,411 tensors, with 30,970 and 92,535 packed projections respectively. [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
+
+The FP8 sources store E4M3 weights with FP32 scales for 128 × 128 blocks. Conversion reads matching expert weight and scale ranges from each fused 35B bank and uses the same bounded dequantizer for the split 397B projections. The 397B FP8 release's auxiliary tensors belong to its MTP head. [Intern-S2 Preview FP8](https://huggingface.co/internlm/Intern-S2-Preview-FP8/tree/c7a82dbb395728279411dc0aa2b11b75428f09b4) · [Intern-S2 Preview 397B FP8](https://huggingface.co/internlm/Intern-S2-Preview-397B-FP8/tree/b9b98067e5a0cea541b9e4a2739c0aa7a5ddb667)
 
 Pass `input_ids`, optional `attention_mask`, and paired `pixel_values` and `image_grid_thw` or `pixel_values_videos` and `video_grid_thw`. The decoder identifies image and video slots from the token IDs. For video, keep the publisher's prompt layout. Each temporal patch has a text timestamp, a vision-start token, its spatially merged video tokens, and a vision-end token. The timestamp is the midpoint of the first and last sampled frame in the patch and uses one decimal place. For example, frame indices `[1, 7, 10]` at 5 FPS produce `<0.8 seconds>` and `<2.0 seconds>` with temporal patch size 2 and the last frame repeated. Each timestamped video patch starts its own temporal rotary coordinate.
 
@@ -891,7 +893,7 @@ python -c 'import json; r=json.load(open("/tmp/gptqmodel-standalone.json"))["mix
 
 For an exact registry-key gate, add `--require-all`. The command writes the entire report, prints every missing or unimportable registration, and exits with status 1 if any remain. This gate measures **selection and import coverage**. It runs before checkpoint loading or model construction.
 
-The report gives the published repository and revision when a pinned checkpoint uses a different model type. Marin-32B Base declares `qwen3` and uses the Qwen3 standalone decoder and calibrated GPTQ plan. The exact-key gate still lists `marin` because the loader rejects that spelling in checkpoint metadata. [Pinned Marin-32B Base config](https://huggingface.co/marin-community/marin-32b-base/blob/f19b346615212ff9a6d92c10861a9cdb100cbf97/config.json)
+The report gives the published repository and revision when a pinned checkpoint uses a different model type. Marin-32B Base declares `qwen3`. The standalone loader and calibrated GPTQ accept both the published `qwen3` type and the integrated registry's `marin` alias with the same Qwen3 layout. [Pinned Marin-32B Base config](https://huggingface.co/marin-community/marin-32b-base/blob/f19b346615212ff9a6d92c10861a9cdb100cbf97/config.json)
 
 ## JEV and D3 option scoring
 
@@ -922,6 +924,14 @@ flowchart LR
 ```
 
 JEV-9B publishes 427 backbone tensors across five indexed shards, two FP32 decision-head tensors, and 400 FP32 adapter factors for its 200 packed projections. Its name, dtype, and shape SHA-256 across those assets is `7f9c32468d67d0ec64892144ae13b0ecc3c952d428b68b669a3badc3edae9b4c`. D3 publishes 1,183 BF16 tensors across 11 indexed shards and one FP32 readout, with 400 packed projections. Its corresponding SHA-256 is `5c3a7c053c5188f1f41cd329ce0c7809e23ae2f6673881a4b853c9fda97519ce`. [Pinned JEV-9B release](https://huggingface.co/autotrust/AutoTrust-Decider-Mini-9B/tree/7ac669b8fb476ba926491e3d1c39f9330d68dbed) · [Pinned D3 release](https://huggingface.co/vllm-sr/d3/tree/62f07e54c6c3a5ff5f695107377edc43e1a86ea8)
+
+## Decision Transformer trajectory prediction
+
+The `decision_transformer` route packs the GPT-2 trajectory encoder in AWQ GEMM or GPTQ v2. It keeps the timestep, return, state, and action embeddings and the three prediction heads in floating point. Older release archives store their causal mask as a buffer. Conversion validates that fixed mask before omitting it from the packed checkpoint. [Pinned Hopper release](https://huggingface.co/edbeeching/decision-transformer-gym-hopper-medium/tree/8224ec324200b150f10287b8c8c525224e62f319)
+
+For a publisher PyTorch archive, use `torch.load(path, weights_only=True, map_location="cpu")` and save the returned tensor mapping to `model.safetensors` with DataShoal alongside the original `config.json`. Pass that folder to `quantize_checkpoint`.
+
+Inference takes batched `states`, `actions`, `returns_to_go`, `timesteps`, and an optional binary `attention_mask`. Read `state_preds`, `action_preds`, and `return_preds` on the result. Sequential GPTQ accepts mappings with the same input fields as `calibration_data` and collects statistics on valid timesteps. This trajectory prediction API requires no tokenizer.
 
 ## OpenVLA-7B action prediction
 
@@ -1355,6 +1365,32 @@ flowchart LR
 Image and video patches have shape `[patches, channels, height, width]`. Supply `pixel_values` and `image_grid_thw` for images, and `pixel_values_videos` and `video_grid_thw` for videos. The publisher format also accepts mixed patches and grids as `pixel_values` and `grid_thws` using the same media placeholder for images and clips. For continuous dispatch, pass the prepared tensors in `processor_inputs`. Text-only requests retain radix prefix reuse.
 
 The release contains 208,550 raw tensors across 64 shards, including 69,120 packed expert projections and 335 floating vision and projector tensors. Expert storage averages 4.500 bits per weight in the publisher format and 4.637 in GPTQ v2, including scales and layout metadata. The installed-wheel check uses one routed text layer, two released experts, one vision block, and the complete projector at their original widths. Raw media preprocessing and Kimi K3 checkpoint formats are outside this route. [Pinned Kimi K2.5 release](https://huggingface.co/moonshotai/Kimi-K2.5/tree/94b44e57fb4797fde1c1872bed70aef3c93a07f6)
+
+## SenseNova Loop text and vision generation
+
+The `sensenova_loop` route uses the native Qwen3.5 vision tower and hybrid decoder for prepared images and videos. The final release and Preview use 32 physical decoder layers. Layers 4 through 27 run twice, giving 56 visits with 14 KV slots for full attention and 42 recurrent slots for gated-delta attention. mHC routes the residual streams in FP32. Text-only dispatch reuses radix pages and their recurrent snapshots. Prepared media requests retain their own cache and rotary positions.
+
+| Operation | Before | Current |
+| --- | --- | --- |
+| Convert BF16 final or Preview | Integrated SenseNova Loop port | Standalone weight-only AWQ GEMM or GPTQ conversion, with prepared-media GPTQ calibration across both visits |
+| Load the publisher's AWQ checkpoint | Publisher-specific runtime | Standalone AWQ GEMM projections and output head, plus row-major INT4 lookup for requested input rows |
+| Dispatch text and prepared images or video | Integrated hybrid cache | Native paged KV and recurrent state per execution visit |
+
+```mermaid
+flowchart LR
+    A[Checkpoint] --> B["fixed_visit_plan"]
+    B --> C["StandaloneSenseNovaLoop"]
+    B --> D[Reject an invalid loop or mHC interval]
+    E[Prepared pixels, grids, and token types] --> F[Qwen3.5 visual prefill]
+    F --> C
+    C --> G["_LoopText.run_visits"]
+    G --> H[Request KV and recurrent slots by visit]
+    B --> I["_LayerwiseCalibration.repeated"]
+    I --> J[Fit each physical layer once from all its visits]
+    J --> K[Replay the packed loop before calibrating the suffix]
+```
+
+Supply `pixel_values`, `image_grid_thw`, `pixel_values_videos`, `video_grid_thw`, and `mm_token_type_ids` as appropriate. Pass the same tensors as `processor_inputs` for continuous dispatch. The converter passes through the embedded `mtp.*` entries and dormant adaptive loop-gate data. Generation uses the configured fixed count. The route covers prepared media and unquantized KV. Raw-media preprocessing, speculative MTP generation, and the publisher's GGUF export remain outside this path. [Final release](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb) · [Preview](https://huggingface.co/sensenova/SenseNova-Loop-9B-Preview/tree/89d7970926e215f8da61726700cd026ccffbb6cb) · [AWQ release](https://huggingface.co/sensenova/SenseNova-Loop-9B-AWQ/tree/0ccc4290c3b6bd724183598d860ce8c795a9d412) · [LightLLM embedding reference](https://github.com/ModelTC/LightLLM/blob/a5216fb1e1ca1a50fc97595d9a1eccdb9bdf1896/lightllm/models/sensenova_loop/triton_kernel/awq.py)
 
 ## MiniMax M2 text generation
 

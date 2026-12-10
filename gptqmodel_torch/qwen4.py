@@ -80,7 +80,8 @@ class _Layer(nn.Module):
 class StandaloneQwen4(_QwenHybridDecoder):
     def __init__(self, config):
         super().__init__()
-        config, self.rotary_dim, self.sections, self.theta = normalize_qwen4_text_config(config)
+        config, self.rotary_dim, self.sections, theta = normalize_qwen4_text_config(config)
+        self.rotary = {"type": "default", "theta": theta}
         self.config = config
         options = SimpleNamespace(**config)
         self.model = nn.Module()

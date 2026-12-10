@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from .dimensions import StandaloneConfigBoundary
 from .deepseek import _RoutedMLP
 from .hybrid_config import kimi_linear_config
 from .kda import KimiDeltaAttention, _KDADecoder, _KDALayer
@@ -150,7 +151,7 @@ class _K3Text(_KDADecoder):
         return _attend_residuals(x, blocks, self.model.output_attn_res_norm, self.model.output_attn_res_proj)
 
 
-class StandaloneKimiK3(nn.Module):
+class StandaloneKimiK3(nn.Module, metaclass=StandaloneConfigBoundary):
     family = "kimi_k3"
     tied_embedding_key = "language_model.model.embed_tokens.weight"
     tied_head_key = "language_model.lm_head.weight"

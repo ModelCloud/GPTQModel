@@ -631,6 +631,31 @@ class _GriffinPlan(_HybridPlan):
         return (*operators, ("mlp_block.gate_proj", "mlp_block.up_proj"), ("mlp_block.down_proj",))
 
 
+class _DecisionTrajectoryPlan(CalibrationPlan):
+    def prepare_batches(self, data, model, decoder, embedding, encode_media):
+        batches = []
+        fields = ("states", "actions", "returns_to_go", "timesteps")
+        for sample in data:
+            if not isinstance(sample, Mapping) or not set(fields).issubset(sample):
+                raise ValueError("Decision Transformer calibration requires prepared trajectory tensors")
+            values = [torch.as_tensor(sample[name], device="cpu") for name in fields]
+            mask = sample.get("attention_mask")
+            mask = torch.as_tensor(mask, device="cpu") if mask is not None else None
+            if values[-1].ndim == 1:
+                values = [value.unsqueeze(0) for value in values]
+                mask = mask.unsqueeze(0) if mask is not None else None
+            hidden, mask = model.trajectory_embeddings(*values, mask)
+            hidden = (hidden,) if mask is None else tuple(
+                row[keep.bool()].unsqueeze(0) for row, keep in zip(hidden, mask, strict=True) if keep.any()
+            )
+            for row in hidden:
+                row = decoder.add_position_embeddings(row, torch.zeros((1, row.size(1)), dtype=torch.long))
+                batches.append(row)
+        if not batches:
+            raise ValueError("Decision Transformer calibration requires at least one unmasked timestep")
+        return batches, [None] * len(batches), [{} for _ in batches]
+
+
 class _PanguPlan(CalibrationPlan):
     def layer_groups(self, layer):
         if layer.top_query:
@@ -670,7 +695,7 @@ _CALIBRATION_PLANS = dict.fromkeys((
     "cohere", "cohere2", "cohere_compass_text", "cwm", "gemma", "gemma2", "gemma3_text", "granite", "granite_swa", "helium",
     "ernie4_5", "exaone4", "exaone4_5_text", "minicpm",
     "hunyuan_v1_dense", "hyperclovax", "instella", "internlm", "internlm3", "iquestcoder", "llama",
-    "mimo", "ministral", "ministral3", "mistral", "mobilellm", "olmo",
+    "marin", "mimo", "ministral", "ministral3", "mistral", "mobilellm", "olmo",
     "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "xverse", "yi",
     "brumby",
 ), _GATED)
@@ -792,6 +817,10 @@ _CALIBRATION_PLANS.update(dict.fromkeys(
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
+_CALIBRATION_PLANS["decision_transformer"] = _DecisionTrajectoryPlan(
+    _GPT2.groups, "encoder.h",
+    ("encoder.wpe", "embed_return", "embed_state", "embed_action", "embed_ln"),
+)
 _CALIBRATION_PLANS.update({
     "k2_horizon": _K2HorizonPlan(shared_path="mlp.shared_experts"),
     "baichuan": CalibrationPlan((("self_attn.W_pack",), *_GROUPS[1:])),
@@ -872,6 +901,10 @@ def calibration_plan(model_type, *, config=None):
                 extra_embeddings=("backbone.model.visual",),
             )
         return replace(_QWEN_HYBRID, layers="backbone.model.layers")
+    if family == "sensenova_loop":
+        from .sensenova_loop_calibration import SENSENOVA_LOOP_PLAN
+
+        return SENSENOVA_LOOP_PLAN
     return _CALIBRATION_PLANS.get(family)
 
 
@@ -1065,3 +1098,25 @@ class _LayerwiseCalibration:
             self.layers[index] = nn.Identity()
             for _, module in extra:
                 module.to_empty(device="meta")
+
+    def repeated(self, start, stop, traverse, replay_layer):
+        """Capture each visit on the dense core, pack physical layers once, then replay the packed core."""
+        phases = {index: self.prepare_layer(index, lazy=True) for index in range(start, stop)}
+        records = {index: [] for index in phases}
+
+        def capture(index, hidden, *context):
+            records[index].append((hidden, context))
+
+        traverse(capture)
+        for index, layer_phases in phases.items():
+            layer = self.layers[index]
+            visits = records.pop(index)
+
+            def run(hidden, visit):
+                return replay_layer(layer, hidden, *visits[visit][1])
+
+            yield from self.fit(index, layer_phases, [hidden for hidden, _ in visits], run)
+            visits.clear()
+        traverse()
+        for index in phases:
+            self.layers[index] = nn.Identity()

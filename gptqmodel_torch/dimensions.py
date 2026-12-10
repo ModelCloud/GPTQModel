@@ -3,7 +3,7 @@
 """Translate checkpoint vocabulary and layer counts at standalone decoder boundaries."""
 
 _LAYER_FIELD = {
-    **dict.fromkeys(("bloom", "codegen", "ctrl", "gpt2", "gpt-sw3", "gpt_bigcode", "gptj",
+    **dict.fromkeys(("bloom", "codegen", "ctrl", "decision_transformer", "gpt2", "gpt-sw3", "gpt_bigcode", "gptj",
                      "moss", "openai-gpt", "telechat", "xlnet"), "n_layer"),
     **dict.fromkeys(("dbrx", "dbrx_converted", "mpt", "xlm"), "n_layers"),
     **dict.fromkeys(("moss_transcribe_diarize_audio", "qwen2_audio_encoder", "qwen2_5_omni_audio_encoder",
@@ -24,7 +24,7 @@ _DEPTH_VISION = frozenset({
     "agnes", "cohere_compass", "ernie4_5_moe_vl", "ernie4_5_vl_moe", "exaone4_5",
     "glm4v", "glm4v_moe", "glm5_next", "glm_ocr", "intern_s2_preview", "llava_onevision1_5",
     "mimo_v2", "qwen2_vl", "qwen2_5_vl", "qwen2_5_omni", "qwen2_5_omni_thinker",
-    "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen3_omni_moe",
+    "sensenova_loop", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen3_omni_moe",
     "qwen3_omni_moe_thinker", "qwen4", "qwen4_dense", "qwen4dense", "qwen4_exp", "qwen4_moe", "qwen4moe",
 })
 _SUBMODELS = frozenset({

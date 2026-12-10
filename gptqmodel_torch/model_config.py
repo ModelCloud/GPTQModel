@@ -110,7 +110,7 @@ def _rope_config(config):
     if kind not in ("default", "llama3") and not (scaled_rotary or linear or longrope) and not (
         kind == "yarn" and (mla or ministral or config["model_type"] in (
             "dream", "qwen2", "qwen3", "qwen3_moe", "mellum", "olmo3", "exaone", "exaone4", "solar_open",
-            "laguna", "gpt_oss", "k2_horizon", "klear", "brumby",
+            "laguna", "gpt_oss", "k2_horizon", "klear", "brumby", "qwen3_5_text", "qwen3_5_moe_text",
         ))
     ):
         raise ValueError(f"Unsupported rotary type {kind!r}")

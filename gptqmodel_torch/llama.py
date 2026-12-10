@@ -693,6 +693,14 @@ class StandaloneQwen3(_StandaloneDecoder):
     family = "qwen3"
 
 
+class StandaloneMarin(StandaloneQwen3):
+    """Accept the Marin registry alias using the publisher's Qwen3 layout."""
+
+    def __init__(self, config):
+        super().__init__({**config, "model_type": "qwen3"})
+        self.config["model_type"] = "marin"
+
+
 class StandaloneMiMo(StandaloneQwen2):
     """MiMo text decoding with the original Qwen2 projection layout."""
 
@@ -805,6 +813,7 @@ _DECODERS = {
     "deepseek_v4": (".deepseek_v4", "StandaloneDeepseekV4"),
     "sarvam_moe": (".glm4_moe", "StandaloneSarvamMoE"),
     "param2moe": (".glm4_moe", "StandaloneParam2Moe"),
+    "sensenova_loop": (".sensenova_loop", "StandaloneSenseNovaLoop"),
     "solar_open": (".glm4_moe", "StandaloneSolarOpen"),
     "sarvam_mla": (".deepseek", "StandaloneSarvamMLA"),
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
@@ -852,6 +861,7 @@ _DECODERS = {
     "gpt_neo": (".classic_gpt", "StandaloneGPTNeo"),
     "gpt_pangu": (".classic_gpt", "StandalonePangu"),
     "gpt2": (".gpt2", "StandaloneGPT2"),
+    "decision_transformer": (".decision_transformer", "StandaloneDecisionTransformer"),
     "gptj": (".gptj", "StandaloneGPTJ"),
     "falcon": (".falcon", "StandaloneFalcon"),
     "refinedWeb": (".falcon", "StandaloneFalcon"),
@@ -990,6 +1000,7 @@ _DECODERS = {
     "zdtaichu5_0": (".taichu", "StandaloneTaichu"),
     "qwen3_vl": (".qwen3_vl", "StandaloneQwen3VL"),
     "qwen3": StandaloneQwen3,
+    "marin": StandaloneMarin,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
     "mellum": (".qwen3_moe", "StandaloneMellum"),
     "jev": (".jev", "StandaloneJev"),

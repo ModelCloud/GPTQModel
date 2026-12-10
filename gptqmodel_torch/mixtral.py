@@ -8,7 +8,7 @@ from dataclasses import replace
 import torch
 from torch import nn
 
-from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
+from .checkpoint import _FLOAT_TYPES, CheckpointIndexView, TransposedCheckpointWeight, split_checkpoint_rows
 from .grouped_expert_config import mixtral_config
 from .llama import _MLP, _Layer, _StandaloneDecoder
 from .nn import softmax_expert_topk
@@ -114,12 +114,20 @@ class StandaloneMixtral(_StandaloneDecoder):
         )
 
 
+def _split_expert_bank_rows(ref, names, rows, columns):
+    flat = replace(ref, wire=ref.wire._replace(shape=(len(names) * rows, columns)))
+    slices = {ref.name: flat}
+    split_checkpoint_rows(slices, ref.name, [(name, rows) for name in names], (columns,))
+    return slices.items()
+
+
 def normalize_expert_index(
     index, count, width, inner, family, *, module="mlp", layers="model.layers", gated=True, transposed=False,
-    inner_by_layer=None, count_by_layer=None,
+    inner_by_layer=None, count_by_layer=None, fp8_block=None,
 ):
     """Resolve split and fused expert tensors using bounded safetensors byte ranges."""
     refs = {}
+    consumed_scales = set()
 
     def insert(name, ref):
         if name in refs:
@@ -154,26 +162,42 @@ def normalize_expert_index(
         layer_count = count if count_by_layer is None else count_by_layer.get(layer, count)
         rows, columns = (width, layer_inner) if projection == "down_proj" else (layer_inner, width)
         matrix = (columns, len(parts) * rows) if transposed else (len(parts) * rows, columns)
-        if not layer_count or ref.shape != (layer_count, *matrix) or ref.dtype not in (
-            torch.float16,
-            torch.float32,
-            torch.bfloat16,
-        ):
+        scaled = fp8_block is not None and not transposed and ref.dtype == torch.float8_e4m3fn
+        if not layer_count or ref.shape != (layer_count, *matrix) or (ref.dtype not in _FLOAT_TYPES and not scaled):
             raise ValueError(f"Invalid {family} expert bank {source}: {ref.shape}, {ref.dtype}")
-        size = ref.wire.nbytes // (layer_count * len(parts))
+        if not transposed:
+            keys = [
+                f"{bank['prefix']}.{expert}.{part}.weight"
+                for expert in range(layer_count) for part in parts
+            ]
+            for key, view in _split_expert_bank_rows(ref, keys, rows, columns):
+                insert(key, view)
+            if scaled:
+                row_block, col_block = fp8_block
+                if columns % col_block or (len(parts) > 1 and rows % row_block):
+                    raise ValueError(f"{source}: expert projection slices must align with FP8 blocks")
+                scale_rows = (rows + row_block - 1) // row_block
+                scale_columns = columns // col_block
+                scale = index.refs.get(source + "_scale_inv")
+                if scale is None or scale.dtype != torch.float32 or scale.shape != (
+                    layer_count, len(parts) * scale_rows, scale_columns,
+                ):
+                    raise ValueError(f"{source}: invalid fused FP8 expert scales")
+                scale_keys = [key + "_scale_inv" for key in keys]
+                for key, view in _split_expert_bank_rows(scale, scale_keys, scale_rows, scale_columns):
+                    insert(key, view)
+                consumed_scales.add(name + "_scale_inv")
+            continue
+        size = ref.wire.nbytes // layer_count
         begin = ref.wire.begin
         for expert in range(layer_count):
-            if transposed:
-                end = begin + size * len(parts)
-                wire = ref.wire._replace(shape=matrix, begin=begin, end=end)
-                view = replace(ref, wire=wire)
-                begin = end
+            end = begin + size
+            wire = ref.wire._replace(shape=matrix, begin=begin, end=end)
+            view = replace(ref, wire=wire)
             for part, projection in enumerate(parts):
                 key = f"{bank['prefix']}.{expert}.{projection}.weight"
-                if transposed:
-                    insert(key, TransposedCheckpointWeight(key, view, part * rows, rows))
-                else:
-                    wire = ref.wire._replace(shape=(rows, columns), begin=begin, end=begin + size)
-                    insert(key, replace(ref, wire=wire))
-                    begin += size
+                insert(key, TransposedCheckpointWeight(key, view, part * rows, rows))
+            begin = end
+    for name in consumed_scales:
+        refs.pop(name)
     return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
