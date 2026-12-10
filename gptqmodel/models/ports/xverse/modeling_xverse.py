@@ -263,8 +263,8 @@ class XversePreTrainedModel(PreTrainedModel):
 class XverseModel(XversePreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([XverseDecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([XverseDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = XverseRMSNorm(config)
         self.gradient_checkpointing = False
         self.post_init()
@@ -332,7 +332,7 @@ class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = XverseModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):

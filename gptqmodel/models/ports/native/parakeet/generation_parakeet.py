@@ -289,8 +289,8 @@ class ParakeetTDTGenerationMixin(ParakeetRNNTGenerationMixin):
 
         # Advance encoder frame pointer by the predicted duration
         logits = outputs.logits[:, -1, :]
-        tokens = logits[:, : self.config.vocab_size].argmax(dim=-1)
-        durations = logits[:, self.config.vocab_size :].argmax(dim=-1)
+        tokens = logits[:, : self.config.vocab].argmax(dim=-1)
+        durations = logits[:, self.config.vocab :].argmax(dim=-1)
 
         # Only force forward progress (duration >= 1) for blank predictions;
         blank_mask = tokens == self.config.blank_token_id

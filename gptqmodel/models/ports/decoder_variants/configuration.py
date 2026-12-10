@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from transformers import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 from ..kolibri1_1.configuration import Kolibri1_1Config
 from ..native.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config
 from ..native.gemma2.configuration_gemma2 import Gemma2Config
@@ -102,7 +102,7 @@ class AXK1Config(DeepseekV3Config):
         super().__post_init__(**kwargs)
 
 
-class YoutuConfig(PreTrainedConfig):
+class YoutuConfig(ModelingConfig):
     model_type = "youtu"
     mlp_bias: bool | None = False
     pad_token_id: int | None = None

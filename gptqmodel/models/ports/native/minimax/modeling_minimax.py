@@ -75,7 +75,7 @@ class MiniMaxLightningAttention(nn.Module):
         super().__init__()
         self.layer_idx = layer_idx
         self.num_attention_heads = config.num_attention_heads
-        self.num_hidden_layers = config.num_hidden_layers
+        self.layers_hidden = config.layers_hidden
         self.head_dim = config.head_dim
         self.block_size = config.block_size
         self.layer_type = "linear_attention"
@@ -100,7 +100,7 @@ class MiniMaxLightningAttention(nn.Module):
         rates = powers(base, torch.arange(1, base + 1, device=device).float())
         if heads > base:
             rates = torch.cat((rates, powers(2 * base, torch.arange(1, 2 * (heads - base), 2, device=device).float())))
-        return rates[:, None, None] * (1 - self.layer_idx / (self.num_hidden_layers - 1 + 1e-5) + 1e-5)
+        return rates[:, None, None] * (1 - self.layer_idx / (self.layers_hidden - 1 + 1e-5) + 1e-5)
 
     def decay_factors(self, slope_rate):
         times = torch.arange(self.block_size, device=slope_rate.device)

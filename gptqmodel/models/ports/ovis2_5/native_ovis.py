@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin, PreTrainedConfig
+from transformers import GenerationMixin
 from transformers.modeling_outputs import (
     BaseModelOutputWithPooling,
     MultimodalBaseModelOutputWithPast,
@@ -14,6 +14,7 @@ from transformers.modeling_outputs import (
 from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
@@ -27,7 +28,7 @@ from .vision_ovis2_5 import (
 )
 
 
-class Ovis2_5VisionConfig(PreTrainedConfig):
+class Ovis2_5VisionConfig(ModelingConfig):
     model_type = "ovis2_5_vision"
 
     def __init__(self, hidden_size=1152, intermediate_size=4304, num_hidden_layers=27,
@@ -70,7 +71,7 @@ class Ovis2_5VisionConfig(PreTrainedConfig):
         )
 
 
-class Ovis2_5Config(PreTrainedConfig):
+class Ovis2_5Config(ModelingConfig):
     model_type = "ovis2_5"
     sub_configs = {"text_config": Qwen3Config, "vision_config": Ovis2_5VisionConfig}
 
@@ -121,7 +122,7 @@ class Ovis2_5VisionModel(PackedVisionEncoder, Ovis2_5PreTrainedModel):
         super().__init__(config)
         navit = config.navit_config()
         self.embeddings = Siglip2VisionEmbeddings(navit)
-        self.layers = nn.ModuleList(Siglip2EncoderLayer(navit) for _ in range(navit.num_hidden_layers))
+        self.layers = nn.ModuleList(Siglip2EncoderLayer(navit) for _ in range(navit.layers_hidden))
         self.post_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.rotary_emb = VisionRotaryEmbedding(config.hidden_size // config.num_attention_heads // 2,
                                               theta=config.rope_parameters["rope_theta"])
@@ -156,7 +157,7 @@ class Ovis2_5VisionModel(PackedVisionEncoder, Ovis2_5PreTrainedModel):
 class VisualTokenProjector(nn.Module):
     def __init__(self, config):
         super().__init__()
-        output = config.vocab_size - config.num_visual_indicator_tokens
+        output = config.vocab - config.num_visual_indicator_tokens
         self.indicator_count = config.num_visual_indicator_tokens
         self.linear = nn.Linear(config.hidden_size * config.spatial_merge_size ** 2, output, bias=False)
         self.norm = nn.LayerNorm(output)
@@ -170,7 +171,7 @@ class VisualProjector(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.visual_tokenizer = VisualTokenProjector(config.vision_config)
-        self.visual_embeddings_table = nn.Linear(config.vision_config.vocab_size, config.text_config.hidden_size, bias=False)
+        self.visual_embeddings_table = nn.Linear(config.vision_config.vocab, config.text_config.hidden_size, bias=False)
 
     def forward(self, x):
         return self.visual_embeddings_table(self.visual_tokenizer(x))
@@ -215,7 +216,7 @@ class Ovis2_5Model(Ovis2_5PreTrainedModel):
         raw = output.pooler_output
         output.pooler_output = self.multi_modal_projector(raw).split(sizes)
         if output.hidden_states is None:
-            output.hidden_states = (None,) * self.config.vision_config.num_hidden_layers + (raw,)
+            output.hidden_states = (None,) * self.config.vision_config.layers_hidden + (raw,)
         return output
 
     def get_image_features(self, pixel_values, image_grid_thw, **kwargs):
@@ -250,7 +251,7 @@ class Ovis2_5ForConditionalGeneration(Ovis2_5PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Ovis2_5Model(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):

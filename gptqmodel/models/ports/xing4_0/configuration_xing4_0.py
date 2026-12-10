@@ -2,13 +2,14 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from the pinned XingChen-AGI release; see NOTICE.
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import logging
+
+from ..configuration import ModelingConfig
 
 
 logger = logging.get_logger(__name__)
 
-class Xing4_0Config(PreTrainedConfig):
+class Xing4_0Config(ModelingConfig):
     model_type = "xing4_0"
     keys_to_ignore_at_inference = ["cache"]
     base_model_tp_plan = {

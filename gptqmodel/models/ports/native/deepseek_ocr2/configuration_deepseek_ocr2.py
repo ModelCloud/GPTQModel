@@ -19,6 +19,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 from ..mlp_schedule import DensePrefixMLPConfig
@@ -26,7 +27,7 @@ from ..mlp_schedule import DensePrefixMLPConfig
 
 @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
 @strict
-class DeepseekOcr2SamVisionConfig(PreTrainedConfig):
+class DeepseekOcr2SamVisionConfig(ModelingConfig):
     r"""
     output_channels (`int`, *optional*, defaults to 256):
         The number of output channels in the SAM neck.
@@ -74,7 +75,7 @@ class DeepseekOcr2SamVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
 @strict
-class DeepseekOcr2VisionEncoderConfig(InferredHeadDim, PreTrainedConfig):
+class DeepseekOcr2VisionEncoderConfig(InferredHeadDim, ModelingConfig):
     r"""
     Example:
 
@@ -146,7 +147,7 @@ class DeepseekOcr2VisionEncoderConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
 @strict
-class DeepseekOcr2VisionConfig(PreTrainedConfig):
+class DeepseekOcr2VisionConfig(ModelingConfig):
     r"""
     sam_config (`dict` or `DeepseekOcr2SamVisionConfig`, *optional*):
         Configuration for the SAM vision encoder. Defaults to `DeepseekOcr2SamVisionConfig()`.
@@ -166,7 +167,7 @@ class DeepseekOcr2VisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
 @strict
-class DeepseekOcr2TextConfig(DensePrefixMLPConfig, PreTrainedConfig):
+class DeepseekOcr2TextConfig(DensePrefixMLPConfig, ModelingConfig):
     r"""
     n_group (`int`, *optional*):
         Number of groups for grouped top-k expert routing.
@@ -257,7 +258,7 @@ class DeepseekOcr2TextConfig(DensePrefixMLPConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
 @strict
-class DeepseekOcr2Config(PreTrainedConfig):
+class DeepseekOcr2Config(ModelingConfig):
     r"""
     vision_config (`dict` or `DeepseekOcr2VisionConfig`, *optional*):
         Configuration for the vision encoders. Defaults to `DeepseekOcr2VisionConfig()`.

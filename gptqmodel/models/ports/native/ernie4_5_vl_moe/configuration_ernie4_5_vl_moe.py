@@ -18,6 +18,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring, logging
 
+from ...configuration import ModelingConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 
 
@@ -26,7 +27,7 @@ logger = logging.get_logger(__name__)
 
 @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
 @strict
-class Ernie4_5_VLMoeVisionConfig(AxialVisionConfig, PreTrainedConfig):
+class Ernie4_5_VLMoeVisionConfig(AxialVisionConfig, ModelingConfig):
     r"""
     temporal_merge_size (`int`, *optional*, defaults to 2):
         The size used for merge along the temporal dimension.
@@ -59,7 +60,7 @@ class Ernie4_5_VLMoeVisionConfig(AxialVisionConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
 @strict
-class Ernie4_5_VLMoeTextConfig(PreTrainedConfig):
+class Ernie4_5_VLMoeTextConfig(ModelingConfig):
     r"""
     use_bias (`bool`, *optional*, defaults to `False`):
         Whether to use a bias in any of the projections including mlp and attention for example
@@ -146,7 +147,7 @@ class Ernie4_5_VLMoeTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="baidu/ERNIE-4.5-VL-28B-A3B-PT")
 @strict
-class Ernie4_5_VLMoeConfig(PreTrainedConfig):
+class Ernie4_5_VLMoeConfig(ModelingConfig):
     r"""
     image_start_token_id (`int`, *optional*, defaults to 101304):
         The image token index to encode the start of image.

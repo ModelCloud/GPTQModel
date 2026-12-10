@@ -125,7 +125,7 @@ class PrismaticForConditionalGeneration(PreTrainedModel, GenerationMixin):
                     "mlp": ("fc1:0:nosrc", "fc2:1"),
                 },
             ]
-        self.vocab_size = config.text_config.vocab_size
+        self.vocab_size = config.text_config.vocab
         self.pad_token_id = config.pad_token_id
         self.post_init()
 
@@ -151,7 +151,7 @@ class PrismaticForConditionalGeneration(PreTrainedModel, GenerationMixin):
         embedding = self.language_model.resize_token_embeddings(
             new_num_tokens, pad_to_multiple_of, mean_resizing=mean_resizing, **kwargs,
         )
-        self.config.text_config.vocab_size = embedding.num_embeddings
+        self.config.text_config.vocab = embedding.num_embeddings
         self.vocab_size = embedding.num_embeddings
         return embedding
 
@@ -243,7 +243,7 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
         self.norm_stats = config.norm_stats
         self.bins = np.linspace(-1, 1, config.n_action_bins)
         self.bin_centers = (self.bins[:-1] + self.bins[1:]) / 2
-        self.vocab_size = config.text_config.vocab_size - config.pad_to_multiple_of
+        self.vocab_size = config.text_config.vocab - config.pad_to_multiple_of
 
     def get_action_stats(self, unnorm_key=None):
         return action_stats(self.norm_stats, unnorm_key)
@@ -253,7 +253,7 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
 
     @torch.no_grad()
     def predict_action(self, input_ids=None, unnorm_key=None, **kwargs):
-        vocab_size = self.config.text_config.vocab_size
+        vocab_size = self.config.text_config.vocab
         mask = kwargs.pop("attention_mask", None)
         input_ids, mask = action_prompt(input_ids, mask, vocab_size)
         bounds = action_bounds(self.get_action_stats(unnorm_key))

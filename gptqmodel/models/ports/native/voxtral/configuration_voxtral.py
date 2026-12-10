@@ -19,13 +19,14 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
 
 @auto_docstring(checkpoint="mistralai/Voxtral-Mini-3B-2507")
 @strict
-class VoxtralEncoderConfig(PreTrainedConfig):
+class VoxtralEncoderConfig(ModelingConfig):
     r"""
     max_source_positions (`int`, *optional*, defaults to 1500):
         The maximum sequence length of log-mel filter-bank features that this model might ever be used with.
@@ -76,7 +77,7 @@ class VoxtralEncoderConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="mistralai/Voxtral-Mini-3B-2507")
 @strict
-class VoxtralConfig(PreTrainedConfig):
+class VoxtralConfig(ModelingConfig):
     r"""
     Example:
 

@@ -18,12 +18,13 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 
 
 @auto_docstring(checkpoint="zai-org/GLM-5.3-Flash")
 @strict
-class Glm5NextTextConfig(PreTrainedConfig):
+class Glm5NextTextConfig(ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of routed expert groups.
@@ -230,7 +231,7 @@ class Glm5NextTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="zai-org/GLM-5.3-Flash")
 @strict
-class Glm5NextVisionConfig(AxialVisionConfig, PreTrainedConfig):
+class Glm5NextVisionConfig(AxialVisionConfig, ModelingConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 1536):
         The output hidden size of the vision model.
@@ -267,7 +268,7 @@ class Glm5NextVisionConfig(AxialVisionConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="zai-org/GLM-5.3-Flash")
 @strict
-class Glm5NextConfig(PreTrainedConfig):
+class Glm5NextConfig(ModelingConfig):
     r"""
     image_token_id (`int`, *optional*, defaults to 154854):
         The image token index to encode the image prompt.

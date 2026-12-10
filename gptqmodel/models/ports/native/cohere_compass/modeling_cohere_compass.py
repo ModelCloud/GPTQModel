@@ -347,7 +347,7 @@ class CohereCompassVisionModel(CohereCompassPreTrainedModel):
         self.patch_embed = CohereCompassVisionPatchEmbed(config)
         self.pos_embed = nn.Embedding(config.num_position_embeddings, config.hidden_size)
         self.rotary_emb = CohereCompassVisionRotaryEmbedding(config)
-        self.blocks = nn.ModuleList(CohereCompassVisionBlock(config) for _ in range(config.depth))
+        self.blocks = nn.ModuleList(CohereCompassVisionBlock(config) for _ in range(config.layers_hidden))
         self.merger = CohereCompassVisionPatchMerger(config)
         self.deepstack_visual_indexes = config.deepstack_visual_indexes
         self.deepstack_merger_list = nn.ModuleList(
@@ -551,7 +551,7 @@ class CohereCompassForConditionalGeneration(CohereCompassPreTrainedModel, Genera
     def __init__(self, config):
         super().__init__(config)
         self.model = CohereCompassModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):

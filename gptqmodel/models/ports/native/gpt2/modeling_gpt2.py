@@ -153,18 +153,18 @@ class GPT2PreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, (GPT2Attention, GPT2MLP)):
-            nn.init.normal_(module.c_proj.weight, std=self.config.initializer_range / (2 * self.config.n_layer) ** 0.5)
+            nn.init.normal_(module.c_proj.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
 
 
 class GPT2Model(GPT2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_dim = config.hidden_size
         self.wte = nn.Embedding(self.vocab_size, self.embed_dim)
         self.wpe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.drop = nn.Dropout(config.embd_pdrop)
-        self.h = nn.ModuleList(GPT2Block(config, i) for i in range(config.num_hidden_layers))
+        self.h = nn.ModuleList(GPT2Block(config, i) for i in range(config.layers_hidden))
         self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
@@ -228,8 +228,8 @@ class GPT2LMHeadModel(GPT2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = GPT2Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
@@ -357,7 +357,7 @@ class GPT2DoubleHeadsModel(GPT2PreTrainedModel, GenerationMixin):
         super().__init__(config)
         config.num_labels = 1
         self.transformer = GPT2Model(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.multiple_choice_head = GPT2SequenceSummary(config)
         self.post_init()
 

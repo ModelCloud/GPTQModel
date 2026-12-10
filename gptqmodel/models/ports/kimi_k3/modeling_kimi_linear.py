@@ -161,7 +161,7 @@ class KimiDynamicCache(LeapQuantCacheMixin, Cache):
     def __init__(self, config: KimiLinearConfig, state_quant: LeapQuantConfig | None = None):
         layers = [
             KimiDeltaCacheLayer(state_quant=state_quant) if config.is_kda_layer(index) else DynamicLayer()
-            for index in range(config.num_hidden_layers)
+            for index in range(config.layers_hidden)
         ]
         super().__init__(layers=layers)
         self.state_quant = state_quant
@@ -1016,16 +1016,16 @@ def _apply_attn_res(prefix_sum, block_residual, proj, norm):
 class KimiLinearModel(KimiPreTrainedModel):
     @property
     def supports_state_quant(self) -> bool:
-        return any(self.config.is_kda_layer(index) for index in range(self.config.num_hidden_layers))
+        return any(self.config.is_kda_layer(index) for index in range(self.config.layers_hidden))
 
     def __init__(self, config: KimiLinearConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [KimiDecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [KimiDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.norm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
@@ -1147,8 +1147,8 @@ class KimiLinearForCausalLM(KimiPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = KimiLinearModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
 
         # Initialize weights and apply final processing
         self.post_init()

@@ -6,10 +6,10 @@
 
 from copy import deepcopy
 
-from transformers import PretrainedConfig
+from ..configuration import ModelingConfig
 
 
-class ExaoneConfig(PretrainedConfig):
+class ExaoneConfig(ModelingConfig):
     model_type = "exaone"
     keys_to_ignore_at_inference = ["cache"]
     attribute_map = {

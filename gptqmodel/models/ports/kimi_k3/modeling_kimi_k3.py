@@ -32,7 +32,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from transformers import initialization as init
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationMixin
 from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
@@ -40,6 +39,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.activations import GELUTanh as PytorchGELUTanh
 
+from ..configuration import ModelingConfig
 from ..native.llava.modeling_llava import LlavaCausalLMOutputWithPast
 from .checkpoint import KimiCheckpointMixin
 from .configuration_kimi_k3 import KimiK3Config
@@ -624,7 +624,7 @@ class MoonViT3dPretrainedModel(PreTrainedModel):
 
         self.encoder = MoonViT3dEncoder(
             hidden_dim=config.hidden_size,
-            num_layers=config.num_hidden_layers,
+            num_layers=config.layers_hidden,
             block_cfg={
                 "num_heads": config.num_attention_heads,
                 "hidden_dim": config.hidden_size,
@@ -766,7 +766,7 @@ class KimiK3PreTrainedModel(KimiCheckpointMixin, PreTrainedModel):
 
 
 
-class VisionTowerConfig(PreTrainedConfig):
+class VisionTowerConfig(ModelingConfig):
     model_type = "moonvit3d"
 
     def __init__(self, config: KimiK3Config, **kwargs):
@@ -777,7 +777,7 @@ class VisionTowerConfig(PreTrainedConfig):
         self.init_pos_emb_time = config.init_pos_emb_time
         self.pos_emb_type = config.pos_emb_type
         self.num_attention_heads = config.vt_num_attention_heads
-        self.num_hidden_layers = config.vt_num_hidden_layers
+        self.layers_hidden = config.vt_num_hidden_layers
         self.hidden_size = config.vt_hidden_size
         self.intermediate_size = config.vt_intermediate_size
         self.merge_kernel_size = config.merge_kernel_size
@@ -857,7 +857,7 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
     def resize_token_embeddings(self, new_num_tokens: int | None = None, pad_to_multiple_of=None) -> nn.Embedding:
         model_embeds = self.language_model.resize_token_embeddings(new_num_tokens, pad_to_multiple_of)
         # update vocab size
-        self.config.text_config.vocab_size = model_embeds.num_embeddings
+        self.config.text_config.vocab = model_embeds.num_embeddings
         self.vocab_size = model_embeds.num_embeddings
         return model_embeds
 

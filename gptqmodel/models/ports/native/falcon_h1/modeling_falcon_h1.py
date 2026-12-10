@@ -273,8 +273,8 @@ class FalconH1PreTrainedModel(NativePreTrainedModel):
 class FalconH1Model(FalconH1PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, padding_idx=config.pad_token_id)
-        self.layers = nn.ModuleList(FalconH1DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
+        self.layers = nn.ModuleList(FalconH1DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.final_layernorm = FalconH1RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = FalconH1RotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -326,7 +326,7 @@ class FalconH1ForCausalLM(FalconH1PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = FalconH1Model(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
@@ -359,7 +359,7 @@ class FalconH1ForCausalLM(FalconH1PreTrainedModel, GenerationMixin):
         loss = (
             None
             if labels is None
-            else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         )
         return CausalLMOutputWithPast(
             loss=loss,

@@ -4,8 +4,10 @@ from typing import Optional
 
 from transformers.configuration_utils import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 
-class KimiLinearConfig(PreTrainedConfig):
+
+class KimiLinearConfig(ModelingConfig):
     attention_dropout: float = 0.0
     model_type = "kimi_linear"
     keys_to_ignore_at_inference = ["cache"]
@@ -154,7 +156,7 @@ class KimiLinearConfig(PreTrainedConfig):
         return self.linear_attn_config is not None and (layer_idx + 1) in self.linear_attn_config["kda_layers"]
 
 
-class KimiK3VisionConfig(PreTrainedConfig):
+class KimiK3VisionConfig(ModelingConfig):
     def __init__(
         self,
         patch_size: int = 14,
@@ -223,7 +225,7 @@ class KimiK3VisionConfig(PreTrainedConfig):
         super().__init__(**kwargs)
 
 
-class KimiK3Config(PreTrainedConfig):
+class KimiK3Config(ModelingConfig):
     """Kimi-K3 model configuration.
 
     Args:

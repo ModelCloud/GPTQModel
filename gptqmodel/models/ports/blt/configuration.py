@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from transformers import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.llama.configuration_llama import LlamaConfig
 
 
@@ -60,7 +61,7 @@ class BltGlobalTransformerConfig(_ByteTransformerConfig):
     encoder_cross_output_size: int | None = None
 
 
-class BltConfig(PreTrainedConfig):
+class BltConfig(ModelingConfig):
     model_type = "blt"
     sub_configs_defaults = {
         "encoder_config": BltLocalEncoderConfig,

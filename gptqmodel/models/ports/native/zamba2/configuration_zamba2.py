@@ -18,16 +18,17 @@
 
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig, remap_legacy_layer_types
+from transformers.configuration_utils import remap_legacy_layer_types
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import DecoderGeometryOverrides
 
 
 @auto_docstring(checkpoint="Zyphra/Zamba2-2.7B")
 @strict
-class Zamba2Config(DecoderGeometryOverrides, PreTrainedConfig):
+class Zamba2Config(DecoderGeometryOverrides, ModelingConfig):
     r"""
     mamba_ngroups (`int`, *optional*, defaults to 1):
         Number of groups for the evolution matrices of mamba 2.

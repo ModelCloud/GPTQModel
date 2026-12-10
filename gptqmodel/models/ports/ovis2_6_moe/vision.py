@@ -252,7 +252,7 @@ class Siglip2Encoder(nn.Module):
     def __init__(self, config: Siglip2NavitConfig):
         super().__init__()
         self.config = config
-        self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for _ in range(config.num_hidden_layers)])
+        self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for _ in range(config.layers_hidden)])
         self.gradient_checkpointing = False
 
         self.rotary_pos_emb = VisionRotaryEmbedding(config.hidden_size // config.num_attention_heads // 2)

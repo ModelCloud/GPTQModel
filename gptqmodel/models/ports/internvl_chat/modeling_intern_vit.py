@@ -199,7 +199,7 @@ class InternVisionEncoderLayer(GradientCheckpointingLayer):
 
 class InternVisionEncoder(nn.Module):
     """
-    Transformer encoder consisting of `config.num_hidden_layers` self attention layers. Each layer is a
+    Transformer encoder consisting of `config.layers_hidden` self attention layers. Each layer is a
     [`InternEncoderLayer`].
 
     Args:
@@ -211,10 +211,10 @@ class InternVisionEncoder(nn.Module):
         super().__init__()
         self.config = config
         # stochastic depth decay rule
-        dpr = [config.drop_path_rate * i / max(config.num_hidden_layers - 1, 1)
-               for i in range(config.num_hidden_layers)]
+        dpr = [config.drop_path_rate * i / max(config.layers_hidden - 1, 1)
+               for i in range(config.layers_hidden)]
         self.layers = nn.ModuleList([
-            InternVisionEncoderLayer(config, dpr[idx]) for idx in range(config.num_hidden_layers)])
+            InternVisionEncoderLayer(config, dpr[idx]) for idx in range(config.layers_hidden)])
         self.gradient_checkpointing = False
 
     def forward(self, inputs_embeds: torch.Tensor, **kwargs) -> BaseModelOutput:

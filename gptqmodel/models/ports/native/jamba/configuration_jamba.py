@@ -19,13 +19,14 @@ import math
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="ai21labs/Jamba-v0.1")
 @strict
-class JambaConfig(PreTrainedConfig):
+class JambaConfig(ModelingConfig):
     r"""
     expert_layer_period (`int`, *optional*, defaults to 2):
         Once in this many layers, we will have an expert layer

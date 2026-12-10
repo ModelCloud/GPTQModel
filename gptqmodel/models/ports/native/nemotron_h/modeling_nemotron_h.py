@@ -217,7 +217,7 @@ class NemotronHPreTrainedModel(deepseek.DeepseekV3PreTrainedModel):
                         continue
                     init.kaiming_uniform_(parameter, a=math.sqrt(5))
                     with torch.no_grad():
-                        parameter_new = parameter / math.sqrt(self.config.num_hidden_layers)
+                        parameter_new = parameter / math.sqrt(self.config.layers_hidden)
                         init.copy_(parameter, parameter_new)
 
 
@@ -229,8 +229,8 @@ class NemotronHModel(NemotronHPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.has_cache_layers = any(kind in ("full_attention", "linear_attention") for kind in config.layer_types)
-        self.embeddings = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(NemotronHBlock(config, i) for i in range(config.num_hidden_layers))
+        self.embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(NemotronHBlock(config, i) for i in range(config.layers_hidden))
         self.norm_f = NemotronHRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()

@@ -43,7 +43,7 @@ class GPTNeoXJapaneseConfig(GPTNeoXConfig):
 class JapaneseAttention(GPTNeoXAttention):
     def __init__(self, config, index):
         super().__init__(config, index)
-        if index == config.num_hidden_layers - 1:
+        if index == config.layers_hidden - 1:
             self.dense_bias = nn.Parameter(torch.zeros(config.hidden_size))
 
     def forward(self, *args, **kwargs):
@@ -88,9 +88,9 @@ class GPTNeoXJapaneseModel(GPTNeoXPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_in = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.embed_in = nn.Embedding(config.vocab, config.hidden_size)
         self.emb_dropout = nn.Identity()
-        self.layers = nn.ModuleList(GPTNeoXJapaneseLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(GPTNeoXJapaneseLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = GPTNeoXRotaryEmbedding(config)
         self.final_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.gradient_checkpointing = False
@@ -108,7 +108,7 @@ class GPTNeoXJapaneseForCausalLM(GPTNeoXPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.gpt_neox_japanese = GPTNeoXJapaneseModel(config)
-        self.embed_out = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.embed_out = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @property

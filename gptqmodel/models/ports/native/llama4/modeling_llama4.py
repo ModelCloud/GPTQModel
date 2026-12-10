@@ -196,8 +196,8 @@ class Llama4TextModel(Llama4PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(Llama4TextDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(Llama4TextDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Llama4TextRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Llama4TextRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -236,7 +236,7 @@ class Llama4ForCausalLM(Llama4PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Llama4TextModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -246,7 +246,7 @@ class Llama4ForCausalLM(Llama4PreTrainedModel, GenerationMixin):
                          position_ids=position_ids, cache=cache, use_cache=use_cache, return_dict=True, **kwargs)
         keep = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(out.last_hidden_state[:, keep])
-        loss = None if labels is None else self.loss_function(logits, labels, self.config.vocab_size, **kwargs)
+        loss = None if labels is None else self.loss_function(logits, labels, self.config.vocab, **kwargs)
         return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=out.cache, hidden_states=out.hidden_states,
                                         router_logits=out.router_logits, attentions=out.attentions)
 
@@ -278,7 +278,7 @@ class Llama4VisionEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.layers = nn.ModuleList(Llama4VisionEncoderLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Llama4VisionEncoderLayer(config) for _ in range(config.layers_hidden))
 
     def forward(self, hidden_states, freqs_ci, attention_mask=None, output_attentions=None,
                 output_hidden_states=None, return_dict=None):

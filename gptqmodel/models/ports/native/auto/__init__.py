@@ -15,6 +15,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.configuration_utils import SubConfigSpec as _FrameworkSubConfigSpec
 from transformers.modeling_utils import PreTrainedModel
 
+from ...configuration import ModelingConfig
 from . import _local_registry as _local
 from . import _registry
 
@@ -102,6 +103,8 @@ class AutoConfig:
 def _model_from_config(mapping, config, **kwargs):
     if not isinstance(config, PreTrainedConfig):
         raise TypeError(f"expected a config instance, got {type(config).__name__}")
+    if not isinstance(config, ModelingConfig):
+        config = CONFIG_MAPPING[config.model_type].from_dict(config.to_dict())
     model_class = mapping[config.model_type]
     return model_class._from_config(config, **kwargs)
 

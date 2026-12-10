@@ -551,11 +551,11 @@ class SolarOpen2Model(SolarOpen2PreTrainedModel):
         if config.hc_rate > 0:
             raise NotImplementedError("Hyper-Connections (hc_rate > 0) are not supported by this implementation.")
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [SolarOpen2DecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [SolarOpen2DecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.norm = SolarOpen2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = SolarOpen2RotaryEmbedding(config=config)
@@ -608,7 +608,7 @@ class SolarOpen2Model(SolarOpen2PreTrainedModel):
         hidden_states = inputs_embeds
         position_embeddings = self.rotary_emb(hidden_states, position_ids)
 
-        for i, decoder_layer in enumerate(self.layers[: self.config.num_hidden_layers]):
+        for i, decoder_layer in enumerate(self.layers[: self.config.layers_hidden]):
             hidden_states = decoder_layer(
                 hidden_states,
                 position_embeddings=position_embeddings,
@@ -640,8 +640,8 @@ class SolarOpen2ForCausalLM(SolarOpen2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = SolarOpen2Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
 
         # Initialize weights and apply final processing
         self.post_init()
@@ -675,7 +675,7 @@ class SolarOpen2ForCausalLM(SolarOpen2PreTrainedModel, GenerationMixin):
 
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
 
         return CausalLMOutputWithPast(
             loss=loss,

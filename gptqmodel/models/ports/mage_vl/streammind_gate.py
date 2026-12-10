@@ -32,7 +32,7 @@ class PostNet(nn.Module):
 @dataclass
 class SSMConfig:
     d_model: int = 2560
-    n_ssm: int = 1
+    layers_hidden: int = 1
 
 
 class VideoMamba(nn.Module):
@@ -43,7 +43,7 @@ class VideoMamba(nn.Module):
         except ImportError as exc:
             raise ImportError("Mage-VL StreamMind requires the installed mamba-ssm package and its device kernels.") from exc
         self.ssms = nn.ModuleList(
-            [create_block(config.d_model, d_intermediate=0, layer_idx=i) for i in range(config.n_ssm)]
+            [create_block(config.d_model, d_intermediate=0, layer_idx=i) for i in range(config.layers_hidden)]
         )
         self.norm_fn = nn.LayerNorm(config.d_model)
 
@@ -65,7 +65,7 @@ class Qwen3ForCausalLMCls(Qwen3ForCausalLM):
         logits = self.lm_head(outputs.last_hidden_state).float()
         loss = None
         if labels is not None:
-            shift_logits = logits[..., :-1, :].contiguous().view(-1, self.config.vocab_size)
+            shift_logits = logits[..., :-1, :].contiguous().view(-1, self.config.vocab)
             shift_labels = labels[..., 1:].contiguous().view(-1).to(shift_logits.device)
             loss = nn.CrossEntropyLoss(
                 weight=torch.tensor([0.15, 0.85], device=shift_logits.device)
@@ -77,9 +77,9 @@ class ClsNet(nn.Module):
     def __init__(self, hidden_size=2560, num_layers=4):
         super().__init__()
         config = Qwen3Config(
-            vocab_size=2,
+            vocab=2,
             hidden_size=hidden_size,
-            num_hidden_layers=num_layers,
+            layers_hidden=num_layers,
             num_attention_heads=32,
             num_key_value_heads=8,
             intermediate_size=12288,

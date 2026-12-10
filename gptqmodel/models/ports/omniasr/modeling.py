@@ -37,7 +37,7 @@ class OmniASRForCTC(PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.model = OmniASRCTCModel(config)
-        self.ctc_head = nn.Linear(config.audio_config.hidden_size, config.vocab_size)
+        self.ctc_head = nn.Linear(config.audio_config.hidden_size, config.vocab)
         self.post_init()
 
     @can_return_tuple
@@ -115,7 +115,7 @@ class OmniASRForConditionalGeneration(PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = OmniASRModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -136,7 +136,7 @@ class OmniASRForConditionalGeneration(PreTrainedModel, GenerationMixin):
                              cache=cache, use_cache=use_cache, return_dict=True, **kwargs)
         selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(decoded.last_hidden_state[:, selection, :])
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size,
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab,
                                   **kwargs) if labels is not None else None
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=decoded.cache,
                                       hidden_states=decoded.hidden_states, attentions=decoded.attentions)

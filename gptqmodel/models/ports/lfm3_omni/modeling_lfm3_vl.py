@@ -410,7 +410,7 @@ class Lfm3VlVisionModel(Lfm3VlPreTrainedModel):
         self.embedding_norm = Lfm3VlRMSNorm(config.hidden_size, eps=config.norm_eps)
         self.rotary_pos_emb = Lfm3VlVisionRotaryEmbedding(config)
         self.layers = nn.ModuleList(
-            [Lfm3VlVisionLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [Lfm3VlVisionLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.gradient_checkpointing = False
         self.post_init()

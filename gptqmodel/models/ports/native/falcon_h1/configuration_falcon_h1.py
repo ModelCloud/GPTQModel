@@ -18,16 +18,16 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="tiiuae/Falcon-H1-1.5B-Deep-Instruct")
 @strict
-class FalconH1Config(InferredHeadDim, PreTrainedConfig):
+class FalconH1Config(InferredHeadDim, ModelingConfig):
     r"""
     logits_to_keep (`int` or `None`, *optional*, defaults to 1):
         Number of prompt logits to calculate during generation. If `None`, all logits will be calculated. If an

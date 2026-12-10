@@ -37,8 +37,8 @@ class NemotronLabsDiffusionModel(Ministral3PreTrainedModel, DiffusionGenerationM
         super().__init__(config)
         self.mask_token_id = config.mask_token_id
         self.encoder = Ministral3Model(config)
-        self.diffusion_head: nn.Module = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-        self.vocab_size = config.vocab_size
+        self.diffusion_head: nn.Module = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.vocab_size = config.vocab
         self.post_init()
 
     def get_input_embeddings(self):

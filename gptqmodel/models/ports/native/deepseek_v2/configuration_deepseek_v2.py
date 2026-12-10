@@ -16,16 +16,16 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..mlp_schedule import DensePrefixMLPConfig
 
 
 @auto_docstring(checkpoint="deepseek-ai/DeepSeek-V2-Lite")
 @strict
-class DeepseekV2Config(DensePrefixMLPConfig, PreTrainedConfig):
+class DeepseekV2Config(DensePrefixMLPConfig, ModelingConfig):
     r"""
     first_k_dense_replace (`int`, *optional*, defaults to 0):
         Number of dense layers in the shallow layers before switching to MoE layers.

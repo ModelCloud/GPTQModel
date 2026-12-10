@@ -427,8 +427,8 @@ class InternS1VisionEncoder(nn.Module):
     def __init__(self, config: InternS1VisionConfig) -> None:
         super().__init__()
         self.config = config
-        dpr = np.linspace(0.0, float(config.drop_path_rate), int(config.num_hidden_layers))
-        self.layer = nn.ModuleList([InternS1VisionLayer(config, dpr[idx]) for idx in range(config.num_hidden_layers)])
+        dpr = np.linspace(0.0, float(config.drop_path_rate), int(config.layers_hidden))
+        self.layer = nn.ModuleList([InternS1VisionLayer(config, dpr[idx]) for idx in range(config.layers_hidden)])
 
     def forward(self, hidden_states: torch.Tensor) -> BaseModelOutput:
         for layer_module in self.layer:
@@ -742,7 +742,7 @@ class InternS1CausalLMOutputWithPast(ModelOutput):
         loss (`torch.FloatTensor` of shape `(1,)`, *optional*, returned when `labels` is provided):
             Language modeling loss (for next-token prediction).
 
-        logits (`torch.FloatTensor` of shape `(batch_size, sequence_length, config.vocab_size)`):
+        logits (`torch.FloatTensor` of shape `(batch_size, sequence_length, config.vocab)`):
             Prediction scores of the language modeling head (scores for each vocabulary token before SoftMax).
 
         aux_loss (`torch.FloatTensor`, *optional*, returned when `labels` is provided):
@@ -792,7 +792,7 @@ class InternS1ForConditionalGeneration(InternS1PreTrainedModel, GenerationMixin)
     def __init__(self, config: InternS1Config):
         super().__init__(config)
         self.model = InternS1Model(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
 
         self.is_moe_model = self.model.is_moe_model
         self.post_init()
@@ -931,7 +931,7 @@ class InternS1ForConditionalGeneration(InternS1PreTrainedModel, GenerationMixin)
         loss = None
         if labels is not None:
             loss = self.loss_function(
-                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs
+                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs
             )
 
         aux_loss = None

@@ -134,8 +134,8 @@ class KlearModel(KlearPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList([KlearDecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.layers = nn.ModuleList([KlearDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = KlearRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = KlearRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -184,8 +184,8 @@ class KlearMoeForCausalLM(KlearPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = KlearModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_decoder(self):

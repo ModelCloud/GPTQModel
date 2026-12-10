@@ -44,8 +44,8 @@ class VisualTokenizer(nn.Module):
         self.backbone.vision_model = cls(visual.backbone_config)
         reserve = 5 if config.ovis_version == "1.6" else (2 if visual.use_indicators else 0)
         self.head = nn.Sequential(nn.Linear(visual.backbone_config.hidden_size * visual.hidden_stride**2 *
-                                            (2 if visual.hd_booster else 1), visual.vocab_size - reserve, bias=False),
-                                  nn.LayerNorm(visual.vocab_size - reserve))
+                                            (2 if visual.hd_booster else 1), visual.vocab - reserve, bias=False),
+                                  nn.LayerNorm(visual.vocab - reserve))
 
     @property
     def dtype(self):
@@ -140,7 +140,7 @@ class VisualTokenizer(nn.Module):
         if not self.config.use_indicators:
             return tokens
         tokens = F.pad(tokens, (0, 2))
-        begin = tokens.new_zeros(tokens.shape[0], 1, self.config.vocab_size)
+        begin = tokens.new_zeros(tokens.shape[0], 1, self.config.vocab)
         end = torch.zeros_like(begin)
         begin[..., -2], end[..., -1] = 1, 1
         return torch.cat((begin, tokens, end), dim=1)
@@ -169,7 +169,7 @@ class Ovis(PreTrainedModel, GenerationMixin):
         config.visual_tokenizer_config.backbone_config._attn_implementation = selected or "eager"
         self.llm = {"llama": LlamaForCausalLM, "qwen2": Qwen2ForCausalLM, "gemma2": Gemma2ForCausalLM}[text.model_type](text)
         self.visual_tokenizer = VisualTokenizer(config)
-        self.vte = VisualEmbedding(config.visual_tokenizer_config.vocab_size, config.hidden_size)
+        self.vte = VisualEmbedding(config.visual_tokenizer_config.vocab, config.hidden_size)
         self.text_tokenizer = None
         self.processor = None
         self.generation_config = GenerationConfig.from_model_config(text)

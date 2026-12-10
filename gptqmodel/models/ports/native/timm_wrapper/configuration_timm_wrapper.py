@@ -20,15 +20,16 @@ from typing import Any
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
 from gptqmodel.utils.dependency import require_timm_version
 
+from ...configuration import ModelingConfig
+
 
 @auto_docstring(checkpoint="resnet50")
 @strict
-class TimmWrapperConfig(PreTrainedConfig):
+class TimmWrapperConfig(ModelingConfig):
     r"""
     architecture (`str`, *optional*, defaults to `"resnet50"`):
         The timm architecture to load.

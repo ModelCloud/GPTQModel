@@ -5,10 +5,10 @@
 # Licensed under the Apache License, Version 2.0; see the repository LICENSE.
 """Baichuan 1/2 config, adapted to Transformers 5."""
 
-from transformers import PretrainedConfig
+from ..configuration import ModelingConfig
 
 
-class BaichuanConfig(PretrainedConfig):
+class BaichuanConfig(ModelingConfig):
     model_type = "baichuan"
     keys_to_ignore_at_inference = ["cache"]
 

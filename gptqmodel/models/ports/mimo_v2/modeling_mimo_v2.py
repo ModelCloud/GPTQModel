@@ -742,25 +742,25 @@ class MiMoVisionTransformer(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        hidden_size = config.hidden_size
-        depth = config.depth
-        num_heads = config.num_heads
-        num_kv_heads = config.num_key_value_heads
-        head_dim = config.qk_channels
-        spatial_merge_size = config.spatial_merge_size
-        rms_norm_eps = config.rms_norm_eps
-        self.fullatt_block_indexes = config.fullatt_block_indexes
-        use_sink = config.use_sink
-        visual_token_window_size = config.visual_token_window_size
-        self.vit_window_attn_types = config.vit_window_attn_types
+        hidden_size = config["hidden_size"]
+        depth = config.layers_hidden
+        num_heads = config["num_heads"]
+        num_kv_heads = config["num_key_value_heads"]
+        head_dim = config["qk_channels"]
+        spatial_merge_size = config["spatial_merge_size"]
+        rms_norm_eps = config["rms_norm_eps"]
+        self.fullatt_block_indexes = config["fullatt_block_indexes"]
+        use_sink = config["use_sink"]
+        visual_token_window_size = config["visual_token_window_size"]
+        self.vit_window_attn_types = config["vit_window_attn_types"]
 
         self.spatial_merge_size = spatial_merge_size
         self.spatial_merge_unit = spatial_merge_size * spatial_merge_size
 
         self.patch_embed = MiMoVisionPatchEmbed(
-            patch_size=config.patch_size,
-            temporal_patch_size=config.temporal_patch_size,
-            in_channels=config.in_channels,
+            patch_size=config["patch_size"],
+            temporal_patch_size=config["temporal_patch_size"],
+            in_channels=config["in_channels"],
             embed_dim=hidden_size,
         )
 
@@ -770,11 +770,11 @@ class MiMoVisionTransformer(nn.Module):
             [
                 MiMoVisionBlock(
                     dim=hidden_size,
-                    intermediate_dim=config.intermediate_size,
+                    intermediate_dim=config["intermediate_size"],
                     num_heads=num_heads,
                     num_kv_heads=num_kv_heads,
                     head_dim=head_dim,
-                    hidden_act=config.hidden_act,
+                    hidden_act=config["hidden_act"],
                     rms_norm_eps=rms_norm_eps,
                     use_sinks=use_sink and (i not in self.fullatt_block_indexes),
                     window_size=visual_token_window_size,
@@ -784,7 +784,7 @@ class MiMoVisionTransformer(nn.Module):
         )
 
         self.merger = MiMoVisionPatchMerger(
-            dim=config.out_hidden_size,
+            dim=config["out_hidden_size"],
             context_dim=hidden_size,
             spatial_merge_size=spatial_merge_size,
         )
@@ -900,7 +900,7 @@ class MiMoAudioEncoder(nn.Module):
 
         input_local_config = Qwen2Config(
             hidden_size=config.input_local_dim,
-            num_hidden_layers=config.input_local_layers,
+            layers_hidden=config.input_local_layers,
             num_attention_heads=config.input_local_attn_heads,
             num_key_value_heads=config.input_local_attn_heads,
             intermediate_size=config.input_local_intermediate_size,
@@ -1007,8 +1007,8 @@ class MiMoV2Model(MiMoV2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.attention_projection_layout = config.attention_projection_layout
-        self.vocab_size = config.vocab_size
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.vocab_size = config.vocab
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
         self.layers = nn.ModuleList(
             [
                 MiMoV2DecoderLayer(
@@ -1016,7 +1016,7 @@ class MiMoV2Model(MiMoV2PreTrainedModel):
                     layer_idx,
                     attention_projection_layout=self.attention_projection_layout,
                 )
-                for layer_idx in range(config.num_hidden_layers)
+                for layer_idx in range(config.layers_hidden)
             ]
         )
         self.norm = MiMoV2RMSNorm(config.hidden_size, eps=config.layernorm_epsilon)
@@ -1025,7 +1025,7 @@ class MiMoV2Model(MiMoV2PreTrainedModel):
         self.has_sliding_layers = any(pattern == 1 for pattern in config.hybrid_layer_pattern)
         self.config.layer_types = [
             "sliding_attention" if config.hybrid_layer_pattern[i] == 1 else "full_attention"
-            for i in range(config.num_hidden_layers)
+            for i in range(config.layers_hidden)
         ]
         self.post_init()
 
@@ -1082,7 +1082,7 @@ class MiMoV2Model(MiMoV2PreTrainedModel):
         position_embeddings = self.rotary_emb(hidden_states, position_ids)
         swa_position_embeddings = self.swa_rotary_emb(hidden_states, position_ids)
 
-        for decoder_layer in self.layers[: self.config.num_hidden_layers]:
+        for decoder_layer in self.layers[: self.config.layers_hidden]:
             hidden_states = decoder_layer(
                 hidden_states,
                 attention_mask=causal_mask_mapping[decoder_layer.attention_type],
@@ -1123,11 +1123,11 @@ class MiMoV2ForCausalLM(MiMoV2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.model_class(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
 
         if config.vision_config:
-            self.visual = MiMoVisionTransformer(SimpleNamespace(**config.vision_config))
+            self.visual = MiMoVisionTransformer(config.vision_config)
         if config.audio_config:
             audio_cfg = SimpleNamespace(**config.audio_config)
             self.speech_embeddings = _build_speech_embeddings(audio_cfg)
@@ -1243,7 +1243,7 @@ class MiMoV2ForCausalLM(MiMoV2PreTrainedModel, GenerationMixin):
 
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
 
         return CausalLMOutputWithPast(
             loss=loss,

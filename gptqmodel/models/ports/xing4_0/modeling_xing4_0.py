@@ -465,11 +465,11 @@ class Xing4_0Model(Xing4_0PreTrainedModel):
     def __init__(self, config: Xing4_0Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [Xing4_0DecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [Xing4_0DecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.norm = Xing4_0RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = Xing4_0RotaryEmbedding(config=config)
@@ -513,7 +513,7 @@ class Xing4_0Model(Xing4_0PreTrainedModel):
 
         hidden_states = inputs_embeds.unsqueeze(2).expand(-1, -1, self.config.hc_mult, -1).contiguous()
         position_embeddings = self.rotary_emb(hidden_states, position_ids=position_ids)
-        for decoder_layer in self.layers[: self.config.num_hidden_layers]:
+        for decoder_layer in self.layers[: self.config.layers_hidden]:
             hidden_states = decoder_layer(
                 hidden_states,
                 attention_mask=causal_mask,
@@ -540,8 +540,8 @@ class Xing4_0ForCausalLM(Xing4_0PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Xing4_0Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
 
         # Initialize weights and apply final processing
         self.post_init()
@@ -575,7 +575,7 @@ class Xing4_0ForCausalLM(Xing4_0PreTrainedModel, GenerationMixin):
         logits = self.lm_head(slice_logits_to_keep(hidden_states, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
 
         return CausalLMOutputWithPast(
             loss=loss,

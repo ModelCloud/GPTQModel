@@ -46,7 +46,7 @@ class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model, Qwen3OmniMoePreTrainedMod
         super().__init__(config)
         del self.embed_tokens
         self.codec_embedding = nn.ModuleList(
-            nn.Embedding(config.vocab_size, config.hidden_size) for _ in range(config.num_code_groups - 1)
+            nn.Embedding(config.vocab, config.hidden_size) for _ in range(config.num_code_groups - 1)
         )
         self.post_init()
 
@@ -66,7 +66,7 @@ class Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration(Qwen3OmniMoeP
         super().__init__(config)
         self.model = Qwen3OmniMoeTalkerCodePredictorModel(config)
         self.lm_head = nn.ModuleList(
-            nn.Linear(config.hidden_size, config.vocab_size, bias=False) for _ in range(config.num_code_groups - 1)
+            nn.Linear(config.hidden_size, config.vocab, bias=False) for _ in range(config.num_code_groups - 1)
         )
         self.post_init()
 
@@ -100,7 +100,7 @@ class Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration(Qwen3OmniMoeP
             **kwargs,
         )
         logits = self.lm_head[generation_steps](output.last_hidden_state)
-        loss = self.loss_function(logits, labels, self.config.vocab_size) if labels is not None else None
+        loss = self.loss_function(logits, labels, self.config.vocab) if labels is not None else None
         return Qwen3OmniMoeTalkerCodePredictorOutputWithPast(
             loss=loss,
             logits=logits,
@@ -166,7 +166,7 @@ class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3OmniMoeThinkerTextPreTrain
         self.model = Qwen3OmniMoeTalkerModel(config.text_config)
         self.text_projection = Qwen3OmniMoeTalkerResizeMLP(config)
         self.hidden_projection = Qwen3OmniMoeTalkerResizeMLP(config)
-        self.codec_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.codec_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.code_predictor = Qwen3OmniMoeTalkerCodePredictorModelForConditionalGeneration(
             config.code_predictor_config
         )
@@ -212,7 +212,7 @@ class Qwen3OmniMoeTalkerForConditionalGeneration(Qwen3OmniMoeThinkerTextPreTrain
         )
         logits = self.codec_head(output.last_hidden_state)
         text = self.config.text_config
-        loss = self.loss_function(logits, labels, text.vocab_size) if labels is not None else None
+        loss = self.loss_function(logits, labels, text.vocab) if labels is not None else None
         aux = None
         if output.router_logits is not None:
             aux = load_balancing_loss_func(

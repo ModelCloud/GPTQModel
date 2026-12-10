@@ -204,8 +204,8 @@ class Ministral3PreTrainedModel(PreTrainedModel):
 class Ministral3Model(Ministral3PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens: nn.Module = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([Ministral3DecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens: nn.Module = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([Ministral3DecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = Ministral3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Ministral3RotaryEmbedding(config)
         self.gradient_checkpointing = False

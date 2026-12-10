@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from transformers import PreTrainedConfig
 
 from gptqmodel_torch.dory import dory_layer_visits, dory_layout
 
+from ..configuration import ModelingConfig
 
-class DoryConfig(PreTrainedConfig):
+
+class DoryConfig(ModelingConfig):
     model_type = "dory"
     keys_to_ignore_at_inference = ["cache"]
 

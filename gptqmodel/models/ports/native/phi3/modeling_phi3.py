@@ -155,10 +155,10 @@ class Phi3PreTrainedModel(NativePreTrainedModel):
 class Phi3Model(Phi3PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.padding_idx = config.pad_token_id
         self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList(Phi3DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Phi3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Phi3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = Phi3RotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -212,8 +212,8 @@ class Phi3ForCausalLM(SlicedCausalLMForward, Phi3PreTrainedModel, GenerationMixi
     def __init__(self, config):
         super().__init__(config)
         self.model = Phi3Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def prepare_inputs_for_generation(

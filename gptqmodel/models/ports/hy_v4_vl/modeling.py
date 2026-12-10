@@ -258,8 +258,8 @@ class HYV4VLTextModel(DeepseekV32PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(_DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(_DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_embedding_class(config)
         self.hc_head = _HyperHead(config)
@@ -348,7 +348,7 @@ class HYV4VLVisionModel(PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = _PatchEmbedding(config)
-        self.layers = nn.ModuleList(HunYuanVLVisionBlock(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(HunYuanVLVisionBlock(config) for _ in range(config.layers_hidden))
         self.patch_merger = _PatchMerger(config)
         self.post_init()
 
@@ -513,7 +513,7 @@ class HYV4VLForConditionalGeneration(PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = HYV4VLModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     @staticmethod

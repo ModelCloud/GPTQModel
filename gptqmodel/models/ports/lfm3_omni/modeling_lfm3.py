@@ -539,11 +539,11 @@ class Lfm3Model(Lfm3PreTrainedModel):
     def __init__(self, config: Lfm3Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [Lfm3DecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [Lfm3DecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.rotary_emb = Lfm3RotaryEmbedding(config=config)
         self.gradient_checkpointing = False
@@ -693,7 +693,7 @@ class Lfm3Model(Lfm3PreTrainedModel):
             for layer_type in self.rotary_emb.layer_types
         }
 
-        for i, decoder_layer in enumerate(self.layers[: self.config.num_hidden_layers]):
+        for i, decoder_layer in enumerate(self.layers[: self.config.layers_hidden]):
             layer_type = self.config.layer_types[i]
             hidden_states = decoder_layer(
                 hidden_states,

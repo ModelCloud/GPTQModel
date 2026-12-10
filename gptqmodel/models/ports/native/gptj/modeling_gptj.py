@@ -147,11 +147,11 @@ class GPTJPreTrainedModel(NativePreTrainedModel):
 class GPTJModel(GPTJPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_dim = config.n_embd
         self.wte = nn.Embedding(self.vocab_size, self.embed_dim)
         self.drop = nn.Dropout(config.embd_pdrop)
-        self.h = nn.ModuleList(GPTJBlock(config, i) for i in range(config.num_hidden_layers))
+        self.h = nn.ModuleList(GPTJBlock(config, i) for i in range(config.layers_hidden))
         self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
         self.rotary_emb = GPTJRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -212,8 +212,8 @@ class GPTJForCausalLM(GPTJPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = GPTJModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=True)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=True)
         self.post_init()
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")

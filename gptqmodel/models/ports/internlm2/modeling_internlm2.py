@@ -195,8 +195,8 @@ class InternLM2PreTrainedModel(PreTrainedModel):
 class InternLM2Model(InternLM2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.tok_embeddings = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([InternLM2DecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.tok_embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([InternLM2DecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = InternLM2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = InternLM2RotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -246,7 +246,7 @@ class InternLM2ForCausalLM(InternLM2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = InternLM2Model(config)
-        self.output = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.output = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -285,7 +285,7 @@ class InternLM2ForCausalLM(InternLM2PreTrainedModel, GenerationMixin):
         logits = logits.float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         return CausalLMOutputWithPast(
             loss=loss, logits=logits, past_key_values=outputs.past_key_values,
             hidden_states=outputs.hidden_states, attentions=outputs.attentions,

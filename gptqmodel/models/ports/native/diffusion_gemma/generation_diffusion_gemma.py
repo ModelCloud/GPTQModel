@@ -1042,7 +1042,7 @@ class DiffusionGemmaGenerationMixin:
         processed_logits = logits_processor(input_ids, raw_logits, cur_step=cur_step)
         probs = torch.softmax(processed_logits, dim=-1, dtype=torch.float32)
         # `torch.multinomial` only works on 2D tensors, so we flatten/unflatten
-        vocab_size = self.config.text_config.vocab_size
+        vocab_size = self.config.text_config.vocab
         batch_size, canvas_length = current_canvas.shape
         denoiser_canvas = torch.multinomial(probs.view(-1, vocab_size), num_samples=1)
         denoiser_canvas = denoiser_canvas.squeeze(-1).view(batch_size, canvas_length)
@@ -1230,7 +1230,7 @@ class DiffusionGemmaGenerationMixin:
         return EntropyBoundSampler(
             config=generation_config.sampler_config,
             canvas_length=self.config.canvas_length,
-            vocab_size=self.config.text_config.vocab_size,
+            vocab_size=self.config.text_config.vocab,
             max_denoising_steps=generation_config.max_denoising_steps,
         )
 

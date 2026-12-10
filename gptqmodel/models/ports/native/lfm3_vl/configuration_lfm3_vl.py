@@ -17,6 +17,7 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
@@ -25,7 +26,7 @@ from ..liquid_config import LiquidFeedForwardConfig
 
 @auto_docstring(checkpoint="LiquidAI/LFM3-VL-2B")
 @strict
-class Lfm3VlVisionConfig(LiquidFeedForwardConfig, PreTrainedConfig):
+class Lfm3VlVisionConfig(LiquidFeedForwardConfig, ModelingConfig):
     r"""
     conv_kernel_size (`int`, *optional*, defaults to 3):
         Kernel size of the depthwise convolution over the patch grid of each frame.
@@ -60,7 +61,7 @@ class Lfm3VlVisionConfig(LiquidFeedForwardConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="LiquidAI/LFM3-VL-2B")
 @strict
-class Lfm3VlConfig(PreTrainedConfig):
+class Lfm3VlConfig(ModelingConfig):
     model_type = "lfm3_vl"
     sub_configs_defaults = {
         "vision_config": Lfm3VlVisionConfig,

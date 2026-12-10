@@ -550,7 +550,7 @@ def create_vit_from_config(config: RADIOConfig) -> VisionTransformer:
         img_size=config.image_size,
         patch_size=config.patch_size,
         embed_dim=config.hidden_size,
-        depth=config.num_hidden_layers,
+        depth=config.layers_hidden,
         num_heads=config.num_attention_heads,
         mlp_ratio=config.mlp_ratio,
         qkv_bias=True,

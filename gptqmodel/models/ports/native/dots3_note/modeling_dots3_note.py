@@ -378,7 +378,7 @@ class Dots3NoteAudioModel(Dots3NoteAudioPreTrainedModel):
         super().__init__(config)
         self.conv_stem = Dots3NoteAudioConvStem(config)
         self.rotary_emb = Dots3NoteAudioRotaryEmbedding(config)
-        self.layers = nn.ModuleList(Dots3NoteAudioLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Dots3NoteAudioLayer(config) for _ in range(config.layers_hidden))
         self.layer_norm = Dots3NoteRMSNorm(config.hidden_size, 1e-6)
         self.adapter = Dots3NoteAudioAdapter(config)
         self.post_init()
@@ -535,7 +535,7 @@ class Dots3NoteVisionModel(Dots3NoteVisionPreTrainedModel):
         super().__init__(config)
         self.patch_embed = Dots3NoteVisionPatchEmbed(config)
         self.rotary_emb = Dots3NoteVisionRotaryEmbedding(config)
-        self.blocks = nn.ModuleList(Dots3NoteVisionBlock(config, i) for i in range(config.num_hidden_layers))
+        self.blocks = nn.ModuleList(Dots3NoteVisionBlock(config, i) for i in range(config.layers_hidden))
         self.merger = Dots3NoteVisionMerger(config)
         self.norm = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_init()
@@ -651,7 +651,7 @@ class Dots3NoteForConditionalGeneration(Dots3NotePreTrainedModel, GenerationMixi
     def __init__(self, config):
         super().__init__(config)
         self.model = Dots3NoteModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_audio_features(self, input_features, chunk_sample_lengths, **kwargs):
@@ -699,7 +699,7 @@ class Dots3NoteForConditionalGeneration(Dots3NotePreTrainedModel, GenerationMixi
             None
             if labels is None
             else self.loss_function(
-                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs
+                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs
             )
         )
         return MultimodalMoeCausalLMOutputWithPast(

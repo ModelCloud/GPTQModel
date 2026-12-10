@@ -46,9 +46,9 @@ class OpenAIGPTModel(AbsoluteDecoder, GPT2PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.tokens_embed = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.tokens_embed = nn.Embedding(config.vocab, config.hidden_size)
         self.positions_embed = nn.Embedding(config.n_positions, config.hidden_size)
-        self.h = nn.ModuleList(OpenAIGPTBlock(config, i) for i in range(config.num_hidden_layers))
+        self.h = nn.ModuleList(OpenAIGPTBlock(config, i) for i in range(config.layers_hidden))
         self.dropout = nn.Dropout(config.embd_pdrop)
         self.layernorm = nn.Identity()
         self.gradient_checkpointing = False
@@ -71,5 +71,5 @@ class OpenAIGPTLMHeadModel(GPT2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = OpenAIGPTModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()

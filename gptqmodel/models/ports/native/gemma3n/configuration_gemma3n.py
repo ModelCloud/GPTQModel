@@ -19,15 +19,16 @@ from typing import Any
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
 from gptqmodel.utils.dependency import require_timm_version
 
+from ...configuration import ModelingConfig
+
 
 @auto_docstring(checkpoint="google/gemma-3n-E4B")
 @strict
-class Gemma3nTextConfig(PreTrainedConfig):
+class Gemma3nTextConfig(ModelingConfig):
     r"""
     vocab_size_per_layer_input (`int`, *optional*, defaults to 262144):
         Vocabulary size of the per-layer text embeddings that augment the standard embeddings.
@@ -227,7 +228,7 @@ class Gemma3nTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/gemma-3n-E4B")
 @strict
-class Gemma3nAudioConfig(PreTrainedConfig):
+class Gemma3nAudioConfig(ModelingConfig):
     r"""
     vocab_offset (`int`, *optional*, defaults to 262272):
         Offset between the tokenizer vocab index for the token ids embedded by `Gemma3nMultimodalEmbedder` and the
@@ -327,7 +328,7 @@ class Gemma3nAudioConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/gemma-3n-E4B")
 @strict
-class Gemma3nVisionConfig(PreTrainedConfig):
+class Gemma3nVisionConfig(ModelingConfig):
     r"""
     architecture (`str`, *optional*, defaults to `"resnet50"`):
         The timm architecture to load.
@@ -422,7 +423,7 @@ class Gemma3nVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/gemma-3n-E4B")
 @strict
-class Gemma3nConfig(PreTrainedConfig):
+class Gemma3nConfig(ModelingConfig):
     r"""
     audio_soft_tokens_per_image (`int`, *optional*, defaults to 188):
         The number of soft tokens per audio clip.

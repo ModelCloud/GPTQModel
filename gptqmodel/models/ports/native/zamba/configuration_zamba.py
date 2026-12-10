@@ -19,13 +19,15 @@
 import math
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig, remap_legacy_layer_types
+from transformers.configuration_utils import remap_legacy_layer_types
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="Zyphra/Zamba-7B-v1")
 @strict
-class ZambaConfig(PreTrainedConfig):
+class ZambaConfig(ModelingConfig):
     r"""
     attention_hidden_size (`int`, *optional*):
         Dimension of the hidden representations of the inputs to the Attention layer.

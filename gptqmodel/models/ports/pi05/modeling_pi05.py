@@ -47,7 +47,7 @@ class PI05ActionTransformer(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.rotary_emb = GemmaRotaryEmbedding(config)
-        self.layers = nn.ModuleList(PI05ActionBlock(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(PI05ActionBlock(config, i) for i in range(config.layers_hidden))
         self.norm = PI05AdaptiveNorm(config)
 
     def forward(self, hidden, condition, attention_mask, position_ids, cache):

@@ -56,8 +56,8 @@ class FlexOlmoModel(OlmoePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(FlexOlmoDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(FlexOlmoDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Olmo2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Olmo2RotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -77,8 +77,8 @@ class FlexOlmoForCausalLM(OlmoePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = FlexOlmoModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-        self.vocab_size = config.vocab_size
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.vocab_size = config.vocab
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.num_experts = config.num_experts
         self.num_experts_per_tok = config.num_experts_per_tok

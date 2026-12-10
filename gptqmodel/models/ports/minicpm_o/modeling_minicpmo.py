@@ -966,7 +966,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
                     device=self.tts.device,
                 ),
             )
-            for _ in range(self.tts.config.num_hidden_layers)
+            for _ in range(self.tts.config.layers_hidden)
         ]
 
         audio_input_ids = torch.zeros(
@@ -3821,7 +3821,7 @@ class MiniCPMWhisperEncoder(WhisperEncoder):
     def __init__(self, config: WhisperConfig):
         super().__init__(config)
         self.layers = nn.ModuleList(
-            [MiniCPMWhisperEncoderLayer(config, layer_idx=i) for i in range(config.encoder_layers)]
+            [MiniCPMWhisperEncoderLayer(config, layer_idx=i) for i in range(config.layers_hidden)]
         )
 
     @merge_with_config_defaults
@@ -4125,7 +4125,7 @@ class MiniCPMTTS(PreTrainedModel):
                 hidden_size=config.hidden_size,
                 intermediate_size=config.intermediate_size,
                 num_attention_heads=config.num_attention_heads,
-                num_hidden_layers=config.num_hidden_layers,
+                layers_hidden=config.layers_hidden,
                 num_key_value_heads=config.num_key_value_heads,
                 max_position_embeddings=config.max_position_embeddings,
                 attn_implementation=config.attn_implementation,

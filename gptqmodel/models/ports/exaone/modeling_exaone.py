@@ -240,9 +240,9 @@ class ExaonePreTrainedModel(PreTrainedModel):
 class ExaoneModel(ExaonePreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.wte = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.wte = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.drop = nn.Dropout(float(config.embed_dropout))
-        self.h = nn.ModuleList([ExaoneBlock(config, i) for i in range(config.num_layers)])
+        self.h = nn.ModuleList([ExaoneBlock(config, i) for i in range(config.layers_hidden)])
         self.ln_f = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.rotary = ExaoneRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -309,7 +309,7 @@ class ExaoneForCausalLM(ExaonePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = ExaoneModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_output_embeddings(self):
@@ -331,7 +331,7 @@ class ExaoneForCausalLM(ExaonePreTrainedModel, GenerationMixin):
         logits = self.lm_head(outputs.last_hidden_state[:, indices]).float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
             logits = logits.to(outputs.last_hidden_state.dtype)
             loss = loss.to(outputs.last_hidden_state.dtype)
         return CausalLMOutputWithPast(

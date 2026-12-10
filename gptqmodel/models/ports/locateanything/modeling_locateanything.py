@@ -181,7 +181,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
         logits = outputs.logits
         loss = None
         if labels is not None:
-            vocab_size = self.config.text_config.vocab_size
+            vocab_size = self.config.text_config.vocab
             shift_logits = logits[:, :-1].reshape(-1, vocab_size)
             shift_labels = labels[:, 1:].reshape(-1).to(shift_logits.device)
             loss = F.cross_entropy(shift_logits, shift_labels)

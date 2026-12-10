@@ -69,7 +69,7 @@ class OlmoHybridModel(OlmoHybridPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList((OlmoHybridLinearAttentionDecoderLayer if kind == "linear_attention" else OlmoHybridAttentionDecoderLayer)(config, i)
                                     for i, kind in enumerate(config.layer_types))
         self.norm = OlmoHybridRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -93,6 +93,6 @@ class OlmoHybridForCausalLM(OlmoHybridPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = OlmoHybridModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()

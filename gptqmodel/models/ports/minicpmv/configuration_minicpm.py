@@ -5,15 +5,14 @@
 
 from copy import deepcopy
 
-from transformers import PretrainedConfig
-
+from ..configuration import ModelingConfig
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
 
 
-class MiniCPMVSliceConfig(PretrainedConfig):
+class MiniCPMVSliceConfig(ModelingConfig):
     model_type = "minicpmv"
 
     def __init__(self, patch_size=14, max_slice_nums=9, scale_resolution=448, **kwargs):
@@ -23,7 +22,7 @@ class MiniCPMVSliceConfig(PretrainedConfig):
         self.scale_resolution = scale_resolution
 
 
-class MiniCPMVConfig(PretrainedConfig):
+class MiniCPMVConfig(ModelingConfig):
     model_type = "minicpmv"
     has_no_defaults_at_init = True
     keys_to_ignore_at_inference = ["cache"]

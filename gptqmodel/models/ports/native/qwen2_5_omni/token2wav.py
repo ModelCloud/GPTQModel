@@ -401,7 +401,7 @@ class Qwen2_5OmniToken2WavDiTModel(Qwen2_5OmniPreTrainedModel):
         self.text_embed = DiTCodecEmbedding(config)
         self.input_embed = DiTInputEmbedding(config)
         self.rotary_emb = Lfm2RotaryEmbedding(config)
-        self.transformer_blocks = nn.ModuleList(DiTDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.transformer_blocks = nn.ModuleList(DiTDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm_out = AdaptiveNorm(config.hidden_size, True)
         self.proj_out = nn.Linear(config.hidden_size, config.mel_dim)
         self.post_init()

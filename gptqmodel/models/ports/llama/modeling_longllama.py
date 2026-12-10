@@ -584,17 +584,17 @@ class LongLlamaModel(LongLlamaPreTrainedModel):
             attention_grouping=config.mem_attention_grouping,
         )
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab_size = config.vocab
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         for mem_layer_id in self.mem_layers:
-            if mem_layer_id < 0 or mem_layer_id >= config.num_hidden_layers:
+            if mem_layer_id < 0 or mem_layer_id >= config.layers_hidden:
                 raise ValueError(
-                    f"Memory layer ids should be between 0 and {config.num_hidden_layers}, got {mem_layer_id}"
+                    f"Memory layer ids should be between 0 and {config.layers_hidden}, got {mem_layer_id}"
                 )
         self.layers = nn.ModuleList(
             [
                 LongLlamaDecoderLayer(config, mem_config=self.mem_config if layer_id in self.mem_layers else None)
-                for layer_id in range(config.num_hidden_layers)
+                for layer_id in range(config.layers_hidden)
             ]
         )
         self.norm = LongLlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -771,7 +771,7 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.context_window_length = config.max_position_embeddings
         self.model = LongLlamaModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -830,7 +830,7 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
         logits = self.lm_head(outputs.last_hidden_state)
         loss = None
         if labels is not None:
-            shift_logits = logits[..., :-1, :].contiguous().view(-1, self.config.vocab_size)
+            shift_logits = logits[..., :-1, :].contiguous().view(-1, self.config.vocab)
             shift_labels = labels[..., 1:].contiguous().view(-1).to(shift_logits.device)
             loss = CrossEntropyLoss()(shift_logits, shift_labels)
         result_cache = outputs.past_key_values

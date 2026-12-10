@@ -199,10 +199,10 @@ class MiniMaxText01Model(MiniMaxModel):
     def __init__(self, config):
         MiniMaxPreTrainedModel.__init__(self, config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab_size = config.vocab
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [MiniMaxText01DecoderLayer(config, idx) for idx in range(config.num_hidden_layers)]
+            [MiniMaxText01DecoderLayer(config, idx) for idx in range(config.layers_hidden)]
         )
         self.norm = MiniMaxRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = MiniMaxText01RotaryEmbedding(config)
@@ -258,8 +258,8 @@ class MiniMaxText01ForCausalLM(MiniMaxForCausalLM):
             config._attn_implementation = implementation
         MiniMaxPreTrainedModel.__init__(self, config)
         self.model = MiniMaxText01Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.num_experts = config.num_local_experts
         self.num_experts_per_tok = config.num_experts_per_tok

@@ -75,7 +75,7 @@ class _Decoder(BartPreTrainedModel):
         if kind in _FINAL_NORM:
             self.layer_norm = nn.LayerNorm(width)
         self.layers = nn.ModuleList()
-        for idx in range(config.decoder_layers):
+        for idx in range(config.layers_hidden):
             if kind in _PRE_NORM:
                 layer = XGLMDecoderLayer(config, idx, ffn_dim=config.decoder_ffn_dim, cross_attention=True,
                                          bias=config.use_bias)

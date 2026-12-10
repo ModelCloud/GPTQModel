@@ -778,7 +778,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
     def __init__(self, config: Lfm3OmniConfig):
         super().__init__(config)
         self.model = Lfm3OmniModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -859,8 +859,8 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
             skips the check.
         labels (`torch.LongTensor` of shape `(batch_size, sequence_length)`, *optional*):
             Labels for computing the masked language modeling loss. Indices should either be in `[0, ...,
-            config.vocab_size]` or -100 (see `input_ids` docstring). Tokens with indices set to `-100` are ignored
-            (masked), the loss is only computed for the tokens with labels in `[0, ..., config.vocab_size]`.
+            config.vocab]` or -100 (see `input_ids` docstring). Tokens with indices set to `-100` are ignored
+            (masked), the loss is only computed for the tokens with labels in `[0, ..., config.vocab]`.
         audio_labels (`torch.LongTensor` of shape `(num_frames, num_codebooks)`, *optional*):
             The codes of the speech frames to learn, one row per `audio_out_token_id` placeholder; rows of `-100` are
             ignored. The depth decoder predicts a random subset of each frame's codebooks from the others and the
@@ -890,7 +890,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
         if labels is not None:
             text_loss = (
                 self.loss_function(
-                    logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs
+                    logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs
                 )
                 if (labels[..., 1:] != -100).any()
                 else logits.sum() * 0.0
@@ -1219,7 +1219,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
             if token_id is not None and token_id != text_end_token_id
         ]
         # the ids index the logits; refused before the encoder cache advances
-        vocab_size = self.config.text_config.vocab_size
+        vocab_size = self.config.text_config.vocab
         if any(not 0 <= token_id < vocab_size for token_id in suppress):
             raise ValueError(f"Suppressed token ids must lie in [0, {vocab_size}), got {suppress}")
         stop = {*eos_token_ids, *(stop_token_ids or [])}

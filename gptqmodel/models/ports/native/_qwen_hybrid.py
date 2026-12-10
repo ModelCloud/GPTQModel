@@ -159,8 +159,8 @@ class HybridTextModel(HybridPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.supports_state_quant = "linear_attention" in config.layer_types
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.layers_hidden))
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)
         self.gradient_checkpointing = False

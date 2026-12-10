@@ -132,7 +132,7 @@ class OmniASRAudioModel(PreTrainedModel):
         super().__init__(config)
         self.subsampling = Subsampling(config)
         self.encode_positions = ConvPositions(config)
-        self.layers = nn.ModuleList(EncoderLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(EncoderLayer(config) for _ in range(config.layers_hidden))
         self.layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
 

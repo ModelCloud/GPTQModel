@@ -62,4 +62,4 @@ class PreNormEncoder(nn.Module):
         super().__init__()
         self.config = config
         self.gradient_checkpointing = False
-        self.layer = nn.ModuleList(PreNormLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layer = nn.ModuleList(PreNormLayer(config, i) for i in range(config.layers_hidden))

@@ -296,7 +296,7 @@ class LinearAttention(DenseAttention):
         # Kept for checkpoint/module compatibility; frequencies are shared by the model.
         self.rotary_emb = RotaryEmbedding(config)
         slope = -torch.tensor(lightning_slopes(self.num_heads)) * (
-            1 - (layer_idx - 1) / max(config.num_hidden_layers - 1, 1) + 1e-5
+            1 - (layer_idx - 1) / max(config.layers_hidden - 1, 1) + 1e-5
         )
         self.register_buffer("slope", slope, persistent=False)
 
@@ -329,9 +329,9 @@ class LinearAttention(DenseAttention):
 def is_linear_layer(config, layer_idx):
     """Ling 2.5 hybrid: every `layer_group_size`-th main layer is MLA, the rest lightning attention."""
     return (
-        config.model_type == "bailing_hybrid" and layer_idx < config.num_hidden_layers
+        config.model_type == "bailing_hybrid" and layer_idx < config.layers_hidden
         and (layer_idx + 1) % config.layer_group_size != 0
-        and layer_idx < config.num_hidden_layers // config.layer_group_size * config.layer_group_size
+        and layer_idx < config.layers_hidden // config.layer_group_size * config.layer_group_size
     )
 
 
@@ -372,7 +372,7 @@ class BailingCache(Cache):
     def __init__(self, config):
         layers = [
             BailingRecurrentLayer() if is_linear_layer(config, idx) else DynamicLayer()
-            for idx in range(config.num_hidden_layers + config.num_nextn_predict_layers)
+            for idx in range(config.layers_hidden + config.num_nextn_predict_layers)
         ]
         super().__init__(layers=layers)
         self.incomplete = False
@@ -476,7 +476,7 @@ class BailingPreTrainedModel(PreTrainedModel):
             module.inv_freq.copy_(frequency.to(module.inv_freq.device))
         elif isinstance(module, LinearAttention):
             slope = -torch.tensor(lightning_slopes(module.num_heads), device=module.slope.device) * (
-                1 - (module.layer_idx - 1) / max(module.config.num_hidden_layers - 1, 1) + 1e-5
+                1 - (module.layer_idx - 1) / max(module.config.layers_hidden - 1, 1) + 1e-5
             )
             module.slope.copy_(slope)
 
@@ -484,10 +484,10 @@ class BailingPreTrainedModel(PreTrainedModel):
 class BailingModel(BailingPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.word_embeddings = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([
-            (MTPLayer if idx >= config.num_hidden_layers else DecoderLayer)(config, idx)
-            for idx in range(config.num_hidden_layers + config.num_nextn_predict_layers)
+            (MTPLayer if idx >= config.layers_hidden else DecoderLayer)(config, idx)
+            for idx in range(config.layers_hidden + config.num_nextn_predict_layers)
         ])
         self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = RotaryEmbedding(config)
@@ -548,7 +548,7 @@ class BailingModel(BailingPreTrainedModel):
                 hidden, position_embeddings=mla_positions if isinstance(layer.attention, MLAttention) else positions,
                 attention_mask=attention_mask if linear else causal_mask, past_key_values=active_cache, input_embeds=embeds,
             )
-            if idx == self.config.num_hidden_layers - 1:
+            if idx == self.config.layers_hidden - 1:
                 hidden = self.norm(hidden)
                 main_hidden = hidden
             if layer.is_mtp:
@@ -595,7 +595,7 @@ class BailingForCausalLM(BailingPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = BailingModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -625,7 +625,7 @@ class BailingForCausalLM(BailingPreTrainedModel, GenerationMixin):
             return self.lm_head(hidden).float()
 
         logits = compute_logits(output.last_hidden_state[:, selection])
-        loss = None if labels is None else self.loss_function(logits, labels, self.config.vocab_size)
+        loss = None if labels is None else self.loss_function(logits, labels, self.config.vocab)
         mtp_logits = tuple(compute_logits(hidden) for hidden in output.mtp_hidden_states or ())
         mtp_loss = []
         if labels is not None:
@@ -633,7 +633,7 @@ class BailingForCausalLM(BailingPreTrainedModel, GenerationMixin):
             for prediction in mtp_logits:
                 shifted = torch.roll(shifted, -1, -1).clone()
                 shifted[:, -1] = -100
-                mtp_loss.append(self.loss_function(prediction, shifted, self.config.vocab_size))
+                mtp_loss.append(self.loss_function(prediction, shifted, self.config.vocab))
                 loss = loss + self.config.mtp_loss_scaling_factor * mtp_loss[-1]
         result = BailingCausalLMOutput(
             loss=loss, logits=logits, past_key_values=output.past_key_values,

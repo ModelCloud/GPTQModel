@@ -252,7 +252,7 @@ class ParakeetEncoder(ParakeetPreTrainedModel):
         super().__init__(config)
         self.subsampling = ParakeetEncoderSubsamplingConv2D(config)
         self.encode_positions = ParakeetEncoderRelPositionalEncoding(config)
-        self.layers = nn.ModuleList(ParakeetEncoderBlock(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(ParakeetEncoderBlock(config) for _ in range(config.layers_hidden))
         self.gradient_checkpointing = False
         self.post_init()
 
@@ -287,7 +287,7 @@ class ParakeetForCTC(ParakeetPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.encoder = ParakeetEncoder(config.encoder_config)
-        self.ctc_head = ParakeetEncoderCTCHead(config.encoder_config.hidden_size, config.vocab_size, 1)
+        self.ctc_head = ParakeetEncoderCTCHead(config.encoder_config.hidden_size, config.vocab, 1)
         self.post_init()
 
     @can_return_tuple
@@ -332,7 +332,7 @@ class ParakeetRNNTDecoder(nn.Module):
         super().__init__()
         self.config = config
         width = config.decoder_hidden_size
-        self.embedding = nn.Embedding(config.vocab_size, width)
+        self.embedding = nn.Embedding(config.vocab, width)
         self.lstm = nn.LSTM(width, width, config.num_decoder_layers, batch_first=True)
         self.decoder_projector = nn.Linear(width, width)
 
@@ -352,7 +352,7 @@ class ParakeetRNNTJointNetwork(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.activation = ACT2FN[config.hidden_act]
-        self.head = nn.Linear(config.decoder_hidden_size, config.vocab_size + len(config.durations))
+        self.head = nn.Linear(config.decoder_hidden_size, config.vocab + len(config.durations))
 
     def forward(self, decoder_hidden_states, encoder_hidden_states):
         return self.head(self.activation(encoder_hidden_states.unsqueeze(2) + decoder_hidden_states.unsqueeze(1)))
@@ -409,8 +409,8 @@ class ParakeetForRNNT(ParakeetPreTrainedModel, ParakeetRNNTGenerationMixin):
             }
             if isinstance(self.config, ParakeetTDTConfig):
                 loss = self.loss_function(
-                    logits[..., : self.config.vocab_size],
-                    logits[..., self.config.vocab_size :],
+                    logits[..., : self.config.vocab],
+                    logits[..., self.config.vocab :],
                     durations=self.config.durations,
                     **args,
                 )

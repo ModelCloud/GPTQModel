@@ -20,13 +20,15 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring, logging
 
+from ...configuration import ModelingConfig
+
 
 logger = logging.get_logger(__name__)
 
 
 @auto_docstring(checkpoint="openai/clip-vit-base-patch32")
 @strict
-class CLIPTextConfig(PreTrainedConfig):
+class CLIPTextConfig(ModelingConfig):
     r"""
     Example:
 
@@ -76,7 +78,7 @@ class CLIPTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="openai/clip-vit-base-patch32")
 @strict
-class CLIPVisionConfig(PreTrainedConfig):
+class CLIPVisionConfig(ModelingConfig):
     r"""
     Example:
 
@@ -121,7 +123,7 @@ class CLIPVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="openai/clip-vit-base-patch32")
 @strict
-class CLIPConfig(PreTrainedConfig):
+class CLIPConfig(ModelingConfig):
     r"""
     text_config (`dict`, *optional*):
         Dictionary of configuration options used to initialize [`CLIPTextConfig`].

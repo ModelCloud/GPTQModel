@@ -177,8 +177,8 @@ class DbrxModel(DbrxPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.rotary_emb = DbrxRotaryEmbedding(config)
-        self.wte = nn.Embedding(config.vocab_size, config.d_model, padding_idx=config.pad_token_id)
-        self.blocks = nn.ModuleList(DbrxBlock(config, i) for i in range(config.n_layers))
+        self.wte = nn.Embedding(config.vocab, config.d_model, padding_idx=config.pad_token_id)
+        self.blocks = nn.ModuleList(DbrxBlock(config, i) for i in range(config.layers_hidden))
         self.norm_f = nn.LayerNorm(config.d_model, bias=False)
         self.gradient_checkpointing = False
         self.post_init()
@@ -208,7 +208,7 @@ class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = DbrxModel(config)
-        self.lm_head = nn.Linear(config.d_model, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.d_model, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -221,7 +221,7 @@ class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
                                   output_router_logits=output_router_logits, **kwargs)
         logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
         loss = None if labels is None else self.loss_function(logits=logits, labels=labels,
-                                                             vocab_size=self.config.vocab_size, **kwargs)
+                                                             vocab_size=self.config.vocab, **kwargs)
         aux_loss = None
         if output_router_logits:
             cfg = self.config.ffn_config

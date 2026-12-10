@@ -774,8 +774,8 @@ class Raon1MiniModel(Raon1MiniPreTrainedModel):
 
     def __init__(self, config: Raon1MiniConfig) -> None:
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([Raon1MiniDecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([Raon1MiniDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = Raon1MiniRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.stream_readout = Raon1MiniStreamReadout()
         self.post_init()
@@ -898,7 +898,7 @@ class Raon1MiniForCausalLM(Raon1MiniPreTrainedModel, GenerationMixin):
     def __init__(self, config: Raon1MiniConfig) -> None:
         super().__init__(config)
         self.model = Raon1MiniModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self) -> nn.Embedding:
@@ -942,7 +942,7 @@ class Raon1MiniForCausalLM(Raon1MiniPreTrainedModel, GenerationMixin):
             loss = self.loss_function(
                 logits=logits,
                 labels=labels,
-                vocab_size=self.config.vocab_size,
+                vocab_size=self.config.vocab,
                 **kwargs,
             )
         return CausalLMOutputWithPast(

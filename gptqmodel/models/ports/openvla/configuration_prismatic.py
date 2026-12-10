@@ -7,6 +7,7 @@ from typing import Dict, List, Optional
 
 from transformers import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.mistral.configuration_mistral import MistralConfig
 from ..native.phi.configuration_phi import PhiConfig
@@ -75,7 +76,7 @@ VALID_LLM_BACKBONES = set(LLM_BACKBONE_TO_HF_PATH)
 _TEXT_CONFIGS = {"llama": LlamaConfig, "mistral": MistralConfig, "phi": PhiConfig}
 
 
-class PrismaticConfig(PreTrainedConfig):
+class PrismaticConfig(ModelingConfig):
     model_type = "prismatic"
     sub_configs = {"text_config": PreTrainedConfig}
 

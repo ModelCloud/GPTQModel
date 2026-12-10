@@ -373,7 +373,7 @@ class PackedVisionEncoder:
 
 class Siglip2Encoder(PackedVisionEncoder, nn.Module):
     """
-    Transformer encoder consisting of `config.num_hidden_layers` self attention layers. Each layer is a
+    Transformer encoder consisting of `config.layers_hidden` self attention layers. Each layer is a
     [`Siglip2EncoderLayer`].
 
     Args:
@@ -383,7 +383,7 @@ class Siglip2Encoder(PackedVisionEncoder, nn.Module):
     def __init__(self, config: Siglip2NavitConfig):
         super().__init__()
         self.config = config
-        self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for _ in range(config.num_hidden_layers)])
+        self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for _ in range(config.layers_hidden)])
 
         self.rotary_pos_emb = VisionRotaryEmbedding(config.hidden_size // config.num_attention_heads // 2)
         self.patch_size = config.patch_size

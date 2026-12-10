@@ -153,7 +153,7 @@ class PackedVisionModel(Qwen2PreTrainedModel):
         self.spatial_merge_size = config.spatial_merge_size
         self.patch_embed = PatchEmbedding(config, width)
         self.rotary_emb = AxialRotaryEmbedding(config)
-        self.blocks = nn.ModuleList(VisionBlock(config, width, self.windowed) for _ in range(config.depth))
+        self.blocks = nn.ModuleList(VisionBlock(config, width, self.windowed) for _ in range(config.layers_hidden))
         self.merger = SpatialMerger(config, width, self.windowed)
         self.post_init()
 

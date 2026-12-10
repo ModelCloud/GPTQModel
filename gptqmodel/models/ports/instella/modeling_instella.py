@@ -227,10 +227,10 @@ class InstellaModel(InstellaPreTrainedModel):
     def __init__(self, config: InstellaConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab_size = config.vocab
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [InstellaDecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [InstellaDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.norm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
@@ -274,7 +274,7 @@ class InstellaModel(InstellaPreTrainedModel):
         )
 
         hidden_states = inputs_embeds
-        for decoder_layer in self.layers[: self.config.num_hidden_layers]:
+        for decoder_layer in self.layers[: self.config.layers_hidden]:
             hidden_states = decoder_layer(
                 hidden_states,
                 attention_mask=causal_mask,
@@ -297,8 +297,8 @@ class InstellaForCausalLM(InstellaPreTrainedModel, GenerationMixin):
     def __init__(self, config: InstellaConfig):
         super().__init__(config)
         self.model = InstellaModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -330,7 +330,7 @@ class InstellaForCausalLM(InstellaPreTrainedModel, GenerationMixin):
 
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
 
         return CausalLMOutputWithPast(
             loss=loss,

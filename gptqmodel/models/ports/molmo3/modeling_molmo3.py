@@ -59,8 +59,8 @@ class Molmo3TextModel(Molmo3PreTrainedModel):
         super().__init__(config)
         if config.qk_norm_type != "qwen3":
             raise ValueError("The released Molmo3 decoder uses per-head Q/K normalization")
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.layers = nn.ModuleList(Qwen3DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
+        self.layers = nn.ModuleList(Qwen3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = Qwen3RotaryEmbedding(config)
         self.norm = Qwen3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
@@ -140,7 +140,7 @@ class Molmo3VisionModel(Molmo3PreTrainedModel):
         super().__init__(config)
         self.positional_embedding = nn.Parameter(torch.zeros(config.num_position_embeddings, config.hidden_size))
         self.patch_embedding = nn.Linear(config.patch_size**2 * config.num_channels, config.hidden_size)
-        self.layers = nn.ModuleList(MolmoVisionBlock(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(MolmoVisionBlock(config) for _ in range(config.layers_hidden))
         self.post_init()
 
     @merge_with_config_defaults
@@ -314,7 +314,7 @@ class Molmo3ForConditionalGeneration(Molmo3PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Molmo3Model(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     @classmethod
@@ -342,7 +342,7 @@ class Molmo3ForConditionalGeneration(Molmo3PreTrainedModel, GenerationMixin):
             **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits, labels, self.config.text_config.vocab_size)
+        loss = None if labels is None else self.loss_function(logits, labels, self.config.text_config.vocab)
         return MolmoGenerationOutput(
             loss=loss, logits=logits, cache=result.cache, attentions=result.attentions, hidden_states=result.hidden_states,
             image_outputs=result.image_outputs, grounding_queries=result.grounding_queries, grounding_ids=result.grounding_ids,

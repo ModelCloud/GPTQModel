@@ -278,10 +278,10 @@ class MobileLLMModel(MobileLLMPreTrainedModel):
     def __init__(self, config: MobileLLMConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab_size = config.vocab
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [MobileLLMDecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [MobileLLMDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.norm = MobileLLMRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
@@ -294,7 +294,7 @@ class MobileLLMModel(MobileLLMPreTrainedModel):
             raise ValueError(
                 f"MobileLLM supports only DynamicCache past_key_values, got {type(past_key_values).__name__}"
             )
-        uses = self.config.num_hidden_layers * _uses_per_layer(self.config)
+        uses = self.config.layers_hidden * _uses_per_layer(self.config)
         layers = past_key_values.layers
         grows_lazily = getattr(past_key_values, "layer_class_to_replicate", None) is not None
         if layers and not grows_lazily and len(layers) != uses:
@@ -350,7 +350,7 @@ class MobileLLMModel(MobileLLMPreTrainedModel):
 
             hidden_states = inputs_embeds
             repeats = _uses_per_layer(self.config)
-            for index, decoder_layer in enumerate(self.layers[: self.config.num_hidden_layers]):
+            for index, decoder_layer in enumerate(self.layers[: self.config.layers_hidden]):
                 for repeat in range(repeats):
                     hidden_states = decoder_layer(
                         hidden_states,
@@ -372,12 +372,12 @@ class MobileLLMForCausalLM(MobileLLMPreTrainedModel, GenerationMixin):
     def __init__(self, config: MobileLLMConfig):
         super().__init__(config)
         self.model = MobileLLMModel(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         if config.share_embedding:
             # Logits use the input embedding matrix; there is no head module to tie.
             self._tied_weights_keys = {}
         else:
-            self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+            self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @classmethod
@@ -430,7 +430,7 @@ class MobileLLMForCausalLM(MobileLLMPreTrainedModel, GenerationMixin):
             logits = self._logits(hidden_states)
             loss = None
             if labels is not None:
-                loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+                loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
 
         return CausalLMOutputWithPast(
             loss=loss,

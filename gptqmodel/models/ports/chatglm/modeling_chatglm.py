@@ -51,7 +51,7 @@ class Embedding(nn.Module):
     def __init__(self, config, device=None):
         super().__init__()
         self.word_embeddings = nn.Embedding(
-            config.padded_vocab_size, config.hidden_size, device=device, dtype=config.dtype
+            config.vocab, config.hidden_size, device=device, dtype=config.dtype
         )
         self.batch_first = config.rope_ratio is not None
         self.fp32_residual_connection = config.fp32_residual_connection
@@ -72,7 +72,7 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
         self.batch_first = config.rope_ratio is not None
         implementation = core_glm4 if self.batch_first else core
         self.embedding = Embedding(config, device=device)
-        self.num_layers = config.num_layers
+        self.num_layers = config.layers_hidden
         self.seq_length = config.seq_length
         rope_kwargs = {"rope_ratio": config.rope_ratio} if self.batch_first else {}
         self.rotary_pos_emb = implementation.RotaryEmbedding(
@@ -82,7 +82,7 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
         self.encoder = implementation.GLMTransformer(config, device=device)
         self.gradient_checkpointing = False
         self.output_layer = nn.Linear(
-            config.hidden_size, config.padded_vocab_size, bias=False, device=device, dtype=config.dtype
+            config.hidden_size, config.vocab, bias=False, device=device, dtype=config.dtype
         )
         self.pre_seq_len = config.pre_seq_len
         if self.pre_seq_len is not None:

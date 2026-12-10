@@ -19,6 +19,7 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring, logging
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 
@@ -27,7 +28,7 @@ logger = logging.get_logger(__name__)
 
 @auto_docstring(checkpoint="meta-llama/Llama-3.2-11B-Vision")
 @strict
-class MllamaVisionConfig(PreTrainedConfig):
+class MllamaVisionConfig(ModelingConfig):
     r"""
     num_global_layers (`int`, *optional*, defaults to 8):
         Number of global layers in the Transformer encoder. Vision model has a second transformer encoder, called global.
@@ -101,7 +102,7 @@ class MllamaVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="meta-llama/Llama-3.2-11B-Vision")
 @strict
-class MllamaTextConfig(InferredHeadDim, PreTrainedConfig):
+class MllamaTextConfig(InferredHeadDim, ModelingConfig):
     r"""
     cross_attention_layers (`list[int]`, *optional*):
         Indices of the cross attention layers. If not specified, will default to [3, 8, 13, 18, 23, 28, 33, 38].
@@ -153,7 +154,7 @@ class MllamaTextConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="meta-llama/Llama-3.2-11B-Vision")
 @strict
-class MllamaConfig(PreTrainedConfig):
+class MllamaConfig(ModelingConfig):
     r"""
     Example:
 

@@ -158,11 +158,11 @@ class Gemma2Model(Gemma2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_tokens = Gemma2TextScaledWordEmbedding(
             self.vocab_size, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
         )
-        self.layers = nn.ModuleList(Gemma2DecoderLayer(config, index) for index in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Gemma2DecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Gemma2RotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -180,7 +180,7 @@ class Gemma2ForCausalLM(Gemma2PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Gemma2Model(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
 

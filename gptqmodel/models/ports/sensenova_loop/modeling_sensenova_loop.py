@@ -260,12 +260,12 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
     def __init__(self, config, loop_plan, mhc=None):
         Qwen3_5PreTrainedModel.__init__(self, config)
         mhc_range = range(mhc["start"], mhc["end"]) if mhc is not None else range(0)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(
             [
                 SenseNovaLoopMHCDecoderLayer(config, index, mhc) if index in mhc_range
                 else Qwen3_5DecoderLayer(config, index)
-                for index in range(config.num_hidden_layers)
+                for index in range(config.layers_hidden)
             ]
         )
         self.norm = Qwen3_5RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -274,7 +274,7 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
         self.loop_plan = tuple(loop_plan)
         # Cache layout in execution order; the physical layer config is untouched.
         cache_config = copy.deepcopy(config)
-        cache_config.num_hidden_layers = len(self.loop_plan)
+        cache_config.layers_hidden = len(self.loop_plan)
         cache_config.layer_types = [config.layer_types[index] for index in self.loop_plan]
         self._loop_cache_config = cache_config
         self.post_init()
@@ -382,7 +382,7 @@ class SenseNovaLoopForConditionalGeneration(Qwen3_5ForConditionalGeneration):
     def __init__(self, config):
         Qwen3_5PreTrainedModel.__init__(self, config)
         self.model = SenseNovaLoopModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     _init_weights = torch.no_grad()(_init_sensenova_weights)

@@ -181,9 +181,9 @@ class CohereModel(CoherePreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList(self.decoder_class(config, index) for index in range(config.num_hidden_layers))
+        self.vocab_size = config.vocab
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.layers = nn.ModuleList(self.decoder_class(config, index) for index in range(config.layers_hidden))
         self.norm = self.make_norm(config)
         self.rotary_emb = self.rotary_class(config)
         self.gradient_checkpointing = False
@@ -239,9 +239,9 @@ class CohereForCausalLM(CoherePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.decoder_model_class(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.logit_scale = config.logit_scale
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple

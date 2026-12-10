@@ -130,8 +130,8 @@ class DoryPreTrainedModel(PreTrainedModel):
 class DoryModel(DoryPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(DoryDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(DoryDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = LayerRotaryEmbedding(config)
         self.norm = DoryL2Norm()
         self.post_init()
@@ -139,7 +139,7 @@ class DoryModel(DoryPreTrainedModel):
     def new_cache(self):
         layout = copy.copy(self.config)
         layout.layer_types = [self.config.layer_types[i] for i, _, write in self.config.layer_visits() if write]
-        layout.num_hidden_layers = len(layout.layer_types)
+        layout.layers_hidden = len(layout.layer_types)
         return DynamicCache(config=layout)
 
     @merge_with_config_defaults
@@ -175,8 +175,8 @@ class DoryModel(DoryPreTrainedModel):
 
 class DoryLMHead(nn.Linear):
     def __init__(self, config):
-        super().__init__(config.hidden_size, config.vocab_size, bias=False)
-        self.logit_scale = nn.Parameter(torch.full((config.vocab_size,), config.initializer_range))
+        super().__init__(config.hidden_size, config.vocab, bias=False)
+        self.logit_scale = nn.Parameter(torch.full((config.vocab,), config.initializer_range))
         self.initial_scale = config.initializer_range
 
     def forward(self, x):

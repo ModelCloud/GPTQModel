@@ -181,8 +181,8 @@ class FalconMambaPreTrainedModel(NativePreTrainedModel):
 class FalconMambaModel(FalconMambaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.layers = nn.ModuleList(FalconMambaBlock(config, i) for i in range(config.num_hidden_layers))
+        self.embeddings = nn.Embedding(config.vocab, config.hidden_size)
+        self.layers = nn.ModuleList(FalconMambaBlock(config, i) for i in range(config.layers_hidden))
         self.norm_f = FalconMambaRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
@@ -213,7 +213,7 @@ class FalconMambaForCausalLM(FalconMambaPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.backbone = FalconMambaModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -262,7 +262,7 @@ class FalconMambaForCausalLM(FalconMambaPreTrainedModel, GenerationMixin):
         loss = (
             None
             if labels is None
-            else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            else self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         )
         return FalconMambaCausalLMOutput(
             loss=loss, logits=logits, cache=result.cache, hidden_states=result.hidden_states

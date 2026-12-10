@@ -189,7 +189,7 @@ class HunYuanVLVisionTransformer(HunYuanVLPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = HunYuanVLVisionPatchEmbed(config)
-        self.layers = nn.ModuleList(HunYuanVLVisionBlock(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(HunYuanVLVisionBlock(config) for _ in range(config.layers_hidden))
         self.patch_merger = HunYuanVLVisionPatchMerger(config)
         self.post_init()
 

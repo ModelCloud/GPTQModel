@@ -5,11 +5,12 @@
 
 from copy import deepcopy
 
-from transformers import PreTrainedConfig
 from transformers.configuration_utils import SubConfigSpec
 
+from ..configuration import ModelingConfig
 
-class DbrxAttentionConfig(PreTrainedConfig):
+
+class DbrxAttentionConfig(ModelingConfig):
     base_config_key = "attn_config"
 
     def __init__(self, attn_pdrop=0.0, clip_qkv=None, kv_n_heads=1, rope_theta=10000.0, **kwargs):
@@ -20,7 +21,7 @@ class DbrxAttentionConfig(PreTrainedConfig):
         self.rope_theta = rope_theta
 
 
-class DbrxFFNConfig(PreTrainedConfig):
+class DbrxFFNConfig(ModelingConfig):
     base_config_key = "ffn_config"
 
     def __init__(
@@ -39,7 +40,7 @@ class DbrxFFNConfig(PreTrainedConfig):
         self.uniform_expert_assignment = uniform_expert_assignment
 
 
-class DbrxConfig(PreTrainedConfig):
+class DbrxConfig(ModelingConfig):
     model_type = "dbrx_converted"
     sub_configs_defaults = {
         "attn_config": SubConfigSpec(config_class=DbrxAttentionConfig),

@@ -18,6 +18,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import InferredHeadDim
 from ..mlp_schedule import DensePrefixMLPConfig
@@ -25,7 +26,7 @@ from ..mlp_schedule import DensePrefixMLPConfig
 
 @auto_docstring(checkpoint="zai-org/GLM-4.5V")
 @strict
-class Glm4vMoeTextConfig(DensePrefixMLPConfig, InferredHeadDim, PreTrainedConfig):
+class Glm4vMoeTextConfig(DensePrefixMLPConfig, InferredHeadDim, ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.
@@ -121,7 +122,7 @@ class Glm4vMoeTextConfig(DensePrefixMLPConfig, InferredHeadDim, PreTrainedConfig
 
 @auto_docstring(checkpoint="zai-org/GLM-4.1V-9B-Thinking")
 @strict
-class Glm4vMoeVisionConfig(AxialVisionConfig, PreTrainedConfig):
+class Glm4vMoeVisionConfig(AxialVisionConfig, ModelingConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 4096):
         The output hidden size of the vision model.
@@ -166,7 +167,7 @@ class Glm4vMoeVisionConfig(AxialVisionConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="zai-org/GLM-4.5V")
 @strict
-class Glm4vMoeConfig(PreTrainedConfig):
+class Glm4vMoeConfig(ModelingConfig):
     r"""
     image_start_token_id (`int`, *optional*, defaults to 151339):
         The image start token index to encode the start of image.

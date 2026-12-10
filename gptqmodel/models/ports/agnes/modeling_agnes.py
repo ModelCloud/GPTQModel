@@ -504,7 +504,7 @@ class AgnesVisionModel(AgnesPreTrainedModel):
         self.pos_embed = nn.Embedding(config.num_position_embeddings, config.hidden_size)
         self.num_grid_per_side = int(config.num_position_embeddings**0.5)
         self.rotary_pos_emb = AgnesVisionRotary((config.hidden_size // config.num_heads) // 2)
-        self.blocks = nn.ModuleList([AgnesVisionBlock(config) for _ in range(config.depth)])
+        self.blocks = nn.ModuleList([AgnesVisionBlock(config) for _ in range(config.layers_hidden)])
         self.merger = AgnesVisionMerger(config=config, use_postshuffle_norm=False)
         self.gradient_checkpointing = False
         self.post_init()
@@ -603,8 +603,8 @@ class AgnesTextModel(AgnesPreTrainedModel):
 
     def __init__(self, config: AgnesTextConfig):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([AgnesDecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([AgnesDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = AgnesRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = AgnesRotaryEmbedding(config=config)
         self.gradient_checkpointing = False
@@ -676,7 +676,7 @@ class AgnesTextModel(AgnesPreTrainedModel):
             # A failed layer can have partially advanced recurrent/KV states.
             # Keep the cache invalid until reset rather than silently reusing it.
             cache._in_forward = True
-        for i, layer in enumerate(self.layers[: self.config.num_hidden_layers]):
+        for i, layer in enumerate(self.layers[: self.config.layers_hidden]):
             mask = delta_mask if self.config.layer_types[i] == LAYER_DELTA else global_mask
             h = layer(
                 h, position_embeddings=rope, attention_mask=mask, position_ids=text_positions,
@@ -983,8 +983,8 @@ class AgnesForCausalLM(AgnesPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = AgnesTextModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -1014,7 +1014,7 @@ class AgnesForCausalLM(AgnesPreTrainedModel, GenerationMixin):
         logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         result = CausalLMOutputWithPast(
             loss=loss, logits=logits, past_key_values=out.past_key_values,
             hidden_states=out.hidden_states, attentions=out.attentions,
@@ -1033,7 +1033,7 @@ class AgnesForConditionalGeneration(AgnesPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = AgnesModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     @auto_docstring
@@ -1102,7 +1102,7 @@ class AgnesForConditionalGeneration(AgnesPreTrainedModel, GenerationMixin):
         logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab)
         result = AgnesCausalLMOutput(
             loss=loss, logits=logits, past_key_values=out.past_key_values,
             hidden_states=out.hidden_states, attentions=out.attentions, rope_deltas=out.rope_deltas,

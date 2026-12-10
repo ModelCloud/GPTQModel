@@ -392,10 +392,10 @@ class LLaDA2MoeModel(LLaDA2MoePreTrainedModel):
         config.validate_local_architecture()
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.word_embeddings = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab_size = config.vocab
+        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [LLaDA2MoeDecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [LLaDA2MoeDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.norm = LLaDA2MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = LLaDA2MoeRotaryEmbedding(config=config)
@@ -464,8 +464,8 @@ class LLaDA2MoeModelLM(LLaDA2MoePreTrainedModel, LLaDA2Generation, GenerationMix
             config.llada_version = llada_version
         super().__init__(config)
         self.model = LLaDA2MoeModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -512,7 +512,7 @@ class LLaDA2MoeModelLM(LLaDA2MoePreTrainedModel, LLaDA2Generation, GenerationMix
         loss = None
         if labels is not None:
             # Masked-diffusion objective: labels align with positions (no next-token shift).
-            loss = CrossEntropyLoss()(logits.view(-1, self.config.vocab_size), labels.view(-1).to(logits.device))
+            loss = CrossEntropyLoss()(logits.view(-1, self.config.vocab), labels.view(-1).to(logits.device))
         return MoeCausalLMOutputWithPast(
             loss=loss,
             logits=logits,

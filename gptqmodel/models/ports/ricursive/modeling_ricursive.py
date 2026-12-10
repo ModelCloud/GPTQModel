@@ -306,9 +306,9 @@ class RicursivePreTrainedModel(PreTrainedModel):
 class RicursiveModel(RicursivePreTrainedModel):
     def __init__(self, config: RicursiveConfig):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
         self.layers = nn.ModuleList(
-            [RicursiveDecoderLayer(config, i) for i in range(config.num_hidden_layers)]
+            [RicursiveDecoderLayer(config, i) for i in range(config.layers_hidden)]
         )
         self.norm = RicursiveRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
@@ -393,7 +393,7 @@ class RicursiveForCausalLM(RicursivePreTrainedModel, GenerationMixin):
     def __init__(self, config: RicursiveConfig):
         super().__init__(config)
         self.model = RicursiveModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):

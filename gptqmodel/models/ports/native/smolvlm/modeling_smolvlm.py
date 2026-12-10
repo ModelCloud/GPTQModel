@@ -58,7 +58,7 @@ class SmolVLMEncoderLayer(Idefics2EncoderLayer):
 class SmolVLMEncoder(Idefics2Encoder):
     def __init__(self,config):
         nn.Module.__init__(self)
-        self.layers=nn.ModuleList(SmolVLMEncoderLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers=nn.ModuleList(SmolVLMEncoderLayer(config) for _ in range(config.layers_hidden))
 
 
 class SmolVLMVisionTransformer(Idefics2VisionTransformer):

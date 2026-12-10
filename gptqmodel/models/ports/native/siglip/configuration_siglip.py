@@ -20,13 +20,15 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring, logging
 
+from ...configuration import ModelingConfig
+
 
 logger = logging.get_logger(__name__)
 
 
 @auto_docstring(checkpoint="google/siglip-base-patch16-224")
 @strict
-class SiglipTextConfig(PreTrainedConfig):
+class SiglipTextConfig(ModelingConfig):
     r"""
     Example:
 
@@ -69,7 +71,7 @@ class SiglipTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/siglip-base-patch16-224")
 @strict
-class SiglipVisionConfig(PreTrainedConfig):
+class SiglipVisionConfig(ModelingConfig):
     r"""
     vision_use_head ('bool', *optional*):
         Whether to use a vision head module or not.
@@ -107,7 +109,7 @@ class SiglipVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/siglip-base-patch16-224")
 @strict
-class SiglipConfig(PreTrainedConfig):
+class SiglipConfig(ModelingConfig):
     r"""
     Example:
 

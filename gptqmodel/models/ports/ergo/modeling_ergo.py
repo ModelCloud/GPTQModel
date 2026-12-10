@@ -216,8 +216,8 @@ class ErgoPreTrainedModel(PreTrainedModel):
 class ErgoModel(ErgoPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id, dtype=torch.float32)
-        self.layers = nn.ModuleList(ErgoDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id, dtype=torch.float32)
+        self.layers = nn.ModuleList(ErgoDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = ErgoRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LayerRotaryEmbedding(config)
         self.post_init()
@@ -267,7 +267,7 @@ class ErgoForCausalLM(ErgoPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = ErgoModel(config)
-        self.lm_head = ErgoOutputProjection(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = ErgoOutputProjection(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -277,7 +277,7 @@ class ErgoForCausalLM(ErgoPreTrainedModel, GenerationMixin):
                               cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
         select = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(features.last_hidden_state[:, select])
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs) if labels is not None else None
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs) if labels is not None else None
         return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=features.cache,
                                          hidden_states=features.hidden_states, attentions=features.attentions,
                                          router_logits=features.router_logits)
