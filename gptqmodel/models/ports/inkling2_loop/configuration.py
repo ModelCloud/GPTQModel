@@ -17,6 +17,7 @@ import json
 import os
 from typing import Optional
 
+from gptqmodel_torch.inkling2_loop_config import InklingLoopConfig
 from gptqmodel_torch.inkling_sliding import Inkling2LoopSlidingAttentionConfig
 from gptqmodel_torch.inkling_vocabulary import Inkling2VocabularyConfig
 
@@ -85,7 +86,8 @@ class Inkling2LoopTextConfig(GroupedConfigMixin, ModelingConfig):
 
     VocabularyConfig = Inkling2VocabularyConfig
     SlidingAttentionConfig = Inkling2LoopSlidingAttentionConfig
-    config_groups = {"vocabulary": VocabularyConfig, "sliding_attention": SlidingAttentionConfig}
+    LoopConfig = InklingLoopConfig
+    config_groups = {"vocabulary": VocabularyConfig, "sliding_attention": SlidingAttentionConfig, "loop": LoopConfig}
 
     model_type = "inkling2_loop_text"
 
@@ -178,17 +180,7 @@ class Inkling2LoopTextConfig(GroupedConfigMixin, ModelingConfig):
 
         super().__post_init__(**kwargs)
 
-        if self.loop_num_passes < 1:
-            raise ValueError(f"`loop_num_passes` ({self.loop_num_passes}) must be at least 1")
-        if self.loop_layer_index_start <= 0 and (self.loop_layer_index_end != 0 or self.loop_num_passes != 1):
-            raise ValueError("`loop_layer_index_start` must be greater than 0")
-        for name in ("loop_layer_index_start", "loop_layer_index_end"):
-            value = getattr(self, name)
-            if value % self.n_layers_per_attn_res_block:
-                raise ValueError(
-                    f"`{name}` ({value}) must be a multiple of `n_layers_per_attn_res_block` "
-                    f"({self.n_layers_per_attn_res_block})"
-                )
+        self.LoopConfig.from_config(vars(self), "loop").validate(self.layers_hidden, self.n_layers_per_attn_res_block)
         if len(self.layer_types) != self.num_hidden_layers:
             raise ValueError(
                 f"`layer_types` has {len(self.layer_types)} entries for "
@@ -199,14 +191,13 @@ class Inkling2LoopTextConfig(GroupedConfigMixin, ModelingConfig):
     def total_num_hidden_layers(self) -> int:
         """Decoder layers visited per forward pass, looped layers counted once per pass."""
 
-        looped = self.loop_layer_index_end - self.loop_layer_index_start
-        return self.num_hidden_layers + (self.loop_num_passes - 1) * looped
+        return self.layers_hidden + (self.loop.passes - 1) * self.loop.length
 
     def is_sliding_layer(self, layer_idx: int) -> bool:
         return self.layer_types[layer_idx] == "hybrid_sliding"
 
     def is_loop_layer(self, layer_idx: int) -> bool:
-        return self.loop_layer_index_start <= layer_idx < self.loop_layer_index_end
+        return self.loop.contains(layer_idx)
 
     def experts_format(self, layer_idx: int) -> Optional[str]:
         formats = self.experts_formats

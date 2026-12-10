@@ -9,6 +9,7 @@ from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
 from .gemma3n_altup_config import AltUpConfig
 from .gemma_ple_config import GemmaPleConfig
+from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
 from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
 from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
 from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
@@ -159,6 +160,9 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     delta_family = QWEN4_TEXT_TYPES.get(family, family) if "text_config" not in result else family
     if delta_family in _DELTA_NET_FAMILIES:
         _DELTA_NET_FAMILIES[delta_family].translate(result, "delta_net", checkpoint=checkpoint, source=source)
+    if family in ("inkling2_text", "inkling2_loop_text"):
+        loop_type = InklingLoopConfig if family == "inkling2_loop_text" else SinglePassConfig
+        loop_type.translate(result, "loop", checkpoint=checkpoint, source=source)
     if family in INKLING_VOCABULARIES:
         _move(result, "vocab", "vocab_size")
         if source is not None and "vocab" in source:
