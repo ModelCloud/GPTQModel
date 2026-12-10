@@ -153,7 +153,8 @@ class TorchPLELayer(nn.Module):
         return branch + nn.functional.silu(self.conv1d(conv)).transpose(1, 2)
 
 
-def normalize_ple_index(index, layer_ids, model, *, backbone="model", split_parts):
+def normalize_ple_index(index, ple, model, *, backbone="model"):
+    layer_ids = ple.layer_ids
     if not layer_ids:
         return index
     refs = dict(index.refs)
@@ -187,7 +188,7 @@ def normalize_ple_index(index, layer_ids, model, *, backbone="model", split_part
         if shards:
             if name in refs or sorted(shards) != list(range(len(shards))):
                 raise ValueError(f"Conflicting or nonconsecutive Qwen4 PLE shards for {name}")
-            if len(shards) != split_parts:
+            if len(shards) != ple.split_parts:
                 raise ValueError(f"Incomplete Qwen4 PLE shards for {name}")
             parts = tuple(shards[i] for i in range(len(shards)))
         elif name in refs and (

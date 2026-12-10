@@ -325,6 +325,7 @@ def test_large_canonical_ple_table_loads_by_rows(tmp_path, device):
     from datashoal.torch_ranges import CheckpointIndex
 
     from gptqmodel_torch.qwen4_ple import normalize_ple_index
+    from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
 
     prefix = "model.language_model"
     key = prefix + ".layers.0.ple.ple_embedding.ngram_embedding.weight"
@@ -333,7 +334,7 @@ def test_large_canonical_ple_table_loads_by_rows(tmp_path, device):
     SafeTensors.save(file, {key: table})
     index = CheckpointIndex([str(file)], limits=replace(TensorLimits(), max_materialized_bytes=96))
     shell = SimpleNamespace(get_submodule=lambda name: SimpleNamespace(weight=torch.empty_like(table, device="meta")))
-    index = normalize_ple_index(index, [1], shell, backbone=prefix, split_parts=2)
+    index = normalize_ple_index(index, Qwen4PLEConfig(layer_ids=[1], split_parts=2), shell, backbone=prefix)
     [(ref, result)] = index.load(
         granularity="tensor", zero_copy=False, assembly_device=device, assembly_dtype=torch.bfloat16
     )

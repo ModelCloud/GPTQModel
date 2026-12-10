@@ -380,10 +380,9 @@ class StandaloneQwen4VLMoe(StandaloneQwen4VL):
     def normalize_checkpoint_index(self, index):
         return normalize_ple_index(
             super().normalize_checkpoint_index(index),
-            self.text_config["ple"].layer_ids,
+            self.text_config["ple"],
             self,
             backbone="model.language_model",
-            split_parts=self.text_config["ple"].split_parts,
         )
 
 
