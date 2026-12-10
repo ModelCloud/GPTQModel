@@ -48,11 +48,14 @@ def softcap_logits(logits, cap):
     return logits if cap is None else (logits / cap).tanh() * cap
 
 
+def inverse_rms(values, eps):
+    return torch.rsqrt(values.square().mean(dim=-1, keepdim=True) + eps)
+
+
 def rms_norm(x, eps):
     """Normalize the last dimension in float32 and restore the input dtype."""
     values = x.float()
-    inverse_rms = torch.rsqrt(values.square().mean(dim=-1, keepdim=True) + eps)
-    return (values * inverse_rms).to(x.dtype)
+    return (values * inverse_rms(values, eps)).to(x.dtype)
 
 
 def rms_norm_with_float32_gain(x, weight, eps):

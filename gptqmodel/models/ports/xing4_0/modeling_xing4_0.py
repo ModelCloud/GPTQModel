@@ -24,7 +24,7 @@ from transformers.utils.generic import is_flash_attention_requested, maybe_autoc
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_split_rotary
-from gptqmodel_torch.nn import rms_norm, rms_norm_with_float32_gain
+from gptqmodel_torch.nn import inverse_rms, rms_norm_with_float32_gain
 
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3MLP,
@@ -57,7 +57,8 @@ class Xing4_0UnweightedRMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return rms_norm(x, self.eps)
+        # Separate casts preserve the two low-precision gradient contributions.
+        return (x.float() * inverse_rms(x.float(), self.eps)).to(x.dtype)
 
 
 class Xing4_0RotaryEmbedding(nn.Module):
