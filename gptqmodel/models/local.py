@@ -42,7 +42,7 @@ def _checkpoint_keys(model_id_or_path) -> list[str]:
         return []
     keys: list[str] = []
     for file in sorted(path.glob("*.safetensors")):
-        from safetensors import safe_open
+        from gptqmodel.weight_loader import safe_open
 
         with safe_open(file, framework="pt") as handle:
             keys.extend(handle.keys())
