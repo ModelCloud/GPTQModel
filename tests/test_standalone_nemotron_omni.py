@@ -10,7 +10,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
-from tests.test_nemotron_omni_local_port import legacy_state, tiny_model
+from tests.test_nemotron_omni_local_port import legacy_state, tiny_config, tiny_model
 from tests.test_standalone_beam import unpack_weights
 
 
@@ -37,31 +37,12 @@ def _samples(device):
     }
 
 
-@pytest.mark.parametrize(("checkpoint_format", "ps_version", "pruning"), [
-    ("gemm", "v2", 0.7), ("gptq_v2", "v2", 0.7), ("gptq_v2", "v1", 0.0),
-])
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="requires CUDA",
-))])
-@torch.inference_mode()
-@eager_torch_ssm_kernels()
-def test_nemotron_omni_packed_image_video_and_private_dispatch(
-    tmp_path, monkeypatch, checkpoint_format, ps_version, pruning, device,
-):
-    reference = tiny_model(audio=False, legacy_radio_layout=True, ps_version=ps_version, video_pruning_rate=pruning)
-    router = reference.language_model.model.layers[-1].mixer.gate
-    router.e_score_correction_bias.copy_(torch.tensor([0.12, -0.3, 0.075, -0.06]))
+def _pack_omni(tmp_path, reference, weights, checkpoint_format, *, config_overrides=None):
     source = tmp_path / "source"
     source.mkdir()
     cfg = reference.config.to_dict() | {"architectures": ["NemotronH_Nano_Omni_Reasoning_V3"]}
+    cfg.update(config_overrides or {})
     (source / "config.json").write_text(json.dumps(cfg))
-    weights = legacy_state(reference)
-    for key, shape in (
-        ("vision_model.radio_model.input_conditioner.norm_mean", (3, 1, 1)),
-        ("sound_encoder.encoder.feature_extractor.featurizer.window", (400,)),
-        ("sound_projection.norm.weight", (16,)),
-    ):
-        weights[key] = torch.linspace(-0.1, 0.4, torch.Size(shape).numel()).reshape(shape)
     SafeTensors.save(source / "model.safetensors", weights)
     packed = quantize_checkpoint(source, tmp_path / "packed", checkpoint_format=checkpoint_format, group_size=16)
     stored = dict(checkpoint_tensors(packed))
@@ -80,6 +61,34 @@ def test_nemotron_omni_packed_image_video_and_private_dispatch(
             bank, projection = name.rsplit(".", 1)
             native[key] = torch.stack([dense[f"{bank}.{i}.{projection}.weight"] for i in range(len(original))])
     reference.load_state_dict(native)
+    return packed
+
+
+@pytest.mark.parametrize(("checkpoint_format", "ps_version", "pruning"), [
+    ("gemm", "v2", 0.7), ("gptq_v2", "v2", 0.7), ("gptq_v2", "v1", 0.0),
+])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+@torch.inference_mode()
+@eager_torch_ssm_kernels()
+def test_nemotron_omni_packed_image_video_and_private_dispatch(
+    tmp_path, monkeypatch, checkpoint_format, ps_version, pruning, device,
+):
+    reference = tiny_model(audio=False, legacy_radio_layout=True, ps_version=ps_version, video_pruning_rate=pruning)
+    router = reference.language_model.model.layers[-1].mixer.gate
+    router.e_score_correction_bias.copy_(torch.tensor([0.12, -0.3, 0.075, -0.06]))
+    weights = legacy_state(reference)
+    for key, shape in (
+        ("vision_model.radio_model.input_conditioner.norm_mean", (3, 1, 1)),
+        ("sound_encoder.encoder.feature_extractor.featurizer.window", (400,)),
+        ("sound_projection.norm.weight", (16,)),
+    ):
+        weights[key] = torch.linspace(-0.1, 0.4, torch.Size(shape).numel()).reshape(shape)
+    packed = _pack_omni(
+        tmp_path, reference, weights, checkpoint_format,
+        config_overrides={"sound_config": tiny_config().audio_config.to_dict()},
+    )
     reference.to(device)
     model = load_checkpoint(packed, device=device, dtype=torch.float32)
     rows = _samples(device)

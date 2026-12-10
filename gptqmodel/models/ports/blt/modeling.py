@@ -9,13 +9,13 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
+from gptqmodel_torch.attention import normalize_empty_attention_queries
 from gptqmodel_torch.blt_ops import (
     additive_mask as _additive,
 )
 from gptqmodel_torch.blt_ops import (
     byte_embeddings,
     entropy_patches,
-    normalize_empty_attention_queries,
     patch_lengths_from_entropies,
 )
 from gptqmodel_torch.blt_ops import (

@@ -104,7 +104,25 @@ flowchart LR
 
 Pass the prepared tensors directly to the model with `input_ids` or submit them as `processor_inputs` to `model.continuous_dispatch()`. Video pruning removes the corresponding placeholders before prefill. Each prepared-media request retains private cache pages and recurrent state, including when two videos have identical prompt IDs. Text-only prompts can reuse prefixes through the bounded radix index. NVIDIA CUDA BF16 can reuse identical complete text prompts to preserve projection shapes.
 
-Raw image and video preprocessing, audio inputs, ModelOpt FP8 and NVFP4 sources, and activation-calibrated quantization remain open for this route.
+### Prepared mel audio
+
+Supply `input_features` as `[clips, frames, 128]` floating-point log-mel frames. Set `input_features_mask` to a binary right-padding mask of shape `[clips, frames]` for clips with different lengths. The published audio placeholder is token ID 27. Use one placeholder for each projected audio feature. The processor budgets one terminal frame before the eightfold subsampling and caps the count at the encoded clip length. An unmasked equal-length batch uses every encoded audio frame.
+
+The BF16 checkpoint's Parakeet tower and audio projector stay in floating point through AWQ GEMM and GPTQ v2 conversion. Audio may share a prompt with prepared images or a prepared video. Use the same fields in `processor_inputs` for continuous dispatch. Audio requests have private prefill state. Archives with only the previously supported vision weights continue to load.
+
+```mermaid
+flowchart LR
+    A[Prepared frames and clip mask] --> B["_Subsampling"]
+    B --> C["ParakeetEncoder Conformer layers"]
+    C --> D["_MediaProjector"]
+    D --> E{"Audio placeholder counts match"}
+    E -->|Yes| F["Prefill with private media state"]
+    E -->|No| X["Raise ValueError"]
+    classDef rejected stroke:#b42318,color:#b42318
+    class X rejected
+```
+
+Raw PCM processing, raw image and video preprocessing, ModelOpt FP8 and NVFP4 sources, and activation-calibrated quantization remain open for this route.
 
 ## Nemotron-Labs Diffusion text
 

@@ -6,13 +6,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention import repeat_kv
+from .attention import normalize_empty_attention_queries, repeat_kv
 from .blt_ops import (
     additive_mask,
     byte_embeddings,
     causal_mask,
     entropy_patches,
-    normalize_empty_attention_queries,
     patch_ids,
     patch_lengths_from_entropies,
     patch_membership,
