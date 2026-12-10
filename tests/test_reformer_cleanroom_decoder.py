@@ -32,3 +32,22 @@ def test_chunked_autoregressive_reformer_checkpoint(tmp_path, positional):
         actual = model(ids[:, 2:3], past_buckets_states=prefix.past_buckets_states)
         torch.testing.assert_close(actual.logits, ref(ids[:, :3]).logits[:, -1:])
         assert model.generate(ids[:1], max_new_tokens=2).shape == (1, 11)
+
+
+def test_reformer_hash_config_preserves_checkpoint_counts():
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+    from gptqmodel_torch.reformer_config import LshHashConfig
+
+    source = {"model_type": "reformer", "num_hashes": 3, "num_buckets": [4, 8], "hash_seed": 77}
+    group = LshHashConfig(rounds=3, buckets=[4, 8], seed=77)
+    runtime = model_dimensions(source)
+    assert runtime["lsh_hash"] == group
+    assert not {"num_hashes", "hashes", "num_buckets", "buckets", "hash_seed"} & runtime.keys()
+    assert checkpoint_dimensions(runtime, source=source) == source
+    assert model_dimensions({"model_type": "reformer", "hashes": 3, "buckets": [4, 8], "hash_seed": 77}) == runtime
+    assert model_dimensions({"model_type": "reformer", "lsh_hash": group}) == runtime
+    typed = ReformerConfig(lsh_hash=group)
+    assert typed.lsh_hash == group
+    assert {key: typed.to_dict()[key] for key in source} == source
+    with pytest.raises(ValueError, match="positive even"):
+        ReformerConfig(lsh_hash={"buckets": 3})

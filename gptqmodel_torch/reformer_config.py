@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Reformer position tables and attention chunks."""
+"""Reformer position tables, attention chunks and locality-sensitive hashing."""
 
 import math
 from dataclasses import dataclass
@@ -60,6 +60,26 @@ class LshChunkConfig(ChunkConfig):
     wire_fields = {key.replace("local_", "lsh_", 1): field for key, field in LocalChunkConfig.wire_fields.items()}
 
 
+@dataclass
+class LshHashConfig(FlatConfigGroup):
+    rounds: int = 1
+    buckets: int | tuple[int, ...] | list[int] | None = None
+    seed: int | None = None
+
+    wire_fields = {"num_hashes": "rounds", "num_buckets": "buckets", "hash_seed": "seed"}
+
+    def __post_init__(self):
+        if type(self.rounds) is not int or self.rounds < 1:
+            raise ValueError("Reformer hash rounds must be a positive integer")
+        if self.seed is not None and (type(self.seed) is not int or not -(1 << 63) <= self.seed < 1 << 64):
+            raise ValueError("Invalid Reformer hash_seed")
+        if self.buckets is not None:
+            factors = self.buckets if isinstance(self.buckets, (tuple, list)) else (self.buckets,)
+            if not factors or any(type(n) is not int or n < 2 or n % 2 for n in factors):
+                raise ValueError("Reformer num_buckets requires positive even factors")
+
+
 REFORMER_CONFIG_GROUPS = {
     "axial_position": AxialPositionConfig, "local_chunks": LocalChunkConfig, "lsh_chunks": LshChunkConfig,
+    "lsh_hash": LshHashConfig,
 }
