@@ -24,7 +24,7 @@ from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/sup
 from transformers.initialization import no_init_weights
 from transformers.utils import cached_file
 
-from gptqmodel_torch.checkpoint_metadata import local_model_config
+from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
 from ..utils.logger import setup_logger
 from ..utils.security import RemoteCodeSecurityError, require_remote_code_permission, safety_checks_bypassed
@@ -636,8 +636,8 @@ def _validate_selected_gguf(model_id_or_path, kwargs):
 
 
 def _model_config_payload(model_id_or_path, **kwargs):
-    """Read standard local metadata without constructing a framework config."""
-    payload = local_model_config(model_id_or_path, **kwargs)
+    """Read standard checkpoint metadata without constructing a framework config."""
+    payload = read_model_config_metadata(model_id_or_path, **kwargs)
     if payload is not None:
         return payload
     payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)

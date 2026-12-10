@@ -235,9 +235,26 @@ def test_local_config_and_loader_win_over_auto_map_even_with_bypass(tmp_path, mo
     del model
 
 
-def test_config_selection_uses_subfolder_for_policy_and_dispatch(tmp_path, monkeypatch):
-    root = tmp_path / "repo"
-    root.mkdir()
+@pytest.mark.parametrize("source_kind", ["local", "cached_hub"])
+def test_config_selection_uses_subfolder_for_policy_and_dispatch(tmp_path, monkeypatch, source_kind):
+    options = {"subfolder": "nested"}
+    if source_kind == "cached_hub":
+        source = "gptqmodel/config-probe-fixture"
+        cache_dir = tmp_path / "hub"
+        snapshots = cache_dir / "models--gptqmodel--config-probe-fixture" / "snapshots"
+        revision = "a" * 40
+        root = snapshots / revision
+        decoy = snapshots / ("b" * 40)
+        decoy.mkdir(parents=True)
+        checkpoint(decoy / "nested", "llama")
+        refs = snapshots.parent / "refs"
+        refs.mkdir()
+        (refs / "main").write_text(decoy.name)
+        options.update(revision=revision, cache_dir=cache_dir, local_files_only=True)
+    else:
+        root = tmp_path / "repo"
+        source = str(root)
+    checkpoint(root, "llama")
     marker = checkpoint(root / "nested", "qwen2")
     read_config = PreTrainedConfig.get_config_dict.__func__
 
@@ -246,8 +263,8 @@ def test_config_selection_uses_subfolder_for_policy_and_dispatch(tmp_path, monke
         return read_config(cls, *args, **kwargs)
 
     monkeypatch.setattr(PreTrainedConfig, "get_config_dict", classmethod(typed_config_only))
-    assert load_model_config(root, subfolder="nested", trust_remote_code=True).model_type == "qwen2"
-    assert check_and_get_model_definition(str(root), trust_remote_code=True, subfolder="nested").__name__ == "Qwen2QModel"
+    assert load_model_config(source, trust_remote_code=True, **options).model_type == "qwen2"
+    assert check_and_get_model_definition(source, trust_remote_code=True, **options).__name__ == "Qwen2QModel"
     assert not marker.exists()
 
 
