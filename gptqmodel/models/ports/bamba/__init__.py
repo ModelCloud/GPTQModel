@@ -66,7 +66,8 @@ class BambaBlock(GradientCheckpointingLayer):
         self.feed_forward = LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.pre_ff_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        if config.layer_types[index] == "full_attention":
+        self.full_attention = config.layer_types[index] == "full_attention"
+        if self.full_attention:
             self.self_attn = StableLmAttention(config, index)
             if config.attention_bias:
                 self.self_attn.o_proj = nn.Linear(config.hidden_size, config.hidden_size)
@@ -75,7 +76,7 @@ class BambaBlock(GradientCheckpointingLayer):
 
     def forward(self, hidden_states, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
         x = self.input_layernorm(hidden_states)
-        if hasattr(self, "self_attn"):
+        if self.full_attention:
             delta, _ = self.self_attn(x, attention_mask=attention_mask, cache=cache,
                                       position_embeddings=position_embeddings, **kwargs)
         else:
