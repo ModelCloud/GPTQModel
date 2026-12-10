@@ -9,14 +9,18 @@ from torch import nn
 from transformers import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 
+from gptqmodel_torch.reformer_config import AxialPositionConfig
 from gptqmodel_torch.reformer_layers import ReformerBackbone
 from gptqmodel_torch.reformer_layers import ReformerCache as ReformerCache
 
 from ..configuration import ModelingConfig
+from ..configuration_group import GroupedConfigMixin
 from ..native.auto import NativePreTrainedModel
 
 
-class ReformerConfig(ModelingConfig):
+class ReformerConfig(GroupedConfigMixin, ModelingConfig):
+    AxialPositionConfig = AxialPositionConfig
+    config_groups = {"axial_position": AxialPositionConfig}
     model_type = "reformer"
     vocab_size: int = 320
     hidden_size: int = 256

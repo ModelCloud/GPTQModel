@@ -32,6 +32,7 @@ from .qwen3_vl_ops import (
     timestamped_video_grids,
 )
 from .qwen4 import StandaloneQwen4
+from .qwen4_indexer_config import MoeQwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_metadata import QWEN4_TEXT_TYPES, qwen4_text_only
 from .qwen4_ple import normalize_ple_index
 from .qwen_config import qwen3_vision_config
@@ -369,7 +370,7 @@ class StandaloneQwen4VLMoe(StandaloneQwen4VL):
         StandaloneQwen4VL.text_defaults,
         experts=256,
         experts_per_token=8,
-        indexer_n_heads=4,
+        indexer=MoeQwen4IndexerConfig(),
         moe_intermediate_size=512,
         shared_expert_intermediate_size=512,
     )
@@ -393,7 +394,7 @@ class StandaloneQwen4VLExp(StandaloneQwen4VLMoe):
     text_type = "qwen4_exp_text"
     vision_uses_family_type = True
     vision_defaults = {}
-    text_defaults = dict(StandaloneQwen4VLMoe.text_defaults, experts=512, experts_per_token=10, indexer_n_heads=None)
+    text_defaults = dict(StandaloneQwen4VLMoe.text_defaults, experts=512, experts_per_token=10, indexer=RoutedQwen4IndexerConfig())
 
 
 _QWEN4_MULTIMODAL = {

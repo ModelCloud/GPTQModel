@@ -71,3 +71,48 @@ def test_gemma3n_altup_runtime_and_checkpoint_round_trip(tmp_path):
     assert normalized["altup"] == AltUpConfig(active_index=1)
     assert normalized.keys().isdisjoint(feature.wire_fields)
     assert checkpoint_dimensions(normalized, source=partial) == partial
+
+
+@pytest.mark.parametrize("family", ["dense", "moe", "exp"])
+def test_qwen4_indexer_checkpoint_and_runtime(family, tmp_path):
+    from gptqmodel.models.ports.native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
+    from gptqmodel.models.ports.qwen4.configuration_qwen4 import Qwen4TextConfig
+    from gptqmodel.models.ports.qwen4_moe.configuration_qwen4_moe import Qwen4MoeTextConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    cls = {"dense": Qwen4TextConfig, "moe": Qwen4MoeTextConfig, "exp": Qwen4ExpTextConfig}[family]
+    indexer = cls.IndexerConfig(heads=3, key_value_heads=1, head_dim=256, budget=12, compress_ratio=3)
+    wire = indexer.to_checkpoint()
+    cfg = cls(indexer=indexer)
+    assert not wire.keys() & vars(cfg).keys()
+    assert cfg.to_dict() == cls(**wire).to_dict()
+    cfg.save_pretrained(tmp_path)
+    reloaded = cls.from_pretrained(tmp_path, indexer={"budget": 18})
+    assert reloaded.indexer.group_budget == 6 and reloaded.indexer_budget == 18
+    assert reloaded.to_dict()["indexer_n_heads"] == 3 and "indexer" not in reloaded.to_dict()
+    source = {"model_type": cls.model_type, **wire}
+    normalized = model_dimensions(source)
+    assert normalized["indexer"].to_checkpoint() == wire and not wire.keys() & normalized.keys()
+    assert checkpoint_dimensions(normalized, source=source) == source
+    with pytest.raises(ValueError, match="Conflicting"):
+        cls(indexer=indexer, indexer_n_heads=2)
+    with pytest.raises(ValueError, match="Conflicting"):
+        model_dimensions({**source, "indexer": {"heads": 2}})
+
+
+def test_qwen4_indexer_preserves_family_defaults():
+    from gptqmodel.models.ports.native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    assert all(value is None for value in Qwen4ExpTextConfig().indexer.to_checkpoint().values())
+    for source, heads in (
+        ({"model_type": "qwen4_text"}, 16),
+        ({"model_type": "qwen4_moe_text"}, None),
+        ({"model_type": "qwen4_moe", "text_config": {}}, 4),
+        ({"model_type": "qwen4_moe", "text_config": {}, "language_model_only": True}, None),
+        ({"model_type": "qwen4_exp", "text_config": {}}, None),
+    ):
+        runtime = model_dimensions(source)
+        text = runtime.get("text_config", runtime)
+        assert text["indexer"].heads == heads
+        assert checkpoint_dimensions(runtime, source=source) == source

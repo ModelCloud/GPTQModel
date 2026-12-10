@@ -802,3 +802,27 @@ def test_public_local_port_loads_selected_subfolder_not_hostile_root(tmp_path, m
         torch.testing.assert_close(
             wrapped.model(IDS, use_cache=False).logits, source(IDS, use_cache=False).logits, atol=0, rtol=0
         )
+
+
+def test_ngram_embedding_group_round_trips_and_matches_flat_model(tmp_path):
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    fields = {"emb_neighbor_num": 3, "emb_split_num": 2, "ngram_vocab_size_ratio": 1, "emb_tp_num": 1}
+    group = NanbeigeConfig.NgramEmbeddingConfig(order=3, splits=2, vocab_ratio=1, tensor_parallel=1)
+    grouped = model(ngram_embedding=group)
+    flat = model(**fields)
+    assert grouped.config.ngram_embedding == group
+    assert not fields.keys() & vars(grouped.config).keys()
+    with torch.inference_mode():
+        torch.testing.assert_close(grouped(IDS).logits, flat(IDS).logits, atol=0, rtol=0)
+    grouped.config.save_pretrained(tmp_path)
+    saved = json.loads((tmp_path / "config.json").read_text())
+    assert {wire: saved[wire] for wire in fields} == fields
+    assert "ngram_embedding" not in saved
+    assert NanbeigeConfig.from_pretrained(tmp_path).ngram_embedding == group
+    for source in ({"model_type": "nanbeige"}, {"model_type": "nanbeige", **fields}):
+        runtime = model_dimensions(source)
+        assert runtime["ngram_embedding"].enabled == ("emb_neighbor_num" in source)
+        assert checkpoint_dimensions(runtime, source=source) == source
+    with pytest.raises(ValueError, match="Conflicting"):
+        config(ngram_embedding=group, emb_neighbor_num=4)
