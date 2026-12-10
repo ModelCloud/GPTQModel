@@ -325,10 +325,8 @@ class StandaloneInternS2Preview(StandaloneQwen35VLMoe):
     def _positions(self, ids, types, mask, image_grid, video_grid, seconds):
         # The released processor's optional token types identify image slots only.
         types = (ids == self.image_token_id).long() + 2 * (ids == self.video_token_id).long()
-        positions, delta = super()._positions(ids, types, mask, image_grid, video_grid, seconds)
-        if mask is not None:
-            delta = delta - (~mask.bool()).sum(-1, keepdim=True)
-        return positions, delta
+        return super()._positions(ids, types, mask, image_grid, video_grid, seconds)
+
 
 class StandaloneQwen4VL(StandaloneQwen35VL):
     family = "qwen4"
