@@ -8,11 +8,8 @@ e3815e65c607ea211bfe21b46ab0cd264b76731c (Apache-2.0).
 No checkpoint Python is imported. Transformers owns SentencePiece conversion.
 """
 
-from transformers import PreTrainedTokenizerFast
-
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
-from ._hf_assets import load_provider
 from .util import _namespace_from_dict, _tokenizer_metadata
 
 
@@ -53,6 +50,10 @@ _UNREAD = object()
 
 
 def load_ernie_vl(path, *, declared_class=_UNREAD, **kwargs):
+    from transformers import PreTrainedTokenizerFast
+
+    from ._hf_assets import load_provider
+
     config = kwargs.get("config")
     is_ernie = getattr(config, "model_type", None) in MODEL_TYPES
     if not is_ernie and declared_class is _UNREAD:
