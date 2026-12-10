@@ -342,3 +342,61 @@ def test_qqq_rejects_invalid_inputs():
         qqq_quantize_weight_mlx(source, factor, group_size=64)
     with pytest.raises(ValueError, match="inverse_hessian"):
         qqq_quantize_weight_mlx(source, mx.eye(64), group_size=128)
+
+
+@pytest.mark.parametrize("group_size", [-1, 128])
+@pytest.mark.parametrize("rows", [1, 5, 33])
+def test_qqq_warp_kernel_matches_the_threadgroup_kernel(group_size, rows):
+    """The single-warp variant must reproduce the threadgroup kernel exactly."""
+
+    from gptqmodel.quantization.mlx_qqq import (
+        _qqq_dynamic_group_kernel,
+        _qqq_group_kernel,
+        _qqq_warp_dynamic_group_kernel,
+        _qqq_warp_group_kernel,
+    )
+
+    width = 128
+    generator = torch.Generator().manual_seed(rows * 31 + group_size)
+    source = (
+        torch.randn(rows, width, generator=generator, dtype=torch.float32) * 0.2
+    )
+    factor = torch.eye(width, dtype=torch.float32)
+    factor.diagonal(offset=1).fill_(0.05)
+    weight = mx.array(source.numpy())
+    hinv = mx.array(factor.numpy())
+
+    if group_size == -1:
+        scale = mx.maximum(mx.max(weight, axis=1, keepdims=True), 0) / 7
+        zero = mx.zeros_like(scale)
+        inputs = [weight, hinv, scale, zero]
+        template = [("G", width), ("SIGNED", True)]
+        shapes = [(rows, width), (rows, width)]
+        slow = _qqq_group_kernel()
+        fast = _qqq_warp_group_kernel()
+    else:
+        inputs = [weight, hinv]
+        template = [("G", width)]
+        shapes = [(rows, width), (rows, width), (rows, 1), (rows, 1)]
+        slow = _qqq_dynamic_group_kernel()
+        fast = _qqq_warp_dynamic_group_kernel()
+
+    reference = slow(
+        inputs=inputs,
+        template=template,
+        grid=(rows * width, 1, 1),
+        threadgroup=(width, 1, 1),
+        output_shapes=shapes,
+        output_dtypes=[mx.float32] * len(shapes),
+    )
+    warp = fast(
+        inputs=inputs,
+        template=template,
+        grid=(rows * 32, 1, 1),
+        threadgroup=(32, 1, 1),
+        output_shapes=shapes,
+        output_dtypes=[mx.float32] * len(shapes),
+    )
+    mx.eval(*reference, *warp)
+    for expected, actual in zip(reference, warp):
+        np.testing.assert_array_equal(np.asarray(actual), np.asarray(expected))
