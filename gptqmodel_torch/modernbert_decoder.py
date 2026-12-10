@@ -67,7 +67,7 @@ class StandaloneModernBertDecoder(_StandaloneDecoder):
         self.config = config.copy()
         self.config.setdefault("tie_word_embeddings", True)
         width, vocab = config["hidden_size"], config["vocab"]
-        heads = _positive_int(config["num_attention_heads"], "num_attention_heads")
+        heads = _positive_int(config["attention_heads"], "attention_heads")
         self.head_dim = width // heads
         if width % heads or self.head_dim % 2:
             raise ValueError("ModernBERT requires equal even-dimensional attention heads")

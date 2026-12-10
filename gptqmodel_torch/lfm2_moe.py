@@ -29,8 +29,8 @@ def map_expert_projection(name, names):
 class _Lfm2Experts(nn.Module):
     def __init__(self, config, group):
         super().__init__()
-        count = config["num_experts"]
-        self.top_k = config["num_experts_per_tok"]
+        count = config["experts"]
+        self.top_k = config["experts_per_token"]
         self.normalize = config["norm_topk_prob"]
         self.factor = config["routed_scaling_factor"]
         self.gate = nn.Linear(config["hidden_size"], count, bias=False)
@@ -51,7 +51,7 @@ class _Lfm2Experts(nn.Module):
 
 class _Lfm2MoeBlock(_Lfm2Block):
     def make_feed_forward(self, config, index, group):
-        if index < config["num_dense_layers"]:
+        if index < config["dense_layers"]:
             return super().make_feed_forward(config, index, group)
         return _Lfm2Experts(config, group)
 
@@ -67,7 +67,7 @@ class StandaloneLfm2Moe(StandaloneLfm2):
     def normalize_checkpoint_index(self, index):
         config = self.config
         index = normalize_expert_index(
-            index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"],
+            index, config["experts"], config["hidden_size"], config["moe_intermediate_size"],
             "LFM2", module="feed_forward",
         )
         refs = {}

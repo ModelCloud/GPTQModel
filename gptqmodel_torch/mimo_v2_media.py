@@ -27,8 +27,8 @@ class _VisionAttention(nn.Module):
     def __init__(self, config, window):
         super().__init__()
         width = config["hidden_size"]
-        heads = _positive_int(config["num_heads"], "num_heads")
-        kv_heads = _positive_int(config["num_key_value_heads"], "num_key_value_heads")
+        heads = _positive_int(config["attention_heads"], "attention_heads")
+        kv_heads = _positive_int(config["key_value_heads"], "key_value_heads")
         self.head_dim = _positive_int(config.get("qk_channels", 64), "qk_channels")
         if heads % kv_heads or self.head_dim % 4:
             raise ValueError("MiMo vision requires whole query groups and head widths divisible by four")
@@ -226,7 +226,7 @@ class StandaloneMiMoV2Media(_MiMoV2FusedDecoder):
         vision, audio = config.get("vision_config"), config.get("audio_config")
         if config.get("vision_model_type", "mimovl") != "mimovl" or not isinstance(vision, dict) or not isinstance(audio, dict):
             raise ValueError("MiMo V2 prepared media requires its vision and audio encoder configurations")
-        super().__init__({"num_attention_heads": 64, "num_key_value_heads": 4, "n_routed_experts": 256, **config})
+        super().__init__({"attention_heads": 64, "key_value_heads": 4, "n_routed_experts": 256, **config})
         processor = config.get("processor_config")
         if processor is None:
             processor = {}

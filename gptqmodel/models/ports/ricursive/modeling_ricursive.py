@@ -89,8 +89,8 @@ class RicursiveAttention(nn.Module):
         self.layer_type = config.layer_types[layer_idx]
 
         self.hidden_size = config.hidden_size
-        self.num_heads = config.num_attention_heads
-        self.num_kv_heads = config.num_key_value_heads
+        self.num_heads = config.attention_heads
+        self.num_kv_heads = config.key_value_heads
         self.head_dim = config.head_dim
         self.num_kv_groups = self.num_heads // self.num_kv_heads
 

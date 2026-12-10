@@ -41,18 +41,18 @@ class BeamAttention(nn.Module):
         self.config = c
         self.layer_idx = index
         self.head_dim = c.head_dim
-        self.num_key_value_groups = c.num_attention_heads // c.num_key_value_heads
+        self.num_key_value_groups = c.attention_heads // c.key_value_heads
         self.scaling = c.head_dim ** -0.5
         self.is_causal = True
         self.sliding_window = c.sliding_window if c.layer_types[index] == "sliding_attention" else None
-        q_width = c.num_attention_heads * c.head_dim
-        kv_width = c.num_key_value_heads * c.head_dim
+        q_width = c.attention_heads * c.head_dim
+        kv_width = c.key_value_heads * c.head_dim
         self.q_proj = nn.Linear(c.hidden_size, q_width, bias=c.attention_bias)
         self.k_proj = nn.Linear(c.hidden_size, kv_width, bias=c.attention_bias)
         self.v_proj = nn.Linear(c.hidden_size, kv_width, bias=c.attention_bias)
         self.o_proj = nn.Linear(q_width, c.hidden_size, bias=c.attention_bias)
         self.gate_proj = nn.Linear(c.hidden_size, q_width, bias=False)
-        self.gate_bias = nn.Parameter(torch.zeros(c.num_attention_heads))
+        self.gate_bias = nn.Parameter(torch.zeros(c.attention_heads))
         self.q_norm = BeamRMSNorm(c.head_dim, eps=c.rms_norm_eps)
         self.k_norm = BeamRMSNorm(c.head_dim, eps=c.rms_norm_eps)
 
@@ -95,14 +95,14 @@ class Router(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.config = c
-        self.weight = nn.Parameter(torch.zeros(c.num_experts, c.hidden_size, dtype=torch.float32))
-        self.register_buffer("e_score_correction_bias", torch.zeros(c.num_experts, dtype=torch.float32))
+        self.weight = nn.Parameter(torch.zeros(c.experts, c.hidden_size, dtype=torch.float32))
+        self.register_buffer("e_score_correction_bias", torch.zeros(c.experts, dtype=torch.float32))
 
     def forward(self, x):
         c = self.config
         logits = F.linear(x.float(), self.weight.float())
         weights, indices = beam_route(
-            logits, self.e_score_correction_bias, c.n_group, c.topk_group, c.num_experts_per_tok, c.norm_topk_prob,
+            logits, self.e_score_correction_bias, c.n_group, c.topk_group, c.experts_per_token, c.norm_topk_prob,
         )
         return logits, weights, indices
 
@@ -111,9 +111,9 @@ class Router(nn.Module):
 class Experts(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.num_experts = c.num_experts
-        self.gate_up_proj = nn.Parameter(torch.empty(c.num_experts, 2 * c.moe_intermediate_size, c.hidden_size))
-        self.down_proj = nn.Parameter(torch.empty(c.num_experts, c.hidden_size, c.moe_intermediate_size))
+        self.num_experts = c.experts
+        self.gate_up_proj = nn.Parameter(torch.empty(c.experts, 2 * c.moe_intermediate_size, c.hidden_size))
+        self.down_proj = nn.Parameter(torch.empty(c.experts, c.hidden_size, c.moe_intermediate_size))
         self.act_fn = ACT2FN[c.hidden_act]
 
     def _forward_routed(self, x, indices, weights):
@@ -263,7 +263,7 @@ class BeamForTokenClassification(BeamPreTrainedModel):
         super().__init__(config)
         self.model = BeamModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=config.token_classification_bias)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=config.token_classification_bias)
         self.post_init()
 
     @can_return_tuple

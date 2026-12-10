@@ -16,26 +16,26 @@ from .nn import rms_norm
 def _settings(config):
     config = {
         "vocab": 151808, "hidden_size": 1536, "intermediate_size": 4096,
-        "layers_hidden": 16, "num_attention_heads": 12, "head_dim": 128,
+        "layers_hidden": 16, "attention_heads": 12, "head_dim": 128,
         "H_cycles": 2, "L_cycles": 3, "initializer_range": 0.02, "prefix_lm": True,
         **config,
     }
     high, low = (_positive_int(config[name], name) for name in ("H_cycles", "L_cycles"))
-    physical = config.get("num_layers_per_stack")
+    physical = config.get("layers_per_stack")
     declared = _positive_int(config["layers_hidden"], "layers_hidden")
-    physical = declared if physical is None else _positive_int(physical, "num_layers_per_stack")
+    physical = declared if physical is None else _positive_int(physical, "layers_per_stack")
     invocations = physical * high * (low + 1)
     if declared not in (physical, invocations):
-        raise ValueError("HRM-Text depth disagrees with num_layers_per_stack and the recurrence")
+        raise ValueError("HRM-Text depth disagrees with layers_per_stack and the recurrence")
     if type(config["prefix_lm"]) is not bool or config.get("sliding_window") is not None:
         raise ValueError("HRM-Text requires full attention and a boolean prefix_lm")
-    if config.get("num_key_value_heads") not in (None, config["num_attention_heads"]):
+    if config.get("key_value_heads") not in (None, config["attention_heads"]):
         raise ValueError("HRM-Text uses one key and value head per query head")
     scale = config.get("embedding_scale")
     if scale is None:
         scale = 1 / _positive_float(config["initializer_range"], "initializer_range")
     config["embedding_scale"] = _positive_float(scale, "embedding_scale")
-    config["num_layers_per_stack"] = physical
+    config["layers_per_stack"] = physical
     config["layers_hidden"] = invocations
     return config
 
@@ -71,7 +71,7 @@ class _HrmStack(nn.Module):
     def __init__(self, config, heads, kv_heads, head_dim, group):
         super().__init__()
         self.layers = nn.ModuleList(
-            _HrmLayer(config, i, heads, kv_heads, head_dim, group) for i in range(config["num_layers_per_stack"])
+            _HrmLayer(config, i, heads, kv_heads, head_dim, group) for i in range(config["layers_per_stack"])
         )
         self.final_norm = _ParameterlessNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
 
@@ -118,10 +118,10 @@ class StandaloneHrmText(_UnpaddedCausalMask, _StandaloneDecoder):
         index = rename_checkpoint_keys(index, lambda key: key.replace(".attn.o_proj.", ".self_attn.o_proj."), self.family)
         refs = dict(index.refs)
         width = self.config["hidden_size"]
-        attn = self.config["num_attention_heads"] * self.head_dim
+        attn = self.config["attention_heads"] * self.head_dim
         inner = self.config["intermediate_size"]
         for stack in ("L_module", "H_module"):
-            for layer in range(self.config["num_layers_per_stack"]):
+            for layer in range(self.config["layers_per_stack"]):
                 prefix = f"model.{stack}.layers.{layer}."
                 for suffix, tail in ((".weight", (width,)), (".bias", ())):
                     qkv = [(prefix + f"self_attn.{part}_proj" + suffix, attn) for part in ("gate", "q", "k", "v")]

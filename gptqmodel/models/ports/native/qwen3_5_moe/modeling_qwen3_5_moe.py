@@ -94,8 +94,8 @@ class Qwen3_5MoeForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3
         self.model = Qwen3_5MoeTextModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
-        self.num_experts = config.num_experts
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts = config.experts
+        self.num_experts_per_tok = config.experts_per_token
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.post_init()
 

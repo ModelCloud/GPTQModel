@@ -42,8 +42,8 @@ class _AfmoeAttention(_Attention):
 class _AfmoeRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.gate = nn.Linear(config["hidden_size"], config["num_experts"], bias=False)
-        self.top_k = config["num_experts_per_tok"]
+        self.gate = nn.Linear(config["hidden_size"], config["experts"], bias=False)
+        self.top_k = config["experts_per_token"]
         self.scale = config["route_scale"]
         self.use_sigmoid = config["score_func"] == "sigmoid"
         self.normalize = self.use_sigmoid and config["route_norm"]
@@ -62,12 +62,12 @@ class _AfmoeRouter(nn.Module):
 class _AfmoeMoE(nn.Module):
     def __init__(self, config, group):
         super().__init__()
-        count, inner = config["num_experts"], config["moe_intermediate_size"]
+        count, inner = config["experts"], config["moe_intermediate_size"]
         self.router = _AfmoeRouter(config)
         self.register_buffer("expert_bias", torch.zeros(count, dtype=torch.float32))
         expert_config = dict(config, intermediate_size=inner)
         self.experts = nn.ModuleList(_MLP(expert_config, group) for _ in range(count))
-        shared = config["num_shared_experts"]
+        shared = config["shared_experts"]
         self.shared_experts = _MLP(dict(config, intermediate_size=shared * inner), group) if shared else None
 
     def forward(self, hidden):
@@ -81,7 +81,7 @@ class _AfmoeLayer(_Layer):
     attention_class = _AfmoeAttention
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        mlp_class = None if index < config["num_dense_layers"] else _AfmoeMoE
+        mlp_class = None if index < config["dense_layers"] else _AfmoeMoE
         super().__init__(config, index, heads, kv_heads, head_dim, group, mlp_class=mlp_class)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.pre_mlp_layernorm = _RMSNorm(width, eps)
@@ -108,4 +108,4 @@ class StandaloneAfmoe(_StandaloneDecoder):
 
     def normalize_checkpoint_index(self, index):
         config = self.config
-        return normalize_expert_index(index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"], "AFMoE")
+        return normalize_expert_index(index, config["experts"], config["hidden_size"], config["moe_intermediate_size"], "AFMoE")

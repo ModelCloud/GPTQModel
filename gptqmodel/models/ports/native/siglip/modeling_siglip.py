@@ -51,7 +51,7 @@ class SiglipVisionEmbeddings(nn.Module):
         self.num_patches = (self.image_size // self.patch_size) ** 2
         self.num_positions = self.num_patches
         self.patch_embedding = nn.Conv2d(
-            config.num_channels, self.embed_dim, self.patch_size, stride=self.patch_size, padding="valid"
+            config.channels, self.embed_dim, self.patch_size, stride=self.patch_size, padding="valid"
         )
         self.position_embedding = nn.Embedding(self.num_positions, self.embed_dim)
         self.register_buffer("position_ids", torch.arange(self.num_positions)[None], persistent=False)
@@ -113,7 +113,7 @@ class SiglipMultiheadAttentionPoolingHead(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.probe = nn.Parameter(torch.randn(1, 1, config.hidden_size))
-        self.attention = nn.MultiheadAttention(config.hidden_size, config.num_attention_heads, batch_first=True)
+        self.attention = nn.MultiheadAttention(config.hidden_size, config.attention_heads, batch_first=True)
         self.layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = self.mlp_type(config)
 
@@ -265,7 +265,7 @@ class SiglipForImageClassification(SiglipPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.vision_model = self.vision_model_type(config.vision_config)
         self.classifier = nn.Linear(config.vision_config.hidden_size, self.num_labels) if self.num_labels else nn.Identity()
         self.post_init()

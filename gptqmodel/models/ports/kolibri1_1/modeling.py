@@ -42,13 +42,13 @@ class Router(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.config = c
-        self.weight = nn.Parameter(torch.empty(c.num_experts, c.hidden_size))
-        self.register_buffer("e_score_correction_bias", torch.zeros(c.num_experts))
+        self.weight = nn.Parameter(torch.empty(c.experts, c.hidden_size))
+        self.register_buffer("e_score_correction_bias", torch.zeros(c.experts))
 
     def forward(self, x):
         logits = F.linear(x.float(), self.weight.float())
         scores = logits.sigmoid()
-        ids = (scores + self.e_score_correction_bias).topk(self.config.num_experts_per_tok, dim=-1).indices
+        ids = (scores + self.e_score_correction_bias).topk(self.config.experts_per_token, dim=-1).indices
         weights = scores.gather(-1, ids)
         if self.config.norm_topk_prob:
             weights = weights / weights.sum(-1, keepdim=True)
@@ -123,17 +123,17 @@ class Attention(nn.Module):
         self.config, self.layer_idx = c, i
         self.head_dim = c.head_dim
         self.scaling = c.head_dim**-0.5
-        self.num_key_value_groups = c.num_attention_heads // c.num_key_value_heads
+        self.num_key_value_groups = c.attention_heads // c.key_value_heads
         self.indexed = c.layer_types[i] == "indexed_attention"
         self.apply_rope = c.layer_types[i] == "sliding_attention"
         self.source = c.kv_source_layers[i]
-        self.q_proj = nn.Linear(c.hidden_size, c.num_attention_heads * c.head_dim, bias=False)
+        self.q_proj = nn.Linear(c.hidden_size, c.attention_heads * c.head_dim, bias=False)
         self.q_norm = Qwen3RMSNorm(c.head_dim, c.rms_norm_eps)
         if self.source == i:
-            self.k_proj = nn.Linear(c.hidden_size, c.num_key_value_heads * c.head_dim, bias=False)
-            self.v_proj = nn.Linear(c.hidden_size, c.num_key_value_heads * c.head_dim, bias=False)
+            self.k_proj = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
+            self.v_proj = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
             self.k_norm = Qwen3RMSNorm(c.head_dim, c.rms_norm_eps)
-        self.o_proj = nn.Linear(c.num_attention_heads * c.head_dim, c.hidden_size, bias=False)
+        self.o_proj = nn.Linear(c.attention_heads * c.head_dim, c.hidden_size, bias=False)
 
     def forward(self, x, rope, mask, cache, shared, pools, **kwargs):
         c = self.config

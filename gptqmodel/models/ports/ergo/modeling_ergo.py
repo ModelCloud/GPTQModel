@@ -35,9 +35,9 @@ class ErgoAttention(nn.Module):
         super().__init__()
         self.config = c
         self.layer_idx = layer_idx
-        self.head_dim = c.hidden_size // c.num_attention_heads
-        self.num_key_value_groups = c.num_attention_heads // c.num_key_value_heads
-        self.kv_width = c.num_key_value_heads * self.head_dim
+        self.head_dim = c.hidden_size // c.attention_heads
+        self.num_key_value_groups = c.attention_heads // c.key_value_heads
+        self.kv_width = c.key_value_heads * self.head_dim
         self.qkv_proj = nn.Linear(c.hidden_size, c.hidden_size + 2 * self.kv_width, bias=False)
         self.o_proj = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
         self.q_norm = ErgoRMSNorm(self.head_dim, c.rms_norm_eps)
@@ -90,7 +90,7 @@ class ErgoSharedExpert(ErgoMLP):
 class ErgoExpertNorm(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.weight = nn.Parameter(torch.ones(c.num_experts, c.hidden_size, dtype=torch.float32))
+        self.weight = nn.Parameter(torch.ones(c.experts, c.hidden_size, dtype=torch.float32))
         self.eps = c.rms_norm_eps
 
     def forward(self, x, expert_id):
@@ -107,10 +107,10 @@ class ErgoExperts(nn.Module):
             if self.packed:
                 if inputs % 32:
                     raise ValueError("MXFP4 expert input width must be divisible by 32")
-                self.register_buffer(name, torch.zeros(c.num_experts, outputs, inputs // 2, dtype=torch.uint8))
-                self.register_buffer(name + "_scale", torch.zeros(c.num_experts, outputs, inputs // 32, dtype=torch.uint8))
+                self.register_buffer(name, torch.zeros(c.experts, outputs, inputs // 2, dtype=torch.uint8))
+                self.register_buffer(name + "_scale", torch.zeros(c.experts, outputs, inputs // 32, dtype=torch.uint8))
             else:
-                self.register_parameter(name, nn.Parameter(torch.empty(c.num_experts, inputs, outputs)))
+                self.register_parameter(name, nn.Parameter(torch.empty(c.experts, inputs, outputs)))
         self.post_expert_norm = ErgoExpertNorm(c)
 
     def _matrix(self, name, expert, dtype):
@@ -142,9 +142,9 @@ class ErgoExperts(nn.Module):
 class ErgoTopkRouter(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.linear = ErgoFP32Linear(c.hidden_size, c.num_experts, bias=False, dtype=torch.float32)
-        self.register_buffer("e_score_correction_bias", torch.zeros(c.num_experts, dtype=torch.float32))
-        self.k = c.num_experts_per_tok
+        self.linear = ErgoFP32Linear(c.hidden_size, c.experts, bias=False, dtype=torch.float32)
+        self.register_buffer("e_score_correction_bias", torch.zeros(c.experts, dtype=torch.float32))
+        self.k = c.experts_per_token
         self.scale = c.moe_routed_scaling_factor
 
     def forward(self, x):

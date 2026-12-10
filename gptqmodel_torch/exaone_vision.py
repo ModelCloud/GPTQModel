@@ -24,7 +24,7 @@ class StandaloneExaone45(StandaloneQwen2VL):
         self.image_token_id = self.config["image_token_id"]
         self.video_token_id = self.config["video_token_id"]
         self.model = nn.Module()
-        self.model.visual = _Vision(vision, True, kv_heads=vision["num_key_value_heads"])
+        self.model.visual = _Vision(vision, True, kv_heads=vision["key_value_heads"])
         self._attach_decoder(self.config["text_config"], StandaloneExaone4)
 
     def _positions(self, ids, types, mask, image_grid, video_grid, seconds):

@@ -27,16 +27,16 @@ from .outputs import DecoderOutput
 
 
 _PATCHER = {
-    "hidden_size": 768, "layers_hidden": 14, "num_attention_heads": 12, "intermediate_size": 2048,
+    "hidden_size": 768, "layers_hidden": 14, "attention_heads": 12, "intermediate_size": 2048,
     "max_position_embeddings": 8192, "rope_theta": 10000.0, "sliding_window": 512,
 }
 _LOCAL = {
-    "hidden_size": 1024, "layers_hidden": 1, "num_attention_heads": 16, "intermediate_size": 2730,
+    "hidden_size": 1024, "layers_hidden": 1, "attention_heads": 16, "intermediate_size": 2730,
     "max_position_embeddings": 24576, "hidden_size_global": 2048, "cross_attn_k": 2, "cross_attn_all_layers": False,
 }
 _DECODER = _LOCAL | {"layers_hidden": 9, "intermediate_size": 2816, "cross_attn_all_layers": True}
 _GLOBAL = {
-    "hidden_size": 2048, "layers_hidden": 25, "num_attention_heads": 16, "intermediate_size": 5632,
+    "hidden_size": 2048, "layers_hidden": 25, "attention_heads": 16, "intermediate_size": 5632,
     "max_position_embeddings": 4096,
 }
 
@@ -66,8 +66,8 @@ class _Blocks(nn.Module):
     def __init__(self, config, group=None):
         super().__init__()
         self.width = _positive_int(config["hidden_size"], "BLT hidden_size")
-        self.heads = _positive_int(config["num_attention_heads"], "BLT num_attention_heads")
-        self.kv_heads = config.get("num_key_value_heads")
+        self.heads = _positive_int(config["attention_heads"], "BLT num_attention_heads")
+        self.kv_heads = config.get("key_value_heads")
         self.kv_heads = self.heads if self.kv_heads is None else _positive_int(self.kv_heads, "BLT num_key_value_heads")
         self.head_dim = config.get("head_dim") or self.width // self.heads
         if self.width % self.heads or self.heads % self.kv_heads or self.head_dim < 2 or self.head_dim % 2:

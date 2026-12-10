@@ -60,7 +60,7 @@ class StandaloneBailingV3(_BailingHybridDecoder):
             raise ValueError("Bailing v3 supports standard rotary embeddings")
         self.config["architectures"] = config.get("architectures")
         self.packed_config = dict(config, bailing_v3_profile=profile)
-        self.auxiliary_tensor_prefixes = (f"model.layers.{settings['layers_hidden']}.",) if settings["num_nextn_predict_layers"] else ()
+        self.auxiliary_tensor_prefixes = (f"model.layers.{settings['layers_hidden']}.",) if settings["nextn_predict_layers"] else ()
 
     def rotary_embeddings(self, position_ids, dtype):
         return _rotary(position_ids, self.config["qk_rope_head_dim"], self.rope, dtype)

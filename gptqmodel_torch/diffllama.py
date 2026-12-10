@@ -40,12 +40,12 @@ class StandaloneDiffLlama(_StandaloneDecoder):
             "hidden_size": 2048,
             "intermediate_size": 8192,
             "layers_hidden": 16,
-            "num_attention_heads": 32,
+            "attention_heads": 32,
             "rms_norm_eps": 1e-5,
             "lambda_std_dev": 0.1,
             **config,
         }
-        if _positive_int(config["num_attention_heads"], "num_attention_heads") % 2:
+        if _positive_int(config["attention_heads"], "attention_heads") % 2:
             raise ValueError("Differential attention requires an even number of query heads")
         deviation = config["lambda_std_dev"]
         if type(deviation) not in (int, float) or not math.isfinite(deviation) or deviation < 0:

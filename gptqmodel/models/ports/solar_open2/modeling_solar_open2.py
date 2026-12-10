@@ -152,8 +152,8 @@ class SolarOpen2LinearAttention(nn.Module):
         self.hidden_size = config.hidden_size
         self.conv_size = config.linear_attn_config["short_conv_kernel_size"]
         self.head_dim = config.linear_attn_config["head_dim"]
-        self.num_heads = config.linear_attn_config["num_heads"]
-        self.num_kv_heads = config.linear_attn_config.get("num_kv_heads", None) or self.num_heads
+        self.num_heads = config.linear_attention_heads
+        self.num_kv_heads = config.linear_key_value_heads
         self.n_rep = self.num_heads // self.num_kv_heads
         self.use_full_proj = config.kda_use_full_proj
         self.gate_lower_bound = config.kda_gate_lower_bound
@@ -293,22 +293,22 @@ class SolarOpen2Attention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.rope_parameters = config.rope_parameters
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
 
         self.q_proj = nn.Linear(
-            config.hidden_size, config.num_attention_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias
         )
         self.k_proj = nn.Linear(
-            config.hidden_size, config.num_key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
         self.v_proj = nn.Linear(
-            config.hidden_size, config.num_key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
-        self.o_proj = nn.Linear(config.num_attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
         self.use_qk_norm = config.use_qk_norm
         if self.use_qk_norm:
             self.q_norm = SolarOpen2RMSNorm(self.head_dim, eps=config.rms_norm_eps)
@@ -317,7 +317,7 @@ class SolarOpen2Attention(nn.Module):
         self.use_gqa_gate = config.use_gqa_gate
         if self.use_gqa_gate:
             self.g_proj = nn.Linear(
-                config.hidden_size, config.num_attention_heads * self.head_dim, bias=config.use_gqa_gate_bias
+                config.hidden_size, config.attention_heads * self.head_dim, bias=config.use_gqa_gate_bias
             )
 
     def forward(

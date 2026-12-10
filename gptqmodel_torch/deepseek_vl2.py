@@ -101,7 +101,7 @@ class StandaloneDeepseekVLV2(_ImageTokenDecoder):
         self.image_newline = nn.Parameter(torch.empty(width))
         self.view_seperator = nn.Parameter(torch.empty(width))
         self.language = _VLText({
-            "vocab": 102400, "layers_hidden": 30, "num_attention_heads": 32, "num_key_value_heads": 32,
+            "vocab": 102400, "layers_hidden": 30, "attention_heads": 32, "key_value_heads": 32,
             **text, "model_type": "deepseek_v2", "quantization_config": config.get("quantization_config"),
         })
         self._text_forward = self.language.forward

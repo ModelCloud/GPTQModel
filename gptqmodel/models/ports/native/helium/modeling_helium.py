@@ -70,11 +70,11 @@ class HeliumAttention(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.is_causal = True
         self.attention_dropout = config.attention_dropout
-        query_width = self.head_dim * config.num_attention_heads
-        kv_width = self.head_dim * config.num_key_value_heads
+        query_width = self.head_dim * config.attention_heads
+        kv_width = self.head_dim * config.key_value_heads
         self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
@@ -145,7 +145,7 @@ class HeliumForCausalLM(SlicedCausalLMForward, HeliumPreTrainedModel, Generation
 class HeliumForSequenceClassification(GenericForSequenceClassification, HeliumPreTrainedModel):
     def __init__(self, config):
         HeliumPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = HeliumModel(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
@@ -154,7 +154,7 @@ class HeliumForSequenceClassification(GenericForSequenceClassification, HeliumPr
 class HeliumForTokenClassification(GenericForTokenClassification, HeliumPreTrainedModel):
     def __init__(self, config):
         HeliumPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = HeliumModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=config.token_classification_bias)

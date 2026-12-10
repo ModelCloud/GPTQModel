@@ -54,12 +54,12 @@ class StableLmAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        query_width = self.head_dim * config.num_attention_heads
-        kv_width = self.head_dim * config.num_key_value_heads
+        query_width = self.head_dim * config.attention_heads
+        kv_width = self.head_dim * config.key_value_heads
         self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.use_qkv_bias)
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.use_qkv_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.use_qkv_bias)
@@ -67,10 +67,10 @@ class StableLmAttention(nn.Module):
         self.qk_layernorm = config.qk_layernorm
         if self.qk_layernorm:
             self.q_layernorm = StableLmLayerNormPerHead(
-                self.head_dim, config.num_attention_heads, config.layer_norm_eps
+                self.head_dim, config.attention_heads, config.layer_norm_eps
             )
             self.k_layernorm = StableLmLayerNormPerHead(
-                self.head_dim, config.num_key_value_heads, config.layer_norm_eps
+                self.head_dim, config.key_value_heads, config.layer_norm_eps
             )
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
@@ -186,7 +186,7 @@ class StableLmForCausalLM(IndexedCausalLMForward, StableLmPreTrainedModel, Gener
 class StableLmForSequenceClassification(GenericForSequenceClassification, StableLmPreTrainedModel):
     def __init__(self, config):
         StableLmPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = StableLmModel(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
@@ -195,7 +195,7 @@ class StableLmForSequenceClassification(GenericForSequenceClassification, Stable
 class StableLmForTokenClassification(GenericForTokenClassification, StableLmPreTrainedModel):
     def __init__(self, config):
         StableLmPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = StableLmModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(

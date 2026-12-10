@@ -319,7 +319,7 @@ def _codec_binary() -> str:
 
 def _run_cv_preinfer(video_url: str, out_dir: Path, cfg: CodecConfig) -> dict:
     bin_name = _codec_binary()
-    num_sampled = min(cfg.num_sampled_frames(), _get_video_total_frames(video_url))
+    num_sampled = min(cfg.sampled_frames(), _get_video_total_frames(video_url))
     tmp_dir = Path(tempfile.mkdtemp(dir=str(cfg.cache_root), prefix=f".tmp_{out_dir.name[:48]}_"))
     cmd = [
         bin_name, "--video", video_url, "--out_dir", str(tmp_dir),
@@ -420,7 +420,7 @@ def _maybe_warn_short_video(video_url: str, cfg: CodecConfig) -> None:
     except Exception:
         return  # don't fail on probe errors; cv-preinfer will report its own
 
-    needed = cfg.num_sampled_frames()
+    needed = cfg.sampled_frames()
     usable = min(needed, total_frames)
     expected_canv = (usable // cfg.group_size) * cfg.images_per_group
 

@@ -19,7 +19,7 @@ class SegmentPositionBias(nn.Module):
         self.max_distance = config.position_bias_max_distance
         self.segments = config.segment_types
         self.relative_attention_bias = nn.Parameter(
-            torch.empty(self.buckets + self.segments**2, config.num_attention_heads)
+            torch.empty(self.buckets + self.segments**2, config.attention_heads)
         )
         nn.init.normal_(self.relative_attention_bias, std=config.init_std)
 
@@ -46,7 +46,7 @@ class CpmAntAttention(nn.Module):
         self.index = index
         self.dim_head = config.dim_head
         width = config.hidden_size
-        attention_width = config.num_attention_heads * self.dim_head
+        attention_width = config.attention_heads * self.dim_head
         self.project_q = linear(width, attention_width, bias=False)
         self.project_k = linear(width, attention_width, bias=False)
         self.project_v = linear(width, attention_width, bias=False)

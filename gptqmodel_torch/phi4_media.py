@@ -27,8 +27,8 @@ _ARCHITECTURES = {
 
 _VISION_DEFAULTS = {
     "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27,
-    "num_attention_heads": 16, "image_size": 448, "patch_size": 14,
-    "num_channels": 3, "hidden_act": "gelu_pytorch_tanh", "layer_norm_eps": 1e-6,
+    "attention_heads": 16, "image_size": 448, "patch_size": 14,
+    "channels": 3, "hidden_act": "gelu_pytorch_tanh", "layer_norm_eps": 1e-6,
     "feature_layer": -2, "image_token_id": 200010, "vision_use_head": True,
 }
 
@@ -219,12 +219,12 @@ class StandalonePhi4Media(StandalonePhi3):
                 self.adapters[name] = rank, _positive_float(options["lora_alpha"], name + "_lora.lora_alpha") / rank
         text = {
             "vocab": 200064, "hidden_size": 3072, "intermediate_size": 8192, "layers_hidden": 32,
-            "num_attention_heads": 24 if self.legacy else 32, "num_key_value_heads": 8,
+            "attention_heads": 24 if self.legacy else 32, "key_value_heads": 8,
             "max_position_embeddings": 131072, "original_max_position_embeddings": 4096,
             "partial_rotary_factor": 0.75 if self.legacy else 1.0, "tie_word_embeddings": self.legacy,
             **config, "model_type": "phi3", "architectures": ["Phi3ForCausalLM"], "vision_config": None,
         }
-        text["num_key_value_heads"] = text.get("num_key_value_heads") or text["num_attention_heads"]
+        text["key_value_heads"] = text.get("key_value_heads") or text["attention_heads"]
         rope = rotary_parameters(config)
         self.rope_kind = config.get("phi4mm_rope_type") or rope.get("rope_type", rope.get("type", "default"))
         if self.legacy:
@@ -245,12 +245,12 @@ class StandalonePhi4Media(StandalonePhi3):
             self.image_token_id == self.audio_token_id
         ):
             raise ValueError("Phi-4 requires distinct image and audio token IDs in the vocabulary")
-        for key in ("image_size", "patch_size", "hidden_size", "num_attention_heads", "layers_hidden"):
+        for key in ("image_size", "patch_size", "hidden_size", "attention_heads", "layers_hidden"):
             _positive_int(vision[key], "vision_config." + key)
         if (
             vision["image_size"] % (vision["patch_size"] * 2)
             or vision.get("crop_size", vision["image_size"]) != vision["image_size"]
-            or vision["hidden_size"] % vision["num_attention_heads"]
+            or vision["hidden_size"] % vision["attention_heads"]
             or type(vision["feature_layer"]) is not int
             or not -vision["layers_hidden"] - 1 <= vision["feature_layer"] <= vision["layers_hidden"]
             or (config.get("embd_layer") or {}).get("image_embd_layer", {}).get("hd_transform_order", "sub_glb") != "sub_glb"

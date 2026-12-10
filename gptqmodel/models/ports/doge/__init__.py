@@ -48,8 +48,8 @@ class DogeAttention(Qwen3MoeAttention):
     def __init__(self, config, idx):
         super().__init__(config, idx)
         self.keep_window_size = config.keep_window_size
-        self.A = nn.Parameter(torch.zeros(config.num_key_value_heads))
-        self.dt_proj = nn.Linear(self.v_proj.out_features, config.num_key_value_heads, bias=config.attention_bias)
+        self.A = nn.Parameter(torch.zeros(config.key_value_heads))
+        self.dt_proj = nn.Linear(self.v_proj.out_features, config.key_value_heads, bias=config.attention_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         b, t, _ = hidden_states.shape
@@ -71,12 +71,12 @@ class DogeAttention(Qwen3MoeAttention):
 class DogeCDMoE(LlamaMLP):
     def __init__(self, config):
         super().__init__(config)
-        self.num_keys = math.isqrt(config.num_experts)
-        self.top_k = config.num_experts_per_tok
+        self.num_keys = math.isqrt(config.experts)
+        self.top_k = config.experts_per_token
         self.norm_topk_prob = config.norm_topk_prob
         self.router_gate = nn.Linear(config.hidden_size, 2 * self.num_keys, bias=False)
-        self.up_embed = nn.Embedding(config.num_experts, config.hidden_size)
-        self.down_embed = nn.Embedding(config.num_experts, config.hidden_size)
+        self.up_embed = nn.Embedding(config.experts, config.hidden_size)
+        self.down_embed = nn.Embedding(config.experts, config.hidden_size)
 
     def forward(self, x):
         tokens = x.flatten(0, -2)
@@ -151,6 +151,6 @@ class DogeForCausalLM(Qwen3MoeForCausalLM):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab_size = config.vocab
         self.router_aux_loss_coef = config.router_aux_loss_coef
-        self.num_experts = config.num_experts
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts = config.experts
+        self.num_experts_per_tok = config.experts_per_token
         self.post_init()

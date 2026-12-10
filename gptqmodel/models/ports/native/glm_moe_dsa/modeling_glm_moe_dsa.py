@@ -53,7 +53,7 @@ class GlmMoeDsaTopkRouter(core.DeepseekV3TopkRouter):
 
     def __init__(self, config):
         super().__init__(config)
-        self.top_k = config.num_experts_per_tok
+        self.top_k = config.experts_per_token
         self.num_group = config.n_group
         self.topk_group = config.topk_group
 

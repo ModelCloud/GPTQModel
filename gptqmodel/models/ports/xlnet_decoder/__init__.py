@@ -63,10 +63,10 @@ class _RelativeAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
         for name in ("q", "k", "v", "o", "r"):
-            self.register_parameter(name, nn.Parameter(torch.empty(config.d_model, config.n_head, config.d_head)))
+            self.register_parameter(name, nn.Parameter(torch.empty(config.d_model, config.attention_heads, config.d_head)))
         for name in ("r_r_bias", "r_s_bias", "r_w_bias"):
-            self.register_parameter(name, nn.Parameter(torch.empty(config.n_head, config.d_head)))
-        self.seg_embed = nn.Parameter(torch.empty(2, config.n_head, config.d_head))
+            self.register_parameter(name, nn.Parameter(torch.empty(config.attention_heads, config.d_head)))
+        self.seg_embed = nn.Parameter(torch.empty(2, config.attention_heads, config.d_head))
         self.scale = config.d_head**-0.5
         self.layer_norm = nn.LayerNorm(config.d_model, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.dropout)

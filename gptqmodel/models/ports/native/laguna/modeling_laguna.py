@@ -30,7 +30,7 @@ class LagunaMLP(ActivatedGatedMLP):
 class LagunaTopKRouter(Lfm2MoeTopKRouter):
     def __init__(self, c):
         super().__init__(c)
-        self.e_score_correction_bias = nn.Parameter(torch.zeros(c.num_experts), requires_grad=False)
+        self.e_score_correction_bias = nn.Parameter(torch.zeros(c.experts), requires_grad=False)
         self.softcap = c.moe_router_logit_softcapping
         self.factor = c.moe_routed_scaling_factor
 
@@ -109,7 +109,7 @@ class LagunaForCausalLM(Lfm2MoeForCausalLM, LagunaPreTrainedModel):
         aux = None
         if out.router_logits:
             scores = F.softmax(torch.cat(out.router_logits), dim=-1)
-            chosen = F.one_hot(scores.topk(self.config.num_experts_per_tok).indices, self.config.num_experts).float()
+            chosen = F.one_hot(scores.topk(self.config.experts_per_token).indices, self.config.experts).float()
             if attention_mask is None:
                 token_fraction = chosen.mean(0)
                 probability = scores.mean(0)
@@ -117,7 +117,7 @@ class LagunaForCausalLM(Lfm2MoeForCausalLM, LagunaPreTrainedModel):
                 mask = attention_mask.reshape(-1).repeat(len(out.router_logits)).float()
                 token_fraction = (chosen * mask[:, None, None]).sum(0) / mask.sum()
                 probability = (scores * mask[:, None]).sum(0) / mask.sum()
-            aux = self.config.num_experts * (token_fraction * probability).sum()
+            aux = self.config.experts * (token_fraction * probability).sum()
             if loss is not None:
                 loss = loss + aux * self.config.router_aux_loss_coef
         return MoeCausalLMOutputWithPast(

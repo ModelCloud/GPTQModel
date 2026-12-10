@@ -40,8 +40,8 @@ class StandaloneMinistral3(_StandaloneDecoder):
             "hidden_size": 4096,
             "intermediate_size": 14336,
             "layers_hidden": 34,
-            "num_attention_heads": 32,
-            "num_key_value_heads": 8,
+            "attention_heads": 32,
+            "key_value_heads": 8,
             "head_dim": 128,
             "max_position_embeddings": 262144,
             "rms_norm_eps": 1e-5,
@@ -91,7 +91,7 @@ class StandaloneMinistral(_StandaloneDecoder):
     family = "ministral"
 
     def __init__(self, config):
-        settings = {"intermediate_size": 14336, "num_key_value_heads": 8, "sliding_window": 4096, **config}
+        settings = {"intermediate_size": 14336, "key_value_heads": 8, "sliding_window": 4096, **config}
         if settings.get("architectures") == ["MistralForCausalLM"]:
             settings["architectures"] = ["MinistralForCausalLM"]
         schedule = settings.pop("layer_types", None)

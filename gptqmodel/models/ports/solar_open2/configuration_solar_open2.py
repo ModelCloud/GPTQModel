@@ -15,7 +15,7 @@
 from huggingface_hub.dataclasses import strict
 from transformers.modeling_rope_utils import RopeParameters
 
-from ..configuration import ModelingConfig
+from ..configuration import ModelingConfig, checkpoint_fields
 
 
 @strict
@@ -171,16 +171,16 @@ class SolarOpen2Config(ModelingConfig):
 
         super().__post_init__(**kwargs)
         self.layer_types = list(self.layer_types)
-        self.linear_attn_config = dict(self.linear_attn_config)
+        self.linear_attn_config = checkpoint_fields(
+            self.linear_attn_config, attention_heads="num_heads", key_value_heads="num_kv_heads",
+        )
         if len(self.layer_types) != self.num_hidden_layers or any(
             kind not in ("full_attention", "linear_attention") for kind in self.layer_types
         ):
             raise ValueError("layer_types must contain one full_attention/linear_attention entry per decoder layer")
         if self.num_attention_heads % self.num_key_value_heads:
             raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
-        linear_heads = self.linear_attn_config["num_heads"]
-        kv_heads = self.linear_attn_config.get("num_kv_heads") or linear_heads
-        if linear_heads % kv_heads or self.linear_attn_config["short_conv_kernel_size"] < 1:
+        if self.linear_attention_heads % self.linear_key_value_heads or self.linear_attn_config["short_conv_kernel_size"] < 1:
             raise ValueError("Invalid KDA head grouping or convolution size")
         if self.first_k_dense_replace < self.num_hidden_layers:
             if self.n_routed_experts < 2 or not 1 <= self.num_experts_per_tok <= self.n_routed_experts:
@@ -191,6 +191,14 @@ class SolarOpen2Config(ModelingConfig):
                 raise ValueError("Invalid topk_group")
             if self.num_experts_per_tok > self.topk_group * (self.n_routed_experts // self.n_group):
                 raise ValueError("Selected groups cannot supply the requested expert top-k")
+
+    @property
+    def linear_attention_heads(self):
+        return self.linear_attn_config["num_heads"]
+
+    @property
+    def linear_key_value_heads(self):
+        return self.linear_attn_config.get("num_kv_heads") or self.linear_attention_heads
 
 
 __all__ = ["SolarOpen2Config"]

@@ -114,3 +114,59 @@ def test_direct_native_constructor_ingests_framework_config(omni_port):
     ids = torch.tensor([[1, 4, 6]])
     with torch.no_grad():
         torch.testing.assert_close(model(ids).last_hidden_state, reference(ids).last_hidden_state, atol=0, rtol=0)
+
+
+def test_query_and_key_value_counts_survive_save_and_alias_mutation(tmp_path):
+    for kv in (1, 2, 8):
+        config = Qwen2Config(hidden_size=64, attention_heads=8, key_value_heads=kv)
+        assert vars(config)["attention_heads"] == 8 and vars(config)["key_value_heads"] == kv
+        assert not {"num_attention_heads", "num_key_value_heads"} & vars(config).keys()
+        config.save_pretrained(tmp_path)
+        wire = json.loads((tmp_path / "config.json").read_text())
+        assert wire["num_attention_heads"] == 8 and wire["num_key_value_heads"] == kv
+        assert {"attention_heads", "key_value_heads"}.isdisjoint(wire)
+        assert Qwen2Config.from_pretrained(tmp_path).key_value_heads == kv
+
+    alias = GPT2Config(attention_heads=4)
+    alias.n_head = 8
+    assert alias.attention_heads == alias.num_attention_heads == 8
+    with pytest.raises(StrictDataclassFieldValidationError):
+        alias.num_attention_heads = "invalid"
+
+
+def test_shared_and_independent_model_counts():
+    from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
+    from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
+    from gptqmodel.models.ports.native.whisper.configuration_whisper import WhisperConfig
+
+    whisper = WhisperConfig(attention_heads=4, decoder_attention_heads=8)
+    assert whisper.key_value_heads == whisper.encoder_attention_heads == 4
+    assert whisper.to_dict()["decoder_attention_heads"] == 8
+    with pytest.raises(ValueError, match="Conflicting"):
+        WhisperConfig(attention_heads=4, num_key_value_heads=2)
+
+    falcon = FalconConfig(attention_heads=8, configured_key_value_heads=4, multi_query=True)
+    assert falcon.configured_key_value_heads == 4 and falcon.key_value_heads == 1
+    assert falcon.to_dict()["num_kv_heads"] == 4 and falcon.to_dict()["num_key_value_heads"] == 1
+
+    moe = Qwen3MoeConfig(experts=8, experts_per_token=2, labels=3)
+    assert moe.to_dict()["num_local_experts"] == 8 and moe.to_dict()["num_experts_per_tok"] == 2
+    assert len(moe.id2label) == moe.labels == 3
+    with pytest.raises(ValueError, match="Conflicting"):
+        Qwen3MoeConfig(local_experts=4, experts=8)
+
+
+def test_nested_count_override_resolves_legacy_model_type_first():
+    from gptqmodel.models.ports.native.exaone4_5.configuration_exaone4_5 import Exaone4_5_Config
+    from gptqmodel.models.ports.native.kimi_k25.configuration_kimi_k25 import Kimi_K25Config
+
+    for cls, released, current in (
+        (Exaone4_5_Config, "exaone4_5_text", "exaone4"),
+        (Kimi_K25Config, "kimi_k2", "deepseek_v3"),
+    ):
+        text = {"model_type": released, "attention_heads": 8, "key_value_heads": 4}
+        config = cls(text_config=text)
+        assert text["model_type"] == released
+        assert config.text_config.model_type == current
+        assert config.text_config.key_value_heads == 4
+        assert config.to_dict()["text_config"]["num_attention_heads"] == 8

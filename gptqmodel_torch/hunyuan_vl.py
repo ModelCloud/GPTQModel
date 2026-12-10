@@ -67,7 +67,7 @@ class _HunyuanPatchEmbeddings(nn.Module):
     def __init__(self, config, *, position_offset=0.0):
         super().__init__()
         self.patch = config["patch_size"]
-        self.channels = config["num_channels"]
+        self.channels = config["channels"]
         self.side = config["max_image_size"] // self.patch
         self.interpolation = config["interpolate_mode"]
         self.position_offset = position_offset
@@ -126,7 +126,7 @@ class _HunyuanPatchVision(nn.Module):
         self.patch_merger = self.merger_class(config, text_width)
         self.merge = config["spatial_merge_size"]
         self.max_patches = config["max_vit_seq_len"]
-        self.patch_width = config["num_channels"] * config["patch_size"] ** 2
+        self.patch_width = config["channels"] * config["patch_size"] ** 2
 
     def image_grids(self, pixels, patch_grids):
         if not isinstance(pixels, torch.Tensor) or pixels.ndim != 2 or pixels.size(1) != self.patch_width:

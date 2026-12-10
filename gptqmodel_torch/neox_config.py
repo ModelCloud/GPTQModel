@@ -16,7 +16,7 @@ def neox_config(config, family, architecture):
         [architecture],
     ):
         raise ValueError(f"Expected a {architecture} checkpoint")
-    for name in ("hidden_size", "intermediate_size", "layers_hidden", "num_attention_heads", "vocab"):
+    for name in ("hidden_size", "intermediate_size", "layers_hidden", "attention_heads", "vocab"):
         _positive_int(config.get(name), name)
     for name in ("use_parallel_residual", "attention_bias", "tie_word_embeddings"):
         if name in config and type(config[name]) is not bool:
@@ -26,7 +26,7 @@ def neox_config(config, family, architecture):
     if config.get("is_encoder_decoder") or config.get("add_cross_attention"):
         raise ValueError("GPT-NeoX requires a decoder-only checkpoint")
     _positive_float(config["layer_norm_eps"], "layer_norm_eps")
-    width, heads = config["hidden_size"], config["num_attention_heads"]
+    width, heads = config["hidden_size"], config["attention_heads"]
     if width % heads:
         raise ValueError("hidden_size must be divisible by num_attention_heads")
     rotary = rotary_parameters(config)
@@ -54,16 +54,16 @@ def phi_config(config, family, architecture, defaults, activations):
     config = {"qk_layernorm": False, "use_parallel_residual": True, "layer_norm_eps": 1e-5, **defaults, **config, "attention_bias": True}
     if config.get("is_encoder_decoder") or config.get("add_cross_attention"):
         raise ValueError(f"{family} requires a decoder-only checkpoint")
-    for name in ("hidden_size", "intermediate_size", "layers_hidden", "num_attention_heads", "vocab"):
+    for name in ("hidden_size", "intermediate_size", "layers_hidden", "attention_heads", "vocab"):
         _positive_int(config[name], name)
     for name in ("qk_layernorm", "tie_word_embeddings"):
         if name in config and type(config[name]) is not bool:
             raise ValueError(f"{name} must be a boolean")
     if config["hidden_act"] not in activations:
         raise ValueError(f"Unsupported {family} activation {config['hidden_act']!r}")
-    width, heads = config["hidden_size"], config["num_attention_heads"]
-    kv_heads = config.get("num_key_value_heads")
-    kv_heads = heads if kv_heads is None else _positive_int(kv_heads, "num_key_value_heads")
+    width, heads = config["hidden_size"], config["attention_heads"]
+    kv_heads = config.get("key_value_heads")
+    kv_heads = heads if kv_heads is None else _positive_int(kv_heads, "key_value_heads")
     if heads % kv_heads or ("head_dim" not in config and width % heads):
         raise ValueError(f"Invalid {family} attention head dimensions")
     head_dim = _positive_int(config.get("head_dim", width // heads), "head_dim")
@@ -73,7 +73,7 @@ def phi_config(config, family, architecture, defaults, activations):
     rotary_width = _partial_rotary_width(config, head_dim, 0.5)
     theta = _positive_float(rope.get("rope_theta", config.get("rope_theta", 10000)), "rope_theta")
     rope = {"type": "default", "theta": theta}
-    config["num_key_value_heads"] = kv_heads
+    config["key_value_heads"] = kv_heads
     config["head_dim"] = head_dim
     return config, rotary_width, rope
 
@@ -82,7 +82,7 @@ def neox_japanese_config(config):
     width = _positive_int(config.get("hidden_size", 2560), "hidden_size")
     multiple = _positive_int(config.get("intermediate_multiple_size", 4), "intermediate_multiple_size")
     return {
-        "hidden_size": width, "layers_hidden": 32, "num_attention_heads": 32, "vocab": 32000,
+        "hidden_size": width, "layers_hidden": 32, "attention_heads": 32, "vocab": 32000,
         "tie_word_embeddings": True, "attention_bias": False, "rotary_pct": 1.0, **config,
         "intermediate_size": width * multiple, "use_parallel_residual": False,
     }

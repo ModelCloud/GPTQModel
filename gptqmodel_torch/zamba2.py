@@ -52,7 +52,7 @@ class _AdaptedMLP(nn.Module):
 class _AdaptedMemory(_Memory):
     def __init__(self, config, memory_slot):
         ordinals = config["hybrid_ordinals"]
-        ids = tuple(range(memory_slot, len(ordinals), config["num_mem_blocks"]))
+        ids = tuple(range(memory_slot, len(ordinals), config["mem_blocks"]))
         attention = _AdaptedAttention(config, ids) if config["use_shared_attention_adapter"] else _MemoryAttention(config)
         super().__init__(config, attention=attention, feed_forward=_AdaptedMLP(config, ids))
         self.hybrid_ordinals = ordinals
@@ -78,7 +78,7 @@ class StandaloneZamba2(_SharedMemoryDecoder):
         ordinal = config["hybrid_ordinals"].get(index)
         if ordinal is None:
             return _Recurrent(config, index, group, mixer_class=_mamba2)
-        slot = ordinal % config["num_mem_blocks"]
+        slot = ordinal % config["mem_blocks"]
         memory = _AdaptedMemory(config, slot) if index in config["memory_owners"] else None
         return _Zamba2Hybrid(config, index, group, mixer_class=_mamba2, memory=memory, memory_slot=slot)
 

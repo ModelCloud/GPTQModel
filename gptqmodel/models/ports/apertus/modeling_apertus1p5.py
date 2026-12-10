@@ -123,7 +123,7 @@ class Apertus1p5VisionTokenizerModel(Apertus1p5VisionTokenizerPreTrainedModel):
 
     def __init__(self, config: Apertus1p5VisionTokenizerConfig):
         super().__init__(config)
-        tokenizer = ApertusImageTokenizer(config.to_dict())
+        tokenizer = ApertusImageTokenizer(vars(config))
         self.encoder, self.quantize, self.quant_conv = tokenizer.encoder, tokenizer.quantize, tokenizer.quant_conv
         self.post_init()
 

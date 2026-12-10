@@ -21,7 +21,7 @@ def _validate_groups(settings, v2=False):
     count = settings["n_routed_experts"]
     if count is not None:
         _positive_int(count, "n_routed_experts")
-        top_k = _positive_int(settings["num_experts_per_tok"], "num_experts_per_tok")
+        top_k = _positive_int(settings["experts_per_token"], "experts_per_token")
         if top_k > count:
             raise ValueError("num_experts_per_tok exceeds n_routed_experts")
         if not v2 or settings.get("topk_method") == "group_limited_greedy":
@@ -46,7 +46,7 @@ def deepseek_config(config, family):
         "kv_lora_rank": 512,
         "n_routed_experts": 64 if v2 else 256,
         "n_shared_experts": 2 if v2 else 1,
-        "num_experts_per_tok": 6 if v2 else 8,
+        "experts_per_token": 6 if v2 else 8,
         "first_k_dense_replace": 0 if v2 else 3,
         "moe_intermediate_size": 1407 if v2 else 2048,
         "routed_scaling_factor": 1.0 if v2 else 2.5,
@@ -76,11 +76,11 @@ def deepseek_config(config, family):
             raise ValueError("Unsupported DeepSeek V2 expert routing")
         _positive_int(settings.get("moe_layer_freq", 1), "moe_layer_freq")
     _validate_groups(settings, v2 and not corrected)
-    if corrected and settings["num_experts_per_tok"] == 1:
+    if corrected and settings["experts_per_token"] == 1:
         settings["norm_topk_prob"] = False
     if v2 and not settings.get("use_mla", True):
         width = _positive_int(settings.get("hidden_size"), "hidden_size")
-        heads = _positive_int(settings.get("num_attention_heads"), "num_attention_heads")
+        heads = _positive_int(settings.get("attention_heads"), "attention_heads")
         settings["head_dim"] = attention_head_dim(None, width, heads)
         return expert_layer_config(settings)
     settings["head_dim"] = settings["qk_rope_head_dim"]
@@ -92,7 +92,7 @@ def deepseek_v4_config(config):
         "hidden_size": 4096,
         "head_dim": 512,
         "q_lora_rank": 1024,
-        "num_attention_heads": 64,
+        "attention_heads": 64,
         "layers_hidden": 43,
         "hc_mult": 4,
         "hc_sinkhorn_iters": 20,
@@ -107,7 +107,7 @@ def deepseek_v4_config(config):
         "hidden_act": "silu",
         "n_shared_experts": 1,
         "n_routed_experts": 256,
-        "num_experts_per_tok": 6,
+        "experts_per_token": 6,
         "routed_scaling_factor": 1.5,
         "moe_intermediate_size": 2048,
         "index_head_dim": 128,
@@ -131,7 +131,7 @@ def deepseek_v4_config(config):
             for ratio in ratios
         ]
     if not cfg.mlp_layer_types:
-        cfg.mlp_layer_types = ["hash_moe" if i < config.get("num_hash_layers", 3) else "moe" for i in range(depth)]
+        cfg.mlp_layer_types = ["hash_moe" if i < config.get("hash_layers", 3) else "moe" for i in range(depth)]
     cfg.qk_rope_head_dim = config.get(
         "qk_rope_head_dim", int(cfg.head_dim * (config.get("partial_rotary_factor") or 0.125))
     )
@@ -187,18 +187,18 @@ def sarvam_mla_config(config):
     ):
         raise ValueError("Expected a SarvamMLAForCausalLM checkpoint")
     if (
-        config.get("num_mtp_layers") or config.get("num_nextn_predict_layers")
+        config.get("mtp_layers") or config.get("nextn_predict_layers")
         or not config.get("moe_router_enable_expert_bias", True)
     ):
         raise ValueError("Sarvam MLA requires a bias-corrected expert router and no MTP layers")
     settings = {
         "vocab": 262144, "hidden_size": 4096, "intermediate_size": 16384,
-        "layers_hidden": 32, "num_attention_heads": 64, "q_lora_rank": None,
+        "layers_hidden": 32, "attention_heads": 64, "q_lora_rank": None,
         "n_group": 1, "topk_group": 1, "first_k_dense_replace": 1, **config,
         "model_type": "deepseek_v3", "architectures": ["DeepseekV3ForCausalLM"],
     }
-    for alias, target, default in (("num_experts", "n_routed_experts", 128),
-                                   ("num_shared_experts", "n_shared_experts", 1)):
+    for alias, target, default in (("experts", "n_routed_experts", 128),
+                                   ("shared_experts", "n_shared_experts", 1)):
         if alias in config and target in config and config[alias] != config[target]:
             raise ValueError(f"Conflicting Sarvam MLA expert settings {alias} and {target}")
         settings[target] = config.get(alias, config.get(target, default))
@@ -217,7 +217,7 @@ def dots1_config(config):
         "n_shared_experts": 2,
         "n_group": 1,
         "topk_group": 1,
-        "num_experts_per_tok": 6,
+        "experts_per_token": 6,
         "routed_scaling_factor": 2.5,
         "norm_topk_prob": True,
         "moe_intermediate_size": 1408,
@@ -251,9 +251,9 @@ def dots1_config(config):
 def flint_config(config):
     settings = {
         "vocab": 150144, "hidden_size": 2048, "intermediate_size": 6144,
-        "layers_hidden": 49, "num_attention_heads": 32, "num_key_value_heads": 4,
+        "layers_hidden": 49, "attention_heads": 32, "key_value_heads": 4,
         "head_dim": 128, "sliding_window": 513, "moe_intermediate_size": 512,
-        "shared_expert_intermediate_size": 1024, "num_experts": 256, "num_experts_per_tok": 6,
+        "shared_expert_intermediate_size": 1024, "experts": 256, "experts_per_token": 6,
         "norm_topk_prob": True, "decoder_sparse_step": 1, "tie_word_embeddings": False,
         **config,
     }
@@ -276,8 +276,8 @@ def flint_config(config):
         dense = list(range(min(2, layers)))
     if not isinstance(dense, (list, tuple)) or any(type(index) is not int or not 0 <= index < layers for index in dense):
         raise ValueError("Flint mlp_only_layers must contain valid layer indices")
-    count = _positive_int(settings["num_experts"], "num_experts")
-    if _positive_int(settings["num_experts_per_tok"], "num_experts_per_tok") > count:
+    count = _positive_int(settings["experts"], "experts")
+    if _positive_int(settings["experts_per_token"], "experts_per_token") > count:
         raise ValueError("Flint num_experts_per_tok exceeds num_experts")
     step = _positive_int(settings["decoder_sparse_step"], "decoder_sparse_step")
     shared = settings["shared_expert_intermediate_size"]
@@ -317,7 +317,7 @@ def longcat_flash_config(config):
     top_k = _positive_int(settings["moe_topk"], "moe_topk")
     if top_k > routed + skip:
         raise ValueError("LongCat Flash moe_topk exceeds its learned and identity routes")
-    settings["num_experts_per_tok"] = top_k
+    settings["experts_per_token"] = top_k
     rope = settings.get("rope_parameters") or settings.get("rope_scaling")
     if isinstance(rope, dict) and rope.get("rope_type", rope.get("type")) == "deepseek_yarn":
         settings["rope_parameters"] = {
@@ -355,13 +355,13 @@ def glm4_moe_lite_config(config):
         raise ValueError("Expected a Glm4MoeLiteForCausalLM checkpoint")
     settings = {
         "vocab": 154880, "hidden_size": 2048, "intermediate_size": 10240,
-        "layers_hidden": 47, "num_attention_heads": 20, "num_key_value_heads": 20,
-        "moe_intermediate_size": 1536, "n_routed_experts": 64, "num_experts_per_tok": 4,
+        "layers_hidden": 47, "attention_heads": 20, "key_value_heads": 20,
+        "moe_intermediate_size": 1536, "n_routed_experts": 64, "experts_per_token": 4,
         "routed_scaling_factor": 1.8, "q_lora_rank": 768, "qk_nope_head_dim": 192,
         "v_head_dim": 256, "rms_norm_eps": 1e-5, "n_group": 1, "topk_group": 1,
         **config, "model_type": "deepseek_v3", "architectures": ["DeepseekV3ForCausalLM"],
     }
-    for alias, field in (("head_dim", "qk_rope_head_dim"), ("num_local_experts", "n_routed_experts")):
+    for alias, field in (("head_dim", "qk_rope_head_dim"), ("local_experts", "n_routed_experts")):
         if alias in config:
             if field in config and config[alias] != config[field]:
                 raise ValueError(f"Conflicting GLM-4 MoE Lite settings {alias} and {field}")
@@ -376,7 +376,7 @@ def glm4_moe_lite_config(config):
 
 
 def youtu_config(config):
-    if config.get("num_mtp_layers") or config.get("num_nextn_predict_layers") or config.get("n_routed_experts"):
+    if config.get("mtp_layers") or config.get("nextn_predict_layers") or config.get("n_routed_experts"):
         raise ValueError("Youtu requires dense decoder layers without auxiliary prediction blocks")
     count = _positive_int(config.get("layers_hidden"), "layers_hidden")
     _positive_int(config.get("q_lora_rank", 1536), "q_lora_rank")

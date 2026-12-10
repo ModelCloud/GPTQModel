@@ -95,6 +95,8 @@ The optional self-speculation adapter remains outside this route.
 
 The standalone `nemotron_labs_diffusion_vlm` route converts the released 8B decoder to weight-only INT4 AWQ GEMM or GPTQ v2 and keeps the Pixtral vision tower and projector in floating point. Pass normalized `pixel_values`, integer `image_sizes` in height-width order, and token IDs with the expanded image placeholders (ID 19). The number of placeholder tokens per image is the product of its height and width in merged 28-pixel patches. The runtime consumes prepared tensors. The publisher documents image resizing, pixel normalization and prompt construction. [Pinned VLM release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-VLM-8B/tree/adca93d16471c1e07d594ae444d23e1876f6b365)
 
+Use `NemotronLabsDiffusionVLMProcessor.from_checkpoint(path)` from `gptqmodel_torch.nemotron_labs_diffusion_processor` to prepare images with the local Tokenicer wheel. Pass Pillow images or RGB uint8 CHW tensors in the rendered prompt's `<|image_start|>` order. Use `processor.process_messages(messages, images=images, add_generation_prompt=True)` to render the local chat template in the same call. The processor returns CPU tensors and preserves each image's own height and width when batching different sizes.
+
 Use `model.generate(ids, max_new_tokens=32, steps=32, block_length=8, shift_logits=False, pixel_values=pixels, image_sizes=sizes)` for direct diffusion generation. Continuous dispatch accepts `pixel_values` and `image_sizes` as tensors in each request's `processor_inputs`. The vision tower runs once during prefill. Drafts and finalized blocks read that request's own paged KV. Text-only requests on the same checkpoint can reuse exact text prefills.
 
 Sequential GPTQ v2 also accepts prepared image samples in `calibration_data`. Each such sample contains `input_ids`, `pixel_values` and `image_sizes`. Calibration runs the floating-point Pixtral tower once per prepared sample and uses the resulting prompt embeddings to fit the decoder projections.
@@ -2286,16 +2288,16 @@ The `qwen3_next`, `qwen3_5_text`, and `qwen3_5_moe_text` routes support sequenti
 
 The full `qwen3_5` and `qwen3_5_moe` generators reuse the Qwen3-VL patch tower and spatial merger, without DeepStack layers. The same request-local media positions feed the hybrid text decoder’s gated delta and full-attention layers. MoE checkpoints use the shared fused expert index reader under `model.language_model.layers`. Conversion preserves indexed `mtp.*` draft tensors for both families. Ordinary decoding reads only the main model. The Qwen3.5 tests in `tests/test_standalone_qwen2_vl.py` compare image, video and mixed-media features, cached logits, and interleaved generation.
 
-Both Qwen3.5 conditional-generation routes support sequential GPTQ. Pass unpadded token-ID sequences or prepared processor rows through `calibration_data` in `quantize_checkpoint`. Prepared rows include `input_ids`, matching `mm_token_type_ids`, and the patch and grid tensors for each modality present. An optional `attention_mask` must match the IDs and contain all ones. The vision tower materializes on the first media row and returns to meta before language-layer replay. The saved checkpoint preserves the vision weights in their source dtype.
+The `qwen2_vl`, `qwen2_5_vl`, `qwen3_5`, and `qwen3_5_moe` conditional generators support sequential GPTQ. Pass unpadded token IDs or prepared processor rows as `calibration_data` to `quantize_checkpoint`. Prepared rows contain `input_ids`, matching `mm_token_type_ids`, and `pixel_values` with `image_grid_thw`, `pixel_values_videos` with `video_grid_thw`, or both pairs. Include `second_per_grid_ts` for Qwen2.5-VL video timing when supplied by the processor. An optional `attention_mask` must match the IDs and contain all ones. The vision tower materializes on the first media row and returns to meta before language-layer replay. The saved checkpoint preserves the vision weights in their source dtype.
 
 | Calibration input | Previous standalone conversion | Current standalone conversion |
 | --- | --- | --- |
-| Qwen3.5 conditional checkpoint, token IDs | Weight-only packing | Sequential GPTQ with sequential positions |
-| Qwen3.5 conditional checkpoint, prepared image or video | Weight-only packing | Sequential GPTQ with multimodal rotary positions |
+| Conditional checkpoint, token IDs | Weight-only packing | Sequential GPTQ with sequential positions |
+| Conditional checkpoint, prepared image or video | Weight-only packing | Sequential GPTQ with the model's three-axis rotary positions |
 
 ```mermaid
 flowchart LR
-    A[Prepared patches and grids] --> B["StandaloneQwen35VL.calibration_media"]
+    A[Prepared patches and grids] --> B["StandaloneQwen2VL.calibration_media"]
     B --> C[Visual embeddings and three-axis positions]
     D[Token IDs] --> E[Text embeddings and sequential positions]
     C --> F[Release vision weights]

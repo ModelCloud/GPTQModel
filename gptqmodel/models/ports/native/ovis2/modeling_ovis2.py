@@ -43,7 +43,7 @@ class Ovis2VisionEmbeddings(nn.Module):
         d = config.hidden_size
         p = config.patch_size
         n = (config.image_size // p) ** 2
-        self.patch_embedding = nn.Conv2d(config.num_channels, d, p, stride=p)
+        self.patch_embedding = nn.Conv2d(config.channels, d, p, stride=p)
         self.position_embedding = nn.Embedding(n, d)
         self.rms_norm = LlamaRMSNorm(d, config.rms_norm_eps)
         self.register_buffer("position_ids", torch.arange(n)[None], persistent=False)
@@ -58,7 +58,7 @@ class Ovis2VisionAttention(nn.Module):
         super().__init__()
         self.config = config
         d = config.hidden_size
-        self.head_dim = d // config.num_attention_heads
+        self.head_dim = d // config.attention_heads
         self.num_key_value_groups = 1
         self.is_causal = False
         self.k_proj = nn.Linear(d, d, bias=config.qkv_bias)
@@ -132,7 +132,7 @@ class Ovis2VisionModel(Ovis2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = Ovis2VisionTransformer(config)
-        tokens = config.vocab - config.num_visual_indicator_tokens
+        tokens = config.vocab - config.visual_indicator_tokens
         self.head_linear = nn.Linear(config.hidden_size * config.hidden_stride**2, tokens, bias=False)
         self.head_norm = nn.LayerNorm(tokens)
         self.post_init()
@@ -190,7 +190,7 @@ class Ovis2Model(ImageTokenDecoder, Ovis2PreTrainedModel):
     @can_return_tuple
     def get_image_features(self, pixel_values, **kwargs):
         out = self.vision_tower(pixel_values, return_dict=True, **kwargs)
-        n = self.config.vision_config.num_visual_indicator_tokens
+        n = self.config.vision_config.visual_indicator_tokens
         out.pooler_output = self.visual_embeddings_table(F.pad(out.pooler_output, (0, n)))
         size = self.visual_embeddings_table.num_embeddings
         out.visual_indicator_features = self.visual_embeddings_table(

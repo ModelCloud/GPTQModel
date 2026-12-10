@@ -16,10 +16,10 @@ from .outputs import DecoderOutput
 
 class _NASAttention(_Attention):
     def __init__(self, config, index, part, head_dim, group):
-        heads = config["num_attention_heads"]
-        super().__init__(config, index, heads, part["num_key_value_heads"], head_dim, group)
+        heads = config["attention_heads"]
+        super().__init__(config, index, heads, part["key_value_heads"], head_dim, group)
         self.window = part["window_length"]
-        self.sinks = part["num_sink_tokens"]
+        self.sinks = part["sink_tokens"]
         self.unshifted = part["unshifted_sink"]
         self.prefill_window = part["use_prefill_window_in_sink_attention"]
         self.shifted = self.sinks is not None and not self.unshifted
@@ -113,9 +113,9 @@ class StandaloneNemotronNAS(_ScaledRotaryDecoder):
     def __init__(self, config):
         settings = nas_config(config)
         super().__init__(settings)
-        if self.head_dim * config["num_attention_heads"] != config["hidden_size"]:
+        if self.head_dim * config["attention_heads"] != config["hidden_size"]:
             raise ValueError("DeciLM requires hidden_size to equal head_dim times num_attention_heads")
-        self.has_sinks = any(block["attention"].get("num_sink_tokens") is not None for block in settings["block_configs"])
+        self.has_sinks = any(block["attention"].get("sink_tokens") is not None for block in settings["block_configs"])
 
     def forward(
         self,

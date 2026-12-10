@@ -45,14 +45,14 @@ class MllamaPrecomputedPositionEmbedding(nn.Module):
 def init_vision(self, config, encoder):
     d = config.hidden_size
     self.class_embedding = nn.Parameter(torch.randn(d))
-    self.patch_embedding = nn.Conv2d(config.num_channels, d, config.patch_size, stride=config.patch_size, bias=False)
+    self.patch_embedding = nn.Conv2d(config.channels, d, config.patch_size, stride=config.patch_size, bias=False)
     self.gated_positional_embedding = MllamaPrecomputedPositionEmbedding(config)
     self.pre_tile_positional_embedding = MllamaPrecomputedAspectRatioEmbedding(config)
     self.post_tile_positional_embedding = MllamaPrecomputedAspectRatioEmbedding(config)
     self.layernorm_pre = nn.LayerNorm(d, eps=config.norm_eps)
     self.layernorm_post = nn.LayerNorm(d, eps=config.norm_eps)
     self.transformer = encoder(config, config.layers_hidden)
-    self.global_transformer = encoder(config, config.num_global_layers, True)
+    self.global_transformer = encoder(config, config.global_layers, True)
 
 
 def prepend_class_token(cls, hidden):
@@ -96,7 +96,7 @@ class MllamaVisionAttention(nn.Module):
         super().__init__()
         self.config = config
         d = config.hidden_size
-        self.head_dim = d // config.num_attention_heads
+        self.head_dim = d // config.attention_heads
         self.num_key_value_groups = 1
         self.is_causal = False
         self.q_proj = nn.Linear(d, d, bias=False)

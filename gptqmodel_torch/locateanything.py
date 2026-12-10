@@ -28,11 +28,11 @@ class _MoonVision(MoonViT, nn.Module):
         if config.get("model_type", "moonvit") != "moonvit" or config.get("merge_kernel_size", [2, 2]) != [2, 2]:
             raise ValueError("LocateAnything requires a MoonViT tower with a 2 by 2 patch merge")
         defaults = {
-            "hidden_size": 1152, "num_attention_heads": 16, "layers_hidden": 27, "intermediate_size": 4304,
+            "hidden_size": 1152, "attention_heads": 16, "layers_hidden": 27, "intermediate_size": 4304,
             "patch_size": 14, "init_pos_emb_height": 64, "init_pos_emb_width": 64,
         }
         geometry = {key: _positive_int(config.get(key, value), key) for key, value in defaults.items()}
-        if geometry["hidden_size"] % (4 * geometry["num_attention_heads"]):
+        if geometry["hidden_size"] % (4 * geometry["attention_heads"]):
             raise ValueError("MoonViT attention head width must be divisible by four")
         self.patch_size = geometry["patch_size"]
         self.width = geometry["hidden_size"]

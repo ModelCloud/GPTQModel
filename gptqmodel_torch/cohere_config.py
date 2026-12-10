@@ -49,10 +49,10 @@ def cohere2_moe_config(config):
         config["prefix_dense_intermediate_size"] = config["intermediate_size"]
     _positive_int(config["prefix_dense_intermediate_size"], "prefix_dense_intermediate_size")
     config.setdefault("head_dim", 128)
-    experts = _positive_int(config.setdefault("num_experts", 8), "num_experts")
-    if _positive_int(config.setdefault("num_experts_per_tok", 2), "num_experts_per_tok") > experts:
+    experts = _positive_int(config.setdefault("experts", 8), "experts")
+    if _positive_int(config.setdefault("experts_per_token", 2), "experts_per_token") > experts:
         raise ValueError("num_experts_per_tok exceeds num_experts")
-    if type(config.setdefault("num_shared_experts", 0)) is not int or config["num_shared_experts"] < 0:
+    if type(config.setdefault("shared_experts", 0)) is not int or config["shared_experts"] < 0:
         raise ValueError("num_shared_experts must be a nonnegative integer")
     if config.setdefault("shared_expert_combination_strategy", "average") not in ("average", "sum"):
         raise ValueError("Unsupported shared_expert_combination_strategy")

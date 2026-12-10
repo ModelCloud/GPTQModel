@@ -58,9 +58,9 @@ class TelechatAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.n_head
-        self.num_key_value_heads = config.num_key_value_heads
-        self.head_dim = config.hidden_size // config.n_head
+        self.num_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
+        self.head_dim = config.hidden_size // config.attention_heads
         self.query = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
         self.key_value = nn.Linear(config.hidden_size, self.head_dim * self.num_key_value_heads * 2, bias=False)
         self.dense = nn.Linear(config.hidden_size, config.hidden_size, bias=True)

@@ -118,8 +118,8 @@ class JambaExperts(mixtral.MixtralExperts):
 class JambaTopKRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.weight = nn.Parameter(torch.empty(config.num_experts, config.hidden_size))
-        self.top_k = config.num_experts_per_tok
+        self.weight = nn.Parameter(torch.empty(config.experts, config.hidden_size))
+        self.top_k = config.experts_per_token
 
     def forward(self, hidden_states):
         logits = F.linear(hidden_states.reshape(-1, self.weight.shape[1]), self.weight)
@@ -143,14 +143,14 @@ class JambaAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
-        self.head_dim = config.hidden_size // config.num_attention_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.head_dim = config.hidden_size // config.attention_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q_proj = nn.Linear(config.hidden_size, config.num_attention_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, config.num_key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, config.num_key_value_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(config.num_attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q_proj = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
+        self.k_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.v_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
@@ -269,7 +269,7 @@ class JambaForCausalLM(JambaPreTrainedModel, mixtral.MixtralForCausalLM):
 class JambaForSequenceClassification(GenericForSequenceClassification, JambaPreTrainedModel):
     def __init__(self, config):
         JambaPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = JambaModel(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()

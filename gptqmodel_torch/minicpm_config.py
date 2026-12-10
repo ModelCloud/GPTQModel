@@ -8,8 +8,8 @@ from .model_config import _positive_int
 
 
 def minicpm_config(config):
-    count = config.get("num_experts", 0)
-    top = config.get("num_experts_per_tok", 0)
+    count = config.get("experts", 0)
+    top = config.get("experts_per_token", 0)
     if (
         type(count) is not int
         or type(top) is not int
@@ -20,7 +20,7 @@ def minicpm_config(config):
     return {
         "vocab": 32000,
         "hidden_size": 4096,
-        "num_attention_heads": 32,
+        "attention_heads": 32,
         "layers_hidden": 32,
         "intermediate_size": 11008,
         "tie_word_embeddings": True,
@@ -30,7 +30,7 @@ def minicpm_config(config):
         "max_position_embeddings": 2048,
         "rms_norm_eps": 1e-6,
         "hidden_act": "silu",
-        "pretraining_tp": 1, "num_experts": count,
+        "pretraining_tp": 1, "experts": count,
         **config,
     }
 
@@ -39,7 +39,7 @@ def minicpm3_config(config):
     settings = {
         "vocab": 73448,
         "hidden_size": 2560,
-        "num_attention_heads": 40,
+        "attention_heads": 40,
         "layers_hidden": 62,
         "intermediate_size": 6400,
         "tie_word_embeddings": True,
@@ -49,7 +49,7 @@ def minicpm3_config(config):
         "max_position_embeddings": 32768,
         "rms_norm_eps": 1e-5,
         "hidden_act": "silu",
-        "pretraining_tp": 1, "num_experts": 0,
+        "pretraining_tp": 1, "experts": 0,
         "kv_lora_rank": 256,
         "q_lora_rank": 768,
         "qk_nope_head_dim": 64,
@@ -57,11 +57,11 @@ def minicpm3_config(config):
         **config,
     }
     width = _positive_int(settings["hidden_size"], "hidden_size")
-    heads = _positive_int(settings["num_attention_heads"], "num_attention_heads")
+    heads = _positive_int(settings["attention_heads"], "attention_heads")
     layers = _positive_int(settings["layers_hidden"], "layers_hidden")
-    if width % heads or settings.get("num_key_value_heads", heads) not in (None, heads):
+    if width % heads or settings.get("key_value_heads", heads) not in (None, heads):
         raise ValueError("MiniCPM3 requires a whole number of channels and one expanded KV head per query head")
-    if any(settings.get(key) for key in ("num_experts", "num_experts_per_tok", "n_routed_experts")):
+    if any(settings.get(key) for key in ("experts", "experts_per_token", "n_routed_experts")):
         raise ValueError("MiniCPM3 requires dense feed-forward layers")
     for field, default in (
         ("v_head_dim", width // heads), ("scale_depth", math.sqrt(layers)), ("dim_model_base", width),

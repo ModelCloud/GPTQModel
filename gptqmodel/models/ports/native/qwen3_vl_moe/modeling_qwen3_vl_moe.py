@@ -45,7 +45,7 @@ class Qwen3VLMoeTextDecoderLayer(Qwen3VLTextDecoderLayer):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         if (
-            config.num_experts
+            config.experts
             and layer_idx not in config.mlp_only_layers
             and (layer_idx + 1) % config.decoder_sparse_step == 0
         ):

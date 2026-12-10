@@ -51,12 +51,12 @@ class HybridAttention(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        query = config.num_attention_heads * self.head_dim
-        kv = config.num_key_value_heads * self.head_dim
+        query = config.attention_heads * self.head_dim
+        kv = config.key_value_heads * self.head_dim
         self.q_proj = nn.Linear(config.hidden_size, 2 * query, bias=config.attention_bias)
         self.k_proj = nn.Linear(config.hidden_size, kv, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv, bias=config.attention_bias)
@@ -117,7 +117,7 @@ class HybridDecoderLayer(GradientCheckpointingLayer):
             self.linear_attn = self.delta_class(config, layer_idx)
         else:
             self.self_attn = self.attn_class(config, layer_idx)
-        sparse = (config.num_experts > 0 and layer_idx not in config.mlp_only_layers
+        sparse = (config.experts > 0 and layer_idx not in config.mlp_only_layers
                   and (layer_idx + 1) % config.decoder_sparse_step == 0)
         self.mlp = self.moe_class(config) if sparse else self.mlp_class(config)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)

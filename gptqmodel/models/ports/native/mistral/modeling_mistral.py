@@ -44,7 +44,7 @@ class MistralRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, **kwargs):
-        width = config.head_dim or config.hidden_size // config.num_attention_heads
+        width = config.head_dim or config.hidden_size // config.attention_heads
         powers = torch.arange(0, width, 2, dtype=torch.float32, device=kwargs.get("device")) / width
         return 1 / (config.rope_parameters["rope_theta"] ** powers), 1.0
 
@@ -79,14 +79,14 @@ class MistralAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = config.head_dim or config.hidden_size // config.num_attention_heads
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.head_dim = config.head_dim or config.hidden_size // config.attention_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         width = config.hidden_size
-        q_width = self.head_dim * config.num_attention_heads
-        kv_width = self.head_dim * config.num_key_value_heads
+        q_width = self.head_dim * config.attention_heads
+        kv_width = self.head_dim * config.key_value_heads
         self.q_proj = nn.Linear(width, q_width, bias=False)
         self.k_proj = nn.Linear(width, kv_width, bias=False)
         self.v_proj = nn.Linear(width, kv_width, bias=False)
@@ -224,7 +224,7 @@ class MistralForSequenceClassification(GenericForSequenceClassification, Mistral
 
     def __init__(self, config):
         MistralPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = self.decoder_class(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
@@ -235,7 +235,7 @@ class MistralForTokenClassification(GenericForTokenClassification, MistralPreTra
 
     def __init__(self, config):
         MistralPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = self.decoder_class(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=config.token_classification_bias)

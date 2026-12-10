@@ -261,8 +261,8 @@ class KimiMLAAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
-        self.num_heads = config.num_attention_heads
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
 
         self.attention_dropout = config.attention_dropout
@@ -402,7 +402,7 @@ class KimiDeltaAttention(nn.Module):
         self.hidden_size = config.hidden_size
         self.conv_size = config.linear_attn_config["short_conv_kernel_size"]
         self.head_dim = config.linear_attn_config["head_dim"]
-        self.num_heads = config.linear_attn_config["num_heads"]
+        self.num_heads = config.linear_attention_heads
         self.head_k_dim = self.head_dim
         self.num_k_heads = self.num_heads
 
@@ -609,11 +609,11 @@ class KimiMoEGate(nn.Module):
     def __init__(self, config: KimiLinearConfig):
         super().__init__()
         self.config = config
-        self.top_k = config.num_experts_per_token
-        self.num_experts = config.num_experts
+        self.top_k = config.experts_per_token
+        self.num_experts = config.experts
         self.routed_scaling_factor = config.routed_scaling_factor
         self.moe_router_activation_func = config.moe_router_activation_func
-        self.num_expert_group = config.num_expert_group
+        self.num_expert_group = config.expert_group
         self.topk_group = config.topk_group
 
         # topk selection algorithm
@@ -705,8 +705,8 @@ class KimiSparseMoeBlock(nn.Module):
         super().__init__()
         self.config = config
         self.hidden_dim = config.hidden_size
-        self.num_experts = config.num_experts
-        self.top_k = config.num_experts_per_token
+        self.num_experts = config.experts
+        self.top_k = config.experts_per_token
         self.moe_renormalize = config.moe_renormalize
 
         self.use_latent_moe = config.routed_expert_hidden_size is not None
@@ -714,7 +714,7 @@ class KimiSparseMoeBlock(nn.Module):
         self.latent_moe_use_norm = config.latent_moe_use_norm
 
         self.ep_size = 1
-        self.experts_per_rank = config.num_experts
+        self.experts_per_rank = config.experts
         self.ep_rank = 0
         self.experts = nn.ModuleList(
             [
@@ -723,12 +723,12 @@ class KimiSparseMoeBlock(nn.Module):
                     hidden_size=self.moe_hidden_size,
                     intermediate_size=config.moe_intermediate_size,
                 )
-                for _ in range(config.num_experts)
+                for _ in range(config.experts)
             ],
         )
         self.gate = KimiMoEGate(config)
-        if config.num_shared_experts is not None:
-            intermediate_size = config.moe_intermediate_size * config.num_shared_experts
+        if config.shared_experts is not None:
+            intermediate_size = config.moe_intermediate_size * config.shared_experts
             self.shared_experts = KimiMLP(
                 config=config,
                 intermediate_size=intermediate_size,
@@ -772,7 +772,7 @@ class KimiSparseMoeBlock(nn.Module):
 
         y = y.view(*orig_shape)
 
-        if self.config.num_shared_experts is not None:
+        if self.config.shared_experts is not None:
             y = y + self.shared_experts(identity)
         return y
 
@@ -827,7 +827,7 @@ class KimiDecoderLayer(nn.Module):
         else:
             raise NotImplementedError
         if (
-            config.num_experts is not None
+            config.experts is not None
             and layer_idx >= config.first_k_dense_replace
             and layer_idx % config.moe_layer_freq == 0
         ):

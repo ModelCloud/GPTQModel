@@ -505,7 +505,7 @@ class TTSStreamingGenerator:
 
         # RoPE config (for reindex mode)
         self.rope_theta = float(model.model.config.rope_parameters["rope_theta"])
-        self.head_dim = model.model.config.hidden_size // model.model.config.num_attention_heads
+        self.head_dim = model.model.config.hidden_size // model.model.config.attention_heads
 
         # Logits processors
         self.logits_processors = logits_processors if logits_processors is not None else []

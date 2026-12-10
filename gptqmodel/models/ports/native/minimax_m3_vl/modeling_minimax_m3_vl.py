@@ -70,7 +70,7 @@ class MiniMaxM3VLDenseMLP(nn.Module):
 class MiniMaxM3VLExperts(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.num_local_experts
+        self.num_experts = config.local_experts
         self.hidden_dim, self.intermediate_dim = config.hidden_size, config.intermediate_size
         self.swiglu_alpha, self.swiglu_limit = config.swiglu_alpha, config.swiglu_limit
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
@@ -92,9 +92,9 @@ class MiniMaxM3VLExperts(nn.Module):
 class MiniMaxM3VLTopKRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.top_k = config.num_experts_per_tok
-        self.weight = nn.Parameter(torch.empty(config.num_local_experts, config.hidden_size))
-        self.register_buffer("e_score_correction_bias", torch.zeros(config.num_local_experts))
+        self.top_k = config.experts_per_token
+        self.weight = nn.Parameter(torch.empty(config.local_experts, config.hidden_size))
+        self.register_buffer("e_score_correction_bias", torch.zeros(config.local_experts))
 
     def forward(self, hidden_states):
         logits = F.linear(hidden_states, self.weight)
@@ -194,14 +194,14 @@ class MiniMaxM3VLAttention(nn.Module):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.is_causal = True
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         width = config.hidden_size
-        self.q_proj = nn.Linear(width, self.head_dim * config.num_attention_heads, bias=False)
-        self.k_proj = nn.Linear(width, self.head_dim * config.num_key_value_heads, bias=False)
-        self.v_proj = nn.Linear(width, self.head_dim * config.num_key_value_heads, bias=False)
+        self.q_proj = nn.Linear(width, self.head_dim * config.attention_heads, bias=False)
+        self.k_proj = nn.Linear(width, self.head_dim * config.key_value_heads, bias=False)
+        self.v_proj = nn.Linear(width, self.head_dim * config.key_value_heads, bias=False)
         self.o_proj = nn.Linear(self.q_proj.out_features, width, bias=False)
         self.q_norm = MiniMaxM3VLRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = MiniMaxM3VLRMSNorm(self.head_dim, config.rms_norm_eps)
@@ -359,7 +359,7 @@ def language_output(model, output, attention_mask, labels, logits_to_keep, outpu
     aux = None
     if output.router_logits is not None:
         aux = load_balancing_loss_func(
-            output.router_logits, config.num_local_experts, config.num_experts_per_tok, attention_mask
+            output.router_logits, config.local_experts, config.experts_per_token, attention_mask
         )
         if loss is not None:
             loss = loss + config.router_aux_loss_coef * aux.to(loss.device)
@@ -382,7 +382,7 @@ class MiniMaxM3VLVisionEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
         kernel = (config.temporal_patch_size, config.patch_size, config.patch_size)
-        self.proj = nn.Conv3d(config.num_channels, config.hidden_size, kernel, stride=kernel, bias=False)
+        self.proj = nn.Conv3d(config.channels, config.hidden_size, kernel, stride=kernel, bias=False)
 
     def forward(self, hidden_states):
         packed = hidden_states.reshape(-1, self.proj.in_channels, *self.proj.kernel_size)
@@ -400,7 +400,7 @@ class MiniMaxM3VLVisionRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_axial_rope_parameters(config, **kwargs):
-        pairs = (config.hidden_size // config.num_attention_heads) // 6
+        pairs = (config.hidden_size // config.attention_heads) // 6
         exponents = torch.arange(pairs, device=kwargs.get("device"), dtype=torch.float32) / pairs
         return 1 / config.rope_parameters["rope_theta"] ** exponents, 1.0
 
@@ -413,7 +413,7 @@ class MiniMaxM3VLVisionAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.num_key_value_groups = 1
         self.is_causal = False
         self.scaling = (config.hidden_size // self.num_heads) ** -0.5

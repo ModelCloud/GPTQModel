@@ -106,7 +106,7 @@ def test_zaya_legacy_lists_override_nominal_depth_and_move_residuals(tmp_path):
     with torch.device("meta"):
         model = StandaloneZaya(config)
     assert model.config["layers_hidden"] == 2
-    assert model.config["num_attention_heads"] == 4
+    assert model.config["attention_heads"] == 4
     assert model.layer_windows == (5, None)
     assert not model.residual_in_fp32
 

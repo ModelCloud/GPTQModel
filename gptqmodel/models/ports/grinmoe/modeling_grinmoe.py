@@ -211,8 +211,8 @@ class GRINMoESparseMoeBlock(nn.Module):
         super().__init__()
         self.hidden_dim = config.hidden_size
         self.ffn_dim = config.intermediate_size
-        self.num_experts = config.num_local_experts
-        self.top_k = config.num_experts_per_tok
+        self.num_experts = config.local_experts
+        self.top_k = config.experts_per_token
         # gating
         self.gate = nn.Linear(self.hidden_dim, self.num_experts, bias=False)
 
@@ -276,7 +276,7 @@ class GRINMoESparseMoeBlock(nn.Module):
 class GRINMoERotaryEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.dim = config.hidden_size // config.num_attention_heads
+        self.dim = config.hidden_size // config.attention_heads
         self.base = config.rope_theta
         self.register_buffer("inv_freq", self.frequencies(), persistent=False)
 
@@ -297,8 +297,8 @@ class GRINMoEAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.num_attention_heads
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.head_dim = config.hidden_size // self.num_heads
         self.scaling = self.head_dim**-0.5
@@ -486,7 +486,7 @@ class GRINMoEForCausalLM(GRINMoEPreTrainedModel, GenerationMixin):
         aux_loss = None
         if output_router_logits:
             aux_loss = load_balancing_loss_func(
-                outputs.router_logits, self.config.num_local_experts, self.config.num_experts_per_tok, attention_mask,
+                outputs.router_logits, self.config.local_experts, self.config.experts_per_token, attention_mask,
             )
             if loss is not None:
                 loss = loss + self.config.router_aux_loss_coef * aux_loss.to(loss.device)

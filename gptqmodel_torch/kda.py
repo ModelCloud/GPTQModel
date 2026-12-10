@@ -21,8 +21,8 @@ class KimiDeltaAttention(nn.Module):
         super().__init__()
         linear = config["linear_attn_config"]
         self.index = index
-        self.heads = linear["num_heads"]
-        self.kv_heads = linear["num_kv_heads"]
+        self.heads = linear["attention_heads"]
+        self.kv_heads = linear["key_value_heads"]
         self.dim = linear["head_dim"]
         self.kernel = linear["short_conv_kernel_size"]
         kimi = config["model_type"] == "kimi_linear"
@@ -161,8 +161,8 @@ class _KDADecoder(HybridDecoder, _GroupedExpertDecoder):
         ):
             raise ValueError("layer_types must declare full or linear attention for each decoder layer")
         linear = config["linear_attn_config"]
-        heads = _positive_int(linear["num_heads"], "linear_attn_config.num_heads")
-        kv_heads = _positive_int(linear["num_kv_heads"], "linear_attn_config.num_kv_heads")
+        heads = _positive_int(linear["attention_heads"], "linear_attn_config.num_heads")
+        kv_heads = _positive_int(linear["key_value_heads"], "linear_attn_config.num_kv_heads")
         if heads % kv_heads:
             raise ValueError("KDA query heads must be divisible by key/value heads")
         for field in ("head_dim", "short_conv_kernel_size"):

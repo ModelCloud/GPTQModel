@@ -74,7 +74,7 @@ class MiniMaxLightningAttention(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
-        self.num_attention_heads = config.num_attention_heads
+        self.num_attention_heads = config.attention_heads
         self.layers_hidden = config.layers_hidden
         self.head_dim = config.head_dim
         self.block_size = config.block_size

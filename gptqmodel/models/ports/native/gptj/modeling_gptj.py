@@ -49,8 +49,8 @@ class GPTJAttention(nn.Module):
         self.layer_idx = layer_idx
         self.is_causal = True
         self.embed_dim = config.n_embd
-        self.num_attention_heads = config.n_head
-        self.head_dim = self.embed_dim // config.n_head
+        self.num_attention_heads = config.attention_heads
+        self.head_dim = self.embed_dim // config.attention_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attn_pdrop
         self.rotary_dim = config.rotary_dim
@@ -259,9 +259,9 @@ class GPTJForSequenceClassification(GenericForSequenceClassification, GPTJPreTra
 
     def __init__(self, config):
         GPTJPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = GPTJModel(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
@@ -270,7 +270,7 @@ class GPTJForQuestionAnswering(GenericForQuestionAnswering, GPTJPreTrainedModel)
 
     def __init__(self, config):
         GPTJPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = GPTJModel(config)
         self.qa_outputs = nn.Linear(config.n_embd, 2)
         self.post_init()

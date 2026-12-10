@@ -89,7 +89,7 @@ class NemotronHTopkRouter(nn.Module):
         groups = group_scores.topk(c.topk_group, dim=-1, sorted=False).indices
         group_mask = torch.zeros_like(group_scores).scatter_(1, groups, 1)
         mask = group_mask.unsqueeze(-1).expand(-1, c.n_group, c.n_routed_experts // c.n_group).reshape_as(choices)
-        indices = choices.masked_fill(~mask.bool(), 0.0).topk(c.num_experts_per_tok, dim=-1, sorted=False).indices
+        indices = choices.masked_fill(~mask.bool(), 0.0).topk(c.experts_per_token, dim=-1, sorted=False).indices
         weights = scores.gather(1, indices)
         if c.norm_topk_prob:
             weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
@@ -135,14 +135,14 @@ class NemotronHPuzzleAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = config.head_dim or config.hidden_size // config.num_attention_heads
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.head_dim = config.head_dim or config.hidden_size // config.attention_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q_proj = nn.Linear(config.hidden_size, config.num_attention_heads * self.head_dim, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, config.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, config.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.o_proj = nn.Linear(config.num_attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
+        self.q_proj = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias)
+        self.k_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.v_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, attention_mask=None, past_key_values=None, **kwargs):
         batch, length, _ = hidden_states.shape

@@ -26,3 +26,31 @@ def test_legacy_liquid_width_and_gate_respect_loader_overrides():
     assert config.attention_gate_mode is None
     assert raw == {"block_ff_dim": 96, "use_attention_gate": True, "block_auto_adjust_ff_dim": False}
     assert unused == {}
+
+
+def test_stock_transformers_liquid_config_builds_decoder_layers():
+    from transformers import Lfm2Config as StockLfm2Config
+    from transformers import Lfm3Config as StockLfm3Config
+
+    from gptqmodel.models.ports.native.lfm2.modeling_lfm2 import Lfm2ForCausalLM
+    from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
+
+    lfm3 = StockLfm3Config(
+        vocab_size=32, hidden_size=32, intermediate_size=48, num_hidden_layers=2,
+        num_attention_heads=4, num_key_value_heads=2, layer_types=["conv", "full_attention"],
+        pad_token_id=0, bos_token_id=1, eos_token_id=2,
+    )
+    model = Lfm3ForCausalLM(lfm3)
+    # The port normalizes its own copy of the config; the caller's object is untouched.
+    assert model.config.ffn_width == 48
+    assert model.config.attention_gate_mode == "per-head"
+    assert model.config.num_attention_heads_per_layer == [4, 4]
+
+    lfm2 = StockLfm2Config(
+        vocab_size=32, hidden_size=32, intermediate_size=48, num_hidden_layers=2,
+        num_attention_heads=4, num_key_value_heads=2, layer_types=["conv", "full_attention"],
+        pad_token_id=0, bos_token_id=1, eos_token_id=2,
+    )
+    model = Lfm2ForCausalLM(lfm2)
+    assert model.config.attention_gate_mode is None
+    assert model.config.num_attention_heads_per_layer == [4, 4]

@@ -98,8 +98,8 @@ class Qwen3NextForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3N
         self.model = Qwen3NextModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
-        self.num_experts = config.num_experts
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts = config.experts
+        self.num_experts_per_tok = config.experts_per_token
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.post_init()
 
@@ -110,8 +110,8 @@ class Qwen3NextForSequenceClassification(GenericForSequenceClassification, Qwen3
     def __init__(self, config):
         Qwen3NextPreTrainedModel.__init__(self, config)
         self.model = Qwen3NextModel(config)
-        self.num_labels = config.num_labels
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.num_labels = config.labels
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
@@ -121,9 +121,9 @@ class Qwen3NextForTokenClassification(GenericForTokenClassification, Qwen3NextPr
     def __init__(self, config):
         Qwen3NextPreTrainedModel.__init__(self, config)
         self.model = Qwen3NextModel(config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=True)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=True)
         self.post_init()
 
 

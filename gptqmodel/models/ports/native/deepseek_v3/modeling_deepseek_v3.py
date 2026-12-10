@@ -54,7 +54,7 @@ class DeepseekV3Attention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.num_key_value_groups = 1
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
@@ -186,7 +186,7 @@ class DeepseekV3TopkRouter(nn.Module):
         logits = nn.functional.linear(tokens.float(), self.weight.float())
         weights, indices = deepseek_v3_topk(
             logits, self.e_score_correction_bias, cfg.n_group, cfg.topk_group,
-            cfg.num_experts_per_tok, cfg.norm_topk_prob, cfg.routed_scaling_factor,
+            cfg.experts_per_token, cfg.norm_topk_prob, cfg.routed_scaling_factor,
             inactive_score=self.inactive_router_score,
         )
         return logits, weights, indices

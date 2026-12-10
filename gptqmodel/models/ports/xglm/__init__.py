@@ -52,7 +52,7 @@ class XGLMDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, idx, *, ffn_dim=None, cross_attention=None, bias=True):
         super().__init__()
         width = config.d_model
-        options = {"embed_dim": width, "num_heads": config.num_attention_heads, "dropout": config.attention_dropout,
+        options = {"embed_dim": width, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
                        "is_decoder": True, "bias": bias, "config": config, "layer_idx": idx}
         self.self_attn = BartAttention(**options, is_causal=True)
         self.self_attn_layer_norm = nn.LayerNorm(width)

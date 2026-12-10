@@ -22,9 +22,9 @@ class Llama4TextMLP(GatedMLP):
 
 class Llama4Router(nn.Linear):
     def __init__(self, config):
-        super().__init__(config.hidden_size, config.num_local_experts, bias=False)
-        self.num_experts = config.num_local_experts
-        self.top_k = config.num_experts_per_tok
+        super().__init__(config.hidden_size, config.local_experts, bias=False)
+        self.num_experts = config.local_experts
+        self.top_k = config.experts_per_token
 
     def forward(self, hidden_states):
         logits = super().forward(hidden_states)

@@ -44,7 +44,7 @@ class DeepseekV2TopkRouter(mla.DeepseekV3TopkRouter):
         nn.Module.__init__(self)
         self.num_experts = config.n_routed_experts
         self.hidden_dim = config.hidden_size
-        self.top_k = config.num_experts_per_tok
+        self.top_k = config.experts_per_token
         self.topk_method = config.topk_method
         self.num_group = config.n_group
         self.topk_group = config.topk_group

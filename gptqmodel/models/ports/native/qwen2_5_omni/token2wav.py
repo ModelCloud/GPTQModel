@@ -276,7 +276,7 @@ class DiTInputEmbedding(nn.Module):
 class DiTCodecEmbedding(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.codec_embed = nn.Embedding(c.num_embeds + 1, c.emb_dim)
+        self.codec_embed = nn.Embedding(c.embeds + 1, c.emb_dim)
         self.repeats = c.repeats
 
     def forward(self, code, drop_code=False):
@@ -327,7 +327,7 @@ class AdaptiveNorm(nn.Module):
 class DiTAttention(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.heads = c.num_attention_heads
+        self.heads = c.attention_heads
         width = c.head_dim * self.heads
         self.to_q = nn.Linear(c.hidden_size, width)
         self.to_k = nn.Linear(c.hidden_size, width)
@@ -441,7 +441,7 @@ class Qwen2_5OmniToken2WavDiTModel(Qwen2_5OmniPreTrainedModel):
         indices = torch.arange(length, device=x.device)
         positions = self.rotary_emb(x, indices[None].expand(x.size(0), -1))
         block = indices // self.config.block_size
-        diff = (block[None, :] - block[:, None]).expand(x.size(0), self.config.num_attention_heads, -1, -1)
+        diff = (block[None, :] - block[:, None]).expand(x.size(0), self.config.attention_heads, -1, -1)
         for layer in self.transformer_blocks:
             x = layer(x, t, positions, diff)
         return self.proj_out(self.norm_out(x, t))

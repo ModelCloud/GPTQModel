@@ -73,7 +73,7 @@ class _FeedForward(_MLP):
 class _Layer(nn.Module):
     def __init__(self, config, group, activation):
         super().__init__()
-        self.rel_attn = _RelAttention(config["d_model"], config["n_head"], config["d_head"], config["layer_norm_eps"])
+        self.rel_attn = _RelAttention(config["d_model"], config["attention_heads"], config["d_head"], config["layer_norm_eps"])
         self.ff = _FeedForward(config, group, activation)
 
     def attend(self, streams, key, value, relative_key, offsets, blocked, segments=None, mapping=None):
@@ -94,14 +94,14 @@ class StandaloneXLNet(_StandaloneDecoder):
         ):
             raise ValueError("Standalone XLNet requires XLNetLMHeadModel with attn_type='uni'")
         config = {
-            "d_model": 1024, "n_head": 16, "layers_hidden": 24, "d_inner": 4096, "vocab": 32000,
+            "d_model": 1024, "attention_heads": 16, "layers_hidden": 24, "d_inner": 4096, "vocab": 32000,
             "layer_norm_eps": 1e-12, "tie_word_embeddings": True, "ff_activation": "gelu",
             "mem_len": 512, "reuse_len": None, "use_mems_eval": True, "same_length": False,
             "bi_data": False, "clamp_len": -1, **config,
         }
-        for name in ("d_model", "n_head", "layers_hidden", "d_inner", "vocab"):
+        for name in ("d_model", "attention_heads", "layers_hidden", "d_inner", "vocab"):
             _positive_int(config[name], name)
-        width, heads = config["d_model"], config["n_head"]
+        width, heads = config["d_model"], config["attention_heads"]
         if width % 2 or (config.get("d_head") is None and width % heads):
             raise ValueError("XLNet requires even d_model and whole head dimensions or explicit d_head")
         if config.get("d_head") is None:

@@ -40,7 +40,7 @@ from .configuration_llama4 import Llama4Config, Llama4TextConfig, Llama4VisionCo
 class Llama4TextExperts(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.num_local_experts
+        self.num_experts = config.local_experts
         self.hidden_size = config.hidden_size
         self.intermediate_size = self.expert_dim = config.intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_size, 2 * self.expert_dim))
@@ -75,9 +75,9 @@ class Llama4TextRMSNorm(LlamaRMSNorm):
 class Llama4TextMoe(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.num_local_experts
+        self.num_experts = config.local_experts
         self.hidden_dim = config.hidden_size
-        self.top_k = config.num_experts_per_tok
+        self.top_k = config.experts_per_token
         self.experts = Llama4TextExperts(config)
         self.router = Llama4Router(config)
         self.shared_expert = Llama4TextMLP(config, config.intermediate_size)
@@ -104,8 +104,8 @@ class Llama4TextAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_attention_heads = config.num_attention_heads
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_attention_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_attention_heads // self.num_key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.attn_temperature_tuning = config.attn_temperature_tuning
@@ -307,7 +307,7 @@ class Llama4VisionModel(Llama4PreTrainedModel):
         self.hidden_size = config.hidden_size
         self.image_size = config.image_size
         self.patch_size = config.patch_size
-        self.num_channels = config.num_channels
+        self.num_channels = config.channels
         self.num_patches = (self.image_size // self.patch_size)**2 + 1
         self.scale = self.hidden_size ** -0.5
         self.patch_embedding = Llama4UnfoldConvolution(config)

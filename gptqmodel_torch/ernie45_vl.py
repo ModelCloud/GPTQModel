@@ -97,7 +97,7 @@ class _Text(_MultimodalPositions, StandaloneErnie45):
 class _Vision(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width, heads = config["hidden_size"], config["num_heads"]
+        width, heads = config["hidden_size"], config["attention_heads"]
         self.head_dim = width // heads
         if width % heads or self.head_dim % 4:
             raise ValueError("ERNIE VL vision attention requires a head width divisible by four")

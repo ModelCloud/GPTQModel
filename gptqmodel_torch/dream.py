@@ -48,11 +48,11 @@ class StandaloneDream(_ScaledRotaryDecoder):
         if str(config.get("model_type", "")).casefold() != self.family:
             raise ValueError("StandaloneDream requires a Dream checkpoint")
         if config.get("use_sliding_window") or config.get("use_mrope") or any(
-            config.get(key) for key in ("mlp_bias", "num_experts", "num_local_experts", "vision_config")
+            config.get(key) for key in ("mlp_bias", "experts", "local_experts", "vision_config")
         ):
             raise ValueError("StandaloneDream requires full bidirectional text attention")
         width = _positive_int(config.get("hidden_size"), "hidden_size")
-        heads = _positive_int(config.get("num_attention_heads"), "num_attention_heads")
+        heads = _positive_int(config.get("attention_heads"), "attention_heads")
         expected_dim = width // heads
         if width % heads or config.get("head_dim", expected_dim) != expected_dim:
             raise ValueError("Dream attention head dimension must match hidden_size / num_attention_heads")
@@ -81,7 +81,7 @@ class StandaloneDream(_ScaledRotaryDecoder):
             return mask[:, None, None, :].bool()
         if (
             not isinstance(mask, torch.Tensor) or mask.ndim != 4
-            or mask.size(0) not in (1, batch) or mask.size(1) not in (1, self.config["num_attention_heads"])
+            or mask.size(0) not in (1, batch) or mask.size(1) not in (1, self.config["attention_heads"])
             or mask.size(2) not in (1, length) or mask.size(3) != length
             or (mask.dtype != torch.bool and not mask.is_floating_point())
         ):

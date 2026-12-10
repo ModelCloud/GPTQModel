@@ -163,7 +163,7 @@ class V41Router(nn.Module):
         self.weight = nn.Parameter(torch.empty(count, config.hidden_size, dtype=dtype))
         self.bias = nn.Parameter(torch.empty(count, dtype=torch.float32))
         self.bias_vl = nn.Parameter(torch.empty(count, dtype=torch.float32)) if vision else None
-        self.top_k = config.num_experts_per_tok
+        self.top_k = config.experts_per_token
         self.normalize = config.norm_topk_prob
         self.scale = config.routed_scaling_factor
 

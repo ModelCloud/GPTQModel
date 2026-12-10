@@ -162,7 +162,7 @@ class StandaloneDory(_StandaloneDecoder):
     def __init__(self, config):
         settings = {
             "vocab": 131072, "hidden_size": 2560, "intermediate_size": 7168,
-            "layers_hidden": 36, "num_attention_heads": 16, "num_key_value_heads": 4,
+            "layers_hidden": 36, "attention_heads": 16, "key_value_heads": 4,
             "head_dim": 256, "hidden_act": "silu", "sliding_window": 1024, "mlp_bias": False,
             "n_input_layers": 8, "n_output_layers": 8, "n_recurrent_loops": 2,
             "recurrent_kv_cache_mode": "per_loop", "ngpt_alpha_init": 0.05, "initializer_range": 0.0177,

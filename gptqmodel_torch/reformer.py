@@ -27,18 +27,18 @@ def _settings(config):
         raise ValueError("Reformer's two-stream LM head cannot share the token embedding")
     settings = {
         "vocab": 320, "hidden_size": 256, "feed_forward_size": 512, "attention_head_size": 64,
-        "num_attention_heads": 12, "attn_layers": ("local", "lsh") * 3, "axial_pos_embds": True,
+        "attention_heads": 12, "attn_layers": ("local", "lsh") * 3, "axial_pos_embds": True,
         "axial_pos_shape": (64, 64), "axial_pos_embds_dim": (64, 192), "axial_norm_std": 1.0,
         "hidden_act": "relu", "hidden_dropout_prob": 0.0, "layer_norm_eps": 1e-12,
         "local_attention_probs_dropout_prob": 0.0, "lsh_attention_probs_dropout_prob": 0.0,
         "local_attn_chunk_length": 64, "lsh_attn_chunk_length": 64,
         "local_num_chunks_before": 1, "local_num_chunks_after": 0,
         "lsh_num_chunks_before": 1, "lsh_num_chunks_after": 0,
-        "hash_seed": None, "num_buckets": None, "num_hashes": 1, "max_position_embeddings": 4096,
+        "hash_seed": None, "buckets": None, "hashes": 1, "max_position_embeddings": 4096,
         "use_cache": True, "pad_token_id": 0, **config,
     }
-    for name in ("vocab", "hidden_size", "feed_forward_size", "attention_head_size", "num_attention_heads",
-                 "local_attn_chunk_length", "lsh_attn_chunk_length", "num_hashes", "max_position_embeddings"):
+    for name in ("vocab", "hidden_size", "feed_forward_size", "attention_head_size", "attention_heads",
+                 "local_attn_chunk_length", "lsh_attn_chunk_length", "hashes", "max_position_embeddings"):
         _positive_int(settings[name], name)
     _positive_float(settings["layer_norm_eps"], "layer_norm_eps")
     kinds = settings["attn_layers"]
@@ -49,7 +49,7 @@ def _settings(config):
             name = f"{kind}_num_chunks_{side}"
             if type(settings[name]) is not int or settings[name] < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")
-    buckets = settings["num_buckets"]
+    buckets = settings["buckets"]
     factors = buckets if isinstance(buckets, (tuple, list)) else [buckets]
     if buckets is not None and (not factors or any(type(x) is not int or x < 2 or x % 2 for x in factors)):
         raise ValueError("Reformer num_buckets requires positive even factors")
@@ -169,8 +169,8 @@ class StandaloneReformer(nn.Module, metaclass=StandaloneConfigBoundary):
         if attention_mask is not None and attention_mask.shape not in ((batch, length), (batch, seen + length)):
             raise ValueError("Reformer attention_mask must cover the new tokens or the full sequence")
         if num_hashes is not None:
-            _positive_int(num_hashes, "num_hashes")
-        if seen and cache.num_hashes != (num_hashes or self._settings.num_hashes):
+            _positive_int(num_hashes, "hashes")
+        if seen and cache.num_hashes != (num_hashes or self._settings.hashes):
             raise ValueError("Cannot change num_hashes while continuing a Reformer cache")
         if cache is None and use_cache:
             cache = ReformerCache()
@@ -178,7 +178,7 @@ class StandaloneReformer(nn.Module, metaclass=StandaloneConfigBoundary):
             self._settings, input_ids, attention_mask, position_ids, inputs_embeds, cache, use_cache, num_hashes,
         )
         if cache is not None:
-            cache.num_hashes = num_hashes or self._settings.num_hashes
+            cache.num_hashes = num_hashes or self._settings.hashes
         return DecoderOutput(self.lm_head.decoder(hidden), cache)
 
     def continuous_dispatch(self, **kwargs):
