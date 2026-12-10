@@ -11,6 +11,7 @@ from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConf
 from .gemma3n_altup_config import AltUpConfig
 from .gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
 from .gemma_ple_config import GemmaPleConfig
+from .hybrid_mamba_config import ZambaMixerConfig
 from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
 from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
 from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
@@ -165,6 +166,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         if isinstance(result.get("indexer"), Qwen4IndexerConfig):
             indexer_type = type(result["indexer"])
         indexer_type.translate(result, "indexer", checkpoint=checkpoint, source=source)
+    if family == "zamba":
+        ZambaMixerConfig.translate(result, "mixer", checkpoint=checkpoint, source=source)
     delta_family = QWEN4_TEXT_TYPES.get(family, family) if "text_config" not in result else family
     if delta_family in _DELTA_NET_FAMILIES:
         _DELTA_NET_FAMILIES[delta_family].translate(result, "delta_net", checkpoint=checkpoint, source=source)

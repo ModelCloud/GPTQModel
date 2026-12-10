@@ -206,8 +206,6 @@ def olmo_hybrid_config(config):
 
 def zamba_config(config):
     cfg = {
-        "mamba_expand": 2, "n_mamba_heads": 2, "mamba_d_state": 16, "mamba_d_conv": 4,
-        "mamba_proj_bias": False, "mamba_conv_bias": True,
         "rms_norm_eps": 1e-5,
         "tie_word_embeddings": True,
         "key_value_heads": 16,
@@ -229,8 +227,6 @@ def zamba_config(config):
         raise ValueError("Unsupported Zamba attention window or MLP activation")
     cfg["attention_head_dim"] = cfg.get("attention_head_dim") or cfg.get("head_dim") or 2 * size // heads
     cfg["head_dim"] = cfg["attention_head_dim"]
-    if cfg.get("mamba_dt_rank", "auto") == "auto":
-        cfg["mamba_dt_rank"] = (size + 15) // 16
     layers = cfg["layers_hidden"]
     schedule = cfg.pop("layer_types", None) or cfg.get("layers_block_type")
     if schedule is None:
