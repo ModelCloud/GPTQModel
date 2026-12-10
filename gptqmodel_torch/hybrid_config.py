@@ -7,6 +7,7 @@ import math
 from .dimensions import model_dimensions
 from .kda_config import set_kda_options
 from .model_config import _positive_int, mla_config
+from .ssd_config import Zamba2MixerConfig
 
 
 def jamba_config(config):
@@ -289,7 +290,8 @@ def zamba2_config(config):
     )):
         raise ValueError("Zamba2 memory owners must match the hybrid layer schedule")
     inner = width * _positive_int(cfg.get("mamba_expand", 2), "mamba_expand")
-    mixer = cfg["mixer"]
+    # Accept both the normalized group and the flat checkpoint fields it translates.
+    mixer = Zamba2MixerConfig.from_config(cfg, "mixer")
     mamba_heads = _positive_int(mixer.heads, "n_mamba_heads")
     _positive_int(mixer.state_size, "mamba_d_state")
     _positive_int(mixer.conv_kernel, "mamba_d_conv")
