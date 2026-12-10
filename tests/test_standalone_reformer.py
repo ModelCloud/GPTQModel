@@ -77,8 +77,9 @@ def test_reformer_packed_chunking_cached_decoding_and_dispatch(tmp_path, kind, a
             torch.testing.assert_close(tensors[name], weight, atol=0, rtol=0)
     dense = unpack_weights(tensors, fmt, 16, torch.float32)
     dense["lm_head.bias"] = dense["lm_head.decoder.bias"]
-    from gptqmodel.models.definitions.reformer import ReformerQModel
     import re
+
+    from gptqmodel.models.definitions.reformer import ReformerQModel
 
     released = {}
     for name, value in dense.items():
