@@ -309,7 +309,7 @@ def test_ricursive_folds_preserve_layer_output():
 
     # The value-residual lerp keeps `input_layernorm` out; GQA keeps
     # `v_proj -> o_proj` out by width.
-    assert {source for source, _targets, _consumers in checked} == {"pre_feedforward_layernorm", "mlp.up_proj"}
+    assert {source for source, _targets, _consumers in checked} == {"pre_feedforward_layernorm", "mlp.up"}
 
 
 def test_qwen4_exp_shared_expert_folds_are_neutral():
