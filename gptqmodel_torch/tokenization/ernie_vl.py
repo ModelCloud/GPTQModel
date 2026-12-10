@@ -8,9 +8,9 @@ e3815e65c607ea211bfe21b46ab0cd264b76731c (Apache-2.0).
 No checkpoint Python is imported. Transformers owns SentencePiece conversion.
 """
 
-from transformers import PreTrainedConfig, PreTrainedTokenizerFast
-from transformers.utils import CONFIG_NAME
-from transformers.utils.hub import cached_file
+from transformers import PreTrainedTokenizerFast
+
+from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
 from ._hf_assets import load_provider
 from .util import _namespace_from_dict, _tokenizer_metadata
@@ -72,10 +72,7 @@ def load_ernie_vl(path, *, declared_class=_UNREAD, **kwargs):
 
 
 def ernie_vl_model_config(path, **kwargs):
-    hub_keys = {"cache_dir", "force_download", "proxies", "token", "local_files_only", "revision", "subfolder", "_commit_hash"}
-    config_file = cached_file(path, CONFIG_NAME, _raise_exceptions_for_missing_entries=False,
-                              **{key: value for key, value in kwargs.items() if key in hub_keys})
-    if config_file is None:
+    values = read_model_config_metadata(path, **kwargs)
+    if not isinstance(values, dict):
         return None
-    values, _ = PreTrainedConfig.get_config_dict(config_file)
     return _namespace_from_dict(values)
