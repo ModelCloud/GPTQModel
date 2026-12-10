@@ -32,6 +32,14 @@ from ..auto import (
 logger = logging.get_logger(__name__)
 
 
+def self_conditioning_size(config):
+    """Resolve the checkpoint extension for native and framework config inputs."""
+    width = getattr(config, "self_conditioning_intermediate_size", None)
+    if width is not None:
+        return width
+    return config.text_config.to_dict()["intermediate_size"]
+
+
 @auto_docstring(checkpoint="google/diffusiongemma-26B-A4B-it")
 @strict
 class DiffusionGemmaTextConfig(PreTrainedConfig):
