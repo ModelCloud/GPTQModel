@@ -8,7 +8,7 @@ from .checkpoint_metadata import checkpoint_config
 
 
 QUESTION_TYPES = ("noul", "choice", "score")
-BACKBONES = ("qwen3_5_text", "qwen3_5")
+BACKBONES = ("qwen3_5_text", "qwen3_5", "gemma4")
 JEV_ARCHITECTURE = "JevForDecision"
 
 
@@ -58,14 +58,13 @@ def published_decision_config(directory, backbone):
         return None
     if judge is not None and readout is not None:
         raise ValueError("Ambiguous JEV slot and code readout metadata")
-    if backbone["model_type"] == "gemma4":
-        raise ValueError("Standalone Gemma 4 decision checkpoints require a supported option scorer")
-    text = backbone.get("text_config") if backbone["model_type"] == "qwen3_5" else backbone
+    family = backbone["model_type"]
+    text = backbone if family == "qwen3_5_text" else backbone.get("text_config")
     hidden = text.get("hidden_size") if isinstance(text, dict) else None
     source = {}
     if judge is not None:
-        if backbone["model_type"] != "qwen3_5_text":
-            raise ValueError("The native JEV slot release requires a Qwen3.5 text backbone")
+        if family not in ("qwen3_5_text", "gemma4"):
+            raise ValueError("The native slot head requires a Qwen3.5 text or Gemma 4 backbone")
         slots = judge.get("slots")
         if not isinstance(slots, dict):
             raise ValueError("Missing JEV decision slot metadata")
@@ -93,6 +92,8 @@ def published_decision_config(directory, backbone):
             "bias": True,
         }
     else:
+        if family == "gemma4":
+            raise ValueError("The native Gemma 4 decision runtime requires a JEV slot head")
         labels = readout.get("codes")
         if not isinstance(labels, list) or readout.get("pooling", "last") != "last":
             raise ValueError("Expected JEV code readout with last-token pooling")

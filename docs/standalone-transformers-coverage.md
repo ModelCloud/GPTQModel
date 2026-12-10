@@ -532,7 +532,7 @@ flowchart LR
 
 ## Gemma 4 26B-A4B MoE
 
-The `gemma4` route converts the published Gemma 4 26B-A4B checkpoint to INT4 AWQ GEMM or GPTQ. Use group size 64 with the full release. The dense and expert feed-forward widths are 2,112 and 704, respectively. Sequential GPTQ accepts unpadded token-ID rows. The converter preserves the floating-point router gains, branch norms, token embeddings, and vision tower. It packs the expert gate, up, and down projections from bounded views of the fused release tensors. Router softmax and renormalization use FP32 for both Gemma 4 and DiffusionGemma. The converter rejects Gemma 4 checkpoints with decision-sidecar metadata until their option-scoring head is supported.
+The `gemma4` route converts the published Gemma 4 26B-A4B checkpoint to INT4 AWQ GEMM or GPTQ. Use group size 64 with the full release. The dense and expert feed-forward widths are 2,112 and 704, respectively. Sequential GPTQ accepts unpadded token-ID rows. The converter preserves the floating-point router gains, branch norms, token embeddings, and vision tower. It packs the expert gate, up, and down projections from bounded views of the fused release tensors. Router softmax and renormalization use FP32 for both Gemma 4 and DiffusionGemma. Gemma 4 checkpoints with decision-sidecar metadata use the `jev` option-scoring route described below.
 
 The packed model accepts text and prepared image and video inputs in direct inference and continuous dispatch. Local attention retains a sliding window and gives each visual block bidirectional attention. Global attention uses the released shared key/value projection. Text requests can reuse completed prompt pages in the radix cache. Prepared media uses request-local pages.
 
@@ -1006,19 +1006,19 @@ For an exact registry-key gate, add `--require-all`. The command writes the enti
 
 The report gives the published repository and revision when a pinned checkpoint uses a different model type. Marin-32B Base declares `qwen3`. The standalone loader and calibrated GPTQ accept both the published `qwen3` type and the integrated registry's `marin` alias with the same Qwen3 layout. [Pinned Marin-32B Base config](https://huggingface.co/marin-community/marin-32b-base/blob/f19b346615212ff9a6d92c10861a9cdb100cbf97/config.json)
 
-## JEV and D3 option scoring
+## JEV, GEV and D3 option scoring
 
-The `jev` route converts the text JEV-9B release and the multimodal D3 release to INT4 AWQ GEMM or GPTQ. Sequential GPTQ accepts unpadded token IDs and takes prepared image and video inputs for D3. The JEV-9B converter folds the published adapter into selected decoder weights before packing. Both decision heads stay in FP32, along with JEV-9B's decay and gated normalization parameters. The scorer exposes the decision head and omits the vocabulary projection.
+The `jev` route converts JEV-9B, GEV-26B-Decide and D3 to INT4 AWQ GEMM or GPTQ. Sequential GPTQ accepts unpadded token IDs and takes prepared image and video inputs for D3. The JEV-9B and GEV converters fold the published adapters into selected decoder weights before packing. The decision heads stay in FP32, along with JEV-9B's decay and gated normalization parameters. The scorer exposes the decision head and omits the vocabulary projection.
 
 Call the loaded model with `input_ids`, `marks`, `num_options`, and `question_type_ids`. Each mark is the one-based position of the token whose hidden state the head reads. Question types 0, 1, and 2 correspond to `noul`, `choice`, and `score`. Provide equally shaped mark, count, and type tensors. The output returns flat `logits` and `probabilities` in row and question order. Split either tensor by the flattened option counts. The model applies each question's temperature once when computing its probabilities.
 
-D3 accepts `pixel_values` with `image_grid_thw`, `pixel_values_videos` with `video_grid_thw`, and matching `mm_token_type_ids`. It evaluates global attention over the complete unmasked input while its recurrent layers remain causal. Prompts and pixels must already be prepared. This scorer evaluates each batch in one forward pass. Generation and its continuous dispatcher apply to autoregressive decoders. The Gemma-backed GEV release and integrated `JevConfig` exports still use the integrated path.
+D3 accepts `pixel_values` with `image_grid_thw`, `pixel_values_videos` with `video_grid_thw`, and matching `mm_token_type_ids`. It evaluates global attention over the complete unmasked input while its recurrent layers remain causal. Prompts and pixels must already be prepared. This scorer evaluates each batch in one forward pass. Generation and its continuous dispatcher apply to autoregressive decoders. GEV uses the native Gemma 4 MoE backbone with the same option API. Use group size 64 with its published tensor widths. For image or video scoring, pass the Gemma 4 patch and position tensors described in [Gemma 4 media inputs](#gemma-4-media-inputs). The scorer covers the released System 1 option head. Adaptive thinking and integrated `JevConfig` exports use the integrated path.
 
 | Operation | Integrated path | Standalone path |
 | --- | --- | --- |
 | Resolve published assets | `JevConfig` reads the legacy judge or readout sidecar | `read_config` validates and records the option ranges, temperatures, and attention mode |
 | Convert checkpoint | `JevQModel` loads the backbone and separate decision head | `quantize_checkpoint` merges linear LoRA when declared, packs decoder projections, and retains the FP32 head |
-| Score the complete input | `JevForDecision` gathers hidden states from the integrated backbone | `StandaloneJev` reuses the native Qwen3.5 backbone and returns option logits and calibrated probabilities |
+| Score the complete input | `JevForDecision` gathers hidden states from the integrated backbone | `StandaloneJev` reuses the native Qwen3.5 or Gemma 4 backbone and returns option logits and calibrated probabilities |
 
 ```mermaid
 flowchart LR
@@ -1030,7 +1030,7 @@ flowchart LR
     F --> G[load_checkpoint]
     G --> H[StandaloneJev]
     I[Prepared tokens, marks, options and media] --> H
-    H --> J[Native Qwen3.5 hidden states]
+    H --> J[Native decoder hidden states]
     J --> K[FP32 readout and per-question softmax]
 ```
 
@@ -1043,6 +1043,8 @@ The `decision_transformer` route packs the GPT-2 trajectory encoder in AWQ GEMM 
 For a publisher PyTorch archive, use `torch.load(path, weights_only=True, map_location="cpu")` and save the returned tensor mapping to `model.safetensors` with DataShoal alongside the original `config.json`. Pass that folder to `quantize_checkpoint`.
 
 Inference takes batched `states`, `actions`, `returns_to_go`, `timesteps`, and an optional binary `attention_mask`. Read `state_preds`, `action_preds`, and `return_preds` on the result. Sequential GPTQ accepts mappings with the same input fields as `calibration_data` and collects statistics on valid timesteps. This trajectory prediction API requires no tokenizer.
+
+GEV publishes 1,013 BF16 backbone and vision tensors, 410 FP32 adapter factors covering 205 dense projections, and two FP32 decision-head tensors. Its decoder packs 11,725 projections after exposing the fused expert bank rows. The backbone shares the released Gemma 4 26B-A4B weight-header digest. [Pinned GEV release](https://huggingface.co/autotrust/GEV-26B-Decide/tree/eea849038e792cd09aa731d59d586f0eaf2c18f6)
 
 ## OpenVLA-7B action prediction
 
