@@ -53,6 +53,30 @@ def tflops(m: int, n: int, k: int, seconds: float) -> float:
     return 2.0 * m * n * k / seconds / 1e12
 
 
+def gbs(total_bytes: float, seconds: float) -> float:
+    return total_bytes / seconds / 1e9
+
+
+def bytes_fp32(m: int, n: int, k: int) -> float:
+    return (n * k + m * k + m * n) * 4.0
+
+
+def bytes_nf28(m: int, n: int, k: int) -> float:
+    return (n * k + m * k) * 4.0 + m * n * 4.0
+
+
+def bytes_nf57_exact(m: int, n: int, k: int) -> float:
+    return (n * k + m * k) * 12.0 + m * n * 8.0
+
+
+def bytes_nf57_fast(m: int, n: int, k: int) -> float:
+    return 6.0 * ((n * k + m * k) * 4.0 + m * n * 4.0)
+
+
+def bytes_fp64(m: int, n: int, k: int) -> float:
+    return (n * k + m * k + m * n) * 8.0
+
+
 def errors(actual: np.ndarray, reference: np.ndarray) -> tuple[float, float]:
     diff = np.abs(actual - reference)
     scale = np.maximum(np.abs(reference), 1e-30)
@@ -91,7 +115,8 @@ def main() -> None:
         nf28_rows.append(
             (
                 m, k, n,
-                tflops(m, n, k, t28), tflops(m, n, k, t_metal32),
+                tflops(m, n, k, t28), gbs(bytes_nf28(m, n, k), t28),
+                tflops(m, n, k, t_metal32), gbs(bytes_fp32(m, n, k), t_metal32),
                 *errors(y28, ref32), *errors(y_metal32, ref32),
             )
         )
@@ -102,49 +127,57 @@ def main() -> None:
         l57 = MlxNF57Linear.from_torch(w64, b64)
         a57 = mx.array(x64.numpy(), dtype=mx.float64)
         b57 = mx.array(w64.numpy(), dtype=mx.float64)
-        t57e = bench(lambda: l57(a57), args.warmup, max(1, args.iters // 2))
+        t57e = bench(lambda: l57(a57, backend="gpu"), args.warmup, max(1, args.iters // 2))
+        t57a = bench(lambda: l57(a57), args.warmup, max(1, args.iters // 2))
         t57f = bench(lambda: l57(a57, fast=True), args.warmup, args.iters)
         with mx.stream(mx.cpu):
             t64 = bench(lambda: a57 @ b57.T + b64.numpy(), args.warmup, max(1, args.iters // 2))
             y64 = np.array(a57 @ b57.T + b64.numpy())
-        y57e = np.array(l57(a57))
+        y57e = np.array(l57(a57, backend="gpu"))
         y57f = np.array(l57(a57, fast=True))
         nf57_rows.append(
             (
                 m, k, n,
-                tflops(m, n, k, t57e), tflops(m, n, k, t57f), tflops(m, n, k, t64),
+                tflops(m, n, k, t57e), gbs(bytes_nf57_exact(m, n, k), t57e),
+                tflops(m, n, k, t57a),
+                tflops(m, n, k, t57f), gbs(bytes_nf57_fast(m, n, k), t57f),
+                tflops(m, n, k, t64), gbs(bytes_fp64(m, n, k), t64),
                 *errors(y57e, y64), *errors(y57f, y64),
             )
         )
 
     print("\n## NF28 (FP32)")
     print(
-        f"{'M':>5} {'K':>6} {'N':>6} {'NF28':>9} {'Metal fp32':>11} "
+        f"{'M':>5} {'K':>6} {'N':>6} {'NF28':>9} {'NF28':>9} {'Metal fp32':>11} {'Metal fp32':>11} "
         f"{'NF28 abs':>10} {'NF28 rel':>10} {'fp32 abs':>10} {'fp32 rel':>10}"
     )
     print(
-        f"{'':>5} {'':>6} {'':>6} {'TFLOPS':>9} {'TFLOPS':>11} "
+        f"{'':>5} {'':>6} {'':>6} {'TFLOPS':>9} {'GB/s':>9} {'TFLOPS':>11} {'GB/s':>11} "
         f"{'err':>10} {'err':>10} {'err':>10} {'err':>10}"
     )
     for r in nf28_rows:
         print(
-            f"{r[0]:>5} {r[1]:>6} {r[2]:>6} {r[3]:>9.3f} {r[4]:>11.3f} "
-            f"{r[5]:>10.2e} {r[6]:>10.2e} {r[7]:>10.2e} {r[8]:>10.2e}"
+            f"{r[0]:>5} {r[1]:>6} {r[2]:>6} {r[3]:>9.3f} {r[4]:>9.1f} "
+            f"{r[5]:>11.3f} {r[6]:>11.1f} "
+            f"{r[7]:>10.2e} {r[8]:>10.2e} {r[9]:>10.2e}  {r[10]:>10.2e}"
         )
 
     print("\n## NF57 (FP64)")
     print(
-        f"{'M':>5} {'K':>6} {'N':>6} {'exact':>9} {'fast':>9} {'CPU fp64':>10} "
+        f"{'M':>5} {'K':>6} {'N':>6} {'exact':>9} {'exact':>9} {'auto':>9} {'fast':>9} {'fast':>9} "
+        f"{'CPU fp64':>10} {'CPU fp64':>10} "
         f"{'exact abs':>10} {'exact rel':>10} {'fast abs':>9} {'fast rel':>9}"
     )
     print(
-        f"{'':>5} {'':>6} {'':>6} {'TFLOPS':>9} {'TFLOPS':>9} {'TFLOPS':>10} "
+        f"{'':>5} {'':>6} {'':>6} {'TFLOPS':>9} {'GB/s':>9} {'TFLOPS':>9} {'TFLOPS':>9} {'GB/s':>9} "
+        f"{'TFLOPS':>10} {'GB/s':>10} "
         f"{'err':>10} {'err':>10} {'err':>9} {'err':>9}"
     )
     for r in nf57_rows:
         print(
-            f"{r[0]:>5} {r[1]:>6} {r[2]:>6} {r[3]:>9.3f} {r[4]:>9.3f} {r[5]:>10.3f} "
-            f"{r[6]:>10.2e} {r[7]:>10.2e} {r[8]:>9.2e} {r[9]:>9.2e}"
+            f"{r[0]:>5} {r[1]:>6} {r[2]:>6} {r[3]:>9.3f} {r[4]:>9.1f} "
+            f"{r[5]:>9.3f} {r[6]:>9.3f} {r[7]:>9.1f} {r[8]:>10.3f} {r[9]:>10.1f} "
+            f"{r[10]:>10.2e}  {r[11]:>10.2e}  {r[12]:>9.2e}  {r[13]:>9.2e}"
         )
 
 

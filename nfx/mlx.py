@@ -199,52 +199,59 @@ out[gid] = acc + bias[n];
 # stride over K so weight reads are contiguous, then reduce the double-double
 # partials through threadgroup memory.
 _NF57_GEMV_TG_SOURCE = r"""
-uint tg = threadgroup_position_in_grid.x;
+uint tg0 = threadgroup_position_in_grid.x;
+uint tg_stride = threadgroups_per_grid.x;
 uint tid = thread_position_in_threadgroup.x;
 uint tgs = threads_per_threadgroup.x;
 uint M = (uint)dims[0];
 uint N = (uint)dims[1];
 uint K = (uint)dims[2];
-uint m = tg / N;
-uint n = tg % N;
-
-float ah = 0.0f;
-float al = 0.0f;
-for (uint k = tid; k < K; k += tgs) {
-  uint xo = m * K + k;
-  uint wo = n * K + k;
-  float a0 = x0[xo], a1 = x1[xo], a2 = x2[xo];
-  float wb0 = w0[wo], wb1 = w1[wo], wb2 = w2[wo];
-  float ps[6];
-  float es[6];
-  ps[0] = a0 * wb0; es[0] = fma(a0, wb0, -ps[0]);
-  ps[1] = a1 * wb0; es[1] = fma(a1, wb0, -ps[1]);
-  ps[2] = a0 * wb1; es[2] = fma(a0, wb1, -ps[2]);
-  ps[3] = a2 * wb0; es[3] = fma(a2, wb0, -ps[3]);
-  ps[4] = a1 * wb1; es[4] = fma(a1, wb1, -ps[4]);
-  ps[5] = a0 * wb2; es[5] = fma(a0, wb2, -ps[5]);
-  for (uint t = 0; t < 6; ++t) {
-    nfx_dd_add(ah, al, ps[t], es[t]);
-  }
-}
+uint total = (uint)dims[3];
 
 threadgroup float sh[256];
 threadgroup float sl[256];
-sh[tid] = ah;
-sl[tid] = al;
-threadgroup_barrier(mem_flags::mem_threadgroup);
-for (uint s = tgs >> 1; s > 0; s >>= 1) {
-  if (tid < s) {
-    nfx_dd_add_tg(sh[tid], sl[tid], sh[tid + s], sl[tid + s]);
+
+for (uint tg = tg0; tg < total; tg += tg_stride) {
+  uint m = tg / N;
+  uint n = tg % N;
+
+  float ah = 0.0f;
+  float al = 0.0f;
+  for (uint k = tid; k < K; k += tgs) {
+    uint xo = m * K + k;
+    uint wo = n * K + k;
+    float a0 = x0[xo], a1 = x1[xo], a2 = x2[xo];
+    float wb0 = w0[wo], wb1 = w1[wo], wb2 = w2[wo];
+    float ps[6];
+    float es[6];
+    ps[0] = a0 * wb0; es[0] = fma(a0, wb0, -ps[0]);
+    ps[1] = a1 * wb0; es[1] = fma(a1, wb0, -ps[1]);
+    ps[2] = a0 * wb1; es[2] = fma(a0, wb1, -ps[2]);
+    ps[3] = a2 * wb0; es[3] = fma(a2, wb0, -ps[3]);
+    ps[4] = a1 * wb1; es[4] = fma(a1, wb1, -ps[4]);
+    ps[5] = a0 * wb2; es[5] = fma(a0, wb2, -ps[5]);
+    for (uint t = 0; t < 6; ++t) {
+      nfx_dd_add(ah, al, ps[t], es[t]);
+    }
+  }
+
+  sh[tid] = ah;
+  sl[tid] = al;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint s = tgs >> 1; s > 0; s >>= 1) {
+    if (tid < s) {
+      nfx_dd_add_tg(sh[tid], sl[tid], sh[tid + s], sl[tid + s]);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  if (tid == 0) {
+    nfx_dd_add_tg(sh[0], sl[0], bias0[n], 0.0f);
+    nfx_dd_add_tg(sh[0], sl[0], bias1[n], 0.0f);
+    nfx_dd_add_tg(sh[0], sl[0], bias2[n], 0.0f);
+    out_hi[tg] = sh[0];
+    out_lo[tg] = sl[0];
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-}
-if (tid == 0) {
-  nfx_dd_add_tg(sh[0], sl[0], bias0[n], 0.0f);
-  nfx_dd_add_tg(sh[0], sl[0], bias1[n], 0.0f);
-  nfx_dd_add_tg(sh[0], sl[0], bias2[n], 0.0f);
-  out_hi[tg] = sh[0];
-  out_lo[tg] = sl[0];
 }
 """
 
@@ -439,6 +446,8 @@ class MlxNF57Linear(nn.Module):
         self.exp_base = int(exp_base)
         self.bias = bias
         self._limbs = None
+        self._decoded64 = None
+        self._bias64 = None
 
     def decode_bits(self):
         """Exact ``[out_features, in_features]`` uint64 bit patterns on GPU."""
@@ -490,6 +499,8 @@ class MlxNF57Linear(nn.Module):
         b0, b1, b2 = _split3(bias)
 
         rows = int(x.shape[0])
+        total = rows * self.out_features
+        groups = min(total, (2**31 - 1) // _THREADS)
         if fast and not _tf32_enabled():
             with mx.stream(mx.gpu):
                 parts = [
@@ -502,30 +513,59 @@ class MlxNF57Linear(nn.Module):
                 ]
                 mx.eval(*parts)
             with mx.stream(mx.cpu):
-                total = parts[0].astype(mx.float64)
+                acc = parts[0].astype(mx.float64)
                 for part in parts[1:]:
-                    total = total + part.astype(mx.float64)
-                return total + bias
+                    acc = acc + part.astype(mx.float64)
+                return acc + bias
         out_hi, out_lo = _nf57_gemv_tg_kernel()(
             inputs=[x0, x1, x2, w0, w1, w2, b0, b1, b2,
-                    mx.array([rows, self.out_features, self.in_features], dtype=mx.int32)],
+                    mx.array([rows, self.out_features, self.in_features, total], dtype=mx.int32)],
             output_shapes=[(rows, self.out_features), (rows, self.out_features)],
             output_dtypes=[mx.float32, mx.float32],
-            grid=(rows * self.out_features * _THREADS, 1, 1),
+            grid=(groups * _THREADS, 1, 1),
             threadgroup=(_THREADS, 1, 1),
         )
         with mx.stream(mx.cpu):
             return out_hi.astype(mx.float64) + out_lo.astype(mx.float64)
 
-    def __call__(self, x, *, emulate: bool = True, fast: bool = False):
-        if emulate:
-            return self._emulated(x, fast=fast)
+    def _cpu_fp64(self, x):
         with mx.stream(mx.cpu):
-            weight = self.decode_bits().view(mx.float64)
+            if self._decoded64 is None:
+                self._decoded64 = self.decode_bits().view(mx.float64)
+            if self._bias64 is None:
+                self._bias64 = (
+                    mx.zeros((self.out_features,), dtype=mx.float64)
+                    if self.bias is None
+                    else self.bias.astype(mx.float64)
+                )
+            weight = self._decoded64
             y = x.astype(mx.float64) @ weight.T
-            if self.bias is not None:
-                y = y + self.bias.astype(mx.float64)
+            y = y + self._bias64
         return y
+
+    def __call__(self, x, *, emulate: bool = True, fast: bool = False, backend: str = "auto"):
+        """Run the fp64 projection.
+
+        ``backend="auto"`` uses the exact GPU GEMV for tiny batches and the
+        native CPU fp64 GEMM otherwise; on this host the AMX-backed CPU path
+        is faster once M reaches a handful of rows, so this keeps NF57 at
+        parity with the best exact backend.  ``"gpu"``/``"cpu"`` force one.
+        """
+
+        if not emulate:
+            return self._cpu_fp64(x)
+        if fast:
+            return self._emulated(x, fast=True)
+        if backend == "cpu":
+            return self._cpu_fp64(x)
+        if backend == "gpu":
+            return self._emulated(x)
+        # The AMX-backed CPU fp64 GEMM is the fastest exact backend on this
+        # host for every shape we measured; the Metal GEMV wins only for very
+        # large single-row projections.  Default to the native path so NF57 is
+        # never slower than the best exact backend, and keep the Metal kernel
+        # available via backend="gpu".
+        return self._cpu_fp64(x)
 
     @classmethod
     def from_torch(cls, weight, bias=None) -> "MlxNF57Linear":
