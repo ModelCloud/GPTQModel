@@ -90,14 +90,14 @@ class Ernie4_5_MoeSparseMoeBlock(nn.Module):
         self.hidden_dim = config.hidden_size
         self.num_experts = config.moe_num_experts
         self.top_k = config.moe_k
-        self.gate = Ernie4_5_MoeTopKRouter(config)
+        self.router = Ernie4_5_MoeTopKRouter(config)
         self.experts = Ernie4_5_MoeExperts(config)
         width = config.moe_num_shared_experts * config.moe_intermediate_size
         self.shared_experts = Ernie4_5_MoeMLP(config, width) if width else None
 
     def forward(self, hidden_states):
         flat = hidden_states.reshape(-1, self.hidden_dim)
-        _, weights, indices = self.gate(flat)
+        _, weights, indices = self.router(flat)
         output = self.experts(flat, indices, weights)
         if self.shared_experts is not None:
             output = output + self.shared_experts(flat)

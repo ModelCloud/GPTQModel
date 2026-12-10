@@ -248,7 +248,7 @@ class DeepseekV2MoE(nn.Module):
         self.experts = nn.ModuleList(
             [DeepseekV2MLP(config, intermediate_size=config.moe_intermediate_size) for _ in range(config.n_routed_experts)]
         )
-        self.gate = MoEGate(config)
+        self.router = MoEGate(config)
         self.shared_experts = None
         if config.n_shared_experts is not None:
             intermediate_size = config.moe_intermediate_size * config.n_shared_experts
@@ -257,7 +257,7 @@ class DeepseekV2MoE(nn.Module):
     def forward(self, hidden_states):
         identity = hidden_states
         orig_shape = hidden_states.shape
-        topk_idx, topk_weight, aux_loss = self.gate(hidden_states)
+        topk_idx, topk_weight, aux_loss = self.router(hidden_states)
         hidden_states = hidden_states.view(-1, hidden_states.shape[-1])
         if self.training:
             flat_topk_idx = topk_idx.view(-1)

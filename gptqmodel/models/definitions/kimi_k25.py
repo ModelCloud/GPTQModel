@@ -50,7 +50,7 @@ class KimiK25QModel(BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 "": ("gate:0:in=x", "up:0:in=x", "down:1"),
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
                     "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },

@@ -41,7 +41,7 @@ class NemotronHPuzzleQModel(NemotronHQModel):
                      "A_log:!", "D:!", "dt_bias:!"),
                 "conv1d": ("conv1d:!",),
                 "norm": ("norm:!",),
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "fc1_latent_proj:2": ("fc1_latent_proj:0",),
                 # A scale cannot move across the experts' squared ReLU (#5739).
                 "experts": {"#": ("up:0:nosrc", "down:1")},

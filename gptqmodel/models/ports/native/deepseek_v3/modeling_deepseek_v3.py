@@ -203,11 +203,11 @@ class DeepseekV3MoE(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.experts = self.experts_class(config)
-        self.gate = self.router_class(config)
+        self.router = self.router_class(config)
         self.shared_experts = self.mlp_class(config, config.n_shared_experts * config.moe_intermediate_size)
 
     def forward(self, hidden_states):
-        _, weights, indices = self.gate(hidden_states)
+        _, weights, indices = self.router(hidden_states)
         routed = self.experts(hidden_states.flatten(0, 1), indices, weights)
         return routed.reshape_as(hidden_states) + self.shared_experts(hidden_states)
 

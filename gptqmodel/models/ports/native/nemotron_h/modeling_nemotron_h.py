@@ -109,7 +109,7 @@ class NemotronHMoE(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.experts = NemotronHExperts(config)
-        self.gate = NemotronHTopkRouter(config)
+        self.router = NemotronHTopkRouter(config)
         self.shared_experts = NemotronHMLP(config, config.moe_shared_expert_intermediate_size)
         self.fc1_latent_proj = self.fc2_latent_proj = nn.Identity()
         if config.moe_latent_size is not None:
@@ -117,7 +117,7 @@ class NemotronHMoE(nn.Module):
             self.fc2_latent_proj = nn.Linear(config.moe_latent_size, config.hidden_size, bias=config.mlp_bias)
 
     def forward(self, hidden_states):
-        _, weights, ids = self.gate(hidden_states)
+        _, weights, ids = self.router(hidden_states)
         x = self.fc1_latent_proj(hidden_states.flatten(0, 1))
         routed = self.fc2_latent_proj(self.experts(x, ids, weights)).reshape_as(hidden_states)
         return self.shared_experts(hidden_states) + routed

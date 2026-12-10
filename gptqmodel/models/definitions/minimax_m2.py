@@ -48,7 +48,7 @@ class MiniMaxM2GPTQ(BaseQModel):
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {  # MoE module
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "e_score_correction_bias": ("e_score_correction_bias:!",),
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),
@@ -121,7 +121,7 @@ class MiniMaxQModel(BaseQModel):
             "shared_mlp": ("gate:0", "up:0", "down:1"),
             "coefficient": ("coefficient:!",),
             "mlp:moe": {  # MoE module
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),
                 },

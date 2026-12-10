@@ -53,7 +53,7 @@ class Qwen3NextGPTQ(BaseQModel):
             # MLP / MoE
             "mlp:moe": {
                 # MoE router + shared expert (Qwen3NextSparseMoeBlock)
-                "gate": ("gate:!",),  # router gate linear
+                "router": ("router:!",),  # router gate linear
                 "shared_expert_gate": ("shared_expert_gate:!",), # <-- single (1, N) logic projections should not be quantized
                 "shared_expert:0": ("gate:0:in=x", "up:0:in=x", "down:1"),
 
@@ -70,7 +70,7 @@ class Qwen3NextGPTQ(BaseQModel):
         METHOD.AWQ: [
             {
                 "mlp:moe": {
-                    "gate": ("gate",),
+                    "router": ("router:!",),
                 }
             }
         ]

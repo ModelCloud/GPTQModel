@@ -122,6 +122,13 @@ def canonicalize_checkpoint_leaf(name):
     return _replace_leaf(parts, leaf_index, canonical)
 
 
+def canonicalize_moe_router(name):
+    """Map a published ``mlp.gate`` router path onto the canonical ``mlp.router``."""
+    if ".mlp.gate." in name:
+        return name.replace(".mlp.gate.", ".mlp.router.")
+    return name
+
+
 def is_canonical_checkpoint_leaf_module(name, model):
     """Return whether a canonical leaf names a structurally valid runtime module."""
     located = _leaf_location(name)

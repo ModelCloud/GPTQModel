@@ -99,7 +99,7 @@ class LaraMiniMoE(Qwen3MoeSparseMoeBlock):
     def __init__(self, config):
         nn.Module.__init__(self)
         self.experts = Qwen3MoeExperts(config)
-        self.gate = LaraMiniRouter(config)
+        self.router = LaraMiniRouter(config)
         self.shared_expert = Qwen3MoeMLP(config, intermediate_size=config.shared_expert_intermediate_size)
 
     def forward(self, hidden_states):

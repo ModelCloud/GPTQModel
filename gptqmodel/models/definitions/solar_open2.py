@@ -68,7 +68,7 @@ class SolarOpen2QModel(BaseQModel):
             "mlp:moe": {
                 # Dense fallback for configurations with leading dense layers.
                 "": ("gate:0", "up:0", "down:1"),
-                "gate": ("gate:!", "e_score_correction_bias:!"),
+                "router": ("router:!", "e_score_correction_bias:!"),
                 # Match SolarOpen2MoE.forward(): routed experts run before the
                 # shared expert contribution is added.
                 "experts": {

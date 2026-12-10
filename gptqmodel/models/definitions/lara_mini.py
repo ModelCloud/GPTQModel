@@ -37,7 +37,7 @@ class LaraMiniQModel(BaseQModel):
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {"#": ("gate:0:in=x", "up:0:in=x", "down:1")},
                 "shared_expert": ("gate:0:in=x", "up:0:in=x", "down:1"),
             },

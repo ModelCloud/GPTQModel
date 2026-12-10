@@ -304,7 +304,7 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
             "mlp:moe": {
                 # Dense fallback used by the first three decoder layers.
                 "": ("gate:0:gate", "up:0:up", "down:1:down"),
-                "gate": ("gate:!", "e_score_correction_bias:!"),
+                "router": ("router:!", "e_score_correction_bias:!"),
                 "experts:routed:expert_activation=experts._apply_gate": {
                     "#": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
                 },

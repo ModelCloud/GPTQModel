@@ -148,7 +148,7 @@ class BailingMoeQModel(BaseQModel):
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate": ("gate:!",), # <-- 0.5MB per layer. Not worth quantizing
+                "router": ("router:!",), # <-- 0.5MB per layer. Not worth quantizing
                 # `down` consumes the gate/up product, so it must be
                 # calibrated (and AWQ-scaled) after gate/up are quantized.
                 "shared_experts": ("gate:0", "up:0", "down:1"),

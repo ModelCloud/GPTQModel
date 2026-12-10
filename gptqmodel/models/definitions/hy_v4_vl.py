@@ -77,7 +77,7 @@ class HYV4VLQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
             ),
             "mlp:moe": {
                 "": ("gate:0:nosrc", "up:0:nosrc", "down:1:nosrc"),
-                "gate": ("gate:!:nosrc",),
+                "router": ("router:!:nosrc",),
                 "experts": {"#": ("gate:0:nosrc", "up:0:nosrc", "down:1:nosrc")},
                 "shared_experts": ("gate:0:nosrc", "up:0:nosrc", "down:1:nosrc"),
             },

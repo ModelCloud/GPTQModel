@@ -103,7 +103,7 @@ class Qwen4ExpQModel(BaseQModel):
             "mlp:moe": {
                 # Keep shared experts separate so placeholder expansion does not duplicate them.
                 "shared_expert": ("gate:0", "up:0", "down:1"),
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts:0": {
                     "#": ("gate:0", "up:0", "down:1"),
                 },

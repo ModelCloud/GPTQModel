@@ -65,7 +65,7 @@ class InternS2PreviewQModel(BaseQModel):
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "shared_expert_gate": ("shared_expert_gate:!",),
                 "shared_expert:0": (
                     "gate:0:in=x",

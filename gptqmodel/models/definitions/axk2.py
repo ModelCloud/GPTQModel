@@ -70,7 +70,7 @@ class AXK2QModel(BaseQModel):
             "post_attention_layernorm.mlp": ("fc1:!", "fc2:!"),
             "mlp:moe": {
                 "": ("gate:0:gate", "up:0:up", "down:1:down"),
-                "gate": ("gate:!", "e_score_correction_bias:!"),
+                "router": ("router:!", "e_score_correction_bias:!"),
                 "experts:routed": {
                     "#": ("gate:0:gate", "up:0:up", "down:1:down"),
                 },

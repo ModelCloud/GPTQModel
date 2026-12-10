@@ -34,7 +34,7 @@ class Ernie4_5_MoeQModel(BaseQModel):
                 "gate_proj": ("gate_proj",),
                 "up_proj": ("up_proj",),
                 "down_proj": ("down_proj",),
-                "gate": ("gate:!", "moe_statics:!"),
+                "router": ("router:!", "moe_statics:!"),
                 "shared_experts": {
                     "gate_proj": ("gate_proj:0",),
                     "up_proj": ("up_proj:0",),

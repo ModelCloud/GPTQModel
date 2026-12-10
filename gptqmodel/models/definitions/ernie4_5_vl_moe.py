@@ -69,7 +69,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate": ("gate",),
+                "router": ("router:!",),
                 "up": ("up",),
                 "down": ("down",),
 
@@ -83,14 +83,14 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
                     # checkpoint-owned tensor under the router, not a child of
                     # `gate`'s parameter. Declaring only `gate:!` leaves that
                     # bias with no owning spec, so it needs its own `:!` entry.
-                    "gate": ("gate:!", "moe_statics:!"),
+                    "router": ("router:!", "moe_statics:!"),
                     "experts": {
                         "#": ("gate:0", "up:0", "down:1"),
                     },
                 },
                 "vision_moe": {
                     # Same score-correction bias, one per modality router.
-                    "gate": ("gate:!", "moe_statics:!"),
+                    "router": ("router:!", "moe_statics:!"),
                     "experts": {
                         "#": ("gate:0", "up:0", "down:1"),
                     },

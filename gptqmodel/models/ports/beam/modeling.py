@@ -137,13 +137,13 @@ class Experts(nn.Module):
 class SparseMLP(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.gate = Router(c)
+        self.router = Router(c)
         self.experts = Experts(c)
         self.scale = c.routed_scaling_factor
 
     def forward(self, x):
         flat = x.reshape(-1, x.size(-1))
-        _, weights, indices = self.gate(flat)
+        _, weights, indices = self.router(flat)
         # Beam accumulates contributions in FP32 in both fused and per-expert layouts.
         return self.experts._forward_routed(flat, indices, weights).reshape_as(x) * self.scale
 

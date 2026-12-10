@@ -121,7 +121,7 @@ class DeepseekV2Moe(NativeDeepseekV2Moe):
         nn.Module.__init__(self)
         self.config = config
         self.experts = DeepseekV2Experts(config)
-        self.gate = DeepseekV2TopkRouter(config)
+        self.router = DeepseekV2TopkRouter(config)
         self.shared_experts = (
             DeepseekV2MLP(config, intermediate_size=config.moe_intermediate_size * config.n_shared_experts)
             if config.n_shared_experts is not None else None
@@ -131,7 +131,7 @@ class DeepseekV2Moe(NativeDeepseekV2Moe):
         if self.shared_experts is not None:
             return super().forward(hidden_states)
         shape = hidden_states.shape
-        _, weights, indices = self.gate(hidden_states)
+        _, weights, indices = self.router(hidden_states)
         return self.experts(hidden_states.reshape(-1, shape[-1]), indices, weights).view(shape)
 
 

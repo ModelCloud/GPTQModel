@@ -66,12 +66,12 @@ class OlmoeTopKRouter(Qwen3MoeTopKRouter):
 class OlmoeSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.gate = OlmoeTopKRouter(config)
+        self.router = OlmoeTopKRouter(config)
         self.experts = OlmoeExperts(config)
 
     def forward(self, hidden_states):
         tokens = hidden_states.flatten(0, 1)
-        _, weights, indices = self.gate(tokens)
+        _, weights, indices = self.router(tokens)
         return self.experts(tokens, indices, weights).reshape_as(hidden_states)
 
 

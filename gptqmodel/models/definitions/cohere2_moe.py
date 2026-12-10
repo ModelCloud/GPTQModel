@@ -35,7 +35,7 @@ class Cohere2MoeQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "mlp:moe": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),
                 },

@@ -53,13 +53,13 @@ class HYV3MoE(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.register_buffer("e_score_correction_bias", torch.zeros(config.experts))
-        self.gate = HYV3TopKRouter(config)
+        self.router = HYV3TopKRouter(config)
         self.experts = HYV3Experts(config)
         self.shared_experts = HYV3MLP(config, config.moe_intermediate_size * config.shared_experts)
         self.enable_moe_fp32_combine = config.enable_moe_fp32_combine
 
     def forward(self, hidden_states):
-        _, weights, ids = self.gate(hidden_states, self.e_score_correction_bias)
+        _, weights, ids = self.router(hidden_states, self.e_score_correction_bias)
         routed = self.experts(hidden_states.flatten(0, 1), ids, weights).reshape_as(hidden_states)
         return routed + self.shared_experts(hidden_states)
 

@@ -45,7 +45,7 @@ class DeepSeekV2QModel(BaseQModel):
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "": ("gate:0:gate", "up:0:up", "down:1:down"),
                 "experts": {
                     "#": ("gate:0:gate", "up:0:up", "down:1:down"),

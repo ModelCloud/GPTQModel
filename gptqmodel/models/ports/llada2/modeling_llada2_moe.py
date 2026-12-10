@@ -193,7 +193,7 @@ class LLaDA2MoeSparseMoeBlock(nn.Module):
         self.config = config
         self.num_experts_per_tok = config.experts_per_token
         self._setup_experts()
-        self.gate = LLaDA2MoeGate(config)
+        self.router = LLaDA2MoeGate(config)
         if config.shared_experts is not None:
             self.shared_experts = LLaDA2MoeMLP(
                 config=config, intermediate_size=config.moe_intermediate_size * config.shared_experts
@@ -210,7 +210,7 @@ class LLaDA2MoeSparseMoeBlock(nn.Module):
     def forward(self, hidden_states):
         identity = hidden_states
         bsz, seq_len, h = hidden_states.shape
-        topk_idx, topk_weight, router_logits = self.gate(hidden_states)
+        topk_idx, topk_weight, router_logits = self.router(hidden_states)
         hidden_states = hidden_states.view(-1, hidden_states.shape[-1])
         flat_topk_idx = topk_idx.view(-1)
         if self.training:

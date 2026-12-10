@@ -44,7 +44,7 @@ class FlintQModel(BaseQModel):
             "mlp:moe": {
                 # Flint's first two decoder layers use a dense SwiGLU MLP.
                 "": ("gate:0:gate", "up:0:up", "down:1:down"),
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
                     "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },

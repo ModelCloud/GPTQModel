@@ -166,7 +166,7 @@ class Dots3NoteTextMoE(mla.DeepseekV3MoE):
     def __init__(self, config):
         nn.Module.__init__(self)
         self.experts = Dots3NoteExperts(config)
-        self.gate = Dots3NoteTextTopkRouter(config)
+        self.router = Dots3NoteTextTopkRouter(config)
         self.shared_experts = Dots3NoteTextMLP(
             config, config.shared_experts_intermediate_size * config.n_shared_experts
         )
@@ -485,11 +485,11 @@ class Dots3NoteVisionMoE(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.experts = Dots3NoteExperts(config)
-        self.gate = Dots3NoteVisionTopKRouter(config)
+        self.router = Dots3NoteVisionTopKRouter(config)
         self.register_buffer("e_score_correction_bias", torch.zeros(config.local_experts))
 
     def forward(self, hidden_states):
-        _, weights, indices = self.gate(hidden_states, self.e_score_correction_bias)
+        _, weights, indices = self.router(hidden_states, self.e_score_correction_bias)
         return self.experts(hidden_states, indices, weights)
 
 

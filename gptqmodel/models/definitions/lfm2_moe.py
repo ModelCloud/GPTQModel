@@ -63,7 +63,7 @@ class LFM2MoeQModel(BaseQModel):
             "self_attn": ("q:0", "k:0", "v:0", "out_proj:1"),
             "ffn_norm": ("ffn_norm:!",),
             "feed_forward:moe": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "": ("w1:0", "w3:0", "w2:1"),
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),

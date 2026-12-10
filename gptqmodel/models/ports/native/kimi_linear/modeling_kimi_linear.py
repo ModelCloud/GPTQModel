@@ -191,11 +191,11 @@ class KimiLinearMoE(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.experts = DeepseekV3Experts(config)
-        self.gate = KimiLinearTopkRouter(config)
+        self.router = KimiLinearTopkRouter(config)
         self.shared_experts = DeepseekV3MLP(config, config.moe_intermediate_size * config.shared_experts)
 
     def forward(self, state):
-        _, weights, indices = self.gate(state)
+        _, weights, indices = self.router(state)
         return self.experts(state.flatten(0, 1), indices, weights).view_as(state) + self.shared_experts(state)
 
 

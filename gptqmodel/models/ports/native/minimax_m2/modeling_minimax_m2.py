@@ -46,7 +46,7 @@ class MiniMaxM2SparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.register_buffer("e_score_correction_bias", torch.zeros(config.local_experts))
-        self.gate = MiniMaxM2TopKRouter(config)
+        self.router = MiniMaxM2TopKRouter(config)
         self.experts = MixtralExperts(config)
         self.jitter_noise = config.router_jitter_noise
 
@@ -56,7 +56,7 @@ class MiniMaxM2SparseMoeBlock(nn.Module):
                 1 - self.jitter_noise, 1 + self.jitter_noise
             )
         flat = hidden_states.reshape(-1, hidden_states.shape[-1])
-        _, weights, experts = self.gate(flat, self.e_score_correction_bias)
+        _, weights, experts = self.router(flat, self.e_score_correction_bias)
         return self.experts(flat, experts, weights).view_as(hidden_states)
 
 

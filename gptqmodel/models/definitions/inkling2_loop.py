@@ -307,7 +307,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
             "mlp_message_gate.forget_gate_proj": ("forget_gate_proj:!",),
             "mlp_message_gate.message_gate_proj": ("message_gate_proj:!",),
             "mlp:moe": {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {
                     "#": ("gate:0", "up:0", "down:1"),
                 },

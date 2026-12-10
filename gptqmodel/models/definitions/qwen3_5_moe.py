@@ -71,7 +71,7 @@ class Qwen3_5_MoeQModel(BaseQwen3VLGPTQ):
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
-                "gate": ("gate:!",),  # <-- 0.5MB per layer. Not worth quantizing
+                "router": ("router:!",),  # <-- 0.5MB per layer. Not worth quantizing
                 "shared_expert_gate": ("shared_expert_gate:!",),
                 # Qwen 3.5/3.6 executes the shared expert path before routed experts
                 # in modeling_qwen3_5_moe.py, so keep the module tree aligned with

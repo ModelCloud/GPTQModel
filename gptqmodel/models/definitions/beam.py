@@ -22,7 +22,7 @@ class BeamQModel(BaseQModel):
                       "q_norm:!", "k_norm:!", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!",),
         "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
-        "mlp:moe": {"gate": ("gate:!",), "experts": {"#": ("gate:0", "up:0", "down:1")},
+        "mlp:moe": {"router": ("router:!",), "experts": {"#": ("gate:0", "up:0", "down:1")},
                     "": ("gate:0", "up:0", "down:1")},
         "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),
     }]

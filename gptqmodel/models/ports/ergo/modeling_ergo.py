@@ -159,13 +159,13 @@ class ErgoTopkRouter(nn.Module):
 class ErgoMoE(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.gate = ErgoTopkRouter(c)
+        self.router = ErgoTopkRouter(c)
         self.experts = ErgoExperts(c)
         self.shared_experts = ErgoSharedExpert(c)
 
     def forward(self, x):
         x = x.to(projection_dtype(self.shared_experts.up))
-        _, weights, selected = self.gate(x)
+        _, weights, selected = self.router(x)
         routed = self.experts(x.reshape(-1, x.shape[-1]), selected, weights)
         return routed.reshape_as(x) + self.shared_experts(x)
 

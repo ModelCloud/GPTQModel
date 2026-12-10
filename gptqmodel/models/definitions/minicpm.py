@@ -37,7 +37,7 @@ class MiniCPMGPTQ(BaseQModel):
         if getattr(getattr(model, "config", None), "num_experts", 0) and "mlp:moe" not in blocks:
             blocks.pop("mlp", None)
             blocks["mlp:moe"] = {
-                "gate": ("gate:!",),
+                "router": ("router:!",),
                 "experts": {"#": ("w1:0:gate", "w3:0:up", "w2:1:down")},
             }
         return tree

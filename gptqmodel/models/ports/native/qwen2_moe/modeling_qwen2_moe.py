@@ -110,14 +110,14 @@ class Qwen2MoeTopKRouter(nn.Module):
 class Qwen2MoeSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.gate = Qwen2MoeTopKRouter(config)
+        self.router = Qwen2MoeTopKRouter(config)
         self.experts = Qwen2MoeExperts(config)
         self.shared_expert = Qwen2MoeMLP(config, config.shared_expert_intermediate_size)
         self.shared_expert_gate = nn.Linear(config.hidden_size, 1, bias=False)
 
     def forward(self, hidden_states):
         flat = hidden_states.reshape(-1, hidden_states.shape[-1])
-        _, weights, indices = self.gate(flat)
+        _, weights, indices = self.router(flat)
         result = self.experts(flat, indices, weights)
         shared = self.shared_expert(flat)
         result = result + self.shared_expert_gate(flat).sigmoid() * shared
