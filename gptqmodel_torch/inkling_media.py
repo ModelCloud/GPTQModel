@@ -65,6 +65,9 @@ class StandaloneInklingMedia(_ImageTokenDecoder):
         text.pop("architectures", None)
         self.tied_weights = text.get("tie_word_embeddings", config.get("tie_word_embeddings", False))
         text["tie_word_embeddings"] = self.tied_weights
+        if self.tied_weights:
+            vocabulary = text["vocabulary"]
+            text["vocabulary"] = vocabulary.with_default_output_rows(vocabulary.embedding_rows)
         self.image_token_id = config.get("image_token_id", 200054)
         self.audio_token_id = config.get("audio_token_id", 200053)
         media_ids = (self.image_token_id, self.audio_token_id)

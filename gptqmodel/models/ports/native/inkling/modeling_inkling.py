@@ -421,8 +421,8 @@ class InklingForCausalLM(InklingPreTrainedModel, GenerationMixin):
         self.lm_head = nn.Linear(text_cfg.hidden_size, text_cfg.vocabulary.output_rows, bias=False)
         self.post_init()
         # The tied causal head exposes the full shared embedding table.
-        tied = self.lm_head.weight is self.get_input_embeddings().weight
-        self._logit_rows = self.lm_head.weight.shape[0] if tied else self.vocab_size
+        tied = text_cfg.tie_word_embeddings and self._tied_weights_keys
+        self._logit_rows = text_cfg.vocabulary.embedding_rows if tied else self.vocab_size
 
     @can_return_tuple
     @deprecate_kwarg("past_key_values", "5.28", new_name="cache")

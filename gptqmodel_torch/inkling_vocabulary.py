@@ -40,6 +40,18 @@ class VocabularyConfig(FlatConfigGroup):
         object.__setattr__(self, "output_rows", output_rows)
 
     @classmethod
+    def from_config(cls, config, group_name):
+        vocabulary = super().from_config(config, group_name)
+        if cls.default_visible is None and config.get("tie_word_embeddings"):
+            return vocabulary.with_default_output_rows(vocabulary.embedding_rows)
+        return vocabulary
+
+    def with_default_output_rows(self, rows):
+        if self._implicit_output and self.output_rows != rows:
+            return self.with_output_rows(rows)
+        return self
+
+    @classmethod
     def translate(cls, config, group_name, *, checkpoint, source=None):
         grouped = group_name in config
         super().translate(config, group_name, checkpoint=checkpoint, source=source)

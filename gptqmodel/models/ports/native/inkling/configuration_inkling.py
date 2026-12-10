@@ -73,6 +73,7 @@ class InklingTextConfig(InklingCheckpointVocabulary, GroupedConfigMixin, Modelin
         multi-token-prediction layer uses full attention.
     """
 
+    tie_word_embeddings = False
     VocabularyConfig = VocabularyConfig
     config_groups = {"vocabulary": VocabularyConfig}
 
@@ -282,6 +283,9 @@ class InklingConfig(InklingCheckpointVocabulary, ModelingConfig):
             self.text_config.setdefault("mtp_local_layer_ids", mtp_config.get("local_layer_ids"))
 
         super().__post_init__(**kwargs)
+        # The multimodal model has an independent LM head even when its text config requests tying.
+        vocabulary = self.text_config.vocabulary
+        vars(self.text_config)["vocabulary"] = vocabulary.with_default_output_rows(vocabulary.visible_tokens)
         self.vision_config.text_hidden_size = self.text_config.hidden_size
         self.audio_config.text_hidden_size = self.text_config.hidden_size
 

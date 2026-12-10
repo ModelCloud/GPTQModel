@@ -43,6 +43,7 @@ def test_implicit_original_vocabulary_tracks_embedding_rows():
 def test_original_causal_head_rows(tied, expected, tmp_path):
     model = reference_model(dict(tiny_text(), model_type="inkling_text", tie_word_embeddings=tied))
     ids = torch.tensor([[1, 2]])
+    assert model.config.vocabulary.output_rows == model.lm_head.weight.shape[0] == expected
     assert model(ids).logits.shape[-1] == expected
     model.save_pretrained(tmp_path)
     restored = type(model).from_pretrained(tmp_path).eval()
