@@ -2222,6 +2222,37 @@ flowchart LR
 
 The publisher specifies one dense layer, 20 sparse layers, 64 routed experts, and two shared experts. The public derived checkpoint inventories resolve to 4,113 tensor names and shapes with 3,987 packable projections. The official Safetensors index and shards require publisher access. [BharatGen release](https://huggingface.co/bharatgenai/Param2-17B-A2.4B-Thinking/tree/a49618234cc317129db8c77778973d3b2bb0d6d1) · [Derived Safetensors index](https://huggingface.co/neuralnets/Param2-17B-A2.4B-Thinking-4bit/tree/8fbb7dd68ad90124cd09867ad82c338c963542b6) · [F16 GGUF derivative](https://huggingface.co/arunmcops/Param2-17B-A2.4B-Thinking-GGUF/tree/2245b8460a7956d2153815b7495880a804c1ae5a)
 
+## Ovis 1.x and Ovis 2 prepared media
+
+The standalone `ovis` route supports the original CLIP releases, the Ovis1.5 and Ovis1.6 SigLIP releases, and the publisher AIMv2 Ovis2 releases. The `ovis2` route supports the community AIMv2 layout and its positive media token IDs. Both routes accept local floating-point safetensors and pack the Llama, Qwen2, or Gemma2 language projections.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Checkpoint conversion | Integrated Ovis quantizer | Weight-only INT4 AWQ GEMM and GPTQ v2 with floating-point visual towers and vocabulary tables |
+| Post-quantization generation | Integrated Ovis decoder | CPU and CUDA text, prepared image, and ordered frame crops through continuous dispatch |
+| Variable-length prompts | Integrated media expansion and cache | Physical patch slots in paged KV with text-only radix reuse |
+
+```mermaid
+flowchart LR
+    A[Token IDs and prepared crops] --> B{Ovis media token protocol}
+    B -->|Publisher crop markers| C[StandaloneLegacyOvis.expand_crops]
+    B -->|Community expanded slots| D[Use positive media token IDs]
+    C --> E[Ovis visual vocabulary and embedding table]
+    D --> E
+    C --> X[Reject unmatched crops]
+    D --> X
+    E --> F[Packed Llama, Qwen2, or Gemma2]
+    F --> G[ContinuousDispatch]
+    G --> H[Page physical media positions within the request]
+    G --> I[Reuse text prefixes through the radix index]
+    classDef error fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X error
+```
+
+For publisher checkpoints, submit one `[crops, channels, height, width]` tensor per prompt row through `pixel_values`. Each `-200` marker represents a crop in Ovis1.0 and Ovis1.5. Ovis1.6 and publisher Ovis2 use `-300` per crop and the configured publisher boundary and partition protocol `-301` through `-305`. The Ovis1.5 S2 path accepts 15-channel prepared crops. For community Ovis2, use a single flattened crop tensor and expand each crop to the configured positive image token count. The publisher’s Ovis2 frame-ordered video prompts use the same crop interface. Pass the prepared tensors as `processor_inputs` to continuous dispatch. [Publisher video input and model geometries](https://huggingface.co/ATH-MaaS/Ovis2-1B/tree/642d0807bf09b89ed52ea97230ceab26c9a6ed2d) · [Community layout](https://huggingface.co/thisisiron/Ovis2-1B-hf/tree/9d91fce00dd32ac9bc5b53bc93c5d4ef804e0c8b)
+
+The three original CLIP releases and Ovis1.5-Llama3-8B publish PyTorch archives. Convert those archives to a local tensor-only safetensors export before running `quantize_checkpoint`. The pinned Ovis1.5-Gemma2-9B archive stores different input and output weight tables despite its nested tie setting. The exact source shard map preserves both tensors and writes untied metadata. Raw-media preprocessing and activation-based AWQ scaling remain on the integrated path. [Ovis1.5-Gemma2-9B release](https://huggingface.co/ATH-MaaS/Ovis1.5-Gemma2-9B/tree/f46106687c865757e9f62b86729f03ee9b34e5fd)
+
 ## Ovis 2.5 and 2.6 prepared images and video
 
 Convert the publisher's `ovis2_5`, `ovis2_6_moe`, and `ovis2_6_next` BF16 safetensors using `quantize_checkpoint`. Ovis2.5 also accepts the community configuration and its Transformers-style physical key layout. The converter packs the Qwen3, Qwen3 MoE, or Qwen3 Next language projections and retains the vision tower, soft visual vocabulary, embeddings, and routers in floating point.
