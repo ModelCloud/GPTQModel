@@ -11,6 +11,7 @@ from .kda import KimiDeltaAttention, _KDADecoder, _KDALayer
 from .kimi_k3_checkpoint import native_k3_quantization, normalize_k3_index
 from .kimi_linear import _KimiLatentAttention
 from .llama import _MLP, _RMSNorm, packed_linear
+from .llama_layers import gate_up_product
 from .mixtral import apply_experts
 from .model_config import _positive_float, _positive_int
 from .mx import E8M0Linear
@@ -28,13 +29,16 @@ class _K3MLP(_MLP):
         self.beta = config["activation_situ_beta"]
         self.up_beta = config["activation_situ_linear_beta"]
 
-    def forward(self, x):
-        gate = self.gate_proj(x).float()
+    def activation(self, gate):
+        gate = gate.float()
+        return self.beta * (gate / self.beta).tanh() * gate.sigmoid()
+
+    def _gate_up_product(self, x, activation, *, post_activation_limit=None):
+        gate = activation(self.gate_proj(x))
         up = self.up_proj(x).float()
         if self.up_beta is not None:
             up = self.up_beta * (up / self.up_beta).tanh()
-        activated = self.beta * (gate / self.beta).tanh() * gate.sigmoid() * up
-        return self.down_proj(activated.to(x.dtype))
+        return gate_up_product(gate, up, post_activation_limit=post_activation_limit).to(x.dtype)
 
 
 class _K3Expert(_K3MLP):
