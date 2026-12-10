@@ -80,7 +80,7 @@ class MptModel(MptPreTrainedModel):
             position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
         mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
         bias = build_mpt_alibi_tensor(
-            self.config.n_heads, self.config.max_seq_len, self.config.attn_config.alibi_bias_max, hidden.device
+            self.config.attention_heads, self.config.max_seq_len, self.config.attn_config.alibi_bias_max, hidden.device
         )
         for layer in self.blocks:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, position_bias=bias, **kwargs)
@@ -106,9 +106,9 @@ class MptForSequenceClassification(GenericForSequenceClassification, MptPreTrain
 
     def __init__(self, config):
         MptPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = MptModel(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
@@ -117,10 +117,10 @@ class MptForTokenClassification(GenericForTokenClassification, MptPreTrainedMode
 
     def __init__(self, config):
         MptPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = MptModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
     @property
@@ -133,7 +133,7 @@ class MptForQuestionAnswering(GenericForQuestionAnswering, MptPreTrainedModel):
 
     def __init__(self, config):
         MptPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = MptModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()

@@ -38,7 +38,7 @@ class GotOcr2PatchEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.projection = nn.Conv2d(
-            config.num_channels, config.hidden_size, config.patch_size, stride=config.patch_size
+            config.channels, config.hidden_size, config.patch_size, stride=config.patch_size
         )
 
     def forward(self, pixel_values):
@@ -60,7 +60,7 @@ class GotOcr2VisionAttention(nn.Module):
     def __init__(self, config, window_size):
         super().__init__()
         self.config = config
-        self.heads = config.num_attention_heads
+        self.heads = config.attention_heads
         self.head_dim = config.hidden_size // self.heads
         self.qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size, bias=config.qkv_bias)
         self.proj = nn.Linear(config.hidden_size, config.hidden_size)

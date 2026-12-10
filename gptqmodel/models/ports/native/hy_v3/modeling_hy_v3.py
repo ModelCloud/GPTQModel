@@ -36,9 +36,9 @@ class HYV3Attention(Dots1Attention):
 class HYV3TopKRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.weight = nn.Parameter(torch.empty(config.num_experts, config.hidden_size))
+        self.weight = nn.Parameter(torch.empty(config.experts, config.hidden_size))
         nn.init.normal_(self.weight, std=config.initializer_range)
-        self.top_k = config.num_experts_per_tok
+        self.top_k = config.experts_per_token
         self.router_scaling_factor = config.router_scaling_factor
 
     def forward(self, hidden_states, e_score_correction_bias):
@@ -52,10 +52,10 @@ class HYV3TopKRouter(nn.Module):
 class HYV3MoE(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.register_buffer("e_score_correction_bias", torch.zeros(config.num_experts))
+        self.register_buffer("e_score_correction_bias", torch.zeros(config.experts))
         self.gate = HYV3TopKRouter(config)
         self.experts = HYV3Experts(config)
-        self.shared_experts = HYV3MLP(config, config.moe_intermediate_size * config.num_shared_experts)
+        self.shared_experts = HYV3MLP(config, config.moe_intermediate_size * config.shared_experts)
         self.enable_moe_fp32_combine = config.enable_moe_fp32_combine
 
     def forward(self, hidden_states):

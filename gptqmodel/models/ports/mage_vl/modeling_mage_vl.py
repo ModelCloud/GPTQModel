@@ -98,7 +98,7 @@ class VisionRotaryEmbedding(nn.Module):
     def __init__(self, config: MageVLVisionConfig):
         super().__init__()
         self.config = config
-        head_dim = config.hidden_size // config.num_attention_heads
+        head_dim = config.hidden_size // config.attention_heads
         base = config.rope_theta
 
         assert head_dim % 2 == 0, "head_dim must be even for rotary."
@@ -249,10 +249,10 @@ class MageVLVisionEmbeddings(nn.Module):
         self.embed_dim = config.hidden_size
         self.image_size = config.image_size
         self.patch_size = config.patch_size
-        self.in_channels = config.num_channels
+        self.in_channels = config.channels
 
         self.patch_embedding = nn.Conv2d(
-            in_channels=config.num_channels,
+            in_channels=config.channels,
             out_channels=self.embed_dim,
             kernel_size=self.patch_size,
             stride=self.patch_size,
@@ -379,7 +379,7 @@ class MageVLVisionAttention(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = self.embed_dim // self.num_heads
         if self.head_dim * self.num_heads != self.embed_dim:
             raise ValueError(
@@ -595,7 +595,7 @@ class Siglip2MultiheadAttentionPoolingHead(nn.Module):
         super().__init__()
         self.embed_dim = config.hidden_size
         self.probe = nn.Parameter(torch.randn(1, 1, config.hidden_size))
-        self.attention = nn.MultiheadAttention(config.hidden_size, config.num_attention_heads, batch_first=True)
+        self.attention = nn.MultiheadAttention(config.hidden_size, config.attention_heads, batch_first=True)
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = SiglipMLP(config)
 

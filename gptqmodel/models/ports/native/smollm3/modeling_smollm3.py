@@ -35,12 +35,12 @@ class SmolLM3Attention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        query_width = self.head_dim * config.num_attention_heads
-        kv_width = self.head_dim * config.num_key_value_heads
+        query_width = self.head_dim * config.attention_heads
+        kv_width = self.head_dim * config.key_value_heads
         self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
@@ -172,7 +172,7 @@ class SmolLM3ForCausalLM(IndexedCausalLMForward, SmolLM3PreTrainedModel, Generat
 class SmolLM3ForSequenceClassification(GenericForSequenceClassification, SmolLM3PreTrainedModel):
     def __init__(self, config):
         SmolLM3PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = SmolLM3Model(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
@@ -191,7 +191,7 @@ class SmolLM3ForQuestionAnswering(GenericForQuestionAnswering, SmolLM3PreTrained
 class SmolLM3ForTokenClassification(GenericForTokenClassification, SmolLM3PreTrainedModel):
     def __init__(self, config):
         SmolLM3PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = SmolLM3Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(

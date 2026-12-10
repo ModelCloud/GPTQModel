@@ -590,10 +590,14 @@ class _QwenHybridPlan(_GatedDeltaPlan):
         return decoder.get_input_embeddings()(ids) if hidden is None else hidden
 
 
-class _Qwen35MediaPlan(_QwenHybridPlan):
+class _QwenVLMediaPlan(CalibrationPlan):
     def prepare_media(self, model, ids, media):
         hidden, positions = model.calibration_media(ids, **media)
         return hidden, positions, {}
+
+
+class _Qwen35MediaPlan(_QwenHybridPlan, _QwenVLMediaPlan):
+    pass
 
 
 class _MiniCPMOPlan(CalibrationPlan):
@@ -795,6 +799,9 @@ _CALIBRATION_PLANS.update({
     )
     for model_type, plan in (("ovis2_5", _GATED), ("ovis2_6_moe", _ROUTED_GATED), ("ovis2_6_next", _QWEN_HYBRID))
 })
+_CALIBRATION_PLANS.update(dict.fromkeys(("qwen2_vl", "qwen2_5_vl"), _QwenVLMediaPlan(
+    layers="model.language_model.layers", extra_embeddings=("model.visual",), prepared_media=True,
+)))
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_5", "qwen3_5_moe", "intern_s2_preview"), _Qwen35MediaPlan(
     shared_path="mlp.shared_expert", layers="model.language_model.layers",
     extra_embeddings=("model.visual",), prepared_media=True,

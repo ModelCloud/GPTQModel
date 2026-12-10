@@ -261,7 +261,7 @@ class DeciLMAttention(nn.Module):
     def __init__(self, config, part, layer_idx):
         super().__init__()
         self.config, self.part, self.layer_idx = config, part, layer_idx
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = config.head_dim
         self.num_key_value_groups = part["n_heads_in_group"]
         self.num_key_value_heads = self.num_heads // self.num_key_value_groups

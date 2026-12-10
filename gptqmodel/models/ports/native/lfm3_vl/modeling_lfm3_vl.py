@@ -79,12 +79,12 @@ class Lfm3VlVisionAttention(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.config = c
-        self.head_dim = c.hidden_size // c.num_attention_heads
-        self.num_key_value_groups = c.num_attention_heads // c.num_key_value_heads
+        self.head_dim = c.hidden_size // c.attention_heads
+        self.num_key_value_groups = c.attention_heads // c.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.q_proj = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
-        width = c.num_key_value_heads * self.head_dim
+        width = c.key_value_heads * self.head_dim
         self.k_proj = nn.Linear(c.hidden_size, width, bias=False)
         self.v_proj = nn.Linear(c.hidden_size, width, bias=False)
         self.out_proj = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
@@ -149,7 +149,7 @@ class Lfm3VlVisionModel(Lfm3VlPreTrainedModel):
         self.patch_embed = nn.Linear(
             c.in_channels * c.patch_size**2 * c.temporal_patch_size, c.hidden_size, bias=False
         )
-        self.rotary_emb = AxialRotaryEmbedding(c.hidden_size // c.num_attention_heads, c.rope_parameters["rope_theta"])
+        self.rotary_emb = AxialRotaryEmbedding(c.hidden_size // c.attention_heads, c.rope_parameters["rope_theta"])
         self.embedding_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
         self.layers = nn.ModuleList(Lfm3VlVisionLayer(c, i) for i in range(c.layers_hidden))
         self.post_init()

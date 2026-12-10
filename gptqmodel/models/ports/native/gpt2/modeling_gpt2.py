@@ -52,7 +52,7 @@ class GPT2Attention(nn.Module):
         self.layer_idx = layer_idx
         self.is_cross_attention = is_cross_attention
         self.embed_dim = config.hidden_size
-        self.num_heads = config.n_head
+        self.num_heads = config.attention_heads
         self.head_dim = self.embed_dim // self.num_heads
         self.split_size = self.embed_dim
         self.is_causal = True
@@ -276,9 +276,9 @@ class GPT2ForSequenceClassification(GenericForSequenceClassification, GPT2PreTra
 
     def __init__(self, config):
         GPT2PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = GPT2Model(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
@@ -287,7 +287,7 @@ class GPT2ForQuestionAnswering(GenericForQuestionAnswering, GPT2PreTrainedModel)
 
     def __init__(self, config):
         GPT2PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = GPT2Model(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
@@ -304,10 +304,10 @@ class GPT2ForTokenClassification(GenericForTokenClassification, GPT2PreTrainedMo
 
     def __init__(self, config):
         GPT2PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = GPT2Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
     @property
@@ -330,7 +330,7 @@ class GPT2SequenceSummary(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.summary_type = config.summary_type
-        width = config.num_labels if config.summary_proj_to_labels and config.num_labels > 0 else config.hidden_size
+        width = config.labels if config.summary_proj_to_labels and config.labels > 0 else config.hidden_size
         self.summary = nn.Linear(config.hidden_size, width) if config.summary_use_proj else nn.Identity()
         self.activation = ACT2FN[config.summary_activation] if config.summary_activation else nn.Identity()
         self.first_dropout = nn.Dropout(config.summary_first_dropout) if config.summary_first_dropout else nn.Identity()
@@ -355,7 +355,7 @@ class GPT2DoubleHeadsModel(GPT2PreTrainedModel, GenerationMixin):
 
     def __init__(self, config):
         super().__init__(config)
-        config.num_labels = 1
+        config.labels = 1
         self.transformer = GPT2Model(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.multiple_choice_head = GPT2SequenceSummary(config)

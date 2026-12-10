@@ -28,15 +28,14 @@ class RaonLayout(SimpleNamespace):
         return index + 1 in self.rda_layers
 
     def is_moe_layer(self, index):
-        return is_raon_moe_layer(index, self.num_experts, self.first_k_dense_replace, self.moe_layer_freq)
+        return is_raon_moe_layer(index, self.experts, self.first_k_dense_replace, self.moe_layer_freq)
 
 
 def raon_layout(config):
     fields = {
         "activation_situ_beta": 4.0, "activation_situ_linear_beta": 25.0,
         "rms_norm_eps": 1e-5, "mla_latent_norm_eps": 1e-6, "raon_mhc_selector_eps": 1e-5,
-        "raon_mhc_post_factor": 2.0, "num_experts": 128, "num_experts_per_token": 6,
-        "moe_intermediate_size": 1088, "num_shared_experts": 1, "moe_router_activation_func": "sigmoid",
+        "raon_mhc_post_factor": 2.0, "moe_intermediate_size": 1088, "moe_router_activation_func": "sigmoid",
         "moe_renormalize": True, "routed_scaling_factor": 1.0, "first_k_dense_replace": 1,
         "moe_layer_freq": 1, "q_lora_rank": 576, "kv_lora_rank": 512, "qk_nope_head_dim": 128,
         "qk_rope_head_dim": 64, "v_head_dim": 128, "mla_use_output_gate": True,
@@ -60,7 +59,11 @@ def raon_layout(config):
         or config.get("rope_parameters") is not None or config.get("sliding_window") is not None
     ):
         raise ValueError("Raon requires SiTU and NoPE attention")
-    layout = RaonLayout(**{name: config.get(name, default) for name, default in fields.items()})
+    layout = RaonLayout(
+        **{name: config.get(name, default) for name, default in fields.items()},
+        attention_heads=config["num_attention_heads"], experts=config.get("num_experts", 128),
+        experts_per_token=config.get("num_experts_per_token", 6), shared_experts=config.get("num_shared_experts", 1),
+    )
     if layout.raon_mhc_streams is None:
         layout.raon_mhc_streams = fields["raon_mhc_streams"]
     if _positive_int(layout.raon_mhc_streams, "raon_mhc_streams") < 2:
@@ -72,14 +75,13 @@ def raon_layout(config):
         _positive_float(getattr(layout, name), name)
     for name in ("moe_layer_freq", "q_lora_rank", "kv_lora_rank", "v_head_dim", "rda_decay_rank"):
         _positive_int(getattr(layout, name), name)
-    if layout.num_experts and not 0 < layout.num_experts_per_token <= layout.num_experts:
+    if layout.experts and not 0 < layout.experts_per_token <= layout.experts:
         raise ValueError("Raon router top-k must fit the expert count")
     layout.hidden_size = config["hidden_size"]
     layout.intermediate_size = config["intermediate_size"]
-    layout.num_attention_heads = config["num_attention_heads"]
     layout.rda_layers = frozenset(linear)
-    layout.rda_num_heads = _positive_int(rda.get("num_heads", layout.num_attention_heads), "rda_config.num_heads")
-    default_dim = config.get("head_dim") or layout.hidden_size // layout.num_attention_heads
+    layout.rda_num_heads = _positive_int(rda.get("num_heads", layout.attention_heads), "rda_config.num_heads")
+    default_dim = config.get("head_dim") or layout.hidden_size // layout.attention_heads
     layout.rda_head_dim = _positive_int(rda.get("head_dim", default_dim), "rda_config.head_dim")
     layout.rda_conv_kernel_size = _positive_int(rda.get("conv_kernel_size", 4), "rda_config.conv_kernel_size")
     layout.rda_gate_lower_bound = rda.get("gate_lower_bound", -5.0)

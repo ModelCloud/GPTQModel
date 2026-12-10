@@ -70,7 +70,7 @@ class Phi4MultimodalVisionEmbeddings(nn.Module):
         self.patch_size = config.patch_size
         self.num_patches_per_side = config.image_size // config.patch_size
         self.patch_embedding = nn.Conv2d(
-            config.num_channels, config.hidden_size, self.patch_size, stride=self.patch_size, padding="valid"
+            config.channels, config.hidden_size, self.patch_size, stride=self.patch_size, padding="valid"
         )
         self.position_embedding = nn.Embedding(self.num_patches_per_side**2, config.hidden_size)
 

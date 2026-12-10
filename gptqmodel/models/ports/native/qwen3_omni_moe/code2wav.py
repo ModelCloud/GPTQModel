@@ -158,10 +158,10 @@ class Qwen3OmniMoeCode2Wav(Qwen3OmniMoePreTrainedModel):
         dim = config.hidden_size
         self.total_upsample = math.prod(config.upsampling_ratios) * math.prod(config.upsample_rates)
         self.pre_transformer = Qwen3OmniMoeCode2WavTransformerModel(config)
-        self.code_embedding = nn.Embedding(config.num_quantizers * config.codebook_size, dim)
+        self.code_embedding = nn.Embedding(config.quantizers * config.codebook_size, dim)
         self.register_buffer(
             "code_offset",
-            (torch.arange(config.num_quantizers) * config.codebook_size).view(1, -1, 1),
+            (torch.arange(config.quantizers) * config.codebook_size).view(1, -1, 1),
             persistent=False,
         )
         self.upsample = nn.ModuleList(
@@ -182,7 +182,7 @@ class Qwen3OmniMoeCode2Wav(Qwen3OmniMoePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Qwen3OmniMoeCode2Wav):
-            offsets = torch.arange(module.config.num_quantizers, device=module.code_offset.device)
+            offsets = torch.arange(module.config.quantizers, device=module.code_offset.device)
             module.code_offset.copy_((offsets * module.config.codebook_size).view(1, -1, 1))
 
     def forward(self, codes, **kwargs):

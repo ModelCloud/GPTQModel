@@ -124,7 +124,7 @@ class Ovis2_5VisionModel(PackedVisionEncoder, Ovis2_5PreTrainedModel):
         self.embeddings = Siglip2VisionEmbeddings(navit)
         self.layers = nn.ModuleList(Siglip2EncoderLayer(navit) for _ in range(navit.layers_hidden))
         self.post_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.rotary_emb = VisionRotaryEmbedding(config.hidden_size // config.num_attention_heads // 2,
+        self.rotary_emb = VisionRotaryEmbedding(config.hidden_size // config.attention_heads // 2,
                                               theta=config.rope_parameters["rope_theta"])
         self.fullatt_block_indexes = navit.fullatt_block_indexes
         self.patch_size = navit.patch_size
@@ -157,8 +157,8 @@ class Ovis2_5VisionModel(PackedVisionEncoder, Ovis2_5PreTrainedModel):
 class VisualTokenProjector(nn.Module):
     def __init__(self, config):
         super().__init__()
-        output = config.vocab - config.num_visual_indicator_tokens
-        self.indicator_count = config.num_visual_indicator_tokens
+        output = config.vocab - config.visual_indicator_tokens
+        self.indicator_count = config.visual_indicator_tokens
         self.linear = nn.Linear(config.hidden_size * config.spatial_merge_size ** 2, output, bias=False)
         self.norm = nn.LayerNorm(output)
 

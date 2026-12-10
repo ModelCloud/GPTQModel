@@ -130,30 +130,30 @@ class Gate(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.weight = nn.Parameter(torch.empty(config.num_experts, config.hidden_size))
+        self.weight = nn.Parameter(torch.empty(config.experts, config.hidden_size))
         if not config.legacy_gqa:
-            self.register_buffer("expert_bias", torch.zeros(config.num_experts))
+            self.register_buffer("expert_bias", torch.zeros(config.experts))
 
     def forward(self, x):
         config = self.config
         if config.legacy_gqa:
             logits = F.linear(x.reshape(-1, x.shape[-1]), self.weight)
             scores = F.softmax(logits, dim=-1, dtype=torch.float32)
-            weights, indices = scores.topk(config.num_experts_per_tok, dim=-1, sorted=False)
-            if config.num_experts_per_tok > 1 and config.norm_topk_prob:
+            weights, indices = scores.topk(config.experts_per_token, dim=-1, sorted=False)
+            if config.experts_per_token > 1 and config.norm_topk_prob:
                 weights = weights / weights.sum(-1, keepdim=True)
             return indices, weights, logits
         logits = F.linear(x.reshape(-1, x.shape[-1]).float(), self.weight.float())
         scores = logits.sigmoid()
         routing_scores = scores + self.expert_bias
-        groups = routing_scores.view(-1, config.n_group, config.num_experts // config.n_group)
+        groups = routing_scores.view(-1, config.n_group, config.experts // config.n_group)
         group_scores = groups.topk(2, dim=-1).values.sum(-1)
         selected_groups = group_scores.topk(config.topk_group, dim=-1, sorted=False).indices
         group_mask = torch.zeros_like(group_scores).scatter_(1, selected_groups, 1).bool()
         mask = group_mask.unsqueeze(-1).expand_as(groups).reshape_as(scores)
-        indices = routing_scores.masked_fill(~mask, -torch.inf).topk(config.num_experts_per_tok, dim=-1).indices
+        indices = routing_scores.masked_fill(~mask, -torch.inf).topk(config.experts_per_token, dim=-1).indices
         weights = scores.gather(1, indices)
-        if config.num_experts_per_tok > 1:
+        if config.experts_per_token > 1:
             weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
         return indices, weights * config.routed_scaling_factor, logits
 
@@ -161,10 +161,10 @@ class Gate(nn.Module):
 class SparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.experts = nn.ModuleList([MLP(config, config.moe_intermediate_size) for _ in range(config.num_experts)])
+        self.experts = nn.ModuleList([MLP(config, config.moe_intermediate_size) for _ in range(config.experts)])
         self.gate = Gate(config)
-        if config.num_shared_experts is not None:
-            self.shared_experts = MLP(config, config.moe_intermediate_size * config.num_shared_experts)
+        if config.shared_experts is not None:
+            self.shared_experts = MLP(config, config.moe_intermediate_size * config.shared_experts)
 
     def forward(self, x):
         indices, weights, logits = self.gate(x)
@@ -190,8 +190,8 @@ class DenseAttention(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
-        self.num_heads, self.head_dim = config.num_attention_heads, config.head_dim
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_heads, self.head_dim = config.attention_heads, config.head_dim
+        self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.query_key_value = nn.Linear(
             config.hidden_size, (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim,
@@ -228,19 +228,19 @@ class MLAttention(nn.Module):
         self.config, self.layer_idx = config, layer_idx
         self.num_key_value_groups = 1
         if config.q_lora_rank is None:
-            self.q_proj = nn.Linear(config.hidden_size, config.num_attention_heads * config.qk_head_dim, bias=False)
+            self.q_proj = nn.Linear(config.hidden_size, config.attention_heads * config.qk_head_dim, bias=False)
         else:
             self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.use_qkv_bias)
             self.q_a_layernorm = RMSNorm(config.q_lora_rank)
-            self.q_b_proj = nn.Linear(config.q_lora_rank, config.num_attention_heads * config.qk_head_dim, bias=False)
+            self.q_b_proj = nn.Linear(config.q_lora_rank, config.attention_heads * config.qk_head_dim, bias=False)
         self.kv_a_proj_with_mqa = nn.Linear(
             config.hidden_size, config.kv_lora_rank + config.qk_rope_head_dim, bias=config.use_qkv_bias,
         )
         self.kv_a_layernorm = RMSNorm(config.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
-            config.kv_lora_rank, config.num_attention_heads * (config.qk_nope_head_dim + config.v_head_dim), bias=False,
+            config.kv_lora_rank, config.attention_heads * (config.qk_nope_head_dim + config.v_head_dim), bias=False,
         )
-        self.dense = nn.Linear(config.num_attention_heads * config.v_head_dim, config.hidden_size, bias=config.use_qkv_bias)
+        self.dense = nn.Linear(config.attention_heads * config.v_head_dim, config.hidden_size, bias=config.use_qkv_bias)
         self.scaling = config.qk_head_dim ** -0.5
         scaling = config.rope_parameters
         if scaling.get("mscale_all_dim", 0) and scaling["factor"] > 1:
@@ -252,12 +252,12 @@ class MLAttention(nn.Module):
         q = self.q_proj(hidden_states) if c.q_lora_rank is None else self.q_b_proj(
             self.q_a_layernorm(self.q_a_proj(hidden_states))
         )
-        q = q.view(batch, length, c.num_attention_heads, c.qk_head_dim).transpose(1, 2)
+        q = q.view(batch, length, c.attention_heads, c.qk_head_dim).transpose(1, 2)
         q_pass, q_rot = q.split((c.qk_nope_head_dim, c.qk_rope_head_dim), dim=-1)
         compressed = self.kv_a_proj_with_mqa(hidden_states)
         latent, k_rot = compressed.split((c.kv_lora_rank, c.qk_rope_head_dim), dim=-1)
         kv = self.kv_b_proj(self.kv_a_layernorm(latent)).view(
-            batch, length, c.num_attention_heads, c.qk_nope_head_dim + c.v_head_dim,
+            batch, length, c.attention_heads, c.qk_nope_head_dim + c.v_head_dim,
         ).transpose(1, 2)
         k_pass, v = kv.split((c.qk_nope_head_dim, c.v_head_dim), dim=-1)
         k_rot = k_rot.view(batch, 1, length, c.qk_rope_head_dim)
@@ -289,7 +289,7 @@ class LinearAttention(DenseAttention):
     def __init__(self, config, layer_idx):
         # Ling's linear branch uses all heads for K/V, regardless of dense GQA.
         super().__init__(config, layer_idx)
-        self.num_key_value_heads = config.num_attention_heads
+        self.num_key_value_heads = config.attention_heads
         self.num_key_value_groups = 1
         self.query_key_value = nn.Linear(config.hidden_size, self.num_heads * 3 * self.head_dim, bias=config.use_qkv_bias)
         self.g_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=False)
@@ -373,7 +373,7 @@ class BailingCache(Cache):
     def __init__(self, config):
         layers = [
             BailingRecurrentLayer() if is_linear_layer(config, idx) else DynamicLayer()
-            for idx in range(config.layers_hidden + config.num_nextn_predict_layers)
+            for idx in range(config.layers_hidden + config.nextn_predict_layers)
         ]
         super().__init__(layers=layers)
         self.incomplete = False
@@ -396,7 +396,7 @@ class LingLayer(GradientCheckpointingLayer):
         self.attention = attention_cls(config, layer_idx)
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.mlp = SparseMoeBlock(config) if config.num_experts is not None and (
+        self.mlp = SparseMoeBlock(config) if config.experts is not None and (
             mtp or layer_idx >= config.first_k_dense_replace
         ) else MLP(config, config.intermediate_size)
         if mtp:
@@ -488,7 +488,7 @@ class BailingModel(BailingPreTrainedModel):
         self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([
             (MTPLayer if idx >= config.layers_hidden else DecoderLayer)(config, idx)
-            for idx in range(config.layers_hidden + config.num_nextn_predict_layers)
+            for idx in range(config.layers_hidden + config.nextn_predict_layers)
         ])
         self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = RotaryEmbedding(config)

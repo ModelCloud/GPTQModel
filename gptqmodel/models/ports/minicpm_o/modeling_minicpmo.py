@@ -951,17 +951,17 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
             (
                 torch.zeros(
                     1,
-                    self.tts.config.num_attention_heads,
+                    self.tts.config.attention_heads,
                     condition_length - 1,
-                    self.tts.config.hidden_size // self.tts.config.num_attention_heads,
+                    self.tts.config.hidden_size // self.tts.config.attention_heads,
                     dtype=emb.dtype,
                     device=self.tts.device,
                 ),
                 torch.zeros(
                     1,
-                    self.tts.config.num_attention_heads,
+                    self.tts.config.attention_heads,
                     condition_length - 1,
-                    self.tts.config.hidden_size // self.tts.config.num_attention_heads,
+                    self.tts.config.hidden_size // self.tts.config.attention_heads,
                     dtype=emb.dtype,
                     device=self.tts.device,
                 ),
@@ -1356,7 +1356,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
             inputs_embeds=inputs_embeds,
             sampling_params=tts_sampling_params,
             eos_token=torch.tensor(
-                [self.tts.config.num_audio_tokens - 1],
+                [self.tts.config.audio_tokens - 1],
                 dtype=torch.long,
                 device=self.tts.device,
             ),
@@ -2000,7 +2000,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
 
             if generate_audio:
                 logits_warpers, logits_processors = gen_logits(
-                    num_code=self.tts.config.num_audio_tokens,
+                    num_code=self.tts.config.audio_tokens,
                     repetition_penalty=tts_sampling_params.repetition_penalty,
                     top_p=tts_sampling_params.top_p,
                     top_k=tts_sampling_params.top_k,
@@ -2010,7 +2010,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
                     model=self.tts,
                     temperature=tts_sampling_params.temperature,
                     eos_token=torch.tensor(
-                        [self.tts.config.num_audio_tokens - 1],
+                        [self.tts.config.audio_tokens - 1],
                         dtype=torch.long,
                         device=self.tts.device,
                     ),
@@ -2555,11 +2555,11 @@ class MiniCPMODuplex:
         instance.tts_eos_token = None
         if instance.generate_audio:
             instance.tts_logits_processors = gen_logits(
-                num_code=instance.model.tts.config.num_audio_tokens,
+                num_code=instance.model.tts.config.audio_tokens,
                 repetition_penalty=instance.tts_repetition_penalty,
             )
             instance.tts_eos_token = torch.tensor(
-                [instance.model.tts.config.num_audio_tokens - 1],
+                [instance.model.tts.config.audio_tokens - 1],
                 dtype=torch.long,
                 device=instance.device,
             )
@@ -4090,9 +4090,9 @@ class MiniCPMTTS(TypedPreTrainedModel):
         # streaming tts
         self.streaming_text_chunk_size = config.streaming_text_chunk_max
         self.audio_bos_token_id = config.audio_bos_token_id
-        self.num_mel_bins = config.num_mel_bins
-        self.num_vq = config.num_vq
-        self.num_audio_tokens = config.num_audio_tokens
+        self.num_mel_bins = config.mel_bins
+        self.num_vq = config.vq
+        self.num_audio_tokens = config.audio_tokens
 
         self.top_p = config.top_p
         self.top_k = config.top_k
@@ -4124,15 +4124,15 @@ class MiniCPMTTS(TypedPreTrainedModel):
             model_config = LlamaConfig(
                 hidden_size=config.hidden_size,
                 intermediate_size=config.intermediate_size,
-                num_attention_heads=config.num_attention_heads,
+                attention_heads=config.attention_heads,
                 layers_hidden=config.layers_hidden,
-                num_key_value_heads=config.num_key_value_heads,
+                key_value_heads=config.key_value_heads,
                 max_position_embeddings=config.max_position_embeddings,
                 attn_implementation=config.attn_implementation,
-                head_dim=config.hidden_size // config.num_attention_heads,
+                head_dim=config.hidden_size // config.attention_heads,
             )
 
-            self.emb_text = nn.Embedding(config.num_text_tokens, config.hidden_size)
+            self.emb_text = nn.Embedding(config.text_tokens, config.hidden_size)
 
             model = LlamaModel(model_config)
             self.model = model
@@ -4145,16 +4145,16 @@ class MiniCPMTTS(TypedPreTrainedModel):
         self.audio_tokenizer = audio_tokenizer
 
         self.emb_code = nn.ModuleList(
-            [nn.Embedding(config.num_audio_tokens, config.hidden_size) for _ in range(config.num_vq)]
+            [nn.Embedding(config.audio_tokens, config.hidden_size) for _ in range(config.vq)]
         )
 
         self.head_code = nn.ModuleList(
             [
                 weight_norm(
-                    nn.Linear(config.hidden_size, config.num_audio_tokens, bias=False),
+                    nn.Linear(config.hidden_size, config.audio_tokens, bias=False),
                     name="weight",
                 )
-                for _ in range(config.num_vq)
+                for _ in range(config.vq)
             ]
         )
 
@@ -4188,7 +4188,7 @@ class MiniCPMTTS(TypedPreTrainedModel):
         sampling_params: TTSSamplingParams = TTSSamplingParams(),
     ):
         temperature = torch.tensor(
-            [sampling_params.temperature] * self.config.num_vq,
+            [sampling_params.temperature] * self.config.vq,
             dtype=torch.float,
             device=self.device,
         )
@@ -4197,7 +4197,7 @@ class MiniCPMTTS(TypedPreTrainedModel):
         )
 
         logits_warpers, logits_processors = gen_logits(
-            num_code=self.config.num_audio_tokens,
+            num_code=self.config.audio_tokens,
             repetition_penalty=sampling_params.repetition_penalty,
             top_p=sampling_params.top_p,
             top_k=sampling_params.top_k,
@@ -4407,7 +4407,7 @@ class MiniCPMTTS(TypedPreTrainedModel):
         )
 
         logits_warpers, logits_processors = gen_logits(
-            num_code=self.config.num_audio_tokens,
+            num_code=self.config.audio_tokens,
             repetition_penalty=sampling_params.repetition_penalty,
             top_p=sampling_params.top_p,
             top_k=sampling_params.top_k,
@@ -4598,7 +4598,7 @@ class MiniCPMTTS(TypedPreTrainedModel):
         the last hidden states of the last position (Audio BOS) will be decoded to get the first audio token.
         """
         logits_warpers, logits_processors = gen_logits(
-            num_code=self.config.num_audio_tokens, repetition_penalty=repetition_penalty
+            num_code=self.config.audio_tokens, repetition_penalty=repetition_penalty
         )
 
         # We only support batch size `1` for now
@@ -4741,7 +4741,7 @@ class MiniCPMTTS(TypedPreTrainedModel):
         temperature = torch.tensor([temperature], dtype=torch.float, device=self.device)
 
         logits_warpers, logits_processors = gen_logits(
-            num_code=self.config.num_audio_tokens,
+            num_code=self.config.audio_tokens,
             repetition_penalty=repetition_penalty,
         )
 

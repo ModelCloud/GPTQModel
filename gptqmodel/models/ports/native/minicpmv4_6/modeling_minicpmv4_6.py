@@ -28,7 +28,7 @@ class MiniCPMV4_6VisionEmbeddings(nn.Module):
         super().__init__()
         patch = _pair(c.patch_size)
         self.grid = tuple(s // p for s, p in zip(_pair(c.image_size), patch))
-        self.patch_embedding = nn.Conv2d(c.num_channels, c.hidden_size, patch, stride=patch, padding="valid")
+        self.patch_embedding = nn.Conv2d(c.channels, c.hidden_size, patch, stride=patch, padding="valid")
         self.position_embedding = nn.Embedding(prod(self.grid), c.hidden_size)
 
     def forward(self, pixel_values, target_sizes=None, **kwargs):

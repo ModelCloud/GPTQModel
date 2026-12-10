@@ -47,7 +47,7 @@ class LlavaOnevision15VisionModel(NativePreTrainedModel):
         )
         self.cls_embeddings = nn.Module()
         self.cls_embeddings.class_embedding = nn.Parameter(torch.empty(config.hidden_size))
-        self.cls_embeddings.class_pos_emb = nn.Parameter(torch.empty(1, config.hidden_size // config.num_heads // 2))
+        self.cls_embeddings.class_pos_emb = nn.Parameter(torch.empty(1, config.hidden_size // config.attention_heads // 2))
         self.rotary_pos_emb = Qwen3VLVisionRotaryEmbedding(config)
         self.pre_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.blocks = nn.ModuleList(VisionBlock(config) for _ in range(config.layers_hidden))

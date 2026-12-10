@@ -56,7 +56,7 @@ class MusicgenDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
         args = {
-            "embed_dim": config.hidden_size, "num_heads": config.num_attention_heads, "dropout": config.attention_dropout,
+            "embed_dim": config.hidden_size, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
             "is_decoder": True, "bias": False, "config": config, "layer_idx": index,
         }
         self.self_attn = BartAttention(**args, is_causal=True)
@@ -90,7 +90,7 @@ class MusicgenDecoder(nn.Module):
         super().__init__()
         self.config = config
         self.embed_tokens = nn.ModuleList(nn.Embedding(config.vocab + 1, config.hidden_size)
-                                          for _ in range(config.num_codebooks))
+                                          for _ in range(config.codebooks))
         self.layers = nn.ModuleList(MusicgenDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.layer_norm = nn.LayerNorm(config.hidden_size)
         self.dropout = nn.Dropout(config.dropout)
@@ -117,7 +117,7 @@ class MusicgenModel(NativePreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply codebook input_ids or inputs_embeds.")
         if inputs_embeds is None:
-            codes = input_ids.reshape(-1, self.config.num_codebooks, input_ids.shape[-1])
+            codes = input_ids.reshape(-1, self.config.codebooks, input_ids.shape[-1])
             inputs_embeds = sum(embedding(codes[:, i]) for i, embedding in enumerate(self.decoder.embed_tokens))
         if use_cache and cache is None:
             cache = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache(config=self.config))
@@ -126,7 +126,7 @@ class MusicgenModel(NativePreTrainedModel):
         past = cache.get_seq_length() if cache is not None else 0
         x = inputs_embeds
         if attention_mask is not None and attention_mask.shape[0] != x.shape[0]:
-            attention_mask = attention_mask.view(x.shape[0], self.config.num_codebooks, -1)[:, 0]
+            attention_mask = attention_mask.view(x.shape[0], self.config.codebooks, -1)[:, 0]
         if encoder_hidden_states is not None and self.config.model_type == "musicgen_melody_decoder":
             x = torch.cat([encoder_hidden_states, x], dim=1)
             if attention_mask is not None or encoder_attention_mask is not None:
@@ -165,7 +165,7 @@ class MusicgenForCausalLM(MusicgenInputPreparation, NativePreTrainedModel, Gener
         super().__init__(config)
         self.model = self.backbone(config)
         self.lm_heads = nn.ModuleList(nn.Linear(config.hidden_size, config.vocab, bias=False)
-                                      for _ in range(config.num_codebooks))
+                                      for _ in range(config.codebooks))
         self.post_init()
 
     def get_input_embeddings(self):
@@ -186,12 +186,12 @@ class MusicgenForCausalLM(MusicgenInputPreparation, NativePreTrainedModel, Gener
             batch = 1 if condition is None else condition.shape[0]
             if condition is not None and guidance is not None and guidance > 1:
                 batch //= 2
-            ids = torch.full((batch * self.config.num_codebooks, 1), pad, device=self.device, dtype=torch.long)
+            ids = torch.full((batch * self.config.codebooks, 1), pad, device=self.device, dtype=torch.long)
         if kwargs.get("num_beams", config.num_beams) not in (None, 1):
             raise ValueError("MusicGen codebook generation supports greedy decoding and sampling.")
         repeats = kwargs.get("num_return_sequences", config.num_return_sequences) or 1
         if repeats > 1:
-            codes = ids.reshape(-1, self.config.num_codebooks, ids.shape[-1])
+            codes = ids.reshape(-1, self.config.codebooks, ids.shape[-1])
             ids = codes.repeat_interleave(repeats, dim=0).flatten(0, 1)
             if kwargs.get("attention_mask") is not None:
                 masks = kwargs["attention_mask"]
@@ -204,7 +204,7 @@ class MusicgenForCausalLM(MusicgenInputPreparation, NativePreTrainedModel, Gener
             kwargs["num_return_sequences"] = 1
         if guidance is not None and guidance > 1:
             condition = kwargs.get("encoder_hidden_states")
-            if condition is not None and condition.shape[0] != 2 * ids.shape[0] // self.config.num_codebooks:
+            if condition is not None and condition.shape[0] != 2 * ids.shape[0] // self.config.codebooks:
                 raise ValueError("Guidance requires conditional and unconditional encoder states stacked in that order.")
             processors = LogitsProcessorList(kwargs.pop("logits_processor", ()))
             processors.append(ClassifierFreeGuidanceLogitsProcessor(guidance))
@@ -220,7 +220,7 @@ class MusicgenForCausalLM(MusicgenInputPreparation, NativePreTrainedModel, Gener
         seq = generated if isinstance(generated, torch.Tensor) else generated.sequences
         fixed = pattern[:, :seq.shape[-1]]
         seq = torch.where(fixed < 0, seq, fixed)
-        codes = seq.masked_select(seq != pad).view(-1, self.config.num_codebooks, (seq[0] != pad).sum())
+        codes = seq.masked_select(seq != pad).view(-1, self.config.codebooks, (seq[0] != pad).sum())
         if isinstance(generated, torch.Tensor):
             return codes
         generated.sequences = codes
@@ -247,7 +247,7 @@ class MusicgenForCausalLM(MusicgenInputPreparation, NativePreTrainedModel, Gener
         if labels is not None:
             labels = labels.masked_fill(labels == self.config.pad_token_id, -100)
             loss = torch.stack([F.cross_entropy(scores[:, i, -labels.shape[1]:].reshape(-1, self.config.vocab),
-                                                 labels[:, :, i].reshape(-1)) for i in range(self.config.num_codebooks)]).mean()
+                                                 labels[:, :, i].reshape(-1)) for i in range(self.config.codebooks)]).mean()
         return CausalLMOutputWithCrossAttentions(logits=scores.flatten(0, 1), loss=loss, cache=out.cache,
                                                   hidden_states=out.hidden_states, attentions=out.attentions,
                                                   cross_attentions=out.cross_attentions)

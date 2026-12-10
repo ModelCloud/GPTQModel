@@ -100,13 +100,13 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
         super().__init__(config)
         width = config.d_model
         self.n_window = config.n_window
-        self.num_mel_bins = config.num_mel_bins
+        self.num_mel_bins = config.mel_bins
         self.max_source_positions = config.max_source_positions
         self.embed_scale = width**0.5 if config.scale_embedding else 1.0
         self.dropout = config.dropout
         self.spatial_conv = config.spatial_convolution
         if not self.spatial_conv:
-            self.conv1 = nn.Conv1d(config.num_mel_bins, width, 3, padding=1)
+            self.conv1 = nn.Conv1d(config.mel_bins, width, 3, padding=1)
             self.conv2 = nn.Conv1d(width, width, 3, stride=2, padding=1)
         self.positional_embedding = SinusoidsPositionEmbedding(config.max_source_positions, width)
         if not self.spatial_conv:
@@ -118,7 +118,7 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
             self.conv2d1 = nn.Conv2d(1, mid, 3, stride=2, padding=1)
             self.conv2d2 = nn.Conv2d(mid, mid, 3, stride=2, padding=1)
             self.conv2d3 = nn.Conv2d(mid, mid, 3, stride=2, padding=1)
-            self.conv_out = nn.Linear(mid * ((config.num_mel_bins + 7) // 8), width, bias=False)
+            self.conv_out = nn.Linear(mid * ((config.mel_bins + 7) // 8), width, bias=False)
             self.proj1 = nn.Linear(width, width)
             self.act = ACT2FN[config.activation_function]
             self.proj2 = nn.Linear(width, config.output_dim)

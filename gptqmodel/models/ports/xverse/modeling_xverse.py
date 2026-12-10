@@ -35,7 +35,7 @@ class XverseRMSNorm(nn.Module):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(config.hidden_size))
         self.variance_epsilon = config.rms_norm_eps
-        self.moe = bool(config.num_experts)
+        self.moe = bool(config.experts)
 
     def forward(self, x):
         normalized = x.float() * inverse_rms(x.float(), self.variance_epsilon)
@@ -48,7 +48,7 @@ class XverseRotaryEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.dim = config.hidden_size // config.num_attention_heads
+        self.dim = config.hidden_size // config.attention_heads
         inv_freq = 1.0 / (config.rope_parameters["rope_theta"] ** (torch.arange(0, self.dim, 2, dtype=torch.float32) / self.dim))
         self.register_buffer("inv_freq", inv_freq, persistent=config.xverse_rope_persistent)
 
@@ -115,11 +115,11 @@ class XverseMoEMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.top_k = config.moe_top_k
-        self.num_experts = config.num_experts
-        self.router = nn.Linear(config.hidden_size, config.num_experts, bias=False, dtype=torch.float32)
-        self.experts = nn.ModuleList([XverseMLP(config) for _ in range(config.num_experts)])
-        if config.num_shared_experts is not None:
-            self.shared_experts = XverseMLP(config, config.intermediate_size * config.num_shared_experts)
+        self.num_experts = config.experts
+        self.router = nn.Linear(config.hidden_size, config.experts, bias=False, dtype=torch.float32)
+        self.experts = nn.ModuleList([XverseMLP(config) for _ in range(config.experts)])
+        if config.shared_experts is not None:
+            self.shared_experts = XverseMLP(config, config.intermediate_size * config.shared_experts)
 
     def forward(self, x):
         flat = x.reshape(-1, x.shape[-1])
@@ -154,8 +154,8 @@ class XverseAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.num_attention_heads
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
         self.head_dim = config.hidden_size // self.num_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.scaling = self.head_dim**-0.5
@@ -214,7 +214,7 @@ class XverseDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.self_attn = XverseAttention(config, layer_idx)
-        self.mlp = XverseMoEMLP(config) if config.num_experts else XverseMLP(config)
+        self.mlp = XverseMoEMLP(config) if config.experts else XverseMLP(config)
         self.input_layernorm = XverseRMSNorm(config)
         self.post_attention_layernorm = XverseRMSNorm(config)
 
@@ -323,7 +323,7 @@ class XverseModel(XversePreTrainedModel):
                 **kwargs,
             )
         x = self.norm(x)
-        output_class = MoeModelOutputWithPast if self.config.num_experts else BaseModelOutputWithPast
+        output_class = MoeModelOutputWithPast if self.config.experts else BaseModelOutputWithPast
         return output_class(last_hidden_state=x, cache=active_cache if use_cache else None)
 
 
@@ -360,7 +360,7 @@ class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
             self.config.max_tokenizer_truncation,
             max(self.config.max_position_embeddings // 2, self.config.max_position_embeddings - max_new_tokens),
         )
-        moe = bool(self.config.num_experts)
+        moe = bool(self.config.experts)
         extended = moe or self.config.xverse_rope_type == "dynamic_256k"
         prompts = {
             "user": "user: " if moe else "Human: ",
@@ -452,12 +452,12 @@ class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
             "hidden_states": output.hidden_states,
             "attentions": output.attentions,
         }
-        if self.config.num_experts:
+        if self.config.experts:
             aux = None
             if output.router_logits:
                 probabilities = torch.cat(output.router_logits, 0).softmax(-1)
                 chosen = F.one_hot(
-                    probabilities.topk(self.config.moe_top_k, -1).indices, self.config.num_experts
+                    probabilities.topk(self.config.moe_top_k, -1).indices, self.config.experts
                 ).float()
                 if attention_mask is None:
                     tokens = chosen.mean(0)
@@ -466,7 +466,7 @@ class XverseForCausalLM(XversePreTrainedModel, GenerationMixin):
                     valid = attention_mask.reshape(-1).repeat(len(output.router_logits)).float()
                     tokens = (chosen * valid[:, None, None]).sum(0) / valid.sum()
                     means = (probabilities * valid[:, None]).sum(0) / valid.sum()
-                aux = (tokens * means.unsqueeze(0)).sum() * self.config.num_experts
+                aux = (tokens * means.unsqueeze(0)).sum() * self.config.experts
                 if loss is not None:
                     values["loss"] = loss + self.config.router_aux_loss_coef * aux
             return MoeCausalLMOutputWithPast(**values, aux_loss=aux, router_logits=output.router_logits)

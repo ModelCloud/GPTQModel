@@ -52,12 +52,12 @@ class MiniCPMAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        for name, heads in (("q_proj", config.num_attention_heads), ("k_proj", config.num_key_value_heads),
-                            ("v_proj", config.num_key_value_heads)):
+        for name, heads in (("q_proj", config.attention_heads), ("k_proj", config.key_value_heads),
+                            ("v_proj", config.key_value_heads)):
             setattr(self, name, nn.Linear(config.hidden_size, heads * config.head_dim, bias=config.attention_bias))
         self.o_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
@@ -67,8 +67,8 @@ class MiniCPMAttention(nn.Module):
         # The source pretraining_tp simulation only exists on its eager path.
         tp = c.pretraining_tp if c._attn_implementation == "eager" else 1
         projections = []
-        for module, heads in ((self.q_proj, c.num_attention_heads), (self.k_proj, c.num_key_value_heads),
-                              (self.v_proj, c.num_key_value_heads)):
+        for module, heads in ((self.q_proj, c.attention_heads), (self.k_proj, c.key_value_heads),
+                              (self.v_proj, c.key_value_heads)):
             value = _column_parallel(module, hidden_states, tp) if tp > 1 else module(hidden_states)
             projections.append(value.view(batch, length, heads, c.head_dim).transpose(1, 2))
         q, k, v = projections
@@ -92,7 +92,7 @@ class MiniCPMDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.self_attn = MiniCPMAttention(config, layer_idx)
-        self.mlp = MiniCPMMoE(config) if config.num_experts else MiniCPMMLP(config)
+        self.mlp = MiniCPMMoE(config) if config.experts else MiniCPMMLP(config)
         self.input_layernorm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.residual_scale = config.scale_depth / math.sqrt(config.layers_hidden)

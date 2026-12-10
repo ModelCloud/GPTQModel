@@ -42,8 +42,8 @@ class Ernie4_5_MoeRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, **kwargs):
-        powers = torch.arange(0, (config.hidden_size // config.num_attention_heads), 2, dtype=torch.float32, device=kwargs.get("device"))
-        return 1 / (config.rope_parameters["rope_theta"] ** (powers / (config.hidden_size // config.num_attention_heads))), 1.0
+        powers = torch.arange(0, (config.hidden_size // config.attention_heads), 2, dtype=torch.float32, device=kwargs.get("device"))
+        return 1 / (config.rope_parameters["rope_theta"] ** (powers / (config.hidden_size // config.attention_heads))), 1.0
 
     @torch.no_grad()
     @dynamic_rope_update
@@ -56,7 +56,7 @@ class Ernie4_5_MoeRotaryEmbedding(nn.Module):
 class Ernie4_5_MoeAttention(Ernie4_5Attention):
     @staticmethod
     def attention_head_dim(config):
-        return config.hidden_size // config.num_attention_heads
+        return config.hidden_size // config.attention_heads
 
 
 class Ernie4_5_MoeMLP(ActivatedGatedMLP):

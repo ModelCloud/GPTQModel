@@ -107,7 +107,7 @@ class QWenAttention(nn.Module):
         batch, length, _ = hidden_states.shape
         c = self.config
         q, k, v = [
-            x.view(batch, length, c.num_attention_heads, c.kv_channels).transpose(1, 2)
+            x.view(batch, length, c.attention_heads, c.kv_channels).transpose(1, 2)
             for x in self.c_attn(hidden_states).chunk(3, dim=-1)
         ]
         q = apply_rotary_pos_emb(q, positions, ntk_alpha, c)

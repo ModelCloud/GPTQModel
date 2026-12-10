@@ -162,7 +162,7 @@ class Raon1MiniConfig(ModelingConfig):
     # ---- derived views -------------------------------------------------------------------
     @property
     def rda_num_heads(self) -> int:
-        return int(self.rda_config.get("num_heads", self.num_attention_heads))
+        return int(self.rda_config.get("num_heads", self.attention_heads))
 
     @property
     def rda_head_dim(self) -> int:
@@ -182,7 +182,7 @@ class Raon1MiniConfig(ModelingConfig):
 
     def is_moe_layer(self, layer_idx: int) -> bool:
         """0-based layer index -> True when the MLP is the routed MoE block."""
-        return is_raon_moe_layer(layer_idx, self.num_experts, self.first_k_dense_replace, self.moe_layer_freq)
+        return is_raon_moe_layer(layer_idx, self.experts, self.first_k_dense_replace, self.moe_layer_freq)
 
     @property
     def layer_types(self) -> list[str]:

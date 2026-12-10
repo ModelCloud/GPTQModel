@@ -79,7 +79,7 @@ class DeepseekV2RotaryEmbedding(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        self.dim = config.qk_rope_head_dim if config.use_mla else config.hidden_size // config.num_attention_heads
+        self.dim = config.qk_rope_head_dim if config.use_mla else config.hidden_size // config.attention_heads
         self.max_position_embeddings = config.max_position_embeddings
         self.base = config.rope_theta
         self.scaling = dict(config.rope_parameters or {})
@@ -143,7 +143,7 @@ class DeepseekV2MLP(nn.Module):
 class MoEGate(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.top_k = config.num_experts_per_tok
+        self.top_k = config.experts_per_token
         self.n_routed_experts = config.n_routed_experts
         self.routed_scaling_factor = config.routed_scaling_factor
         self.scoring_func = config.scoring_func
@@ -244,7 +244,7 @@ class DeepseekV2MoE(nn.Module):
         super().__init__()
         if config.ep_size > 1:
             raise NotImplementedError("Expert parallelism (ep_size > 1) is not supported by the local VL2 port")
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts_per_tok = config.experts_per_token
         self.experts = nn.ModuleList(
             [DeepseekV2MLP(config, intermediate_size=config.moe_intermediate_size) for _ in range(config.n_routed_experts)]
         )
@@ -308,7 +308,7 @@ class DeepseekV2Attention(nn.Module):
         self.layer_idx = layer_idx
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.q_lora_rank = config.q_lora_rank
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
@@ -383,8 +383,8 @@ class DenseAttention(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
-        self.num_heads = config.num_attention_heads
-        self.kv_heads = config.num_key_value_heads
+        self.num_heads = config.attention_heads
+        self.kv_heads = config.key_value_heads
         self.head_dim = config.hidden_size // self.num_heads
         if self.num_heads % self.kv_heads or self.head_dim * self.num_heads != config.hidden_size:
             raise ValueError("Invalid dense attention head dimensions")

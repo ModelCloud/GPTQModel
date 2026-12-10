@@ -131,7 +131,7 @@ class DiffusionGemmaEncoderTextLayer(Gemma4TextDecoderLayer):
             "post_feedforward_layernorm",
         ):
             setattr(self, name, Gemma3nRMSNorm(size, config.rms_norm_eps))
-        self.enable_moe_block = config.num_experts is not None
+        self.enable_moe_block = config.experts is not None
         if self.enable_moe_block:
             self.router = Gemma4TextRouter(config)
             self.experts = Gemma4TextExperts(config)

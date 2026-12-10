@@ -118,7 +118,7 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.model = AutoModel.from_config(config.text_config)
-        self.proj = nn.Linear(config.hidden_size, config.num_verbalizers)
+        self.proj = nn.Linear(config.hidden_size, config.verbalizers)
         self.post_init()
 
     @classmethod
@@ -165,7 +165,7 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
         hidden = self.model(input_ids=input_ids, return_dict=True, **kwargs).last_hidden_state
         marks = marks.reshape(input_ids.shape[0], -1)
         rows = hidden[torch.arange(hidden.shape[0], device=hidden.device)[:, None], marks - 1]
-        scores = self.proj(rows).float().reshape(-1, self.config.num_verbalizers)
+        scores = self.proj(rows).float().reshape(-1, self.config.verbalizers)
         if self.config.softcap:
             scores = self.config.softcap * (scores / self.config.softcap).tanh()
         counts, kinds = num_options.flatten(), question_type_ids.flatten()

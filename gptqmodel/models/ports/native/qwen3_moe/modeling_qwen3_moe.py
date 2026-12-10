@@ -49,12 +49,12 @@ class Qwen3MoeAttention(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.attention_dropout = config.attention_dropout
         self.sliding_window = config.sliding_window
         self.is_causal = True
-        query_width = config.num_attention_heads * self.head_dim
-        kv_width = config.num_key_value_heads * self.head_dim
+        query_width = config.attention_heads * self.head_dim
+        kv_width = config.key_value_heads * self.head_dim
         self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
@@ -96,7 +96,7 @@ class Qwen3MoeExperts(GatedExpertsForward, nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_experts = config.num_experts
+        self.num_experts = config.experts
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
@@ -107,8 +107,8 @@ class Qwen3MoeExperts(GatedExpertsForward, nn.Module):
 class Qwen3MoeTopKRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.top_k = config.num_experts_per_tok
-        self.num_experts = config.num_experts
+        self.top_k = config.experts_per_token
+        self.num_experts = config.experts
         self.norm_topk_prob = config.norm_topk_prob
         self.hidden_dim = config.hidden_size
         self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim))
@@ -137,7 +137,7 @@ class Qwen3MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.self_attn = Qwen3MoeAttention(config, layer_idx)
-        sparse = (layer_idx not in config.mlp_only_layers and config.num_experts > 0
+        sparse = (layer_idx not in config.mlp_only_layers and config.experts > 0
                   and (layer_idx + 1) % config.decoder_sparse_step == 0)
         self.mlp = Qwen3MoeSparseMoeBlock(config) if sparse else Qwen3MoeMLP(config)
         self.input_layernorm = Qwen3MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
@@ -205,8 +205,8 @@ class Qwen3MoeForCausalLM(RoutedCausalLMForward, Qwen3MoePreTrainedModel, Genera
     def __init__(self, config):
         super().__init__(config)
         self.router_aux_loss_coef = config.router_aux_loss_coef
-        self.num_experts = config.num_experts
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts = config.experts
+        self.num_experts_per_tok = config.experts_per_token
         self.model = Qwen3MoeModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
@@ -216,19 +216,19 @@ class Qwen3MoeForCausalLM(RoutedCausalLMForward, Qwen3MoePreTrainedModel, Genera
 class Qwen3MoeForSequenceClassification(GenericForSequenceClassification, Qwen3MoePreTrainedModel):
     def __init__(self, config):
         Qwen3MoePreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Qwen3MoeModel(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
 class Qwen3MoeForTokenClassification(GenericForTokenClassification, Qwen3MoePreTrainedModel):
     def __init__(self, config):
         Qwen3MoePreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Qwen3MoeModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.score = nn.Linear(config.hidden_size, config.num_labels)
+        self.score = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
 

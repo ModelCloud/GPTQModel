@@ -115,7 +115,7 @@ class TimmWrapperModel(TimmWrapperPreTrainedModel):
 class TimmWrapperForImageClassification(TimmWrapperPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self._build_backbone(self.num_labels)
 
     @can_return_tuple

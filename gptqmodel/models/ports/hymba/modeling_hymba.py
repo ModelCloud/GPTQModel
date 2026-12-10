@@ -112,9 +112,9 @@ class HybridMambaAttentionDynamicCache(Cache):
     @staticmethod
     def _signature(config):
         return tuple(map(repr, (
-            config.hidden_size, config.layers_hidden, config.num_attention_heads,
-            config.num_key_value_heads, config.mamba_expand, config.mamba_d_state,
-            config.mamba_d_conv, config.kv_sources, config.num_memory_tokens,
+            config.hidden_size, config.layers_hidden, config.attention_heads,
+            config.key_value_heads, config.mamba_expand, config.mamba_d_state,
+            config.mamba_d_conv, config.kv_sources, config.memory_tokens,
             config.memory_tokens_interspersed_every, config.rope_type, config.rope_theta,
             config.sliding_window, config.global_attn_idx,
         )))
@@ -176,8 +176,8 @@ class HymbaAttention(nn.Module):
     def __init__(self, config, layer_idx, reuse_kv=False):
         super().__init__()
         self.config, self.layer_idx, self.reuse_kv = config, layer_idx, reuse_kv
-        self.num_heads = config.num_attention_heads
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
         self.kq_head_dim = config.hidden_size // self.num_heads
         self.v_head_dim = int(config.mamba_expand * config.hidden_size) // self.num_heads
         self.attention_dropout = config.attention_dropout
@@ -278,8 +278,8 @@ class HymbaBlock(nn.Module):
         self.time_step_rank, self.ssm_state_size = config.mamba_dt_rank, config.mamba_d_state
         self.conv_kernel_size = config.mamba_d_conv
         self.attn_hidden_size = config.hidden_size
-        self.k_hidden_size = config.num_key_value_heads * (config.hidden_size // config.num_attention_heads)
-        self.v_hidden_size = config.num_key_value_heads * (self.intermediate_size // config.num_attention_heads)
+        self.k_hidden_size = config.key_value_heads * (config.hidden_size // config.attention_heads)
+        self.v_hidden_size = config.key_value_heads * (self.intermediate_size // config.attention_heads)
         self.latent_dim = self.intermediate_size + self.attn_hidden_size
         if not reuse_kv:
             self.latent_dim += self.k_hidden_size + self.v_hidden_size
@@ -374,8 +374,8 @@ class HymbaMLP(nn.Module):
 class HymbaSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.num_experts
-        self.top_k = config.num_experts_per_tok if self.num_experts > 1 else 1
+        self.num_experts = config.experts
+        self.top_k = config.experts_per_token if self.num_experts > 1 else 1
         self.router = nn.Linear(config.hidden_size, self.num_experts, bias=False) if self.num_experts > 1 else None
         self.experts = nn.ModuleList([HymbaMLP(config) for _ in range(self.num_experts)])
 
@@ -455,8 +455,8 @@ class HymbaModel(HymbaPreTrainedModel):
         self.layers = nn.ModuleList([HymbaDecoderLayer(config, i, source != i)
                                      for i, source in enumerate(config.kv_sources)])
         self.final_layernorm = HymbaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        if config.num_memory_tokens:
-            self.memory_tokens = nn.Parameter(torch.randn(config.num_memory_tokens, config.hidden_size))
+        if config.memory_tokens:
+            self.memory_tokens = nn.Parameter(torch.randn(config.memory_tokens, config.hidden_size))
         self.post_init()
 
     def _expand_memory(self, embeds, mask, user_offset):
@@ -467,7 +467,7 @@ class HymbaModel(HymbaPreTrainedModel):
         """
         pieces, masks, memories, indices = [], [], [], []
         physical = 0
-        every, count = self.config.memory_tokens_interspersed_every, self.config.num_memory_tokens
+        every, count = self.config.memory_tokens_interspersed_every, self.config.memory_tokens
         for i in range(embeds.shape[1]):
             at_boundary = (user_offset + i) % every == 0 if every else user_offset + i == 0
             if count and at_boundary:
@@ -514,7 +514,7 @@ class HymbaModel(HymbaPreTrainedModel):
         paged = is_dispatch_cache(cache)
         if paged:
             user_offset = cache.get_seq_length()
-            count = self.config.num_memory_tokens
+            count = self.config.memory_tokens
             interval = self.config.memory_tokens_interspersed_every
             groups = (user_offset + interval - 1) // interval if interval else int(user_offset > 0)
             past_length = user_offset + groups * count
@@ -544,7 +544,7 @@ class HymbaModel(HymbaPreTrainedModel):
             if position_ids.shape[-1] != length:
                 raise ValueError("Explicit Hymba position_ids must include newly inserted memory-token positions")
             positions = position_ids.to(embeds.device).expand(batch, -1)
-        if self.config.num_memory_tokens and not past_length:
+        if self.config.memory_tokens and not past_length:
             # Match NVIDIA's stable padding-before-memory ordering, while
             # retaining the inverse map to return the original token positions.
             order = current_mask.long().argsort(dim=-1, stable=True)
@@ -633,15 +633,15 @@ class HymbaForCausalLM(HymbaPreTrainedModel, GenerationMixin):
                                        labels[:, 1:].to(logits.device).reshape(-1))
             aux_loss = None
             if outputs.router_logits:
-                if self.config.num_experts == 1:
+                if self.config.experts == 1:
                     aux_loss = logits.new_zeros(())
                 else:
                     # Same unnormalized top-k load-balancing objective as the
                     # original, with memory rows already present in router data.
                     probs = F.softmax(torch.cat(outputs.router_logits).float(), dim=-1)
-                    indices = probs.topk(self.config.num_experts_per_tok, dim=-1).indices
-                    expert_mask = F.one_hot(indices, self.config.num_experts).float()
-                    aux_loss = (expert_mask.mean(0) * probs.mean(0)[None]).sum() * self.config.num_experts
+                    indices = probs.topk(self.config.experts_per_token, dim=-1).indices
+                    expert_mask = F.one_hot(indices, self.config.experts).float()
+                    aux_loss = (expert_mask.mean(0) * probs.mean(0)[None]).sum() * self.config.experts
                 if loss is not None:
                     loss = loss + self.config.router_aux_loss_coef * aux_loss
             return MoeCausalLMOutputWithPast(loss=loss, aux_loss=aux_loss, logits=logits,
@@ -665,7 +665,7 @@ class HymbaForCausalLM(HymbaPreTrainedModel, GenerationMixin):
                 # inserts its own physical memory positions. With no memory,
                 # retain explicitly supplied user positions and slice the tail.
                 if name == "position_ids":
-                    if not self.config.num_memory_tokens and kwargs[name] is not None:
+                    if not self.config.memory_tokens and kwargs[name] is not None:
                         result[name] = kwargs[name][:, -input_ids.shape[1]:]
                 else:
                     result[name] = kwargs[name]

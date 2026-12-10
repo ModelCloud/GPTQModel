@@ -78,14 +78,14 @@ class Gemma2Attention(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.scaling = config.query_pre_attn_scalar ** -0.5
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
         self.attn_logit_softcapping = config.attn_logit_softcapping
         self.is_causal = not config.use_bidirectional_attention
         self.attention_dropout = config.attention_dropout
-        query_width = self.head_dim * config.num_attention_heads
-        kv_width = self.head_dim * config.num_key_value_heads
+        query_width = self.head_dim * config.attention_heads
+        kv_width = self.head_dim * config.key_value_heads
         self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
@@ -202,7 +202,7 @@ class Gemma2ForCausalLM(Gemma2PreTrainedModel, GenerationMixin):
 class Gemma2ForSequenceClassification(GenericForSequenceClassification, Gemma2PreTrainedModel):
     def __init__(self, config):
         Gemma2PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Gemma2Model(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
@@ -211,7 +211,7 @@ class Gemma2ForSequenceClassification(GenericForSequenceClassification, Gemma2Pr
 class Gemma2ForTokenClassification(GenericForTokenClassification, Gemma2PreTrainedModel):
     def __init__(self, config):
         Gemma2PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Gemma2Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=config.token_classification_bias)
