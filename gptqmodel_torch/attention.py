@@ -157,6 +157,10 @@ def eager_gqa(
     return result.transpose(1, 2).contiguous(), weights
 
 
+def eager_gqa_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
+
+
 _ATTENTION_SCORE_ELEMENTS = 4 * 1024**2
 
 

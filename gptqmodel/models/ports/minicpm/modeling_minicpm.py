@@ -26,7 +26,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
-from gptqmodel_torch.attention import eager_gqa
+from gptqmodel_torch.attention import eager_gqa_forward as eager_attention_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.minicpm_layers import (
     MiniCPMMLP,
@@ -44,10 +44,6 @@ from .configuration_minicpm import MiniCPMConfig
 class MiniCPMRMSNorm(LlamaRMSNorm):
     def __init__(self, size, eps):
         super().__init__(size, eps)
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
 class MiniCPMAttention(nn.Module):
