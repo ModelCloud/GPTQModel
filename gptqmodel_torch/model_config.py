@@ -104,9 +104,10 @@ def _rope_config(config):
         "hunyuan_v1_dense", "hunyuan_v1_moe", "brumby",
     ) and kind in ("linear", "dynamic")
     longrope = kind == "longrope" and config["model_type"] == "llama"
+    ministral = config["model_type"] in ("ministral3", "nemotron_labs_diffusion")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear or longrope) and not (
-        kind == "yarn" and (mla or config["model_type"] in (
-            "dream", "qwen2", "qwen3", "qwen3_moe", "mellum", "ministral3", "olmo3", "exaone", "exaone4", "solar_open",
+        kind == "yarn" and (mla or ministral or config["model_type"] in (
+            "dream", "qwen2", "qwen3", "qwen3_moe", "mellum", "olmo3", "exaone", "exaone4", "solar_open",
             "laguna", "gpt_oss", "k2_horizon", "klear", "brumby",
         ))
     ):
@@ -122,7 +123,7 @@ def _rope_config(config):
         fields.update(
             ("factor", "original_max_position_embeddings", "attention_factor", "beta_fast", "beta_slow", "truncate")
         )
-    if kind == "yarn" and (mla or config["model_type"] == "ministral3"):
+    if kind == "yarn" and (mla or ministral):
         fields.update(("mscale", "mscale_all_dim"))
     if scaling.keys() - fields:
         raise ValueError(f"Unsupported rotary fields {sorted(scaling.keys() - fields)}")
@@ -179,7 +180,7 @@ def _rope_config(config):
         factor = _positive_float(factor, "factor")
         amplitude = scaling.get("attention_factor")
         if amplitude is None:
-            correction = 0.1 * math.log(factor)
+            correction = 0.1 * math.log(max(factor, 1.0))
             mscale, mscale_all = scaling.get("mscale"), scaling.get("mscale_all_dim")
             if mscale is not None and mscale_all is not None and not (mla and (mscale == 0 or mscale_all == 0)):
                 numerator = 1 + correction * _positive_float(mscale, "mscale")
@@ -196,7 +197,7 @@ def _rope_config(config):
             truncate=scaling.get("truncate", True),
         )
         if (
-            factor < 1
+            (factor < 1 and config["model_type"] != "nemotron_labs_diffusion")
             or rope["theta"] <= 1
             or rope["beta_fast"] < rope["beta_slow"]
             or (not mla and rope["beta_fast"] == rope["beta_slow"])
@@ -249,6 +250,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "bitnet": "BitNet",
         "diffllama": "DiffLlama",
         "nemotron_h": "NemotronH",
+        "nemotron_labs_diffusion": "NemotronLabsDiffusion",
         "nemotron_h_puzzle": "NemotronHPuzzle",
         "falcon_h1": "FalconH1",
         "flex_olmo": "FlexOlmo",
@@ -319,11 +321,13 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     uses_qwen_windows = family in ("brumby", "mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
-    architecture = "DreamModel" if family == "dream" else title + "ForCausalLM"
+    architecture = {"dream": "DreamModel", "nemotron_labs_diffusion": "NemotronLabsDiffusionModel"}.get(
+        family, title + "ForCausalLM",
+    )
     if config.get("architectures") and config["architectures"] != [architecture]:
         raise ValueError(f"Standalone{title} requires a {architecture} checkpoint")
     if family not in (
-        "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
+        "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "nemotron_labs_diffusion", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
         "recurrent_gemma", "ergo", "spark2_5", "inkling_text",
     ) and config.get("hidden_act", "silu") != "silu":
