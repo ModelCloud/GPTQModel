@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+from gptqmodel_torch.deepseek_v41.candidate_config import CandidateSelectionConfig
 from gptqmodel_torch.deepseek_v41.engram_config import EngramConfig
 from gptqmodel_torch.deepseek_v41.schedule import attention_schedule
 
@@ -13,8 +14,9 @@ __all__ = ["DeepSeekV41FlashConfig", "DeepSeekV41TextConfig", "DeepSeekV41Vision
 
 
 class DeepSeekV41TextConfig(GroupedConfigMixin, ModelingConfig):
+    CandidateSelectionConfig = CandidateSelectionConfig
     EngramConfig = EngramConfig
-    config_groups = {"engram": EngramConfig}
+    config_groups = {"engram": EngramConfig, "candidate_selection": CandidateSelectionConfig}
     model_type = "deepseek_v41_text"
     attribute_map = {"num_experts_per_tok": "num_experts_per_tok"}
     max_position_embeddings: int = 1048576
@@ -40,10 +42,6 @@ class DeepSeekV41TextConfig(GroupedConfigMixin, ModelingConfig):
     dspark_n_routed_experts: int = 0
     dspark_num_experts_per_tok: int = 0
 
-    def __post_init__(self, **kwargs):
-        if self.candidate_source_layer_id == -1:
-            self.candidate_source_layer_id = None
-        super().__post_init__(**kwargs)
 
 
 class DeepSeekV41VisionConfig(ModelingConfig):
