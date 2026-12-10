@@ -25,7 +25,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 
-CASES = ("metal-fp32", "nf28-metal", "cpu-fp64", "nf57-cpu", "nf57-metal-emulated")
+CASES = ("metal-fp32", "nf28-metal", "cpu-fp64", "nf57-cpu", "nf57-metal-emulated", "nf57-metal-fast")
 
 
 def measure(case: str, m: int, k: int, n: int) -> dict:
@@ -61,7 +61,7 @@ def measure(case: str, m: int, k: int, n: int) -> dict:
             def forward():
                 if fp32:
                     return layer(x)
-                return layer(x, backend="cpu" if case == "nf57-cpu" else "gpu")
+                return layer(x, backend="cpu" if case == "nf57-cpu" else "gpu", fast=case == "nf57-metal-fast")
 
     del weight, bias
     result = {

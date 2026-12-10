@@ -35,7 +35,7 @@
 
 **7.15.0** · Unreleased
 
-- **NF28 and NF57** store FP32 and FP64 weights losslessly and support packed linear inference on CPU, CUDA, ROCm and MLX/Metal. The main payload uses 28 or 57 bits per weight, plus escapes. [Formats and kernels](gptqmodel_ext/nfx/README.md)
+- **NF28 and NF57** store FP32 and FP64 weights losslessly and support packed linear inference on CPU, CUDA, ROCm and MLX/Metal. The main payload uses 28 or 57 bits per weight, plus escapes. [Formats and kernels](gptqmodel_ext/nfx/README.md) · [Peak memory vs dense](gptqmodel_ext/nfx/README.md#peak-memory-per-projection)
 
 - **LLVQ** adds native 2-bit Leech-lattice shape–gain checkpoints, attention-sink exclusion during calibration, and accelerated CUDA encoding and inference. On NVIDIA GB10, balanced quantization of Llama 3.2 1B fell from 42m07s to 9m30s with identical checkpoint tensors. [LLVQ](docs/llvq.md) · [Benchmark](https://github.com/ModelCloud/GPTQModel/pull/6869)
 - **Standalone PyTorch** runs checkpoint conversion, packed inference, calibrated GPTQ, and continuous decoding for **249 model types** without installing Transformers, adding A.X-K2, Klear, ZAYA1, LongCat Flash, MiMo V2 / V2.5 / V2.5-Pro, HY-V4, Beam, ChatGLM3, GIT, MOSS, OmniASR, GLM-ASR, Voxtral, CPM-Ant, OLMo Hybrid, GLM-4V, RecurrentGemma, JetMoE, XLNet, Zamba2, and Nemotron-H Puzzle. [Coverage matrix](docs/standalone-transformers-coverage.md)
