@@ -32,18 +32,24 @@ class Zamba2RMSNormGated(Zamba2RMSNorm):
 
 class Zamba2MambaMixer(nn.Module):
     def __init__(self, config, layer_idx):
-        super().__init__()
+        self._init_mixer(
+            layer_idx, config.mixer, hidden_size=config.hidden_size, inner=config.mamba_inner_size,
+            head_dim=config.mamba_headdim, time_step_min=config.time_step_min, activation=config.hidden_mamba_act,
+        )
+
+    def _init_mixer(self, layer_idx, mixer, *, hidden_size, inner, head_dim, time_step_min, activation):
+        nn.Module.__init__(self)
         self.layer_idx = layer_idx
-        self.num_heads = config.n_mamba_heads
-        self.ssm_state_size = config.mamba_d_state
-        self.intermediate_size = inner = config.mamba_inner_size
-        self.conv_kernel_size = config.mamba_d_conv
-        self.n_groups = config.mamba_ngroups
-        self.head_dim = config.mamba_headdim
-        self.chunk_size = config.chunk_size
-        self.time_step_limit = (config.time_step_min, float("inf"))
-        self.activation = config.hidden_mamba_act
-        self.conv_dim = inner + 2 * self.n_groups * self.ssm_state_size
+        self.num_heads = mixer.heads
+        self.ssm_state_size = mixer.state_size
+        self.intermediate_size = inner
+        self.conv_kernel_size = mixer.conv_kernel
+        self.n_groups = mixer.groups
+        self.head_dim = head_dim
+        self.chunk_size = mixer.chunk_size
+        self.time_step_limit = (time_step_min, float("inf"))
+        self.activation = activation
+        self.conv_dim = inner + 2 * mixer.state_channels
         self.dt_bias = nn.Parameter(torch.zeros(self.num_heads))
         self.A_log = nn.Parameter(torch.arange(1, self.num_heads + 1, dtype=torch.get_default_dtype()).log())
         self.D = nn.Parameter(torch.ones(self.num_heads))
@@ -54,13 +60,13 @@ class Zamba2MambaMixer(nn.Module):
             self.conv_kernel_size,
             groups=self.conv_dim,
             padding=self.conv_kernel_size - 1,
-            bias=config.use_conv_bias,
+            bias=mixer.conv_bias,
         )
         self.in_proj = nn.Linear(
-            config.hidden_size, inner + self.conv_dim + self.num_heads, bias=config.add_bias_linear
+            hidden_size, inner + self.conv_dim + self.num_heads, bias=mixer.projection_bias
         )
         self.norm = Zamba2RMSNormGated(inner, inner // self.n_groups, eps=1e-5)
-        self.out_proj = nn.Linear(inner, config.hidden_size, bias=config.add_bias_linear)
+        self.out_proj = nn.Linear(inner, hidden_size, bias=mixer.projection_bias)
 
     def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
         inputs = apply_mask_to_padding_states(hidden_states, attention_mask)

@@ -269,7 +269,10 @@ def zamba2_config(config):
     )):
         raise ValueError("Zamba2 memory owners must match the hybrid layer schedule")
     inner = width * _positive_int(cfg.get("mamba_expand", 2), "mamba_expand")
-    mamba_heads = _positive_int(cfg.get("n_mamba_heads", 8), "n_mamba_heads")
+    mixer = cfg["mixer"]
+    mamba_heads = _positive_int(mixer.heads, "n_mamba_heads")
+    _positive_int(mixer.state_size, "mamba_d_state")
+    _positive_int(mixer.conv_kernel, "mamba_d_conv")
     if inner % mamba_heads or cfg.get("mamba_headdim", inner // mamba_heads) != inner // mamba_heads:
         raise ValueError("Zamba2 SSM heads must span the Mamba2 inner width")
     kv_heads = cfg.get("key_value_heads")
@@ -282,12 +285,8 @@ def zamba2_config(config):
     cfg["layers_block_type"] = schedule
     cfg.pop("mamba_settings", None)
     cfg["mamba_settings"] = dict(
-        cfg, intermediate_size=inner, heads=mamba_heads, head_dim=inner // mamba_heads,
-        state_size=_positive_int(cfg.get("mamba_d_state", 64), "mamba_d_state"),
-        conv_kernel=_positive_int(cfg.get("mamba_d_conv", 4), "mamba_d_conv"),
-        n_groups=cfg.get("mamba_ngroups", 1), chunk_size=cfg.get("chunk_size", 256),
+        cfg, **mixer.projection_options(), intermediate_size=inner, head_dim=inner // mamba_heads,
         time_step_limit=(cfg.get("time_step_min", 0.001), math.inf), layer_norm_epsilon=1e-5,
-        use_bias=cfg.get("add_bias_linear", False), use_conv_bias=cfg.get("use_conv_bias", True),
     )
     return cfg
 

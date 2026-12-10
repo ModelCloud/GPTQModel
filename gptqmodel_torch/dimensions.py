@@ -25,6 +25,7 @@ from .qwen_omni_audio_window import AudioWindowConfig as OmniAudioWindowConfig
 from .qwen_omni_audio_window import SpatialAudioWindowConfig
 from .qwen_vision_window import VisionWindowConfig
 from .reformer_config import REFORMER_CONFIG_GROUPS
+from .ssd_config import Zamba2MixerConfig
 
 
 _SLIDING_ATTENTION = {
@@ -176,6 +177,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     if family in ("jamba", "zamba"):
         mixer_type = JambaMixerConfig if family == "jamba" else ZambaMixerConfig
         mixer_type.translate(result, "mixer", checkpoint=checkpoint, source=source)
+    if family == "zamba2":
+        Zamba2MixerConfig.translate(result, "mixer", checkpoint=checkpoint, source=source)
     delta_family = QWEN4_TEXT_TYPES.get(family, family) if "text_config" not in result else family
     if delta_family in _DELTA_NET_FAMILIES:
         _DELTA_NET_FAMILIES[delta_family].translate(result, "delta_net", checkpoint=checkpoint, source=source)
