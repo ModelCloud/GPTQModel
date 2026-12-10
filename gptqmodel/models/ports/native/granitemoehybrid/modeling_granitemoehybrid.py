@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Granite hybrid decoder with shared and routed feed-forward branches."""
 
-from types import SimpleNamespace
 
 import torch
 from torch import nn
@@ -15,6 +14,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.ssd_config import Zamba2MixerConfig
 
 from ..granitemoe import modeling_granitemoe as granite
 from ..zamba2.modeling_zamba2 import Zamba2MambaMixer, Zamba2RMSNormGated
@@ -31,23 +31,13 @@ class GraniteMoeHybridRMSNormGated(Zamba2RMSNormGated):
 
 class GraniteMoeHybridMambaLayer(Zamba2MambaMixer):
     def __init__(self, config, layer_idx):
-        super().__init__(
-            SimpleNamespace(
-                hidden_size=config.hidden_size,
-                n_mamba_heads=config.mamba_n_heads,
-                mamba_d_state=config.mamba_d_state,
-                mamba_inner_size=config.mamba_expand * config.hidden_size,
-                mamba_d_conv=config.mamba_d_conv,
-                mamba_ngroups=config.mamba_n_groups,
-                mamba_headdim=config.mamba_d_head,
-                chunk_size=config.mamba_chunk_size,
-                time_step_min=0.0,
-                hidden_mamba_act=config.hidden_act,
-                use_conv_bias=config.mamba_conv_bias,
-                add_bias_linear=config.mamba_proj_bias,
-            ),
-            layer_idx,
+        mixer = Zamba2MixerConfig(
+            heads=config.mamba_n_heads, groups=config.mamba_n_groups, state_size=config.mamba_d_state,
+            conv_kernel=config.mamba_d_conv, chunk_size=config.mamba_chunk_size,
+            conv_bias=config.mamba_conv_bias, projection_bias=config.mamba_proj_bias,
         )
+        self._init_mixer(layer_idx, mixer, hidden_size=config.hidden_size, inner=config.mamba_expand * config.hidden_size,
+                         head_dim=config.mamba_d_head, time_step_min=0.0, activation=config.hidden_act)
         self.time_step_limit = tuple(config.time_step_limit or (0.0, float("inf")))
         self.norm = GraniteMoeHybridRMSNormGated(
             self.intermediate_size, self.intermediate_size // self.n_groups, eps=config.rms_norm_eps

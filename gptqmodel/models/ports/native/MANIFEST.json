@@ -1716,7 +1716,7 @@
   "status": "verbatim"
  },
  "zamba2/configuration_zamba2.py": {
-  "sha256": "86bbe0c5a59b84af2754180d2348e92f79a566fe31b322beec926d2a7af62525",
+  "sha256": "94ad0c15008ffbb5af2d12e8190b248e34c7aa5b03e09374625b14af84116cb4",
   "status": "patched"
  }
 }

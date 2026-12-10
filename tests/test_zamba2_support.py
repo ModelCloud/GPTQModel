@@ -186,3 +186,25 @@ def test_zamba2_tied_shared_blocks_retie_split_gate_up_after_meta():
     assert target_module.feed_forward.gate_proj.weight is source_module.feed_forward.gate_proj.weight
     assert target_module.feed_forward.up_proj.weight is source_module.feed_forward.up_proj.weight
     assert not target_module.feed_forward.gate_proj.weight.is_meta
+
+
+def test_recurrent_geometry_round_trips_grouped_and_flat_inputs(tmp_path):
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    flat = _tiny_zamba2_config().to_dict()
+    old = Zamba2Config.from_dict(flat)
+    wire = old.mixer.to_checkpoint()
+    grouped = {key: value for key, value in flat.items() if key not in wire}
+    modern = Zamba2Config.from_dict({**grouped, "mixer": old.mixer})
+    assert modern.to_dict() == old.to_dict()
+    modern.mamba_ngroups = 3
+    modern.n_mamba_heads = 6
+    assert modern.mixer.groups == 3 and modern.mixer.heads == 6
+    old.save_pretrained(tmp_path)
+    restored = Zamba2Config.from_pretrained(tmp_path, mixer={"groups": 2, "state_size": 5})
+    assert restored.mixer.state_channels == 10
+    assert restored.to_dict()["mamba_ngroups"] == 2 and "mixer" not in restored.to_dict()
+    source = {"model_type": "zamba2", "n_mamba_heads": 16, "mamba_d_state": 48}
+    runtime = model_dimensions(source)
+    assert runtime["mixer"].heads == 16 and runtime["mixer"].state_size == 48
+    assert checkpoint_dimensions(runtime, source=source) == source

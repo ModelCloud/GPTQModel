@@ -3,7 +3,6 @@
 """Selective state-space decoders using the local convolution and scan primitives."""
 
 import math
-from types import SimpleNamespace
 
 import torch
 from torch import nn
@@ -11,6 +10,8 @@ from transformers import GenerationMixin
 from transformers import initialization as init
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils.output_capturing import OutputRecorder
+
+from gptqmodel_torch.ssd_config import Zamba2MixerConfig
 
 from ..native.falcon_mamba.configuration_falcon_mamba import FalconMambaConfig
 from ..native.falcon_mamba.modeling_falcon_mamba import (
@@ -79,14 +80,13 @@ class MambaMixer(nn.Module):
 
 class Mamba2Mixer(Zamba2MambaMixer):
     def __init__(self, config, index):
-        parameters = SimpleNamespace(
-            n_mamba_heads=config.heads, hidden_size=config.hidden_size, mamba_d_state=config.state_size,
-            mamba_d_conv=config.conv_kernel, mamba_inner_size=config.expand * config.hidden_size, use_conv_bias=config.use_conv_bias,
-            mamba_ngroups=config.n_groups, mamba_headdim=config.head_dim, chunk_size=config.chunk_size,
-            time_step_min=config.time_step_min, add_bias_linear=config.use_bias, layer_types=config.layer_types,
-            hidden_mamba_act="silu",
+        mixer = Zamba2MixerConfig(
+            heads=config.heads, groups=config.n_groups, state_size=config.state_size,
+            conv_kernel=config.conv_kernel, chunk_size=config.chunk_size,
+            conv_bias=config.use_conv_bias, projection_bias=config.use_bias,
         )
-        super().__init__(parameters, index)
+        self._init_mixer(index, mixer, hidden_size=config.hidden_size, inner=config.expand * config.hidden_size,
+                         head_dim=config.head_dim, time_step_min=config.time_step_min, activation="silu")
         self.time_step_limit = tuple(config.time_step_limit)
         self.activation = config.hidden_act
         self.norm.variance_epsilon = config.layer_norm_epsilon

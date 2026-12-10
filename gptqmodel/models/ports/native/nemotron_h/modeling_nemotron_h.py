@@ -3,7 +3,6 @@
 """Nemotron-H decoder alternating independent attention, state-space and feed-forward blocks."""
 
 import math
-from types import SimpleNamespace
 
 import torch
 from torch import nn
@@ -14,6 +13,7 @@ from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.ssd_config import Zamba2MixerConfig
 
 from ..deepseek_v3 import modeling_deepseek_v3 as deepseek
 from ..granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridModel
@@ -33,23 +33,13 @@ class NemotronHRMSNormGated(Zamba2RMSNormGated):
 class NemotronHMamba2Mixer(Zamba2MambaMixer):
     def __init__(self, config, layer_idx):
         width = config.mamba_num_heads * config.mamba_head_dim
-        super().__init__(
-            SimpleNamespace(
-                mamba_inner_size=width,
-                n_mamba_heads=config.mamba_num_heads,
-                hidden_size=config.hidden_size,
-                mamba_d_state=config.ssm_state_size,
-                mamba_ngroups=config.n_groups,
-                mamba_d_conv=config.conv_kernel,
-                mamba_headdim=config.mamba_head_dim,
-                chunk_size=config.chunk_size,
-                time_step_min=config.time_step_limit[0],
-                use_conv_bias=config.use_conv_bias,
-                add_bias_linear=config.mamba_proj_bias,
-                hidden_mamba_act=config.mamba_hidden_act,
-            ),
-            layer_idx,
+        mixer = Zamba2MixerConfig(
+            heads=config.mamba_num_heads, groups=config.n_groups, state_size=config.ssm_state_size,
+            conv_kernel=config.conv_kernel, chunk_size=config.chunk_size,
+            conv_bias=config.use_conv_bias, projection_bias=config.mamba_proj_bias,
         )
+        self._init_mixer(layer_idx, mixer, hidden_size=config.hidden_size, inner=width,
+                         head_dim=config.mamba_head_dim, time_step_min=config.time_step_limit[0], activation=config.mamba_hidden_act)
         self.config = config
         self.norm = NemotronHRMSNormGated(width, width // config.n_groups, config.layer_norm_epsilon)
         self.time_step_limit = tuple(config.time_step_limit)

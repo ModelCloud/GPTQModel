@@ -6,7 +6,7 @@
  # Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
  # Copyright 2024 Zyphra Technologies and the HuggingFace Inc. team. All rights reserved.
  #
-@@ -17,15 +18,17 @@
+@@ -17,15 +18,20 @@
  
  
  from huggingface_hub.dataclasses import strict
@@ -16,18 +16,21 @@
  from transformers.modeling_rope_utils import RopeParameters
  from transformers.utils import auto_docstring
 +
++from gptqmodel_torch.ssd_config import Zamba2MixerConfig
++
 +from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
 +from ..decoder_geometry import DecoderGeometryOverrides
  
  
  @auto_docstring(checkpoint="Zyphra/Zamba2-2.7B")
  @strict
 -class Zamba2Config(PreTrainedConfig):
-+class Zamba2Config(DecoderGeometryOverrides, ModelingConfig):
++class Zamba2Config(GroupedConfigMixin, DecoderGeometryOverrides, ModelingConfig):
      r"""
      mamba_ngroups (`int`, *optional*, defaults to 1):
          Number of groups for the evolution matrices of mamba 2.
-@@ -49,11 +52,11 @@
+@@ -49,11 +55,11 @@
          Rank of the adapter in the shared MLP and shared attention layers.
      use_mem_rope (`bool`, *optional*, defaults to `False`):
          If True, includes RoPE in the shared attention layers.
@@ -42,7 +45,17 @@
          significantly.
      use_long_context (`bool`, *optional*, defaults to `False`):
          Activates the context-extended version of Zamba by modifying RoPE.
-@@ -79,7 +82,11 @@
+@@ -69,6 +75,9 @@
+     >>> configuration = model.config
+     ```"""
+ 
++    MixerConfig = Zamba2MixerConfig
++    config_groups = {"mixer": MixerConfig}
++
+     model_type = "zamba2"
+     attribute_map = {"layer_types": "layers_block_type", "head_dim": "attention_head_dim"}
+ 
+@@ -79,7 +88,11 @@
      layers_block_type: list[str] | None = None
      mamba_d_state: int = 64
      mamba_d_conv: int = 4
@@ -54,7 +67,7 @@
      mamba_ngroups: int = 1
      time_step_min: float = 0.001
      time_step_max: float = 0.1
-@@ -103,7 +110,7 @@
+@@ -103,7 +116,7 @@
      initializer_range: float = 0.02
      rms_norm_eps: float = 1e-5
      use_cache: bool = True
@@ -63,7 +76,7 @@
      pad_token_id: int | None = 0
      bos_token_id: int | None = 1
      eos_token_id: int | list[int] | None = 2
-@@ -111,9 +118,14 @@
+@@ -111,9 +124,14 @@
      tie_word_embeddings: bool = True
  
      def __post_init__(self, **kwargs):

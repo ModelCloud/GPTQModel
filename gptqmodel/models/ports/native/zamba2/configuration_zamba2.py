@@ -22,13 +22,16 @@ from transformers.configuration_utils import remap_legacy_layer_types
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.ssd_config import Zamba2MixerConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..decoder_geometry import DecoderGeometryOverrides
 
 
 @auto_docstring(checkpoint="Zyphra/Zamba2-2.7B")
 @strict
-class Zamba2Config(DecoderGeometryOverrides, ModelingConfig):
+class Zamba2Config(GroupedConfigMixin, DecoderGeometryOverrides, ModelingConfig):
     r"""
     mamba_ngroups (`int`, *optional*, defaults to 1):
         Number of groups for the evolution matrices of mamba 2.
@@ -71,6 +74,9 @@ class Zamba2Config(DecoderGeometryOverrides, ModelingConfig):
     >>> # Accessing the model configuration
     >>> configuration = model.config
     ```"""
+
+    MixerConfig = Zamba2MixerConfig
+    config_groups = {"mixer": MixerConfig}
 
     model_type = "zamba2"
     attribute_map = {"layer_types": "layers_block_type", "head_dim": "attention_head_dim"}
