@@ -299,6 +299,13 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
         if candidate in runtime_names:
             return candidate
 
+        # ``canonicalize_moe_router`` turns a dense ``mlp.gate`` into
+        # ``mlp.router``. Families that mix dense and routed layers only have
+        # the router on some layers, so fall back to the leaf-only rename.
+        leaf_candidate = canonicalize_checkpoint_leaf(canonicalize_attention_key(renamed))
+        if leaf_candidate in runtime_names:
+            return leaf_candidate
+
         if renamed == name:
             return renamed
 

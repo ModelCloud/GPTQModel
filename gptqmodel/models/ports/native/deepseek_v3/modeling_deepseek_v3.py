@@ -161,13 +161,16 @@ class DeepseekV3Experts(nn.Module):
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
-        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        # Fused routed-expert storage keeps the published tensor name that
+        # Transformers' expert-fusion transform emits. Modeling reads it through
+        # the canonical ``down`` view.
+        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
     @property
-    def down_proj(self):
-        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
-        return self.down
+    def down(self):
+        """Canonical feed-forward down projection over the fused expert storage."""
+        return self.down_proj
 
     def forward(self, hidden_states, top_k_index, top_k_weights):
         combined = torch.zeros_like(hidden_states)

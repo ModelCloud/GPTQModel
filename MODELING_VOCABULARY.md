@@ -127,6 +127,7 @@ forward path use the canonical leaf.
 | Fused attention projection | `qkv` | Stored row order belongs to the checkpoint mapping. |
 | Attention output | `out` | Use one output projection leaf inside the attention module. |
 | Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
+| Attention output gate | `gate` inside the attention container | The container scopes the name, so it does not collide with the feed-forward `gate`. |
 | Feed-forward projections | `gate`, `up`, `down` | Use `gate_up` for a fused gate/up module with a defined layout. |
 | Block norms | `input_layernorm`, `post_attention_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. |
 | Token embedding | `token_embedding` | The operation name is `embed`. The framework hook remains `get_input_embeddings`. |
@@ -151,6 +152,7 @@ canonical term.
 | `qkv.weight` | `qkv_proj.weight`, `query_key_value.weight`, `wqkv.weight`, `c_attn.weight`, and `in_proj.weight` when the projection is one fused QKV block |
 | `out.weight` | `o_proj.weight`, `out_proj.weight`, `wo.weight`, `out_lin.weight`, and `to_out.weight` inside attention |
 | `gate.weight`, `up.weight`, `down.weight` | `gate_proj`, `up_proj`, and `down_proj`, or `w1`, `w3`, and `w2` when the family uses SwiGLU semantics |
+| `self_attn.gate.weight` | `self_attn.gate_proj.weight` and `self_attn.g_proj.weight` when the projection gates the attention output |
 | `gate_up.weight` | `gate_up_proj.weight` and equivalent fused gate/up paths with a declared layout |
 | `token_embedding.weight` | `embed_tokens.weight`, `word_embeddings.weight`, `wte.weight`, `tok_embeddings.weight`, and `embedding.weight` when they identify the token table |
 | `input_layernorm.weight` | `ln_1.weight`, `norm1.weight`, and `layer_norm1.weight` when they normalize block input |
@@ -181,6 +183,11 @@ follow the registered module hierarchy, e.g.
 The registered hierarchy and the logical path serve different consumers.
 `node_path` is stable across model families and quantization replacement.
 State-dict paths remain the actual registered hierarchy.
+
+Fused routed-expert storage is the exception: the packed tensors keep the
+published `gate_up_proj` and `down_proj` parameter names that the framework
+expert-fusion transform emits. Modeling reads the down projection through the
+canonical `down` view; the checkpoint boundary owns the `down_proj` spelling.
 
 ## Common dimensions
 

@@ -144,9 +144,13 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, overrides)
     loaded, info = AfMoeQModel.loader.from_pretrained(tmp_path, output_loading_info=True)
     loaded.eval()
     assert not info["missing_keys"] and not info["unexpected_keys"]
-    assert loaded.state_dict().keys() == reference.state_dict().keys()
+    from gptqmodel.models.loader import _checkpoint_key_converter
+
+    convert = _checkpoint_key_converter(AfMoeQModel, loaded, to_runtime=True)
+    expected_keys = {convert(key) for key in reference.state_dict()}
+    assert set(loaded.state_dict()) == expected_keys
     for key, value in reference.state_dict().items():
-        torch.testing.assert_close(loaded.state_dict()[key], value, rtol=0, atol=0)
+        torch.testing.assert_close(loaded.state_dict()[convert(key)], value, rtol=0, atol=0)
     ids = torch.tensor([[2, 3, 9, 7, 5, 4, 6]])
     with torch.inference_mode():
         expected = reference(ids, use_cache=False).logits
@@ -162,9 +166,10 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, overrides)
         before = loaded(ids, use_cache=False).logits
         _convert_model_with_defuser(AfMoeQModel, loaded, cleanup_original=True)
         torch.testing.assert_close(loaded(ids, use_cache=False).logits, before, rtol=1e-5, atol=1e-6)
-    assert loaded.state_dict().keys() == source.keys()
+    defused = _checkpoint_key_converter(AfMoeQModel, loaded, to_runtime=True)
+    assert set(loaded.state_dict()) == {defused(key) for key in source}
     for key, value in source.items():
-        torch.testing.assert_close(loaded.state_dict()[key], value, rtol=0, atol=0)
+        torch.testing.assert_close(loaded.state_dict()[defused(key)], value, rtol=0, atol=0)
     output = tmp_path / "resaved"
     loaded.save_pretrained(output, safe_serialization=True)
     assert (output / "model.safetensors").is_file()
@@ -175,8 +180,9 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, overrides)
     second_output = tmp_path / "resaved_again"
     reloaded.save_pretrained(second_output, safe_serialization=True)
     final = AfMoeQModel.loader.from_pretrained(second_output).eval()
+    final_convert = _checkpoint_key_converter(AfMoeQModel, final, to_runtime=True)
     for key, value in reference.state_dict().items():
-        torch.testing.assert_close(final.state_dict()[key], value, rtol=0, atol=0)
+        torch.testing.assert_close(final.state_dict()[final_convert(key)], value, rtol=0, atol=0)
     with torch.inference_mode():
         torch.testing.assert_close(final(ids).logits, expected, rtol=1e-5, atol=1e-6)
 
