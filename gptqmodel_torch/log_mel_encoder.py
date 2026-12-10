@@ -132,6 +132,9 @@ class LogMelEncoder(nn.Module):
         mask = None
         if valid_frames is not None:
             mask = (torch.arange(x.size(1), device=x.device)[None, :] < valid_frames[:, None])[:, None, None, :]
+        return self.encode_hidden(x, mask)
+
+    def encode_hidden(self, x, mask):
         for layer in self.layers:
             x = layer(x, mask)
         return x

@@ -910,6 +910,7 @@ _DECODERS = {
     "minicpm": (".minicpm", "StandaloneMiniCPM"),
     "minicpm3": (".minicpm", "StandaloneMiniCPM3"),
     "minicpmv": (".minicpmv", "StandaloneMiniCPMV"),
+    "minicpmo": (".minicpmo", "StandaloneMiniCPMO"),
     "minicpmv4_6": (".minicpmv46", "StandaloneMiniCPMV46"),
     "minicpm5_moe": (".minicpm5_moe", "StandaloneMiniCPM5MoE"),
     "mobilellm": (".mobilellm", "StandaloneMobileLLM"),
