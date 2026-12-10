@@ -959,6 +959,32 @@ Supply `pixel_values` as normalized `[patches, 3, patch_size, patch_size]` tenso
 
 Both released BF16 shards match the 770 runtime tensor names and shapes and contain 3,830,665,968 parameters. Conversion packs 252 language projections and preserves the release's separate `vocab.json` and `merges.txt`, token and processor metadata, and chat template. The canonical tensor name and shape SHA-256 is `67fc345c4957c37e6208f139cb5ac39cd039cb3e95bf00589d6d1f781b4d81cc`.
 
+## Byte Latent Transformer byte generation
+
+The `blt` route converts the public BLT-1B Hugging Face-layout checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. It packs the global patch transformer's 175 projections. The entropy patcher, local byte encoder and decoder, n-gram hash table, and byte embedding and output head retain their stored floating-point checkpoint representation. [Pinned BLT-1B conversion](https://huggingface.co/itazap/blt-1b-hf/tree/91aa6b8e168046ad91e517d2191e1e974f50cc01) · [BLT paper](https://aclanthology.org/2025.acl-long.453/)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense checkpoint conversion and packed reload | Registry metadata | AWQ GEMM and GPTQ v2 |
+| Entropy-patched byte generation | Integrated model | Standalone direct scoring and continuous byte dispatch |
+| BLT replay dispatch | Grouped equal-length requests | Independent prefix replay for each request |
+
+```mermaid
+flowchart LR
+    B[Byte prefix] --> P[Entropy patcher]
+    B --> H[Hashed n-grams and local byte encoder]
+    P --> M[Pool encoder bytes into patches]
+    H --> M
+    M --> G[Packed global transformer]
+    G --> D[Decode bytes with shifted patch membership]
+    D --> N[Append the next byte and recompute patch boundaries]
+    N --> B
+```
+
+Use the retained `tokenizer.json` with `load_tokenizer` for prepared byte IDs, or pass a byte-ID row directly to `generate_tokens`. Batched `forward` evaluates entropy in `patching_batch_size` chunks and preserves whole-batch patch padding. The shifted decoder membership can depend on that padded width. Fully masked byte and patch attention rows use uniform weights on CPU and CUDA. Continuous dispatch replays the complete prefix independently for each request so admitting another request cannot change emitted bytes. BLT publishes no KV pages or radix entries. The full-prefix execution preserves its last patch and shifted byte-to-patch associations when a byte changes the boundary.
+
+The published checkpoint contains 510 tensors and 4,633,391,872 stored parameters. Its FP32 `model.encoder_hash_tok_embedding.weight` is 3,000,012 by 1,024 and accounts for 12,288,049,152 bytes. The matching released shape is eligible for a per-tensor loader budget. The canonical tensor name and shape SHA-256 is `dcf11022a57166fc51e7f364d2e6a077c1a96c84c47172e8516b3f79d122c507`. Activation-calibrated standalone conversion and the publisher's separately distributed native-format BLT checkpoints remain outside this route.
+
 ## What the audit measures
 
 | Evidence per registry key | Interpretation |

@@ -780,6 +780,7 @@ _DECODERS = {
     "xing4_0": (".xing4_0", "StandaloneXing4"),
     "baichuan": (".baichuan", "StandaloneBaichuan"),
     "beam": (".beam", "StandaloneBeam"),
+    "blt": (".blt", "StandaloneBlt"),
     "bloom": (".bloom", "StandaloneBloom"),
     "brumby": (".brumby", "StandaloneBrumby"),
     "hrm_text": (".hrm_text", "StandaloneHrmText"),

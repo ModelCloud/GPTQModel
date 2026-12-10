@@ -38,6 +38,7 @@ _OVIS26_FINAL_VISION_NORM = frozenset(
     "visual_tokenizer.vit.vision_model.post_layernorm." + name for name in ("weight", "bias")
 )
 _BRUMBY_RELEASE_VOCAB_SHAPE = (151936, 5120)
+_BLT_RELEASE_HASH_SHAPE = (3000012, 1024)
 _MOLMO3_RELEASE_VOCAB_SHAPES = ((152064, 2560), (152064, 4096))
 _AUXILIARY = (
     "generation_config.json",
@@ -71,6 +72,8 @@ def _release_weight_budget(index, model_type):
         names, shapes = (_EMBEDDING,), (_MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE,)
     elif model_type == "brumby":
         names, shapes = (_EMBEDDING, _HEAD), (_BRUMBY_RELEASE_VOCAB_SHAPE,)
+    elif model_type == "blt":
+        names, shapes = ("model.encoder_hash_tok_embedding.weight",), (_BLT_RELEASE_HASH_SHAPE,)
     elif model_type == "molmo3":
         names = ("model.language_model.embed_tokens.weight", _HEAD)
         shapes = _MOLMO3_RELEASE_VOCAB_SHAPES
