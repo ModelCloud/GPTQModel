@@ -379,6 +379,18 @@ class _DiffusionGemmaPlan(_RoutedGatedPlan):
         return layer(hidden, rotations[layer.self_attn.kind], mask, None, encoder.layer_scalar)
 
 
+class _NemotronDiffusionPlan(CalibrationPlan):
+    def prepare_media(self, model, ids, media):
+        if model.model.vision_tower.rotary_emb.inv_freq.is_meta:
+            model.initialize_runtime_buffers(ids.device)
+        return super().prepare_media(model, ids, media)
+
+    def replay(self, model, layer, hidden, rotations, mask):
+        if model.default_diffusion:
+            mask = model._bidirectional_mask(hidden, hidden.size(1))
+        return super().replay(model, layer, hidden, rotations, mask)
+
+
 class _MiniMax01Plan(_RoutedGatedPlan):
     def attention_groups(self, layer):
         if layer.lightning:
@@ -730,6 +742,10 @@ _CALIBRATION_PLANS["minimax_m3_vl"] = _MiniMaxM3Plan(
 )
 _CALIBRATION_PLANS["diffusion_gemma"] = _DiffusionGemmaPlan(
     layers="model.decoder.layers", routed_path="", shared_path="mlp",
+)
+_CALIBRATION_PLANS["nemotron_labs_diffusion"] = _NemotronDiffusionPlan()
+_CALIBRATION_PLANS["nemotron_labs_diffusion_vlm"] = _NemotronDiffusionPlan(
+    extra_embeddings=("model.vision_tower", "model.multi_modal_projector"), prepared_media=True,
 )
 _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
     (("attention.query_key_value",), ("attention.dense",), *_GROUPS[2:]), shared_path="mlp.shared_experts",

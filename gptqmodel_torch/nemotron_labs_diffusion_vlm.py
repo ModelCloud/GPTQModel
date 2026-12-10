@@ -12,6 +12,7 @@ from .nemotron_labs_diffusion import StandaloneNemotronLabsDiffusion
 class StandaloneNemotronLabsDiffusionVLM(StandaloneNemotronLabsDiffusion):
     family = "nemotron_labs_diffusion_vlm"
     diffusion_processor_inputs = frozenset({"pixel_values", "image_sizes"})
+    processor_options = diffusion_processor_inputs
     seed_causal_blocks = False
     count_block_commits = False
     truncate_at_eos = False
@@ -41,26 +42,31 @@ class StandaloneNemotronLabsDiffusionVLM(StandaloneNemotronLabsDiffusion):
             self.model.vision_tower, self.model.multi_modal_projector, pixel_values, sizes.tolist(), self.feature_layer,
         )
 
+    def media_embeddings(self, input_ids, pixel_values=None, image_sizes=None):
+        if not self._processor_inputs(pixel_values, image_sizes):
+            return None
+        if not isinstance(input_ids, torch.Tensor) or input_ids.ndim != 2:
+            raise ValueError("Prepared Pixtral images require a rank-two tensor of token IDs")
+        slots = input_ids == self.image_token_id
+        sizes = torch.as_tensor(image_sizes)
+        features = self.get_image_features(pixel_values, sizes)
+        merger = self.model.multi_modal_projector.patch_merger
+        counts = (sizes // (merger.patch_size * merger.spatial_merge_size)).prod(-1).tolist()
+        _ImageTokenDecoder.validate_media_groups(
+            slots, counts, "Image placeholders and prepared images must belong to the same request rows",
+        )
+        return _ImageTokenDecoder.merge_features(self.encoder.embed_tokens(input_ids), slots, features)
+
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None, cache=None, use_cache=False,
         *, inputs_embeds=None, diffusion_lm=None, use_causal_mask=False, pixel_values=None, image_sizes=None,
     ):
-        if self._processor_inputs(pixel_values, image_sizes):
-            if inputs_embeds is not None or not isinstance(input_ids, torch.Tensor) or input_ids.ndim != 2:
-                raise ValueError("Prepared Pixtral images require a rank-two tensor of token IDs")
+        if pixel_values is not None or image_sizes is not None:
+            if inputs_embeds is not None:
+                raise ValueError("Prepared Pixtral images require token IDs")
             if cache is not None and cache.get_seq_length():
                 raise ValueError("Prepared Pixtral images must be supplied during prompt prefill")
-            slots = input_ids == self.image_token_id
-            features = self.get_image_features(pixel_values, image_sizes)
-            merger = self.model.multi_modal_projector.patch_merger
-            tokens_per_image = (
-                (torch.as_tensor(image_sizes) // (merger.patch_size * merger.spatial_merge_size)).prod(-1).tolist()
-            )
-            _ImageTokenDecoder.validate_media_groups(
-                slots, tokens_per_image, "Image placeholders and prepared images must belong to the same request rows",
-            )
-            features = _ImageTokenDecoder.merge_features(self.encoder.embed_tokens(input_ids), slots, features)
-            input_ids, inputs_embeds = None, features
+            input_ids, inputs_embeds = None, self.media_embeddings(input_ids, pixel_values, image_sizes)
         return super().forward(
             input_ids, attention_mask, position_ids, cache, use_cache, inputs_embeds=inputs_embeds,
             diffusion_lm=diffusion_lm, use_causal_mask=use_causal_mask,
