@@ -31,6 +31,8 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
 from .configuration_grinmoe import GRINMoEConfig
@@ -363,19 +365,6 @@ class GRINMoERotaryEmbedding(nn.Module):
         freqs = position_ids.to(device=x.device, dtype=torch.float32)[..., None] * inverse
         emb = torch.cat((freqs, freqs), dim=-1)
         return emb.cos().to(x.dtype).unsqueeze(1), emb.sin().to(x.dtype).unsqueeze(1)
-
-
-def rotate_half(x):
-    first, second = x.chunk(2, dim=-1)
-    return torch.cat((-second, first), dim=-1)
-
-
-def repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:
-    batch, num_key_value_heads, length, head_dim = hidden_states.shape
-    if n_rep == 1:
-        return hidden_states
-    hidden_states = hidden_states[:, :, None, :, :].expand(batch, num_key_value_heads, n_rep, length, head_dim)
-    return hidden_states.reshape(batch, num_key_value_heads * n_rep, length, head_dim)
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
