@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""RDNA4 NF57 inference for [256,4096] @ [4096,4096].T.
+"""RDNA4 NF57 inference for 4096-by-4096 weights.
 
 Eligible magnitudes are exact 84-bit unsigned integers times 2**-80.
 The 128-column panel uses 6 MiB for weight digits, 4 MiB for decoded weights
-and 18 MiB for int32 products. Activation digits use another 12 MiB.
+and 18 MiB for int32 products. Blocks of up to 256 activation rows use at most 12 MiB for their digits.
 The measured Torch allocator peak beyond output was 116.001 MiB on R9700,
 including ROCm library temporaries. All allocations are scoped to the call.
 """
@@ -77,13 +77,9 @@ def _combine(products, output, panel_start, rows: tl.constexpr, width: tl.conste
     tl.store(output + row * total + panel_start + col, value)
 
 
-def linear(layer, x):
+def _accumulate(layer, x, output, invalid, width, decode):
     rows, k = x.shape
     n = layer.out_features
-    width = 128
-    decode = layer.load_kernel().decode57_bits
-    invalid = torch.zeros(1, dtype=torch.int32, device=x.device)
-    output = x.new_empty(rows, n)
     a = torch.empty((12 * rows, k), dtype=torch.int8, device=x.device)
     b = a.new_empty(12 * width, k)
     _split[(rows * k // 256,)](x, a, invalid, rows * k)
@@ -95,7 +91,17 @@ def linear(layer, x):
         products = torch._int_mm(a, b.T)
         _combine[(rows * width // 128,)](products, output, start, rows, width, n)
         del products
-    del a, b
+
+
+def linear(layer, x):
+    rows, k = x.shape
+    n = layer.out_features
+    width = 128
+    decode = layer.load_kernel().decode57_bits
+    invalid = torch.zeros(1, dtype=torch.int32, device=x.device)
+    output = x.new_empty(rows, n)
+    for inputs, part in zip(x.split(256), output.split(256)):
+        _accumulate(layer, inputs, part, invalid, width, decode)
     if invalid.item():
         # Recompute all columns in native FP64 using the same panel bound.
         for start in range(0, n, width):

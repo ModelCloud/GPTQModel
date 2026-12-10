@@ -14,7 +14,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_exact_digits_and_native_fallback(monkeypatch):
+@pytest.mark.parametrize("rows", [256, 1024])
+def test_exact_digits_and_native_fallback(monkeypatch, rows):
     pytest.importorskip("triton")
     from gptqmodel_nfx import _hip_fixedpoint
 
@@ -30,7 +31,7 @@ def test_exact_digits_and_native_fallback(monkeypatch):
     bias[0] = 0
     layer = NfxHipLinear.from_weight(weight, bias, device="cuda")
     weight = weight.cuda()
-    x = torch.randn(256, 4096, dtype=dtype, device="cuda")
+    x = torch.randn(rows, 4096, dtype=dtype, device="cuda")
     x[0].zero_()
     x[0, :4] = 1
     x[1].zero_()
@@ -44,7 +45,7 @@ def test_exact_digits_and_native_fallback(monkeypatch):
 
     monkeypatch.setattr(_hip_fixedpoint, "linear", observed)
     actual = layer(x)
-    assert calls == [(256, 4096)]
+    assert calls == [(rows, 4096)]
     assert actual[0, 0].item() == 2.0**-80
     assert torch.equal(actual[1], -weight[:, -1] + layer.bias)
     expected = torch.nn.functional.linear(x, weight, layer.bias)

@@ -13,7 +13,7 @@ portable CUDA/HIP module:
 NF57 supports native double (``fp64_mode="native"``) and the
 two-limb / three-product double-double emulation from ``gptqmodel_nfx.mlx``
 (``fp64_mode="dd"``). On gfx1201, auto uses guarded exact INT8 digit products
-for 256-by-4096 NF57 prefill with 4096 outputs and native double otherwise.
+for 256 or 1024 activation rows and 4096-by-4096 NF57 weights.
 """
 
 from __future__ import annotations
@@ -180,7 +180,8 @@ class NfxHipLinear(NfxDeviceLinear):
         if (
             self.fp64_mode == "auto"
             and self.dtype == torch.float64
-            and x.shape == (256, 4096)
+            and x.shape[0] in (256, 1024)
+            and x.shape[1] == 4096
             and self.out_features == 4096
             and x.is_contiguous()
             and not x.is_neg()

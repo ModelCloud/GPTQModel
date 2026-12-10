@@ -5,8 +5,7 @@
 //
 // The same translation unit compiles with nvcc and hipcc: it uses only kernel
 // launch syntax, the CUDA-compatible runtime API that hipcc also provides, and
-// no warp intrinsics, so a 64-wide AMD wavefront and a 32-wide NVIDIA warp run
-// identical code.
+// guards the 32-lane CUDA GEMV specialization on HIP builds.
 //
 // Both backends have native fp64, so NF57 inference accumulates in double
 // precision rather than emulating it with fp32 limbs.
@@ -177,6 +176,38 @@ __global__ void decode57_generic_kernel(const uint8_t* __restrict__ packed,
 }
 
 // ---------------------------------------------------------------------------
+#if !defined(__HIP_PLATFORM_AMD__)
+// One lane handles one encoded group, so a 512-thread block covers K=4096.
+__global__ void gemv28_4096_kernel(const float* x, const uint8_t* packed,
+                                   NfxEscapes<uint32_t> escapes, uint32_t exp_base,
+                                   const float* bias, float* out) {
+  const int group = threadIdx.x;
+  const int64_t n = blockIdx.x;
+  const uint8_t* src = packed + (n * 512 + group) * NF28_GROUP_BYTES;
+  uint32_t bits[NFX_GROUP];
+  nfx_group28_fast(src, exp_base, escapes, bits);
+
+  const float4* xv = reinterpret_cast<const float4*>(x + group * NFX_GROUP);
+  const float4 a = xv[0], b = xv[1];
+  const float values[NFX_GROUP] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+  float sum = 0.0f;
+#pragma unroll
+  for (int i = 0; i < NFX_GROUP; ++i) sum = fmaf(values[i], __uint_as_float(bits[i]), sum);
+#pragma unroll
+  for (int step = 16; step > 0; step >>= 1) sum += __shfl_down_sync(0xffffffffu, sum, step);
+
+  __shared__ float partial[16];
+  if ((group & 31) == 0) partial[group / 32] = sum;
+  __syncthreads();
+  if (group == 0) {
+    float total = partial[0];
+#pragma unroll
+    for (int i = 1; i < 16; ++i) total += partial[i];
+    out[n] = total + bias[n];
+  }
+}
+#endif
+
 // Tiled linear.  One block owns MT output rows of a single output column, so a
 // weight group is decoded once and reused across the tile.  Threads stride the
 // K axis one group at a time.
@@ -380,6 +411,14 @@ torch::Tensor nfx_linear28(torch::Tensor x, torch::Tensor packed, torch::Tensor 
   const auto* pp = packed.data_ptr<uint8_t>();
   const auto* bp = bias.data_ptr<float>();
   auto* op = out.data_ptr<float>();
+#if !defined(__HIP_PLATFORM_AMD__)
+  if (short_gemv && n_cols == 4096 && !requested_threads.has_value()) {
+    gemv28_4096_kernel<<<checked_blocks(n_cols), 512, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
+        xp, pp, esc, (uint32_t)exp_base, bp, op);
+    NFX_CHECK(cudaGetLastError());
+    return out;
+  }
+#endif
 #define NFX_L28(MT)                                                                          \
   do {                                                                                       \
     const size_t shmem = (size_t)(MT) * (size_t)threads * sizeof(float);                     \

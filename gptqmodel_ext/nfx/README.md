@@ -32,7 +32,7 @@ Small batches decode groups inside the dot product. On x86 CPUs with the require
 GPU layers accept `fast=False` to force the fused path or `fast_min_rows` to change the default prefill threshold of 64 rows. The prefill implementation depends on the GPU, shape and dtype.
 
 - On the RTX 4090 (sm_89), NF28 can overlap FP32 weight-panel decoding and GEMM. For NF57, `fp64_mode="auto"` enables cuBLAS dynamic fixed-point emulation on CUDA 13.4+ at K=N=4096 for M≥256 or M=64 with bias. Use `fp64_mode="native"` to compare native FP64 arithmetic. Fixed-point accumulation can give a different rounded result from the native GEMM.
-- On the R9700 (gfx1201), `fp64_mode="auto"` enables an INT8 digit decomposition for NF57 at M=256 and K=N=4096 when Triton is available. The fast path accepts zero or magnitudes from 2⁻²⁸ inclusive to 16 exclusive. Out-of-range operands use native FP64. Select `fp64_mode="native"` for native double precision or `fp64_mode="dd"` for the two-limb FP32 approximation.
+- On the R9700 (gfx1201), `fp64_mode="auto"` enables an INT8 digit decomposition for NF57 at M=256 or M=1024 and K=N=4096 when Triton is available. The fast path accepts zero or magnitudes from 2⁻²⁸ inclusive to 16 exclusive. Out-of-range operands use native FP64. Select `fp64_mode="native"` for native double precision or `fp64_mode="dd"` for the two-limb FP32 approximation.
 - On supported Ada and RDNA4 GPUs, `fp32_mode="compensated"` opts NF28 into an alternative arithmetic mode. The layer can repack the canonical checkpoint into lossless runtime planes and compute three FP16 products with FP32 accumulation. Dot products can round differently from native FP32. Shape, operand range and runtime capability determine eligibility. The default NF28 mode uses native FP32 arithmetic.
 
 ## Byte layout for NF28 and NF57
@@ -54,7 +54,7 @@ The 16-core CPU measurements on the AMD EPYC host used one hardware thread per s
 ```sh
 OMP_NUM_THREADS=16 OMP_PROC_BIND=true \
 OMP_PLACES='{32},{34},{37},{43},{44},{45},{47},{48},{50},{52},{53},{54},{56},{57},{58},{59}' \
-PYTHONPATH=. python scripts/bench_nfx_native.py cpu --threads 16 \
-  --cpu-list 32 34 37 43 44 45 47 48 50 52 53 54 56 57 58 59 \
+PYTHONPATH=. taskset -c 32,34,37,43,44,45,47,48,50,52,53,54,56,57,58,59 \
+  python scripts/bench_nfx_native.py cpu --threads 16 \
   --rows 1 64 256 1024 --warmup 4 --samples 16 --iters 1 --interleave
 ```

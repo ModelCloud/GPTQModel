@@ -80,3 +80,22 @@ def test_planes_move_between_devices_and_export_cpu_checkpoint(layer_cls):
     assert torch.equal(layer.decode().cpu().view(torch.int32), weight.view(torch.int32))
     x = torch.ones(1, 128, device=f"cuda:{ordinal}")
     torch.testing.assert_close(layer(x).cpu(), weight.sum(dim=1, keepdim=True).T, rtol=1e-5, atol=1e-5)
+
+
+def test_compensated_grad_autocast_and_extreme_activations(layer_cls):
+    g = torch.Generator().manual_seed(95)
+    w = torch.randn(64, 64, generator=g).cuda()
+    layer = layer_cls.from_weight(w, fp32_mode="compensated")
+    x = torch.randn(5, 64, generator=g).cuda().requires_grad_()
+    layer(x).sum().backward()
+    torch.testing.assert_close(x.grad, w.sum(dim=0).expand_as(x), rtol=1e-5, atol=6e-6)
+    with torch.autocast("cuda", dtype=torch.float16), torch.no_grad():
+        out = layer(x)
+    assert out.dtype == torch.float32
+    torch.testing.assert_close(out, x @ w.T, rtol=1e-5, atol=6e-6)
+    x = x.detach()
+    x[0, 0] = 2.0 ** 60
+    x[1, 1] = 2.0 ** -100
+    x[2, 2] = float("inf")
+    x[3, 3] = float("nan")
+    torch.testing.assert_close(layer(x), x @ w.T, rtol=1e-5, atol=6e-6, equal_nan=True)
