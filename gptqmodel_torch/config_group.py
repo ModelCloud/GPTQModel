@@ -43,6 +43,7 @@ class FlatConfigGroup:
             for wire, member in cls.wire_fields.items():
                 if wire in config and config[wire] != nested.checkpoint_value(wire):
                     raise ValueError(f"Conflicting {wire} and {group_name}.{member}")
+            nested.validate()
             return nested
         if not isinstance(nested, Mapping):
             raise TypeError(f"{group_name} must be a mapping or {cls.__name__}")
@@ -52,12 +53,18 @@ class FlatConfigGroup:
                 if member in members and members[member] != config[wire]:
                     raise ValueError(f"Conflicting {wire} and {group_name}.{member}")
                 members[member] = config[wire]
-        return cls.from_members(config, members)
+        group = cls.from_members(config, members)
+        group.validate()
+        return group
 
     @classmethod
     def from_members(cls, config, members):
         """Resolve group defaults after checkpoint and nested names have been reconciled."""
         return cls(**members)
+
+    def validate(self):
+        """Reject constraint violations once a complete group has been resolved."""
+        return None
 
     def checkpoint_value(self, wire):
         return getattr(self, self.wire_fields[wire])
