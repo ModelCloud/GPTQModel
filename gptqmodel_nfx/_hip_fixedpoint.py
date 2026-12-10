@@ -119,7 +119,7 @@ def _accumulate(layer, x, output, invalid, width, decode, panel_mm):
 def linear(layer, x):
     rows, k = x.shape
     n = layer.out_features
-    width = 128
+    width = 256 if rows == 64 else 128
     panel_mm = _panel_mm()
     if panel_mm is None:
         return None

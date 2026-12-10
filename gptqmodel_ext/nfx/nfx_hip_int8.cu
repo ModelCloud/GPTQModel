@@ -29,7 +29,9 @@ torch::Tensor nf57_int8_panel(torch::Tensor lhs, torch::Tensor rhs) {
               lhs.scalar_type() == torch::kInt8 && rhs.scalar_type() == torch::kInt8 &&
               lhs.is_contiguous() && rhs.is_contiguous(), "invalid NF57 INT8 panels");
   const int64_t m = lhs.size(0), k = lhs.size(1), n = rhs.size(0);
-  TORCH_CHECK(m == 12 * 256 && n == 12 * 128 && (k == 4096 || k == 8192) && rhs.size(1) == k,
+  const bool small = m == 12 * 64 && n == 12 * 256 && k == 4096;
+  const bool blocked = m == 12 * 256 && n == 12 * 128 && (k == 4096 || k == 8192);
+  TORCH_CHECK((small || blocked) && rhs.size(1) == k,
               "unexpected NF57 INT8 panel dimensions");
   const c10::cuda::CUDAGuard guard(lhs.device());
   auto output = torch::empty({m, n}, lhs.options().dtype(torch::kInt32));

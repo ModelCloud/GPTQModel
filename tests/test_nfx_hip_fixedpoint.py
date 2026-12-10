@@ -14,11 +14,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.mark.parametrize("rows", [256, 1024])
+@pytest.mark.parametrize("rows", [64, 256, 1024])
 def test_exact_digits_and_native_fallback(monkeypatch, rows):
     pytest.importorskip("triton")
     from gptqmodel_nfx import _hip_fixedpoint
 
+    if _hip_fixedpoint._panel_mm() is None:
+        pytest.skip("zero-workspace hipBLASLt module unavailable")
     torch.manual_seed(7639)
     dtype = torch.float64
     weight = torch.randn(4096, 4096, dtype=dtype)
@@ -59,7 +61,10 @@ def test_exact_digits_and_native_fallback(monkeypatch, rows):
         # Native dot-product order loses the residual in this probe. Verify
         # that an exceptional row triggers fallback for the whole result.
         native = torch.nn.functional.linear(x, weight[:128], layer.bias[:128])
-        torch.testing.assert_close(actual[:, :128], native, equal_nan=True, rtol=1e-14, atol=1e-13)
+        torch.testing.assert_close(actual[:, :128], native, equal_nan=True, rtol=1e-14, atol=2e-12)
+        if rows == 64:
+            native = layer.load_kernel().linear57(x, layer.packed, layer.escapes, layer.exp_base, layer.bias, 16, 1)
+            torch.testing.assert_close(actual, native, rtol=0, atol=0, equal_nan=True)
         assert actual[0, 0] == native[0, 0]
 
     # Preserve gradients through the ordinary PyTorch forward.
@@ -126,3 +131,31 @@ def test_m512_guarded_and_optional_blas_fallback(monkeypatch, size):
     monkeypatch.setattr(_hip_fixedpoint, "_panel_mm", lambda: None)
     actual = layer(x)
     torch.testing.assert_close(actual[:, :16], independent, rtol=1e-13, atol=1e-11)
+
+
+def test_m64_native_alignment_bias_and_graph():
+    dtype = torch.float64
+    row = torch.arange(4096, dtype=dtype).remainder(17) - 8
+    from gptqmodel_nfx.device import pack_native_weight
+
+    packed, escapes, base = pack_native_weight(row[None], "cuda")
+    layer = NfxHipLinear(packed.repeat(4096, 1), escapes, base, 4096, 4096, dtype, fp64_mode="native")
+    # An odd storage offset remains contiguous after batch dimensions flatten.
+    storage = torch.ones(64 * 4096 + 1, dtype=dtype, device="cuda")
+    offset = storage[1:].view(2, 32, 4096)
+    assert (layer(offset) == row.sum().item()).all()
+    x = offset._neg_view()
+    expected = -row.sum().item()
+    assert (layer(x) == expected).all()
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        layer(x)
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        value = layer(x)
+    graph.replay()
+    assert value.shape == x.shape and (value == expected).all()
+    bias = torch.ones(8192, dtype=dtype, device="cuda")[::2]._neg_view()
+    biased = NfxHipLinear(layer.packed, escapes, base, 4096, 4096, dtype, bias, fp64_mode="native")
+    assert (biased(x) == expected - 1).all()

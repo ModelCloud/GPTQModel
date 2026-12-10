@@ -13,7 +13,7 @@ portable CUDA/HIP module:
 NF57 supports native double (``fp64_mode="native"``) and the
 two-limb / three-product double-double emulation from ``gptqmodel_nfx.mlx``
 (``fp64_mode="dd"``). On gfx1201, auto uses guarded exact INT8 digit products
-for 256, 512 or 1024 rows at 4096 squared and 512 rows at 8192 squared.
+for 64, 256, 512 or 1024 rows at 4096 squared and 512 rows at 8192 squared.
 """
 
 from __future__ import annotations
@@ -163,14 +163,11 @@ class NfxHipLinear(NfxDeviceLinear):
     def _prefill(self, x):
         needs_grad = x.requires_grad or (self.bias is not None and self.bias.requires_grad)
         if (
-            self.fp64_mode == "auto"
-            and self.dtype == torch.float64
+            self.dtype == torch.float64
             and (
-                (x.shape[0] in (256, 512, 1024) and x.shape[1] == self.out_features == 4096)
+                (x.shape[0] in (64, 256, 512, 1024) and x.shape[1] == self.out_features == 4096)
                 or (x.shape == (512, 8192) and self.out_features == 8192)
             )
-            and x.is_contiguous()
-            and not x.is_neg()
             and not (torch.is_grad_enabled() and needs_grad)
             and not torch.compiler.is_compiling()
             and not torch._C._are_functorch_transforms_active()
@@ -178,15 +175,26 @@ class NfxHipLinear(NfxDeviceLinear):
             and (self.bias is None or torch.autograd.forward_ad.unpack_dual(self.bias).tangent is None)
             and not torch.are_deterministic_algorithms_enabled()
             and torch.cuda.get_device_properties(x.device).gcnArchName.split(":")[0] == "gfx1201"
-            and importlib.util.find_spec("triton") is not None
         ):
             with torch.cuda.device(x.device):
-                if not torch.cuda.is_current_stream_capturing():
+                x = x.resolve_neg().contiguous()
+                if (self.fp64_mode == "auto" and not torch.cuda.is_current_stream_capturing()
+                        and importlib.util.find_spec("triton") is not None):
                     from ._hip_fixedpoint import linear
 
                     result = linear(self, x)
                     if result is not None:
                         return result
+                if x.shape[0] == 64:
+                    # The packed native kernel keeps all K reductions on the
+                    # device without decoding an underoccupied FP64 GEMM panel.
+                    if x.data_ptr() % 16:
+                        x = x.clone()
+                    bias = (x.new_zeros(self.out_features) if self.bias is None
+                            else self.bias.resolve_neg().contiguous())
+                    return self.load_kernel().linear57(
+                        x, self.packed, self.escapes, self.exp_base, bias, 16, _MODES["native"],
+                    )
         if self.dtype == torch.float64:
             from ._fp64_panels import packed_linear
 
