@@ -19,7 +19,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
-from ..configuration_omni_geometry import OmniSpatialConfig
+from ..configuration_omni_geometry import OmniSpatialConfig, OmniThinkerSpatialConfig
 from ..decoder_geometry import DecoderGeometryOverrides, InferredHeadDim
 
 
@@ -189,7 +189,7 @@ class Qwen3OmniMoeTextConfig(DecoderGeometryOverrides, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeThinkerConfig(OmniSpatialConfig, PreTrainedConfig):
+class Qwen3OmniMoeThinkerConfig(OmniThinkerSpatialConfig, PreTrainedConfig):
     r"""
     position_id_per_seconds (`int`, *optional*, defaults to 25):
         The increment of position id per second.

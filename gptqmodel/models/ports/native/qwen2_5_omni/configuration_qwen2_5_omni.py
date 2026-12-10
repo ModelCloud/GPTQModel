@@ -19,7 +19,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
-from ..configuration_omni_geometry import OmniSpatialConfig
+from ..configuration_omni_geometry import OmniSpatialConfig, OmniThinkerSpatialConfig
 from ..decoder_geometry import InferredHeadDim
 
 
@@ -211,7 +211,7 @@ class Qwen2_5OmniTextConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniThinkerConfig(OmniSpatialConfig, PreTrainedConfig):
+class Qwen2_5OmniThinkerConfig(OmniThinkerSpatialConfig, PreTrainedConfig):
     r"""
     position_id_per_seconds (`int`, *optional*, defaults to 25):
         The increment of position id per second.
