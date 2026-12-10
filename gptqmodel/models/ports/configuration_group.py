@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Expose model-owned feature groups while retaining each family's checkpoint schema."""
+
+from dataclasses import replace
+from functools import wraps
+from typing import ClassVar
+
+
+def _expand_groups(options, groups):
+    """Expand only the supplied members so family-specific defaults still apply."""
+    for name, group in groups.items():
+        if name not in options:
+            continue
+        nested = options.pop(name)
+        if isinstance(nested, group):
+            values = nested.to_checkpoint()
+        elif isinstance(nested, dict):
+            by_member = {member: wire for wire, member in group.wire_fields.items()}
+            unknown = nested.keys() - by_member.keys()
+            if unknown:
+                raise TypeError(f"Unknown {name} members: {sorted(unknown)}")
+            values = {by_member[member]: value for member, value in nested.items()}
+        else:
+            raise TypeError(f"{name} must be a dict or {group.__name__}")
+        for wire, value in values.items():
+            if wire in options and options[wire] != value:
+                raise ValueError(f"Conflicting {wire} and {name}.{group.wire_fields[wire]}")
+            options[wire] = value
+    return options
+
+
+class _WireField:
+    """Bridge published field access to the single runtime dataclass."""
+
+    def __init__(self, name, wire, member, default):
+        self.name, self.wire, self.member, self.default = name, wire, member, default
+
+    def __get__(self, obj, owner):
+        if obj is not None:
+            state = vars(obj)
+            if self.name in state:
+                return getattr(state[self.name], self.member)
+            if self.wire in state:
+                return state[self.wire]
+        if self.default is _MISSING:
+            raise AttributeError(self.wire)
+        return self.default
+
+    def __set__(self, obj, value):
+        state = vars(obj)
+        if self.name not in state:
+            # Family constructors normalize and validate their normal dataclass fields first.
+            state[self.wire] = value
+            return
+        state[self.name] = replace(state[self.name], **{self.member: value})
+        if self.wire in state.get("_omitted_group_fields", ()):
+            state["_omitted_group_fields"] = state["_omitted_group_fields"] - {self.wire}
+
+
+_MISSING = object()
+
+
+class GroupedConfigMixin:
+    """Declare nested runtime config groups by feature name and dataclass."""
+
+    config_groups: ClassVar[dict]
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        for name, group in cls.config_groups.items():
+            for wire, member in group.wire_fields.items():
+                default = getattr(cls, wire, _MISSING)
+                setattr(cls, wire, _WireField(name, wire, member, default))
+
+        init = cls.__init__
+
+        @wraps(init)
+        def init_with_groups(self, *args, **options):
+            init(self, *args, **_expand_groups(options, cls.config_groups))
+            state = vars(self)
+            for name, group in cls.config_groups.items():
+                if name in state:
+                    continue
+                value = group.from_config(state, name)
+                missing = group.wire_fields.keys() - state.keys()
+                if missing:
+                    state["_omitted_group_fields"] = state.get("_omitted_group_fields", frozenset()) | missing
+                for wire in group.wire_fields:
+                    state.pop(wire, None)
+                state[name] = value
+
+        cls.__init__ = init_with_groups
+
+    @classmethod
+    def from_dict(cls, config_dict, **kwargs):
+        # A grouped loader override must run before schedules are derived and validated.
+        overrides = _expand_groups(kwargs.copy(), cls.config_groups)
+        fields = {wire for group in cls.config_groups.values() for wire in group.wire_fields}
+        options = _expand_groups(config_dict.copy(), cls.config_groups)
+        options.update({wire: overrides.pop(wire) for wire in fields & overrides.keys()})
+        return super().from_dict(options, **overrides)
+
+    def to_dict(self):
+        data = super().to_dict()
+        omitted = data.pop("_omitted_group_fields", ())
+        for name in self.config_groups:
+            if name in data:
+                data.update({wire: value for wire, value in data.pop(name).to_checkpoint().items() if wire not in omitted})
+        return data
