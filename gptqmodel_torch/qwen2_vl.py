@@ -325,6 +325,9 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
 
     def __init__(self, config):
         super().__init__()
+        self._build_modalities(config)
+
+    def _build_modalities(self, config):
         self.config = qwen2_vl_config(config, self.family, self.architecture)
         text = self.config["text_config"]
         vision = self.config["vision_config"]

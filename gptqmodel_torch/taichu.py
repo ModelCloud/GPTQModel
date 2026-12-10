@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from .checkpoint import rename_checkpoint_prefixes
 from .internvl import _internvl_merge_size
 from .llama import _positive_int
-from .llava import _ImageTokenDecoder, _VisionAttention, _VisionMLP
+from .llava import _VisionAttention, _VisionMLP
 from .nn import rms_norm_with_float32_gain
 from .qwen2_vl import StandaloneQwen2VL
 from .qwen_hybrid import StandaloneQwenHybrid
@@ -123,8 +123,7 @@ class StandaloneTaichu(StandaloneQwen2VL):
     })
     auxiliary_tensor_prefixes = ("mtp.",)
 
-    def __init__(self, config):
-        _ImageTokenDecoder.__init__(self)
+    def _build_modalities(self, config):
         if config.get("model_type") != self.family or config.get("architectures") not in (None, [], [self.architecture]):
             raise ValueError("Expected a ZDTaichu-5.0 conditional checkpoint")
         self.config = dict(config)
