@@ -14,12 +14,11 @@ from .diffusion_dispatch import DiffusionDispatch, _GemmaPagedHistory, gemma_enc
 from .diffusion_gemma_config import self_conditioning_width
 from .dispatch import ContinuousBatcher
 from .gemma import GemmaScaledRMSNorm, _GemmaEmbedding, _GemmaMLP
-from .gemma4 import _Attention, gemma4_rotary_embeddings
+from .gemma4 import Gemma4FeedForwardLayer, _Attention, gemma4_rotary_embeddings, normalize_gemma4_expert_index
 from .gemma4_composite import StandaloneGemma4, _VisionTower
 from .gemma4_unified import _Projection
-from .gemma_config import gemma4_decoder_config, gemma4_layer_configs
+from .gemma_config import gemma4_decoder_config, gemma4_layer_configs, validate_gemma4_experts
 from .llama import _StandaloneDecoder, packed_group_size
-from .mixtral import apply_experts, normalize_expert_index
 from .model_config import _positive_int
 from .nn import softcap_logits
 
@@ -39,52 +38,19 @@ _DEFAULTS = {
 }
 
 
-class _Router(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        width, experts = config["hidden_size"], config["experts"]
-        self.norm = GemmaScaledRMSNorm(width, config["rms_norm_eps"], False)
-        self.proj = nn.Linear(width, experts, bias=False)
-        self.scale = nn.Parameter(torch.ones(width))
-        self.per_expert_scale = nn.Parameter(torch.ones(experts))
-        self.width_scale = width ** -0.5
-        self.top_k = config["top_k_experts"]
-
-    def forward(self, tokens):
-        probabilities = self.proj(self.norm(tokens) * self.scale * self.width_scale).softmax(-1)
-        weights, experts = probabilities.topk(self.top_k)
-        return experts, (weights / weights.sum(-1, keepdim=True)) * self.per_expert_scale[experts]
-
-
-class _Layer(nn.Module):
+class _Layer(Gemma4FeedForwardLayer):
     def __init__(self, config, dimensions, index, kind, group):
-        super().__init__()
+        super().__init__(config, dimensions["intermediate_size"], group, routed=config["experts"] is not None)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.self_attn = _Attention(config, dimensions, index, kind, False, False, group)
-        self.mlp = _GemmaMLP({**config, "intermediate_size": dimensions["intermediate_size"]}, group)
         self.input_layernorm = GemmaScaledRMSNorm(width, eps)
         self.post_attention_layernorm = GemmaScaledRMSNorm(width, eps)
-        self.pre_feedforward_layernorm = GemmaScaledRMSNorm(width, eps)
-        self.post_feedforward_layernorm = GemmaScaledRMSNorm(width, eps)
         self.register_buffer("layer_scalar", torch.ones(1))
-        if config["experts"]:
-            self.router = _Router(config)
-            expert = {**config, "intermediate_size": config["moe_intermediate_size"]}
-            self.experts = nn.ModuleList(_GemmaMLP(expert, group) for _ in range(config["experts"]))
-            self.pre_feedforward_layernorm_2 = GemmaScaledRMSNorm(width, eps)
-            self.post_feedforward_layernorm_1 = GemmaScaledRMSNorm(width, eps)
-            self.post_feedforward_layernorm_2 = GemmaScaledRMSNorm(width, eps)
 
     def forward(self, x, rotation, mask, cache, scalar):
         attended = self.self_attn(self.input_layernorm(x), rotation, mask, cache, None)
         x = x + self.post_attention_layernorm(attended)
-        dense = self.mlp(self.pre_feedforward_layernorm(x))
-        if hasattr(self, "experts"):
-            tokens = x.flatten(0, 1)
-            experts, weights = self.router(tokens)
-            mixed = apply_experts(self.pre_feedforward_layernorm_2(tokens), self.experts, experts, weights)
-            dense = self.post_feedforward_layernorm_1(dense) + self.post_feedforward_layernorm_2(mixed.view_as(dense))
-        return (x + self.post_feedforward_layernorm(dense)) * scalar
+        return (x + self.feed_forward(x)) * scalar
 
 
 class _SelfConditioning(_GemmaMLP):
@@ -171,10 +137,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         self.max_positions = _positive_int(settings.get("max_position_embeddings", 131072), "max_position_embeddings")
         settings.setdefault("experts", None)
         if settings["experts"] is not None:
-            experts = _positive_int(settings["experts"], "experts")
-            if _positive_int(settings.get("top_k_experts"), "top_k_experts") > experts:
-                raise ValueError("top_k_experts must not exceed num_experts")
-            _positive_int(settings.get("moe_intermediate_size"), "moe_intermediate_size")
+            validate_gemma4_experts(settings)
         width, eps = settings["hidden_size"], settings["rms_norm_eps"]
         group = packed_group_size(config)
         packed = {**settings, "quantization_config": config.get("quantization_config")}
@@ -217,11 +180,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         return self.model.decoder
 
     def normalize_checkpoint_index(self, index):
-        cfg = self.text_config
-        return normalize_expert_index(
-            index, cfg["experts"], cfg["hidden_size"], cfg.get("moe_intermediate_size"),
-            "DiffusionGemma", module="", layers=f"{_DECODER}.layers",
-        )
+        return normalize_gemma4_expert_index(index, self.text_config, "DiffusionGemma", f"{_DECODER}.layers")
 
     def allows_nonfinite_dense(self, name, value):
         return StandaloneGemma4.allows_nonfinite_dense(self, name, value)

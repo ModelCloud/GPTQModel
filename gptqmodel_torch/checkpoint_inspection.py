@@ -61,7 +61,7 @@ def resolve_config(payload):
 def read_config(directory):
     """Read embedded quantization metadata or the first recognized legacy sidecar."""
     selection = resolve_config(checkpoint_config(directory))
-    if selection.model_type in BACKBONES:
+    if selection.model_type in (*BACKBONES, "gemma4"):
         decision = published_decision_config(directory, selection.config)
         if decision is not None:
             selection = resolve_config(decision)

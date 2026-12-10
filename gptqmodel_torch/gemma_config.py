@@ -157,6 +157,13 @@ def gemma_mlp_activation(config):
     return activation
 
 
+def validate_gemma4_experts(config):
+    experts = _positive_int(config.get("experts"), "experts")
+    if _positive_int(config.get("top_k_experts"), "top_k_experts") > experts:
+        raise ValueError("top_k_experts must not exceed num_experts")
+    _positive_int(config.get("moe_intermediate_size"), "moe_intermediate_size")
+
+
 def gemma4_decoder_config(config, family, architecture, *, final_full_attention):
     config = model_dimensions(config)
     if config.get("model_type") != family or config.get("architectures") not in (
@@ -165,9 +172,15 @@ def gemma4_decoder_config(config, family, architecture, *, final_full_attention)
         [architecture],
     ):
         raise ValueError(f"Expected a {architecture} checkpoint")
-    if config.get("enable_moe_block") or config.get("use_bidirectional_attention") == "all":
-        raise ValueError("Standalone Gemma 4 supports dense causal decoding")
+    routed = config.get("enable_moe_block", False)
+    if type(routed) is not bool or (routed and family != "gemma4_text"):
+        raise ValueError("Standalone Gemma 4 MoE requires the causal Gemma 4 text architecture")
+    if config.get("use_bidirectional_attention") == "all":
+        raise ValueError("Standalone Gemma 4 requires causal text attention")
+    if routed:
+        validate_gemma4_experts(config)
     cfg = {
+        "enable_moe_block": False,
         "attention_bias": False, "attention_k_eq_v": False, "use_double_wide_mlp": False,
         "final_logit_softcapping": None,
         "vocab": 262144,

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Dense Gemma 4 causal decoders with per-layer token inputs and shared attention KV."""
+"""Gemma 4 causal decoders with per-layer token inputs and shared attention KV."""
 
 import math
 
@@ -11,6 +11,7 @@ from .gemma import GemmaScaledRMSNorm as _Norm
 from .gemma import _gemma_attention, _GemmaEmbedding, _GemmaMLP
 from .gemma_config import gemma4_decoder_config, gemma4_layer_configs
 from .llama import _StandaloneDecoder, packed_group_size, packed_linear
+from .mixtral import apply_experts, normalize_expert_index
 from .nn import apply_rotary, rotary_cos_sin, scaled_embedding_ids
 
 
@@ -72,23 +73,67 @@ class _Attention(nn.Module):
         return self.o_proj(y.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 
-class _Layer(nn.Module):
-    def __init__(self, cfg, layer, index, kind, shared, source, group, ple_width):
+class _Router(nn.Module):
+    def __init__(self, config):
         super().__init__()
-        width, eps = cfg["hidden_size"], cfg["rms_norm_eps"]
-        self.self_attn = _Attention(cfg, layer, index, kind, shared, source, group)
-        self.mlp = _GemmaMLP(
-            {
-                **cfg,
-                "intermediate_size": layer["intermediate_size"]
-                * (2 if shared and cfg["use_double_wide_mlp"] else 1),
-            },
-            group,
-        )
-        self.input_layernorm = _Norm(width, eps)
-        self.post_attention_layernorm = _Norm(width, eps)
+        width, experts = config["hidden_size"], config["experts"]
+        self.norm = _Norm(width, config["rms_norm_eps"], False)
+        self.proj = nn.Linear(width, experts, bias=False)
+        self.scale = nn.Parameter(torch.ones(width))
+        self.per_expert_scale = nn.Parameter(torch.ones(experts))
+        self.width_scale = width ** -0.5
+        self.top_k = config["top_k_experts"]
+
+    def forward(self, tokens):
+        logits = self.proj(self.norm(tokens) * self.scale * self.width_scale)
+        probabilities = logits.softmax(-1, dtype=torch.float32)
+        weights, experts = probabilities.topk(self.top_k)
+        weights = (weights / weights.sum(-1, keepdim=True)) * self.per_expert_scale[experts]
+        return experts, weights
+
+
+class Gemma4FeedForwardLayer(nn.Module):
+    """Preserve the dense and routed branch parameter names across Gemma 4 families."""
+
+    def __init__(self, config, intermediate, group, *, routed):
+        super().__init__()
+        width, eps = config["hidden_size"], config["rms_norm_eps"]
+        self.mlp = _GemmaMLP({**config, "intermediate_size": intermediate}, group)
         self.pre_feedforward_layernorm = _Norm(width, eps)
         self.post_feedforward_layernorm = _Norm(width, eps)
+        if routed:
+            self.router = _Router(config)
+            expert = {**config, "intermediate_size": config["moe_intermediate_size"]}
+            self.experts = nn.ModuleList(_GemmaMLP(expert, group) for _ in range(config["experts"]))
+            self.pre_feedforward_layernorm_2 = _Norm(width, eps)
+            self.post_feedforward_layernorm_1 = _Norm(width, eps)
+            self.post_feedforward_layernorm_2 = _Norm(width, eps)
+
+    def feed_forward(self, residual):
+        dense = self.mlp(self.pre_feedforward_layernorm(residual))
+        if hasattr(self, "experts"):
+            tokens = residual.flatten(0, 1)
+            experts, weights = self.router(tokens)
+            mixed = apply_experts(self.pre_feedforward_layernorm_2(tokens), self.experts, experts, weights)
+            dense = self.post_feedforward_layernorm_1(dense) + self.post_feedforward_layernorm_2(mixed.reshape_as(dense))
+        return self.post_feedforward_layernorm(dense)
+
+
+def normalize_gemma4_expert_index(index, config, family, layers):
+    return normalize_expert_index(
+        index, config.get("experts"), config["hidden_size"], config.get("moe_intermediate_size"),
+        family, module="", layers=layers,
+    )
+
+
+class _Layer(Gemma4FeedForwardLayer):
+    def __init__(self, cfg, layer, index, kind, shared, source, group, ple_width):
+        intermediate = layer["intermediate_size"] * (2 if shared and cfg["use_double_wide_mlp"] else 1)
+        super().__init__(cfg, intermediate, group, routed=cfg["enable_moe_block"])
+        width, eps = cfg["hidden_size"], cfg["rms_norm_eps"]
+        self.self_attn = _Attention(cfg, layer, index, kind, shared, source, group)
+        self.input_layernorm = _Norm(width, eps)
+        self.post_attention_layernorm = _Norm(width, eps)
         self.register_buffer("layer_scalar", torch.ones(1))
         if ple_width:
             self.per_layer_input_gate = packed_linear(cfg, width, ple_width, group, False)
@@ -99,7 +144,7 @@ class _Layer(nn.Module):
         x = x + self.post_attention_layernorm(
             self.self_attn(self.input_layernorm(x), rotation, mask, cache, shared_kv)
         )
-        x = x + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(x)))
+        x = x + self.feed_forward(x)
         if per_layer is not None:
             gate = self.mlp.act_fn(self.per_layer_input_gate(x))
             x = x + self.post_per_layer_input_norm(self.per_layer_projection(gate * per_layer))
@@ -147,6 +192,11 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         self.lm_head = nn.Linear(width, cfg["vocab"], bias=False)
         self.tie_weights()
         self.eval()
+
+    def normalize_checkpoint_index(self, index, *, layers="model.layers"):
+        if not self.config["enable_moe_block"]:
+            return index
+        return normalize_gemma4_expert_index(index, self.config, "Gemma 4", layers)
 
     def rotary_embeddings(self, position_ids, dtype):
         return gemma4_rotary_embeddings(position_ids, self.rotary_widths, self.rotary, dtype)

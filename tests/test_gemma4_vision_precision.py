@@ -11,6 +11,7 @@ import torch
 def test_vision_standardization_precedes_low_precision_rounding(dtype):
     from transformers import Gemma4VisionConfig, Gemma4VisionModel
 
+    from gptqmodel_torch.dimensions import model_dimensions
     from gptqmodel_torch.gemma4_composite import _VisionTower
 
     config = {
@@ -18,7 +19,7 @@ def test_vision_standardization_precedes_low_precision_rounding(dtype):
         "num_key_value_heads": 4, "head_dim": 8, "patch_size": 2, "pooling_kernel_size": 2,
         "position_embedding_size": 16, "standardize": True,
     }
-    native = _VisionTower(config).to(dtype=dtype).eval()
+    native = _VisionTower(model_dimensions(config)).to(dtype=dtype).eval()
     native.patch_embedder.input_proj.weight.zero_()
     native.patch_embedder.input_proj.weight[:, 0] = 20_000
     native.patch_embedder.position_embedding_table.zero_()
