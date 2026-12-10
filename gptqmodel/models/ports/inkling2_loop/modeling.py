@@ -137,7 +137,7 @@ class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
     _checkpoint_conversion_mapping = build_checkpoint_mapping()
     _keep_in_fp32_modules_strict = [
         "e_score_correction_bias",
-        "mlp.gate.weight",
+        "mlp.router.weight",
         "post_attention_convolution",
         "post_mlp_convolution",
         "sconv.conv1d",
@@ -218,6 +218,12 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
         if config.loop.end > config.loop.start:
             self.message_input = Inkling2LoopMessageAttentionResidual(config)
         self.post_init()
+
+    def get_input_embeddings(self):
+        return self.token_embedding
+
+    def set_input_embeddings(self, value):
+        self.token_embedding = value
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(

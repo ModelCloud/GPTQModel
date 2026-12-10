@@ -46,7 +46,7 @@ from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 QC = SimpleNamespace(dynamic=None)
 
-PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
+PROJECTIONS = ("gate", "up", "down")
 EXPECTED_LAYERS = "model.language_model.layers"
 
 # Every decoder-layer variant this model instantiates. The tiny fixture is sized
@@ -59,11 +59,11 @@ LAYER_CLASSES = (
 )
 
 ATTENTION_LEAVES = (
-    ("self_attn.q_proj.linear", ("q",)),
-    ("self_attn.k_proj.linear", ("k",)),
-    ("self_attn.v_proj.linear", ("v",)),
-    ("self_attn.o_proj.linear", ("o",)),
-    ("self_attn.o_proj.gate_proj", ("gate",)),
+    ("self_attn.q.linear", ("q",)),
+    ("self_attn.k.linear", ("k",)),
+    ("self_attn.v.linear", ("v",)),
+    ("self_attn.out.linear", ("o",)),
+    ("self_attn.out.gate", ("gate",)),
 )
 
 
@@ -171,7 +171,7 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
     source = modeling.Inkling2LoopForConditionalGeneration(config)
     checkpoint = {key: tensor.clone().contiguous() for key, tensor in source.state_dict().items()}
     for runtime, released in (
-        ("model.language_model.embed_tokens.weight", "model.llm.embed.weight"),
+        ("model.language_model.token_embedding.weight", "model.llm.embed.weight"),
         ("model.language_model.layers.1.attention_input.query", "model.llm.attn_res.attn_queries.0"),
     ):
         checkpoint[released] = checkpoint.pop(runtime)
@@ -182,7 +182,7 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
     wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=True)
     assert isinstance(wrapper.model, modeling.Inkling2LoopForConditionalGeneration)
     assert repr(get_checkpoint_conversion_mapping("inkling2_loop")) == upstream_mapping
-    for name in ("model.language_model.embed_tokens.weight", "model.language_model.layers.1.attention_input.query"):
+    for name in ("model.language_model.token_embedding.weight", "model.language_model.layers.1.attention_input.query"):
         torch.testing.assert_close(wrapper.model.state_dict()[name], source.state_dict()[name], rtol=0, atol=0)
     assert type(wrapper).awq_fold_declarations is not BaseQModel.awq_fold_declarations
     image_inputs = wrapper.processor.image_processor(Image.new("RGB", (7, 3)), return_tensors="pt")
@@ -245,8 +245,8 @@ def test_inkling2_defused_dense_experts_keep_bf16_routing_order():
     half = experts.gate_up_proj.shape[1] // 2
     experts.gate_up_proj.zero_()
     experts.gate_up_proj[0, [0, 1, half, half + 1], 0] = torch.tensor([1, -1, 2, 4], dtype=torch.bfloat16)
-    experts.down_proj.zero_()
-    experts.down_proj[0, 0, :2] = torch.tensor([1, 0.5], dtype=torch.bfloat16)
+    experts.down.zero_()
+    experts.down[0, 0, :2] = torch.tensor([1, 0.5], dtype=torch.bfloat16)
 
     x = torch.zeros((1, model.config.text_config.hidden_size), dtype=torch.bfloat16)
     x[0, 0] = 1.25
@@ -260,7 +260,7 @@ def test_inkling2_defused_dense_experts_keep_bf16_routing_order():
 
     torch.testing.assert_close(experts(x, indices, routing), expected, rtol=0, atol=0)
     assert _convert_model_with_defuser(MODEL_MAP["inkling2_loop"], model, cleanup_original=True)
-    assert isinstance(experts.get_submodule("0.down_proj"), torch.nn.Linear)
+    assert isinstance(experts.get_submodule("0.down"), torch.nn.Linear)
     torch.testing.assert_close(experts(x, indices, routing), expected, rtol=0, atol=0)
 
 
@@ -364,14 +364,14 @@ def test_inkling2_loop_tree_declares_attention_and_routed_experts():
         assert spec.roles == roles, path
 
     # The gated output projection must not share the attention-output subset.
-    assert plan.find("self_attn.o_proj.linear").flags == ("1", "o")
-    assert plan.find("self_attn.o_proj.gate_proj").flags == ("2", "gate")
+    assert plan.find("self_attn.out.linear").flags == ("1", "o")
+    assert plan.find("self_attn.out.gate").flags == ("2", "gate")
 
     assert tuple(spec.template for spec in plan.moe_roots()) == ("mlp",)
     assert plan.expert_container_leaf("mlp") == "experts"
     assert plan.shared_container_leaf("mlp") is None
 
-    router = plan.find("mlp.gate")
+    router = plan.find("mlp.router")
     assert router is not None and not router.quantize
 
     for projection, role in zip(PROJECTIONS, ("gate", "up", "down")):
@@ -379,28 +379,28 @@ def test_inkling2_loop_tree_declares_attention_and_routed_experts():
         assert spec is not None and spec.quantize
         assert spec.roles == (role,)
 
-    assert plan.is_expert("mlp.experts.1.down_proj")
-    assert plan.expert_root("mlp.experts.1.down_proj") == "mlp.experts.1"
-    assert plan.same_moe_family("mlp.experts.1.gate_proj", "mlp.experts.1.down_proj")
-    assert not plan.same_moe_family("mlp.experts.0.gate_proj", "mlp.experts.1.down_proj")
+    assert plan.is_expert("mlp.experts.1.down")
+    assert plan.expert_root("mlp.experts.1.down") == "mlp.experts.1"
+    assert plan.same_moe_family("mlp.experts.1.gate", "mlp.experts.1.down")
+    assert not plan.same_moe_family("mlp.experts.0.gate", "mlp.experts.1.down")
 
     # Attention plumbing stays dense but declared.
     for path in (
-        "self_attn.q_proj.norm",
-        "self_attn.k_proj.sconv",
-        "self_attn.k_proj.sconv.conv1d",
-        "self_attn.k_proj.sconv.weight_proj",
-        "self_attn.v_proj.sconv",
+        "self_attn.q.norm",
+        "self_attn.k.sconv",
+        "self_attn.k.sconv.conv1d",
+        "self_attn.k.sconv.weight_proj",
+        "self_attn.v.sconv",
         "self_attn.sink_proj",
         "self_attn.relative_position_bias",
         "self_attn.relative_position_bias.linear",
         "self_attn.relative_position_bias.norm",
         "post_attention_convolution.conv1d",
         "post_mlp_convolution.conv1d",
-        "q_message_gate.down_proj",
+        "q_message_gate.down",
         "k_message_gate.forget_gate_proj",
         "v_message_gate.message_gate_proj",
-        "mlp_message_gate.down_proj",
+        "mlp_message_gate.down",
     ):
         spec = plan.find(path)
         assert spec is not None, path
@@ -411,15 +411,15 @@ def test_inkling2_loop_blocks_group_the_projection_subsets():
     definition = MODEL_MAP["inkling2_loop"]
     blocks = definition.build_layer_modules(definition.module_tree, include_capture_only=True)
 
-    assert ["self_attn.q_proj.linear", "self_attn.k_proj.linear", "self_attn.v_proj.linear"] in [
+    assert ["self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear"] in [
         block[:3] for block in blocks
     ]
-    assert ["self_attn.o_proj.linear"] in blocks
-    assert ["self_attn.o_proj.gate_proj"] in blocks
-    assert ["mlp.experts.{expert_index}.gate_proj", "mlp.experts.{expert_index}.up_proj"] in blocks
-    assert ["mlp.experts.{expert_index}.down_proj"] in blocks
+    assert ["self_attn.out.linear"] in blocks
+    assert ["self_attn.out.gate"] in blocks
+    assert ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"] in blocks
+    assert ["mlp.experts.{expert_index}.down"] in blocks
     # No duplicated or nested path may leak into a block.
-    assert not [name for block in blocks for name in block if name.count("gate_proj") > 1]
+    assert not [name for block in blocks for name in block if name.count(".gate") > 1]
 
 
 def test_inkling2_loop_defuses_every_routed_expert(inkling2_case):
@@ -432,9 +432,9 @@ def test_inkling2_loop_defuses_every_routed_expert(inkling2_case):
         for index in range(experts):
             container = getattr(block, str(index))
             assert [name for name, _ in container.named_parameters()] == [
-                "down_proj.weight",
-                "gate_proj.weight",
-                "up_proj.weight",
+                "down.weight",
+                "gate.weight",
+                "up.weight",
             ]
             for projection in PROJECTIONS:
                 spec = inkling2_case.plan.find(f"mlp.experts.{index}.{projection}")
@@ -469,8 +469,8 @@ def test_inkling2_loop_quantizable_specs_resolve_on_every_layer_variant(inkling2
     loop_layer = seen["Inkling2LoopSlidingLoopDecoderLayer"]
     for gate in ("q_message_gate", "k_message_gate", "v_message_gate", "mlp_message_gate"):
         module = getattr(loop_layer, gate)
-        assert module.down_proj is not None
-        assert inkling2_case.plan.find(f"{gate}.down_proj").quantize is False
+        assert module.down is not None
+        assert inkling2_case.plan.find(f"{gate}.down").quantize is False
 
 
 def test_inkling2_loop_checkpoint_owners_carry_plan_tags(inkling2_case):
@@ -494,9 +494,9 @@ def test_inkling2_loop_checkpoint_owners_carry_plan_tags(inkling2_case):
     # Representative checkpoint-only tensors the definition must keep dense.
     for owner in (
         "self_attn.relative_position_bias",
-        "self_attn.q_proj.norm",
+        "self_attn.q.norm",
         "attention_input",
-        "mlp.gate",
+        "mlp.router",
         "input_layernorm",
     ):
         assert owner in owners
@@ -508,10 +508,10 @@ def test_inkling2_loop_looper_and_moe_hooks_use_the_plan(inkling2_case):
     plan = inkling2_case.plan
     looper = _looper(inkling2_case.wrapper)
 
-    assert looper._is_attention_module_name("self_attn.q_proj.linear")
-    assert looper._is_attention_module_name("self_attn.v_proj.linear")
-    assert not looper._is_attention_module_name("self_attn.o_proj.linear")
-    assert looper._extract_moe_group_key("mlp.experts.1.gate_proj") == "mlp.experts.1"
+    assert looper._is_attention_module_name("self_attn.q.linear")
+    assert looper._is_attention_module_name("self_attn.v.linear")
+    assert not looper._is_attention_module_name("self_attn.out.linear")
+    assert looper._extract_moe_group_key("mlp.experts.1.gate") == "mlp.experts.1"
     assert looper._extract_moe_group_key("mlp.gate") is None
 
     blocks = definition.simple_layer_modules(model_config=inkling2_case.config, quantize_config=QC)
@@ -556,11 +556,11 @@ def test_inkling2_loop_rejects_undeclared_and_similar_paths():
     looper = _plan_looper(plan)
 
     for path in (
-        "self_attn.q_proj",
-        "self_attn.q_proj.linear.undeclared",
-        "self_attn.o_proj.undeclared",
+        "self_attn.q",
+        "self_attn.q.linear.undeclared",
+        "self_attn.out.undeclared",
         "self_attn.sink_proj.undeclared",
-        "mlp.experts.0.gate_proj.undeclared",
+        "mlp.experts.0.gate.undeclared",
         "mlp.gate.undeclared",
         "mlp.experts.undeclared",
         "post_attention_convolution.undeclared",
@@ -570,8 +570,8 @@ def test_inkling2_loop_rejects_undeclared_and_similar_paths():
         assert not plan.is_expert(path), path
         assert looper._extract_moe_group_key(path) is None, path
 
-    assert not plan.is_moe("self_attn.q_proj.linear")
-    assert plan.is_moe("mlp.experts.1.gate_proj")
+    assert not plan.is_moe("self_attn.q.linear")
+    assert plan.is_moe("mlp.experts.1.gate")
 
 
 def test_inkling2_loop_wrapper_compiles_the_same_plan(inkling2_case):
@@ -581,7 +581,7 @@ def test_inkling2_loop_wrapper_compiles_the_same_plan(inkling2_case):
     assert {spec.template for spec in plan.specs} == {
         spec.template for spec in ModulePlan.from_tree(definition.module_tree).specs
     }
-    assert plan.roles("self_attn.q_proj.linear") == ("q",)
+    assert plan.roles("self_attn.q.linear") == ("q",)
     assert plan.summary()["moe_roots"] == ["mlp"]
     assert plan.summary()["expert_containers"] == ["mlp.experts"]
 
@@ -589,7 +589,7 @@ def test_inkling2_loop_wrapper_compiles_the_same_plan(inkling2_case):
     # The pre-lm-head norm and every module the generate hooks materialize must
     # exist on the real model.
     assert getattr(language_model, definition.pre_lm_head_norm_module.rsplit(".", 1)[-1], None) is not None
-    for module in ("embed_tokens", "final_input", "message_input"):
+    for module in ("token_embedding", "final_input", "message_input"):
         assert getattr(language_model, module, None) is not None
     assert getattr(inkling2_case.model.model, "vision_tower", None) is not None
 
@@ -1165,8 +1165,8 @@ def inkling2_awq_case():
 
 
 EXPERT_UP_DOWN_FOLDS = [
-    ("mlp.experts.0.up_proj", ["mlp.experts.0.down_proj"], []),
-    ("mlp.experts.1.up_proj", ["mlp.experts.1.down_proj"], []),
+    ("mlp.experts.0.up", ["mlp.experts.0.down"], []),
+    ("mlp.experts.1.up", ["mlp.experts.1.down"], []),
 ]
 
 
@@ -1180,7 +1180,7 @@ def test_inkling2_loop_awq_folds_only_per_expert_up_down(inkling2_awq_case, laye
 
     The generic planner folds ``post_attention_layernorm`` into q/k/v (which
     read the *input* norm) and ``o_proj.linear`` into the attention-input
-    ``o_proj.gate_proj``. Both change the layer output. The per-expert
+    ``o_proj.gate``. Both change the layer output. The per-expert
     ``up_proj -> down_proj`` fold multiplies ``up_proj``'s output straight
     into ``down_proj`` (apart from the bounded ``up`` softcap), so it is
     output-preserving at this scale.
@@ -1205,8 +1205,8 @@ def test_inkling2_loop_awq_folds_only_per_expert_up_down(inkling2_awq_case, laye
             r"post_attention_layernorm -> \[.*\] changed the layer output by",
         ),
         (
-            "o_proj",
-            r"self_attn\.o_proj\.linear -> \['self_attn\.o_proj\.gate_proj'\] changed the layer output by",
+            "out",
+            r"self_attn\.out\.linear -> \['self_attn\.out\.gate'\] changed the layer output by",
         ),
     ],
     ids=["attention-input-norm", "attention-output"],
@@ -1225,7 +1225,7 @@ def test_inkling2_loop_awq_dropped_attention_folds_are_not_neutral(
         )
         if source == "post_attention_layernorm":
             return [node for node in nodes if node["prev_op"] is module.post_attention_layernorm]
-        return [node for node in nodes if node["prev_op"] is module.self_attn.o_proj.linear]
+        return [node for node in nodes if node["prev_op"] is module.self_attn.out.linear]
 
     with pytest.raises(AssertionError, match=expected):
         assert_awq_folds_neutral(
@@ -1330,7 +1330,7 @@ def test_inkling2_loop_awq_declaration_matches_filter_oracle(
         BaseQModel.awq_get_modules_for_scaling,
     )
     generic = generic_provider(wrapper, layer, features, {})
-    prefix, suffix = "mlp.experts.", ".up_proj"
+    prefix, suffix = "mlp.experts.", ".up"
     filtered = []
     for node in generic:
         prev_op = node.get("prev_op")
@@ -1345,7 +1345,7 @@ def test_inkling2_loop_awq_declaration_matches_filter_oracle(
             continue
         expert_index = source_name[len(prefix):-len(suffix)]
         if expert_index.isdigit() and get_op_name(layer, target) == (
-            f"{prefix}{expert_index}.down_proj"
+            f"{prefix}{expert_index}.down"
         ):
             filtered.append(node)
 

@@ -78,7 +78,7 @@ def _oracle(model, ids, mode=0, padding=None, positions=None, embeddings=None):
     weights, config = model.state_dict(), model.config
     weights = {key: value.double() for key, value in weights.items()}
     x = (
-        F.embedding(ids.clamp_min(0), weights["model.embed_tokens.weight"])
+        F.embedding(ids.clamp_min(0), weights["model.token_embedding.weight"])
         if embeddings is None
         else embeddings.double()
     )
@@ -122,7 +122,7 @@ def _oracle(model, ids, mode=0, padding=None, positions=None, embeddings=None):
     cache = []
     for i in range(config.num_hidden_layers):
         root = f"model.layers.{i}."
-        packed = linear(norm(x, root + "input_layernorm"), root + "self_attn.qkv_proj")
+        packed = linear(norm(x, root + "input_layernorm"), root + "self_attn.qkv")
         q, k, v = packed.split((heads * dim, kv * dim, kv * dim), -1)
         q = rotary(q.reshape(batch, length, heads, dim).transpose(1, 2))
         k = rotary(k.reshape(batch, length, kv, dim).transpose(1, 2))
@@ -134,9 +134,9 @@ def _oracle(model, ids, mode=0, padding=None, positions=None, embeddings=None):
             allowed = allowed & padding[:, None, None].bool()
         score = (q @ k.transpose(-1, -2) / dim**0.5).masked_fill(~allowed, float("-inf"))
         out = (score.softmax(-1) @ v).transpose(1, 2).reshape(batch, length, -1)
-        x = x + linear(out, root + "self_attn.o_proj")
+        x = x + linear(out, root + "self_attn.out")
         gate, up = linear(norm(x, root + "post_attention_layernorm"), root + "mlp.gate_up_proj").chunk(2, -1)
-        x = x + linear(F.silu(gate) * up, root + "mlp.down_proj")
+        x = x + linear(F.silu(gate) * up, root + "mlp.down")
     return F.linear(norm(x, "model.norm"), weights["lm_head.weight"]), cache
 
 
@@ -219,14 +219,14 @@ def _vision_oracle(module, pixels):
     states = [x]
     for i in range(config.num_hidden_layers):
         prefix = root + f"encoder.layers.{i}."
-        z = norm(x, prefix + "layer_norm1")
+        z = norm(x, prefix + "input_layernorm")
         q, k, v = [
-            linear(z, prefix + "self_attn." + p + "_proj").reshape(z.shape[0], -1, 2, 4).transpose(1, 2)
+            linear(z, prefix + "self_attn." + p).reshape(z.shape[0], -1, 2, 4).transpose(1, 2)
             for p in ("q", "k", "v")
         ]
         a = ((q @ k.transpose(-1, -2) / 2).softmax(-1) @ v).transpose(1, 2).reshape(z.shape)
-        x = x + linear(a, prefix + "self_attn.out_proj")
-        z = norm(x, prefix + "layer_norm2")
+        x = x + linear(a, prefix + "self_attn.out")
+        z = norm(x, prefix + "post_attention_layernorm")
         x = x + linear(F.gelu(linear(z, prefix + "mlp.fc1"), approximate="tanh"), prefix + "mlp.fc2")
         states.append(x)
     x = states[config.feature_layer].reshape(-1, 4, 4, 8).permute(0, 3, 1, 2)
@@ -291,13 +291,13 @@ def _audio_oracle(module, features, mask):
         x = x + 0.5 * mlp(x, root + "feed_forward_in")
         z = norm(x, root + "layer_norm_att")
         q, k, v = [
-            linear(z, root + "self_attn.linear_" + p).reshape(z.shape[0], length, 2, 4).transpose(1, 2)
+            linear(z, root + "self_attn." + p).reshape(z.shape[0], length, 2, 4).transpose(1, 2)
             for p in ("q", "k", "v")
         ]
         scores = q @ k.transpose(-1, -2) / 2 + bias
         scores = scores.masked_fill(~valid[:, None, None], -torch.inf)
         attention = scores.softmax(-1).masked_fill(~valid[:, None, None], 0)
-        x = x + linear((attention @ v).transpose(1, 2).reshape(z.shape), root + "self_attn.linear_out")
+        x = x + linear((attention @ v).transpose(1, 2).reshape(z.shape), root + "self_attn.out")
         z = norm(x, root + "conv.layer_norm").transpose(1, 2)
         first, gate = conv(z, root + "conv.glu.ext_pw_conv_1d").chunk(2, 1)
         z = (first + w[root + "conv.glu.b1"]) * F.silu(gate + w[root + "conv.glu.b2"])
@@ -320,7 +320,7 @@ def test_nonconstant_image_features_and_decoder_match_independent_source_equatio
     image = model.model.embed_tokens_extend.image_embed
     with torch.inference_mode():
         expected_image = _vision_oracle(image, pixels)
-        embeds = model.model.embed_tokens(ids.clamp_min(0)).double()
+        embeds = model.model.token_embedding(ids.clamp_min(0)).double()
         embeds[:, 1:14] = expected_image
         expected, _ = _oracle(model, ids, 1, embeddings=embeds)
         actual = model(
@@ -618,7 +618,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     roots = {
         f"model.layers.{i}.{name}.base_layer"
         for i in range(2)
-        for name in ("self_attn.qkv_proj", "self_attn.o_proj", "mlp.gate_up_proj", "mlp.down_proj")
+        for name in ("self_attn.qkv", "self_attn.out", "mlp.gate_up_proj", "mlp.down")
     }
     dense = {
         name: value.half().clone()
@@ -661,7 +661,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     model.shell_module_materialize(model.model.lm_head, "cpu")
     # Both decoder layers searched and folded the two norm groups.
     assert applied == 2 * [
-        ("input_layernorm", ("self_attn.qkv_proj.base_layer",)),
+        ("input_layernorm", ("self_attn.qkv.base_layer",)),
         ("post_attention_layernorm", ("mlp.gate_up_proj.base_layer",)),
     ]
     # A norm fold divides the norm gain and multiplies the input columns of the
@@ -669,7 +669,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     # other dense tensor (output-side adapters, media towers) is untouched.
     folded = {}
     for i in range(2):
-        for norm, projection in (("input_layernorm", "self_attn.qkv_proj"),
+        for norm, projection in (("input_layernorm", "self_attn.qkv"),
                                  ("post_attention_layernorm", "mlp.gate_up_proj")):
             norm_name = f"model.layers.{i}.{norm}.weight"
             folded[norm_name] = norm_name
