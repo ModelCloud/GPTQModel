@@ -8,7 +8,9 @@ from .deepseek_v41.dspark_config import DSparkConfig
 from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
 from .gemma3n_altup_config import AltUpConfig
+from .gemma3n_conformer_config import ConformerAttentionConfig
 from .gemma_ple_config import GemmaPleConfig
+from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
 from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
 from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
 from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
@@ -60,6 +62,7 @@ _LAYER_FIELD = {
     **dict.fromkeys(("chatglm", "exaone", "gpt_neo", "gpt_pangu", "xglm"), "num_layers"),
 }
 _AUDIO_ENCODERS = {
+    "gemma3n": "gemma3n_audio",
     "minicpmo": "minicpmo_audio",
     "moss_transcribe_diarize": "moss_transcribe_diarize_audio",
     "qwen2_audio": "qwen2_audio_encoder",
@@ -159,6 +162,9 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     delta_family = QWEN4_TEXT_TYPES.get(family, family) if "text_config" not in result else family
     if delta_family in _DELTA_NET_FAMILIES:
         _DELTA_NET_FAMILIES[delta_family].translate(result, "delta_net", checkpoint=checkpoint, source=source)
+    if family in ("inkling2_text", "inkling2_loop_text"):
+        loop_type = InklingLoopConfig if family == "inkling2_loop_text" else SinglePassConfig
+        loop_type.translate(result, "loop", checkpoint=checkpoint, source=source)
     if family in INKLING_VOCABULARIES:
         _move(result, "vocab", "vocab_size")
         if source is not None and "vocab" in source:
@@ -213,6 +219,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         _move(result, "vocab_size", "vocab")
     if family in ("gemma3n_text", "gemma4_text"):
         GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
+    if family == "gemma3n_audio":
+        ConformerAttentionConfig.translate(result, "conformer_attention", checkpoint=checkpoint, source=source)
     if family == "gemma3n_text":
         AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
     if family == "nanbeige":

@@ -99,3 +99,26 @@ def test_loop_reloads_both_public_weight_layouts(tmp_path, original):
         assert model.config.text_config.fused_message_queries == (not original)
         ids = torch.tensor([[1, 4, 6, 7, 3]])
         torch.testing.assert_close(model(ids).logits, reference(ids).logits, atol=3e-6, rtol=2e-5)
+
+
+def test_loop_interval_preserves_physical_depth_and_checkpoint_fields(tmp_path):
+    from gptqmodel.models.ports.inkling2_loop.configuration import Inkling2LoopTextConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    loop = Inkling2LoopTextConfig.LoopConfig(start=2, end=4, passes=3)
+    options = {"layers_hidden": 4, "n_layers_per_attn_res_block": 2}
+    cfg = Inkling2LoopTextConfig(**options, loop=loop)
+    assert cfg.to_dict() == Inkling2LoopTextConfig(**options, **loop.to_checkpoint()).to_dict()
+    assert cfg.layers_hidden == 4 and cfg.total_num_hidden_layers == 8
+    assert [cfg.is_loop_layer(i) for i in range(5)] == [False, False, True, True, False]
+    cfg.save_pretrained(tmp_path)
+    restored = Inkling2LoopTextConfig.from_pretrained(tmp_path, loop={"passes": 1})
+    assert restored.total_num_hidden_layers == 4
+    assert restored.to_dict()["loop_num_passes"] == 1 and "loop" not in restored.to_dict()
+    source = {"model_type": "inkling2_loop_text", **loop.to_checkpoint()}
+    runtime = model_dimensions(source)
+    assert runtime["loop"] == loop and not loop.wire_fields.keys() & runtime.keys()
+    assert checkpoint_dimensions(runtime, source=source) == source
+    assert Inkling2TextConfig().loop.length == 0
+    with pytest.raises(ValueError, match="Conflicting"):
+        Inkling2LoopTextConfig(**options, loop=loop, loop_num_passes=2)

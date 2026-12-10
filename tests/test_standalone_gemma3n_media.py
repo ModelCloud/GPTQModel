@@ -157,3 +157,24 @@ def test_complete_release_schema(layers, shared, intermediate, count, digest):
             keys.add(f"model.language_model.layers.{i}.self_attn.{suffix}")
     assert len(keys) == count
     assert hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest() == digest
+
+
+def test_conformer_attention_config_preserves_flat_audio_checkpoints(tmp_path):
+    from gptqmodel.models.ports.native.gemma3n.configuration_gemma3n import Gemma3nAudioConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    group = Gemma3nAudioConfig.ConformerAttentionConfig(heads=2, chunk_size=3, context_left=4, context_right=1, logit_cap=16.0)
+    wire = group.to_checkpoint()
+    typed = Gemma3nAudioConfig(conformer_attention=group)
+    assert typed.conformer_attention == Gemma3nAudioConfig(**wire).conformer_attention
+    assert wire.keys().isdisjoint(vars(typed))
+    typed.save_pretrained(tmp_path)
+    assert Gemma3nAudioConfig.from_pretrained(tmp_path).conformer_attention == group
+    assert typed.to_dict()["conf_conv_kernel_size"] == 5
+    for audio in (wire, {"conformer_attention": group}):
+        source = {"model_type": "gemma3n", "audio_config": audio}
+        runtime = model_dimensions(source)
+        assert runtime["audio_config"]["conformer_attention"] == group
+        assert checkpoint_dimensions(runtime, source=source)["audio_config"] == wire
+    empty = {"model_type": "gemma3n", "audio_config": {}}
+    assert checkpoint_dimensions(model_dimensions(empty), source=empty) == empty
