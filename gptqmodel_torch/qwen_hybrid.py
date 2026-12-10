@@ -171,6 +171,8 @@ class _QwenHybridDecoder(RecurrentDecoder):
 
 class StandaloneQwenHybrid(_QwenHybridDecoder):
     layer_class = _Layer
+    has_language_head = True
+    causal_full_attention = True
     architectures = {
         "qwen3_next": "Qwen3NextForCausalLM",
         "qwen3_5_text": "Qwen3_5ForCausalLM",
@@ -187,8 +189,10 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
         self.model.layers = nn.ModuleList(self.layer_class(config, i, group) for i in range(config["num_hidden_layers"]))
         self.layer_windows = (None,) * len(self.model.layers)
         self.model.norm = OffsetRMSNorm(config["hidden_size"], config["rms_norm_eps"])
-        self.lm_head = nn.Linear(config["hidden_size"], config["vocab_size"], bias=False)
-        if config["tie_word_embeddings"]:
+        self.lm_head = (
+            nn.Linear(config["hidden_size"], config["vocab_size"], bias=False) if self.has_language_head else nn.Identity()
+        )
+        if self.has_language_head and config["tie_word_embeddings"]:
             self.lm_head.weight = self.model.embed_tokens.weight
         self.eval()
 
@@ -215,6 +219,11 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
             self.config["moe_intermediate_size"],
             self.config["model_type"],
         )
+
+    def full_attention_mask(self, length, past, device):
+        if self.causal_full_attention:
+            return _causal_mask(length, past, device)
+        return torch.ones((1, past + length), device=device, dtype=torch.bool)
 
     @staticmethod
     def _recurrent_padding_mask(attention_mask, length, past):
@@ -249,7 +258,7 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
         if position_ids.shape[-1] != length or position_ids.shape[-2] not in (1, batch):
             raise ValueError("Position IDs must match the current tokens")
         rotary = self.rotary_embeddings(position_ids, x.dtype)
-        mask = _causal_mask(length, past, x.device)
+        mask = self.full_attention_mask(length, past, x.device)
         recurrent_mask = None
         if attention_mask is not None:
             if attention_mask.shape != (batch, end):

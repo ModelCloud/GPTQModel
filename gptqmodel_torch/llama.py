@@ -978,6 +978,7 @@ _DECODERS = {
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
     "mellum": (".qwen3_moe", "StandaloneMellum"),
+    "jev": (".jev", "StandaloneJev"),
     "qwen3_next": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "qwen3_5_text": (".qwen_hybrid", "StandaloneQwenHybrid"),
     "qwen4": (".qwen3_vl", "qwen4_decoder_class"),

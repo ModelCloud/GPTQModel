@@ -631,7 +631,7 @@ def _quantize_checkpoint(
     if calibrated:
         from .calibration import calibration_plan
 
-        plan = calibration_plan(config.get("model_type"))
+        plan = calibration_plan(config.get("model_type"), config=config)
         if plan is None:
             raise ValueError(f"Standalone GPTQ calibration is unsupported for {config.get('model_type')!r}")
         quant.update(desc_act=desc_act, damp_percent=damp_percent, true_sequential=True)
@@ -667,6 +667,8 @@ def _quantize_checkpoint(
 
         index = musicgen_decoder_index(index)
     index = _model_index(index, model)
+    if config.get("model_type") == "jev":
+        index = model.source_checkpoint_index(source, index)
     if publisher_int4:
         from .kimi_k25_checkpoint import publisher_expert_index
 
