@@ -10,7 +10,10 @@ nested checkpoint either failed to load or mixed metadata from two directories.
 """
 
 import json
+import subprocess
+import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -138,6 +141,31 @@ def test_resolve_checkpoint_subfolder_narrows_without_normalizing(tmp_path):
     assert resolve_checkpoint_subfolder(str(tmp_path), "") == str(tmp_path)
     assert resolve_checkpoint_subfolder(str(tmp_path), "a/b") == str(tmp_path / "a" / "b")
     assert resolve_checkpoint_subfolder(str(tmp_path), "a//b/") == str(tmp_path / "a" / "b")
+
+
+def test_shared_checkpoint_selection_materializes_without_model_frameworks(tmp_path):
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    script = dedent("""
+        import importlib.abc
+        import sys
+        from pathlib import Path
+
+        class BlockModelFrameworks(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname.partition(".")[0] in {"gptqmodel", "transformers", "huggingface_hub", "torch", "datashoal"}:
+                    raise AssertionError(f"Unexpected import of {fullname}")
+
+        sys.meta_path.insert(0, BlockModelFrameworks())
+        from gptqmodel_torch.checkpoint_paths import CheckpointSelection
+
+        root = Path(sys.argv[1])
+        selection = CheckpointSelection.from_kwargs(root, {"subfolder": "nested//", "local_files_only": True})
+        local = selection.materialize(root)
+        assert local.require_local_path() == str(root / "nested")
+        assert local.local_kwargs == {"local_files_only": True}
+    """)
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], cwd=Path(__file__).resolve().parents[1], check=True)
 
 
 def test_loader_resolves_adapter_manifest_under_subfolder(tmp_path, monkeypatch):
@@ -706,8 +734,12 @@ def distinguishable_gemma3_pair(tmp_path):
 
 
 def test_checkpoint_selection_exposes_two_views_and_redacts_credentials(tmp_path):
-    from gptqmodel.utils.hf import CheckpointSelection
+    from gptqmodel.utils.hf import CONFIG_SELECTION_KWARGS, CheckpointSelection
+    from gptqmodel_torch.checkpoint_paths import CONFIG_SELECTION_KWARGS as SHARED_CONFIG_SELECTION_KWARGS
+    from gptqmodel_torch.checkpoint_paths import CheckpointSelection as SharedCheckpointSelection
 
+    assert CONFIG_SELECTION_KWARGS is SHARED_CONFIG_SELECTION_KWARGS
+    assert CheckpointSelection is SharedCheckpointSelection
     child = tmp_path / "nested"
     child.mkdir()
     source_kwargs = {

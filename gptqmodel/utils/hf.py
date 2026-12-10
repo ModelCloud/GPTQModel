@@ -3,17 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-import copy
 import json
-import ntpath
 import os
 import re
 import threading
 import warnings
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
-from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
 import torch
@@ -32,7 +28,16 @@ from ..utils.logger import setup_logger
 from ..utils.security import RemoteCodeSecurityError, require_remote_code_permission, safety_checks_bypassed
 from ..weight_loader import init_empty_weights
 from .artifact_security import validate_chat_template, validate_template_files
-from .checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
+from .checkpoint_paths import CONFIG_SELECTION_KWARGS as _CONFIG_SELECTION_KWARGS
+from .checkpoint_paths import (
+    INTERNAL_CHECKPOINT_SELECTION_KWARG,
+    CheckpointSelection,
+    assert_source_read_allowed,
+    get_config_selection_kwargs,
+    normalize_checkpoint_subfolder,
+    resolve_checkpoint_subfolder,
+    validate_relative_checkpoint_path,
+)
 
 
 __all__ = [
@@ -43,6 +48,7 @@ __all__ = [
     "normalize_torch_dtype_kwarg",
     "has_native_transformers_causallm_support",
     "is_transformers_native_config_type",
+    "CONFIG_SELECTION_KWARGS",
     "get_config_selection_kwargs",
     "get_hf_gguf_load_kwargs",
     "CheckpointSelection",
@@ -62,13 +68,8 @@ __all__ = [
 log = setup_logger()
 _TRUST_REMOTE_CODE_OVERRIDE_WARNED: set[tuple[str, str, str]] = set()
 _MISSING = object()
+CONFIG_SELECTION_KWARGS = _CONFIG_SELECTION_KWARGS
 INTERNAL_HF_GGUF_FILE_KWARG = "_gptqmodel_hf_gguf_file"
-# Internal hand-off between the public entry points and the model definitions:
-# the public loader resolves the selection once and the definition reuses it.
-INTERNAL_CHECKPOINT_SELECTION_KWARG = "_gptqmodel_checkpoint_selection"
-# Hub credentials are transport state. They stay in memory for the calls that
-# need them, but are never copied into the selection record a wrapper retains.
-_CHECKPOINT_TRANSPORT_KWARGS = ("token", "use_auth_token")
 _DENSE_MODEL_FILE_EXTENSIONS = (".safetensors", ".bin", ".pt", ".pth", ".ckpt")
 
 _QWEN_DRIVE_MODEL_TYPE = "qwen_drive"
@@ -463,267 +464,6 @@ def get_hf_gguf_load_kwargs(kwargs: dict[str, Any]) -> dict[str, str]:
     if gguf_file is None:
         return {}
     return {"gguf_file": gguf_file}
-
-
-# Options that decide *which* config file a load reads. Model-type detection and
-# the checkpoint loader must agree on all of them: otherwise dispatch can
-# inspect the repository root or the default revision while the loader targets a
-# nested directory or another revision.
-CONFIG_SELECTION_KWARGS = (
-    "subfolder",
-    "revision",
-    "cache_dir",
-    "local_files_only",
-    # A private or gated repository needs the same credential for the config
-    # read as the weights download. Leaving `token` out made model-type
-    # detection fail on a repository that `snapshot_download` could open
-    # (#5007).
-    "token",
-    "use_auth_token",
-    "force_download",
-    "resume_download",
-    "proxies",
-    "_commit_hash",
-)
-
-
-def get_config_selection_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Return the config-selection options the caller actually supplied.
-
-    ``None`` is skipped so an unset option keeps the ``AutoConfig`` default
-    instead of being forced to ``None``; explicit ``False``/``""`` values are
-    preserved because they are meaningful (``subfolder=""`` means the root).
-    ``subfolder`` is validated here so every public entry point rejects an
-    escaping path before it reaches the filesystem or the Hub.
-    """
-
-    selected = {name: kwargs[name] for name in CONFIG_SELECTION_KWARGS if kwargs.get(name) is not None}
-    if "subfolder" in selected:
-        selected["subfolder"] = normalize_checkpoint_subfolder(selected["subfolder"])
-    return selected
-
-
-def normalize_checkpoint_subfolder(subfolder: Optional[str]) -> str:
-    """Validate a repo-relative ``subfolder`` and return its canonical spelling.
-
-    A ``subfolder`` names a directory *inside* the checkpoint or Hub repository,
-    so it may only narrow the base path. Absolute paths, Windows drive letters,
-    backslash separators, and ``.``/``..`` segments are rejected instead of
-    being normalized away, because silently escaping the checkpoint would make
-    the quantize config, the weights, the tokenizer, and the adapter manifest
-    resolve against different roots.
-
-    Returns ``""`` when the checkpoint root itself is requested.
-    """
-
-    if subfolder is None:
-        return ""
-    text = str(subfolder)
-    if text in ("", "."):
-        return ""
-    if "\\" in text or os.path.isabs(text) or ntpath.isabs(text) or ntpath.splitdrive(text)[0]:
-        raise ValueError(
-            f"`subfolder` must be a relative path inside the checkpoint, got `{text}`."
-        )
-    parts = [part for part in text.split("/") if part]
-    if not parts:
-        return ""
-    if any(part in (".", "..") for part in parts):
-        raise ValueError(
-            f"`subfolder` must not contain `.` or `..` segments, got `{text}`."
-        )
-    return "/".join(parts)
-
-
-def resolve_checkpoint_subfolder(base: Any, subfolder: Optional[str]) -> str:
-    """Resolve a repo-relative ``subfolder`` under a local checkpoint root.
-
-    See :func:`normalize_checkpoint_subfolder` for the accepted syntax. A
-    resolved path that leaves the checkpoint through a symlink is rejected.
-    """
-
-    base_path = os.fspath(base)
-    canonical = normalize_checkpoint_subfolder(subfolder)
-    if not canonical:
-        return base_path
-
-    joined = os.path.join(base_path, *canonical.split("/"))
-    if os.path.isdir(base_path) and os.path.exists(joined):
-        base_real = os.path.realpath(base_path)
-        try:
-            inside = os.path.commonpath([base_real, os.path.realpath(joined)]) == base_real
-        except ValueError:
-            inside = False
-        if not inside:
-            raise ValueError(
-                f"`subfolder` must stay inside the checkpoint directory, got `{canonical}`."
-            )
-    return joined
-
-
-@dataclass(frozen=True)
-class CheckpointSelection:
-    """One immutable checkpoint selection shared by every load consumer.
-
-    A load selects exactly one checkpoint, not a repository from which each
-    consumer may pick a different one. The record keeps the original source
-    (a Hub id or the caller's local root), the normalized ``subfolder``, the
-    requested ``revision`` and the lookup policy that decides whether a file
-    may come from the network. It deliberately separates two views:
-
-    * :attr:`hub_kwargs` is the original source plus the selection kwargs that
-      Hub/Transformers calls expect. ``subfolder`` and ``revision`` remain
-      separate arguments there.
-    * :attr:`local_path` is the selected directory once the source has been
-      materialized. Filesystem-only readers must use it and must not receive
-      ``subfolder`` as well.
-
-    Transport credentials (``token``/``use_auth_token``) are kept in memory for
-    Hub calls but are excluded from :attr:`persisted_kwargs` and from the
-    dataclass representation, so a wrapper that retains the record does not
-    persist them.
-    """
-
-    source: Any
-    selection_kwargs: Mapping[str, Any]
-    transport_kwargs: Mapping[str, Any] = field(
-        default_factory=lambda: MappingProxyType({}), repr=False, compare=False
-    )
-    local_root: Optional[str] = None
-    local_path: Optional[str] = None
-
-    @classmethod
-    def from_kwargs(
-        cls,
-        source: Any,
-        kwargs: dict[str, Any],
-        *,
-        extra_kwargs: Optional[dict[str, Any]] = None,
-    ) -> "CheckpointSelection":
-        """Build a selection from caller kwargs, validating the subfolder.
-
-        ``get_config_selection_kwargs`` remains the single validation and
-        normalization point for every public entry point.
-        """
-
-        selected = get_config_selection_kwargs(kwargs)
-        if extra_kwargs:
-            selected.update(
-                {
-                    name: value
-                    for name, value in extra_kwargs.items()
-                    if value is not None
-                }
-            )
-        return cls._from_selection_kwargs(source, selected)
-
-    @classmethod
-    def from_selection_kwargs(
-        cls, source: Any, selection_kwargs: dict[str, Any]
-    ) -> "CheckpointSelection":
-        """Build a selection from already-normalized config kwargs.
-
-        Used by loaders that received a hand-off record or that already built
-        the merged config/GGUF selection.
-        """
-
-        selected = {
-            name: value
-            for name, value in selection_kwargs.items()
-            if value is not None
-        }
-        if "subfolder" in selected:
-            selected["subfolder"] = normalize_checkpoint_subfolder(
-                selected["subfolder"]
-            )
-        return cls._from_selection_kwargs(source, selected)
-
-    @classmethod
-    def _from_selection_kwargs(
-        cls, source: Any, selected: dict[str, Any]
-    ) -> "CheckpointSelection":
-        transport = {
-            name: selected.pop(name)
-            for name in _CHECKPOINT_TRANSPORT_KWARGS
-            if name in selected
-        }
-        return cls(
-            source=source,
-            selection_kwargs=MappingProxyType(copy.deepcopy(selected)),
-            transport_kwargs=MappingProxyType(copy.deepcopy(transport)),
-        )
-
-    @property
-    def subfolder(self) -> str:
-        return self.selection_kwargs.get("subfolder", "")
-
-    @property
-    def revision(self) -> Optional[str]:
-        return self.selection_kwargs.get("revision")
-
-    @property
-    def lookup_policy(self) -> Mapping[str, Any]:
-        """Cache/offline/transport policy for probing the selected checkpoint."""
-
-        return MappingProxyType(
-            copy.deepcopy(
-                {
-                    name: value
-                    for name, value in self.selection_kwargs.items()
-                    if name not in ("subfolder", "revision")
-                }
-            )
-        )
-
-    @property
-    def hub_kwargs(self) -> dict[str, Any]:
-        """View 1: the original source plus selection kwargs for Hub calls."""
-
-        return copy.deepcopy({**self.selection_kwargs, **self.transport_kwargs})
-
-    @property
-    def persisted_kwargs(self) -> dict[str, Any]:
-        """Selection kwargs safe to retain on a wrapper (no credentials)."""
-
-        return copy.deepcopy(dict(self.selection_kwargs))
-
-    @property
-    def local_kwargs(self) -> dict[str, Any]:
-        """Selection kwargs valid alongside :attr:`local_path`.
-
-        ``subfolder`` is intentionally absent: the path already names the
-        selected directory, and forwarding both would let a consumer re-apply
-        the selection (or fall back to the parent) a second time.
-        """
-
-        return copy.deepcopy(
-            {
-                name: value
-                for name, value in self.hub_kwargs.items()
-                if name != "subfolder"
-            }
-        )
-
-    @property
-    def is_local(self) -> bool:
-        return self.local_path is not None
-
-    def materialize(self, local_root: Any) -> "CheckpointSelection":
-        """Attach the selected local directory for filesystem-only consumers."""
-
-        root = os.fspath(local_root)
-        return replace(
-            self,
-            local_root=root,
-            local_path=resolve_checkpoint_subfolder(root, self.subfolder),
-        )
-
-    def require_local_path(self) -> str:
-        if self.local_path is None:
-            raise RuntimeError(
-                f"checkpoint selection `{self.source}` has not been materialized"
-            )
-        return self.local_path
 
 
 def _normalize_repo_file_paths(file_names) -> list[str]:

@@ -35,7 +35,7 @@ from .._quant_methods import (
 from ..adapter.adapter import Lora, normalize_adapter
 from ..exllamav3.trellis import EXL3_CODEBOOK_MARKERS, HALF_RATES, Q4NX_RATES, R4NX_RATES
 from ..utils.backend_config import RuntimeConfig
-from ..utils.hf import resolve_checkpoint_subfolder
+from ..utils.checkpoint_paths import resolve_checkpoint_subfolder
 from ..utils.kernel import KernelConfig, resolve_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.p2p import P2PConfig
