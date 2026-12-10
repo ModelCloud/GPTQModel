@@ -42,6 +42,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import sliced_mask_eager_attention as eager_attention_forward
+from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 
@@ -568,17 +569,9 @@ class K2HorizonRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states):
-        input_dtype = hidden_states.dtype
-        hidden_states = hidden_states.to(torch.float32)
-
-        hidden_states = hidden_states.reshape(*hidden_states.shape[:-1], self.n_groups, -1)
-        variance = hidden_states.pow(2).mean(-1, keepdim=True)
-
-        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
-        hidden_states = hidden_states.reshape(*hidden_states.shape[:-2], -1)
-        hidden_states = self.weight * hidden_states
-
-        return hidden_states.to(input_dtype)
+        grouped = hidden_states.float().reshape(*hidden_states.shape[:-1], self.n_groups, -1)
+        normalized = rms_norm(grouped, self.variance_epsilon).flatten(-2)
+        return (self.weight * normalized).to(hidden_states.dtype)
 
     def extra_repr(self):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
