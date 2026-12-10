@@ -229,7 +229,8 @@ class DiffusionGemmaConfig(PreTrainedConfig):
     @classmethod
     def get_config_dict(cls, pretrained_model_name_or_path, **kwargs):
         data, unused = super().get_config_dict(pretrained_model_name_or_path, **kwargs)
-        if data.get("self_conditioning_intermediate_size") is None and Path(pretrained_model_name_or_path).is_dir():
+        width = kwargs.get("self_conditioning_intermediate_size", data.get("self_conditioning_intermediate_size"))
+        if width is None and Path(pretrained_model_name_or_path).is_dir():
             from gptqmodel.utils.hf import resolve_checkpoint_subfolder
             from gptqmodel_torch.checkpoint import _checkpoint_index
             from gptqmodel_torch.checkpoint_metadata import source_file
