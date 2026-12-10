@@ -195,6 +195,36 @@ for (uint k = 0; k < K; ++k) {
 out[gid] = acc + bias[n];
 """
 
+# Coalesced threadgroup-per-output fp32 GEMV for small M.  MLX's GEMM is
+# tuned for large M; at M=1 it leaves bandwidth on the table.
+_NF28_GEMV_TG_SOURCE = r"""
+uint tg0 = threadgroup_position_in_grid.x;
+uint tg_stride = threadgroups_per_grid.x;
+uint tid = thread_position_in_threadgroup.x;
+uint tgs = threads_per_threadgroup.x;
+uint N = (uint)dims[1];
+uint K = (uint)dims[2];
+uint total = (uint)dims[3];
+
+threadgroup float sh[256];
+for (uint tg = tg0; tg < total; tg += tg_stride) {
+  uint m = tg / N;
+  uint n = tg % N;
+  float acc = 0.0f;
+  for (uint k = tid; k < K; k += tgs) {
+    acc = fma(x[m * K + k], w[n * K + k], acc);
+  }
+  sh[tid] = acc;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint s = tgs >> 1; s > 0; s >>= 1) {
+    if (tid < s) sh[tid] += sh[tid + s];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  if (tid == 0) out[tg] = sh[0] + bias[n];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+"""
+
 # Coalesced threadgroup-per-output GEMV for the exact fp64 emulation.  Threads
 # stride over K so weight reads are contiguous, then reduce the double-double
 # partials through threadgroup memory.
@@ -278,6 +308,56 @@ def _nf57_decode_kernel():
     )
 
 
+# Two-limb variant: x = x0 + x1, w = w0 + w1 with 24-bit limbs.  The three
+# products x0*w0, x1*w0, x0*w1 capture ~48 bits; the dropped x1*w1 term is
+# ~2^-48, i.e. fp64-level for inference.  Half the arithmetic of the 3-limb
+# path and 8 bytes/value instead of 12.
+_NF57_GEMV_TG2_SOURCE = r"""
+uint tg0 = threadgroup_position_in_grid.x;
+uint tg_stride = threadgroups_per_grid.x;
+uint tid = thread_position_in_threadgroup.x;
+uint tgs = threads_per_threadgroup.x;
+uint N = (uint)dims[1];
+uint K = (uint)dims[2];
+uint total = (uint)dims[3];
+
+threadgroup float sh[256];
+threadgroup float sl[256];
+for (uint tg = tg0; tg < total; tg += tg_stride) {
+  uint m = tg / N;
+  uint n = tg % N;
+  float ah = 0.0f;
+  float al = 0.0f;
+  for (uint k = tid; k < K; k += tgs) {
+    uint xo = m * K + k;
+    uint wo = n * K + k;
+    float a0 = x0[xo], a1 = x1[xo];
+    float wb0 = w0[wo], wb1 = w1[wo];
+    float p0 = a0 * wb0; float e0 = fma(a0, wb0, -p0);
+    float p1 = a1 * wb0; float e1 = fma(a1, wb0, -p1);
+    float p2 = a0 * wb1; float e2 = fma(a0, wb1, -p2);
+    nfx_dd_add(ah, al, p0, e0);
+    nfx_dd_add(ah, al, p1, e1);
+    nfx_dd_add(ah, al, p2, e2);
+  }
+  sh[tid] = ah;
+  sl[tid] = al;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint s = tgs >> 1; s > 0; s >>= 1) {
+    if (tid < s) nfx_dd_add_tg(sh[tid], sl[tid], sh[tid + s], sl[tid + s]);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  if (tid == 0) {
+    nfx_dd_add_tg(sh[0], sl[0], bias0[n], 0.0f);
+    nfx_dd_add_tg(sh[0], sl[0], bias1[n], 0.0f);
+    out_hi[tg] = sh[0];
+    out_lo[tg] = sl[0];
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+"""
+
+
 @lru_cache(maxsize=1)
 def _nf57_gemv_kernel():
     return mx.fast.metal_kernel(
@@ -303,12 +383,35 @@ def _nf57_gemv_tg_kernel():
 
 
 @lru_cache(maxsize=1)
+def _nf57_gemv_tg2_kernel():
+    return mx.fast.metal_kernel(
+        name="gptqmodel_nf57_gemv_fp64_emulated_tg2",
+        input_names=["x0", "x1", "w0", "w1", "bias0", "bias1", "dims"],
+        output_names=["out_hi", "out_lo"],
+        header=_HEADER,
+        source=_NF57_GEMV_TG2_SOURCE,
+        compile_options={"math_mode": "safe"},
+    )
+
+
+@lru_cache(maxsize=1)
 def _nf28_gemv_kernel():
     return mx.fast.metal_kernel(
         name="gptqmodel_nf28_gemv_fp32",
         input_names=["x", "w", "bias", "dims"],
         output_names=["out"],
         source=_NF28_GEMV_SOURCE,
+        compile_options={"math_mode": "safe"},
+    )
+
+
+@lru_cache(maxsize=1)
+def _nf28_gemv_tg_kernel():
+    return mx.fast.metal_kernel(
+        name="gptqmodel_nf28_gemv_fp32_tg",
+        input_names=["x", "w", "bias", "dims"],
+        output_names=["out"],
+        source=_NF28_GEMV_TG_SOURCE,
         compile_options={"math_mode": "safe"},
     )
 
@@ -340,6 +443,17 @@ def _split3(value):
         rest = rest - a1.astype(mx.float64)
         a2 = rest.astype(mx.float32)
     return a0, a1, a2
+
+
+def _split2(value):
+    """Split an fp64 MLX array into two fp32 limbs on the CPU stream."""
+
+    with mx.stream(mx.cpu):
+        hi = value.astype(mx.float64)
+        a0 = hi.astype(mx.float32)
+        rest = hi - a0.astype(mx.float64)
+        a1 = rest.astype(mx.float32)
+    return a0, a1
 
 
 class MlxNF28Linear(nn.Module):
@@ -388,7 +502,26 @@ class MlxNF28Linear(nn.Module):
         weight = self.decode()
         if x.dtype != mx.float32:
             x = x.astype(mx.float32)
+        rows = int(x.shape[0])
         if not _tf32_enabled():
+            if rows <= 8:
+                bias = self.bias
+                if bias is None:
+                    bias = mx.zeros((self.out_features,), dtype=mx.float32)
+                total = rows * self.out_features
+                groups = min(total, (2**31 - 1) // _THREADS)
+                return _nf28_gemv_tg_kernel()(
+                    inputs=[
+                        x,
+                        weight,
+                        bias,
+                        mx.array([rows, self.out_features, self.in_features, total], dtype=mx.int32),
+                    ],
+                    output_shapes=[(rows, self.out_features)],
+                    output_dtypes=[mx.float32],
+                    grid=(groups * _THREADS, 1, 1),
+                    threadgroup=(_THREADS, 1, 1),
+                )[0]
             y = x @ weight.T
             if self.bias is not None:
                 y = y + self.bias
@@ -396,7 +529,6 @@ class MlxNF28Linear(nn.Module):
         bias = self.bias
         if bias is None:
             bias = mx.zeros((self.out_features,), dtype=mx.float32)
-        rows = int(x.shape[0])
         out = _nf28_gemv_kernel()(
             inputs=[x, weight, bias, mx.array([rows, self.out_features, self.in_features], dtype=mx.int32)],
             output_shapes=[(rows, self.out_features)],
@@ -446,6 +578,7 @@ class MlxNF57Linear(nn.Module):
         self.exp_base = int(exp_base)
         self.bias = bias
         self._limbs = None
+        self._limbs2 = None
         self._decoded64 = None
         self._bias64 = None
 
@@ -480,6 +613,13 @@ class MlxNF57Linear(nn.Module):
             self._limbs = _split3(weight)
         return self._limbs
 
+    def _weight_limbs2(self):
+        if self._limbs2 is None:
+            with mx.stream(mx.cpu):
+                weight = self.decode_bits().view(mx.float64)
+            self._limbs2 = _split2(weight)
+        return self._limbs2
+
     def _emulated(self, x, *, fast: bool = False):
         if x.dtype != mx.float64:
             raise TypeError(
@@ -488,20 +628,19 @@ class MlxNF57Linear(nn.Module):
             )
         with mx.stream(mx.cpu):
             x64 = x.astype(mx.float64)
-        x0, x1, x2 = _split3(x64)
-        w0, w1, w2 = self._weight_limbs()
         if self.bias is None:
             with mx.stream(mx.cpu):
                 bias = mx.zeros((self.out_features,), dtype=mx.float64)
         else:
             with mx.stream(mx.cpu):
                 bias = self.bias.astype(mx.float64)
-        b0, b1, b2 = _split3(bias)
 
         rows = int(x.shape[0])
         total = rows * self.out_features
         groups = min(total, (2**31 - 1) // _THREADS)
         if fast and not _tf32_enabled():
+            x0, x1, x2 = _split3(x64)
+            w0, w1, w2 = self._weight_limbs()
             with mx.stream(mx.gpu):
                 parts = [
                     x0 @ w0.T,
@@ -517,8 +656,11 @@ class MlxNF57Linear(nn.Module):
                 for part in parts[1:]:
                     acc = acc + part.astype(mx.float64)
                 return acc + bias
-        out_hi, out_lo = _nf57_gemv_tg_kernel()(
-            inputs=[x0, x1, x2, w0, w1, w2, b0, b1, b2,
+        x0, x1 = _split2(x64)
+        w0, w1 = self._weight_limbs2()
+        b0, b1 = _split2(bias)
+        out_hi, out_lo = _nf57_gemv_tg2_kernel()(
+            inputs=[x0, x1, w0, w1, b0, b1,
                     mx.array([rows, self.out_features, self.in_features, total], dtype=mx.int32)],
             output_shapes=[(rows, self.out_features), (rows, self.out_features)],
             output_dtypes=[mx.float32, mx.float32],
