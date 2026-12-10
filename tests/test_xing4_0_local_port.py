@@ -564,3 +564,18 @@ def test_no_native_mapping_and_public_actual_release_vocabulary_text_forward(tmp
     assert text.shape == (1, 4)
     assert isinstance(loaded.tokenizer.decode(text[0]), str)
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_unweighted_rms_norm_preserves_cast_gradients(dtype):
+    from gptqmodel.models.ports.xing4_0.modeling_xing4_0 import Xing4_0UnweightedRMSNorm
+
+    x = torch.linspace(-2, 3, steps=24, dtype=dtype).reshape(3, 8).requires_grad_()
+    scale = torch.arange(24, dtype=dtype).reshape_as(x)
+    norm = Xing4_0UnweightedRMSNorm()
+    expected = (x.float() * (x.float().square().mean(-1, keepdim=True) + norm.eps).rsqrt()).to(dtype)
+    actual = norm(x)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, x, scale)[0], torch.autograd.grad(expected, x, scale)[0], atol=0, rtol=0,
+    )
