@@ -2,12 +2,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """Safetensors input handling for the published JEV decision checkpoints."""
 
+import re
 from dataclasses import dataclass
 from math import isfinite
 
 from .checkpoint import _FLOAT_TYPES
 from .checkpoint_metadata import checkpoint_config, source_file
 from .datashoal_limits import CheckpointIndex
+
+
+# This published PEFT target expression covers the dense Gemma 4 projections.
+_GEV_TARGETS = re.compile(r"model\.language_model\.layers\.\d+\.(self_attn\.(q|k|v|o)_proj|mlp\.(gate|up|down)_proj)")
+
+
+def _adapter_match(targets):
+    if isinstance(targets, list) and targets and all(isinstance(key, str) and key for key in targets):
+        modules = frozenset(targets)
+        return lambda owner: owner.rsplit(".", 1)[-1] in modules
+    if targets == _GEV_TARGETS.pattern:
+        return lambda owner: _GEV_TARGETS.fullmatch(owner) is not None
+    raise ValueError("Unsupported JEV LoRA target modules")
 
 
 @dataclass(frozen=True)
@@ -54,14 +68,14 @@ def _merge_adapter(source, refs, subfolder):
     rank, alpha, targets = (config.get(key) for key in ("r", "lora_alpha", "target_modules"))
     if (
         type(rank) is not int or rank <= 0 or type(alpha) not in (int, float) or not isfinite(alpha) or alpha <= 0
-        or not isinstance(targets, list) or not targets or any(not isinstance(key, str) or not key for key in targets)
     ):
-        raise ValueError("Invalid JEV LoRA rank, scaling or target modules")
+        raise ValueError("Invalid JEV LoRA rank or scaling")
+    targeted = _adapter_match(targets)
     weights = CheckpointIndex([source_file(source, subfolder + "/adapter_model.safetensors")]).refs
     pairs = {}
     for name, base in refs.items():
         owner, _, leaf = name.rpartition(".")
-        if leaf != "weight" or owner.rsplit(".", 1)[-1] not in targets:
+        if leaf != "weight" or not targeted(owner):
             continue
         key = "base_model.model." + owner
         aname, bname = (f"{key}.lora_{factor}.weight" for factor in ("A", "B"))

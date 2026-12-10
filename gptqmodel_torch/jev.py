@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Native one-pass option scoring for Qwen3.5-backed JEV and D3 checkpoints."""
+"""Native one-pass option scoring for JEV, GEV and D3 checkpoints."""
 
 from dataclasses import dataclass
 
@@ -8,9 +8,11 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .dimensions import StandaloneConfigBoundary
 from .checkpoint import CheckpointIndexView
-from .jev_metadata import BACKBONES, JEV_ARCHITECTURE, QUESTION_TYPES, decision_settings
+from .dimensions import StandaloneConfigBoundary
+from .gemma4 import StandaloneGemma4Text
+from .gemma4_composite import StandaloneGemma4
+from .jev_metadata import JEV_ARCHITECTURE, QUESTION_TYPES, decision_settings
 from .qwen3_vl import StandaloneQwen35VL
 from .qwen_delta import GatedDeltaNet
 from .qwen_hybrid import StandaloneQwenHybrid
@@ -32,30 +34,49 @@ class _DecisionVL(StandaloneQwen35VL):
     text_class = _DecisionText
 
 
+class _DecisionGemmaText(StandaloneGemma4Text):
+    has_language_head = False
+
+    def project_logits(self, hidden):
+        return hidden
+
+
+class _DecisionGemma(StandaloneGemma4):
+    decoder_class = _DecisionGemmaText
+
+
+_DECISION_BACKBONES = {
+    "qwen3_5_text": (_DecisionText, "Qwen3_5ForCausalLM"),
+    "qwen3_5": (_DecisionVL, "Qwen3_5ForConditionalGeneration"),
+    "gemma4": (_DecisionGemma, "Gemma4ForConditionalGeneration"),
+}
+
+
 class StandaloneJev(nn.Module, metaclass=StandaloneConfigBoundary):
     def __init__(self, config):
         super().__init__()
         if config.get("architectures") not in (None, [], [JEV_ARCHITECTURE]):
             raise ValueError(f"Expected {JEV_ARCHITECTURE}")
         backbone = config.get("text_config")
-        if not isinstance(backbone, dict) or backbone.get("model_type") not in BACKBONES:
-            raise ValueError("Native JEV requires a Qwen3.5 text or vision backbone")
-        multimodal = backbone["model_type"] == "qwen3_5"
+        family = backbone.get("model_type") if isinstance(backbone, dict) else None
+        if not isinstance(family, str) or family not in _DECISION_BACKBONES:
+            raise ValueError("Native JEV requires a Qwen3.5 or Gemma 4 backbone")
+        multimodal = family != "qwen3_5_text"
         text = backbone.get("text_config") if multimodal else backbone
         width = text.get("hidden_size") if isinstance(text, dict) else None
         settings = decision_settings(config.get("decision_settings"), hidden_size=width)
-        backbone = {**backbone, "quantization_config": config.get("quantization_config"), "tie_word_embeddings": False}
-        if multimodal:
-            # The publisher's Qwen3_5Model is the conditional architecture without a vocabulary head.
-            backbone["architectures"] = ["Qwen3_5ForConditionalGeneration"]
-            self.backbone = _DecisionVL(backbone)
-            self.activation_dtype_key = "backbone.model.language_model.embed_tokens.weight"
-        else:
-            backbone["architectures"] = ["Qwen3_5ForCausalLM"]
-            self.backbone = _DecisionText(backbone)
-            self.activation_dtype_key = "backbone.model.embed_tokens.weight"
-        self.calibration_embedding_key = self.activation_dtype_key
-        self.calibration_decoder.causal_full_attention = settings["attention_mode"] == "causal"
+        causal = settings["attention_mode"] == "causal"
+        if family == "gemma4" and not causal:
+            raise ValueError("Native Gemma 4 decision checkpoints require causal text attention")
+        decoder, architecture = _DECISION_BACKBONES[family]
+        self.backbone = decoder({
+            **backbone, "quantization_config": config.get("quantization_config"),
+            "tie_word_embeddings": False, "architectures": [architecture],
+        })
+        if family != "gemma4":
+            self.calibration_decoder.causal_full_attention = causal
+        path = "model.language_model" if multimodal else "model"
+        self.activation_dtype_key = self.calibration_embedding_key = f"backbone.{path}.embed_tokens.weight"
         self.keep_in_fp32 = (
             "proj.weight", "proj.bias", "A_log",
             *(f"{name}.norm.weight" for name, module in self.named_modules() if isinstance(module, GatedDeltaNet)),
@@ -89,6 +110,15 @@ class StandaloneJev(nn.Module, metaclass=StandaloneConfigBoundary):
 
     def calibration_media(self, ids, **media):
         return self.backbone.calibration_media(ids, **media)
+
+    def initialize_runtime_buffers(self, device):
+        initialize = getattr(self.backbone, "initialize_runtime_buffers", None)
+        if initialize is not None:
+            initialize(device)
+
+    def allows_nonfinite_dense(self, name, value):
+        validate = getattr(self.backbone, "allows_nonfinite_dense", None)
+        return validate is not None and name.startswith("backbone.") and validate(name.removeprefix("backbone."), value)
 
     def get_input_embeddings(self):
         return self.backbone.get_input_embeddings()

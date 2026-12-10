@@ -934,7 +934,11 @@ def calibration_plan(model_type, *, config=None):
         return _Gemma4Plan(layers=layers, routed_path="", shared_path="mlp")
     if family == "jev":
         text = (config or {}).get("text_config")
-        if isinstance(text, dict) and text.get("model_type") == "qwen3_5":
+        backbone = text.get("model_type") if isinstance(text, dict) else None
+        if backbone == "gemma4":
+            plan = calibration_plan("gemma4", config=text)
+            return replace(plan, layers=f"backbone.{plan.layers}") if plan is not None else None
+        if backbone == "qwen3_5":
             return replace(
                 _CALIBRATION_PLANS["qwen3_5"], layers="backbone.model.language_model.layers",
                 extra_embeddings=("backbone.model.visual",),
