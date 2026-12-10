@@ -9,7 +9,7 @@ from .llama import StandaloneQwen3
 from .llava import _ImageTokenDecoder, _VisionAttention, _VisionLayer
 from .model_config import _positive_float, _positive_int
 from .nn import rotate_adjacent_pairs
-from .qwen2_vl import _segmented_vision_attention, _vision_grid_sizes
+from .qwen2_vl import _VisionPatchMerger, _segmented_vision_attention, _vision_grid_sizes
 
 
 class _MageAttention(_VisionAttention):
@@ -53,12 +53,7 @@ class _MageVision(nn.Module):
         self.layernorm_pre = nn.LayerNorm(width, eps=eps)
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(_MageVisionLayer(config) for _ in range(depth))
-        self.merger = nn.Module()
-        merged_width = width * self.merge**2
-        self.merger.ln_q = nn.LayerNorm(width, eps=eps)
-        self.merger.mlp = nn.Sequential(
-            nn.Linear(merged_width, merged_width), nn.GELU(), nn.Linear(merged_width, config["out_hidden_size"]),
-        )
+        self.merger = _VisionPatchMerger(nn.LayerNorm(width, eps=eps), width * self.merge**2, config["out_hidden_size"])
 
     def rotary_tables(self, positions):
         sections = [part * (self.head_dim // 32) for part in (4, 6, 6)]
@@ -97,8 +92,7 @@ class _MageVision(nn.Module):
         tables = self.rotary_tables(positions.to(device=tokens.device))
         for layer in self.encoder.layers:
             tokens = layer(tokens, (*tables, lengths))
-        normalized = self.merger.ln_q(tokens).reshape(-1, tokens.size(-1) * self.merge**2)
-        return self.merger.mlp(normalized), [t * h * w // self.merge**2 for t, h, w in sizes]
+        return self.merger(tokens), [t * h * w // self.merge**2 for t, h, w in sizes]
 
 
 class StandaloneMageVL(_ImageTokenDecoder):
