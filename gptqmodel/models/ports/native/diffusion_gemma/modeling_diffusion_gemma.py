@@ -16,7 +16,6 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.diffusion_gemma_config import self_conditioning_width
 
 from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attention_forward, rotate_half
 from ..gemma3n.modeling_gemma3n import Gemma3nRMSNorm
@@ -33,7 +32,7 @@ from ..gemma4_unified.modeling_gemma4_unified import (
     Gemma4UnifiedTextRotaryEmbedding,
     _multimodal_masks,
 )
-from .configuration_diffusion_gemma import DiffusionGemmaConfig, DiffusionGemmaTextConfig
+from .configuration_diffusion_gemma import DiffusionGemmaConfig, DiffusionGemmaTextConfig, self_conditioning_size
 from .generation_diffusion_gemma import DiffusionGemmaGenerationConfig, DiffusionGemmaGenerationMixin
 
 
@@ -283,9 +282,7 @@ class DiffusionGemmaSelfConditioning(nn.Module):
         super().__init__()
         text = config.text_config
         size = text.hidden_size
-        inner = self_conditioning_width(
-            getattr(config, "self_conditioning_intermediate_size", None), text.to_dict()["intermediate_size"],
-        )
+        inner = self_conditioning_size(config)
         self.pre_norm = Gemma3nRMSNorm(size, text.rms_norm_eps)
         self.post_norm = Gemma3nRMSNorm(size, text.rms_norm_eps, False)
         self.gate_proj = nn.Linear(size, inner, bias=False)

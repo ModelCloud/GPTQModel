@@ -2,13 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Flat LLaVA-Qwen2 checkpoints with expanded visual prompts and physical KV positions."""
 
-from dataclasses import dataclass
-
 import torch
 from torch import nn
 
 from ..llama import StandaloneQwen2
-from ..llava import _ClipVision, _ModalPrefill, _ModalRequest
+from ..llava import _ClipVision, _ExpandedPromptPrefill
 from ..llava_config import llava_vision_config
 from ..visual_tokens import LLAVA_IMAGE_TOKEN_INDEX
 from .config import multimodal_config
@@ -42,35 +40,17 @@ class _ClipTower(nn.Module):
         return multiscale_features(self, images, self.encode) if self.scales else self.encode(images)
 
 
-@dataclass
-class _ImageRequest(_ModalRequest):
-    extra_tokens: int = 0
-
-
-class _ExpandedPrefill(_ModalPrefill):
-    context_class = _ImageRequest
-
+class _ExpandedPrefill(_ExpandedPromptPrefill):
     def valid_prompt_token(self, token, vocab_size):
         return token == LLAVA_IMAGE_TOKEN_INDEX
 
-    def decode_step(self, input_ids, cache, context, values):
+    def expand_inputs(self, input_ids, attention_mask, values):
         embeds = None
         if values.get("images") is not None:
-            _, _, context.attention_mask, _, embeds, _ = self.model.prepare_inputs_labels_for_multimodal(
-                input_ids, None, context.attention_mask, None, None, values["images"], values.get("image_sizes")
+            _, _, attention_mask, _, embeds, _ = self.model.prepare_inputs_labels_for_multimodal(
+                input_ids, None, attention_mask, None, None, values["images"], values.get("image_sizes")
             )
-            context.extra_tokens = embeds.size(1) - input_ids.size(1)
-        length = embeds.size(1) if embeds is not None else input_ids.size(1)
-        if context.extra_tokens:
-            cache = cache.for_expanded_prompt(context.extra_tokens, length)
-        return self.model(
-            None if embeds is not None else input_ids,
-            inputs_embeds=embeds,
-            cache=cache,
-            use_cache=True,
-            attention_mask=context.attention_mask,
-            position_ids=self.position_ids(context.attention_mask, length),
-        ).logits[:, -1]
+        return embeds, attention_mask
 
 
 class StandaloneLlavaQwen2(LlavaMultimodalMixin, StandaloneQwen2):

@@ -94,9 +94,19 @@ def rotate_adjacent_pairs(x):
     return torch.stack((-x[..., 1::2], x[..., ::2]), dim=-1).flatten(-2)
 
 
+def rotate_at_midpoint(x):
+    midpoint = x.shape[-1] // 2
+    return torch.cat((-x[..., midpoint:], x[..., :midpoint]), dim=-1)
+
+
 def rotate_half(x):
     left, right = x.chunk(2, dim=-1)
     return torch.cat((-right, left), dim=-1)
+
+
+def apply_midpoint_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
+    cos, sin = cos.unsqueeze(unsqueeze_dim), sin.unsqueeze(unsqueeze_dim)
+    return q * cos + rotate_at_midpoint(q) * sin, k * cos + rotate_at_midpoint(k) * sin
 
 
 def apply_rotary(x, cos, sin):

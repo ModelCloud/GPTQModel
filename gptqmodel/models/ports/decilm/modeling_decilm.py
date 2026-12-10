@@ -30,16 +30,12 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_gqa
+from gptqmodel_torch.attention import eager_gqa_forward as eager_attention_forward
 from gptqmodel_torch.deci_sink import nas_attention_mask, rerotate
+from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
 from .configuration_decilm import DeciLMConfig
-
-
-def rotate_half(x):
-    a, b = x.chunk(2, dim=-1)
-    return torch.cat((-b, a), dim=-1)
 
 
 def project(linear, x, tp, output_split=False):
@@ -217,10 +213,6 @@ class _PagedDeciLMCache:
     def publish(self):
         for request, name, layer in self.sinks:
             request.model_state[name] = layer
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
 class DeciLMRMSNorm(nn.Module):

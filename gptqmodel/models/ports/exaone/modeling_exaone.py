@@ -11,7 +11,6 @@ from functools import wraps
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers import GenerationMixin, PreTrainedModel
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer, StaticLayer
 from transformers.masking_utils import create_causal_mask
@@ -25,6 +24,9 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import expand_grouped_kv as expand_grouped_kv
+from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
 from .configuration_exaone import ExaoneConfig
@@ -84,34 +86,13 @@ class ExaoneRMSNorm(nn.Module):
         return self.weight * (hidden_states * torch.rsqrt(variance + self.eps)).to(dtype)
 
 
-def rotate_half(x):
-    left, right = x.chunk(2, dim=-1)
-    return torch.cat((-right, left), dim=-1)
-
-
 def apply_rotary_pos_emb(q, k, cos, sin):
     cos, sin = cos.unsqueeze(1), sin.unsqueeze(1)
     return q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
 
 
 def repeat_kv(hidden_states, repeats):
-    batch, heads, length, dim = hidden_states.shape
-    if repeats == 1:
-        return hidden_states
-    return hidden_states[:, :, None].expand(batch, heads, repeats, length, dim).reshape(
-        batch, heads * repeats, length, dim,
-    )
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
-    weights = torch.matmul(query, key.transpose(2, 3)) * scaling
-    if attention_mask is not None:
-        weights = weights + attention_mask
-    weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = F.dropout(weights, p=dropout, training=module.training)
-    return torch.matmul(weights, value).transpose(1, 2).contiguous(), weights
+    return expand_grouped_kv(hidden_states, repeats)
 
 
 class ExaoneRotaryEmbedding(nn.Module):

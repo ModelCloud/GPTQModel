@@ -23,6 +23,13 @@ def repeat_kv(hidden_states, n_rep):
     return hidden_states.repeat_interleave(n_rep, dim=1)
 
 
+def expand_grouped_kv(hidden_states, n_rep):
+    if n_rep == 1:
+        return hidden_states
+    groups = hidden_states.unsqueeze(2).expand(-1, -1, n_rep, -1, -1)
+    return groups.flatten(1, 2)
+
+
 def expand_single_head_kv(hidden_states, n_rep):
     if n_rep == 1:
         return hidden_states
@@ -34,16 +41,28 @@ def expand_single_head_kv(hidden_states, n_rep):
 def qwen_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     key = expand_single_head_kv(key, module.num_key_value_groups)
     value = expand_single_head_kv(value, module.num_key_value_groups)
-    return _eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+    return eager_attention(module, query, key, value, attention_mask, scaling, dropout)
 
 
 def eager_grouped_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     key = repeat_kv(key, module.num_key_value_groups)
     value = repeat_kv(value, module.num_key_value_groups)
-    return _eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+    return eager_attention(module, query, key, value, attention_mask, scaling, dropout)
 
 
-def _eager_attention(module, query, key, value, attention_mask, scaling, dropout):
+def expanded_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    key = expand_grouped_kv(key, module.num_key_value_groups)
+    value = expand_grouped_kv(value, module.num_key_value_groups)
+    return eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+
+
+def sliced_mask_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    if attention_mask is not None:
+        attention_mask = attention_mask[:, :, :, :key.size(-2)]
+    return expanded_eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+
+
+def eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     scores = (query @ key.transpose(-2, -1)) * scaling
     if attention_mask is not None:
         scores = scores + attention_mask
@@ -142,6 +161,10 @@ def eager_gqa(
         share = (evidence - sinks.view(1, -1, 1, 1)).sigmoid().to(result.dtype)
         result = torch.where(evidence.isneginf(), 0, result * share)
     return result.transpose(1, 2).contiguous(), weights
+
+
+def eager_gqa_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
 _ATTENTION_SCORE_ELEMENTS = 4 * 1024**2

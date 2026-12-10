@@ -18,6 +18,17 @@ from transformers.cache_utils import DynamicCache
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 
+from gptqmodel_torch.openvla_ops import (
+    PrismaticProjector,
+    action_bounds,
+    action_prompt,
+    action_stats,
+    cached_visual_mask,
+    expand_visual_prompt,
+    insert_visual_tokens,
+    unnormalize_action,
+)
+
 from ....utils.dependency import require_timm_version
 from ...dispatch import is_dispatch_cache
 from .configuration_prismatic import OpenVLAConfig, PrismaticConfig
@@ -69,22 +80,6 @@ class PrismaticVisionBackbone(nn.Module):
         first, second = pixel_values.split(3, dim=1)
         return torch.cat((self._patches(self.featurizer, first),
                           self._patches(self.fused_featurizer, second)), dim=-1)
-
-
-class PrismaticProjector(nn.Module):
-    def __init__(self, fused, vision_dim, llm_dim):
-        super().__init__()
-        self.use_fused_vision_backbone = fused
-        self.fc1 = nn.Linear(vision_dim, 4 * vision_dim if fused else llm_dim, bias=True)
-        self.fc2 = nn.Linear(4 * vision_dim if fused else llm_dim, llm_dim, bias=True)
-        self.act_fn1 = nn.GELU()
-        if fused:
-            self.fc3 = nn.Linear(llm_dim, llm_dim, bias=True)
-            self.act_fn2 = nn.GELU()
-
-    def forward(self, patches):
-        hidden = self.fc2(self.act_fn1(self.fc1(patches)))
-        return self.fc3(self.act_fn2(hidden)) if self.use_fused_vision_backbone else hidden
 
 
 @dataclass
@@ -160,41 +155,19 @@ class PrismaticForConditionalGeneration(PreTrainedModel, GenerationMixin):
         self.vocab_size = embedding.num_embeddings
         return embedding
 
-    @staticmethod
-    def _insert(values, patches):
-        return torch.cat((values[:, :1], patches, values[:, 1:]), dim=1)
-
     def _multimodal_inputs(self, input_ids, inputs_embeds, pixel_values, attention_mask, labels, position_ids):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("OpenVLA requires exactly one of input_ids and inputs_embeds")
         embeddings = self.get_input_embeddings()(input_ids) if inputs_embeds is None else inputs_embeds
         features = self.projector(self.vision_backbone(pixel_values))
-        if embeddings.shape[0] != features.shape[0]:
-            raise ValueError("OpenVLA requires the same number of images and text rows")
-        if attention_mask is not None:
-            if attention_mask.shape != embeddings.shape[:2]:
-                raise ValueError("OpenVLA prefill attention mask must match the text tokens")
-            attention_mask = self._insert(attention_mask, attention_mask.new_ones(features.shape[:2]))
+        embeddings, attention_mask, position_ids = expand_visual_prompt(
+            embeddings, features, attention_mask, position_ids,
+        )
         if labels is not None:
-            labels = self._insert(labels, labels.new_full(features.shape[:2], -100))
-        if position_ids is not None:
-            patches = position_ids[:, :1] + torch.arange(1, features.shape[1] + 1, device=position_ids.device)
-            position_ids = torch.cat((position_ids[:, :1], patches, position_ids[:, 1:] + features.shape[1]), 1)
-        return self._insert(embeddings, features), attention_mask, labels, position_ids, features
+            labels = insert_visual_tokens(labels, labels.new_full(features.shape[:2], -100))
+        return embeddings, attention_mask, labels, position_ids, features
 
-    @staticmethod
-    def _cached_mask(attention_mask, past_key_values, length):
-        if attention_mask is None:
-            return None
-        expected = past_key_values.get_seq_length() + length
-        if attention_mask.shape[1] == expected:
-            return attention_mask
-        patches = getattr(past_key_values, "prismatic_patch_count", 0)
-        if patches and attention_mask.shape[1] + patches == expected:
-            return PrismaticForConditionalGeneration._insert(
-                attention_mask, attention_mask.new_ones((attention_mask.shape[0], patches)),
-            )
-        raise ValueError("OpenVLA cached attention mask does not match the cached sequence")
+    _cached_mask = staticmethod(cached_visual_mask)
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, pixel_values=None, labels=None,
@@ -272,46 +245,23 @@ class OpenVLAForActionPrediction(PrismaticForConditionalGeneration):
         self.bin_centers = (self.bins[:-1] + self.bins[1:]) / 2
         self.vocab_size = config.text_config.vocab_size - config.pad_to_multiple_of
 
-    def _check_unnorm_key(self, unnorm_key):
-        if not self.norm_stats:
-            raise ValueError("OpenVLA checkpoint has no action normalization statistics")
-        if unnorm_key is None:
-            if len(self.norm_stats) != 1:
-                raise ValueError(f"Choose an unnorm_key from {list(self.norm_stats)}")
-            unnorm_key = next(iter(self.norm_stats))
-        if unnorm_key not in self.norm_stats:
-            raise ValueError(f"Unknown unnorm_key {unnorm_key!r}; choose from {list(self.norm_stats)}")
-        return unnorm_key
-
     def get_action_stats(self, unnorm_key=None):
-        return self.norm_stats[self._check_unnorm_key(unnorm_key)]["action"]
+        return action_stats(self.norm_stats, unnorm_key)
 
     def get_action_dim(self, unnorm_key=None):
         return len(self.get_action_stats(unnorm_key)["q01"])
 
     @torch.no_grad()
     def predict_action(self, input_ids=None, unnorm_key=None, **kwargs):
-        if input_ids is None or input_ids.ndim != 2 or input_ids.shape[0] != 1 or input_ids.shape[1] == 0:
-            raise ValueError("OpenVLA predict_action requires one nonempty token row")
-        stats = self.get_action_stats(unnorm_key)
-        low, high = np.asarray(stats["q01"]), np.asarray(stats["q99"])
-        mask = np.asarray(stats.get("mask", np.ones_like(low, dtype=bool)), dtype=bool)
-        if low.ndim != 1 or not low.size or high.shape != low.shape or mask.shape != low.shape:
-            raise ValueError("OpenVLA action normalization statistics have incompatible shapes")
-        if not np.isfinite(low).all() or not np.isfinite(high).all() or np.any(high < low):
-            raise ValueError("OpenVLA action normalization statistics must be finite and ordered")
-        if self.config.text_config.vocab_size <= 29871:
-            raise ValueError("OpenVLA action prompts require Llama's empty token 29871")
-        if input_ids[0, -1] != 29871:
-            input_ids = torch.cat((input_ids, input_ids.new_full((1, 1), 29871)), dim=1)
-            if kwargs.get("attention_mask") is not None:
-                old_mask = kwargs["attention_mask"]
-                kwargs["attention_mask"] = torch.cat((old_mask, old_mask.new_ones((1, 1))), dim=1)
-        generated = self.generate(input_ids, max_new_tokens=low.size, **kwargs)
-        if not torch.is_tensor(generated) or generated.shape[1] != input_ids.shape[1] + low.size:
+        vocab_size = self.config.text_config.vocab_size
+        mask = kwargs.pop("attention_mask", None)
+        input_ids, mask = action_prompt(input_ids, mask, vocab_size)
+        bounds = action_bounds(self.get_action_stats(unnorm_key))
+        count = bounds[0].numel()
+        generated = self.generate(input_ids, attention_mask=mask, max_new_tokens=count, **kwargs)
+        if not torch.is_tensor(generated) or generated.size(1) != input_ids.size(1) + count:
             raise ValueError("OpenVLA generation ended before producing a complete action")
-        tokens = generated[0, -low.size:].cpu().numpy()
-        vocab_size = self.config.text_config.vocab_size - self.config.pad_to_multiple_of
-        indices = np.clip(vocab_size - tokens - 1, 0, len(self.bin_centers) - 1)
-        normalized = self.bin_centers[indices]
-        return np.where(mask, (normalized + 1) * (high - low) / 2 + low, normalized)
+        return unnormalize_action(
+            generated[0, -count:], torch.from_numpy(self.bin_centers),
+            vocab_size - self.config.pad_to_multiple_of, bounds,
+        ).numpy()

@@ -3,34 +3,11 @@
 """Tensor operations shared by the fused and converted DBRX checkpoints."""
 
 import torch
-from torch.nn import functional as F
 
-from gptqmodel_torch.nn import apply_rotary
+from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
-
-
-def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
-    cosine = cos.unsqueeze(unsqueeze_dim)
-    sine = sin.unsqueeze(unsqueeze_dim)
-    return apply_rotary(q, cosine, sine), apply_rotary(k, cosine, sine)
-
-
-def repeat_kv(hidden_states, n_rep):
-    if n_rep == 1:
-        return hidden_states
-    groups = hidden_states.unsqueeze(2).expand(-1, -1, n_rep, -1, -1)
-    return groups.flatten(1, 2)
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    keys = repeat_kv(key, module.num_key_value_groups)
-    scores = (query @ keys.transpose(-2, -1)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = F.softmax(scores, dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = F.dropout(weights, dropout, training=module.training)
-    context = weights @ repeat_kv(value, module.num_key_value_groups)
-    return context.transpose(1, 2).contiguous(), weights
 
 
 def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_mask=None):
@@ -52,3 +29,6 @@ def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_m
 
     denominator = tokens if valid is None else valid.sum() * len(gate_logits)
     return (counts / denominator * (mass / denominator)).sum() * num_experts
+
+
+__all__ = ["apply_rotary_pos_emb", "eager_attention_forward", "load_balancing_loss_func", "repeat_kv", "rotate_half"]

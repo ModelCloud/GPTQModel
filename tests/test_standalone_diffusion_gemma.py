@@ -150,3 +150,58 @@ def test_prepared_images_match_native_bidirectional_encoding(release_layout, tmp
     torch.manual_seed(97)
     events = _drain(dispatcher, 1)
     assert [token for _, token, _ in events] == expected[0, 6:11].tolist()
+
+def test_radix_reuses_only_complete_text_pages(release_layout, tmp_path, monkeypatch):
+    source, _ = release_layout
+    packed = quantize_checkpoint(source, tmp_path / "gemm", group_size=16)
+    model = load_checkpoint(packed, dtype=torch.float32)
+    options = {"max_denoising_steps": 2}
+    dispatch = model.continuous_dispatch(page_size=2, max_prefix_pages=5, generation_kwargs=options)
+    control = model.continuous_dispatch(page_size=2, max_prefix_pages=0, generation_kwargs=options)
+    committed = []
+    encode = model.encode
+
+    def trace(ids, cache, **kwargs):
+        committed.append((cache.get_seq_length(), ids.size(1), ids.size(0)))
+        return encode(ids, cache, **kwargs)
+
+    monkeypatch.setattr(model, "encode", trace)
+    prompt = [4, 5, 6, 7, 8, 9, 10, 11]
+    prompts = [prompt, prompt[:-2] + [12, 13], [14, 15] + prompt[2:]]
+
+    def run(engine, rows, budget):
+        torch.manual_seed(77)
+        for i, row in enumerate(rows):
+            engine.submit(i, row, max_new_tokens=budget)
+        return _drain(engine, len(rows))
+
+    first = run(dispatch, [prompt], 1)
+    assert committed == [(0, 8, 1)]
+    assert len(dispatch._prefix) == 4
+    committed.clear()
+    assert run(dispatch, [prompt], 5) == run(control, [prompt], 5)
+    assert committed == [(8, 4, 1), (0, 8, 1), (8, 4, 1)]
+    committed.clear()
+    assert run(dispatch, prompts[:2], 3) == run(control, prompts[:2], 3)
+    assert committed == [(6, 2, 2), (0, 8, 2)]
+    committed.clear()
+    assert run(dispatch, prompts[2:], 1) == run(control, prompts[2:], 1)
+    assert committed == [(0, 8, 1), (0, 8, 1)]
+    assert len(first) == 1
+    assert len(dispatch._prefix) <= 5
+
+    ids = [4, 61, 60, 60, 62, 5]
+    run(dispatch, [ids], 1)
+    committed.clear()
+    media = {
+        "pixel_values": torch.linspace(0.0, 1.0, 24).reshape(1, 2, 12),
+        "image_position_ids": torch.tensor([[[0, 0], [1, 0]]]),
+        "mm_token_type_ids": torch.tensor([[0, 0, 1, 1, 0, 0]]),
+    }
+    for engine in (dispatch, control):
+        engine.submit("image", ids, max_new_tokens=1, processor_inputs=media)
+    torch.manual_seed(79)
+    actual = _drain(dispatch, 1)
+    torch.manual_seed(79)
+    assert actual == _drain(control, 1)
+    assert committed == [(0, 6, 1), (0, 6, 1)]

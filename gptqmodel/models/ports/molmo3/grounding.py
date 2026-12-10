@@ -9,29 +9,14 @@ from torch import nn
 from torch.nn import functional as F
 from transformers.generation import LogitsProcessor
 
+from gptqmodel_torch.molmo3_vision import angular_positions
+
 from ..native.qwen3.modeling_qwen3 import Qwen3RMSNorm, rotate_half
-
-
-def angular_positions(indices, width, theta):
-    inverse_frequency = theta ** (-torch.arange(0, width, 2, device=indices.device).float() / width)
-    return indices.float().unsqueeze(-1) * inverse_frequency
 
 
 def patch_grid(features):
     side = isqrt(features.shape[-2])
     return features.transpose(-1, -2).unflatten(-1, (side, side))
-
-
-class PatchPositions(nn.Module):
-    def __init__(self, config, feature_width):
-        super().__init__()
-        self.width, self.theta = config.patch_position_embedding_size, config.patch_rope_theta
-        self.proj = nn.Linear(3 * self.width, feature_width)
-
-    def forward(self, indices):
-        phase = angular_positions(indices.clamp_min(0), self.width, self.theta)
-        features = torch.stack((phase.sin(), phase.cos()), dim=-1).flatten(-3)
-        return self.proj(features.to(self.proj.weight.dtype))
 
 
 class SubpatchProjector(nn.Module):

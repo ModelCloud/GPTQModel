@@ -10,7 +10,7 @@ import torch
 from torch import nn
 
 from .checkpoint_metadata import checkpoint_config
-from .diffusion_dispatch import BlockDiffusionCache, DiffusionDispatch, gemma_encoder_masks
+from .diffusion_dispatch import DiffusionDispatch, _GemmaPagedHistory, gemma_encoder_masks
 from .diffusion_gemma_config import self_conditioning_width
 from .dispatch import ContinuousBatcher
 from .gemma import GemmaScaledRMSNorm, _GemmaEmbedding, _GemmaMLP
@@ -102,6 +102,8 @@ class _ReadEncoderKV:
         self.cache = cache
 
     def update(self, keys, values, layer_idx):
+        if preview := getattr(self.cache, "preview", None):
+            return preview(keys, values, layer_idx)
         layer = self.cache.layers[layer_idx]
         if layer.keys is None:
             return keys, values
@@ -290,7 +292,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
             raise TypeError(f"Unsupported DiffusionGemma options: {sorted(unexpected)}")
         return _settings(self.generation_options | overrides)
 
-    def _generate_canvases(self, ids, budget, options, page_size):
+    def _generate_canvases(self, ids, budget, options, page_size, prefix_index=None):
         options = dict(options)
         media = {k: options.pop(k) for k in _MEDIA_INPUTS if k in options}
         generation_config = options.pop("generation_config", None)
@@ -300,9 +302,12 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         rounded = ((budget + width - 1) // width) * width
         if not ids.numel() or length + rounded > self.max_positions:
             raise ValueError("DiffusionGemma prompt and canvases exceed max_position_embeddings")
-        cache = BlockDiffusionCache(self.text_config, length + budget, page_size)
-        for _ in range(0, budget, width):
-            self.encode(ids, cache, **media)
+        if any(value is not None for value in media.values()):
+            prefix_index = None
+        pager = _GemmaPagedHistory(self.text_config, ids, page_size, prefix_index)
+        cache = pager.cache
+        for start in range(0, budget, width):
+            pager.commit(self, ids, media, prompt=start == 0)
             media.clear()
             yield None
             draft = torch.randint(vocab, (ids.size(0), width), device=device)
@@ -361,10 +366,13 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
                 break
         return torch.cat(result, dim=1)
 
-    def continuous_dispatch(self, *, max_batch_size=8, page_size=16, generation_kwargs=None):
+    def continuous_dispatch(self, *, max_batch_size=8, page_size=16, max_prefix_pages=256, generation_kwargs=None):
         if self.training or self.device.type not in {"cpu", "cuda"}:
             raise ValueError("DiffusionGemma dispatch requires an evaluation-mode CPU or CUDA model")
-        return DiffusionDispatch(self, max_batch_size=max_batch_size, page_size=page_size, generation_kwargs=generation_kwargs)
+        return DiffusionDispatch(
+            self, max_batch_size=max_batch_size, page_size=page_size, max_prefix_pages=max_prefix_pages,
+            generation_kwargs=generation_kwargs,
+        )
 
     def continuous_batcher(self, **kwargs):
         return ContinuousBatcher(self.continuous_dispatch(**kwargs))

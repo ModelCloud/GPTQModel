@@ -24,6 +24,9 @@ from transformers.utils.generic import (
 )
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.attention import eager_attention as eager_attention_forward
+from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
+
 from ..native.auto import AutoModel
 from ..native.siglip.modeling_siglip import SiglipMLP
 from .configuration_mage_vl import MageVLConfig, MageVLVisionConfig
@@ -338,16 +341,6 @@ class MageVLVisionPatchMerger(nn.Module):
         return x
 
 
-def rotate_half(x):
-    """
-    Interleaved rotation to match Source model's implementation.
-    (x1, x2, x3, x4) -> (-x2, x1, -x4, x3)
-    """
-    x_even = x[..., ::2]
-    x_odd = x[..., 1::2]
-    return torch.stack((-x_odd, x_even), dim=-1).flatten(-2)
-
-
 def get_norm_layer(config):
     if config.layer_norm_type == "rms_norm":
         return nn.RMSNorm(config.hidden_size, eps=config.layer_norm_eps)
@@ -372,27 +365,6 @@ def apply_rotary_pos_emb(q, k, freqs):
     q_embed = q_embed.to(orig_q_dtype)
     k_embed = k_embed.to(orig_k_dtype)
     return q_embed, k_embed
-
-
-def eager_attention_forward(
-    module: nn.Module,
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attention_mask: Optional[torch.Tensor],
-    scaling: float,
-    dropout: float = 0.0,
-    **kwargs,
-):
-    """Eager attention; query/key/value are expected as ``(B, H, L, D)``."""
-    attn_weights = torch.matmul(query, key.transpose(2, 3)) * scaling
-    if attention_mask is not None:
-        attn_weights = attn_weights + attention_mask
-    attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    attn_weights = nn.functional.dropout(attn_weights, p=dropout, training=module.training)
-    attn_output = torch.matmul(attn_weights, value)
-    attn_output = attn_output.transpose(1, 2).contiguous()  # (B, L, H, D)
-    return attn_output, attn_weights
 
 
 class MageVLVisionAttention(nn.Module):

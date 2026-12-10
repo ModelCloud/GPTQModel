@@ -37,6 +37,13 @@ def merge_deepstack(x, deepstack):
     return active, levels
 
 
+def add_deepstack(x, layer, visual_pos_masks, deepstack_visual_embeds):
+    if layer < len(deepstack_visual_embeds):
+        x = x.clone()
+        x[visual_pos_masks] += deepstack_visual_embeds[layer].to(x)
+    return x
+
+
 class Qwen3VLVisionPatchEmbed(nn.Module):
     def __init__(self, config):
         super().__init__()
@@ -71,3 +78,15 @@ class Qwen3VLVisionPatchMerger(nn.Module):
     def forward(self, x):
         x = self.norm(x.reshape(-1, self.norm.normalized_shape[0]))
         return self.linear_fc2(self.act_fn(self.linear_fc1(x.reshape(-1, self.linear_fc1.in_features))))
+
+
+class Qwen3OmniMoeVisionPatchMerger(nn.Module):
+    def __init__(self, config, post=False):
+        super().__init__()
+        merged = config.hidden_size * config.spatial_merge_size**2
+        self.ln_q = nn.LayerNorm(merged if post else config.hidden_size, eps=1e-6)
+        self.mlp = nn.Sequential(nn.Linear(merged, merged), nn.GELU(), nn.Linear(merged, config.out_hidden_size))
+
+    def forward(self, x):
+        x = self.ln_q(x.reshape(-1, self.ln_q.normalized_shape[0]))
+        return self.mlp(x.reshape(-1, self.mlp[0].in_features))

@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from .checkpoint import rename_checkpoint_prefixes
 from .llama import StandaloneQwen2, _RMSNorm
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
-from .nn import apply_rotary, select_multimodal_rotary
+from .nn import apply_rotary_prefix, select_multimodal_rotary
 from .qwen3_vl_ops import merge_deepstack
 from .qwen_config import qwen2_vl_config, qwen2_vl_headless_config
 
@@ -130,8 +130,8 @@ def _patch_coordinates(height, width, merge, device):
 
 def _merged_coordinates(ticks, height, width, merge):
     return torch.stack(torch.meshgrid(
-        ticks, torch.arange(height // merge, device=ticks.device),
-        torch.arange(width // merge, device=ticks.device), indexing="ij",
+        ticks, torch.arange(height // merge, device=ticks.device, dtype=ticks.dtype),
+        torch.arange(width // merge, device=ticks.device, dtype=ticks.dtype), indexing="ij",
     )).flatten(1)
 
 
@@ -152,7 +152,7 @@ def _segmented_vision_attention(q, k, v, lengths, *, enable_gqa=False):
 
 
 class _Attention(nn.Module):
-    def __init__(self, width, heads, kv_heads=None, *, qk_norm_eps=None, bias=True, split_qkv=False):
+    def __init__(self, width, heads, kv_heads=None, *, qk_norm_eps=None, bias=True, split_qkv=False, rotary_fp32=True):
         super().__init__()
         self.heads = heads
         self.kv_heads = heads if kv_heads is None else kv_heads
@@ -160,6 +160,7 @@ class _Attention(nn.Module):
             raise ValueError("Vision attention heads must divide evenly into key/value groups")
         self.head_dim = width // heads
         self.split_qkv = split_qkv
+        self.rotary_fp32 = rotary_fp32
         if split_qkv:
             self.q = nn.Linear(width, heads * self.head_dim, bias=bias)
             self.k = nn.Linear(width, self.kv_heads * self.head_dim, bias=bias)
@@ -177,7 +178,10 @@ class _Attention(nn.Module):
             q, k, v = self.qkv(x).reshape(x.size(0), -1, self.head_dim).split(
                 (self.heads, self.kv_heads, self.kv_heads), dim=1,
             )
-        q, k = (apply_rotary(z.float(), *tables).to(z.dtype) for z in (self.q_norm(q), self.k_norm(k)))
+        q, k = (
+            apply_rotary_prefix(z.float() if self.rotary_fp32 else z, *tables).to(z.dtype)
+            for z in (self.q_norm(q), self.k_norm(k))
+        )
         attended = _segmented_vision_attention(q, k, v, lengths, enable_gqa=self.heads != self.kv_heads)
         return self.proj(attended.reshape_as(x))
 
@@ -205,7 +209,7 @@ class _VisionMLP(nn.Module):
 class _Block(nn.Module):
     def __init__(
         self, config, width, gated, kv_heads=None, *, norm_eps=1e-6, qk_norm=False,
-        attention_bias=True, mlp_bias=True, split_qkv=False,
+        attention_bias=True, mlp_bias=True, split_qkv=False, rotary_fp32=True,
     ):
         super().__init__()
         norm = _RMSNorm if gated else nn.LayerNorm
@@ -213,7 +217,7 @@ class _Block(nn.Module):
         self.norm2 = norm(width, eps=norm_eps)
         self.attn = _Attention(
             width, config["num_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None,
-            bias=attention_bias, split_qkv=split_qkv,
+            bias=attention_bias, split_qkv=split_qkv, rotary_fp32=rotary_fp32,
         )
         self.mlp = _VisionMLP(config, width, gated, bias=mlp_bias)
 
@@ -325,6 +329,9 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
 
     def __init__(self, config):
         super().__init__()
+        self._build_modalities(config)
+
+    def _build_modalities(self, config):
         self.config = qwen2_vl_config(config, self.family, self.architecture)
         text = self.config["text_config"]
         vision = self.config["vision_config"]
@@ -451,9 +458,12 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
                 position_ids, delta = self._positions(
                     input_ids, mm_token_type_ids, attention_mask, image_grid_thw, video_grid_thw, second_per_grid_ts
                 )
-            elif (delta := _cached_media_delta(cache)) is not None:
+                if delta is not None and attention_mask is not None:
+                    # Translate the logical rotary delta to the physical cache offset once.
+                    delta = delta - (~attention_mask.bool()).sum(-1, keepdim=True)
+            elif (cached_delta := _cached_media_delta(cache)) is not None:
                 start = cache.get_seq_length()
-                position_ids = start + torch.arange(input_ids.size(1), device=x.device) + delta
+                position_ids = start + torch.arange(input_ids.size(1), device=x.device) + cached_delta
         layer_inputs = {**self._token_inputs(input_ids), **decoder_inputs}
         if deepstack:
             active, levels = merge_deepstack(x, deepstack)

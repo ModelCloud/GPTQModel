@@ -68,6 +68,7 @@ def _allow_empty_rows(allowed, available=True):
 
 class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
     activation_dtype_key = "model.decoder.embed_tokens.0.weight"
+    calibration_embedding_key = activation_dtype_key
     keep_in_fp32 = frozenset({_POSITION_KEY})
 
     def __init__(self, config, *, position_shape=None):
@@ -160,6 +161,24 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
         self, input_ids=None, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,
         cache=None, inputs_embeds=None, use_cache=False, logits_to_keep=0,
     ):
+        if cache is None and use_cache:
+            cache = _SelfCache(self.layer_windows)
+        past = 0 if cache is None else cache.get_seq_length()
+        hidden, mask, condition, cross_mask = self.prepare_decoder_inputs(
+            input_ids, inputs_embeds, attention_mask, encoder_hidden_states, encoder_attention_mask, past,
+        )
+        if cache is not None and condition is not None and not hasattr(cache, "cross_attention_cache"):
+            cache = _EncoderDecoderCache(cache, _CrossAttentionCache())
+        decoder = self.model.decoder
+        for layer in decoder.layers:
+            hidden = layer(hidden, None, mask, cache, source=condition, source_mask=cross_mask)
+        hidden = decoder.layer_norm(hidden)
+        tail = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
+        hidden = hidden[:, tail]
+        scores = torch.stack([head(hidden) for head in self.lm_heads], dim=1).flatten(0, 1)
+        return DecoderOutput(scores, cache)
+
+    def prepare_decoder_inputs(self, input_ids, inputs_embeds, attention_mask, condition, encoder_attention_mask, past):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply MusicGen codebook input_ids or inputs_embeds")
         decoder = self.model.decoder
@@ -167,13 +186,9 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
         if inputs_embeds is None:
             codes = input_ids.reshape(-1, books, input_ids.size(-1))
             inputs_embeds = sum(embedding(codes[:, i]) for i, embedding in enumerate(decoder.embed_tokens))
-        if cache is None and use_cache:
-            cache = _SelfCache(self.layer_windows)
-        past = 0 if cache is None else cache.get_seq_length()
         hidden = inputs_embeds
         if attention_mask is not None and attention_mask.size(0) != hidden.size(0):
             attention_mask = attention_mask.reshape(hidden.size(0), books, -1)[:, 0]
-        condition = encoder_hidden_states
         if condition is not None and self.melody:
             hidden = torch.cat((condition, hidden), dim=1)
             if attention_mask is not None or encoder_attention_mask is not None:
@@ -181,8 +196,6 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
                 steps = hidden.new_ones(inputs_embeds.shape[:2]) if attention_mask is None else attention_mask
                 attention_mask = torch.cat((prefix, steps), dim=-1)
             condition = None
-        if cache is not None and condition is not None and not hasattr(cache, "cross_attention_cache"):
-            cache = _EncoderDecoderCache(cache, _CrossAttentionCache())
         mask, cross_mask = self._attention_masks(
             hidden, past, attention_mask, encoder_attention_mask if condition is not None else None,
         )
@@ -192,14 +205,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module):
             positional = positions.weights[past:end].to(hidden.dtype)
         else:
             positional = musicgen_positions(hidden, past)
-        hidden = hidden + positional
-        for layer in decoder.layers:
-            hidden = layer(hidden, None, mask, cache, source=condition, source_mask=cross_mask)
-        hidden = decoder.layer_norm(hidden)
-        tail = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-        hidden = hidden[:, tail]
-        scores = torch.stack([head(hidden) for head in self.lm_heads], dim=1).flatten(0, 1)
-        return DecoderOutput(scores, cache)
+        return hidden + positional, mask, condition, cross_mask
 
     def continuous_dispatch(self, **options):
         return MusicgenDispatch(self, **options)

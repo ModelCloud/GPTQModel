@@ -38,6 +38,7 @@ _OVIS26_FINAL_VISION_NORM = frozenset(
     "visual_tokenizer.vit.vision_model.post_layernorm." + name for name in ("weight", "bias")
 )
 _BRUMBY_RELEASE_VOCAB_SHAPE = (151936, 5120)
+_MOLMO3_RELEASE_VOCAB_SHAPES = ((152064, 2560), (152064, 4096))
 _AUXILIARY = (
     "generation_config.json",
     "preprocessor_config.json",
@@ -66,15 +67,18 @@ _AUXILIARY = (
 def _release_weight_budget(index, model_type):
     # Allow the exact vocabulary matrices published above the normal per-weight copy limit.
     if model_type == "minimax":
-        names, shape = (_EMBEDDING,), _MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE
+        names, shapes = (_EMBEDDING,), (_MINIMAX_TEXT01_RELEASE_EMBEDDING_SHAPE,)
     elif model_type == "brumby":
-        names, shape = (_EMBEDDING, _HEAD), _BRUMBY_RELEASE_VOCAB_SHAPE
+        names, shapes = (_EMBEDDING, _HEAD), (_BRUMBY_RELEASE_VOCAB_SHAPE,)
+    elif model_type == "molmo3":
+        names = ("model.language_model.embed_tokens.weight", _HEAD)
+        shapes = _MOLMO3_RELEASE_VOCAB_SHAPES
     else:
         return index
     for name in names:
         ref = index.refs.get(name)
         if (
-            ref is not None and ref.shape == shape and ref.dtype == torch.float32
+            ref is not None and ref.shape in shapes and ref.dtype == torch.float32
             and ref.wire.nbytes > ref.limits.max_materialized_bytes
         ):
             limits = replace(ref.limits, max_materialized_bytes=ref.wire.nbytes)
@@ -466,10 +470,14 @@ def quantize_moshi_temporal_checkpoint(
     )
 
 
-def quantize_musicgen_decoder_checkpoint(source, destination, *, group_size=128, checkpoint_format="gemm"):
+def quantize_musicgen_decoder_checkpoint(
+    source, destination, *, group_size=128, checkpoint_format="gemm",
+    calibration_data=None, damp_percent=0.01, desc_act=False,
+):
     """Extract and pack the codebook decoder from a MusicGen or MusicGen Melody checkpoint."""
     return _quantize_checkpoint(
         source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family="musicgen",
+        calibration_data=calibration_data, damp_percent=damp_percent, desc_act=desc_act,
     )
 
 
@@ -628,8 +636,10 @@ def _quantize_checkpoint(
     with torch.device("meta"):
         model = cls(config) if construct is None else construct(config, index)
     shapes, projections = _source_shapes(model)
-    if calibrated and plan.projection_keys(model) != projections:
-        raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
+    if calibrated:
+        quant["true_sequential"] = plan.is_sequential(model)
+        if plan.projection_keys(model) != projections:
+            raise ValueError("Calibration groups do not cover the checkpoint's packed projections")
     if index is None:
         index = _checkpoint_index(
             source, unindexed_fp8_scales=fp8_block is not None and config.get("model_type") == "longcat_flash",
