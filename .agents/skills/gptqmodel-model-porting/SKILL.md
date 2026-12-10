@@ -78,15 +78,21 @@ Read the [repository modeling vocabulary](../../../MODELING_VOCABULARY.md)
 before adding or editing a model in either runtime. Use the same module,
 config field, tensor, and operation names as existing consumers with the same
 semantics. For split attention projections and operands, use `q`, `k`, and
-`v`. Reuse the corresponding shared operation when its contract fits.
+`v`. Register the canonical leaf as the actual module attribute and parameter
+path. Do not keep a checkpoint spelling as a runtime alias. Reuse the
+corresponding shared operation when its contract fits.
 
 Register projections under the canonical module names and use those names
 for newly exported tensors. Resolve legacy tensor paths, config defaults,
 and optional layouts at ingress. Populate `node_name` and `node_path`
 during assembly and keep them when replacing modules. Preserve required
-framework signatures. When a concept needs a new term, amend the vocabulary
-in the same PR and define its role and any relevant shape or unit. Review the
-changed modeling code against the vocabulary before publishing.
+framework signatures at the wrapper boundary. Modeling code reads explicit
+normalized fields and must not probe alternate config keys or optional module
+attributes with `getattr`, `hasattr`, or `config.get`. Put every external
+spelling and layout in a config or checkpoint adapter. When a concept needs a
+new term, amend the vocabulary in the same PR and define its role and any
+relevant shape or unit. Review the changed modeling code against the
+vocabulary before publishing.
 
 ## Procedure
 

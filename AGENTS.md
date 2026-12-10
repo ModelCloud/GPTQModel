@@ -33,9 +33,12 @@ field, tensor, and operation names in new code and in existing modeling code
 you change. Split query, key, and value projections use `q`, `k`, and `v`
 as their registered module names. Write canonical tensor paths in new
 exports. Attach canonical names and root-relative node paths during model
-assembly and retain them during replacement. Resolve legacy tensor paths
-during loading and preserve required framework signatures. If the vocabulary
-lacks a concept, amend it in the same PR.
+assembly and retain them during replacement. Config and checkpoint boundaries
+own legacy key, tensor-path, and layout translation. Modeling consumes the
+normalized config and canonical module tree with direct field access. Do not
+add `getattr`, `hasattr`, alternate-key, or checkpoint-alias branches to a
+modeling path. Preserve required framework signatures at the wrapper boundary.
+If the vocabulary lacks a concept, amend it in the same PR.
 Apply the [model-porting skill](.agents/skills/gptqmodel-model-porting/SKILL.md)
 when changing modeling in either runtime.
 
