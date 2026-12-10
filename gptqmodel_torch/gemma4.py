@@ -117,7 +117,7 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         nn.Module.__init__(self)
         cfg = gemma4_decoder_config(
             config, self.family, self.architecture,
-            final_full_attention=self.final_full_attention, uses_per_layer_inputs=self.uses_per_layer_inputs,
+            final_full_attention=self.final_full_attention,
         )
         schedule = cfg["layer_types"]
         layers, self.rotary_widths = gemma4_layer_configs(cfg)
@@ -131,10 +131,10 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         group = packed_group_size(cfg)
         self.model = nn.Module()
         self.model.embed_tokens = _GemmaEmbedding(cfg["vocab"], width)
-        self.ple_width = cfg["hidden_size_per_layer_input"]
+        self.ple_width = cfg["ple"].embed_dim if self.uses_per_layer_inputs else 0
         if self.ple_width:
             self.model.embed_tokens_per_layer = nn.Embedding(
-                cfg["vocab_size_per_layer_input"], cfg["layers_hidden"] * self.ple_width
+                cfg["ple"].vocab, cfg["layers_hidden"] * self.ple_width
             )
             self.model.per_layer_model_projection = nn.Linear(width, cfg["layers_hidden"] * self.ple_width, bias=False)
             self.model.per_layer_projection_norm = _Norm(self.ple_width, eps)

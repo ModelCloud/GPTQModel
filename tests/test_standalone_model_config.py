@@ -213,7 +213,7 @@ def test_gemma4_schedule_and_rotary_defaults_round_trip_without_mutation():
         "model_type": "gemma4_text", "num_hidden_layers": 2, "layer_types": ["sliding_attention"] * 2,
         "rope_parameters": {"sliding_attention": {"rope_theta": 10000}, "full_attention": {"rope_theta": 500000}},
     }
-    options = {"final_full_attention": True, "uses_per_layer_inputs": True}
+    options = {"final_full_attention": True}
     cfg = gemma4_decoder_config(source, "gemma4_text", "Gemma4ForCausalLM", **options)
     assert cfg["layer_types"] == ["sliding_attention", "full_attention"]
     assert cfg["rope_parameters"]["full_attention"]["partial_rotary_factor"] == 1

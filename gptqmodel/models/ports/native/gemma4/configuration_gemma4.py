@@ -21,7 +21,10 @@ from transformers.configuration_utils import SubConfigSpec
 from transformers.utils import auto_docstring, logging
 from transformers.utils.type_validators import interval
 
+from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 
 
 logger = logging.get_logger(__name__)
@@ -87,7 +90,7 @@ class Gemma4AudioConfig(ModelingConfig):
 
 @auto_docstring(checkpoint="google/gemma-4-e2b-it")
 @strict
-class Gemma4TextConfig(ModelingConfig):
+class Gemma4TextConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     use_bidirectional_attention (`str`, *optional*):
         Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
@@ -120,6 +123,8 @@ class Gemma4TextConfig(ModelingConfig):
         Only used when `enable_moe_block=True`.
     """
 
+    PleConfig = GemmaPleConfig
+    config_groups = {"ple": GemmaPleConfig}
     model_type = "gemma4_text"
     base_model_tp_plan = {
         "layers.*.self_attn.q_proj": "colwise",

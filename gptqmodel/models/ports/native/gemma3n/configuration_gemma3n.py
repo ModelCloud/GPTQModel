@@ -18,17 +18,18 @@ from collections.abc import Sequence
 from typing import Any
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.utils import auto_docstring
 
 from gptqmodel.utils.dependency import require_timm_version
+from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
 
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 
 
 @auto_docstring(checkpoint="google/gemma-3n-E4B")
 @strict
-class Gemma3nTextConfig(ModelingConfig):
+class Gemma3nTextConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     vocab_size_per_layer_input (`int`, *optional*, defaults to 262144):
         Vocabulary size of the per-layer text embeddings that augment the standard embeddings.
@@ -68,6 +69,8 @@ class Gemma3nTextConfig(ModelingConfig):
     ```
     """
 
+    PleConfig = GemmaPleConfig
+    config_groups = {"ple": GemmaPleConfig}
     model_type = "gemma3n_text"
     base_model_tp_plan = {
         "layers.*.self_attn.q_proj": "colwise",
