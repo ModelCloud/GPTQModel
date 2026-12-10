@@ -91,6 +91,8 @@ def test_molmo3_read_original_gqa_and_gated_mlp_weights(tmp_path):
         "model.vision_tower.layers.0.self_attn.k_proj.weight": "model.vit.transformer.resblocks.0.attention.wk.weight",
         "model.multi_modal_projector.positional_embeddings.bias": "model.connector.positional_embeddings.bias",
         "model.language_model.layers.0.input_layernorm.weight": "model.transformer.blocks.0.attn_norm.weight",
+        "model.language_model.layers.0.self_attn.q_norm.weight": "model.transformer.blocks.0.q_norm.weight",
+        "model.grounding.image_encoder.subpatch_conv.proj.weight": "model.subpatch_conv.proj.weight",
     }
     for current, original in names.items():
         state[original] = state.pop(current)

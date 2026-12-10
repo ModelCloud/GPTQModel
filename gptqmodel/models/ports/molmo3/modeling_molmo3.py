@@ -10,14 +10,14 @@ from transformers.generation import GenerationMixin, LogitsProcessorList
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
 from transformers.utils import ModelOutput
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.molmo3_vision import PatchPositions, vision_blocks
 
-from ..native.auto import NativePreTrainedModel
 from ..native.llama.modeling_llama import eager_attention_forward
 from ..native.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3RMSNorm, Qwen3RotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipMLP
@@ -28,7 +28,6 @@ from .grounding import (
     GroundingState,
     GroundingTokenProcessor,
     MolmoGrounding,
-    PatchPositions,
     SubpatchProjector,
     collect_grounding,
     decode_mask,
@@ -36,7 +35,9 @@ from .grounding import (
 )
 
 
-class Molmo3PreTrainedModel(NativePreTrainedModel):
+class Molmo3PreTrainedModel(PreTrainedModel):
+    # This port provides its own renames and fused projection conversions.
+    # Native Transformers rules would rename the same weights a second time.
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _supports_sdpa = True
@@ -206,12 +207,6 @@ class MolmoModelOutput(BaseModelOutputWithPast):
     image_outputs: MolmoImageFeatures | None = None
     grounding_ids: torch.Tensor | None = None
     grounding_queries: tuple | None = None
-
-
-def vision_blocks(types):
-    previous = nn.functional.pad(types[:, :-1], (1, 0))
-    begins = (types != 0) & ((previous == 0) | ((types == 2) & (previous != 2)))
-    return begins.long().cumsum(-1).masked_fill(types == 0, -1)
 
 
 class Molmo3Model(Molmo3PreTrainedModel):

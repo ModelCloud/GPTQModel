@@ -3,3 +3,6 @@ AllenAI Molmo3 release configurations and tensor inventories:
 allenai/Molmo3-4B 59552be9728184f8ed4a852100119619032ee864
 allenai/Molmo3-8B c142d44cd6a01715a847701b4e6c6c40a5476590
 Hugging Face Transformers c7dbc44b01662fbf53f9e39bd0ab1902f3e4a20c, src/transformers/models/molmo3 and molmo2.
+Standalone checkpoint inventory verified against the pinned public revisions:
+allenai/Molmo3-4B 652d8f8166420a34bab1cde0a841290eb1c43f4d
+allenai/Molmo3-8B b00d957bc9516a4483c7ee83d63718c25a53c108

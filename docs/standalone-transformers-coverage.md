@@ -812,6 +812,35 @@ flowchart TD
 
 Raw media preprocessing remains in the integrated processor. MiniCPM-V 4.6 has its own checkpoint and media layout.
 
+## Molmo3
+
+The `molmo3` route converts Ai2’s Molmo3-4B and Molmo3-8B safetensors to INT4 AWQ GEMM or GPTQ v2. The converter separates the released fused Q/K/V and up/gate rows and joins the two embedding tables in vocabulary order. The vision tower, media projector, language head, and grounding tensors remain floating point. GPTQ calibration accepts unpadded token IDs.
+
+Packed inference accepts token IDs and prepared image or video crops on CPU and CUDA. Submit `pixel_values`, `image_token_pooling`, `image_grids`, `image_position_ids`, `image_num_crops`, and `mm_token_type_ids` as `processor_inputs` for continuous dispatch. The media types preserve bidirectional attention within each visual span. Visual requests have private prefill pages. Text-only requests can reuse radix prefixes. Raw media preparation and structured grounding with point or mask feedback still require the integrated path.
+
+| Operation | Integrated path | Standalone path |
+| --- | --- | --- |
+| Released safetensors | `Molmo3ForConditionalGeneration` uses the local checkpoint conversion rules | `normalize_molmo3_index` maps canonical names, exposes fused projection rows, and joins the two embeddings |
+| Prepared visual prefill | `Molmo3Model` builds a Transformers cache and attention mask | `StandaloneMolmo3` embeds crops and passes the visual block mask into the shared Qwen3 decoder |
+| Continuous token decoding | Integrated conditional adapter owns per-request inputs | `_ModalPrefill` owns prepared inputs and `ContinuousDispatch` owns paged KV |
+
+```mermaid
+flowchart LR
+    A[Released safetensors] --> B[normalize_molmo3_index]
+    B --> C[quantize_checkpoint]
+    C --> D[load_checkpoint]
+    D --> E[StandaloneQwen3]
+    F[Prepared image or video] --> G[StandaloneMolmo3]
+    G --> H{Valid crop and patch indices}
+    H -->|Yes| I[Visual embeddings and block mask]
+    H -->|No| J[ValueError]
+    I --> E
+    K[Text tokens] --> E
+    E --> L[Paged KV in ContinuousDispatch]
+```
+
+Both releases have 733 original tensors and normalize to 840 canonical owners, including 252 decoder projections and 26 grounding tensors. The canonical name-and-shape SHA-256 is `85a1c95ae567b4c151240a1b6f66f780c5133470d1f2c9a62fc674cddf26298e` for 4B and `2aa5ce7b1707671d179d37eec9c9f5e70cfdabd15a2f850d941dbf63341b62a5` for 8B. [Pinned Molmo3-4B release](https://huggingface.co/allenai/Molmo3-4B/tree/652d8f8166420a34bab1cde0a841290eb1c43f4d) · [Pinned Molmo3-8B release](https://huggingface.co/allenai/Molmo3-8B/tree/b00d957bc9516a4483c7ee83d63718c25a53c108)
+
 ## Calibration coverage
 
 The standalone converter supports weight-only round-to-nearest for its registered decoder families. The audit lists the models that also support sequential, activation-calibrated GPTQ on CPU. The caller supplies representative unpadded token IDs. The converter initializes the model's embedding and position modules, collects projection input covariance, applies Hessian-based error feedback, and replays packed groups before calibrating later projections. It materializes one decoder layer at a time and keeps calibration hidden states in host memory. A separate tokenizer can produce these token IDs. The quantized checkpoint uses the same standalone loader and paged decoder as an RTN checkpoint.

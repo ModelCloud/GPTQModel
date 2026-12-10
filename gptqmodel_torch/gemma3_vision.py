@@ -36,15 +36,20 @@ class _Projector(nn.Module):
         return self.mm_soft_emb_norm(patches) @ self.mm_input_projection_weight
 
 
-def vision_block_masks(image, padding, length, cache, window, *, local_vision_only=False):
+def vision_block_masks(image, padding, length, cache, window, *, local_vision_only=False, groups=None):
     past = cache.get_seq_length() if cache is not None else 0
     end = past + length
     if image.ndim != 2 or image.size(1) not in (length, end):
         raise ValueError("Vision token groups must cover the input tokens or the complete attention prefix")
+    if groups is not None and image.shape != groups.shape:
+        raise ValueError("Vision block IDs must match the vision token mask")
     if image.size(1) < end:
         image = F.pad(image, (past, 0))
-    starts = image & ~F.pad(image[:, :-1], (1, 0))
-    groups = starts.long().cumsum(-1)
+        if groups is not None:
+            groups = F.pad(groups, (past, 0))
+    if groups is None:
+        starts = image & ~F.pad(image[:, :-1], (1, 0))
+        groups = starts.long().cumsum(-1)
     same = image[:, -length:, None] & image[:, None, :] & (groups[:, -length:, None] == groups[:, None, :])
     keys = torch.arange(end, device=image.device)
     distance = keys[-length:, None] - keys[None, :]
