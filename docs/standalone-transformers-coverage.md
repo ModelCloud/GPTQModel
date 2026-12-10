@@ -829,7 +829,7 @@ python -c 'import json; r=json.load(open("/tmp/gptqmodel-standalone.json"))["mix
 
 For an exact registry-key gate, add `--require-all`. The command writes the entire report, prints every missing or unimportable registration, and exits with status 1 if any remain. This gate measures **selection and import coverage**. It runs before checkpoint loading or model construction.
 
-The report gives the published repository and revision when a pinned checkpoint uses a different model type. Marin-32B Base declares `qwen3` and uses the Qwen3 standalone decoder and calibrated GPTQ plan. The exact-key gate still lists `marin` because the loader rejects that spelling in checkpoint metadata. [Pinned Marin-32B Base config](https://huggingface.co/marin-community/marin-32b-base/blob/f19b346615212ff9a6d92c10861a9cdb100cbf97/config.json)
+The report gives the published repository and revision when a pinned checkpoint uses a different model type. Marin-32B Base declares `qwen3`. The standalone loader and calibrated GPTQ accept both the published `qwen3` type and the integrated registry's `marin` alias with the same Qwen3 layout. [Pinned Marin-32B Base config](https://huggingface.co/marin-community/marin-32b-base/blob/f19b346615212ff9a6d92c10861a9cdb100cbf97/config.json)
 
 ## OpenVLA-7B action prediction
 

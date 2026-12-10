@@ -685,6 +685,14 @@ class StandaloneQwen3(_StandaloneDecoder):
     family = "qwen3"
 
 
+class StandaloneMarin(StandaloneQwen3):
+    """Accept the Marin registry alias using the publisher's Qwen3 layout."""
+
+    def __init__(self, config):
+        super().__init__({**config, "model_type": "qwen3"})
+        self.config["model_type"] = "marin"
+
+
 class StandaloneMiMo(StandaloneQwen2):
     """MiMo text decoding with the original Qwen2 projection layout."""
 
@@ -978,6 +986,7 @@ _DECODERS = {
     "zdtaichu5_0": (".taichu", "StandaloneTaichu"),
     "qwen3_vl": (".qwen3_vl", "StandaloneQwen3VL"),
     "qwen3": StandaloneQwen3,
+    "marin": StandaloneMarin,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
     "mellum": (".qwen3_moe", "StandaloneMellum"),
     "qwen3_next": (".qwen_hybrid", "StandaloneQwenHybrid"),

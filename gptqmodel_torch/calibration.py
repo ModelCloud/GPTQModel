@@ -664,7 +664,7 @@ _CALIBRATION_PLANS = dict.fromkeys((
     "cohere", "cohere2", "cohere_compass_text", "cwm", "gemma", "gemma2", "gemma3_text", "granite", "granite_swa", "helium",
     "ernie4_5", "exaone4", "exaone4_5_text", "minicpm",
     "hunyuan_v1_dense", "hyperclovax", "instella", "internlm", "internlm3", "iquestcoder", "llama",
-    "mimo", "ministral", "ministral3", "mistral", "mobilellm", "olmo",
+    "marin", "mimo", "ministral", "ministral3", "mistral", "mobilellm", "olmo",
     "olmo2", "olmo3", "qwen2", "qwen3", "seed_oss", "smollm3", "stablelm", "stablelm_epoch", "vaultgemma", "xverse", "yi",
     "brumby",
 ), _GATED)
