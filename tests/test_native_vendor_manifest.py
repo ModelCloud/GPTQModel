@@ -109,6 +109,25 @@ def test_generator_reproduces_the_committed_tree(tmp_path):
     assert set(_tree()) - set(generated) == set(generator.HAND_WRITTEN) - {"MANIFEST.json"}
 
 
+def test_registry_uses_local_siglip_when_transformers_disables_its_tokenizer(monkeypatch):
+    generator = _generator()
+    monkeypatch.setattr(generator, "DEST", NATIVE)
+    source_table = generator._table
+
+    def without_siglip_tokenizer(module, name):
+        table = source_table(module, name)
+        if name == "TOKENIZER_MAPPING_NAMES":
+            return {**table, "siglip": None}
+        return table
+
+    monkeypatch.setattr(generator, "_table", without_siglip_tokenizer)
+    tables = generator.registry(["siglip"])
+    assert tables["TOKENIZER"].get("siglip") == [
+        "gptqmodel.models.ports.native.siglip.tokenization_siglip",
+        "SiglipTokenizer",
+    ]
+
+
 def test_patches_apply_strictly():
     generator = _generator()
     before = {"m.py": "a\nb\nc\nd\ne\nf\ng\n"}

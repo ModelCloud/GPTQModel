@@ -598,7 +598,12 @@ def registry(families):
         if key in {"PROCESSOR", "IMAGE_PROCESSOR", "VIDEO_PROCESSOR"} and "glm_ocr" in vendored and "glm46v" in result:
             result["glm_ocr"] = result["glm46v"]
         tables[key] = result
-    tables.update(tokenizer_selection(families))
+    selection = tokenizer_selection(families)
+    if "siglip" in vendored:
+        # Transformers omits this entry without SentencePiece. Use the package's tokenizer.
+        name = "SiglipTokenizer"
+        tables["TOKENIZER"]["siglip"] = [selection["TOKENIZER_CLASSES"][name], name]
+    tables.update(selection)
     return tables
 
 
