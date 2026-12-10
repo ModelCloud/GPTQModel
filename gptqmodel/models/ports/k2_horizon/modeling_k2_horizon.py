@@ -40,7 +40,8 @@ from transformers.utils.generic import maybe_autocast, merge_with_config_default
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
+from gptqmodel_torch.attention import sliced_mask_eager_attention as eager_attention_forward
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from .configuration_k2_horizon import K2HorizonConfig
@@ -83,32 +84,6 @@ def interleaved_to_split(x):
     # Interleaved:   x0 y0 x1 y1 x2 y2 x3 y3 ...
     # Split halves:  x0 x1 x2 x3 ... y0 y1 y2 y3 ...
     return x.reshape(*x.shape[:-1], -1, 2).transpose(-1, -2).reshape(*x.shape[:-1], -1)
-
-
-def eager_attention_forward(
-        module: nn.Module,
-        query: torch.Tensor,
-        key: torch.Tensor,
-        value: torch.Tensor,
-        attention_mask: Optional[torch.Tensor],
-        scaling: float,
-        dropout: float = 0.0,
-        **kwargs: Unpack[TransformersKwargs],
-):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
-
-    attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
-    if attention_mask is not None:
-        causal_mask = attention_mask[:, :, :, : key_states.shape[-2]]
-        attn_weights = attn_weights + causal_mask
-
-    attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    attn_weights = nn.functional.dropout(attn_weights, p=dropout, training=module.training)
-    attn_output = torch.matmul(attn_weights, value_states)
-    attn_output = attn_output.transpose(1, 2).contiguous()
-
-    return attn_output, attn_weights
 
 
 def calc_router_weights(
