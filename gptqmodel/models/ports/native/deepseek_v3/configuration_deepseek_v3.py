@@ -24,6 +24,8 @@ from transformers.utils import auto_docstring
 
 from gptqmodel_torch.expert_selection import ExpertSelectionConfig
 
+from gptqmodel_torch.mla_config import LatentProjectionConfig
+
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
 from ..mlp_schedule import DensePrefixMLPConfig
@@ -57,7 +59,8 @@ class DeepseekV3Config(GroupedConfigMixin, DensePrefixMLPConfig, ModelingConfig)
     >>> configuration = model.config
     ```"""
 
-    config_groups = {"expert_selection": ExpertSelectionConfig}
+    LatentProjectionConfig = LatentProjectionConfig
+    config_groups = {"latent_projection": LatentProjectionConfig, "expert_selection": ExpertSelectionConfig}
     ExpertSelectionConfig = ExpertSelectionConfig
     model_type = "deepseek_v3"
     base_model_tp_plan = {

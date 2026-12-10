@@ -10,7 +10,9 @@ from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetCo
 from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig
 from .gemma3n_altup_config import AltUpConfig
 from .gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
+from .gemma4_window_config import AudioWindowConfig
 from .gemma_ple_config import GemmaPleConfig
+from .hybrid_mamba_config import ZambaMixerConfig
 from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
 from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
 from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
@@ -18,7 +20,8 @@ from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
 from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
-from .qwen_omni_audio_window import AudioWindowConfig, SpatialAudioWindowConfig
+from .qwen_omni_audio_window import AudioWindowConfig as OmniAudioWindowConfig
+from .qwen_omni_audio_window import SpatialAudioWindowConfig
 from .qwen_vision_window import VisionWindowConfig
 from .reformer_config import REFORMER_CONFIG_GROUPS
 
@@ -66,6 +69,7 @@ _LAYER_FIELD = {
 }
 _AUDIO_ENCODERS = {
     "gemma3n": "gemma3n_audio",
+    "gemma4": "gemma4_audio",
     "minicpmo": "minicpmo_audio",
     "moss_transcribe_diarize": "moss_transcribe_diarize_audio",
     "qwen2_audio": "qwen2_audio_encoder",
@@ -166,6 +170,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         if isinstance(result.get("indexer"), Qwen4IndexerConfig):
             indexer_type = type(result["indexer"])
         indexer_type.translate(result, "indexer", checkpoint=checkpoint, source=source)
+    if family == "zamba":
+        ZambaMixerConfig.translate(result, "mixer", checkpoint=checkpoint, source=source)
     delta_family = QWEN4_TEXT_TYPES.get(family, family) if "text_config" not in result else family
     if delta_family in _DELTA_NET_FAMILIES:
         _DELTA_NET_FAMILIES[delta_family].translate(result, "delta_net", checkpoint=checkpoint, source=source)
@@ -234,9 +240,11 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     if family in ("gemma3n_text", "gemma4_text"):
         GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
     if family in ("qwen2_5_omni_audio_encoder", "qwen3_omni_moe_audio_encoder"):
-        window = SpatialAudioWindowConfig if family == "qwen3_omni_moe_audio_encoder" else AudioWindowConfig
+        window = SpatialAudioWindowConfig if family == "qwen3_omni_moe_audio_encoder" else OmniAudioWindowConfig
         if "audio_window" in result or window.wire_fields.keys() & result.keys():
             window.translate(result, "audio_window", checkpoint=checkpoint, source=source)
+    if family == "gemma4_audio":
+        AudioWindowConfig.translate(result, "attention_window", checkpoint=checkpoint, source=source)
     if family == "gemma3n_audio":
         ConformerAttentionConfig.translate(result, "conformer_attention", checkpoint=checkpoint, source=source)
         SubsamplingConvConfig.translate(result, "subsampling_conv", checkpoint=checkpoint, source=source)

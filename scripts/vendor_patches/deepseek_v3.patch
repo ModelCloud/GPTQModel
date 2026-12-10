@@ -1,6 +1,6 @@
 --- a/deepseek_v3/configuration_deepseek_v3.py
 +++ b/deepseek_v3/configuration_deepseek_v3.py
-@@ -19,14 +19,19 @@
+@@ -19,14 +19,21 @@
  
  from huggingface_hub.dataclasses import strict
  
@@ -9,6 +9,8 @@
  from transformers.utils import auto_docstring
 +
 +from gptqmodel_torch.expert_selection import ExpertSelectionConfig
++
++from gptqmodel_torch.mla_config import LatentProjectionConfig
 +
 +from ...configuration import ModelingConfig
 +from ...configuration_group import GroupedConfigMixin
@@ -22,16 +24,17 @@
      r"""
      n_group (`int`, *optional*, defaults to 8):
          Number of groups for routed experts.
-@@ -52,6 +57,8 @@
+@@ -52,6 +59,9 @@
      >>> configuration = model.config
      ```"""
  
-+    config_groups = {"expert_selection": ExpertSelectionConfig}
++    LatentProjectionConfig = LatentProjectionConfig
++    config_groups = {"latent_projection": LatentProjectionConfig, "expert_selection": ExpertSelectionConfig}
 +    ExpertSelectionConfig = ExpertSelectionConfig
      model_type = "deepseek_v3"
      base_model_tp_plan = {
          "layers.*.self_attn.q_proj": "colwise",
-@@ -82,6 +89,8 @@
+@@ -82,6 +92,8 @@
          "num_mtp_layers": "num_nextn_predict_layers",
      }
  

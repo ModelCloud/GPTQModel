@@ -29,11 +29,12 @@ class ZambaMambaMixer(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
-        self.n_mamba_heads = heads = config.n_mamba_heads
-        self.intermediate_size = inner = config.mamba_expand * config.hidden_size
+        mixer = config.mixer
+        self.n_mamba_heads = heads = mixer.heads
+        self.intermediate_size = inner = mixer.expand * config.hidden_size
         self.mamba_head_dim = dim = inner // heads
-        self.time_step_rank = rank = config.mamba_dt_rank
-        self.ssm_state_size = state = config.mamba_d_state
+        self.time_step_rank = rank = mixer.time_step_rank
+        self.ssm_state_size = state = mixer.state_size
         self.activation = config.hidden_mamba_act
         self.x_proj_weight = nn.Parameter(torch.empty(heads, rank + state * 2, dim))
         self.dt_proj_weight = nn.Parameter(torch.empty(heads, dim, rank))
@@ -43,14 +44,14 @@ class ZambaMambaMixer(nn.Module):
         self.conv1d = nn.Conv1d(
             inner,
             inner,
-            config.mamba_d_conv,
-            padding=config.mamba_d_conv - 1,
+            mixer.conv_kernel,
+            padding=mixer.conv_kernel - 1,
             groups=inner,
-            bias=config.mamba_conv_bias,
+            bias=mixer.conv_bias,
         )
         self.act = ACT2FN[self.activation]
-        self.in_proj = nn.Linear(config.hidden_size, 2 * inner, bias=config.mamba_proj_bias)
-        self.out_proj = nn.Linear(inner, config.hidden_size, bias=config.mamba_proj_bias)
+        self.in_proj = nn.Linear(config.hidden_size, 2 * inner, bias=mixer.projection_bias)
+        self.out_proj = nn.Linear(inner, config.hidden_size, bias=mixer.projection_bias)
         nn.init.xavier_uniform_(self.x_proj_weight)
         nn.init.xavier_uniform_(self.dt_proj_weight)
 
