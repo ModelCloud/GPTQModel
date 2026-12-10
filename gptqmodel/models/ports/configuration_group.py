@@ -16,7 +16,7 @@ def _expand_groups(options, groups):
             continue
         nested = options.pop(name)
         if isinstance(nested, group):
-            values = nested.to_checkpoint()
+            values = nested.constructor_options()
         elif isinstance(nested, dict):
             by_member = {member: wire for wire, member in group.wire_fields.items()}
             unknown = nested.keys() - by_member.keys()

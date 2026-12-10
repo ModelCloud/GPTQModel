@@ -45,6 +45,9 @@ class FlatConfigGroup:
     def to_checkpoint(self):
         return {wire: self.checkpoint_value(wire) for wire in self.wire_fields}
 
+    def constructor_options(self):
+        return self.to_checkpoint()
+
     @classmethod
     def translate(cls, config, group_name, *, checkpoint, source=None):
         """Translate a group in a private config copy, preserving omitted checkpoint defaults."""

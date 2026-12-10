@@ -15,6 +15,7 @@ from tests.test_standalone_inkling import reference_model, tiny_text
 
 @pytest.mark.parametrize("cls", [InklingTextConfig, Inkling2TextConfig, Inkling2LoopTextConfig])
 def test_vocabulary_roundtrip(cls, tmp_path):
+    assert cls(vocabulary=cls.VocabularyConfig()).to_dict() == cls().to_dict()
     fields = {"embedding_rows": 64, "visible_tokens": 60, "output_rows": 62}
     config = cls(vocabulary=fields)
     assert config.to_dict() == cls(vocab=64, unpadded_vocab_size=60, lm_head_size=62).to_dict()

@@ -62,8 +62,14 @@ class VocabularyConfig(FlatConfigGroup):
         elif grouped and source is None and config.get("lm_head_size") is None:
             config.pop("lm_head_size", None)
 
+    def constructor_options(self):
+        options = self.to_checkpoint()
+        if self._implicit_output:
+            del options["lm_head_size"]
+        return options
+
     def checkpoint_value(self, wire):
-        if wire == "unpadded_vocab_size" and self._implicit_visible:
+        if wire == "unpadded_vocab_size" and self._implicit_visible and self.default_visible is None:
             return None
         if wire == "lm_head_size" and self._implicit_output:
             return None
