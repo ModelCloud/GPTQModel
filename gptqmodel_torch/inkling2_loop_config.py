@@ -19,9 +19,12 @@ class InklingLoopConfig(FlatConfigGroup):
         "loop_num_passes": "passes",
     }
 
-    def validate(self, depth, block):
+    def validate(self, depth=None, block=None):
+        """Validate the interval; geometry is checked once the decoder context is known."""
         if type(self.passes) is not int or self.passes < 1:
             raise ValueError("loop_num_passes must be at least 1")
+        if depth is None or block is None:
+            return
         if (self.start, self.end, self.passes) == (0, 0, 1):
             return
         if type(self.start) is not int or type(self.end) is not int or not 0 < self.start <= self.end <= depth:
