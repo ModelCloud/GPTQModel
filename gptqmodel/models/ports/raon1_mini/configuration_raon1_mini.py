@@ -194,3 +194,10 @@ class Raon1MiniConfig(PretrainedConfig):
 
 
 __all__ = ["Raon1MiniConfig"]
+
+
+def normalize_presence_penalty(config):
+    """Supply the optional serving extension on the prepared generation config."""
+    if not hasattr(config, "presence_penalty"):
+        config.presence_penalty = None
+    return config
