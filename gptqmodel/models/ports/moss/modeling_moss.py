@@ -13,6 +13,10 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer
+from transformers.conversion_mapping import (
+    get_checkpoint_conversion_mapping,
+    register_checkpoint_conversion_mapping,
+)
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
@@ -20,8 +24,19 @@ from transformers.utils.deprecation import deprecate_kwarg
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
+from ..inkling2_loop.conversion import CheckpointRename
 from ..model_entry import TypedPreTrainedModel
 from .configuration_moss import MossConfig
+
+
+_CHECKPOINT_CONVERSION_MAPPING = [
+    CheckpointRename(source_patterns=r"\.attn\.qkv_proj\.", target_patterns=r".attn.qkv."),
+    CheckpointRename(source_patterns=r"\.attn\.out_proj\.", target_patterns=r".attn.out."),
+    CheckpointRename(source_patterns=r"\.mlp\.fc_in\.", target_patterns=r".mlp.up."),
+    CheckpointRename(source_patterns=r"\.mlp\.fc_out\.", target_patterns=r".mlp.down."),
+]
+if get_checkpoint_conversion_mapping("moss") is None:
+    register_checkpoint_conversion_mapping("moss", _CHECKPOINT_CONVERSION_MAPPING)
 
 
 class MossDynamicLayer(DynamicLayer):
@@ -103,13 +118,13 @@ class MossMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         inner = config.n_inner or 4 * config.n_embd
-        self.fc_in = nn.Linear(config.n_embd, inner)
-        self.fc_out = nn.Linear(inner, config.n_embd)
+        self.up = nn.Linear(config.n_embd, inner)
+        self.down = nn.Linear(inner, config.n_embd)
         self.act = ACT2FN[config.activation_function]
         self.dropout = nn.Dropout(config.resid_pdrop)
 
     def forward(self, hidden_states):
-        return self.dropout(self.fc_out(self.act(self.fc_in(hidden_states))))
+        return self.dropout(self.down(self.act(self.up(hidden_states))))
 
 
 class MossBlock(nn.Module):

@@ -17,6 +17,16 @@ class MossQModel(BaseQModel):
 
     pre_lm_head_norm_module = "transformer.final_layernorm"
 
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        """Emit the published ``qkv_proj``/``out_proj``/``fc_in``/``fc_out`` leaves."""
+        return (
+            name.replace(".attn.qkv.", ".attn.qkv_proj.")
+            .replace(".attn.out.", ".attn.out_proj.")
+            .replace(".mlp.up.", ".mlp.fc_in.")
+            .replace(".mlp.down.", ".mlp.fc_out.")
+        )
+
     module_tree = [
         "transformer",
         "h",
@@ -25,8 +35,8 @@ class MossQModel(BaseQModel):
             # One LayerNorm feeds attention and the MLP in parallel. The shared
             # `:in=` tag folds it once into both readers.
             "input_layernorm": ("input_layernorm:!",),
-            "attn:!": ("qkv:0:in=x", "out_proj:1:nosrc"),
-            # GELU between fc_in and fc_out is not positively homogeneous.
-            "mlp": ("fc_in:0:in=x:nosrc", "fc_out:1"),
+            "attn:!": ("qkv:0:in=x", "out:1:nosrc"),
+            # GELU between up and down is not positively homogeneous.
+            "mlp": ("up:0:in=x:nosrc", "down:1"),
         }
     ]

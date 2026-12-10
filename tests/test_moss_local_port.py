@@ -51,8 +51,8 @@ def _model(**kwargs):
     model = MossForCausalLM(_config(**kwargs)).eval()
     with torch.no_grad():
         for layer in model.transformer.h:
-            layer.ln_1.weight.copy_(torch.linspace(0.7, 1.4, model.config.n_embd))
-            layer.ln_1.bias.copy_(torch.linspace(-0.1, 0.2, model.config.n_embd))
+            layer.input_layernorm.weight.copy_(torch.linspace(0.7, 1.4, model.config.n_embd))
+            layer.input_layernorm.bias.copy_(torch.linspace(-0.1, 0.2, model.config.n_embd))
     return model
 
 
@@ -64,9 +64,9 @@ def _source_equations(weights, config, ids, positions, padding=None, past=None, 
     QK, compute-dtype probabilities/V, tanh GELU, parallel LN branches are exact
     source conventions, including the Q,V,K order within EACH of four shards.
     """
-    hidden = F.embedding(ids, weights["transformer.wte.weight"])
+    hidden = F.embedding(ids, weights["transformer.token_embedding.weight"])
     if token_types is not None:
-        hidden = hidden + F.embedding(token_types, weights["transformer.wte.weight"])
+        hidden = hidden + F.embedding(token_types, weights["transformer.token_embedding.weight"])
     batch, length = ids.shape
     dim, heads = config.n_embd // config.n_head, config.n_head
     states, attentions, cache = [hidden], [], []
@@ -90,8 +90,8 @@ def _source_equations(weights, config, ids, positions, padding=None, past=None, 
 
     for index in range(config.n_layer):
         prefix = f"transformer.h.{index}."
-        normalized = norm(hidden, prefix + "ln_1")
-        packed_weight = weights[prefix + "attn.qkv_proj.weight"]
+        normalized = norm(hidden, prefix + "input_layernorm")
+        packed_weight = weights[prefix + "attn.qkv.weight"]
         queries, keys, values = [], [], []
         heads_per_shard = heads // 4
         shard_width = config.n_embd // 4
@@ -121,8 +121,8 @@ def _source_equations(weights, config, ids, positions, padding=None, past=None, 
             probabilities = probabilities * head_mask[index][None, :, None, None].to(hidden.dtype)
         attentions.append(probabilities)
         attended = (probabilities @ v).transpose(1, 2).reshape(batch, length, config.n_embd)
-        a = linear(attended, prefix + "attn.out_proj")
-        activated = linear(normalized, prefix + "mlp.fc_in")
+        a = linear(attended, prefix + "attn.out")
+        activated = linear(normalized, prefix + "mlp.up")
         if config.activation_function == "gelu_new":
             activated = 0.5 * activated * (1 + torch.tanh((2 / torch.pi) ** 0.5 *
                                                          (activated + 0.044715 * activated.pow(3))))
@@ -130,9 +130,9 @@ def _source_equations(weights, config, ids, positions, padding=None, past=None, 
             activated = activated.clamp_min(0)
         else:
             raise AssertionError("Add an independent activation equation")
-        hidden = a + linear(activated, prefix + "mlp.fc_out") + hidden
+        hidden = a + linear(activated, prefix + "mlp.down") + hidden
         states.append(hidden)
-    hidden = norm(hidden, "transformer.ln_f")
+    hidden = norm(hidden, "transformer.final_layernorm")
     states[-1] = hidden
     return linear(hidden, "lm_head").float(), cache, states, attentions
 
@@ -280,7 +280,7 @@ def test_moss_state_assignment_token_types_loss_and_causality(assign):
         torch.testing.assert_close(a, b, atol=3e-6, rtol=3e-6)
     expected_loss = F.cross_entropy(expected[:, :-1].reshape(-1, 320), ids[:, 1:].reshape(-1))
     torch.testing.assert_close(actual.loss, expected_loss)
-    embedded = other.transformer.wte(ids)
+    embedded = other.transformer.token_embedding(ids)
     torch.testing.assert_close(other(inputs_embeds=embedded).logits, other(ids).logits)
     changed = ids.clone()
     changed[:, -1] = 10
@@ -347,7 +347,7 @@ def test_moss_public_awq_all_linears_two_roundtrips(tmp_path, rotary, offload):
 
     def record_groups(layer, input_feat, module_kwargs):
         nodes = planner(layer, input_feat, module_kwargs)
-        emitted.append([(layer.ln_1 is node["prev_op"], len(node["layers"])) for node in nodes])
+        emitted.append([(layer.input_layernorm is node["prev_op"], len(node["layers"])) for node in nodes])
         return nodes
 
     wrapper.awq_get_modules_for_scaling = record_groups
@@ -355,18 +355,18 @@ def test_moss_public_awq_all_linears_two_roundtrips(tmp_path, rotary, offload):
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
     )
-    # Every layer searched the shared `ln_1 -> qkv_proj + fc_in` scale.
+    # Every layer searched the shared `input_layernorm -> qkv + up` scale.
     assert len(emitted) == 2 and all((True, 2) in groups for groups in emitted)
     linears = {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)}
     assert linears == {f"transformer.h.{i}.{leaf}" for i in range(2)
-                       for leaf in ("attn.qkv_proj", "attn.out_proj", "mlp.fc_in", "mlp.fc_out")}
+                       for leaf in ("attn.qkv", "attn.out", "mlp.up", "mlp.down")}
     ids = torch.tensor([[3, 4, 5]])
     with torch.no_grad():
         logits = wrapper.model(ids, use_cache=False).logits
     assert torch.isfinite(logits).all()
     # Independently retained dense owners must survive CheckpointSource and packing.
-    # `ln_1` absorbs the AWQ input scale of its parallel attention/MLP readers.
-    folded = {f"transformer.h.{i}.ln_1" for i in range(2)}
+    # `input_layernorm` absorbs the AWQ input scale of its parallel attention/MLP readers.
+    folded = {f"transformer.h.{i}.input_layernorm" for i in range(2)}
     for key, tensor in wrapper.model.state_dict().items():
         if key in model.state_dict() and not any(key.startswith(path + ".") for path in linears | folded):
             assert torch.equal(tensor, model.state_dict()[key].to(tensor.dtype)), key
@@ -418,7 +418,7 @@ def test_moss_public_safetensors_failure_repair_retry(tmp_path, dtype):
     ids = torch.tensor([[3, 5, 7]])
     source = source.to(dtype)
     torch.testing.assert_close(loaded.model(ids).logits, source(ids).logits, atol=0, rtol=0)
-    assert loaded.model.transformer.wte.weight is not loaded.model.lm_head.weight
+    assert loaded.model.transformer.token_embedding.weight is not loaded.model.lm_head.weight
     assert loaded.model.lm_head.bias is not None
     assert loaded.model.transformer.h[0].attn.causal_mask.dtype == torch.bool
 
