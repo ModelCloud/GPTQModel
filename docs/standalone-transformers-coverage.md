@@ -30,6 +30,25 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Recurrent radix cache memory
+
+Continuous dispatch retains up to 1 GiB of recurrent and compression state in the radix prefix index by default. The existing page-count limit also applies. The shared causal decoder accepts `model.continuous_dispatch(max_prefix_state_bytes=...)` to change the byte limit. Set it to zero to reuse only prefixes with no saved state. This limit applies to snapshots held for future prefix reuse. Active requests keep their own state and KV pages for the duration of decoding.
+
+| Prefix index operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Publish a completed prefix page | Enforce the page-count limit | Enforce both page count and retained state bytes |
+| Extend an indexed prefix | Retain every ancestor | Check whether the complete lineage fits before evicting unrelated leaves |
+| Evict a leaf | Release index-owned references | Also subtract the leaf's retained state bytes |
+
+```mermaid
+flowchart LR
+    A[Completed prefix page] --> B[Measure saved state storage]
+    B --> C{Does the full lineage fit?}
+    C -->|Yes| D[Evict least recently used unrelated leaves as needed]
+    D --> E[Publish snapshot]
+    C -->|No| F[Keep page private to the active request]
+```
+
 ## DiffusionGemma
 
 The standalone `diffusion_gemma` route converts the tied BF16 DiffusionGemma checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. Use group size 64 with the published 26B-A4B checkpoint. Its 704-wide expert projections do not align to group size 128. Conversion keeps the tied token embedding, routers and vision tower in floating point. The released index contains 1,047 physical tensors and expands to 11,728 packable projections after splitting the expert banks. [Pinned DiffusionGemma release](https://huggingface.co/google/diffusiongemma-26B-A4B-it/tree/cd40195554d3cfcb56f34b9adfb66efc790ed5b6)

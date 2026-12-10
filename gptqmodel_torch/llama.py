@@ -12,7 +12,7 @@ from torch.nn import functional as F
 
 from .attention import repeat_kv, split_heads
 from .awq import awq_linear
-from .dispatch import ContinuousBatcher, ContinuousDispatch
+from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
 from .llama_layers import GatedMLP, LlamaRMSNorm
 from .model_config import _positive_float as _positive_float
 from .model_config import _positive_int, normalize_decoder_config
@@ -575,12 +575,17 @@ class _StandaloneDecoder(nn.Module):
             x = layer(x, rotations, masks[window], cache)
         return x
 
-    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
+    def continuous_dispatch(
+        self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, max_prefix_state_bytes=DEFAULT_PREFIX_STATE_BYTES,
+    ):
         return ContinuousDispatch(self, **self._dispatch_settings(
             page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
+            max_prefix_state_bytes=max_prefix_state_bytes,
         ))
 
-    def _dispatch_settings(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256):
+    def _dispatch_settings(
+        self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, max_prefix_state_bytes=DEFAULT_PREFIX_STATE_BYTES,
+    ):
         if self.training or self.device.type not in {"cuda", "cpu"}:
             raise ValueError("Continuous dispatch requires an evaluation-mode CPU or CUDA model")
         return {
@@ -591,6 +596,7 @@ class _StandaloneDecoder(nn.Module):
             "page_size": page_size,
             "max_batch_size": max_batch_size,
             "max_prefix_pages": max_prefix_pages,
+            "max_prefix_state_bytes": max_prefix_state_bytes,
             "full_prefill": self.dispatch_full_prefill,
             "model_masks": self.dispatch_model_masks,
             "sliding_window": self.window,
