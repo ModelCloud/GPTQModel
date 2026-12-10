@@ -948,3 +948,17 @@ def test_v41_cpu_budget_placement_loads_packed_checkpoint(v41_checkpoint):
 def test_v41_budget_that_cannot_hold_a_unit_raises_the_fit_error(v41_checkpoint):
     with pytest.raises(ValueError, match="does not fit"):
         GPTQModel.load(v41_checkpoint, placement=Placement.budget({"cpu": "1KiB"}))
+
+
+@pytest.mark.parametrize("metadata", [{}, {"quantization_config": None, "gptqmodel_v41_projections": None}])
+def test_v41_absent_checkpoint_metadata_round_trip(tmp_path, metadata):
+    from gptqmodel.models.ports.deepseek_v41_flash.configuration import DeepSeekV41FlashConfig
+
+    config = DeepSeekV41FlashConfig.from_dict(metadata)
+    assert config.checkpoint_quantization == {}
+    assert config.gptqmodel_v41_projections == {}
+    assert "quantization_config" not in config.to_dict()
+    config.save_pretrained(tmp_path)
+    restored = DeepSeekV41FlashConfig.from_pretrained(tmp_path)
+    assert restored.checkpoint_quantization == {}
+    assert restored.gptqmodel_v41_projections == {}
