@@ -42,6 +42,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel.models.dispatch import is_dispatch_cache
+from gptqmodel_torch.nn import rms_norm
 
 from .configuration_raon1_mini import Raon1MiniConfig
 from .configuration_raon1_mini import normalize_presence_penalty as normalize_presence_penalty
@@ -62,8 +63,7 @@ class Raon1MiniRMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, hidden: torch.Tensor, *, keep_fp32: bool = False) -> torch.Tensor:
-        value = hidden.float()
-        normed = value * torch.rsqrt(value.pow(2).mean(-1, keepdim=True) + self.eps) * self.weight.float()
+        normed = rms_norm(hidden.float(), self.eps) * self.weight.float()
         return normed if keep_fp32 else normed.to(hidden.dtype)
 
     def extra_repr(self) -> str:
