@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Allowlisted selection, never checkpoint AutoConfig/AutoModel dispatch."""
 
-from transformers.configuration_utils import PreTrainedConfig
-
+from ..configuration import read_pretrained_config_dict
 from ..native.auto import CONFIG_MAPPING, MODEL_FOR_CAUSAL_LM_MAPPING
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.stablelm.configuration_stablelm import StableLmConfig
@@ -110,7 +109,7 @@ def _model_class(config):
 class LlamaAliasConfig:
     @classmethod
     def from_pretrained(cls, model_id_or_path, **kwargs):
-        payload, remaining = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
+        payload, remaining = read_pretrained_config_dict(model_id_or_path, **kwargs)
         config_class = _config_class(payload.get("model_type"))
         payload["model_type"] = config_class.model_type
         return config_class.from_dict(payload, **remaining)
