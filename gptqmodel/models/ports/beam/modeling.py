@@ -29,6 +29,7 @@ from gptqmodel_torch.beam import (
 )
 from gptqmodel_torch.nn import softcap_logits
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.lfm3.modeling_lfm3 import Lfm3RotaryEmbedding
 from ..native.llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
 from .configuration import BeamConfig
@@ -168,7 +169,7 @@ class BeamLayer(GradientCheckpointingLayer):
         return self.add_contribution(x, update, count + 1)
 
 
-class BeamPreTrainedModel(PreTrainedModel):
+class BeamPreTrainedModel(TypedPreTrainedModel):
     config_class = BeamConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

@@ -41,7 +41,6 @@ from transformers.masking_utils import (
     create_sliding_window_causal_mask,
 )
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import PreTrainedModel
 from transformers.processing_utils import Unpack
 from transformers.utils import (
     ModelOutput,
@@ -57,6 +56,7 @@ from transformers.utils.import_utils import is_tracing
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.lfm2.modeling_lfm2 import Lfm2Model
 from .configuration_lfm3_omni import Lfm3OmniConfig, Lfm3OmniEncoderConfig, normalize_speech_generation
 from .modeling_lfm3 import Lfm3Model
@@ -314,7 +314,7 @@ def create_masks_by_layer_type(
 
 
 @auto_docstring
-class Lfm3OmniPreTrainedModel(PreTrainedModel):
+class Lfm3OmniPreTrainedModel(TypedPreTrainedModel):
     config: Lfm3OmniConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

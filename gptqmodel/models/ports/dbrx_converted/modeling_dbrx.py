@@ -14,7 +14,6 @@ from functools import partial
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import PreTrainedModel
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation.utils import GenerationMixin
@@ -34,6 +33,7 @@ from ..dbrx_ops import (
     eager_attention_forward,
     load_balancing_loss_func,
 )
+from ..model_entry import TypedPreTrainedModel
 from .configuration_dbrx import DbrxConfig
 
 
@@ -201,7 +201,7 @@ class DbrxBlock(GradientCheckpointingLayer):
         return residual + F.dropout(self.ffn(hidden_states), p=self.resid_pdrop, training=self.training)
 
 
-class DbrxPreTrainedModel(PreTrainedModel):
+class DbrxPreTrainedModel(TypedPreTrainedModel):
     config_class = DbrxConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True

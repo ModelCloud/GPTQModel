@@ -14,7 +14,6 @@ from contextlib import contextmanager, nullcontext
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import PreTrainedModel
 from transformers import initialization as init
 from transformers.cache_utils import Cache, LinearAttentionAndFullAttentionLayer, LinearAttentionLayer
 from transformers.generation import GenerationMixin
@@ -31,6 +30,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.paged_stream import append_stream, read_stream
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_hymba import HymbaConfig
 
 
@@ -422,7 +422,7 @@ class HymbaDecoderLayer(GradientCheckpointingLayer):
         return hidden_states, router, shared
 
 
-class HymbaPreTrainedModel(PreTrainedModel):
+class HymbaPreTrainedModel(TypedPreTrainedModel):
     config_class = HymbaConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

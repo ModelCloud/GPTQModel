@@ -22,13 +22,14 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.glm4_moe.modeling_glm4_moe import apply_rotary_pos_emb  # partial-rotary aware
 from ..native.kimi_linear.modeling_kimi_linear import (
     KimiLinearRMSNormGated,
@@ -467,7 +468,7 @@ class SolarOpen2DecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class SolarOpen2PreTrainedModel(PreTrainedModel):
+class SolarOpen2PreTrainedModel(TypedPreTrainedModel):
     config_class = SolarOpen2Config
     config: SolarOpen2Config
     base_model_prefix = "model"

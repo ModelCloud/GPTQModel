@@ -27,7 +27,7 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -39,6 +39,7 @@ from gptqmodel_torch.attention import expanded_eager_attention as eager_attentio
 from gptqmodel_torch.nn import rms_norm
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_bailing import BailingConfig, is_native_hybrid
 
 
@@ -443,7 +444,7 @@ class BailingCausalLMOutput(MoeCausalLMOutputWithPast):
     mtp_loss: tuple | None = None
 
 
-class BailingPreTrainedModel(PreTrainedModel):
+class BailingPreTrainedModel(TypedPreTrainedModel):
     config_class = BailingConfig
     base_model_prefix = "model"
     _no_split_modules = ["DecoderLayer", "MTPLayer"]

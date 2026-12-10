@@ -30,7 +30,6 @@ from transformers import initialization as init
 from transformers.cache_utils import Cache, CacheLayerMixin
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple, logging
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -40,6 +39,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_longllama import LongLlamaConfig
 from .longllama_utils import LongLlamaMemCache, LongLlamaMemConfig, mem_apply_update
 
@@ -510,7 +510,7 @@ def _save_dispatch_fot_cache(requests, cache):
         request.model_state["longllama"] = LongLlamaCache(layers)
 
 
-class LongLlamaPreTrainedModel(PreTrainedModel):
+class LongLlamaPreTrainedModel(TypedPreTrainedModel):
     config_class = LongLlamaConfig
     _keep_in_fp32_modules_strict = ["rotary_emb.inv_freq"]
     base_model_prefix = "model"

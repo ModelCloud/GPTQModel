@@ -13,7 +13,6 @@ from collections.abc import Callable
 
 import torch
 from torch import nn
-from transformers import PreTrainedModel
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
@@ -38,6 +37,7 @@ from gptqmodel_torch.minicpm_layers import (
 )
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_minicpm import MiniCPMConfig
 
 
@@ -107,7 +107,7 @@ class MiniCPMDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)) * self.residual_scale
 
 
-class MiniCPMPreTrainedModel(PreTrainedModel):
+class MiniCPMPreTrainedModel(TypedPreTrainedModel):
     config_class = MiniCPMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

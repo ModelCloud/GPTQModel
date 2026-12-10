@@ -27,7 +27,7 @@ from transformers.masking_utils import (
 )
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPooling
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import (
     TransformersKwargs,
@@ -47,6 +47,7 @@ from gptqmodel_torch.nn import apply_vision_midpoint_rotary as apply_rotary_pos_
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_lfm3_vl import Lfm3VlVisionConfig
 
 
@@ -355,7 +356,7 @@ def create_masks_by_layer_type(
 
 
 @auto_docstring
-class Lfm3VlPreTrainedModel(PreTrainedModel):
+class Lfm3VlPreTrainedModel(TypedPreTrainedModel):
     config: Lfm3VlVisionConfig
     base_model_prefix = "model"
     input_modalities = ("image", "video", "text")

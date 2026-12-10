@@ -19,6 +19,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.dory import DoryL2Norm, dory_ffn_input, dory_gate, dory_interpolate
 
 from ..layer_rotary import LayerRotaryEmbedding
+from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import LlamaForCausalLM, apply_rotary_pos_emb, eager_attention_forward
 from .checkpoint import weight_mapping
 from .configuration_dory import DoryConfig
@@ -112,7 +113,7 @@ class DoryDecoderLayer(GradientCheckpointingLayer):
         return dory_interpolate(state, proposal, self.lambda_2, self.alpha_scale)
 
 
-class DoryPreTrainedModel(PreTrainedModel):
+class DoryPreTrainedModel(TypedPreTrainedModel):
     config_class = DoryConfig
     base_model_prefix = "model"
     _supports_sdpa = True

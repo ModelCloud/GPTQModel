@@ -14,12 +14,13 @@ from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithNoAttention
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.visual_tokens import OVIS2_INDICATOR_IDS as INDICATOR_IDS
 from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID  # noqa: F401
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen2_5_vl.modeling_qwen2_5_vl import apply_rotary_pos_emb_vision
 from ..native.siglip.image_processing_siglip import SiglipImageProcessor
 from ..native.siglip2.modeling_siglip2 import Siglip2MLP, eager_attention_forward
@@ -409,7 +410,7 @@ class Siglip2VisionTransformer(nn.Module):
         return BaseModelOutputWithNoAttention(last_hidden_state=last_hidden_state, hidden_states=hidden_states)
 
 
-class Siglip2PreTrainedModel(PreTrainedModel):
+class Siglip2PreTrainedModel(TypedPreTrainedModel):
     config_class = Siglip2NavitConfig
     base_model_prefix = "siglip2_navit"
     supports_gradient_checkpointing = True

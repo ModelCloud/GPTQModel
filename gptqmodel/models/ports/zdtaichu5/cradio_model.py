@@ -31,9 +31,9 @@ from typing import Callable, Iterable, List, NamedTuple, Optional, Tuple, Union
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import PreTrainedModel
 
 from ....utils.dependency import require_timm_version
+from ..model_entry import TypedPreTrainedModel
 from .cradio_config import RADIOConfig
 
 
@@ -581,7 +581,7 @@ def create_vit_from_config(config: RADIOConfig) -> VisionTransformer:
     return model
 
 
-class RADIOModel(PreTrainedModel):
+class RADIOModel(TypedPreTrainedModel):
     """Inference-only HuggingFace wrapper for the ZDTaichu C-RADIO ViT tower."""
 
     _supports_sdpa = True

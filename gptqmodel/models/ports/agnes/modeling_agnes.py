@@ -33,7 +33,7 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast
-from transformers.modeling_utils import PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple, torch_compilable_check
 from transformers.utils.deprecation import deprecate_kwarg
@@ -49,6 +49,7 @@ from transformers.vision_utils import (
 )
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5Attention,
     Qwen3_5MLP,
@@ -431,7 +432,7 @@ class AgnesDecoderLayer(GradientCheckpointingLayer):
         return skip + h
 
 
-class AgnesPreTrainedModel(PreTrainedModel):
+class AgnesPreTrainedModel(TypedPreTrainedModel):
     config: AgnesConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

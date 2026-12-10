@@ -27,13 +27,14 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling, ModelOutput
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple, logging, torch_compilable_check
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3_5_moe.modeling_qwen3_5_moe import (
     Qwen3_5MoePreTrainedModel,
     eager_attention_forward,
@@ -184,7 +185,7 @@ class InternS2PreviewTimeSeriesEncoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class InternS2PreviewTimeSeriesEncoder(PreTrainedModel):
+class InternS2PreviewTimeSeriesEncoder(TypedPreTrainedModel):
     config: InternS2PreviewTimeSeriesConfig
     base_model_prefix = "model"
     main_input_name = "input_features"
@@ -443,7 +444,7 @@ class InternS2PreviewTimeSeriesProjector(nn.Module):
         return hidden_states
 
 
-class InternS2PreviewTimeSeriesModel(PreTrainedModel):
+class InternS2PreviewTimeSeriesModel(TypedPreTrainedModel):
     main_input_name = "time_series_signals"
     config_class = InternS2PreviewTimeSeriesConfig
     _no_split_modules = ["InternS2PreviewTimeSeriesEncoderLayer"]

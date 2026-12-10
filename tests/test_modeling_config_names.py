@@ -80,3 +80,37 @@ def test_flat_encoder_decoder_config_projects_its_own_layer_count():
     extended = MossTranscribeDiarizeAudioConfig(layers_hidden=2)
     assert extended.to_dict()["encoder_layers"] == 2
     assert "layers_hidden" not in extended.to_dict()
+
+
+@pytest.mark.parametrize("omni_port", [False, True])
+def test_direct_native_constructor_ingests_framework_config(omni_port):
+    import inspect
+
+    import torch
+    from transformers import Lfm3Config as FrameworkLfm3Config
+
+    if omni_port:
+        from gptqmodel.models.ports.lfm3_omni.configuration_lfm3 import Lfm3Config as LocalConfig
+        from gptqmodel.models.ports.lfm3_omni.modeling_lfm3 import Lfm3Model
+    else:
+        from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config as LocalConfig
+        from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3Model
+
+    foreign = FrameworkLfm3Config(
+        vocab_size=96, hidden_size=64, intermediate_size=128, num_hidden_layers=2, head_dim=16,
+        num_attention_heads=4, num_key_value_heads=2, layer_types=["conv", "full_attention"],
+        pad_token_id=0, bos_token_id=1, eos_token_id=2, attn_implementation="eager",
+    )
+    original = foreign.to_dict()
+    owned = LocalConfig.from_framework_config(foreign)
+    reference = Lfm3Model(owned).eval()
+    model = Lfm3Model(config=foreign).eval()
+    assert reference.config is owned and type(model.config) is LocalConfig
+    assert model.config.layers_hidden == len(model.layers) == 2 and model.config.vocab == 96
+    assert model.config._attn_implementation == "eager"
+    assert foreign.to_dict() == original
+    assert next(iter(inspect.signature(Lfm3Model).parameters)) == "config"
+    model.load_state_dict(reference.state_dict(), strict=True)
+    ids = torch.tensor([[1, 4, 6]])
+    with torch.no_grad():
+        torch.testing.assert_close(model(ids).last_hidden_state, reference(ids).last_hidden_state, atol=0, rtol=0)

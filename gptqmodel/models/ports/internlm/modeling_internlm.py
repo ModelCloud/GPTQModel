@@ -9,7 +9,6 @@ does not implement that computation.
 
 import torch
 from torch import nn
-from transformers import PreTrainedModel
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
@@ -19,6 +18,7 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP as InternLMMLP
 from .configuration_internlm import InternLMConfig
 
@@ -197,7 +197,7 @@ class InternLMDecoderLayer(GradientCheckpointingLayer):
         return hidden_states, weights
 
 
-class InternLMPreTrainedModel(PreTrainedModel):
+class InternLMPreTrainedModel(TypedPreTrainedModel):
     config_class = InternLMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

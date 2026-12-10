@@ -18,7 +18,7 @@ import copy
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers.cache_utils import Cache, CacheLayerMixin, DummyLayer, DynamicLayer
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
@@ -36,6 +36,7 @@ from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_decilm import DeciLMConfig
 
 
@@ -333,7 +334,7 @@ class DeciLMDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class DeciLMPreTrainedModel(PreTrainedModel):
+class DeciLMPreTrainedModel(TypedPreTrainedModel):
     config_class = DeciLMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

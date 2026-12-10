@@ -32,7 +32,7 @@ from transformers.modeling_layers import (
 )
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -46,6 +46,7 @@ from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_k2_horizon import K2HorizonConfig
 
 
@@ -733,7 +734,7 @@ class K2HorizonRotaryEmbedding(nn.Module):
         return cos.to(dtype=x.dtype), sin.to(dtype=x.dtype)
 
 
-class K2HorizonPreTrainedModel(PreTrainedModel):
+class K2HorizonPreTrainedModel(TypedPreTrainedModel):
     config_class = K2HorizonConfig
     config: K2HorizonConfig
     base_model_prefix = "model"

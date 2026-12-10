@@ -35,7 +35,7 @@ from transformers.modeling_outputs import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
 )
-from transformers.modeling_utils import PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import TransformersKwargs, can_return_tuple, logging
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -44,6 +44,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from gptqmodel.models.dispatch import is_dispatch_cache
 from gptqmodel_torch.nn import rms_norm
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_raon1_mini import Raon1MiniConfig
 from .configuration_raon1_mini import normalize_presence_penalty as normalize_presence_penalty
 
@@ -708,7 +709,7 @@ class Raon1MiniStreamReadout(nn.Module):
         return stream.float().mean(2).to(stream.dtype)
 
 
-class Raon1MiniPreTrainedModel(PreTrainedModel):
+class Raon1MiniPreTrainedModel(TypedPreTrainedModel):
     config: Raon1MiniConfig
     config_class = Raon1MiniConfig
     base_model_prefix = "model"

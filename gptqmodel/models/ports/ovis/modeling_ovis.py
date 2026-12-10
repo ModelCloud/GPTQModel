@@ -7,10 +7,10 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import PreTrainedModel
 from transformers.generation import GenerationConfig, GenerationMixin
 from transformers.utils.deprecation import deprecate_kwarg
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.clip.modeling_clip import CLIPVisionModel
 from ..native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
 from ..native.llama.modeling_llama import LlamaForCausalLM
@@ -146,7 +146,7 @@ class VisualTokenizer(nn.Module):
         return torch.cat((begin, tokens, end), dim=1)
 
 
-class Ovis(PreTrainedModel, GenerationMixin):
+class Ovis(TypedPreTrainedModel, GenerationMixin):
     config_class = OvisConfig
     base_model_prefix = "ovis"
     main_input_name = "input_ids"

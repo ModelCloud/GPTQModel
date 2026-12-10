@@ -21,7 +21,7 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -29,6 +29,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import LlamaRMSNorm, apply_rotary_pos_emb, repeat_kv
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP
 from .configuration_instella import InstellaConfig
@@ -201,7 +202,7 @@ class InstellaDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class InstellaPreTrainedModel(PreTrainedModel):
+class InstellaPreTrainedModel(TypedPreTrainedModel):
     config: InstellaConfig
     config_class = InstellaConfig
     base_model_prefix = "model"

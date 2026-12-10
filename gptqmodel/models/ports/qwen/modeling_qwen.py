@@ -11,7 +11,7 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation import LogitsProcessor, LogitsProcessorList
@@ -21,6 +21,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from gptqmodel_torch.nn import rms_norm
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_qwen import QWenConfig
 
 
@@ -180,7 +181,7 @@ class QWenBlock(nn.Module):
         return hidden_states + self.mlp(self.ln_2(hidden_states)), weights
 
 
-class QWenPreTrainedModel(PreTrainedModel):
+class QWenPreTrainedModel(TypedPreTrainedModel):
     config_class = QWenConfig
     base_model_prefix = "transformer"
     _no_split_modules = ["QWenBlock"]

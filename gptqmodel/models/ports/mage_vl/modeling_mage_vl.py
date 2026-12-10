@@ -13,7 +13,7 @@ from transformers.cache_utils import Cache
 from transformers.generation.utils import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils.auto_docstring import auto_docstring
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import (
@@ -27,6 +27,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.attention import eager_attention as eager_attention_forward
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.auto import AutoModel
 from ..native.siglip.modeling_siglip import SiglipMLP
 from .configuration_mage_vl import MageVLConfig, MageVLVisionConfig
@@ -556,7 +557,7 @@ class MageVLVisionEncoder(nn.Module):
         return BaseModelOutput(last_hidden_state=hidden_states)
 
 
-class MageVLPreTrainedModel(PreTrainedModel):
+class MageVLPreTrainedModel(TypedPreTrainedModel):
     config_class = MageVLConfig
     base_model_prefix = "model"
     input_modalities = ["image", "video", "text"]

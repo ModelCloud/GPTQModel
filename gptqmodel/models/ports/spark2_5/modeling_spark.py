@@ -27,7 +27,7 @@ from transformers.modeling_outputs import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
 )
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple, logging
 from transformers.utils.deprecation import deprecate_kwarg
@@ -40,6 +40,7 @@ from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_spark import Spark2_5Config
 
 
@@ -294,7 +295,7 @@ class Spark2_5DecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class Spark2_5PreTrainedModel(PreTrainedModel):
+class Spark2_5PreTrainedModel(TypedPreTrainedModel):
     config_class = Spark2_5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = False

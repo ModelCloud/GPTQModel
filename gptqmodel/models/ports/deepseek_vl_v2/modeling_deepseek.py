@@ -29,7 +29,6 @@ from collections.abc import Callable
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import PreTrainedModel
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
@@ -44,6 +43,7 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.deepseek_v2.modeling_deepseek_v2 import DeepseekV2RMSNorm
 from ..native.llama.modeling_llama import eager_attention_forward, rotate_half
 from .configuration_deepseek import DeepseekV2Config
@@ -439,7 +439,7 @@ class DeepseekV2DecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class DeepseekV2PreTrainedModel(PreTrainedModel):
+class DeepseekV2PreTrainedModel(TypedPreTrainedModel):
     config_class = DeepseekV2Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

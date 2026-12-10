@@ -16,7 +16,7 @@ from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -26,6 +26,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_split_rotary
 from gptqmodel_torch.nn import inverse_rms, rms_norm_with_float32_gain
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3MLP,
     DeepseekV3TopkRouter,
@@ -432,7 +433,7 @@ class Xing4_0DecoderLayer(GradientCheckpointingLayer):
 
 
 @auto_docstring
-class Xing4_0PreTrainedModel(PreTrainedModel):
+class Xing4_0PreTrainedModel(TypedPreTrainedModel):
     config: Xing4_0Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

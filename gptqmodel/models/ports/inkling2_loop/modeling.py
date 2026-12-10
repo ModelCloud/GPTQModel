@@ -61,6 +61,7 @@ from gptqmodel_torch.inkling2_layers import (
     run_inkling2_layers,
 )
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration import Inkling2LoopConfig, Inkling2LoopTextConfig
 from .conversion import build_checkpoint_mapping, dense_expert_conversions
 from .experts import Inkling2LoopExperts, build_experts
@@ -117,7 +118,7 @@ def get_relative_distance(
     return q_positions[:, None] - kv_positions[None, :]
 
 
-class Inkling2LoopPreTrainedModel(PreTrainedModel):
+class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = [

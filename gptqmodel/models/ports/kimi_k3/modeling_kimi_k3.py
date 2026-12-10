@@ -33,13 +33,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 from transformers import initialization as init
 from transformers.generation import GenerationMixin
-from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.activations import GELUTanh as PytorchGELUTanh
 
 from ..configuration import ModelingConfig
+from ..model_entry import TypedPreTrainedModel
 from ..native.llava.modeling_llava import LlavaCausalLMOutputWithPast
 from .checkpoint import KimiCheckpointMixin
 from .configuration_kimi_k3 import KimiK3Config
@@ -589,7 +589,7 @@ def tpool_patch_merger(
     return outputs
 
 
-class MoonViT3dPretrainedModel(PreTrainedModel):
+class MoonViT3dPretrainedModel(TypedPreTrainedModel):
     config_class = None
     model_type = "moonvit3d"
     _no_split_modules = ["MoonViTEncoderLayer"]
@@ -750,7 +750,7 @@ class PatchMergerMLPV2(nn.Module):
         return x
 
 
-class KimiK3PreTrainedModel(KimiCheckpointMixin, PreTrainedModel):
+class KimiK3PreTrainedModel(KimiCheckpointMixin, TypedPreTrainedModel):
     config_class = KimiK3Config
     base_model_prefix = "model"
     _no_split_modules = [

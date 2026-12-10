@@ -11,7 +11,6 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import PreTrainedModel
 from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer
 from transformers.generation import GenerationMixin
@@ -21,6 +20,7 @@ from transformers.utils.deprecation import deprecate_kwarg
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_moss import MossConfig
 
 
@@ -128,7 +128,7 @@ class MossBlock(nn.Module):
         return attended + self.mlp(normalized) + hidden_states, weights
 
 
-class MossPreTrainedModel(PreTrainedModel):
+class MossPreTrainedModel(TypedPreTrainedModel):
     config_class = MossConfig
     base_model_prefix = "transformer"
     _no_split_modules = ["MossBlock"]

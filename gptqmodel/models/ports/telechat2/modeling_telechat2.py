@@ -10,7 +10,7 @@ from typing import Any
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers.cache_utils import DynamicCache
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
@@ -25,6 +25,7 @@ from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.telechat import telechat_rotary
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_telechat2 import Telechat2Config
 
 
@@ -125,7 +126,7 @@ class TelechatBlock(GradientCheckpointingLayer):
         return self.mlp(normalized, residual)
 
 
-class TelechatPreTrainedModel(PreTrainedModel):
+class TelechatPreTrainedModel(TypedPreTrainedModel):
     config_class = Telechat2Config
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True

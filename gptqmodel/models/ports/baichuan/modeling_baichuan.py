@@ -13,7 +13,7 @@ mutable position caches, or first-forward weight normalization are used.
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
@@ -29,6 +29,7 @@ from gptqmodel_torch.baichuan_layers import (
 )
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_baichuan import BaichuanConfig
 
 
@@ -65,7 +66,7 @@ class DecoderLayer(nn.Module):
         return hidden_states, weights
 
 
-class BaichuanPreTrainedModel(PreTrainedModel):
+class BaichuanPreTrainedModel(TypedPreTrainedModel):
     config_class = BaichuanConfig
     base_model_prefix = "model"
     _no_split_modules = ["DecoderLayer"]

@@ -17,7 +17,6 @@ from transformers.cache_utils import Cache, CacheLayerMixin
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -27,6 +26,7 @@ from gptqmodel_torch.power_retention import exponential_retention
 from gptqmodel_torch.power_retention import power_retention as power_retention
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3.modeling_qwen3 import Qwen3MLP as BrumbyMLP
 from ..native.qwen3.modeling_qwen3 import Qwen3RMSNorm as BrumbyRMSNorm
 from ..native.qwen3.modeling_qwen3 import Qwen3RotaryEmbedding as BrumbyRotaryEmbedding
@@ -200,7 +200,7 @@ class BrumbyDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class BrumbyPreTrainedModel(PreTrainedModel):
+class BrumbyPreTrainedModel(TypedPreTrainedModel):
     config_class = BrumbyConfig
     base_model_prefix = "model"
     _no_split_modules = ["BrumbyDecoderLayer"]

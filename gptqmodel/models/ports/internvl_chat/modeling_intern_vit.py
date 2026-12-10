@@ -12,13 +12,13 @@ from torch import nn
 from transformers import initialization as init
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling
-from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import logging
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration_intern_vit import InternVisionConfig
 
 
@@ -224,7 +224,7 @@ class InternVisionEncoder(nn.Module):
         return BaseModelOutput(last_hidden_state=hidden_states)
 
 
-class InternVisionModel(PreTrainedModel):
+class InternVisionModel(TypedPreTrainedModel):
     main_input_name = 'pixel_values'
     supports_gradient_checkpointing = True
     config_class = InternVisionConfig

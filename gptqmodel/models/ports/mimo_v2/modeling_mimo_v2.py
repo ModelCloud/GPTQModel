@@ -29,7 +29,7 @@ from transformers.masking_utils import create_causal_mask, create_sliding_window
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple, logging
 from transformers.utils.deprecation import deprecate_kwarg
@@ -42,6 +42,7 @@ from gptqmodel_torch.nn import apply_midpoint_rotary_pos_emb as apply_rotary_pos
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.decoder_rotary import BatchedRotaryForward
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen2.modeling_qwen2 import Qwen2Model
@@ -972,7 +973,7 @@ class MiMoAudioEncoder(nn.Module):
 # ---------------------------------------------------------------------------
 
 
-class MiMoV2PreTrainedModel(PreTrainedModel):
+class MiMoV2PreTrainedModel(TypedPreTrainedModel):
     _no_split_modules = ["MiMoV2DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": MiMoV2DecoderLayer,

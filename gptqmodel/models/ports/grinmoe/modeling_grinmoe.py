@@ -22,7 +22,7 @@ from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -35,6 +35,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_grinmoe import GRINMoEConfig
 
 
@@ -351,7 +352,7 @@ class GRINMoEDecoderLayer(GradientCheckpointingLayer):
         return residual + hidden_states
 
 
-class GRINMoEPreTrainedModel(PreTrainedModel):
+class GRINMoEPreTrainedModel(TypedPreTrainedModel):
     config_class = GRINMoEConfig
     base_model_prefix = "model"
     _no_split_modules = ["GRINMoEDecoderLayer"]

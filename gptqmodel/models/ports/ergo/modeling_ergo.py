@@ -17,6 +17,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from gptqmodel_torch.ergo_ops import ErgoFP32Linear, ErgoResidualGate, ErgoRMSNorm
 
 from ..layer_rotary import LayerRotaryEmbedding
+from ..model_entry import TypedPreTrainedModel
 from ..native.gptj.modeling_gptj import rotate_every_two
 from ..native.llama.modeling_llama import eager_attention_forward
 from .checkpoint import weight_mapping
@@ -190,7 +191,7 @@ class ErgoDecoderLayer(GradientCheckpointingLayer):
         return self.feedforward_residual_gate(self.post_feedforward_layernorm(feature.float()), state)
 
 
-class ErgoPreTrainedModel(PreTrainedModel):
+class ErgoPreTrainedModel(TypedPreTrainedModel):
     config_class = ErgoConfig
     base_model_prefix = "model"
     _supports_sdpa = True

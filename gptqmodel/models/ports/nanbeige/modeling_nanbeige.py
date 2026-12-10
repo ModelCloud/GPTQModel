@@ -22,7 +22,7 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple, logging
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -35,6 +35,7 @@ from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_nanbeige import NanbeigeConfig
 
 
@@ -1085,7 +1086,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class NanbeigePreTrainedModel(PreTrainedModel):
+class NanbeigePreTrainedModel(TypedPreTrainedModel):
     config_class = NanbeigeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

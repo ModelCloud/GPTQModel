@@ -6,7 +6,7 @@
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import (
@@ -26,6 +26,7 @@ from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.nn import inverse_rms
 
 from ...dispatch import is_dispatch_cache
+from ..model_entry import TypedPreTrainedModel
 from .configuration_xverse import XverseConfig
 
 
@@ -228,7 +229,7 @@ class XverseDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + (mlp[0] if isinstance(mlp, tuple) else mlp)
 
 
-class XversePreTrainedModel(PreTrainedModel):
+class XversePreTrainedModel(TypedPreTrainedModel):
     config_class = XverseConfig
     base_model_prefix = "model"
     _no_split_modules = ["XverseDecoderLayer"]

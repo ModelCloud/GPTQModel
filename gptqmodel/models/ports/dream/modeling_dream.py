@@ -28,13 +28,14 @@ from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, MaskedLMOutput
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple, logging
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen2.modeling_qwen2 import (
     Qwen2MLP as DreamMLP,
 )
@@ -178,7 +179,7 @@ class DreamDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class DreamPreTrainedModel(PreTrainedModel):
+class DreamPreTrainedModel(TypedPreTrainedModel):
     config_class = DreamConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

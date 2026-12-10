@@ -28,11 +28,12 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.utils.parametrizations import weight_norm
 from tqdm import tqdm
-from transformers import LogitsProcessor, PreTrainedModel, TopKLogitsWarper, TopPLogitsWarper
+from transformers import LogitsProcessor, TopKLogitsWarper, TopPLogitsWarper
 from transformers.cache_utils import DynamicCache
 from transformers.modeling_outputs import BaseModelOutputWithPast, ModelOutput
 
 from ..configuration import ModelingConfig
+from ..model_entry import TypedPreTrainedModel
 from ..native.llama.configuration_llama import LlamaConfig
 from .cache import cache_from_pairs, cache_pairs
 from .native import LlamaModel
@@ -467,7 +468,7 @@ class MultiModalProjector(nn.Module):
         return hidden_states
 
 
-class ConditionalChatTTS(PreTrainedModel):
+class ConditionalChatTTS(TypedPreTrainedModel):
     """A conditional text-to-speech model that can generate speech from text with speaker conditioning.
 
     This model extends PreTrainedModel to provide text-to-speech capabilities with:

@@ -18,6 +18,7 @@ from transformers.modeling_outputs import (
 )
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave
 from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32Attention,
@@ -342,7 +343,7 @@ class _PatchMerger(nn.Module):
         return torch.cat([x, newline], 2).flatten(1, 2)
 
 
-class HYV4VLVisionModel(PreTrainedModel):
+class HYV4VLVisionModel(TypedPreTrainedModel):
     config_class = HYV4VLVisionConfig
 
     def __init__(self, config):
@@ -368,7 +369,7 @@ class HYV4VLVisionModel(PreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=torch.cat(encoded, 1), pooler_output=torch.cat(merged, 1))
 
 
-class HYV4VLModel(PreTrainedModel):
+class HYV4VLModel(TypedPreTrainedModel):
     config_class = HYV4VLConfig
     input_modalities = ("text", "image", "video")
 
@@ -505,7 +506,7 @@ def language_head_output(model, outputs, labels, logits_to_keep, kwargs):
     return MoeCausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache)
 
 
-class HYV4VLForConditionalGeneration(PreTrainedModel, GenerationMixin):
+class HYV4VLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     _keep_in_fp32_modules_strict = [*HYV4VLTextModel._keep_in_fp32_modules_strict, "lm_head"]
     config_class = HYV4VLConfig
     input_modalities = ("text", "image", "video")

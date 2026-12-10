@@ -39,7 +39,6 @@ from torch import nn
 from torch.nn.init import trunc_normal_
 from torch.nn.utils.parametrizations import weight_norm
 from tqdm import tqdm
-from transformers import PreTrainedModel
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation.logits_process import TopKLogitsWarper, TopPLogitsWarper
 from transformers.integrations import is_deepspeed_zero3_enabled
@@ -50,6 +49,7 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.qwen3.modeling_qwen3 import Qwen3PreTrainedModel
 from ..native.whisper.configuration_whisper import WhisperConfig
@@ -4073,7 +4073,7 @@ def make_streaming_chunk_mask_inference(
     return causal_mask
 
 
-class MiniCPMTTS(PreTrainedModel):
+class MiniCPMTTS(TypedPreTrainedModel):
     config_class = MiniCPMTTSConfig
 
     def __init__(self, config: MiniCPMTTSConfig, audio_tokenizer: None):

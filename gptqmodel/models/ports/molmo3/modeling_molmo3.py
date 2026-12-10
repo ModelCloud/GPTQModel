@@ -10,7 +10,7 @@ from transformers.generation import GenerationMixin, LogitsProcessorList
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import ModelOutput
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
@@ -18,6 +18,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.molmo3_vision import PatchPositions, vision_blocks
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import eager_attention_forward
 from ..native.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3RMSNorm, Qwen3RotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipMLP
@@ -35,7 +36,7 @@ from .grounding import (
 )
 
 
-class Molmo3PreTrainedModel(PreTrainedModel):
+class Molmo3PreTrainedModel(TypedPreTrainedModel):
     # This port provides its own renames and fused projection conversions.
     # Native Transformers rules would rename the same weights a second time.
     base_model_prefix = "model"

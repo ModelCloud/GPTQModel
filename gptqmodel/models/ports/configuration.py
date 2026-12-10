@@ -89,6 +89,14 @@ class ModelingConfig(PreTrainedConfig):
         super().__delattr__(target if target in _MODEL_FIELDS.values() else key)
 
     @classmethod
+    def from_framework_config(cls, config):
+        return cls.from_dict(
+            config.to_dict(),
+            attn_implementation=config._attn_implementation,
+            experts_implementation=config._experts_implementation,
+        )
+
+    @classmethod
     def from_dict(cls, config_dict, **kwargs):
         # Geometry overrides participate in family validation and schedule construction.
         config_dict = config_dict.copy()
