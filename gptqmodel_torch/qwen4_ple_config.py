@@ -65,7 +65,10 @@ def checkpoint_qwen4_ple(config, *, source=None):
     result = dict(config)
     ple = result.pop("ple")
     fields = ple.to_checkpoint()
-    fields["ple_layer_ids"] = list(ple.layer_ids)
     if source is not None and "ple" not in source:
-        fields = {key: value for key, value in fields.items() if key in source}
+        original = normalize_qwen4_ple(source)["ple"].to_checkpoint()
+        fields = {
+            key: source[key] if key in source and value == original[key] else value
+            for key, value in fields.items() if key in source or value != original[key]
+        }
     return result | fields

@@ -357,8 +357,11 @@ def test_qwen4_ple_config_preserves_checkpoint_geometry():
     text = runtime["text_config"]
     assert text == {
         "hidden_size": 16,
-        "ple": Qwen4PLEConfig(layer_ids=(3, 1), ngram_size=4, embed_dim=12, seed=97, split_parts=2),
+        "ple": Qwen4PLEConfig(layer_ids=[3, 1], ngram_size=4, embed_dim=12, seed=97, split_parts=2),
     }
     assert runtime["vision_config"] == source["vision_config"]
     assert model_dimensions(runtime) == runtime
     assert checkpoint_dimensions(runtime, source=source) == source
+    text["ple"].layer_ids.append(2)
+    assert checkpoint_dimensions(runtime, source=source)["text_config"]["ple_layer_ids"] == [3, 1, 2]
+    assert source["text_config"]["ple_layer_ids"] == [3, 1]
