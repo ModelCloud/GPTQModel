@@ -36,6 +36,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.nn import rms_norm
 
 from ...dispatch import is_dispatch_cache
 from .configuration_bailing import BailingConfig, is_native_hybrid
@@ -49,10 +50,8 @@ class RMSNorm(nn.Module):
         self.groups = groups
 
     def forward(self, x):
-        shape, dtype = x.shape, x.dtype
-        x = x.reshape(*shape[:-1], self.groups, shape[-1] // self.groups).float()
-        x = x * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.variance_epsilon)
-        return self.weight * x.to(dtype).reshape(shape)
+        grouped = x.unflatten(-1, (self.groups, x.shape[-1] // self.groups))
+        return self.weight * rms_norm(grouped, self.variance_epsilon).reshape_as(x)
 
 
 class RotaryEmbedding(nn.Module):
