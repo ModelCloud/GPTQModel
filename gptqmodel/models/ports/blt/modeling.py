@@ -15,6 +15,7 @@ from gptqmodel_torch.blt_ops import (
 from gptqmodel_torch.blt_ops import (
     byte_embeddings,
     entropy_patches,
+    normalize_empty_cross_queries,
     patch_lengths_from_entropies,
 )
 from gptqmodel_torch.blt_ops import (
@@ -117,10 +118,11 @@ class _CrossAttention(nn.Module):
             return tensor.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         key = self.k_norm(context)
+        query, mask = normalize_empty_cross_queries(heads(self.q_proj(self.q_norm(x))), mask)
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         result, _ = backend(
             self,
-            heads(self.q_proj(self.q_norm(x))),
+            query,
             heads(self.k_proj(key)),
             heads(self.v_proj(key)),
             mask,

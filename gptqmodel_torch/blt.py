@@ -12,6 +12,7 @@ from .blt_ops import (
     byte_embeddings,
     causal_mask,
     entropy_patches,
+    normalize_empty_cross_queries,
     patch_ids,
     patch_lengths_from_entropies,
     patch_membership,
@@ -99,7 +100,7 @@ class _CrossAttention(nn.Module):
             return tensor.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         normalized = self.k_norm(context)
-        query = heads(self.q_proj(self.q_norm(inputs)))
+        query, mask = normalize_empty_cross_queries(heads(self.q_proj(self.q_norm(inputs))), mask)
         key = repeat_kv(heads(self.k_proj(normalized)), self.repeats)
         value = repeat_kv(heads(self.v_proj(normalized)), self.repeats)
         attention = F.scaled_dot_product_attention(query, key, value, attn_mask=mask)
