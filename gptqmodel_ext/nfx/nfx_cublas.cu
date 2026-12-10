@@ -56,8 +56,10 @@ static std::optional<torch::Tensor> digit_mm(torch::Tensor x, torch::Tensor weig
   TORCH_CHECK(x.is_cuda() && x.device() == weight.device() && x.scalar_type() == at::kChar &&
               weight.scalar_type() == at::kChar && x.is_contiguous() && weight.is_contiguous() &&
               !x.is_neg() && !weight.is_neg() && x.dim() == 2 && weight.dim() == 2 &&
-              x.size(0) == 12 * 64 && weight.size(0) == 12 * 256 &&
-              x.size(1) == 8192 && weight.size(1) == 8192, "invalid NF57 digit matrices");
+              (x.size(0) == 12 * 64 || x.size(0) == 12 * 128) &&
+              (weight.size(0) == 12 * 64 || weight.size(0) == 12 * 128 || weight.size(0) == 12 * 256) &&
+              (x.size(1) == 4096 || x.size(1) == 8192) && weight.size(1) == x.size(1),
+              "invalid NF57 digit matrices");
   const c10::cuda::CUDAGuard guard(x.device());
   const auto m = x.size(0), n = weight.size(0), k = x.size(1);
   cublasLtMatmulDescOpaque_t desc;
@@ -81,7 +83,34 @@ static std::optional<torch::Tensor> digit_mm(torch::Tensor x, torch::Tensor weig
   return out;
 }
 
+// One independent integer GEMM per CRT modulus on the caller's stream.
+static bool residue_mm(torch::Tensor x, torch::Tensor w, torch::Tensor out) {
+  TORCH_CHECK(x.is_cuda() && x.device() == w.device() && x.device() == out.device() &&
+              x.scalar_type() == at::kChar && w.scalar_type() == at::kChar &&
+              out.scalar_type() == at::kInt && x.dim() == 3 && w.dim() == 3 && out.dim() == 3 &&
+              x.is_contiguous() && w.is_contiguous() && out.is_contiguous() &&
+              !x.is_neg() && !w.is_neg() && !out.is_neg() &&
+              !out.is_alias_of(x) && !out.is_alias_of(w), "invalid NF57 residue buffers");
+  const auto m = x.size(1), n = w.size(1), k = x.size(2);
+  TORCH_CHECK(x.size(0) == 25 && w.size(0) == 25 && out.size(0) == 25 &&
+              k == 4096 && w.size(2) == k && out.size(1) == m && out.size(2) == n &&
+              m > 0 && m <= 1024 && n > 0 && n <= 4096, "invalid NF57 residue dimensions");
+  const c10::cuda::CUDAGuard guard(x.device());
+  auto handle = at::cuda::getCurrentCUDABlasHandle();
+  cublasPointerMode_t mode;
+  if (cublasGetPointerMode(handle, &mode) != CUBLAS_STATUS_SUCCESS || mode != CUBLAS_POINTER_MODE_HOST)
+    return false;
+  const int32_t one = 1, zero = 0;
+  auto status = cublasGemmStridedBatchedEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, n, m, k,
+      &one, w.data_ptr(), CUDA_R_8I, k, n*k, x.data_ptr(), CUDA_R_8I, k, m*k,
+      &zero, out.data_ptr(), CUDA_R_32I, n, n*m, 25, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT);
+  if (status == CUBLAS_STATUS_NOT_SUPPORTED || status == CUBLAS_STATUS_ARCH_MISMATCH) return false;
+  TORCH_CHECK(status == CUBLAS_STATUS_SUCCESS, "NF57 residue GEMM failed: ", cublasGetStatusString(status));
+  return true;
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("residue_mm", &residue_mm, "NF57 batched integer residue GEMM");
   m.def("digit_mm", &digit_mm, "Zero-workspace NF57 integer GEMM");
   m.def("fixedpoint_mm", &fixedpoint_mm, "Dynamic fixed-point FP64 GEMM",
         py::arg("x"), py::arg("weight"), py::arg("out") = py::none());

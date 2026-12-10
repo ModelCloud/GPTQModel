@@ -40,15 +40,18 @@ def linear(x, weight, bias, *, out=None, fixedpoint=True):
     return out if bias is None else out.add_(bias)
 
 
-def digit_linear(layer, x):
-    """Try exact 84-bit operand digits for the Ada M64, K=N=8192 projection."""
+def digit_linear(layer, x, *, width=256, batch=64):
+    """Try exact 84-bit operand digits in bounded Ada panels."""
     from ._nf57_digits import accumulate
 
+    x = x.resolve_neg().contiguous()
     invalid = x.new_zeros(1, dtype=torch.int32)
-    output = x.new_empty((64, 8192))
-    if not accumulate(layer, x.resolve_neg().contiguous(), output, invalid, 256,
-                      layer.load_kernel().decode57_bits, _module().digit_mm):
-        return None
+    output = x.new_empty((x.shape[0], layer.out_features))
+    decode = layer.load_kernel().decode57_bits
+    product = _module().digit_mm
+    for inputs, result in zip(x.split(batch), output.split(batch)):
+        if not accumulate(layer, inputs, result, invalid, width, decode, product):
+            return None
     if invalid.item():
         return None
     return output if layer.bias is None else output.add_(layer.bias)

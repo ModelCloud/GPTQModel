@@ -84,33 +84,41 @@ def test_fixedpoint_prefill_bias_graph_and_autograd():
 
 
 def test_auto_ada_prefill_dispatch_and_transient_weight(monkeypatch):
-    import weakref
-
-    from gptqmodel_nfx import _cuda_fixedpoint
-
     if torch.cuda.get_device_capability() != (8, 9):
         pytest.skip("auto dispatch is specific to Ada")
-    weight = torch.randn(4096, 4096, dtype=torch.float64)
-    x = torch.randn(256, 4096, dtype=weight.dtype, device="cuda")
+    pytest.importorskip("triton")
+    from gptqmodel_nfx import _nf57_residues
+
+    weight = torch.ones(4096, 4096, dtype=torch.float64)
+    weight[0, :3] = torch.tensor([2.0**3, 2.0**-28, -2.0**3], dtype=weight.dtype)
+    x = torch.zeros(256, 4096, dtype=weight.dtype, device="cuda")
+    x[:, :3] = torch.tensor([2.0**3, 2.0**-28, 2.0**3], dtype=x.dtype)
     layer = NfxCudaLinear.from_weight(weight, device=x.device)
-    reference = x @ weight.cuda().T
-    consumed = []
-    linear = _cuda_fixedpoint.linear
+    accepted = []
+    implementation = _nf57_residues.residue_linear
 
-    def track_weight(inputs, decoded, bias, **kwargs):
-        if kwargs.get("fixedpoint", True):
-            consumed.append((weakref.ref(decoded), decoded.shape[0]))
-        return linear(inputs, decoded, bias, **kwargs)
+    def track(module, inputs):
+        result = implementation(module, inputs)
+        accepted.append(result is not None)
+        return result
 
-    monkeypatch.setattr(_cuda_fixedpoint, "linear", track_weight)
+    monkeypatch.setattr(_nf57_residues, "residue_linear", track)
     with torch.inference_mode():
-        layer(x[:64])
-        assert not consumed
         for _ in range(2):
-            torch.testing.assert_close(layer(x), reference, rtol=1e-12, atol=5e-12)
-        assert sum(rows for _, rows in consumed) == 2 * weight.shape[0]
-        assert all(rows <= 1024 and ref() is None for ref, rows in consumed)
+            output = layer(x)
+            assert torch.all(output[:, 0] == 2.0**-56)
+        assert accepted == [True, True]
         assert set(dict(layer.named_buffers())) == {"packed", "escapes"}
+        x[0, 0] = 2.0**-650
+        x[1, 0] = float("inf")
+        torch.testing.assert_close(layer(x), x @ weight.cuda().T, equal_nan=True)
+        assert accepted[-1] is False
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            output = layer(x)
+        graph.replay()
+        assert len(accepted) == 3
+        torch.testing.assert_close(output, x @ weight.cuda().T, equal_nan=True)
 
 
 def test_bounded_panels_input_and_bias_gradients():
@@ -179,8 +187,8 @@ def test_wide_digit_projection_and_range_fallback(monkeypatch):
     digit_linear = _cuda_fixedpoint.digit_linear
     accepted = []
 
-    def track(module, value):
-        result = digit_linear(module, value)
+    def track(module, value, **kwargs):
+        result = digit_linear(module, value, **kwargs)
         accepted.append(result is not None)
         return result
 
@@ -208,3 +216,32 @@ def test_wide_digit_projection_and_range_fallback(monkeypatch):
         graph.replay()
         assert len(accepted) == calls_before_capture
         assert captured[0, 0].item() == 2.0**-650
+
+
+def test_residue_integer_oracle():
+    import math
+    import random
+
+    pytest.importorskip("triton")
+    from gptqmodel_nfx import _nf57_residues as crt
+
+    rng = random.Random(4059)
+    integers = [0, 1, -1, (1 << 180) - 1, 1 - (1 << 180)]
+    integers += [rng.randrange(-(1 << 179), 1 << 179) for _ in range(128-len(integers))]
+    residues = torch.tensor([[(s % p) - 512*p for s in integers] for p in crt._PRIMES],
+                            dtype=torch.int32, device="cuda")
+    result = torch.empty(128, dtype=torch.float64, device="cuda")
+    crt._merge[(1,)](residues, result, 0, 1, 128, 128, crt._PRIMES, crt._INV, crt._BASIS, crt._P)
+    expected = [math.ldexp(float(s), -160) for s in integers]
+    assert all(abs(a-b) <= math.ulp(b) for a, b in zip(result.tolist(), expected))
+
+    samples = [0., -0., 2.0**-28, -2.0**-28, math.nextafter(16., 0.), -math.nextafter(16., 0.)]
+    samples += [math.ldexp(rng.uniform(-1, 1), rng.randint(-18, 3)) for _ in range(128-len(samples))]
+    operands = torch.tensor(samples, dtype=torch.float64, device="cuda")
+    encoded = torch.empty((25, 128), dtype=torch.int8, device="cuda")
+    invalid = torch.zeros(1, dtype=torch.int32, device="cuda")
+    crt._encode[(1,)](operands, encoded, invalid, 128, crt._PRIMES, crt._MOD)
+    assert invalid.item() == 0
+    for p, observed in zip(crt._PRIMES, encoded.tolist()):
+        residues = [int(math.ldexp(v, 80)) % p for v in samples]
+        assert observed == [r - p if r > p//2 else r for r in residues]
