@@ -32,7 +32,7 @@ with torch.inference_mode():
 
 ## Recurrent radix cache memory
 
-Continuous dispatch retains up to 1 GiB of recurrent and compression state in the radix prefix index by default. The existing page-count limit also applies. The shared causal decoder accepts `model.continuous_dispatch(max_prefix_state_bytes=...)` to change the byte limit. Set it to zero to reuse only prefixes with no saved state. This limit applies to snapshots held for future prefix reuse. Active requests keep their own state and KV pages for the duration of decoding.
+Continuous dispatch retains up to 1 GiB of recurrent and compression state in the radix prefix index by default. The existing page-count limit also applies. Standalone causal, recurrent, Mamba, DeepSeek V4, and DeepSeek V4.1 decoders can change this limit with `model.continuous_dispatch(max_prefix_state_bytes=...)`. Set it to zero to reuse only prefixes with no saved state. This limit applies to snapshots held for future prefix reuse. Active requests keep their own state and KV pages for the duration of decoding.
 
 | Prefix index operation | Previous behavior | Current behavior |
 | --- | --- | --- |
