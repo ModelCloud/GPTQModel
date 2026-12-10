@@ -222,11 +222,14 @@ class DiffusionGemmaConfig(PreTrainedConfig):
     canvas_length: int | None = 256
     self_conditioning_intermediate_size: int | None = None
 
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        self.self_conditioning_intermediate_size = self_conditioning_size(self)
+
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
-        result = super().from_pretrained(pretrained_model_name_or_path, **kwargs)
-        config = result[0] if isinstance(result, tuple) else result
-        if config.self_conditioning_intermediate_size is None and Path(pretrained_model_name_or_path).is_dir():
+    def get_config_dict(cls, pretrained_model_name_or_path, **kwargs):
+        data, unused = super().get_config_dict(pretrained_model_name_or_path, **kwargs)
+        if data.get("self_conditioning_intermediate_size") is None and Path(pretrained_model_name_or_path).is_dir():
             from gptqmodel.utils.hf import resolve_checkpoint_subfolder
             from gptqmodel_torch.checkpoint import _checkpoint_index
             from gptqmodel_torch.checkpoint_metadata import source_file
@@ -235,10 +238,8 @@ class DiffusionGemmaConfig(PreTrainedConfig):
             if any(source_file(directory, name).is_file() for name in ("model.safetensors", "model.safetensors.index.json")):
                 # Older GPT-QModel exports used a square self-conditioning MLP.
                 index = _checkpoint_index(directory, model_type=cls.model_type)
-                config.self_conditioning_intermediate_size = self_conditioning_width(
-                    None, config.text_config.to_dict()["intermediate_size"], index,
-                )
-        return result
+                data["self_conditioning_intermediate_size"] = self_conditioning_width(None, None, index)
+        return data, unused
 
 
 __all__ = ["DiffusionGemmaTextConfig", "DiffusionGemmaConfig"]
