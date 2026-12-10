@@ -200,20 +200,21 @@ class Raon1MiniRDA(nn.Module):
     def __init__(self, config, *, linear=nn.Linear) -> None:
         super().__init__()
         hidden = config.hidden_size
-        self.num_heads = config.rda_num_heads
-        self.head_dim = config.rda_head_dim
+        recurrent = config.recurrent_attention
+        self.num_heads = recurrent.heads
+        self.head_dim = recurrent.head_dim
         self.proj_size = self.num_heads * self.head_dim
-        self.gate_lower_bound = config.rda_gate_lower_bound
+        self.gate_lower_bound = recurrent.gate_lower_bound
         self.norm_eps = config.rms_norm_eps
-        kernel = config.rda_conv_kernel_size
+        kernel = recurrent.conv_kernel_size
         self.q_proj = linear(hidden, self.proj_size, bias=False)
         self.k_proj = linear(hidden, self.proj_size, bias=False)
         self.v_proj = linear(hidden, self.proj_size, bias=False)
         self.q_conv1d = Raon1MiniShortConv(self.proj_size, kernel)
         self.k_conv1d = Raon1MiniShortConv(self.proj_size, kernel)
         self.v_conv1d = Raon1MiniShortConv(self.proj_size, kernel)
-        self.f_a_proj = linear(hidden, config.rda_decay_rank, bias=False)
-        self.f_b_proj = linear(config.rda_decay_rank, self.proj_size, bias=False)
+        self.f_a_proj = linear(hidden, recurrent.decay_rank, bias=False)
+        self.f_b_proj = linear(recurrent.decay_rank, self.proj_size, bias=False)
         self.b_proj = linear(hidden, self.num_heads, bias=False)
         self.rda_w_proj = linear(hidden, self.num_heads, bias=False)
         self.g_proj = linear(hidden, self.proj_size, bias=False)

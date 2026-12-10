@@ -3,13 +3,64 @@
 """Raon1-Mini layer schedule and released reasoning-effort controls."""
 
 import math
+from dataclasses import dataclass
 from types import SimpleNamespace
 
+from .config_group import FlatConfigGroup, expand_groups
 from .model_config import _positive_float, _positive_int
 
 
 RELEASED_MLA_LAYERS = (4, 8, 12, 16, 20, 24, 25)
 RELEASED_RDA_LAYERS = tuple(i for i in range(1, 26) if i not in RELEASED_MLA_LAYERS)
+
+
+@dataclass(frozen=True)
+class RaonDeltaAttentionConfig(FlatConfigGroup):
+    """Recurrent projections and depthwise convolution for one delta-attention block."""
+
+    heads: int
+    head_dim: int
+    decay_rank: int = 128
+    conv_kernel_size: int = 4
+    gate_lower_bound: float | None = -5.0
+
+    wire_fields = {
+        "num_heads": "heads",
+        "head_dim": "head_dim",
+        "rda_decay_rank": "decay_rank",
+        "conv_kernel_size": "conv_kernel_size",
+        "gate_lower_bound": "gate_lower_bound",
+    }
+
+    @classmethod
+    def from_layout(cls, layout, decay_rank, heads, head_dim):
+        return cls(
+            heads=int(layout.get("num_heads", heads)),
+            head_dim=int(layout.get("head_dim", head_dim)),
+            decay_rank=decay_rank,
+            conv_kernel_size=int(layout.get("conv_kernel_size", 4)),
+            gate_lower_bound=layout.get("gate_lower_bound", -5.0),
+        )
+
+    @classmethod
+    def expand_checkpoint(cls, config):
+        """Combine grouped geometry with the checkpoint's schedules and opaque RDA metadata."""
+        if "recurrent_attention" not in config:
+            return config
+        result = config.copy()
+        grouped = result.pop("recurrent_attention")
+        layout = result.get("rda_config")
+        if layout is None:
+            layout = {"rda_layers": list(RELEASED_RDA_LAYERS), "mla_layers": list(RELEASED_MLA_LAYERS)}
+        values = dict(layout)
+        if "rda_decay_rank" in result:
+            values["rda_decay_rank"] = result["rda_decay_rank"]
+        values["recurrent_attention"] = grouped
+        expand_groups(values, {"recurrent_attention": cls})
+        if "rda_decay_rank" in values:
+            result["rda_decay_rank"] = values.pop("rda_decay_rank")
+        result["rda_config"] = values
+        return result
 
 
 def validate_mxfp8_source(metadata):
@@ -80,11 +131,10 @@ def raon_layout(config):
     layout.hidden_size = config["hidden_size"]
     layout.intermediate_size = config["intermediate_size"]
     layout.rda_layers = frozenset(linear)
-    layout.rda_num_heads = _positive_int(rda.get("num_heads", layout.attention_heads), "rda_config.num_heads")
     default_dim = config.get("head_dim") or layout.hidden_size // layout.attention_heads
-    layout.rda_head_dim = _positive_int(rda.get("head_dim", default_dim), "rda_config.head_dim")
-    layout.rda_conv_kernel_size = _positive_int(rda.get("conv_kernel_size", 4), "rda_config.conv_kernel_size")
-    layout.rda_gate_lower_bound = rda.get("gate_lower_bound", -5.0)
+    for key, default in (("num_heads", layout.attention_heads), ("head_dim", default_dim), ("conv_kernel_size", 4)):
+        _positive_int(rda.get(key, default), f"rda_config.{key}")
+    layout.recurrent_attention = RaonDeltaAttentionConfig.from_layout(rda, layout.rda_decay_rank, layout.attention_heads, default_dim)
     layout._attn_implementation = "eager"
     return layout
 

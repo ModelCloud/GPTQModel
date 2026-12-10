@@ -834,3 +834,19 @@ def test_cache_is_native_cache_and_incremental_greedy_matches_full_forward(layou
             logits = model(sequence, use_cache=False).logits[:, -1]
             sequence = torch.cat([sequence, logits.argmax(-1, keepdim=True)], dim=-1)
         assert torch.equal(cached, sequence)
+
+
+def test_recurrent_attention_group_preserves_checkpoint_layout(tmp_path):
+    config = _config()
+    original = config.recurrent_attention
+    config.recurrent_attention = {"heads": original.heads + 1, "decay_rank": 11}
+    config.rda_config["opaque"] = "extension"
+    config.save_pretrained(tmp_path)
+    restored = type(config).from_pretrained(tmp_path)
+    assert restored.recurrent_attention.heads == original.heads + 1
+    assert restored.recurrent_attention.decay_rank == 11
+    assert restored.to_dict()["rda_config"]["opaque"] == "extension"
+    assert "recurrent_attention" not in restored.to_dict()
+    restored.rda_config["conv_kernel_size"] = 1
+    assert restored.recurrent_attention.conv_kernel_size == 1
+    assert type(config)(recurrent_attention={"heads": 2}).recurrent_attention.heads == 2
