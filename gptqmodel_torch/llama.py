@@ -897,6 +897,7 @@ _DECODERS = {
     "lfm3": (".lfm3", "StandaloneLfm3"),
     "lfm3_omni": (".lfm3_omni", "StandaloneLfm3Omni"),
     "lfm3_vl": (".lfm3_vl", "StandaloneLfm3Vl"),
+    "muse_glimmer": (".muse_glimmer", "StandaloneMuseGlimmer"),
     "llama": StandaloneLlama,
     "llama4": (".llama4", "StandaloneLlama4"),
     "llama4_text": (".llama4", "StandaloneLlama4Text"),
