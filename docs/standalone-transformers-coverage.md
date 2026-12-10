@@ -680,6 +680,23 @@ AWQ GEMM and GPTQ v2 pack the text projections. The audio tower, projector,
 token embedding, and language head stay dense. The full 300M LLM safetensors
 inventory contains 533 FP32 tensors. [Pinned OmniASR LLM checkpoint](https://huggingface.co/hf-audio/omniasr-llm-300m-v2/tree/5f8ae505a4872fdea051017b8d15ba35adefe353)
 
+## Generate ZDTaichu-5.0 text from prepared tiles
+
+`quantize_checkpoint` converts the `zdtaichu5_0` language projections to INT4 AWQ GEMM or GPTQ v2 while preserving the published checkpoint names. Sequential GPTQ accepts token IDs and prepared media. The C-RADIO vision tower and two-stage projector retain their checkpoint precision. [Pinned ZDTaichu-5.0-9B release](https://huggingface.co/TaichuAI/ZDTaichu5.0-9B/tree/bc125a9819a421755f4dcebe498eb81c139b65a3)
+
+Supply normalized square image tiles as `pixel_values` and normalized video-frame tiles as `pixel_values_videos`. Both use `[tiles, 3, force_image_size, force_image_size]`. Include `mm_token_type_ids` with value 1 for image tokens, 2 for video tokens, and 0 for text. `image_grid_thw` describes the image tile rows and columns. `video_grid_thw` records the number of frame tiles. Image thumbnails and separators between video frames preserve the publisher's three-axis positions.
+
+```mermaid
+flowchart LR
+    A[Prepared tiles and grids] --> B[C-RADIO and media projector]
+    B --> C[Qwen3.5 prompt with three-axis positions]
+    C --> D[Packed decoder]
+    D --> E[Private paged KV and recurrent state for media]
+    D --> F[Radix prefix reuse for text]
+```
+
+Raw media preparation uses the existing integrated processor.
+
 ## Decode Qwen2.5-Omni Thinker text from prepared media
 
 The `qwen2_5_omni` route converts the official 3B and 7B checkpoints to AWQ GEMM or GPTQ v2 and generates text on CPU or CUDA. Supply token IDs with the released media wrappers and expanded placeholders. Image and video inputs are flattened patches with their corresponding `image_grid_thw` or `video_grid_thw`. Video timing uses `video_second_per_grid`, with one second per temporal patch by default. Audio inputs are padded log-Mel tensors with either a frame mask or true frame lengths. A combined video and audio segment uses nested vision and audio markers and the processor’s interleaved placeholders.

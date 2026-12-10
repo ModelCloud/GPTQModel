@@ -633,6 +633,9 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_5", "qwen3_5_moe"), _Qwen35Media
     shared_path="mlp.shared_expert", layers="model.language_model.layers",
     extra_embeddings=("model.visual",), prepared_media=True,
 )))
+_CALIBRATION_PLANS["zdtaichu5_0"] = _Qwen35MediaPlan(
+    layers="model.language_model.layers", extra_embeddings=("vision_model", "mlp1"), prepared_media=True,
+)
 _CALIBRATION_PLANS["minicpmv4_6"] = replace(
     _QWEN_HYBRID, layers="model.language_model.layers",
     extra_embeddings=("model.vision_tower", "model.merger"), prepared_media=True,

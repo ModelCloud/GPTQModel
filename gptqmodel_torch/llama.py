@@ -961,6 +961,7 @@ _DECODERS = {
     "qwen3_5": (".qwen3_vl", "StandaloneQwen35VL"),
     "qwen3_5_moe": (".qwen3_vl", "StandaloneQwen35VLMoe"),
     "qwen3_vl_moe": (".qwen3_vl", "StandaloneQwen3VLMoe"),
+    "zdtaichu5_0": (".taichu", "StandaloneTaichu"),
     "qwen3_vl": (".qwen3_vl", "StandaloneQwen3VL"),
     "qwen3": StandaloneQwen3,
     "qwen3_moe": (".qwen3_moe", "StandaloneQwen3Moe"),
