@@ -152,8 +152,9 @@ def prepare_nf28_planes(
     )
     if device.type == "cuda":
         if torch.version.hip:
-            tiled = (k, n) == (8192, 4096) and torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] in (
-                "gfx1200", "gfx1201",
+            tiled = (
+                planes.wmma_safe and (k, n) == (8192, 4096)
+                and torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] in ("gfx1200", "gfx1201")
             )
         else:
             tiled = torch.cuda.get_device_capability(device) == (8, 9)
