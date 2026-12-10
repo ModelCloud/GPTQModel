@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from .activations import ACT2FN
+from .vision_patches import SpatiotemporalPatchEmbedding
 
 
 def timestamped_video_grids(grid):
@@ -44,15 +45,12 @@ def add_deepstack(x, layer, visual_pos_masks, deepstack_visual_embeds):
     return x
 
 
-class Qwen3VLVisionPatchEmbed(nn.Module):
+class Qwen3VLVisionPatchEmbed(SpatiotemporalPatchEmbedding):
     def __init__(self, config):
-        super().__init__()
-        kernel = (config.temporal_patch_size, config.patch_size, config.patch_size)
-        self.proj = nn.Conv3d(config.in_channels, config.hidden_size, kernel_size=kernel, stride=kernel)
+        super().__init__(config.in_channels, config.hidden_size, config.temporal_patch_size, config.patch_size, bias=True)
 
     def forward(self, hidden_states):
-        shape = (-1, self.proj.in_channels, *self.proj.kernel_size)
-        return self.proj(hidden_states.reshape(shape).to(self.proj.weight.dtype)).flatten(1)
+        return super().forward(hidden_states)
 
 
 class Qwen3VLVisionMLP(nn.Module):

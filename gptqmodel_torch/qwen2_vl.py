@@ -13,6 +13,7 @@ from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
 from .nn import apply_rotary_prefix, select_multimodal_rotary
 from .qwen3_vl_ops import merge_deepstack
 from .qwen_config import qwen2_vl_config, qwen2_vl_headless_config
+from .vision_patches import SpatiotemporalPatchEmbedding
 
 
 class _MultimodalPositions:
@@ -250,9 +251,9 @@ class _Vision(nn.Module):
         width = config["hidden_size"] if windowed else config["embed_dim"]
         self.merge = config["spatial_merge_size"]
         patch = config["patch_size"]
-        kernel = (config["temporal_patch_size"], patch, patch)
-        self.patch_embed = nn.Module()
-        self.patch_embed.proj = nn.Conv3d(config["in_channels"], width, kernel, stride=kernel, bias=False)
+        self.patch_embed = SpatiotemporalPatchEmbedding(
+            config["in_channels"], width, config["temporal_patch_size"], patch, bias=False
+        )
         self.head_dim = width // config["attention_heads"]
         if width % config["attention_heads"] or self.head_dim % 4:
             raise ValueError("Vision rotary attention requires head width divisible by four")
@@ -275,7 +276,7 @@ class _Vision(nn.Module):
         expected = proj.weight[0].numel()
         if pixels.ndim != 2 or pixels.shape[-1] != expected:
             raise ValueError("pixel_values must contain flattened temporal/spatial patches")
-        x = proj(pixels.to(dtype=proj.weight.dtype).reshape(-1, proj.in_channels, *proj.kernel_size)).flatten(1)
+        x = self.patch_embed(pixels)
         coords = []
         lengths = []
         windows = []

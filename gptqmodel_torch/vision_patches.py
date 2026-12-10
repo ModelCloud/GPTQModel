@@ -5,7 +5,21 @@
 import math
 
 import torch
+from torch import nn
 from torch.nn import functional as F
+
+
+class SpatiotemporalPatchEmbedding(nn.Module):
+    """Project one flattened video or image patch per row."""
+
+    def __init__(self, channels, width, temporal_patch, spatial_patch, *, bias):
+        super().__init__()
+        kernel = (temporal_patch, spatial_patch, spatial_patch)
+        self.proj = nn.Conv3d(channels, width, kernel, stride=kernel, bias=bias)
+
+    def forward(self, pixels):
+        shape = (-1, self.proj.in_channels, *self.proj.kernel_size)
+        return self.proj(pixels.reshape(shape).to(self.proj.weight.dtype)).flatten(1)
 
 
 def aligned_image_size(height, width, block, min_pixels, max_pixels, *, multiply_downscale=False, area_multiplier=1):
