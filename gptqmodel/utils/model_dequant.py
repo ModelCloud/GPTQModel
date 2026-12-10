@@ -61,7 +61,6 @@ LOG = logging.getLogger(__name__)
 # checkpoint with wrong weights (#4786).
 _UNDECODABLE_METHODS = frozenset(
     {
-        "paro",
         "macaq",
         "gguf",
         "gptqmodel_gguf",
@@ -819,6 +818,11 @@ def detect_format(model_path: Path, config: dict) -> str:
         # QQQ stores its own 4-bit nibble layout; `B`, `s_group` and
         # `s_channel` carry everything the kernel decodes.
         return FORMAT.QQQ.value
+
+    if method == FORMAT.PARO.value or format_name == FORMAT.PARO.value:
+        # Paro extends the AWQ packed layout with rotation buffers; its dense
+        # weight needs the same input rotation the runtime applies.
+        return FORMAT.PARO.value
 
     if method in _UNDECODABLE_METHODS:
         # A GPT-QModel method owns its packed layout, and its `format` is a
@@ -2282,6 +2286,111 @@ def convert_qqq_file(
     return tensors
 
 
+def convert_paro_file(
+    path: Path,
+    target_dtype: torch.dtype,
+    config: dict,
+    device: str,
+    *,
+    ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+) -> Dict[str, torch.Tensor]:
+    """Decode a Paro shard to dense ``[out, in]`` weights.
+
+    Paro stores an AWQ grid plus the Givens rotation (``pairs``/``theta``) and
+    per-channel scales. Reconstruct the effective dense weight by feeding the
+    identity matrix through a ``ParoLinear`` built from those exact buffers:
+    the layer applies the same input rotation the runtime uses.
+    """
+
+    from ..nn_modules.qlinear.paro import ParoLinear
+
+    fields = ("qweight", "qzeros", "scales", "pairs", "theta", "channel_scales", "bias")
+    tensors: Dict[str, torch.Tensor] = {}
+    module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    with safe_open(path, framework="pt", device=device) as reader:
+        for key in reader.keys():
+            tensor = reader.get_tensor(key)
+            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
+            if ignored_tensor is not None:
+                tensors[key] = ignored_tensor
+                continue
+            if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                continue
+            matched = False
+            for field in fields:
+                suffix = "." + field
+                if key.endswith(suffix):
+                    prefix = key[:-len(suffix)]
+                    module_buffers[prefix][field] = tensor
+                    if field == "bias":
+                        tensors[key] = finalize_for_save(tensor, target_dtype)
+                    matched = True
+                    break
+            if not matched:
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+
+    defaults = config or {}
+    bits = int(defaults.get("bits", 4))
+    group_size = int(defaults.get("group_size", -1))
+    krot = int(defaults.get("krot", 8))
+    sym = bool(defaults.get("sym", True))
+
+    for prefix, buf in module_buffers.items():
+        owns_module = "qweight" in buf
+        buf = _complete_module_buffers(prefix, buf, fields, tensor_lookup)
+        if not owns_module:
+            continue
+        required = {"qweight", "qzeros", "scales", "pairs", "theta", "channel_scales"}
+        missing = required.difference(buf)
+        if missing:
+            raise KeyError(f"Incomplete Paro buffers for module {prefix}: missing {missing}")
+
+        qweight = buf["qweight"]
+        in_features = int(qweight.shape[0])
+        out_features = int(buf["scales"].shape[1])
+        module = ParoLinear(
+            bits=bits,
+            group_size=group_size,
+            sym=sym,
+            desc_act=False,
+            in_features=in_features,
+            out_features=out_features,
+            bias="bias" in buf,
+            register_buffers=True,
+            krot=krot,
+        )
+        module.qweight.copy_(qweight)
+        module.qzeros.copy_(buf["qzeros"])
+        module.scales.copy_(buf["scales"])
+        module.pairs.copy_(buf["pairs"])
+        module.theta.copy_(buf["theta"])
+        module.channel_scales.copy_(buf["channel_scales"])
+        if "bias" in buf:
+            module.bias.copy_(buf["bias"].to(module.bias.dtype))
+
+        module.eval()
+        identity = torch.eye(in_features, dtype=torch.float32)
+        with torch.inference_mode():
+            effective = module(identity)
+        if "bias" in buf:
+            effective = effective - module.bias.to(effective.dtype)
+        if tuple(effective.shape) != (in_features, out_features):
+            raise ValueError(
+                f"Paro module {prefix} decoded {tuple(effective.shape)}; expected "
+                f"{(in_features, out_features)}."
+            )
+        tensors[prefix + ".weight"] = finalize_for_save(
+            effective.t().contiguous().to(target_dtype), target_dtype
+        )
+        if "bias" in buf:
+            tensors[prefix + ".bias"] = finalize_for_save(
+                buf["bias"].to(target_dtype), target_dtype
+            )
+
+    return tensors
+
+
 def convert_gptq_file(
     path: Path,
     target_dtype: torch.dtype,
@@ -2712,7 +2821,7 @@ def dequantize_model(
             weight_map=index.get("weight_map", {}) if isinstance(index, dict) else None,
         )
         if fmt in {
-            "fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq", "qqq", "vptq"
+            "fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq", "qqq", "vptq", "paro"
         }
         else None
     )
@@ -2831,6 +2940,15 @@ def dequantize_model(
                 )
             elif fmt == "qqq":
                 tensors = convert_qqq_file(
+                    path,
+                    target_dtype,
+                    quant_cfg,
+                    open_device,
+                    ignored_layers=ignored_layers,
+                    tensor_lookup=tensor_lookup,
+                )
+            elif fmt == "paro":
+                tensors = convert_paro_file(
                     path,
                     target_dtype,
                     quant_cfg,
