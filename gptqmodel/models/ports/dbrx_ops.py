@@ -5,6 +5,7 @@
 import torch
 from torch.nn import functional as F
 
+from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.nn import apply_rotary
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
@@ -13,13 +14,6 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     cosine = cos.unsqueeze(unsqueeze_dim)
     sine = sin.unsqueeze(unsqueeze_dim)
     return apply_rotary(q, cosine, sine), apply_rotary(k, cosine, sine)
-
-
-def repeat_kv(hidden_states, n_rep):
-    if n_rep == 1:
-        return hidden_states
-    groups = hidden_states.unsqueeze(2).expand(-1, -1, n_rep, -1, -1)
-    return groups.flatten(1, 2)
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
