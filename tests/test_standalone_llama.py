@@ -321,6 +321,9 @@ def _run(mode, checkpoint, device, destination):
         ))
         if mode == "standalone":
             state_tolerance = {"atol": 5e-3, "rtol": 1e-2} if family == "lfm3" else {}
+            if family == "nemotron_h" and device == "cpu" and model.dtype == torch.float16:
+                # Match the dispatcher's one-token partitions when checking page storage.
+                state_tolerance = {"reference_chunk_size": 1, "atol": 0, "rtol": 0}
             compare_request_state(model, device, **state_tolerance)
     if family == "roc_bert":
         from tests.test_standalone_bert import conditioned_rocbert_probe

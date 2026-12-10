@@ -96,7 +96,7 @@ def padding_probe(model, device, *, absolute_positions=False, recurrent_only=Fal
     return {"padded": torch.cat([a.logits, b.logits], 1)[mask].float().cpu()}
 
 
-def compare_request_state(model, device, *, atol=1e-3, rtol=3e-3):
+def compare_request_state(model, device, *, atol=1e-3, rtol=3e-3, reference_chunk_size=None):
     from gptqmodel_torch.dispatch import _BatchCache
 
     dispatch = model.continuous_dispatch(page_size=2)
@@ -111,7 +111,9 @@ def compare_request_state(model, device, *, atol=1e-3, rtol=3e-3):
             if not request.position:
                 continue
             ids = torch.tensor([request.tokens[:request.position]], device=device)
-            ref = model(ids, use_cache=True).cache
+            ref = None
+            for chunk in ids.split(reference_chunk_size or ids.size(1), dim=1):
+                ref = model(chunk, cache=ref, use_cache=True).cache
             paged = _BatchCache(
                 [request], 2, len(model.model.layers), dispatch.sliding_window, dispatch.layer_windows,
             )
