@@ -123,5 +123,77 @@ def test_processor_audio_packed_parity(tmp_path, device):
         )
 
 
+@torch.inference_mode()
+def test_audio_prefill_accepts_zero_and_one_audio_slots(tmp_path):
+    from transformers import Qwen2AudioProcessor
+
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+    from tests.test_qwen2_audio_support import AUDIO_TOKEN, AUDIO_TOKEN_ID, _build_tiny_fixture
+
+    source = tmp_path / "source"
+    _build_tiny_fixture(source)
+    prepare = Qwen2AudioProcessor.from_pretrained(source)
+    model = load_checkpoint(quantize_checkpoint(source, tmp_path / "packed", group_size=16), dtype=torch.float32)
+    cases = ((320, f"tok5 {AUDIO_TOKEN} tok10", 0), (321, AUDIO_TOKEN, 1))
+    requests = []
+    direct_tokens = {}
+    for index, (samples, prompt, token_count) in enumerate(cases):
+        wave = torch.linspace(-0.5, 0.5, samples).numpy()
+        row = dict(prepare(text=prompt, audio=[wave], sampling_rate=16000, return_tensors="pt"))
+        assert row["input_ids"].eq(AUDIO_TOKEN_ID).sum() == token_count
+        logits = model(**row, use_cache=True)
+        text_logits = model(row["input_ids"]).logits
+        assert torch.equal(logits.logits, text_logits) == (token_count == 0)
+        next_id = logits.logits[:, -1:].argmax(-1)
+        expected = model(next_id, cache=logits.cache, use_cache=True)
+        cached = model(**row, use_cache=True).cache
+        with_audio = model(
+            next_id, cache=cached, use_cache=True,
+            input_features=row["input_features"], feature_attention_mask=row["feature_attention_mask"],
+        )
+        torch.testing.assert_close(with_audio.logits, expected.logits, atol=0, rtol=0)
+        direct_tokens[index] = [next_id.item(), expected.logits[:, -1].argmax(-1).item()]
+        requests.append(row)
+    engine = model.continuous_dispatch(page_size=2, max_batch_size=2)
+    served = {index: [] for index in range(len(requests))}
+    for index, row in enumerate(requests):
+        engine.submit(index, row["input_ids"][0].tolist(), processor_inputs=row, max_new_tokens=2)
+        for request, token, _ in engine.step():
+            served[request].append(token)
+    for request, token, _ in engine.step():
+        served[request].append(token)
+    assert served == direct_tokens
+
+
+def test_qwen2_audio_raw_pcm_matches_reference_after_conversion(tmp_path):
+    pytest.importorskip("tokenicer_serialized")
+    from transformers import Qwen2AudioProcessor as ReferenceProcessor
+
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+    from gptqmodel_torch.qwen2_audio import Qwen2AudioProcessor
+    from tests.test_qwen2_audio_support import AUDIO_TOKEN, _build_tiny_fixture
+
+    source = tmp_path / "source"
+    _build_tiny_fixture(source)
+    reference = ReferenceProcessor.from_pretrained(source)
+    packed = quantize_checkpoint(source, tmp_path / "packed", group_size=16)
+    prepare = Qwen2AudioProcessor.from_checkpoint(packed)
+    short = torch.arange(320, dtype=torch.int16) * 7
+    long = torch.arange(34000).float().div(31).cos()
+    prompt = f"tok5 {AUDIO_TOKEN} tok10 {AUDIO_TOKEN} tok13"
+    expected = reference(
+        text=prompt, audio=[short.float().div(32768).numpy(), long.numpy()], sampling_rate=16000, return_tensors="pt",
+    )
+    actual = prepare(prompt, audio=[short, long], sampling_rate=16000)
+    assert actual.keys() == expected.keys()
+    for key, value in actual.items():
+        torch.testing.assert_close(value, expected[key], atol=0, rtol=0)
+    assert actual["feature_attention_mask"].sum(-1).tolist() == [2, 200]
+    assert prepare("tok5", add_special_tokens=False)["input_ids"].tolist() == [[10]]
+    with pytest.raises(ValueError, match="one recording per"):
+        prepare(prompt, audio=short, sampling_rate=16000)
+
+
 if __name__ == "__main__":
     _worker(sys.argv[1], Path(sys.argv[2]), sys.argv[3])

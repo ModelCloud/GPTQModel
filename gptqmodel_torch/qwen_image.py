@@ -6,32 +6,15 @@ import math
 
 import torch
 
-from . import load_tokenizer
-from .checkpoint_metadata import checkpoint_config, source_file
+from .checkpoint_metadata import checkpoint_config
 from .clip_image import _RESAMPLE_MODES, _normalize_rgb, _resize_rgb, _rgb_normalization, _rgb_tensor
 from .model_config import _positive_int
+from .qwen_tokenizer import _load_qwen_marker_tokenizer
 from .vision_patches import aligned_image_size, frame_patch_rows
 
 
 _MODELS = {"qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "sensenova_loop"}
 _IMAGE_MARKER = "<|image_pad|>"
-
-
-def _load_qwen_marker_tokenizer(directory, marker, token_id):
-    asset = source_file(directory, "tokenizer.json")
-    if asset.is_file():
-        tokenizer = load_tokenizer(asset)
-        if tokenizer.encode(marker, add_special_tokens=False) == [token_id]:
-            return tokenizer
-    # Original Qwen2-VL exports declare media tokens in a separate tokenizer config.
-    tokenizer = load_tokenizer(
-        source_file(directory, "vocab.json"), asset_format="qwen_bpe",
-        merges_file=source_file(directory, "merges.txt"),
-        tokenizer_config_file=source_file(directory, "tokenizer_config.json"),
-    )
-    if tokenizer.encode(marker, add_special_tokens=False) != [token_id]:
-        raise ValueError(f"Qwen-VL tokenizer and checkpoint disagree on {marker}")
-    return tokenizer
 
 
 class QwenVLImageProcessor:

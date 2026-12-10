@@ -741,6 +741,24 @@ Input features have shape `[1, num_mel_bins, 2 * max_source_positions]`. The enc
 
 For a decoder-only `WhisperForCausalLM` checkpoint, supply `input_ids` directly. To condition on already encoded audio, pass `encoder_outputs=(hidden_states,)` to each forward call or `processor_inputs={"encoder_outputs": (hidden_states,)}` once at dispatch submission. Each source has shape `[1, source_length, d_model]`. Omit the source for text-only generation. A dispatcher can interleave both kinds of request.
 
+## Prepare Qwen2-Audio from PCM
+
+`Qwen2AudioProcessor` reads the packed checkpoint's Whisper settings and Qwen tokenizer assets. Pass one mono tensor per `<|AUDIO|>` marker in a rendered prompt. The published model uses 16 kHz PCM, a 30-second segment and 128 mel bins. The same Whisper frontend accepts unit-amplitude floating point or signed int16 samples and right-pads or truncates each recording to one segment. One prompt can contain several recordings in marker order. [Published Qwen2-Audio processor settings](https://huggingface.co/Qwen/Qwen2-Audio-7B-Instruct/blob/0a095220c30b7b31434169c3086508ef3ea5bf0a/preprocessor_config.json)
+
+```python
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.qwen2_audio import Qwen2AudioProcessor
+
+checkpoint = "/path/to/packed-qwen2-audio"
+prepare = Qwen2AudioProcessor.from_checkpoint(checkpoint)
+row = prepare(rendered_prompt, audio=pcm, sampling_rate=16000)
+model = load_checkpoint(checkpoint, device="cpu")
+dispatch = model.continuous_dispatch()
+dispatch.submit("audio", row["input_ids"][0].tolist(), processor_inputs=row, max_new_tokens=32)
+```
+
+Dispatch keeps each request's acoustic inputs private. The first forward replaces the audio slots with acoustic features, and subsequent tokens use the resident paged cache. Callers supply the rendered chat format and resample to the checkpoint's rate.
+
 ## Prepare MiniCPM-o PCM audio
 
 `MiniCPMOWaveformProcessor` reads the acoustic metadata from a local MiniCPM-o 2.6 or 4.5 checkpoint. Pass floating-point mono PCM at unit amplitude or signed int16 PCM. Both published models use 16 kHz audio. A single tensor or flat list forms one prompt. For a batch, pass a list of recording lists and use an empty list for each prompt without audio. When adjacent recordings are fragments of the same input, give them the same `audio_parts` ID within that prompt.
