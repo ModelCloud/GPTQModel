@@ -21,6 +21,7 @@ from huggingface_hub.dataclasses import strict
 from transformers.utils import auto_docstring
 
 from gptqmodel.utils.dependency import require_timm_version
+from gptqmodel_torch.gemma3n_altup_config import AltUpConfig
 from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
 
 from ...configuration import ModelingConfig
@@ -70,7 +71,8 @@ class Gemma3nTextConfig(GroupedConfigMixin, ModelingConfig):
     """
 
     PleConfig = GemmaPleConfig
-    config_groups = {"ple": GemmaPleConfig}
+    AltUpConfig = AltUpConfig
+    config_groups = {"ple": GemmaPleConfig, "altup": AltUpConfig}
     model_type = "gemma3n_text"
     base_model_tp_plan = {
         "layers.*.self_attn.q_proj": "colwise",

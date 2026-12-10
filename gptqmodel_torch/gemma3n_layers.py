@@ -44,7 +44,7 @@ class Gemma3nTextAltUp(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        count = config.altup_num_inputs
+        count = config.altup.inputs
         self.correct_output_scale = nn.Parameter(torch.zeros(config.hidden_size))
         self.correction_coefs = nn.Linear(count, count, bias=False)
         self.prediction_coefs = nn.Linear(count, count * count, bias=False)
@@ -56,21 +56,21 @@ class Gemma3nTextAltUp(nn.Module):
         return self.modality_router(self.router_norm(x) * self.router_input_scale).tanh()
 
     def predict(self, hidden_states):
-        count = self.config.altup_num_inputs
-        router = self.compute_router_modalities(hidden_states[self.config.altup_active_idx])
-        if self.training and self.config.altup_coef_clip is not None:
+        count = self.config.altup.inputs
+        router = self.compute_router_modalities(hidden_states[self.config.altup.active_index])
+        if self.training and self.config.altup.coefficient_clip is not None:
             with torch.no_grad():
-                self.prediction_coefs.weight.clamp_(-self.config.altup_coef_clip, self.config.altup_coef_clip)
+                self.prediction_coefs.weight.clamp_(-self.config.altup.coefficient_clip, self.config.altup.coefficient_clip)
         mixing = self.prediction_coefs(router).unflatten(-1, (count, count)).transpose(-1, -2)
         return (hidden_states.movedim(0, -1) @ mixing).movedim(-1, 0) + hidden_states
 
     def correct(self, predictions, activated):
         router = self.compute_router_modalities(activated)
         weights = self.correction_coefs.weight
-        if self.training and self.config.altup_coef_clip is not None:
-            weights = weights.clamp(-self.config.altup_coef_clip, self.config.altup_coef_clip)
+        if self.training and self.config.altup.coefficient_clip is not None:
+            weights = weights.clamp(-self.config.altup.coefficient_clip, self.config.altup.coefficient_clip)
         mixing = (F.linear(router, weights) + 1).movedim(-1, 0).unsqueeze(-1)
-        return (activated - predictions[self.config.altup_active_idx]) * mixing + predictions
+        return (activated - predictions[self.config.altup.active_index]) * mixing + predictions
 
     def scale_corrected_output(self, corrected):
         return corrected * self.correct_output_scale
@@ -92,15 +92,15 @@ class Gemma3nTextLaurelBlock(nn.Module):
 
 def decoder_step(self, hidden_states, per_layer_input, attend):
     predicted = self.altup.predict(hidden_states)
-    active = predicted[self.config.altup_active_idx]
+    active = predicted[self.config.altup.active_index]
     normalized = self.input_layernorm(active)
     side = self.laurel(normalized)
     attention = attend(normalized)
     active = (active + self.post_attention_layernorm(attention) + side) / math.sqrt(2)
     active = active + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(active)))
     corrected = self.altup.correct(predicted, active)
-    branch = corrected[self.config.altup_active_idx]
-    if self.config.altup_correct_scale:
+    branch = corrected[self.config.altup.active_index]
+    if self.config.altup.correct_scale:
         branch = self.altup.scale_corrected_output(branch)
     branch = self.act_fn(self.per_layer_input_gate(branch)) * per_layer_input
     addition = self.post_per_layer_input_norm(self.per_layer_projection(branch))

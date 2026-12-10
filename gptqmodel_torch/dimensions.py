@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translate checkpoint geometry at standalone decoder boundaries."""
 
+from .gemma3n_altup_config import AltUpConfig
 from .gemma_ple_config import GemmaPleConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
 
@@ -162,6 +163,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         _move(result, "vocab_size", "vocab")
     if family in ("gemma3n_text", "gemma4_text"):
         GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
+    if family == "gemma3n_text":
+        AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
     _model_counts(result, family, section_name, parent, source, checkpoint)
     if isinstance(result.get("per_layer_config"), dict):
         declarations = {}
