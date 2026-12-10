@@ -10,8 +10,9 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils._pytree import tree_leaves, tree_map
 
-from .dimensions import StandaloneConfigBoundary
+from .activations import ACT2FN
 from .checkpoint import rename_checkpoint_prefixes
+from .dimensions import StandaloneConfigBoundary
 from .dispatch import ContinuousBatcher
 from .llama import StandaloneLlama
 from .llava_config import llava_image_token_id, llava_vision_config
@@ -35,6 +36,8 @@ def _activation(name):
         return F.silu
     if name == "relu":
         return F.relu
+    if name == "relu2":
+        return ACT2FN[name]
     raise ValueError(f"Unsupported LLaVA activation {name!r}")
 
 

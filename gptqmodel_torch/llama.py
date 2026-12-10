@@ -10,9 +10,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .dimensions import StandaloneConfigBoundary
 from .attention import repeat_kv, split_heads
 from .awq import awq_linear
+from .dimensions import StandaloneConfigBoundary
 from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
 from .llama_layers import GatedMLP, LlamaRMSNorm
 from .model_config import _positive_float as _positive_float
@@ -868,6 +868,7 @@ _DECODERS = {
     "refinedWebModel": (".falcon", "StandaloneFalcon"),
     "nemotron_h": (".nemotron_h", "StandaloneNemotronH"),
     "nemotron_h_puzzle": (".nemotron_h", "StandaloneNemotronHPuzzle"),
+    "nemotronh_nano_omni_reasoning_v3": (".nemotron_omni", "StandaloneNemotronOmni"),
     "jamba": (".jamba", "StandaloneJamba"),
     "jetmoe": (".jetmoe", "StandaloneJetMoe"),
     "zamba": (".zamba", "StandaloneZamba"),

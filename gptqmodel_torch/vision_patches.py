@@ -5,6 +5,7 @@
 import math
 
 import torch
+from torch.nn import functional as F
 
 
 def aligned_image_size(height, width, block, min_pixels, max_pixels, *, multiply_downscale=False, area_multiplier=1):
@@ -85,3 +86,14 @@ def merge_square_patches(features, scale):
     if side * side != patches or side % scale:
         raise ValueError("Expected a square patch grid divisible by scale_factor")
     return patch_windows(features, (side, side), (scale, scale)).flatten(-2)
+
+
+def compute_retention_mask(video_embeds, num_tubelets, q):
+    """Keep the first tubelet and the remaining features with the largest temporal change."""
+    frames = video_embeds.reshape(num_tubelets, -1, video_embeds.shape[-1])
+    change = 1 - F.cosine_similarity(frames[1:], frames[:-1], dim=-1)
+    scores = torch.cat((frames.new_full((1, frames.shape[1]), 255), change), dim=0).flatten()
+    keep = max(frames.shape[1], int(scores.numel() * (1 - q)))
+    return torch.zeros_like(scores, dtype=torch.bool).scatter_(
+        0, scores.argsort(descending=True, stable=True)[:keep], True
+    )

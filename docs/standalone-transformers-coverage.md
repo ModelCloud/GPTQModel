@@ -69,6 +69,35 @@ flowchart LR
 
 For sequential GPTQ, pass unpadded token-ID rows as `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"`. Calibration replays the causal encoder with its mixed attention windows and observed expert routes. The decoder shares those packed projections, and its self-conditioning MLP stays in floating point. Prepared-image calibration, activation-based AWQ scaling, and raw-image preprocessing remain open. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
 
+## Nemotron 3 Nano Omni prepared images and video
+
+The standalone `nemotronh_nano_omni_reasoning_v3` route converts NVIDIA's BF16 checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. Use group size 64 for the released expert widths. Conversion packs 6,004 Nemotron-H projections and retains the C-RADIO tower, media projector and auxiliary audio tensors in their original floating-point format. [Pinned BF16 release](https://huggingface.co/nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16/tree/e5e9932441de940c9a62185c870ea5bcd4cd24e2)
+
+For an image prompt, supply normalized `pixel_values` as `[patches, 3 * patch_size ** 2]` and integer `image_grid_hw` as one height-width patch grid per image. For a video prompt, supply normalized `pixel_values_videos` as `[frames, 3, height, width]` with a single prompt row. The released model repeats the last frame for an incomplete two-frame tubelet. Both prompt types use image token ID 18 for each projected patch group before pruning. The 2-by-2 spatial merge yields one token per four patches. Use separate requests for images and videos.
+
+Before this route, `decoder_class()` rejected the released model type. Prepared media ran through the integrated `NemotronH_Omni_Reasoning_V3._merge_media()` path.
+
+```mermaid
+flowchart LR
+    A["Prepared tensors and prompt IDs"] --> B["_prepare_media()"]
+    B -->|Invalid grid or placeholder count| X["Raise ValueError"]
+    B -->|Image patches| C["_RadioEncoder.encode_image()"]
+    B -->|Video frames| D["_RadioEncoder.encode_video()"]
+    C --> E["_RadioProjector"]
+    D --> E
+    E -->|Video pruning enabled| F["compute_retention_mask()"]
+    F --> G["Compact embeddings and masks"]
+    E -->|Images or unpruned video| H["StandaloneNemotronH prefill"]
+    G --> H
+    H --> I["Emit text tokens"]
+    classDef rejected stroke:#b42318,color:#b42318
+    class X rejected
+```
+
+Pass the prepared tensors directly to the model with `input_ids` or submit them as `processor_inputs` to `model.continuous_dispatch()`. Video pruning removes the corresponding placeholders before prefill. Each prepared-media request retains private cache pages and recurrent state, including when two videos have identical prompt IDs. Text-only prompts can reuse prefixes through the bounded radix index. NVIDIA CUDA BF16 can reuse identical complete text prompts to preserve projection shapes.
+
+Raw image and video preprocessing, audio inputs, ModelOpt FP8 and NVFP4 sources, and activation-calibrated quantization remain open for this route.
+
 ## Nemotron-Labs Diffusion text
 
 The standalone `nemotron_labs_diffusion` route converts Base and Instruct text checkpoints at 3B, 8B and 14B to weight-only INT4 AWQ GEMM or GPTQ v2. Conversion keeps the checkpoint's `encoder` and `diffusion_head` weight names and copies the published tokenizer assets. The 3B-Base and 8B-Base checkpoints use a shortened 4096-position rotary configuration. The same runtime accepts the extended-context releases. [Publisher model family](https://huggingface.co/collections/nvidia/nemotron-labs-diffusion) · [Pinned 3B-Base release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-3B-Base/tree/4bd78816ba988ca8b71b8f432b00b682572b236c)
