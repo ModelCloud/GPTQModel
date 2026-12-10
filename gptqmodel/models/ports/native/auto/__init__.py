@@ -14,6 +14,8 @@ from importlib import import_module
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.configuration_utils import SubConfigSpec as _FrameworkSubConfigSpec
 
+from gptqmodel_torch.checkpoint_metadata import local_model_config
+
 from ...configuration import ModelingConfig
 from ...model_entry import TypedPreTrainedModel
 from . import _local_registry as _local
@@ -259,7 +261,9 @@ def _checkpoint_model_type(model_id_or_path, **kwargs):
     # Forward the selector so the model_type is read from the same file the
     # loader will read.
     selection = {key: kwargs[key] for key in ("revision", "subfolder", "token", "cache_dir", "local_files_only", "gguf_file") if key in kwargs}
-    payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **selection)
+    payload = local_model_config(model_id_or_path, **selection)
+    if payload is None:
+        payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **selection)
     # LeRobot's published PI05 policy uses `type` as its discriminator.
     from ....local import is_legacy_ministral
 

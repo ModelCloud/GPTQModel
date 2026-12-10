@@ -24,6 +24,8 @@ from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/sup
 from transformers.initialization import no_init_weights
 from transformers.utils import cached_file
 
+from gptqmodel_torch.checkpoint_metadata import local_model_config
+
 from ..utils.logger import setup_logger
 from ..utils.security import RemoteCodeSecurityError, require_remote_code_permission, safety_checks_bypassed
 from ..weight_loader import init_empty_weights
@@ -633,6 +635,15 @@ def _validate_selected_gguf(model_id_or_path, kwargs):
     validate_gguf_file(path)
 
 
+def _model_config_payload(model_id_or_path, **kwargs):
+    """Read standard local metadata without constructing a framework config."""
+    payload = local_model_config(model_id_or_path, **kwargs)
+    if payload is not None:
+        return payload
+    payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
+    return payload
+
+
 def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kwargs):
     """Read config data first, then select package-owned or native config code.
 
@@ -642,7 +653,7 @@ def load_model_config(model_id_or_path, *, trust_remote_code: bool = False, **kw
     from ..models.local import local_model_loader_for_config
 
     _validate_selected_gguf(model_id_or_path, kwargs)
-    payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
+    payload = _model_config_payload(model_id_or_path, **kwargs)
     # Historical decision checkpoints declare the backbone in config.json. Only their
     # task metadata distinguishes them from ordinary text or multimodal checkpoints.
     if kwargs.get("gguf_file") is None and payload.get("model_type") in {
@@ -678,7 +689,7 @@ def resolve_trust_remote_code(model_id_or_path: Optional[str], *, trust_remote_c
 
     if model_id_or_path:
         _validate_selected_gguf(model_id_or_path, config_load_kwargs)
-        payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **config_load_kwargs)
+        payload = _model_config_payload(model_id_or_path, **config_load_kwargs)
         if local_model_loader_for_config(payload) is not None:
             return False
     if not model_id_or_path:
