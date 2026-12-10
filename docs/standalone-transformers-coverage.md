@@ -880,6 +880,14 @@ flowchart LR
 
 JEV-9B publishes 427 backbone tensors across five indexed shards, two FP32 decision-head tensors, and 400 FP32 adapter factors for its 200 packed projections. Its name, dtype, and shape SHA-256 across those assets is `7f9c32468d67d0ec64892144ae13b0ecc3c952d428b68b669a3badc3edae9b4c`. D3 publishes 1,183 BF16 tensors across 11 indexed shards and one FP32 readout, with 400 packed projections. Its corresponding SHA-256 is `5c3a7c053c5188f1f41cd329ce0c7809e23ae2f6673881a4b853c9fda97519ce`. [Pinned JEV-9B release](https://huggingface.co/autotrust/AutoTrust-Decider-Mini-9B/tree/7ac669b8fb476ba926491e3d1c39f9330d68dbed) · [Pinned D3 release](https://huggingface.co/vllm-sr/d3/tree/62f07e54c6c3a5ff5f695107377edc43e1a86ea8)
 
+## Decision Transformer trajectory prediction
+
+The `decision_transformer` route packs the GPT-2 trajectory encoder in AWQ GEMM or GPTQ v2. It keeps the timestep, return, state, and action embeddings and the three prediction heads in floating point. Older release archives store their causal mask as a buffer. Conversion validates that fixed mask before omitting it from the packed checkpoint. [Pinned Hopper release](https://huggingface.co/edbeeching/decision-transformer-gym-hopper-medium/tree/8224ec324200b150f10287b8c8c525224e62f319)
+
+For a publisher PyTorch archive, use `torch.load(path, weights_only=True, map_location="cpu")` and save the returned tensor mapping to `model.safetensors` with DataShoal alongside the original `config.json`. Pass that folder to `quantize_checkpoint`.
+
+Inference takes batched `states`, `actions`, `returns_to_go`, `timesteps`, and an optional binary `attention_mask`. Read `state_preds`, `action_preds`, and `return_preds` on the result. Sequential GPTQ accepts mappings with the same input fields as `calibration_data` and collects statistics on valid timesteps. This trajectory prediction API requires no tokenizer.
+
 ## OpenVLA-7B action prediction
 
 The standalone `openvla` route converts the release's Llama-2 language projections to weight-only INT4 AWQ GEMM or GPTQ v2. The DINOv2 and SigLIP vision towers and the projector keep their floating-point weights. The model reads the penultimate patch tokens from each tower, concatenates the features, and inserts the 256 projected patches after the first language token.

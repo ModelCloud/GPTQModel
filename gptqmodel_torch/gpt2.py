@@ -132,7 +132,8 @@ class StandaloneGPT2(_StandaloneDecoder):
             _Block(config, i, group, activations[kind]) for i in range(config["n_layer"])
         )
         self.transformer.ln_f = nn.LayerNorm(width, eps=eps)
-        self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
+        if not self.backbone_only:
+            self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
         self.layer_windows = (None,) * config["n_layer"]
         self.window = None
         self.mixed_windows = False
@@ -143,6 +144,10 @@ class StandaloneGPT2(_StandaloneDecoder):
     def model(self):
         return self.transformer
 
+    @property
+    def text_backbone(self):
+        return self.transformer
+
     def rotary_embeddings(self, position_ids, dtype):
         return None
 
@@ -150,12 +155,16 @@ class StandaloneGPT2(_StandaloneDecoder):
         return hidden + self.transformer.wpe(position_ids)
 
     def normalize_checkpoint_index(self, index):
-        refs = index.refs.copy()
-        for layer in range(len(self.transformer.h)):
-            for projection in ("attn.c_attn", "attn.c_proj", "mlp.c_fc", "mlp.c_proj"):
-                key = f"transformer.h.{layer}.{projection}.weight"
-                if key in refs:
-                    if len(refs[key].shape) != 2:
-                        raise ValueError(f"Expected a Conv1D matrix at {key}")
-                    refs[key] = TransposedCheckpointWeight(key, refs[key])
-        return CheckpointIndexView(refs)
+        return _normalize_conv1d_checkpoint(index, "transformer", len(self.transformer.h))
+
+
+def _normalize_conv1d_checkpoint(index, prefix, layers):
+    refs = index.refs.copy()
+    for layer in range(layers):
+        for projection in ("attn.c_attn", "attn.c_proj", "mlp.c_fc", "mlp.c_proj"):
+            key = f"{prefix}.h.{layer}.{projection}.weight"
+            if key in refs:
+                if len(refs[key].shape) != 2:
+                    raise ValueError(f"Expected a Conv1D matrix at {key}")
+                refs[key] = TransposedCheckpointWeight(key, refs[key])
+    return CheckpointIndexView(refs)
