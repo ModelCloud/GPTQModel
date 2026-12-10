@@ -46,7 +46,7 @@ def test_original_causal_head_rows(tied, expected, tmp_path):
     assert model.config.vocabulary.output_rows == model.lm_head.weight.shape[0] == expected
     assert model(ids).logits.shape[-1] == expected
     model.save_pretrained(tmp_path)
-    restored = type(model).from_pretrained(tmp_path).eval()
+    restored = type(model).from_pretrained(tmp_path, attn_implementation="eager").eval()
     assert restored(ids).logits.shape[-1] == expected
 
 
@@ -62,7 +62,7 @@ def test_omitted_physical_rows_reload_from_checkpoint(tmp_path):
     data = json.loads(path.read_text())
     del data["lm_head_size"]
     path.write_text(json.dumps(data))
-    reloaded = type(model).from_pretrained(tmp_path).eval()
+    reloaded = type(model).from_pretrained(tmp_path, attn_implementation="eager").eval()
     assert reloaded.config.vocabulary.output_rows == reloaded.lm_head.weight.shape[0] == 64
     assert "lm_head_size" not in reloaded.config.to_dict()
     with torch.inference_mode():
