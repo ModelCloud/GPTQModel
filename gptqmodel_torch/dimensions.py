@@ -99,6 +99,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None):
                 child_family = _AUDIO_ENCODERS.get(family)
             elif key == "vision_config" and family in _DEPTH_VISION:
                 child_layer_field = "depth"
+            elif key == "vision_config" and family in ("kimi_k25", "kimi_k3"):
+                child_layer_field = "vt_num_hidden_layers"
             elif key == "vision_config" and family == "inkling_mm_model":
                 child_layer_field = "n_layers"
             elif key == "legacy_vision_config" and family in ("minicpmv", "minicpm_v"):
