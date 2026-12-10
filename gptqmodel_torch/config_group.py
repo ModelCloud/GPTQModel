@@ -7,6 +7,29 @@ from dataclasses import replace
 from typing import ClassVar
 
 
+def expand_groups(options, groups):
+    """Expand only the supplied members so family-specific defaults still apply."""
+    for name, group in groups.items():
+        if name not in options:
+            continue
+        nested = options.pop(name)
+        if isinstance(nested, group):
+            values = nested.constructor_options()
+        elif isinstance(nested, dict):
+            by_member = {member: wire for wire, member in group.wire_fields.items()}
+            unknown = nested.keys() - by_member.keys()
+            if unknown:
+                raise TypeError(f"Unknown {name} members: {sorted(unknown)}")
+            values = {by_member[member]: value for member, value in nested.items()}
+        else:
+            raise TypeError(f"{name} must be a dict or {group.__name__}")
+        for wire, value in values.items():
+            if wire in options and options[wire] != value:
+                raise ValueError(f"Conflicting {wire} and {name}.{group.wire_fields[wire]}")
+            options[wire] = value
+    return options
+
+
 class FlatConfigGroup:
     """A dataclass whose checkpoint fields have independent, published names."""
 

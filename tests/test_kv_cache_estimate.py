@@ -85,6 +85,16 @@ def test_mla_caches_the_latent_and_rope_key_not_per_head_kv():
     assert estimate.kv_bytes_per_token < naive
 
 
+def test_grouped_latent_projection_cache_matches_checkpoint_geometry():
+    from gptqmodel_torch.mla_config import LatentProjectionConfig
+
+    config = _mla()
+    flat = estimate_kv_cache(config, dtype=torch.float16)
+    config.latent_projection = LatentProjectionConfig(config.qk_rope_head_dim, 128, 96, config.kv_lora_rank, None)
+    del config.qk_rope_head_dim, config.kv_lora_rank
+    assert estimate_kv_cache(config, dtype=torch.float16) == flat
+
+
 def test_mla_without_a_rope_key_still_counts_the_latent():
     estimate = estimate_kv_cache(_mla(qk_rope_head_dim=0), dtype=torch.float16)
     assert set(_dims(estimate)) == {512}

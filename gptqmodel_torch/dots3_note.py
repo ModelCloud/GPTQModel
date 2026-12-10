@@ -57,7 +57,9 @@ def _text_layout(config, kind):
     theta = config.get("swa_rope_theta", 50000.0) if sliding else config.get("rope_theta", 80000000.0)
     rope = {"type": "default", "theta": _positive_float(parameters.get("rope_theta", theta), "rope_theta")}
     normalized = mla_config({**config, **layout, "rope_parameters": {"rope_type": "default"}})
-    for key in ("attention_bias", "rope_interleave", "mla_attention_scale"):
+    for wire in normalized["latent_projection"].wire_fields:
+        layout.pop(wire)
+    for key in ("attention_bias", "rope_interleave", "mla_attention_scale", "latent_projection"):
         layout[key] = normalized[key]
     return layout, rope
 
@@ -84,10 +86,10 @@ class _Dots3TextAttention(_IndexedAttention):
         self.kind = kind = config["layer_types"][index]
         layout, _ = config["attention_layouts"][kind]
         settings = {**config, **layout, "projection_norm_eps": config["rms_norm_eps"]}
-        width, heads, rank = settings["hidden_size"], layout["attention_heads"], layout["q_lora_rank"]
+        width, heads, rank = settings["hidden_size"], layout["attention_heads"], layout["latent_projection"].query_rank
         self.indexed_attention = kind == "indexed_attention"
         super().__init__(
-            settings, index, heads, heads, layout["qk_rope_head_dim"], group, full_indexer=self.indexed_attention,
+            settings, index, heads, heads, layout["latent_projection"].rotary_dim, group, full_indexer=self.indexed_attention,
         )
         if config.get("apply_mla_qkv_lora_rescale", True):
             self.q_a_layernorm = _QueryNorm(rank, settings["rms_norm_eps"], (width / rank) ** 0.5)
@@ -174,7 +176,8 @@ class StandaloneDots3NoteText(_GroupedExpertDecoder):
             raise ValueError("Dots 3 Note requires a dense or sparse MLP mode per layer")
         settings["layer_types"] = tuple(kinds)
         settings["attention_layouts"] = {kind: _text_layout(settings, kind) for kind in dict.fromkeys(kinds)}
-        if "indexed_attention" in kinds and settings["attention_layouts"]["indexed_attention"][0]["qk_rope_head_dim"] > settings["index_head_dim"]:
+        layouts = settings["attention_layouts"]
+        if "indexed_attention" in kinds and layouts["indexed_attention"][0]["latent_projection"].rotary_dim > settings["index_head_dim"]:
             raise ValueError("The Dots 3 Note index head must span its rotary slice")
         window = settings.get("sliding_window")
         if window is None and "sliding_attention" in kinds:
@@ -184,6 +187,7 @@ class StandaloneDots3NoteText(_GroupedExpertDecoder):
             attention_heads=settings.get("attention_heads", 128), rope_parameters={}, rope_scaling=None,
         )
         super().__init__(settings)
+        self.attention_layouts = self.config.pop("attention_layouts")
         self.keep_in_fp32 = _fp32_indexed_router_keys(self)
         self.unpacked_fp8_projections = {
             name for name in self.keep_in_fp32 if name.endswith(".indexer.weights_proj.weight")
@@ -191,8 +195,8 @@ class StandaloneDots3NoteText(_GroupedExpertDecoder):
 
     def rotary_embeddings(self, position_ids, dtype):
         return {
-            kind: _rotary(position_ids, layout["qk_rope_head_dim"], rope, dtype)
-            for kind, (layout, rope) in self.config["attention_layouts"].items()
+            kind: _rotary(position_ids, layout["latent_projection"].rotary_dim, rope, dtype)
+            for kind, (layout, rope) in self.attention_layouts.items()
         }
 
     def run_layers(self, x, input_ids, rotations, masks, cache):

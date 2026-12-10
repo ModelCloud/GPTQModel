@@ -110,9 +110,10 @@ def test_hy_v4_released_inventory():
 ])
 def test_hy_v4_tiled_index_selection_respects_padding_and_ties(device):
     from gptqmodel_torch.hy_v4 import _HyV4Indexer
+    from gptqmodel_torch.model_config import mla_config
 
     config = {**_TINY, "rms_norm_eps": 1e-5, "quantization_config": _PACKED}
-    indexer = _HyV4Indexer(config, 16).to(device)
+    indexer = _HyV4Indexer(mla_config(config), 16).to(device)
     # Force one query per tile while the low-score padded slot remains masked.
     indexer.score_elements = 12
     latent = torch.zeros((1, 3, 16), device=device)

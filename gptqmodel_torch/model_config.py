@@ -7,6 +7,7 @@ import math
 from dataclasses import dataclass
 
 from .dimensions import embedding_rows, model_dimensions
+from .mla_config import LatentProjectionConfig
 
 
 def rotary_parameters(config):
@@ -552,7 +553,10 @@ def mla_config(config):
     rope = rotary_parameters(config)
     if not isinstance(rope, dict):
         raise ValueError("Expected a rotary parameter dictionary")
-    scale = (config["qk_nope_head_dim"] + config["qk_rope_head_dim"]) ** -0.5
+    config = config.copy()
+    LatentProjectionConfig.translate(config, "latent_projection", checkpoint=False)
+    projection = config["latent_projection"]
+    scale = (projection.content_dim + projection.rotary_dim) ** -0.5
     if rope.get("rope_type", rope.get("type")) == "yarn" and rope.get("factor", 1) > 1:
         scale *= (1 + 0.1 * rope.get("mscale_all_dim", 0) * math.log(rope["factor"])) ** 2
     return {

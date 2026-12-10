@@ -32,13 +32,14 @@ class _LatentAttention(nn.Module):
         width = config["hidden_size"]
         self.index = index
         self.heads = heads
-        self.rope_width = config["qk_rope_head_dim"]
-        self.key_width = config["qk_nope_head_dim"]
-        self.value_width = config["v_head_dim"]
-        self.latent_width = config["kv_lora_rank"]
+        projection = config["latent_projection"]
+        self.rope_width = projection.rotary_dim
+        self.key_width = projection.content_dim
+        self.value_width = projection.value_dim
+        self.latent_width = projection.key_value_rank
         query_width = heads * (self.key_width + self.rope_width)
         bias = config["attention_bias"]
-        rank = config["q_lora_rank"]
+        rank = projection.query_rank
         adapter_group = group if self.pack_latent_adapters else None
         self.direct_query = rank is None
         if self.direct_query:

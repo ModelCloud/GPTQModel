@@ -34,7 +34,7 @@ class _Indexer(nn.Module):
         self.heads = config["index_n_heads"]
         self.top_k = config["index_topk"]
         group = group if self.pack_projections else None
-        self.wq_b = packed_linear(config, config["q_lora_rank"], self.heads * self.head_dim, group, False)
+        self.wq_b = packed_linear(config, config["latent_projection"].query_rank, self.heads * self.head_dim, group, False)
         self.wk = packed_linear(config, width, self.head_dim, group, False)
         self.k_norm = nn.LayerNorm(self.head_dim, eps=1e-6)
         self.weights_proj = nn.Linear(width, self.heads, bias=False)

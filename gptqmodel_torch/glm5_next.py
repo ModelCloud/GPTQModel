@@ -21,6 +21,7 @@ from .glm_vision import _GlmVision
 from .hybrid_decoder import HybridDecoder, _HybridCache
 from .llama import _MLP, _positive_int, _RMSNorm
 from .llava import _ImageTokenDecoder
+from .mla_config import LatentProjectionConfig
 from .mixtral import normalize_expert_index
 
 
@@ -164,6 +165,10 @@ class _Glm5NextText(HybridDecoder):
     layer_class = _Glm5Layer
     cache_class = _Glm5Cache
     final_norm_name = "norm"
+
+    def __init__(self, config):
+        LatentProjectionConfig.translate(config, "latent_projection", checkpoint=False)
+        super().__init__(config)
 
     def rotary_embeddings(self, position_ids, dtype):
         return None

@@ -48,9 +48,12 @@ def test_glm5_next_pinned_target_inventory():
 @pytest.mark.parametrize("device", _DEVICES)
 def test_kpool_ties_keep_first_complete_group_and_include_live_tail(device):
     from gptqmodel_torch.glm5_next_attention import _Glm5KPool
+    from gptqmodel_torch.mla_config import LatentProjectionConfig
 
     settings = {"index_kpool": 2, "index_n_heads": 1, "index_head_dim": 4, "index_topk": 2,
-                "index_kpool_always_select_tail": True, "hidden_size": 4, "q_lora_rank": 4}
+                "index_kpool_always_select_tail": True, "hidden_size": 4,
+                "latent_projection": LatentProjectionConfig(rotary_dim=0, content_dim=4, value_dim=4,
+                                                            key_value_rank=4, query_rank=4)}
     with torch.no_grad():
         indexer = _Glm5KPool(settings, 0).to(device)
         for parameter in indexer.parameters():
