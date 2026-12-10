@@ -229,14 +229,18 @@ class NfxCpuLinear(NativeLinear):
         shape = (*x.shape[:-1], self.out_features)
         x = x.reshape(-1, self.in_features).contiguous()
         full_precision = self.dtype == torch.float64 or torch.get_float32_matmul_precision() == "highest"
-        prefill = x.shape[0] >= 64 and full_precision and not self.force_scalar
+        rows = x.shape[0]
+        # On 4096/8192-wide projections, 16 rows already amortize the VBMI panel decode.
+        wide_prefill = rows >= 16 and self.in_features in (4096, 8192) and self.out_features in (4096, 8192)
+        prefill = False
         bias = self.bias
-        if prefill:
+        if full_precision and not self.force_scalar and (rows >= 64 or wide_prefill):
             needs_grad = torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad))
-            if needs_grad or not mod.has_vbmi():
+            prefill = not needs_grad and mod.has_vbmi()
+            if rows >= 64 and not prefill:
                 with torch.autocast("cpu", enabled=False):
                     return torch.nn.functional.linear(x, self.decode(), bias).reshape(shape)
-            if bias is not None:
+            if prefill and bias is not None:
                 bias = bias.contiguous()
         if bias is None:
             bias = x.new_zeros(self.out_features)
