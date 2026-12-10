@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from transformers.configuration_utils import PreTrainedConfig
 
+from gptqmodel_torch.locateanything_sampling import build_token_ids
+
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 
@@ -16,31 +18,6 @@ _DECODER_CONFIGS = {
     "Qwen3ForCausalLM": Qwen3Config,
 }
 _ALLOWED_ATTENTION = (None, "eager", "sdpa")
-
-
-_TOP_LEVEL_DEFAULTS = {
-    "box_start_token_id": 151668,
-    "box_end_token_id": 151669,
-    "coord_start_token_id": 151677,
-    "coord_end_token_id": 152677,
-    "ref_start_token_id": 151672,
-    "ref_end_token_id": 151673,
-    "none_token_id": 4064,
-}
-
-
-def build_token_ids(config) -> dict:
-    """Collect the special-token table the localization sampler works with."""
-    token_ids = {name: int(getattr(config, name, default)) for name, default in _TOP_LEVEL_DEFAULTS.items()}
-    text_config = getattr(config, "text_config", None)
-    eos = getattr(text_config, "eos_token_id", None)
-    if isinstance(eos, (list, tuple)):
-        eos = eos[0] if eos else None
-    token_ids["null_token_id"] = int(getattr(text_config, "null_token_id", 152678))
-    token_ids["im_end_token_id"] = int(151645 if eos is None else eos)
-    token_ids["switch_token_id"] = int(getattr(text_config, "switch_token_id", 152679))
-    token_ids["default_mask_token_id"] = int(getattr(text_config, "text_mask_token_id", 151676))
-    return token_ids
 
 
 def normalize_block_config(config):

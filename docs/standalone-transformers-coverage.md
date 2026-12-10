@@ -802,6 +802,34 @@ Supply the processor's six normalized image channels in `pixel_values` with shap
 
 The published BF16 checkpoint stores 982 tensors and 7,541,237,184 parameters. The runtime owns 969 tensors and quantizes 224 language projections. Conversion preserves the 13 unused SigLIP pooling tensors and the released tokenizer and processor assets. The canonical runtime name and shape SHA-256 is `a9461f82dd815bb09219ffa26610fefa2aa0c459c35a6b5b10f768d9cd2443be`. Raw image resizing, other Prismatic or OpenVLA variants, and activation-calibrated conversion have separate execution requirements. [Pinned OpenVLA-7B release](https://huggingface.co/openvla/openvla-7b/tree/47a0ec7fc4ec123775a391911046cf33cf9ed83f)
 
+## LocateAnything spatial grounding
+
+The `locateanything` route converts the published LocateAnything-3B decoder to weight-only INT4 AWQ GEMM or GPTQ v2. The MoonViT tower, projection connector, tied token embedding and head, and floating-point norms stay dense. The integrated and standalone implementations share the MoonViT operations, visibility rules, and localization sampler. [Pinned LocateAnything-3B release](https://huggingface.co/nvidia/LocateAnything-3B/tree/c32291ca5e996f5a7a485845b4f57a233936bba0)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Dense conversion and packed reload | Checkpoint inspection | AWQ GEMM and GPTQ v2 |
+| Autoregressive text and visual grounding | Integrated model | Direct token generation and continuous paged dispatch |
+| Fast and hybrid grounding | Integrated model | Direct box, point, and reference proposals with the published hybrid fallback |
+
+```mermaid
+flowchart TD
+    A[Prepared pixels and grid rows] --> B[MoonViT and the 2 × 2 patch connector]
+    B --> C[Replace image placeholder embeddings]
+    T[Prepared prompt IDs] --> C
+    C --> D[Packed Qwen decoder]
+    D --> P{Generation mode}
+    P -->|Slow| R[Autoregressive token]
+    P -->|Fast or hybrid| S[Score the six-position proposal]
+    S --> V[Append emitted IDs and discard proposal KV]
+    V -->|Ambiguous box in hybrid| R
+    R -->|Box boundary in hybrid| S
+```
+
+Supply `pixel_values` as normalized `[patches, 3, patch_size, patch_size]` tensors and `image_grid_hws` as one even `[height, width]` patch-grid row per image. The prepared token row has one image placeholder per projected feature. The model also accepts precomputed `visual_features`. `generate_tokens` takes one unpadded prompt and returns the new token IDs for `slow`, `fast`, or `hybrid` generation. Proposal rounds commit only the real prefix K/V and can emit a complete block at the token budget boundary. `continuous_dispatch` interleaves ordinary autoregressive requests, with request-private image pages and radix reuse for text. Raw media preprocessing, chat rendering, and decoding the generated IDs into image coordinates remain caller operations.
+
+Both released BF16 shards match the 770 runtime tensor names and shapes and contain 3,830,665,968 parameters. Conversion packs 252 language projections and preserves the release's separate `vocab.json` and `merges.txt`, token and processor metadata, and chat template. The canonical tensor name and shape SHA-256 is `67fc345c4957c37e6208f139cb5ac39cd039cb3e95bf00589d6d1f781b4d81cc`.
+
 ## What the audit measures
 
 | Evidence per registry key | Interpretation |
