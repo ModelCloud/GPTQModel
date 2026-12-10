@@ -12,13 +12,18 @@
 # limitations under the License.
 from transformers.utils import logging
 
+from gptqmodel_torch.nanbeige_ngram_config import NgramEmbeddingConfig
+
 from ..configuration import ModelingConfig
+from ..configuration_group import GroupedConfigMixin
 
 
 logger = logging.get_logger(__name__)
 
 
-class NanbeigeConfig(ModelingConfig):
+class NanbeigeConfig(GroupedConfigMixin, ModelingConfig):
+    NgramEmbeddingConfig = NgramEmbeddingConfig
+    config_groups = {"ngram_embedding": NgramEmbeddingConfig}
     model_type = "nanbeige"
     keys_to_ignore_at_inference = ["cache"]
     base_model_tp_plan = {
@@ -187,14 +192,6 @@ class NanbeigeConfig(ModelingConfig):
             raise ValueError(f"`rope_parameters`' factor field must be a float > 1, got {factor}")
 
     def _hyper_connection_validation(self):
-        ngram_fields = (self.emb_neighbor_num, self.emb_split_num, self.ngram_vocab_size_ratio)
-        if any(value is not None for value in ngram_fields):
-            if any(value is None or value < 1 for value in ngram_fields) or self.emb_neighbor_num < 2:
-                raise ValueError("N-gram embeddings require positive ratio/split and emb_neighbor_num >= 2 together.")
-            count = self.emb_split_num * (self.emb_neighbor_num - 1)
-            embedding_size = self.ngram_embedding_hidden_size or self.hidden_size
-            if embedding_size % count:
-                raise ValueError("N-gram embedding hidden size must be divisible by the number of embedders.")
         if self.num_hidden_layers < 1 or self.num_loops < 1:
             raise ValueError("Nanbeige requires positive physical layers and loops.")
         if self.head_dim < 2 or self.head_dim % 2 or self.num_attention_heads % self.num_key_value_heads:
@@ -236,14 +233,6 @@ class NanbeigeConfig(ModelingConfig):
             raise ValueError("num_residual_streams must be >= 2 when enable_hyper_connection=True.")
         if self.enable_mhc and self.mhc_sinkhorn_iterations < 1:
             raise ValueError("mhc_sinkhorn_iterations must be >= 1 when enable_mhc=True.")
-        if self.ngram_insert_all_layers and self.insert_ngram_layer_idx:
-            raise ValueError("ngram_insert_all_layers cannot be used with insert_ngram_layer_idx.")
-        if self.ngram_layer_downproject_size is not None and self.ngram_layer_downproject_size <= 0:
-            raise ValueError("ngram_layer_downproject_size must be greater than 0 when set.")
-        if self.ngram_embedding_hidden_size is not None and self.ngram_embedding_hidden_size <= 0:
-            raise ValueError("ngram_embedding_hidden_size must be greater than 0 when set.")
-        if self.ngram_fused_mode not in ("average", "concat"):
-            raise ValueError("ngram_fused_mode must be one of: average, concat.")
         if (
             not self.enable_double_loop_split
             and self.loop_loss_weights is not None
