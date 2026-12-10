@@ -424,7 +424,7 @@ def test_awq_folds_resolve_strictly():
     plan = wrapper.module_plan()
     blocks = wrapper.full_layer_modules(model.config, is_awq_quantize=True, include_capture_only=True)
     attention, conv = (layer for _, _, layer in decoder_layers(wrapper, model))
-    fold = AWQFoldDeclaration("self_attn.v_proj", "self_attn.out_proj")
+    fold = AWQFoldDeclaration("self_attn.v", "self_attn.out")
     assert fold in canonical_awq_folds(plan, attention, blocks, declared=(fold,))
     assert fold not in canonical_awq_folds(plan, attention, blocks)
     # The conv layer owns no self_attn: the fold does not apply there.
