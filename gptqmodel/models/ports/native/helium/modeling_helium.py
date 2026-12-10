@@ -12,7 +12,6 @@ from transformers.modeling_layers import (
 )
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 
-from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
@@ -20,6 +19,7 @@ from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward
+from ..dense_mlp import ActivatedGatedMLP
 from ..gemma.modeling_gemma import GemmaAttention, GemmaDecoderLayer
 from .configuration_helium import HeliumConfig
 
@@ -83,19 +83,10 @@ class HeliumAttention(nn.Module):
     forward = GemmaAttention.forward
 
 
-class HeliumMLP(nn.Module):
+class HeliumMLP(ActivatedGatedMLP):
     def __init__(self, config):
-        super().__init__()
+        super().__init__(config.hidden_size, config.intermediate_size, config.hidden_act, bias=config.mlp_bias)
         self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.mlp_bias)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
 class HeliumDecoderLayer(GradientCheckpointingLayer):
