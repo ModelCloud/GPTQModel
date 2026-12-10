@@ -3,6 +3,7 @@
 
 
 from gptqmodel_torch.deepseek_v41.candidate_config import CandidateSelectionConfig
+from gptqmodel_torch.deepseek_v41.dspark_config import DSparkConfig
 from gptqmodel_torch.deepseek_v41.engram_config import EngramConfig
 from gptqmodel_torch.deepseek_v41.schedule import attention_schedule
 
@@ -15,8 +16,9 @@ __all__ = ["DeepSeekV41FlashConfig", "DeepSeekV41TextConfig", "DeepSeekV41Vision
 
 class DeepSeekV41TextConfig(GroupedConfigMixin, ModelingConfig):
     CandidateSelectionConfig = CandidateSelectionConfig
+    DSparkConfig = DSparkConfig
     EngramConfig = EngramConfig
-    config_groups = {"engram": EngramConfig, "candidate_selection": CandidateSelectionConfig}
+    config_groups = {"engram": EngramConfig, "candidate_selection": CandidateSelectionConfig, "dspark": DSparkConfig}
     model_type = "deepseek_v41_text"
     attribute_map = {"num_experts_per_tok": "num_experts_per_tok"}
     max_position_embeddings: int = 1048576
