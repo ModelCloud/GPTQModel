@@ -25,49 +25,17 @@ def masked_load_balancing_loss(gate_logits, num_experts=None, top_k=2, attention
     """Compute Switch routing loss while retaining the mask's reduction dtype."""
     if not isinstance(gate_logits, tuple):
         return 0
-    compute_device = gate_logits[0].device
-    concatenated_gate_logits = torch.cat([layer.to(compute_device) for layer in gate_logits])
-    routing_weights = torch.nn.functional.softmax(concatenated_gate_logits, dim=-1)
-
-    _, selected_experts = torch.topk(routing_weights, top_k, dim=-1)
-
-    expert_mask = torch.nn.functional.one_hot(selected_experts, num_experts)
-
+    device = gate_logits[0].device
+    logits = torch.cat([layer.to(device) for layer in gate_logits])
+    probabilities = logits.softmax(-1)
+    assignments = nn.functional.one_hot(probabilities.topk(top_k, dim=-1).indices, num_experts).float()
     if attention_mask is None:
-        # Compute the percentage of tokens routed to each experts
-        tokens_per_expert = torch.mean(expert_mask.float(), dim=0)
-
-        # Compute the average probability of routing to these experts
-        router_prob_per_expert = torch.mean(routing_weights, dim=0)
+        frequency = assignments.mean(0)
+        importance = probabilities.mean(0)
     else:
-        batch_size, sequence_length = attention_mask.shape
-        num_hidden_layers = concatenated_gate_logits.shape[0] // (batch_size * sequence_length)
-
-        # Compute the mask that masks all padding tokens as 0 with the same shape of expert_mask
-        expert_attention_mask = (
-            attention_mask[None, :, :, None, None]
-            .expand((num_hidden_layers, batch_size, sequence_length, top_k, num_experts))
-            .reshape(-1, top_k, num_experts)
-            .to(compute_device)
-        )
-
-        # Compute the percentage of tokens routed to each experts
-        tokens_per_expert = torch.sum(expert_mask.float() * expert_attention_mask, dim=0) / torch.sum(
-            expert_attention_mask, dim=0
-        )
-
-        # Compute the mask that masks all padding tokens as 0 with the same shape of tokens_per_expert
-        router_per_expert_attention_mask = (
-            attention_mask[None, :, :, None]
-            .expand((num_hidden_layers, batch_size, sequence_length, num_experts))
-            .reshape(-1, num_experts)
-            .to(compute_device)
-        )
-
-        # Compute the average probability of routing to these experts
-        router_prob_per_expert = torch.sum(routing_weights * router_per_expert_attention_mask, dim=0) / torch.sum(
-            router_per_expert_attention_mask, dim=0
-        )
-
-    overall_loss = torch.sum(tokens_per_expert * router_prob_per_expert.unsqueeze(0))
-    return overall_loss * num_experts
+        mask = attention_mask.to(device).reshape(-1).repeat(logits.size(0) // attention_mask.numel())
+        assignment_mask = mask[:, None, None].expand_as(assignments)
+        probability_mask = mask[:, None].expand_as(probabilities)
+        frequency = (assignments * assignment_mask).sum(0) / assignment_mask.sum(0)
+        importance = (probabilities * probability_mask).sum(0) / probability_mask.sum(0)
+    return (frequency * importance).sum() * num_experts
