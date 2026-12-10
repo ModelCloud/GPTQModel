@@ -32,3 +32,26 @@ class FlatConfigGroup:
 
     def to_checkpoint(self):
         return {wire: getattr(self, member) for wire, member in self.wire_fields.items()}
+
+    @classmethod
+    def translate(cls, config, group_name, *, checkpoint, source=None):
+        """Translate a group in a private config copy, preserving omitted checkpoint defaults."""
+        if checkpoint:
+            if group_name not in config:
+                return
+            values = cls.from_config(config, group_name).to_checkpoint()
+            del config[group_name]
+            if source is not None:
+                original = cls.from_config(source, group_name).to_checkpoint()
+                nested = source.get(group_name, {})
+                if isinstance(nested, Mapping):
+                    values = {
+                        wire: value for wire, value in values.items()
+                        if wire in source or cls.wire_fields[wire] in nested or value != original[wire]
+                    }
+            config.update(values)
+        else:
+            group = cls.from_config(config, group_name)
+            for wire in cls.wire_fields:
+                config.pop(wire, None)
+            config[group_name] = group
