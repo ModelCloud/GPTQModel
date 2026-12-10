@@ -19,7 +19,7 @@ class _SiglipEncoder(nn.Module):
             self.size = _pair(config["image_size"])
             patch = _pair(config["patch_size"])
             self.embeddings = nn.Module()
-            self.embeddings.patch_embedding = nn.Conv2d(config["num_channels"], width, patch, stride=patch)
+            self.embeddings.patch_embedding = nn.Conv2d(config["channels"], width, patch, stride=patch)
             count = (self.size[0] // patch[0]) * (self.size[1] // patch[1])
             self.embeddings.position_embedding = nn.Embedding(count, width)
         else:
@@ -32,7 +32,7 @@ class _SiglipEncoder(nn.Module):
         if config["vision_use_head"]:
             self.head = nn.Module()
             self.head.probe = nn.Parameter(torch.empty(1, 1, width))
-            self.head.attention = nn.MultiheadAttention(width, config["num_attention_heads"], batch_first=True)
+            self.head.attention = nn.MultiheadAttention(width, config["attention_heads"], batch_first=True)
             self.head.layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
             self.head.mlp = _VisionMLP(config)
 
@@ -85,10 +85,10 @@ class StandaloneDeepseekVL(_ImageTokenDecoder):
             "hidden_size": 768,
             "intermediate_size": 3072,
             "layers_hidden": 12,
-            "num_attention_heads": 12,
+            "attention_heads": 12,
             "image_size": 224,
             "patch_size": 16,
-            "num_channels": 3,
+            "channels": 3,
             "hidden_act": "gelu_pytorch_tanh",
             "layer_norm_eps": 1e-6,
             "vision_use_head": True,
@@ -100,7 +100,7 @@ class StandaloneDeepseekVL(_ImageTokenDecoder):
             "hidden_size": 4096,
             "intermediate_size": 11008,
             "layers_hidden": 32,
-            "num_attention_heads": 32,
+            "attention_heads": 32,
         }
         text.update(config.get("text_config") or {})
         if text["model_type"] != "llama" or vision.get("model_type", "siglip_vision_model") != "siglip_vision_model":

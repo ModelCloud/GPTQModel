@@ -148,7 +148,7 @@ class _RoutedMLP(nn.Module):
 
     def route(self, logits, *, corrected_weights=False):
         config = self.config
-        top_k = config["num_experts_per_tok"]
+        top_k = config["experts_per_token"]
         routing = (
             config["n_group"],
             config["topk_group"],
@@ -205,7 +205,7 @@ class _GroupedExpertDecoder(_StandaloneDecoder):
 
     def normalize_checkpoint_index(self, index):
         # Published MTP weights follow the numbered causal decoder layers.
-        extra = self.config.get("num_nextn_predict_layers", 0)
+        extra = self.config.get("nextn_predict_layers", 0)
         if extra and self.family != "deepseek_v2" and not self.preserve_mtp:
             start = len(self.text_backbone.layers)
             def is_mtp(name):
@@ -252,7 +252,7 @@ class StandaloneKimiK2(StandaloneDeepseekV3):
         index = super().normalize_checkpoint_index(index)
         # The runtime constructs its nonpersistent RoPE frequencies from config.
         # K2 also published a table sized for the full hidden width per query head.
-        full_head = self.config["hidden_size"] // self.config["num_attention_heads"]
+        full_head = self.config["hidden_size"] // self.config["attention_heads"]
         frequency_shapes = {(self.head_dim // 2,), (full_head // 2,)}
         rotary = set()
         for i in range(self.config["layers_hidden"]):

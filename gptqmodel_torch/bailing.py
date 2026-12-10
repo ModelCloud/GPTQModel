@@ -49,10 +49,10 @@ class _BailingAttention(_PackedGroupedAttention):
 class _BailingMoE(nn.Module):
     def __init__(self, config, group, *, routed_limit=None, shared_limit=None):
         super().__init__()
-        count, width = config["num_experts"], config["hidden_size"]
+        count, width = config["experts"], config["hidden_size"]
         self.gate = nn.Linear(width, count, bias=False)
         self.legacy = config["legacy_gqa"]
-        self.top_k = config["num_experts_per_tok"]
+        self.top_k = config["experts_per_token"]
         self.normalize = self.top_k > 1 and (not self.legacy or config["norm_topk_prob"])
         self.groups = config["n_group"]
         self.groups_kept = config["topk_group"]
@@ -88,7 +88,7 @@ class _BailingLayer(_Layer):
     attention_name = "attention"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        sparse = config["num_experts"] is not None and index >= config["first_k_dense_replace"]
+        sparse = config["experts"] is not None and index >= config["first_k_dense_replace"]
         super().__init__(config, index, heads, kv_heads, head_dim, group, mlp_class=_BailingMoE if sparse else _MLP)
 
 
@@ -105,14 +105,14 @@ class StandaloneBailingMoe(_StandaloneDecoder):
             raise ValueError("Expected a Bailing causal text checkpoint")
         legacy = config.get("legacy_gqa", architectures == ["BailingMoeForCausalLM"])
         settings = {
-            "num_key_value_heads": 4, "rms_norm_eps": 1e-6, "rope_theta": 600000,
-            "num_experts": 256, "num_experts_per_tok": 8, "num_shared_experts": 1, "moe_intermediate_size": 512,
+            "key_value_heads": 4, "rms_norm_eps": 1e-6, "rope_theta": 600000,
+            "experts": 256, "experts_per_token": 8, "shared_experts": 1, "moe_intermediate_size": 512,
             "first_k_dense_replace": 1, "n_group": 8, "topk_group": 4, "routed_scaling_factor": 1.0,
             "partial_rotary_factor": 1.0 if legacy else 0.5, "use_qk_norm": not legacy,
             "use_qkv_bias": False, "use_bias": False, "norm_head": False, "norm_topk_prob": True,
             **config, "architectures": None, "legacy_gqa": legacy,
         }
-        if any(settings.get(key) for key in ("mlp_bias", "norm_softmax", "num_nextn_predict_layers", "using_split_qkv_in_self_attention")) or (
+        if any(settings.get(key) for key in ("mlp_bias", "norm_softmax", "nextn_predict_layers", "using_split_qkv_in_self_attention")) or (
             settings.get("q_lora_rank") is not None or settings.get("sliding_window") is not None
             or not settings.get("use_rmsnorm", True)
         ):
@@ -124,7 +124,7 @@ class StandaloneBailingMoe(_StandaloneDecoder):
         dense = settings["first_k_dense_replace"]
         if type(dense) is not int or dense < 0:
             raise ValueError("first_k_dense_replace must be a nonnegative integer")
-        if settings["num_experts"] is not None and dense < _positive_int(settings.get("layers_hidden"), "layers_hidden"):
+        if settings["experts"] is not None and dense < _positive_int(settings.get("layers_hidden"), "layers_hidden"):
             _validate_routing(settings)
         super().__init__(settings)
         if self.rope["type"] != "default":
@@ -151,6 +151,6 @@ class StandaloneBailingMoe(_StandaloneDecoder):
 
     def normalize_checkpoint_index(self, index):
         config = self.config
-        if config["num_experts"] is None or config["first_k_dense_replace"] >= config["layers_hidden"]:
+        if config["experts"] is None or config["first_k_dense_replace"] >= config["layers_hidden"]:
             return index
-        return normalize_expert_index(index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"], "Bailing")
+        return normalize_expert_index(index, config["experts"], config["hidden_size"], config["moe_intermediate_size"], "Bailing")

@@ -49,7 +49,7 @@ def _aria_expert_index(index, config, layers):
 
     index = rename_checkpoint_keys(index, aliases, "Aria")
     return normalize_expert_index(
-        index, config["num_local_experts"], config["hidden_size"], config["intermediate_size"], "Aria",
+        index, config["local_experts"], config["hidden_size"], config["intermediate_size"], "Aria",
         layers=layers, transposed=True,
     )
 
@@ -133,10 +133,10 @@ class StandaloneAria(_ImageTokenDecoder):
         self.image_token_id = llava_image_token_id({"image_token_index": 9, **config})
         vision = {
             "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27,
-            "num_channels": 3, "image_size": 980, "patch_size": 14, "hidden_act": "gelu_pytorch_tanh",
+            "channels": 3, "image_size": 980, "patch_size": 14, "hidden_act": "gelu_pytorch_tanh",
             "layer_norm_eps": 1e-6, **(config.get("vision_config") or {}), "vision_use_head": False,
         }
-        vision.setdefault("num_attention_heads", vision.get("attention_heads", 16))
+        vision.setdefault("attention_heads", vision.get("attention_heads", 16))
         kind = vision.get("model_type", "idefics3_vision")
         if kind not in ("idefics3_vision", "aria_vision_model"):
             raise ValueError(f"Unsupported Aria vision encoder {kind!r}")
@@ -146,7 +146,7 @@ class StandaloneAria(_ImageTokenDecoder):
             self.model.vision_tower.post_layernorm = nn.Identity()
         queries = config.get("projector_patch_to_query_dict") or {1225: 128, 4900: 256}
         self.model.multi_modal_projector = _AriaProjector(
-            vision["hidden_size"], vision["num_attention_heads"], text["hidden_size"], queries,
+            vision["hidden_size"], vision["attention_heads"], text["hidden_size"], queries,
         )
         self._text_config = self._attach_decoder(text, StandaloneAriaText).config
         self.patch_size = vision["patch_size"]

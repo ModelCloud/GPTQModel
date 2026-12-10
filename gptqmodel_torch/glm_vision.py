@@ -53,8 +53,8 @@ class _GlmVision(nn.Module):
         config = SimpleNamespace(**options)
         width, output = config.hidden_size, config.out_hidden_size
         self.merge = config.spatial_merge_size
-        self.head_dim = width // config.num_heads
-        if width % config.num_heads or self.head_dim % 4:
+        self.head_dim = width // config.attention_heads
+        if width % config.attention_heads or self.head_dim % 4:
             raise ValueError("GLM vision needs whole attention heads with two rotary axes")
         self.theta = config.rope_parameters["rope_theta"]
         self.patch_embed = Qwen3VLVisionPatchEmbed(config)
@@ -163,7 +163,7 @@ class StandaloneGlmOcr(_GlmVisionDecoder):
     def __init__(self, config):
         super().__init__(config)
         text = self.config["text_config"]
-        if text["num_nextn_predict_layers"]:
+        if text["nextn_predict_layers"]:
             self.auxiliary_tensor_prefixes = (f"model.language_model.layers.{text['layers_hidden']}.",)
         else:
             self.auxiliary_tensor_prefixes = ()

@@ -114,7 +114,7 @@ class StandaloneUnlimitedOcr(_ImageTokenDecoder):
             raise ValueError("Unlimited-OCR SAM and CLIP vision widths must match")
         self.patch_stride = 4 * sam["patch_size"]
         self.image_size = sam["image_size"]
-        self.image_channels = sam["num_channels"]
+        self.image_channels = sam["channels"]
         self.vision_width = clip["hidden_size"]
         if self.image_size % self.patch_stride:
             raise ValueError("Unlimited-OCR global images must contain complete downsampled patches")

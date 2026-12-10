@@ -57,7 +57,7 @@ class _MemoryAttention(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         size = cfg["hidden_size"]
-        heads, kv_heads = cfg["num_attention_heads"], cfg["num_key_value_heads"]
+        heads, kv_heads = cfg["attention_heads"], cfg["key_value_heads"]
         self.head_dim = cfg["attention_head_dim"]
         self.groups = heads // kv_heads
         self.scale = (self.head_dim / 2) ** -0.5

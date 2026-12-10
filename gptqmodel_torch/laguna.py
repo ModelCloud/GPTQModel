@@ -17,8 +17,8 @@ from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, softcap_logits
 class _LagunaExperts(nn.Module):
     def __init__(self, config, group):
         super().__init__()
-        count = config["num_experts"]
-        self.top_k = config["num_experts_per_tok"]
+        count = config["experts"]
+        self.top_k = config["experts_per_token"]
         self.normalize = config["norm_topk_prob"]
         self.softcap = config["moe_router_logit_softcapping"]
         self.scale = config["moe_routed_scaling_factor"]
@@ -61,8 +61,8 @@ class StandaloneLaguna(_StandaloneDecoder):
 
     def __init__(self, config):
         config = {
-            "num_attention_heads": 48, "num_key_value_heads": 8, "head_dim": 128,
-            "num_experts": 256, "num_experts_per_tok": 8, "shared_expert_intermediate_size": 512,
+            "attention_heads": 48, "key_value_heads": 8, "head_dim": 128,
+            "experts": 256, "experts_per_token": 8, "shared_expert_intermediate_size": 512,
             "moe_intermediate_size": 512, "sliding_window": 512, "gating": True,
             "norm_topk_prob": True, "rms_norm_eps": 1e-6, "tie_word_embeddings": False,
             "moe_routed_scaling_factor": 1.0, "moe_router_logit_softcapping": 0.0, **config,
@@ -76,14 +76,14 @@ class StandaloneLaguna(_StandaloneDecoder):
         if not isinstance(mlp, list) or len(mlp) != layers or any(kind not in ("dense", "sparse") for kind in mlp):
             raise ValueError("Laguna requires a dense or sparse MLP type for every layer")
         config["mlp_layer_types"] = mlp
-        kv = _positive_int(config["num_key_value_heads"], "num_key_value_heads")
-        heads = config.get("num_attention_heads_per_layer")
+        kv = _positive_int(config["key_value_heads"], "key_value_heads")
+        heads = config.get("attention_heads_per_layer")
         if heads is not None and (not isinstance(heads, list) or len(heads) != layers or any(
             type(count) is not int or count <= 0 or count % kv for count in heads
         )):
             raise ValueError("Laguna requires whole query groups for every layer's head count")
-        experts = _positive_int(config["num_experts"], "num_experts")
-        if _positive_int(config["num_experts_per_tok"], "num_experts_per_tok") > experts:
+        experts = _positive_int(config["experts"], "experts")
+        if _positive_int(config["experts_per_token"], "experts_per_token") > experts:
             raise ValueError("num_experts_per_tok exceeds num_experts")
         gate = config["gating"]
         if type(gate) is not bool and gate not in ("per-head", "per-element"):
@@ -121,5 +121,5 @@ class StandaloneLaguna(_StandaloneDecoder):
             ), "Laguna",
         )
         return normalize_expert_index(
-            index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"], "Laguna",
+            index, config["experts"], config["hidden_size"], config["moe_intermediate_size"], "Laguna",
         )

@@ -66,9 +66,9 @@ class StandaloneGemma3nText(StandaloneGemma4Text):
         # E2B and E4B releases serialize full-width K/V projections and K norm on consumers.
         # These layers read their producer's cache and never use the checkpoint copies.
         refs = index.refs.copy()
-        first = len(self.schedule) - self.config["num_kv_shared_layers"]
+        first = len(self.schedule) - self.config["kv_shared_layers"]
         dim = self.config["head_dim"]
-        kv = dim * self.config["num_key_value_heads"]
+        kv = dim * self.config["key_value_heads"]
         unused = {
             "k_norm.weight": (dim,),
             "k_proj.weight": (kv, self.config["hidden_size"]),

@@ -35,8 +35,8 @@ class _Attention(nn.Module):
         self.source = source
         width = cfg["hidden_size"]
         self.dim = layer["head_dim"]
-        self.heads = layer["num_attention_heads"]
-        kv = layer["num_key_value_heads"]
+        self.heads = layer["attention_heads"]
+        kv = layer["key_value_heads"]
         self.repeats = self.heads // kv
         eps = cfg["rms_norm_eps"]
         bias = cfg["attention_bias"]

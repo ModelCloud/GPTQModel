@@ -112,7 +112,7 @@ class _Router(nn.Module):
         self.score_fn = ACT2FN[config.scoring_func]
         self.hidden_dim = config.hidden_size
         self.num_experts = config.n_routed_experts
-        self.top_k = config.num_experts_per_tok
+        self.top_k = config.experts_per_token
         self.routed_scaling_factor = config.routed_scaling_factor
 
     def forward(self, hidden_states, input_ids=None):
@@ -143,7 +143,7 @@ class DeepseekV4GroupedLinear(nn.Module):
         super().__init__()
         self.groups = config.o_groups
         self.weight = nn.Parameter(
-            torch.empty(self.groups * config.o_lora_rank, config.num_attention_heads * config.head_dim // self.groups)
+            torch.empty(self.groups * config.o_lora_rank, config.attention_heads * config.head_dim // self.groups)
         )
 
     def forward(self, x):

@@ -16,8 +16,8 @@ from .model_config import _positive_float, _positive_int
 
 def _vision_settings(source, text_width):
     config = {
-        "hidden_size": 1024, "layers_hidden": 23, "num_attention_heads": 16,
-        "num_channels": 3, "posemb_grid_size": 32, "hidden_act": "gelu",
+        "hidden_size": 1024, "layers_hidden": 23, "attention_heads": 16,
+        "channels": 3, "posemb_grid_size": 32, "hidden_act": "gelu",
         "layer_norm_eps": 1e-5, "attention_dropout": 0.0, "mlp_ratio": 4.0,
         "layer_scale_init_value": 0.1, "projection_hidden_dim": 4096,
         "projector_bias": False, "rope_theta": 10000.0, "text_hidden_size": text_width,
@@ -26,14 +26,14 @@ def _vision_settings(source, text_width):
     config["patch_size"] = source.get("patch_size", source.get("native_patch_size", 20))
     config["spatial_merge_size"] = source.get("spatial_merge_size", source.get("adapter_merge_size", 2))
     width = _positive_int(config["hidden_size"], "vision.hidden_size")
-    heads = _positive_int(config["num_attention_heads"], "vision.num_attention_heads")
+    heads = _positive_int(config["attention_heads"], "vision.attention_heads")
     if width % (4 * heads) or config["text_hidden_size"] != text_width:
         raise ValueError("Inkling 2 requires complete rotary pairs on both image axes and the text projection width")
     config["head_dim"] = width // heads
     if config.get("intermediate_size") is None:
         config["intermediate_size"] = int(width * _positive_float(config["mlp_ratio"], "vision.mlp_ratio"))
     for name in (
-        "num_channels", "patch_size", "spatial_merge_size", "posemb_grid_size", "layers_hidden",
+        "channels", "patch_size", "spatial_merge_size", "posemb_grid_size", "layers_hidden",
         "intermediate_size", "projection_hidden_dim",
     ):
         _positive_int(config[name], "vision." + name)
@@ -108,7 +108,7 @@ class StandaloneInkling2(_ImageTokenDecoder):
             raise ValueError("Inkling 2 requires positive image grids shaped [images, 3] with one time step")
         if (
             not isinstance(pixel_values, torch.Tensor) or not pixel_values.is_floating_point()
-            or pixel_values.ndim != 4 or pixel_values.shape[1:] != (edge, edge, settings.num_channels)
+            or pixel_values.ndim != 4 or pixel_values.shape[1:] != (edge, edge, settings.channels)
             or pixel_values.size(0) != int(image_grid_thw[:, 1:].prod(-1).sum())
         ):
             raise ValueError("Inkling 2 pixel blocks must match the channels-last encoder geometry and image grids")

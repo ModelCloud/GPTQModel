@@ -293,7 +293,7 @@ class _MusicgenPlan(CalibrationPlan):
 
     def prepare_batches(self, data, model, decoder, embedding, encode_media):
         hidden, layer_inputs = [], []
-        books = model.codebook_config.num_codebooks
+        books = model.codebook_config.codebooks
         vocab = model.codebook_config.vocab
         for sample in data:
             options = dict(sample) if isinstance(sample, Mapping) else {"input_ids": sample}

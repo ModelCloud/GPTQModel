@@ -27,10 +27,10 @@ _VISION_DEFAULTS = {
     "hidden_size": 1152,
     "image_size": 980,
     "intermediate_size": 4304,
-    "num_attention_heads": 16,
+    "attention_heads": 16,
     "layers_hidden": 27,
     "patch_size": 14,
-    "num_channels": 3,
+    "channels": 3,
     "hidden_act": "gelu_pytorch_tanh",
     "layer_norm_eps": 1e-6,
 }
@@ -53,7 +53,7 @@ def _original_vision(config):
     return {
         "image_size": _positive_int(options.get("img_size", 384), "vision img_size"),
         "width": _positive_int(options.get("embed_dim", 1152), "vision embed_dim"),
-        "heads": _positive_int(options.get("num_heads", 16), "vision num_heads"),
+        "heads": _positive_int(options.get("attention_heads", 16), "vision num_heads"),
         "layers": _positive_int(options.get("layers_hidden", 27), "vision depth") - int(
             config.get("drop_vision_last_layer", True)
         ),

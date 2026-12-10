@@ -24,7 +24,7 @@ class _DbrxAttention(_Attention):
     def __init__(self, config, index, group):
         nn.Module.__init__(self)
         self.index = index
-        width, heads = config["d_model"], config["n_heads"]
+        width, heads = config["d_model"], config["attention_heads"]
         attn = config["attn_config"]
         self.head_dim = width // heads
         self.repeats = heads // attn["kv_n_heads"]
@@ -125,7 +125,7 @@ class StandaloneDbrxConverted(_StandaloneDecoder):
         attn = {"kv_n_heads": 1, "rope_theta": 10000.0, **(config.get("attn_config") or {})}
         ffn = {"ffn_hidden_size": 3584, "moe_num_experts": 4, "moe_top_k": 1, **(config.get("ffn_config") or {})}
         width = _positive_int(config.get("d_model", 2048), "d_model")
-        heads = _positive_int(config.get("n_heads", 16), "n_heads")
+        heads = _positive_int(config.get("attention_heads", 16), "attention_heads")
         layers = _positive_int(config.get("layers_hidden", 24), "layers_hidden")
         vocab = _positive_int(config.get("vocab", 32000), "vocab")
         kv = _positive_int(attn["kv_n_heads"], "kv_n_heads")
@@ -151,7 +151,7 @@ class StandaloneDbrxConverted(_StandaloneDecoder):
             **config,
             "d_model": width,
             "hidden_size": width,
-            "n_heads": heads,
+            "attention_heads": heads,
             "vocab": vocab,
             "attn_config": attn,
             "ffn_config": ffn,

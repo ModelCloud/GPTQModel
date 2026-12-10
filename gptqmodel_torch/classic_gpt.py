@@ -39,7 +39,7 @@ class _SplitAttention(nn.Module):
         super().__init__()
         self.index = index
         width = config["hidden_size"]
-        self.head_dim = width // config["n_head"]
+        self.head_dim = width // config["attention_heads"]
         self.scale = self.head_dim**-0.5 if self.scaled_attention and config.get("scale_attn_weights", True) else 1.0
         for name in self.input_projection_names:
             self.add_module(name, packed_linear(config, width, width, group, self.projection_bias))
@@ -69,7 +69,7 @@ class _BigCodeAttention(nn.Module):
         super().__init__()
         self.index = index
         width = config["hidden_size"]
-        self.head_dim = width // config["n_head"]
+        self.head_dim = width // config["attention_heads"]
         self.multi_query = config.get("multi_query", True)
         kv_width = self.head_dim if self.multi_query else width
         self.scale = self.head_dim**-0.5 if config.get("scale_attn_weights", True) else 1.0
@@ -92,7 +92,7 @@ class _CodeGenAttention(nn.Module):
         width = config["hidden_size"]
         self.index = index
         self.partitions = config["partitions"]
-        self.head_dim = width // config["n_head"]
+        self.head_dim = width // config["attention_heads"]
         self.qkv_proj = packed_linear(config, width, 3 * width, group, False)
         self.out_proj = packed_linear(config, width, width, group, False)
 
@@ -223,7 +223,7 @@ class _CTRLAttention(nn.Module):
         super().__init__()
         self.index = index
         width = config["hidden_size"]
-        self.head_dim = width // config["n_head"]
+        self.head_dim = width // config["attention_heads"]
         for name in ("Wq", "Wk", "Wv", "dense"):
             self.add_module(name, packed_linear(config, width, width, group, True))
 
@@ -276,7 +276,7 @@ class _ClassicGPT(StandaloneGPTJ):
         config = {**self.defaults, **config}
         self.configure(config)
         width = _positive_int(config["n_embd"], "n_embd")
-        heads = _positive_int(config["n_head"], "n_head")
+        heads = _positive_int(config["attention_heads"], "attention_heads")
         count = _positive_int(config["layers_hidden"], "layers_hidden")
         if width % heads:
             raise ValueError("hidden width must be divisible by the attention head count")
@@ -333,7 +333,7 @@ class StandaloneGPTBigCode(_ClassicGPT):
     architecture = "GPTBigCodeForCausalLM"
     defaults = {
         "n_embd": 768,
-        "n_head": 12,
+        "attention_heads": 12,
         "layers_hidden": 12,
         "n_positions": 1024,
         "vocab": 50257,
@@ -348,7 +348,7 @@ class StandaloneGPTNeo(_ClassicGPT):
     architecture = "GPTNeoForCausalLM"
     defaults = {
         "hidden_size": 2048,
-        "num_heads": 16,
+        "attention_heads": 16,
         "layers_hidden": 24,
         "max_position_embeddings": 2048,
         "vocab": 50257,
@@ -360,7 +360,6 @@ class StandaloneGPTNeo(_ClassicGPT):
     def configure(self, config):
         config.update(
             n_embd=config["hidden_size"],
-            n_head=config["num_heads"],
             n_positions=config["max_position_embeddings"],
             n_inner=config.get("intermediate_size"),
         )
@@ -425,7 +424,7 @@ class StandalonePangu(_ClassicGPT):
     final_norm_name = "output_norm"
     auxiliary_files = ("vocab.model",)
     defaults = {
-        "vocab": 40000, "max_position_embeddings": 1024, "hidden_size": 2560, "num_heads": 32,
+        "vocab": 40000, "max_position_embeddings": 1024, "hidden_size": 2560, "attention_heads": 32,
         "layers_hidden": 32, "activation_function": "gelu", "layer_norm_epsilon": 1e-5,
         "tie_word_embeddings": True, "scale_attn_weights": True,
     }
@@ -443,7 +442,6 @@ class StandalonePangu(_ClassicGPT):
     def configure(self, config):
         config.update(
             n_embd=config["hidden_size"],
-            n_head=config.get("num_attention_heads", config["num_heads"]),
             n_positions=config["max_position_embeddings"],
             n_inner=config.get("intermediate_size"),
         )
@@ -495,7 +493,7 @@ class StandaloneCodeGen(_ClassicGPT):
     learned_positions = False
     defaults = {
         "n_embd": 4096,
-        "n_head": 16,
+        "attention_heads": 16,
         "layers_hidden": 28,
         "n_positions": 2048,
         "vocab": 50400,
@@ -505,7 +503,7 @@ class StandaloneCodeGen(_ClassicGPT):
     }
 
     def configure(self, config):
-        heads = _positive_int(config["n_head"], "n_head")
+        heads = _positive_int(config["attention_heads"], "attention_heads")
         width = _positive_int(config["n_embd"], "n_embd")
         dim = width // heads
         head_dim = config.get("head_dim", dim)
@@ -536,7 +534,7 @@ class StandaloneMoss(StandaloneCodeGen):
     family = "moss"
     architecture = "MossForCausalLM"
     block_class = _MossBlock
-    defaults = {**StandaloneCodeGen.defaults, "n_embd": 6144, "n_head": 24, "layers_hidden": 34, "vocab": 107008}
+    defaults = {**StandaloneCodeGen.defaults, "n_embd": 6144, "attention_heads": 24, "layers_hidden": 34, "vocab": 107008}
 
     def __init__(self, config):
         super().__init__(config)
@@ -546,14 +544,14 @@ class StandaloneMoss(StandaloneCodeGen):
 
     def configure(self, config):
         for local, standard in (
-            ("n_embd", "hidden_size"), ("n_head", "num_attention_heads"),
+            ("n_embd", "hidden_size"),
             ("n_positions", "max_position_embeddings"),
         ):
             if standard in config:
                 config[local] = config[standard]
         if (
             config.get("qkv_layout") not in (None, "qvk_4") or config.get("wbits", 32) != 32
-            or config.get("num_key_value_heads", config["n_head"]) != config["n_head"]
+            or config.get("key_value_heads", config["attention_heads"]) != config["attention_heads"]
         ):
             raise ValueError("MOSS requires four-way QVK multi-head attention and GPT-QModel checkpoint quantization")
         config["qkv_layout"] = "qvk_4"
@@ -589,7 +587,7 @@ class StandaloneOpenAIGPT(_ClassicGPT):
     post_norm = True
     defaults = {
         "n_embd": 768,
-        "n_head": 12,
+        "attention_heads": 12,
         "layers_hidden": 12,
         "n_positions": 512,
         "vocab": 40478,
@@ -614,7 +612,7 @@ class StandaloneCTRL(_ClassicGPT):
     tied_embedding_key = "transformer.w.weight"
     learned_positions = False
     defaults = {
-        "vocab": 246534, "n_positions": 256, "n_embd": 1280, "n_head": 16,
+        "vocab": 246534, "n_positions": 256, "n_embd": 1280, "attention_heads": 16,
         "layers_hidden": 48, "dff": 8192, "layer_norm_epsilon": 1e-6, "tie_word_embeddings": True,
     }
 

@@ -51,7 +51,7 @@ class _Attention(ops.V4AttentionForward, nn.Module):
         self.layer_idx = index
         self.layer_type = cfg.layer_types[index]
         self.rope_layer_type = "main" if self.layer_type == "sliding_attention" else "compress"
-        self.num_heads, self.head_dim = cfg.num_attention_heads, cfg.head_dim
+        self.num_heads, self.head_dim = cfg.attention_heads, cfg.head_dim
         self.scaling = cfg.head_dim**-0.5
         self.sinks = nn.Parameter(torch.zeros(self.num_heads))
         self.q_a_proj = packed(cfg.hidden_size, cfg.q_lora_rank, cfg.attention_bias)
@@ -171,7 +171,7 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
 
     def normalize_checkpoint_index(self, index):
         refs = {}
-        mtp_prefixes = tuple(f"mtp.{i}." for i in range(self.config.get("num_nextn_predict_layers", 1)))
+        mtp_prefixes = tuple(f"mtp.{i}." for i in range(self.config.get("nextn_predict_layers", 1)))
         for name, ref in index.refs.items():
             if name.startswith(mtp_prefixes):
                 continue

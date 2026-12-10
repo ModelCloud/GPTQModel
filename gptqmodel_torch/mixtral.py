@@ -34,8 +34,8 @@ class SparseExpertMLP(nn.Module):
 
     def __init__(self, config, group, *, renormalize=True, stable_routing=True):
         super().__init__()
-        count = config["num_local_experts"]
-        self.top_k = config["num_experts_per_tok"]
+        count = config["local_experts"]
+        self.top_k = config["experts_per_token"]
         self.stable_routing = stable_routing
         self.renormalize = renormalize
         self.add_module(self.router_name, nn.Linear(config["hidden_size"], count, bias=False))
@@ -107,7 +107,7 @@ class StandaloneMixtral(_StandaloneDecoder):
     def normalize_checkpoint_index(self, index):
         return normalize_expert_index(
             index,
-            self.config["num_local_experts"],
+            self.config["local_experts"],
             self.config["hidden_size"],
             self.config["intermediate_size"],
             self.expert_checkpoint_family,

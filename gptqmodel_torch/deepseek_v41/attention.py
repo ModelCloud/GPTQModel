@@ -238,7 +238,7 @@ class V41Attention(nn.Module):
         ratio, kv_source, index_source = schedule
         self.ratio = ratio
         self.window = config.sliding_window
-        self.heads = config.num_attention_heads
+        self.heads = config.attention_heads
         self.head_dim = config.head_dim
         self.groups = config.o_groups
         self.rotary = V41Rotary(config, compressed=bool(ratio))

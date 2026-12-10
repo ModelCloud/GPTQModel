@@ -24,7 +24,7 @@ class _Attention(nn.Module):
         super().__init__()
         self.index = index
         width = config["hidden_size"]
-        self.heads = config["n_head"]
+        self.heads = config["attention_heads"]
         self.head_dim = width // self.heads
         self.query_key_value = packed_linear(config, width, 3 * width, group, True)
         self.dense = packed_linear(config, width, width, group, True)
@@ -121,10 +121,10 @@ class StandaloneBloom(_StandaloneDecoder):
             raise ValueError("Standalone BLOOM requires a decoder-only checkpoint")
         config = dict(config)
         config.setdefault("tie_word_embeddings", True)
-        for name in ("hidden_size", "layers_hidden", "n_head", "vocab"):
+        for name in ("hidden_size", "layers_hidden", "attention_heads", "vocab"):
             _positive_int(config.get(name), name)
         width = config["hidden_size"]
-        if width % config["n_head"]:
+        if width % config["attention_heads"]:
             raise ValueError("hidden_size must be divisible by n_head")
         for name in ("tie_word_embeddings", "apply_residual_connection_post_layernorm"):
             if name in config and type(config[name]) is not bool:
@@ -152,5 +152,5 @@ class StandaloneBloom(_StandaloneDecoder):
         return self.transformer.word_embeddings_layernorm(hidden)
 
     def rotary_embeddings(self, position_ids, dtype):
-        heads = self.config["n_head"]
+        heads = self.config["attention_heads"]
         return alibi_slopes(heads, position_ids.device)

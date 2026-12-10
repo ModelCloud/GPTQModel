@@ -8,7 +8,7 @@ from .llama import _Layer, _ScaledRotaryDecoder
 
 class _DeciLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        super().__init__(config, index, heads, config["num_key_value_heads_per_layer"][index], head_dim, group)
+        super().__init__(config, index, heads, config["key_value_heads_per_layer"][index], head_dim, group)
 
 
 class StandaloneDeciLM(_ScaledRotaryDecoder):

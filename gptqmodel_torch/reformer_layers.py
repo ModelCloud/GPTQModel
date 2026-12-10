@@ -80,7 +80,7 @@ class ChunkAttention(nn.Module):
         super().__init__()
         self.config = config
         self.kind = kind
-        self.heads = config.num_attention_heads
+        self.heads = config.attention_heads
         self.width = config.attention_head_size
         size = self.heads * self.width
         self.value = linear(config.hidden_size, size, bias=False)
@@ -98,7 +98,7 @@ class ChunkAttention(nn.Module):
         return projection(x).unflatten(-1, (self.heads, self.width)).transpose(1, 2)
 
     def buckets(self, q, mask, rounds, generator, cache=None, layer_idx=0, previous=None):
-        count = self.config.num_buckets if cache is None else cache.factors.get(layer_idx, self.config.num_buckets)
+        count = self.config.buckets if cache is None else cache.factors.get(layer_idx, self.config.buckets)
         if count is None:
             bits = max(1, (2 * q.shape[2] // self.chunk).bit_length() - 1)
             count = 2**bits
@@ -158,7 +158,7 @@ class ChunkAttention(nn.Module):
         if t <= self.chunk:
             out, _ = self.attend(q, k, v, index, index, mask[:, None])
         else:
-            rounds = (num_hashes or self.config.num_hashes) if self.kind == "lsh" else 1
+            rounds = (num_hashes or self.config.hashes) if self.kind == "lsh" else 1
             if self.kind == "lsh":
                 generator = self.rotation_generator(q, cache, layer_idx, hash_seed)
                 codes = self.buckets(q, mask, rounds, generator, cache, layer_idx)
@@ -213,7 +213,7 @@ class ChunkAttention(nn.Module):
             normalized = k * torch.rsqrt(k.square().mean(-1, keepdim=True) + 1e-6) / math.sqrt(self.width)
             positions = torch.arange(t, device=q.device).expand(b, self.heads, -1)
             old = cache.buckets_cache.get(layer_idx)
-            rounds = num_hashes or self.config.num_hashes
+            rounds = num_hashes or self.config.hashes
             if old is None:
                 result, _ = self.attend(q, normalized, v, last, positions, mask[:, None])
                 if t >= self.chunk:
@@ -244,7 +244,7 @@ class AttentionBlock(nn.Module):
         self.layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attention = ChunkAttention(config, kind, linear)
         self.output = nn.Module()
-        self.output.dense = linear(config.num_attention_heads * config.attention_head_size, config.hidden_size, bias=False)
+        self.output.dense = linear(config.attention_heads * config.attention_head_size, config.hidden_size, bias=False)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
     def forward(self, x, mask, hashes, cache, layer_idx, valid_length, hash_seed):

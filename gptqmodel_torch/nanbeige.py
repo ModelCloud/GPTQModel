@@ -31,7 +31,7 @@ class StandaloneNanbeige(_ScaledRotaryDecoder):
     def __init__(self, config):
         options = {
             "vocab": 32000, "hidden_size": 4096, "intermediate_size": 11008,
-            "layers_hidden": 32, "num_attention_heads": 32, **config,
+            "layers_hidden": 32, "attention_heads": 32, **config,
         }
         for name in ("qk_layernorm", "skip_loop_final_norm"):
             if type(options.get(name, False)) is not bool:
@@ -43,9 +43,9 @@ class StandaloneNanbeige(_ScaledRotaryDecoder):
         ):
             if options.get(name):
                 raise ValueError(f"Standalone Nanbeige does not support {name}")
-        self.loops = _positive_int(options.get("num_loops", 1), "num_loops")
+        self.loops = _positive_int(options.get("loops", 1), "loops")
         layers = _positive_int(options["layers_hidden"], "layers_hidden")
-        physical = _positive_int(options.get("num_physical_layers", layers), "num_physical_layers")
+        physical = _positive_int(options.get("physical_layers", layers), "physical_layers")
         if layers not in (physical, physical * self.loops):
             raise ValueError("Nanbeige num_physical_layers does not match the checkpoint depth")
         options["layers_hidden"] = physical

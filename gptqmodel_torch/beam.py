@@ -88,7 +88,7 @@ class _BeamSparseMLP(_RoutedMLP):
         config = self.config
         return beam_route(
             logits, self.gate.e_score_correction_bias, config["n_group"], config["topk_group"],
-            config["num_experts_per_tok"], config["norm_topk_prob"], stable=True,
+            config["experts_per_token"], config["norm_topk_prob"], stable=True,
         )
 
     def forward(self, hidden):
@@ -129,13 +129,13 @@ class StandaloneBeam(_GroupedExpertDecoder):
             "hidden_size": 5120,
             "intermediate_size": 20480,
             "layers_hidden": 52,
-            "num_attention_heads": 48,
-            "num_key_value_heads": 8,
+            "attention_heads": 48,
+            "key_value_heads": 8,
             "head_dim": 128,
             "rms_norm_eps": 1e-6,
             "sliding_window": 512,
-            "num_experts": 256,
-            "num_experts_per_tok": 8,
+            "experts": 256,
+            "experts_per_token": 8,
             "moe_intermediate_size": 2560,
             "n_group": 8,
             "topk_group": 4,
@@ -155,12 +155,12 @@ class StandaloneBeam(_GroupedExpertDecoder):
         if not isinstance(mlps, list) or len(mlps) != count or any(kind not in ("dense", "sparse") for kind in mlps):
             raise ValueError("Beam mlp_layer_types must specify dense or sparse for each layer")
         settings["mlp_layer_types"] = mlps
-        settings["n_routed_experts"] = _positive_int(settings["num_experts"], "num_experts")
+        settings["n_routed_experts"] = _positive_int(settings["experts"], "experts")
         settings["n_shared_experts"] = 0
         _positive_int(settings["moe_intermediate_size"], "moe_intermediate_size")
         _positive_float(settings["routed_scaling_factor"], "routed_scaling_factor")
         _validate_groups(settings)
-        if settings.get("mlp_bias") or settings.get("num_nextn_predict_layers"):
+        if settings.get("mlp_bias") or settings.get("nextn_predict_layers"):
             raise ValueError("Standalone Beam requires the causal checkpoint with bias-free feed-forward projections")
         cap = settings["final_logit_softcapping"]
         self.logit_cap = cap if cap in (0, None) else _positive_float(cap, "final_logit_softcapping")

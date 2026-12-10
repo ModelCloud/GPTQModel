@@ -50,7 +50,7 @@ class _Layer(SequentialHybridLayer):
                 index,
                 group,
             )
-        if config["num_local_experts"] > 1 and index % config["expert_layer_period"] == config["expert_layer_offset"]:
+        if config["local_experts"] > 1 and index % config["expert_layer_period"] == config["expert_layer_offset"]:
             self.feed_forward = _Experts(config, group, renormalize=False, stable_routing=False)
         else:
             self.feed_forward = _MLP(config, group)
@@ -69,7 +69,7 @@ class StandaloneJamba(HybridDecoder):
     def normalize_checkpoint_index(self, index):
         return normalize_expert_index(
             index,
-            self.config["num_experts"],
+            self.config["experts"],
             self.config["hidden_size"],
             self.config["intermediate_size"],
             "Jamba",

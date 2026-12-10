@@ -18,7 +18,7 @@ from .mixtral import SparseExpertMLP, apply_experts, normalize_expert_index, sel
 class _KolibriExperts(SparseExpertMLP):
     def __init__(self, config, group):
         super().__init__(config, group, renormalize=config.get("norm_topk_prob", False))
-        self.gate.register_buffer("e_score_correction_bias", torch.zeros(config["num_local_experts"], dtype=torch.float32))
+        self.gate.register_buffer("e_score_correction_bias", torch.zeros(config["local_experts"], dtype=torch.float32))
         self.shared_experts = _MLP(dict(config, intermediate_size=config["shared_expert_intermediate_size"]), group)
 
     def router_logits(self, tokens):
@@ -109,17 +109,17 @@ def _layer_indices(values, count, name):
 
 def _kolibri_settings(config, indexed):
     defaults = {
-        "hidden_size": 2560, "vocab": 128000, "layers_hidden": 50, "num_attention_heads": 48,
-        "num_key_value_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "rope_theta": 10000., "sliding_window": 513,
+        "hidden_size": 2560, "vocab": 128000, "layers_hidden": 50, "attention_heads": 48,
+        "key_value_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "rope_theta": 10000., "sliding_window": 513,
         "moe_intermediate_size": 512, "shared_expert_intermediate_size": 512, "mlp_only_intermediate_size": 3584,
-        "num_experts_per_tok": 6, "index_num_heads": 12, "index_topk": 2048, "index_pool_size": 16384,
+        "experts_per_token": 6, "index_num_heads": 12, "index_topk": 2048, "index_pool_size": 16384,
         "index_compression": 16, "index_num_sink_tokens": 8, "index_num_local_tokens": 128,
     }
     options = defaults | config
     depth = _positive_int(options["layers_hidden"], "layers_hidden")
-    count = options.get("num_local_experts", options.get("num_experts", 384))
-    options["num_local_experts"] = _positive_int(count, "num_experts")
-    if _positive_int(options["num_experts_per_tok"], "num_experts_per_tok") > count:
+    count = options.get("local_experts", options.get("experts", 384))
+    options["local_experts"] = _positive_int(count, "experts")
+    if _positive_int(options["experts_per_token"], "experts_per_token") > count:
         raise ValueError("Kolibri routes cannot select more experts than exist")
     for name in ("moe_intermediate_size", "shared_expert_intermediate_size", "mlp_only_intermediate_size"):
         _positive_int(options[name], name)
@@ -169,8 +169,8 @@ def _kolibri_settings(config, indexed):
         for name in ("index_num_sink_tokens", "index_num_local_tokens"):
             if type(options[name]) is not int or options[name] < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")
-        heads = _positive_int(options["num_attention_heads"], "num_attention_heads")
-        groups = _positive_int(options["num_key_value_heads"], "num_key_value_heads")
+        heads = _positive_int(options["attention_heads"], "attention_heads")
+        groups = _positive_int(options["key_value_heads"], "key_value_heads")
         head_dim = _positive_int(options["head_dim"], "head_dim")
         if (
             head_dim % 16 or options["index_num_heads"] > heads // groups
@@ -210,7 +210,7 @@ class StandaloneKolibri1(_StandaloneDecoder):
     def normalize_checkpoint_index(self, index):
         return normalize_expert_index(
             rename_checkpoint_keys(index, _release_key, self.family),
-            self.config["num_local_experts"], self.config["hidden_size"], self.config["moe_intermediate_size"], self.family,
+            self.config["local_experts"], self.config["hidden_size"], self.config["moe_intermediate_size"], self.family,
         )
 
     def initial_layer_state(self, hidden, mask=None, cache=None):

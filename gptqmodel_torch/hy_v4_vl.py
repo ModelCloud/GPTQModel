@@ -36,8 +36,8 @@ def _vision_config(config, text_width):
     if not isinstance(config, dict) or config.get("model_type") not in (None, "hy_v4_vl", "hy_v4_vl_vision"):
         raise ValueError("Expected an HY-V4 Vision configuration")
     settings = {
-        "hidden_size": 1536, "intermediate_size": 6144, "layers_hidden": 40, "num_attention_heads": 16,
-        "num_channels": 3, "patch_size": 16, "max_image_size": 2048, "spatial_merge_size": 2,
+        "hidden_size": 1536, "intermediate_size": 6144, "layers_hidden": 40, "attention_heads": 16,
+        "channels": 3, "patch_size": 16, "max_image_size": 2048, "spatial_merge_size": 2,
         "interpolate_mode": "bilinear", "hidden_act": "gelu",
         "layer_norm_eps": config.get("rms_norm_eps", 1e-5), **config,
     }

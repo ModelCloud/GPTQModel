@@ -99,8 +99,8 @@ class MoonViTBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_heads = config.num_attention_heads
-        self.head_dim = config.hidden_size // config.num_attention_heads
+        self.num_heads = config.attention_heads
+        self.head_dim = config.hidden_size // config.attention_heads
         self.norm0 = nn.LayerNorm(config.hidden_size, eps=1e-5)
         self.norm1 = nn.LayerNorm(config.hidden_size, eps=1e-5)
         self.wqkv = nn.Linear(config.hidden_size, 3 * config.hidden_size)
@@ -130,7 +130,7 @@ class MoonViTBlock(nn.Module):
 class MoonViTEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.head_dim = config.hidden_size // config.num_attention_heads
+        self.head_dim = config.hidden_size // config.attention_heads
         self.blocks = nn.ModuleList([MoonViTBlock(config) for _ in range(config.layers_hidden)])
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-5)
 

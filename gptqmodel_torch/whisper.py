@@ -70,7 +70,7 @@ class _WhisperDecoder(_SourceDecoder):
             raise ValueError(f"Invalid Whisper checkpoint for {type(self).__name__}")
         cfg = {
             "vocab": 51865,
-            "num_mel_bins": 80,
+            "mel_bins": 80,
             "d_model": 384,
             "encoder_layers": 4,
             "decoder_layers": 4,
@@ -93,7 +93,7 @@ class _WhisperDecoder(_SourceDecoder):
         )
         if self.requires_source:
             dimensions += (
-                "num_mel_bins",
+                "mel_bins",
                 "encoder_layers",
                 "encoder_attention_heads",
                 "encoder_ffn_dim",
@@ -106,7 +106,7 @@ class _WhisperDecoder(_SourceDecoder):
             raise ValueError("Whisper attention heads must divide d_model")
         cfg.update(
             hidden_size=width,
-            num_attention_heads=cfg["decoder_attention_heads"],
+            attention_heads=cfg["decoder_attention_heads"],
             ffn_dim=cfg["decoder_ffn_dim"],
             add_cross_attention=True,
             do_layer_norm_before=True,

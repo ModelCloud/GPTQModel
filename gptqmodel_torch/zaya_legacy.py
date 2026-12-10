@@ -38,15 +38,15 @@ def normalize_zaya_legacy_config(config):
     paired_types = config.get("zaya_layers")
     if paired_types is None:
         count = _positive_int(config["layers_hidden"], "layers_hidden")
-        ffn, experts = config["ffn_hidden_size"], config["num_experts"]
-        query_heads, kv_heads = config["num_attention_heads"], config["num_key_value_heads"]
+        ffn, experts = config["ffn_hidden_size"], config["experts"]
+        query_heads, kv_heads = config["attention_heads"], config["key_value_heads"]
     else:
         # The pretraining exports publish their physical layout in zaya_layers.
         count = len(paired_types)
         experts = _pair_value(paired_types, count, 1, "a", "zaya_layers")
         ffn = _pair_value(config["ffn_hidden_size_list"], count, 1, 0, "ffn_hidden_size_list")
         query_heads = _pair_value(config["cca_num_q_heads"], count, 0, 0, "cca_num_q_heads")
-        kv_heads = _pair_value(config["num_query_groups_list"], count, 0, 0, "num_query_groups_list")
+        kv_heads = _pair_value(config["query_groups_list"], count, 0, 0, "query_groups_list")
     _positive_int(ffn, "ffn_hidden_size")
     if count % 2 or ffn % 2 or not config.get("cca") or not config.get("zaya_use_mod"):
         raise ValueError("ZAYA1 legacy layout requires CCA attention and paired evolving expert blocks")
@@ -74,10 +74,10 @@ def normalize_zaya_legacy_config(config):
         "layer_types": ["hybrid_sliding" if window else "hybrid" for window in local[::2]],
         # The original windows include a query's key at exactly this distance.
         "sliding_window": next(iter(windows)) + 1 if windows else None,
-        "num_experts": experts,
-        "num_experts_per_tok": config["moe_router_topk"],
-        "num_attention_heads": query_heads,
-        "num_key_value_heads": kv_heads,
+        "experts": experts,
+        "experts_per_token": config["moe_router_topk"],
+        "attention_heads": query_heads,
+        "key_value_heads": kv_heads,
         "head_dim": config.get("head_dim", config.get("kv_channels", 128)),
         "moe_intermediate_size": ffn // 2,
         "rms_norm_eps": config["norm_epsilon"],
@@ -130,7 +130,7 @@ def _legacy_key(name, depth):
 
 
 def normalize_zaya_legacy_index(index, config):
-    depth, count = config["layers_hidden"], config["num_experts"]
+    depth, count = config["layers_hidden"], config["experts"]
     width, inner = config["hidden_size"], config["moe_intermediate_size"]
     legacy = rename_checkpoint_keys(index, lambda key: _legacy_key(key, depth), "ZAYA1 legacy")
     refs = dict(legacy.refs)

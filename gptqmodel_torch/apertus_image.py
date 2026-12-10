@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from .dimensions import StandaloneConfigBoundary
 from .model_config import _positive_int
 
 
@@ -73,7 +74,7 @@ class _ImageEncoder(nn.Module):
         widths = [base, *(base * n for n in multipliers)]
         self.stages = nn.Sequential(*(
             _SpatialStage(
-                inputs, width, config["num_res_blocks"], config["resolution"] // 2**i in attention,
+                inputs, width, config["res_blocks"], config["resolution"] // 2**i in attention,
                 i < len(multipliers) - 1, config["dropout"],
             )
             for i, (inputs, width) in enumerate(zip(widths[:-1], widths[1:], strict=True))
@@ -105,17 +106,17 @@ class _ImageQuantizer(nn.Module):
         return torch.cat(tuple(scores), dim=1).reshape(batch, height, width)
 
 
-class ApertusImageTokenizer(nn.Module):
+class ApertusImageTokenizer(nn.Module, metaclass=StandaloneConfigBoundary):
     def __init__(self, config):
         super().__init__()
         config = {
             "in_channels": 3, "base_channels": 256, "latent_channels": 256, "embed_dim": 256,
             "codebook_size": 131072, "resolution": 256, "channel_multiplier": (1, 1, 2, 2, 4),
-            "attn_resolutions": (16,), "num_res_blocks": 4, "dropout": 0.0, **config,
+            "attn_resolutions": (16,), "res_blocks": 4, "dropout": 0.0, **config,
         }
         for name in (
             "in_channels", "base_channels", "latent_channels", "embed_dim", "codebook_size", "resolution",
-            "num_res_blocks",
+            "res_blocks",
         ):
             _positive_int(config[name], f"vision_config.{name}")
         multipliers = config["channel_multiplier"]

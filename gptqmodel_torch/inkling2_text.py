@@ -43,13 +43,13 @@ class _Architecture(SimpleNamespace):
 def _settings(source, *, looped):
     config = {
         "hidden_size": 2304 if looped else 4608, "vocab": 201024,
-        "layers_hidden": 24 if looped else 48, "num_attention_heads": 24 if looped else 48,
-        "num_key_value_heads": 8, "head_dim": 128, "sliding_window_size": 1024,
+        "layers_hidden": 24 if looped else 48, "attention_heads": 24 if looped else 48,
+        "key_value_heads": 8, "head_dim": 128, "sliding_window_size": 1024,
         "d_rel": 16, "rel_extent": 1024, "log_scaling_n_floor": 8192 if looped else 128000,
         "log_scaling_alpha": 0.1, "rms_norm_eps": 1e-6, "eos_token_id": 200006,
         "qk_l2_clip_threshold": 22.627416997969522, "rel_l2_clip_threshold": 8.0,
         "n_layers_per_attn_res_block": 6, "n_routed_experts": 128 if looped else 384,
-        "num_experts_per_tok": 8, "route_scale": 8.0, "scoring_func": "sigmoid",
+        "experts_per_token": 8, "route_scale": 8.0, "scoring_func": "sigmoid",
         "attention_dropout": 0.0, "mlp_gate_softcap": 4.0, "mlp_up_softcap": 25.0,
         "final_logit_softcapping": 30.0, "tie_word_embeddings": False,
         "loop_layer_index_start": 6 if looped else 0, "loop_layer_index_end": 18 if looped else 0,
@@ -79,18 +79,18 @@ def _settings(source, *, looped):
     ):
         _positive_float(config[name], name)
     if config["head_dim"] is None:
-        config["head_dim"] = width // _positive_int(config["num_attention_heads"], "num_attention_heads")
-    for name in ("head_dim", "num_attention_heads", "num_key_value_heads"):
+        config["head_dim"] = width // _positive_int(config["attention_heads"], "attention_heads")
+    for name in ("head_dim", "attention_heads", "key_value_heads"):
         if config.get("swa_" + name) is None:
             config["swa_" + name] = config[name]
         _positive_int(config["swa_" + name], "swa_" + name)
-    if config["swa_num_attention_heads"] % config["swa_num_key_value_heads"]:
+    if config["swa_attention_heads"] % config["swa_key_value_heads"]:
         raise ValueError("Inkling 2 sliding attention heads must divide into KV groups")
     if config["scoring_func"] != "sigmoid" or any(config.get(name) for name in (
         "tie_word_embeddings", "q_bias", "o_bias", "n_shared_experts", "attention_bias", "mlp_bias",
     )):
         raise ValueError("Unsupported Inkling 2 attention or expert configuration")
-    if _positive_int(config["num_experts_per_tok"], "num_experts_per_tok") > _positive_int(
+    if _positive_int(config["experts_per_token"], "experts_per_token") > _positive_int(
         config["n_routed_experts"], "n_routed_experts",
     ):
         raise ValueError("Inkling 2 cannot route to more experts than it stores")
@@ -112,7 +112,7 @@ def _settings(source, *, looped):
         if not looped or not isinstance(loop, dict) or loop.get("is_varloop"):
             raise ValueError("Unsupported Inkling 2 loop configuration")
         for field, key in (("layer_index_start", "core_start"), ("layer_index_end", "core_end"),
-                           ("num_passes", "num_passes"), ("gate_rank", "gate_rank")):
+                           ("num_passes", "passes"), ("gate_rank", "gate_rank")):
             config["loop_" + field] = loop.get(key, config["loop_" + field])
         if "fused_message_queries" not in source:
             config["fused_message_queries"] = False

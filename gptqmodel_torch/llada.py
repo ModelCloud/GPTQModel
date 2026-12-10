@@ -20,12 +20,12 @@ def _llada_config(config):
     if config.get("architectures") not in (None, [], ["LLaDA2MoeModelLM"]):
         raise ValueError("Expected a LLaDA2MoeModelLM checkpoint")
     settings = {
-        "num_experts": 16, "num_experts_per_tok": 2, "num_shared_experts": 0,
+        "experts": 16, "experts_per_token": 2, "shared_experts": 0,
         "n_group": 8, "topk_group": 4, "first_k_dense_replace": 0, "routed_scaling_factor": 2.5,
         "use_qkv_bias": False, "use_bias": True, "use_qk_norm": True, "rms_norm_eps": 1e-5,
         **config, "architectures": None, "sliding_window": None,
     }
-    settings["num_key_value_heads"] = config.get("num_key_value_heads") or config.get("num_attention_heads")
+    settings["key_value_heads"] = config.get("key_value_heads") or config.get("attention_heads")
     signature = [config.get(key) for key in ("expert_capacity", "block_size", "delete_token_id", "split_token_id")]
     version = settings.get("llada_version")
     if any(value is not None for value in signature):
@@ -44,16 +44,16 @@ def _llada_config(config):
     settings["partial_rotary_factor"] = rope.get("partial_rotary_factor", config.get("partial_rotary_factor", 0.5))
     if rope.get("rope_type", rope.get("type", "default")) != "default":
         raise ValueError("Packed LLaDA2 requires default partial rotary embeddings")
-    experts = settings["num_experts"]
+    experts = settings["experts"]
     settings["n_routed_experts"] = experts
-    shared = settings["num_shared_experts"]
+    shared = settings["shared_experts"]
     if shared is not None and (type(shared) is not int or shared < 0):
         raise ValueError("num_shared_experts must be nonnegative")
     settings["n_shared_experts"] = shared or 0
     first = settings["first_k_dense_replace"]
     if type(first) is not int or first < 0:
         raise ValueError("first_k_dense_replace must be nonnegative")
-    top_k = settings["num_experts_per_tok"]
+    top_k = settings["experts_per_token"]
     settings["norm_topk_prob"] = top_k > 1 if type(top_k) is int else False
     if version == "2.2":
         capacity, block, delete, split = signature
@@ -62,8 +62,8 @@ def _llada_config(config):
             raise ValueError("LLaDA2.2 requires block routing and distinct in-vocabulary edit tokens")
         _positive_int(block, "block_size")
     if experts is not None:
-        _positive_int(experts, "num_experts")
-        _positive_int(top_k, "num_experts_per_tok")
+        _positive_int(experts, "experts")
+        _positive_int(top_k, "experts_per_token")
         _positive_int(settings.get("moe_intermediate_size"), "moe_intermediate_size")
         _positive_float(settings["routed_scaling_factor"], "routed_scaling_factor")
         if version == "2.2":
@@ -95,7 +95,7 @@ class _LladaExperts(_RoutedMLP):
         candidates = ranking.argsort(dim=-1, descending=True, stable=True)[..., : self.config["expert_capacity"]]
         permitted = torch.zeros_like(ranking, dtype=torch.bool).scatter_(1, candidates, True)
         selected = corrected.masked_fill(~permitted[:, None, :], -torch.inf).flatten(0, 1)
-        selected = selected.argsort(dim=-1, descending=True, stable=True)[..., : self.config["num_experts_per_tok"]]
+        selected = selected.argsort(dim=-1, descending=True, stable=True)[..., : self.config["experts_per_token"]]
         weights = scores.gather(1, selected)
         if self.config["norm_topk_prob"]:
             weights = weights / (weights.sum(dim=-1, keepdim=True) + 1e-20)
@@ -115,7 +115,7 @@ class _LladaLayer(_Layer):
     attention_name = "attention"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        routed = config["num_experts"] is not None and index >= config["first_k_dense_replace"]
+        routed = config["experts"] is not None and index >= config["first_k_dense_replace"]
         super().__init__(config, index, heads, kv_heads, head_dim, group, mlp_class=_LladaExperts if routed else _MLP)
 
 
