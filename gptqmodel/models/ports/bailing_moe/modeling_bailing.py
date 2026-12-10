@@ -34,6 +34,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 
 from ...dispatch import is_dispatch_cache
 from .configuration_bailing import BailingConfig, is_native_hybrid
@@ -178,13 +179,6 @@ class SparseMoeBlock(nn.Module):
         if hasattr(self, "shared_experts"):
             out = out + self.shared_experts(x)
         return out, (logits.reshape(*x.shape[:-1], -1), indices.reshape(*x.shape[:-1], -1))
-
-
-def repeat_kv(hidden_states, n_rep):
-    if n_rep == 1:
-        return hidden_states
-    batch, heads, length, dim = hidden_states.shape
-    return hidden_states[:, :, None].expand(batch, heads, n_rep, length, dim).reshape(batch, heads * n_rep, length, dim)
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
