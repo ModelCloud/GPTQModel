@@ -28,9 +28,22 @@ def _released_experts(state):
             yield name, value
 
 
+# Canonical standalone attention slots map onto the reference family's spelling.
+_REFERENCE_ATTENTION_SLOTS = {"q": "q_proj", "k": "k_proj", "v": "v_proj", "qkv": "qkv_proj"}
+
+
+def _reference_module_name(name):
+    parent, separator, tail = name.rpartition("self_attn.")
+    if not separator:
+        return name
+    slot, dot, rest = tail.partition(".")
+    mapped = _REFERENCE_ATTENTION_SLOTS.get(slot)
+    return f"{parent}self_attn.{mapped}{dot}{rest}" if mapped else name
+
+
 def _packed_oracle_weight(oracle, name):
     if ".mlp.experts." not in name:
-        return oracle.get_submodule(name).weight
+        return oracle.get_submodule(_reference_module_name(name)).weight
     owner, _, selector = name.partition(".mlp.experts.")
     index, projection = selector.split(".")
     experts = oracle.get_submodule(owner + ".mlp.experts")
@@ -232,4 +245,4 @@ def test_early_internvl_chat_released_header():
     shapes, _ = _source_shapes(model)
     assert len(shapes) == 1138
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "14af2bc840f6acc2cef78b4817accb870dbed7a2daef38e543e81fb988c58170"
+    assert digest == "7e7bb2b59d5d93dcf6a00a37ee1c7b16f193ab0d311436e4b2af0128a9880d73"

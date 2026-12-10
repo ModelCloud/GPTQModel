@@ -118,6 +118,9 @@ class StandaloneInternVLChat(_ImageTokenDecoder):
             self.language_model = _Phi3Backbone(text, fused_layers=layers)
         else:
             self.language_model = decoder_class(text)(text)
+        # The text backbone may register canonical attention slots; accept the
+        # checkpoint spelling its family publishes.
+        self.checkpoint_attention_aliases = getattr(self.language_model, "checkpoint_attention_aliases", None)
         self.tied_embedding_key = "language_model." + getattr(
             self.language_model, "tied_embedding_key", "model.embed_tokens.weight",
         )
