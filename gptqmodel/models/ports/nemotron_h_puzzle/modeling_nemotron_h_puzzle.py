@@ -234,8 +234,8 @@ class NemotronHPuzzlePreTrainedModel(NemotronHPreTrainedModel):
 class NemotronHPuzzleModel(NemotronHPuzzlePreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.layers = nn.ModuleList([NemotronHPuzzleBlock(config, i) for i in range(config.num_hidden_layers)])
+        self.embeddings = nn.Embedding(config.vocab, config.hidden_size)
+        self.layers = nn.ModuleList([NemotronHPuzzleBlock(config, i) for i in range(config.layers_hidden)])
         self.norm_f = NemotronHRMSNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.post_init()
 
@@ -283,7 +283,7 @@ class NemotronHPuzzleForCausalLM(NemotronHPuzzlePreTrainedModel, GenerationMixin
     def __init__(self, config):
         super().__init__(config)
         self.model = NemotronHPuzzleModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @classmethod
@@ -310,6 +310,6 @@ class NemotronHPuzzleForCausalLM(NemotronHPuzzlePreTrainedModel, GenerationMixin
         logits = self.lm_head(hidden_states[:, indices].to(self.lm_head.weight.dtype)).float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         return CausalLMOutputWithPast(logits=logits, loss=loss, past_key_values=outputs.past_key_values,
                                       hidden_states=outputs.hidden_states)

@@ -28,13 +28,14 @@ from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, MaskedLMOutput
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple, logging
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen2.modeling_qwen2 import (
     Qwen2MLP as DreamMLP,
 )
@@ -178,7 +179,7 @@ class DreamDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class DreamPreTrainedModel(PreTrainedModel):
+class DreamPreTrainedModel(TypedPreTrainedModel):
     config_class = DreamConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -192,7 +193,7 @@ class DreamPreTrainedModel(PreTrainedModel):
 
 class DreamBaseModel(DreamPreTrainedModel):
     """
-    Transformer decoder consisting of *config.num_hidden_layers* layers. Each layer is a [`DreamDecoderLayer`]
+    Transformer decoder consisting of *config.layers_hidden* layers. Each layer is a [`DreamDecoderLayer`]
 
     Args:
         config: DreamConfig
@@ -201,11 +202,11 @@ class DreamBaseModel(DreamPreTrainedModel):
     def __init__(self, config: DreamConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [DreamDecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [DreamDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self._attn_implementation = config._attn_implementation
         self.norm = DreamRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -286,8 +287,8 @@ class DreamModel(DreamGenerationMixin, DreamPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.model = DreamBaseModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
 
         # Initialize weights and apply final processing
         self.post_init()

@@ -19,6 +19,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 
@@ -29,7 +30,7 @@ from ..decoder_geometry import InferredHeadDim
     checkpoint="tencent/HunyuanOCR",
 )
 @strict
-class HunYuanVLVisionConfig(PreTrainedConfig):
+class HunYuanVLVisionConfig(ModelingConfig):
     r"""
     interpolate_mode (`str`, *optional*, defaults to `"bilinear"`):
         Interpolation mode used when resizing learned patch positional embeddings to match the current image grid.
@@ -100,7 +101,7 @@ class HunYuanVLVisionConfig(PreTrainedConfig):
     checkpoint="tencent/HunyuanOCR",
 )
 @strict
-class HunYuanVLTextConfig(InferredHeadDim, PreTrainedConfig):
+class HunYuanVLTextConfig(InferredHeadDim, ModelingConfig):
     r"""
     eod_token_id (`int`, *optional*, defaults to 3):
         Token id representing the end-of-document marker. Inherited from [`HunYuanDenseV1Config`] and re-documented
@@ -230,7 +231,7 @@ class HunYuanVLTextConfig(InferredHeadDim, PreTrainedConfig):
     checkpoint="tencent/HunyuanOCR",
 )
 @strict
-class HunYuanVLConfig(PreTrainedConfig):
+class HunYuanVLConfig(ModelingConfig):
     r"""
     text_config (`HunYuanVLTextConfig` or `dict`, *optional*):
         Configuration of the text backbone. When `None`, default values are used.

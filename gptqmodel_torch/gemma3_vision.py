@@ -82,7 +82,7 @@ class StandaloneGemma3(_ImageTokenDecoder):
         vision = {
             "hidden_size": 768,
             "intermediate_size": 3072,
-            "num_hidden_layers": 12,
+            "layers_hidden": 12,
             "num_attention_heads": 12,
             "image_size": 224,
             "patch_size": 16,
@@ -96,10 +96,10 @@ class StandaloneGemma3(_ImageTokenDecoder):
             raise ValueError("Gemma 3 requires a SigLIP vision encoder")
         text = {
             "model_type": "gemma3_text",
-            "vocab_size": 262208,
+            "vocab": 262208,
             "hidden_size": 2304,
             "intermediate_size": 9216,
-            "num_hidden_layers": 26,
+            "layers_hidden": 26,
             "num_attention_heads": 8,
         }
         text.update(config.get("text_config") or {})

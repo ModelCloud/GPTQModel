@@ -8,7 +8,7 @@ from .model_config import _positive_int, _rope_config, attention_head_dim, mla_c
 
 
 def expert_layer_config(config):
-    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(config.get("layers_hidden"), "layers_hidden")
     schedule = config.get("mlp_layer_types")
     if config["model_type"] == "deepseek_v2" or not schedule:
         first = config["first_k_dense_replace"]
@@ -93,7 +93,7 @@ def deepseek_v4_config(config):
         "head_dim": 512,
         "q_lora_rank": 1024,
         "num_attention_heads": 64,
-        "num_hidden_layers": 43,
+        "layers_hidden": 43,
         "hc_mult": 4,
         "hc_sinkhorn_iters": 20,
         "hc_eps": 1e-6,
@@ -121,7 +121,7 @@ def deepseek_v4_config(config):
         **config,
     }
     cfg = SimpleNamespace(**settings)
-    depth = cfg.num_hidden_layers
+    depth = cfg.layers_hidden
     if cfg.model_type != "deepseek_v4" or config.get("architectures") not in (None, ["DeepseekV4ForCausalLM"]):
         raise ValueError("Expected a DeepseekV4ForCausalLM checkpoint")
     if not cfg.layer_types:
@@ -175,7 +175,7 @@ def axk1_config(config):
     settings = {"n_routed_experts": 192, "first_k_dense_replace": 1, **config}
     schedule = settings.get("mlp_layer_types")
     if schedule is not None and (
-        len(schedule) != settings["num_hidden_layers"] or any(kind not in ("sparse", "dense") for kind in schedule)
+        len(schedule) != settings["layers_hidden"] or any(kind not in ("sparse", "dense") for kind in schedule)
     ):
         raise ValueError("AXK1 mlp_layer_types must declare a dense or sparse MLP for every layer")
     return settings
@@ -192,8 +192,8 @@ def sarvam_mla_config(config):
     ):
         raise ValueError("Sarvam MLA requires a bias-corrected expert router and no MTP layers")
     settings = {
-        "vocab_size": 262144, "hidden_size": 4096, "intermediate_size": 16384,
-        "num_hidden_layers": 32, "num_attention_heads": 64, "q_lora_rank": None,
+        "vocab": 262144, "hidden_size": 4096, "intermediate_size": 16384,
+        "layers_hidden": 32, "num_attention_heads": 64, "q_lora_rank": None,
         "n_group": 1, "topk_group": 1, "first_k_dense_replace": 1, **config,
         "model_type": "deepseek_v3", "architectures": ["DeepseekV3ForCausalLM"],
     }
@@ -229,7 +229,7 @@ def dots1_config(config):
         or settings.get("topk_method", "noaux_tc") != "noaux_tc"
     ):
         raise ValueError("dots.llm1 requires bias-free MLPs and sigmoid routing with expert score correction")
-    count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
     dense = settings["first_k_dense_replace"]
     if type(dense) is not int or not 0 <= dense <= count:
         raise ValueError("Invalid dots.llm1 first_k_dense_replace")
@@ -250,14 +250,14 @@ def dots1_config(config):
 
 def flint_config(config):
     settings = {
-        "vocab_size": 150144, "hidden_size": 2048, "intermediate_size": 6144,
-        "num_hidden_layers": 49, "num_attention_heads": 32, "num_key_value_heads": 4,
+        "vocab": 150144, "hidden_size": 2048, "intermediate_size": 6144,
+        "layers_hidden": 49, "num_attention_heads": 32, "num_key_value_heads": 4,
         "head_dim": 128, "sliding_window": 513, "moe_intermediate_size": 512,
         "shared_expert_intermediate_size": 1024, "num_experts": 256, "num_experts_per_tok": 6,
         "norm_topk_prob": True, "decoder_sparse_step": 1, "tie_word_embeddings": False,
         **config,
     }
-    layers = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+    layers = _positive_int(settings["layers_hidden"], "layers_hidden")
     if settings.get("layer_types") is None:
         settings["layer_types"] = [
             "full_attention" if index < 2 or index % 4 == 1 or index == layers - 1 else "sliding_attention"
@@ -293,7 +293,7 @@ def flint_config(config):
 def longcat_flash_config(config):
     settings = {
         "router_bias": False, "mla_scale_q_lora": True, "mla_scale_kv_lora": True,
-        "num_layers": 28, "ffn_hidden_size": 12288, "expert_ffn_hidden_size": 2048,
+        "layers_hidden": 56, "ffn_hidden_size": 12288, "expert_ffn_hidden_size": 2048,
         "n_routed_experts": 512, "zero_expert_num": 256, "moe_topk": 12, "routed_scaling_factor": 6.0,
         "q_lora_rank": 1536, "kv_lora_rank": 512, "qk_rope_head_dim": 64, "qk_nope_head_dim": 128,
         "v_head_dim": 128, "rms_norm_eps": 1e-5, "rope_theta": 1e7, **config,
@@ -304,7 +304,8 @@ def longcat_flash_config(config):
         raise ValueError("LongCat Flash requires identity skip experts")
     if settings.get("architectures") == ["LongcatCausalLM"]:
         settings["architectures"] = ["LongcatFlashForCausalLM"]
-    settings["num_hidden_layers"] = _positive_int(settings["num_layers"], "num_layers")
+    if _positive_int(settings["layers_hidden"], "layers_hidden") % 2:
+        raise ValueError("LongCat Flash requires paired hidden layers")
     settings["head_dim"] = settings["qk_rope_head_dim"]
     settings["intermediate_size"] = settings["ffn_hidden_size"]
     settings["moe_intermediate_size"] = _positive_int(settings["expert_ffn_hidden_size"], "expert_ffn_hidden_size")
@@ -327,7 +328,7 @@ def longcat_flash_config(config):
 
 
 def axk2_config(config):
-    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(config.get("layers_hidden"), "layers_hidden")
     settings = {"rms_norm_eps": 1e-6, "gated_norm_rank": 16, "first_k_dense_replace": 1, **config}
     _positive_int(settings["gated_norm_rank"], "gated_norm_rank")
     if any(settings.get(flag, True) is not True for flag in ("gated_norm", "attention_output_gate", "attn_gate_fused")):
@@ -353,8 +354,8 @@ def glm4_moe_lite_config(config):
     ):
         raise ValueError("Expected a Glm4MoeLiteForCausalLM checkpoint")
     settings = {
-        "vocab_size": 154880, "hidden_size": 2048, "intermediate_size": 10240,
-        "num_hidden_layers": 47, "num_attention_heads": 20, "num_key_value_heads": 20,
+        "vocab": 154880, "hidden_size": 2048, "intermediate_size": 10240,
+        "layers_hidden": 47, "num_attention_heads": 20, "num_key_value_heads": 20,
         "moe_intermediate_size": 1536, "n_routed_experts": 64, "num_experts_per_tok": 4,
         "routed_scaling_factor": 1.8, "q_lora_rank": 768, "qk_nope_head_dim": 192,
         "v_head_dim": 256, "rms_norm_eps": 1e-5, "n_group": 1, "topk_group": 1,
@@ -368,7 +369,7 @@ def glm4_moe_lite_config(config):
     # Glm4MoeLiteConfig defaults to a dense first block even in older configs.
     settings["first_k_dense_replace"] = 1
     schedule = settings.get("mlp_layer_types")
-    if schedule is not None and (not isinstance(schedule, list) or len(schedule) != settings["num_hidden_layers"]
+    if schedule is not None and (not isinstance(schedule, list) or len(schedule) != settings["layers_hidden"]
                                  or any(kind not in ("dense", "sparse") for kind in schedule)):
         raise ValueError("GLM-4 MoE Lite requires an explicit dense/sparse MLP type for every layer")
     return settings
@@ -377,7 +378,7 @@ def glm4_moe_lite_config(config):
 def youtu_config(config):
     if config.get("num_mtp_layers") or config.get("num_nextn_predict_layers") or config.get("n_routed_experts"):
         raise ValueError("Youtu requires dense decoder layers without auxiliary prediction blocks")
-    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(config.get("layers_hidden"), "layers_hidden")
     _positive_int(config.get("q_lora_rank", 1536), "q_lora_rank")
     return {
         "tie_word_embeddings": True,

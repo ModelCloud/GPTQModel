@@ -70,8 +70,8 @@ class MoshiModel(LlamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size + 1, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(MoshiDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab + 1, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(MoshiDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.gradient_checkpointing = False
@@ -89,6 +89,6 @@ class MoshiForCausalLM(LlamaForCausalLM):
                              "Save the composite model's decoder with decoder.save_pretrained() first.")
         LlamaPreTrainedModel.__init__(self, config)
         self.model = MoshiModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()

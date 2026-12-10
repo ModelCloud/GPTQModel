@@ -3,12 +3,12 @@
 # GPT-QModel adaptation; pinned source and changes: NOTICE.
 """Ovis2.5's Qwen3 decoder and custom SigLIP2 NaViT configuration."""
 
-from transformers import PreTrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 
 
-class Siglip2NavitConfig(PreTrainedConfig):
+class Siglip2NavitConfig(ModelingConfig):
     model_type = "siglip2_navit"
 
     def __init__(self, hidden_size=1024, intermediate_size=4096, num_hidden_layers=24,
@@ -31,7 +31,7 @@ class Siglip2NavitConfig(PreTrainedConfig):
             raise ValueError("Ovis2.5 positional embedding table must be square")
 
 
-class Ovis2_5_Config(PreTrainedConfig):
+class Ovis2_5_Config(ModelingConfig):
     model_type = "ovis2_5"
     native_media_inputs: bool = False
     sub_configs = {"llm_config": Qwen3Config, "vit_config": Siglip2NavitConfig}

@@ -18,10 +18,10 @@ def minicpm_config(config):
     ):
         raise ValueError("MiniCPM requires 1 <= num_experts_per_tok <= num_experts with experts enabled")
     return {
-        "vocab_size": 32000,
+        "vocab": 32000,
         "hidden_size": 4096,
         "num_attention_heads": 32,
-        "num_hidden_layers": 32,
+        "layers_hidden": 32,
         "intermediate_size": 11008,
         "tie_word_embeddings": True,
         "scale_emb": 1,
@@ -37,10 +37,10 @@ def minicpm_config(config):
 
 def minicpm3_config(config):
     settings = {
-        "vocab_size": 73448,
+        "vocab": 73448,
         "hidden_size": 2560,
         "num_attention_heads": 40,
-        "num_hidden_layers": 62,
+        "layers_hidden": 62,
         "intermediate_size": 6400,
         "tie_word_embeddings": True,
         "scale_emb": 12,
@@ -58,7 +58,7 @@ def minicpm3_config(config):
     }
     width = _positive_int(settings["hidden_size"], "hidden_size")
     heads = _positive_int(settings["num_attention_heads"], "num_attention_heads")
-    layers = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+    layers = _positive_int(settings["layers_hidden"], "layers_hidden")
     if width % heads or settings.get("num_key_value_heads", heads) not in (None, heads):
         raise ValueError("MiniCPM3 requires a whole number of channels and one expanded KV head per query head")
     if any(settings.get(key) for key in ("num_experts", "num_experts_per_tok", "n_routed_experts")):

@@ -79,7 +79,7 @@ class StandaloneHunyuanMoe(StandaloneHunyuan):
     def __init__(self, config):
         config = hunyuan_moe_config(config)
         super().__init__(config)
-        self.keep_in_fp32 = {f"model.layers.{index}.mlp.gate.wg.weight" for index in range(config["num_hidden_layers"])}
+        self.keep_in_fp32 = {f"model.layers.{index}.mlp.gate.wg.weight" for index in range(config["layers_hidden"])}
 
     def normalize_checkpoint_index(self, index):
         return normalize_expert_index(

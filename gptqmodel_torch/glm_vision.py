@@ -67,7 +67,7 @@ class _GlmVision(nn.Module):
                 attention_bias=not learned_positions or config.attention_bias,
                 mlp_bias=not learned_positions, post_activation_limit=post_activation_limit,
             )
-            for _ in range(config.depth)
+            for _ in range(config.layers_hidden)
         )
         self.post_layernorm = _RMSNorm(width, config.rms_norm_eps)
         self.downsample = nn.Conv2d(width, output, self.merge, stride=self.merge)
@@ -164,7 +164,7 @@ class StandaloneGlmOcr(_GlmVisionDecoder):
         super().__init__(config)
         text = self.config["text_config"]
         if text["num_nextn_predict_layers"]:
-            self.auxiliary_tensor_prefixes = (f"model.language_model.layers.{text['num_hidden_layers']}.",)
+            self.auxiliary_tensor_prefixes = (f"model.language_model.layers.{text['layers_hidden']}.",)
         else:
             self.auxiliary_tensor_prefixes = ()
 

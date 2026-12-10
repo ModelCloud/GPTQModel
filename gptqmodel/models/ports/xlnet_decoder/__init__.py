@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils import ModelOutput
@@ -13,10 +12,11 @@ from transformers.utils.generic import can_return_tuple
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.xlnet_state import xlnet_generation_inputs
 
+from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 
 
-class XLNetConfig(PreTrainedConfig):
+class XLNetConfig(ModelingConfig):
     model_type = "xlnet"
     attribute_map = {"hidden_size": "d_model", "num_attention_heads": "n_head", "num_hidden_layers": "n_layer"}
     vocab_size: int = 32000
@@ -156,9 +156,9 @@ class XLNetLMHeadModel(NativePreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.transformer = nn.Module()
         self.transformer.mask_emb = nn.Parameter(torch.empty(1, 1, config.d_model))
-        self.transformer.word_embedding = nn.Embedding(config.vocab_size, config.d_model)
-        self.transformer.layer = nn.ModuleList(_Layer(config) for _ in range(config.n_layer))
-        self.lm_loss = nn.Linear(config.d_model, config.vocab_size)
+        self.transformer.word_embedding = nn.Embedding(config.vocab, config.d_model)
+        self.transformer.layer = nn.ModuleList(_Layer(config) for _ in range(config.layers_hidden))
+        self.lm_loss = nn.Linear(config.d_model, config.vocab)
         self.dropout = nn.Dropout(config.dropout)
         self.post_init()
 

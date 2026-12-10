@@ -109,7 +109,7 @@ class _VisionTower(nn.Module):
         kernel = _positive_int(config.get("conv_kernel_size", 3), "vision conv_kernel_size")
         if kernel % 2 == 0:
             raise ValueError("LFM3-VL spatial convolution requires an odd kernel size")
-        count = _positive_int(config.get("num_hidden_layers", 14), "vision num_hidden_layers")
+        count = _positive_int(config.get("layers_hidden", 14), "vision num_hidden_layers")
         schedule = config.get("layer_types")
         if schedule is None:
             schedule = ["conv" if i < 2 or i % 2 else "full_attention" for i in range(count)]

@@ -14,7 +14,6 @@ from functools import partial
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import PreTrainedModel
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation.utils import GenerationMixin
@@ -34,6 +33,7 @@ from ..dbrx_ops import (
     eager_attention_forward,
     load_balancing_loss_func,
 )
+from ..model_entry import TypedPreTrainedModel
 from .configuration_dbrx import DbrxConfig
 
 
@@ -201,7 +201,7 @@ class DbrxBlock(GradientCheckpointingLayer):
         return residual + F.dropout(self.ffn(hidden_states), p=self.resid_pdrop, training=self.training)
 
 
-class DbrxPreTrainedModel(PreTrainedModel):
+class DbrxPreTrainedModel(TypedPreTrainedModel):
     config_class = DbrxConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -237,8 +237,8 @@ class DbrxPreTrainedModel(PreTrainedModel):
 class DbrxModel(DbrxPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.wte = nn.Embedding(config.vocab_size, config.d_model, config.pad_token_id)
-        self.blocks = nn.ModuleList([DbrxBlock(config, index) for index in range(config.n_layers)])
+        self.wte = nn.Embedding(config.vocab, config.d_model, config.pad_token_id)
+        self.blocks = nn.ModuleList([DbrxBlock(config, index) for index in range(config.layers_hidden)])
         self.norm_f = nn.LayerNorm(config.d_model, bias=False)
         self.rotary_emb = DbrxRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -279,7 +279,7 @@ class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = DbrxModel(config)
-        self.lm_head = nn.Linear(config.d_model, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.d_model, config.vocab, bias=False)
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.num_experts = config.ffn_config.moe_num_experts
         self.num_experts_per_tok = config.ffn_config.moe_top_k
@@ -316,7 +316,7 @@ class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
         logits = self.lm_head(output.last_hidden_state[:, indices]).float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
         aux_loss = None
         if output_router_logits:
             aux_loss = load_balancing_loss_func(

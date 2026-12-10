@@ -5,10 +5,10 @@
 
 import math
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class MiniCPMConfig(PreTrainedConfig):
+class MiniCPMConfig(ModelingConfig):
     model_type = "minicpm"
     keys_to_ignore_at_inference = ["cache"]
 

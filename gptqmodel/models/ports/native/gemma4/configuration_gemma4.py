@@ -17,9 +17,11 @@
 from typing import Any, Literal
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+from transformers.configuration_utils import SubConfigSpec
 from transformers.utils import auto_docstring, logging
 from transformers.utils.type_validators import interval
+
+from ...configuration import ModelingConfig
 
 
 logger = logging.get_logger(__name__)
@@ -27,7 +29,7 @@ logger = logging.get_logger(__name__)
 
 @auto_docstring(checkpoint="google/gemma-4-e2b-it")
 @strict
-class Gemma4AudioConfig(PreTrainedConfig):
+class Gemma4AudioConfig(ModelingConfig):
     r"""
     subsampling_conv_channels (`list[int]`, defaults to `[128, 32]`):
         Channel sizes for the convolutional layers in the Sub-sample Convolution Projection.
@@ -85,7 +87,7 @@ class Gemma4AudioConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/gemma-4-e2b-it")
 @strict
-class Gemma4TextConfig(PreTrainedConfig):
+class Gemma4TextConfig(ModelingConfig):
     r"""
     use_bidirectional_attention (`str`, *optional*):
         Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
@@ -265,7 +267,7 @@ class Gemma4TextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/gemma-4-e2b-it")
 @strict
-class Gemma4VisionConfig(PreTrainedConfig):
+class Gemma4VisionConfig(ModelingConfig):
     r"""
     pooling_kernel_size (`int`, *optional*):
         Spatial pooling kernel size applied after patchification.
@@ -317,7 +319,7 @@ class Gemma4VisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="google/gemma-4-e2b-it")
 @strict
-class Gemma4Config(PreTrainedConfig):
+class Gemma4Config(ModelingConfig):
     r"""
     boi_token_id (`int`, *optional*, defaults to 255999):
         The begin-of-image token index to wrap the image prompt.

@@ -14,16 +14,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="ibm-granite/granite-swash-3b-a600m")
 @strict
-class GraniteMoeSWAConfig(InferredHeadDim, PreTrainedConfig):
+class GraniteMoeSWAConfig(InferredHeadDim, ModelingConfig):
     r"""
     shared_intermediate_size (`int`, *optional*, defaults to 0):
         intermediate size for shared experts. Defaults to `0`, which disables the shared experts.

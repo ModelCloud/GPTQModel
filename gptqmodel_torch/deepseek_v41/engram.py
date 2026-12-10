@@ -41,7 +41,7 @@ def engram_layers(config):
     ids = tuple(config.engram_layer_ids)
     rows = tuple(config.engram_num_embeddings)
     if len(ids) != len(rows) or len(set(ids)) != len(ids) or any(
-        not 0 <= layer < config.num_hidden_layers or size <= 0 for layer, size in zip(ids, rows)
+        not 0 <= layer < config.layers_hidden or size <= 0 for layer, size in zip(ids, rows)
     ):
         raise ValueError("Invalid DeepSeek V4.1 Engram layer or table sizes")
     if ids and (

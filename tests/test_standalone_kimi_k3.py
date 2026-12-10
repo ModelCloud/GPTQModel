@@ -140,6 +140,21 @@ def _worker(source, target, mode, device):
     SafeTensors.save(target / "trace.safetensors", traces)
 
 
+def _converted_reference(target, mode, reference):
+    from gptqmodel_torch.checkpoint import checkpoint_tensors
+    from tests.test_standalone_beam import unpack_weights
+
+    weights = unpack_weights(dict(checkpoint_tensors(target)), mode, _GROUP, torch.float32)
+    result = {}
+    for key in reference:
+        canonical = key.replace(".block_sparse_moe.", ".mlp.")
+        for bank, name in ((1, "gate_proj"), (2, "down_proj"), (3, "up_proj")):
+            if ".experts." in canonical and canonical.endswith(f".w{bank}.weight"):
+                canonical = canonical.removesuffix(f"w{bank}.weight") + name + ".weight"
+        result[key] = weights["language_model." + canonical]
+    return result
+
+
 @pytest.mark.parametrize("mode", ["native", "gemm", "gptq_v2"])
 @pytest.mark.parametrize("device", ["cpu", pytest.param(
     "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
@@ -147,9 +162,6 @@ def _worker(source, target, mode, device):
 @torch.inference_mode()
 def test_kimi_k3_attn_res_and_mixed_cache(tmp_path, mode, device):
     from datashoal import SafeTensors
-
-    from gptqmodel_torch.checkpoint import checkpoint_tensors
-    from tests.test_standalone_beam import unpack_weights
 
     torch.manual_seed(43)
     model, config, native, reference = _tiny_source()
@@ -160,14 +172,7 @@ def test_kimi_k3_attn_res_and_mixed_cache(tmp_path, mode, device):
     SafeTensors.save(source / "model.safetensors", native, metadata={"format": "pt"})
     subprocess.run([sys.executable, "-m", __name__, str(source), str(target), mode, device], check=True, timeout=120)
     if mode != "native":
-        weights = dict(checkpoint_tensors(target))
-        unpacked = unpack_weights(weights, mode, _GROUP, torch.float32)
-        for key in reference:
-            canonical = key.replace(".block_sparse_moe.", ".mlp.")
-            for bank, name in ((1, "gate_proj"), (2, "down_proj"), (3, "up_proj")):
-                if ".experts." in canonical and canonical.endswith(f".w{bank}.weight"):
-                    canonical = canonical.removesuffix(f"w{bank}.weight") + name + ".weight"
-            reference[key] = unpacked["language_model." + canonical]
+        reference = _converted_reference(target, mode, reference)
     model.load_state_dict(reference, strict=True)
     model.to(device)
     expected, _ = _trace(model, device, standalone=False)

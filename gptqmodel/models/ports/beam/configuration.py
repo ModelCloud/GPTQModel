@@ -1,9 +1,12 @@
+
+from ..configuration import ModelingConfig
+
+
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-from transformers.configuration_utils import PreTrainedConfig
 
 
-class BeamConfig(PreTrainedConfig):
+class BeamConfig(ModelingConfig):
     model_type = "beam"
     keys_to_ignore_at_inference = ["cache"]
 

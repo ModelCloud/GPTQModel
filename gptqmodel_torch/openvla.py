@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from .dimensions import StandaloneConfigBoundary
 from .checkpoint_metadata import checkpoint_config
 from .llama import StandaloneLlama
 from .llava import _ExpandedPromptPrefill, _VisionAttention, _VisionMLP
@@ -139,7 +140,7 @@ class _OpenVLAPrefill(_ExpandedPromptPrefill):
         return embeds, mask
 
 
-class StandaloneOpenVLA(nn.Module):
+class StandaloneOpenVLA(nn.Module, metaclass=StandaloneConfigBoundary):
     family = "openvla"
     processor_options = frozenset({"pixel_values"})
     auxiliary_tensor_prefixes = ("vision_backbone.fused_featurizer.attn_pool.",)
@@ -158,8 +159,8 @@ class StandaloneOpenVLA(nn.Module):
             raise ValueError("Expected an OpenVLA-7B checkpoint with the Llama-2 text decoder")
         self.config = dict(config)
         text = {
-            "hidden_size": 4096, "intermediate_size": 11008, "num_hidden_layers": 32,
-            "num_attention_heads": 32, "vocab_size": 32064, "max_position_embeddings": 2048, "rms_norm_eps": 1e-6,
+            "hidden_size": 4096, "intermediate_size": 11008, "layers_hidden": 32,
+            "num_attention_heads": 32, "vocab": 32064, "max_position_embeddings": 2048, "rms_norm_eps": 1e-6,
             **text,
             "model_type": "llama", "quantization_config": config.get("quantization_config"),
         }
@@ -168,7 +169,7 @@ class StandaloneOpenVLA(nn.Module):
         self.vision_backbone = _VisionBackbone(config)
         self.projector = PrismaticProjector(True, self.vision_backbone.width, text["hidden_size"])
         self.action_bin_centers = action_bin_centers(config.get("n_action_bins", 256))
-        self.token_count = text["vocab_size"]
+        self.token_count = text["vocab"]
         padding = _positive_int(config.get("pad_to_multiple_of", 64), "pad_to_multiple_of")
         self.action_vocab_size = _positive_int(self.token_count - padding, "action vocabulary size")
         self.action_eos_token_ids = self._eos_ids(text.get("eos_token_id", 2))

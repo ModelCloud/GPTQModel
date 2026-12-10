@@ -57,8 +57,8 @@ class MellumModel(MellumPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(Qwen3MoeDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList(Qwen3MoeDecoderLayer(config, i) for i in range(config.layers_hidden))
         for kind, layer in zip(config.layer_types, self.layers, strict=True):
             if kind == "full_attention":
                 layer.self_attn.sliding_window = None
@@ -74,8 +74,8 @@ class MellumForCausalLM(Qwen3MoeForCausalLM, MellumPreTrainedModel):
     def __init__(self, config):
         MellumPreTrainedModel.__init__(self, config)
         self.model = MellumModel(config)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-        self.vocab_size = config.vocab_size
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.vocab_size = config.vocab
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.num_experts = config.num_local_experts
         self.num_experts_per_tok = config.num_experts_per_tok

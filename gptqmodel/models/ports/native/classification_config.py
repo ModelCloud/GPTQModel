@@ -1,10 +1,11 @@
+
+from ..configuration import ModelingConfig
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from transformers.configuration_utils import PreTrainedConfig
 
 
-class DefaultClassifierDropoutConfig(PreTrainedConfig):
+class DefaultClassifierDropoutConfig(ModelingConfig):
     """Use the historical 0.1 dropout for missing, null, and zero checkpoint values."""
 
     classifier_dropout: float | int | None = 0.1
@@ -20,7 +21,7 @@ class DefaultClassifierDropoutConfig(PreTrainedConfig):
         super().__post_init__(**kwargs)
 
 
-class TokenClassificationConfig(PreTrainedConfig):
+class TokenClassificationConfig(ModelingConfig):
     """Resolve checkpoint defaults shared by native token classification heads."""
 
     classifier_dropout: float | int | None = None

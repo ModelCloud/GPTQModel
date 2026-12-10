@@ -45,7 +45,7 @@ class GitConfig(RobertaConfig):
 class _TextEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.word_embeddings = nn.Embedding(config.vocab_size, config.hidden_size, padding_idx=config.pad_token_id)
+        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
         self.position_embeddings = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.LayerNorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
@@ -69,7 +69,7 @@ class GitModel(RobertaPreTrainedModel):
             nn.Linear(config.vision_config.hidden_size, config.hidden_size), nn.LayerNorm(config.hidden_size)
         )
         self.encoder = nn.Module()
-        self.encoder.layer = nn.ModuleList(RobertaLayer(config, i) for i in range(config.num_hidden_layers))
+        self.encoder.layer = nn.ModuleList(RobertaLayer(config, i) for i in range(config.layers_hidden))
         self.img_temporal_embedding = nn.ParameterList(
             nn.Parameter(torch.zeros(1, 1, config.vision_config.hidden_size))
             for _ in range(config.num_image_with_embedding or 0)
@@ -140,7 +140,7 @@ class GitForCausalLM(RobertaPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.git = GitModel(config)
-        self.output = nn.Linear(config.hidden_size, config.vocab_size)
+        self.output = nn.Linear(config.hidden_size, config.vocab)
         self.post_init()
 
     def get_output_embeddings(self):
@@ -157,7 +157,7 @@ class GitForCausalLM(RobertaPreTrainedModel, GenerationMixin):
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.output(outputs.last_hidden_state[:, indices])
         loss = None if labels is None else self.loss_function(
-            logits=logits[:, -labels.size(1):], labels=labels, vocab_size=self.config.vocab_size, **kwargs
+            logits=logits[:, -labels.size(1):], labels=labels, vocab_size=self.config.vocab, **kwargs
         )
         return CausalLMOutputWithPast(logits=logits, loss=loss, cache=outputs.cache,
                                       attentions=outputs.attentions, hidden_states=outputs.hidden_states)

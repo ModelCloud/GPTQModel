@@ -132,7 +132,7 @@ class StandaloneAria(_ImageTokenDecoder):
         )
         self.image_token_id = llava_image_token_id({"image_token_index": 9, **config})
         vision = {
-            "hidden_size": 1152, "intermediate_size": 4304, "num_hidden_layers": 27,
+            "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27,
             "num_channels": 3, "image_size": 980, "patch_size": 14, "hidden_act": "gelu_pytorch_tanh",
             "layer_norm_eps": 1e-6, **(config.get("vision_config") or {}), "vision_use_head": False,
         }

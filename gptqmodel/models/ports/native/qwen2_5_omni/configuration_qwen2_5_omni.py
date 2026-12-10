@@ -19,6 +19,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..configuration_omni_geometry import OmniSpatialConfig, OmniThinkerSpatialConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import InferredHeadDim
@@ -26,7 +27,7 @@ from ..decoder_geometry import InferredHeadDim
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniVisionEncoderConfig(AxialVisionConfig, PreTrainedConfig):
+class Qwen2_5OmniVisionEncoderConfig(AxialVisionConfig, ModelingConfig):
     r"""
     window_size (`int`, *optional*, defaults to 11):
         Size of windows.
@@ -73,7 +74,7 @@ class Qwen2_5OmniVisionEncoderConfig(AxialVisionConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniAudioEncoderConfig(PreTrainedConfig):
+class Qwen2_5OmniAudioEncoderConfig(ModelingConfig):
     r"""
     max_source_positions (`int`, *optional*, defaults to 1500):
         The maximum sequence length of log-mel filter-bank features that this model might ever be used with.
@@ -128,7 +129,7 @@ class Qwen2_5OmniAudioEncoderConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniTextConfig(InferredHeadDim, PreTrainedConfig):
+class Qwen2_5OmniTextConfig(InferredHeadDim, ModelingConfig):
     r"""
     Example:
 
@@ -212,7 +213,7 @@ class Qwen2_5OmniTextConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniThinkerConfig(OmniThinkerSpatialConfig, PreTrainedConfig):
+class Qwen2_5OmniThinkerConfig(OmniThinkerSpatialConfig, ModelingConfig):
     r"""
     position_id_per_seconds (`int`, *optional*, defaults to 25):
         The increment of position id per second.
@@ -278,7 +279,7 @@ class Qwen2_5OmniThinkerConfig(OmniThinkerSpatialConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniTalkerConfig(OmniSpatialConfig, PreTrainedConfig):
+class Qwen2_5OmniTalkerConfig(OmniSpatialConfig, ModelingConfig):
     r"""
     tts_text_start_token_id (`int`, *optional*, defaults to 151860):
         The tts text start token index to encode the start of tts text.
@@ -391,7 +392,7 @@ class Qwen2_5OmniTalkerConfig(OmniSpatialConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniDiTConfig(PreTrainedConfig):
+class Qwen2_5OmniDiTConfig(ModelingConfig):
     r"""
     ff_mult (`int`, *optional*, defaults to 2):
         The multiplier for the feedforward layer in each transformer block.
@@ -456,7 +457,7 @@ class Qwen2_5OmniDiTConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniBigVGANConfig(PreTrainedConfig):
+class Qwen2_5OmniBigVGANConfig(ModelingConfig):
     r"""
     mel_dim (`int`, *optional*, defaults to 80):
         The dimension of the mel-spectrogram.
@@ -484,7 +485,7 @@ class Qwen2_5OmniBigVGANConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniToken2WavConfig(PreTrainedConfig):
+class Qwen2_5OmniToken2WavConfig(ModelingConfig):
     r"""
     dit_config ([`DiT_Args`], *optional*):
         Configuration class for the Diffusion Transformer (DiT) module responsible for generating mel-spectrograms.
@@ -533,7 +534,7 @@ class Qwen2_5OmniToken2WavConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniConfig(OmniSpatialConfig, PreTrainedConfig):
+class Qwen2_5OmniConfig(OmniSpatialConfig, ModelingConfig):
     r"""
     thinker_config (`dict`, *optional*):
         Configuration of the underlying thinker sub-model.

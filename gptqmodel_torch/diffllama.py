@@ -36,10 +36,10 @@ class StandaloneDiffLlama(_StandaloneDecoder):
 
     def __init__(self, config):
         config = {
-            "vocab_size": 32000,
+            "vocab": 32000,
             "hidden_size": 2048,
             "intermediate_size": 8192,
-            "num_hidden_layers": 16,
+            "layers_hidden": 16,
             "num_attention_heads": 32,
             "rms_norm_eps": 1e-5,
             "lambda_std_dev": 0.1,

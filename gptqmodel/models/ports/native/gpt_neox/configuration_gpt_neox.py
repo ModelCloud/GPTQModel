@@ -16,16 +16,16 @@
 """GPTNeoX model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="EleutherAI/gpt-neox-20b")
 @strict
-class GPTNeoXConfig(InferredHeadDim, PreTrainedConfig):
+class GPTNeoXConfig(InferredHeadDim, ModelingConfig):
     r"""
     use_parallel_residual (`bool`, *optional*, defaults to `True`):
         Whether to use a "parallel" formulation in each Transformer layer, which can provide a slight training

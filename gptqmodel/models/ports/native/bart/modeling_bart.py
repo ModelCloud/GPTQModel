@@ -177,7 +177,7 @@ PretrainedBartModel = BartPreTrainedModel
 
 def _word_table(config):
     scale = math.sqrt(config.d_model) if config.scale_embedding else 1.0
-    return BartScaledWordEmbedding(config.vocab_size, config.d_model, config.pad_token_id, scale)
+    return BartScaledWordEmbedding(config.vocab, config.d_model, config.pad_token_id, scale)
 
 
 class _BartStack(BartPreTrainedModel):
@@ -210,7 +210,7 @@ class BartEncoder(_BartStack):
     _can_record_outputs = {"hidden_states": BartEncoderLayer, "attentions": BartAttention}
 
     def __init__(self, config):
-        super().__init__(config, BartEncoderLayer, config.encoder_layers, config.encoder_layerdrop)
+        super().__init__(config, BartEncoderLayer, config.layers_hidden, config.encoder_layerdrop)
 
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, **kwargs):
@@ -296,8 +296,8 @@ class BartForConditionalGeneration(BartPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = BartModel(config)
-        self.register_buffer("final_logits_bias", torch.zeros(1, config.vocab_size))
-        self.lm_head = nn.Linear(config.d_model, config.vocab_size, bias=False)
+        self.register_buffer("final_logits_bias", torch.zeros(1, config.vocab))
+        self.lm_head = nn.Linear(config.d_model, config.vocab, bias=False)
         self.post_init()
 
     def prepare_decoder_input_ids_from_labels(self, labels):
@@ -340,7 +340,7 @@ class BartForCausalLM(BartPreTrainedModel, GenerationMixin):
         config.is_encoder_decoder = False
         super().__init__(config)
         self.model = BartDecoderWrapper(config)
-        self.lm_head = nn.Linear(config.d_model, config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.d_model, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):

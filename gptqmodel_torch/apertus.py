@@ -33,10 +33,10 @@ class StandaloneApertus(_StandaloneDecoder):
 
     def __init__(self, config):
         settings = {
-            "vocab_size": self.default_vocab,
+            "vocab": self.default_vocab,
             "hidden_size": 4096,
             "intermediate_size": 14336,
-            "num_hidden_layers": 32,
+            "layers_hidden": 32,
             "num_attention_heads": 32,
             "hidden_act": "xielu",
             "rms_norm_eps": 1e-5,
@@ -65,10 +65,10 @@ class StandaloneApertus1p5Text(StandaloneApertus):
         output = config.get("output_vocab_size")
         if output is not None:
             output = _positive_int(output, "output_vocab_size")
-            if output > self.config["vocab_size"] or (
-                output < self.config["vocab_size"] and config.get("tie_word_embeddings")
+            if output > self.config["vocab"] or (
+                output < self.config["vocab"] and config.get("tie_word_embeddings")
             ):
                 raise ValueError("Pruned Apertus output heads must be untied and fit inside the input vocabulary")
-            if output != self.config["vocab_size"]:
+            if output != self.config["vocab"]:
                 self.lm_head = nn.Linear(self.config["hidden_size"], output, bias=False)
                 self.eval()

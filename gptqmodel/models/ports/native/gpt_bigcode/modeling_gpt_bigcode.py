@@ -143,7 +143,7 @@ class GPTBigCodePreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, (GPTBigCodeAttention, GPTBigCodeMLP)):
-            nn.init.normal_(module.c_proj.weight, std=self.config.initializer_range / (2 * self.config.n_layer) ** 0.5)
+            nn.init.normal_(module.c_proj.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
         if isinstance(module, GPTBigCodeModel):
             module.bias.copy_(torch.ones_like(module.bias).tril())
 
@@ -151,14 +151,14 @@ class GPTBigCodePreTrainedModel(NativePreTrainedModel):
 class GPTBigCodeModel(GPTBigCodePreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.multi_query = config.multi_query
         self.register_buffer("bias", torch.ones(config.n_positions, config.n_positions, dtype=torch.bool).tril(), persistent=False)
         self.embed_dim = config.hidden_size
         self.wte = nn.Embedding(self.vocab_size, self.embed_dim)
         self.wpe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.drop = nn.Dropout(config.embd_pdrop)
-        self.h = nn.ModuleList(GPTBigCodeBlock(config, i) for i in range(config.num_hidden_layers))
+        self.h = nn.ModuleList(GPTBigCodeBlock(config, i) for i in range(config.layers_hidden))
         self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
@@ -220,8 +220,8 @@ class GPTBigCodeForCausalLM(GPTBigCodePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = GPTBigCodeModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     forward = GPT2LMHeadModel.forward

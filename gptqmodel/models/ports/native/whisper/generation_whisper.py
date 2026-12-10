@@ -1096,7 +1096,7 @@ class WhisperGenerationMixin(GenerationMixin):
                     i,
                     logits_processor,
                     generation_config,
-                    self.config.vocab_size,
+                    self.config.vocab,
                     temperature,
                 )
 
@@ -1430,7 +1430,7 @@ class WhisperGenerationMixin(GenerationMixin):
             # BC for models missing the `no_timestamps_token_id` in the generation config when generating short-form
             # with no timestamps. We set the timestamp begin token larger than the vocab size, such that the
             # timestamp condition is never met in the decoding loop
-            timestamp_begin = self.config.vocab_size + 1
+            timestamp_begin = self.config.vocab + 1
 
         return timestamp_begin
 

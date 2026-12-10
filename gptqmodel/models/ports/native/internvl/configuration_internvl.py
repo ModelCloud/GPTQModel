@@ -19,13 +19,14 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
 
 
 @auto_docstring(checkpoint="OpenGVLab/InternVL3-1B-hf")
 @strict
-class InternVLVisionConfig(PreTrainedConfig):
+class InternVLVisionConfig(ModelingConfig):
     r"""
     projection_dropout (`float`, *optional*, defaults to 0.0):
         Dropout probability for the projection layer.
@@ -88,7 +89,7 @@ class InternVLVisionConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="OpenGVLab/InternVL3-1B-hf")
 @strict
-class InternVLConfig(PreTrainedConfig):
+class InternVLConfig(ModelingConfig):
     r"""
     downsample_ratio (`float`, *optional*, defaults to 0.5):
         Factor by which to downsample the image.

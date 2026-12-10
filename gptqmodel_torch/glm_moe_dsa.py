@@ -43,7 +43,7 @@ class StandaloneGlmMoeDsa(StandaloneDeepseekV32):
     layer_class = _GlmLayer
 
     def __init__(self, config):
-        count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+        count = _positive_int(config.get("layers_hidden"), "layers_hidden")
         indexers = _indexer_schedule(config, count, "GLM")
         if config.get("indexer_rope_interleave", True) is not True:
             raise ValueError("Standalone GLM sparse MLA requires interleaved indexer rotary channels")

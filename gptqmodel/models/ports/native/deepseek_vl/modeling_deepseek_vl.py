@@ -108,7 +108,7 @@ class ImageTokenGeneration:
     def __init__(self, config):
         super().__init__(config)
         self.model = self.decoder_type(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple

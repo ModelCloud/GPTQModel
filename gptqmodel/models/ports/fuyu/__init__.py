@@ -2,16 +2,16 @@
 """Adept Fuyu projects flattened RGB patches directly into the Persimmon decoder."""
 import torch
 from torch import nn
-from transformers import PretrainedConfig
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPooling, CausalLMOutputWithPast
 from transformers.utils import can_return_tuple
 
+from ..configuration import ModelingConfig
 from ..native.llama.modeling_llama import LlamaPreTrainedModel
 from ..persimmon import PersimmonConfig, PersimmonModel
 
 
-class FuyuConfig(PretrainedConfig):
+class FuyuConfig(ModelingConfig):
     model_type = "fuyu"
     sub_configs = {"text_config": PersimmonConfig}
 
@@ -85,7 +85,7 @@ class FuyuForCausalLM(LlamaPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = FuyuModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def prepare_inputs_for_generation(self, *args, is_first_iteration=False, **kwargs):
@@ -104,7 +104,7 @@ class FuyuForCausalLM(LlamaPreTrainedModel, GenerationMixin):
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(output.last_hidden_state[:, indices])
         loss = None if labels is None else self.loss_function(
-            logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs
+            logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs
         )
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache,
                                       hidden_states=output.hidden_states, attentions=output.attentions)

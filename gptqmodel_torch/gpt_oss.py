@@ -105,7 +105,7 @@ class StandaloneGptOss(_StandaloneDecoder):
         top_k = _positive_int(config.setdefault("num_experts_per_tok", config.get("experts_per_token", 4)), "num_experts_per_tok")
         if top_k > count or config.get("experts_per_token", top_k) != top_k:
             raise ValueError("GPT-OSS must declare a consistent expert count per token")
-        layers = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+        layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
         if config.get("layer_types") is None:
             config["layer_types"] = ["full_attention" if i % 2 else "sliding_attention" for i in range(layers)]
         for name in ("swiglu_alpha", "swiglu_limit"):

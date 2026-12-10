@@ -36,7 +36,7 @@ from .configuration import (
 class _AbsoluteEmbeddings(nn.Module):
     def __init__(self, config, width):
         super().__init__()
-        self.word_embeddings = nn.Embedding(config.vocab_size, width, padding_idx=config.pad_token_id)
+        self.word_embeddings = nn.Embedding(config.vocab, width, padding_idx=config.pad_token_id)
         self.scale = width**0.5 if config.rescale_embeddings else 1.0
         self.position_embeddings = None
         self.token_type_embeddings = None
@@ -224,7 +224,7 @@ class _PredictionHead(nn.Module):
             BertPredictionTransform(config.hidden_size, width, config.layer_norm_eps, ACT2FN[config.hidden_act])
             if with_transform else nn.Identity()
         )
-        self.decoder = nn.Linear(width, config.vocab_size)
+        self.decoder = nn.Linear(width, config.vocab)
         self.bias = self.decoder.bias
 
     def forward(self, hidden):
@@ -253,7 +253,7 @@ class _Decoder(RobertaPreTrainedModel, GenerationMixin):
             self.cls.predictions = (
                 RemBertPredictionHead(
                     config.hidden_size, config.output_embedding_size, config.layer_norm_eps,
-                    ACT2FN[config.hidden_act], config.vocab_size,
+                    ACT2FN[config.hidden_act], config.vocab,
                 )
                 if config.model_type == "rembert"
                 else _PredictionHead(config, with_transform=True)
@@ -262,7 +262,7 @@ class _Decoder(RobertaPreTrainedModel, GenerationMixin):
             self.generator_predictions = BertPredictionTransform(
                 config.hidden_size, config.embedding_size, config.layer_norm_eps, ACT2FN["gelu"]
             )
-            self.generator_lm_head = nn.Linear(config.embedding_size, config.vocab_size)
+            self.generator_lm_head = nn.Linear(config.embedding_size, config.vocab)
         elif config.model_type == "bert-generation":
             self.lm_head = _PredictionHead(config, with_transform=False)
         else:
@@ -302,7 +302,7 @@ class _Decoder(RobertaPreTrainedModel, GenerationMixin):
         if self.head_path == "generator_lm_head":
             hidden = self.generator_predictions(hidden)
         logits = self.get_submodule(self.head_path)(hidden)
-        loss = None if labels is None else self.loss_function(logits, labels, self.config.vocab_size, **kwargs)
+        loss = None if labels is None else self.loss_function(logits, labels, self.config.vocab, **kwargs)
         return CausalLMOutputWithCrossAttentions(
             loss=loss,
             logits=logits,

@@ -79,11 +79,11 @@ class StandaloneOPT(_StandaloneDecoder):
         if config.get("model_type") != "opt" or config.get("architectures") not in (None, [], ["OPTForCausalLM"]):
             raise ValueError("StandaloneOPT requires an OPTForCausalLM checkpoint")
         for name in (
-            "vocab_size",
+            "vocab",
             "hidden_size",
             "ffn_dim",
             "num_attention_heads",
-            "num_hidden_layers",
+            "layers_hidden",
             "max_position_embeddings",
         ):
             _positive_int(config.get(name), name)
@@ -106,19 +106,19 @@ class StandaloneOPT(_StandaloneDecoder):
         self.tied_weights = config.get("tie_word_embeddings", True)
         self.model = nn.Module()
         decoder = self.model.decoder = nn.Module()
-        decoder.embed_tokens = nn.Embedding(config["vocab_size"], embed)
+        decoder.embed_tokens = nn.Embedding(config["vocab"], embed)
         decoder.embed_positions = nn.Embedding(config["max_position_embeddings"] + 2, width)
         decoder.project_in = nn.Linear(embed, width, bias=False) if embed != width else nn.Identity()
         decoder.project_out = nn.Linear(width, embed, bias=False) if embed != width else nn.Identity()
         decoder.layers = nn.ModuleList(
-            _OPTLayer(config, i, group, activations[activation]) for i in range(config["num_hidden_layers"])
+            _OPTLayer(config, i, group, activations[activation]) for i in range(config["layers_hidden"])
         )
         decoder.final_layer_norm = nn.Identity()
         if config.get("do_layer_norm_before", True) and not config.get("_remove_final_layer_norm", False):
             decoder.final_layer_norm = nn.LayerNorm(
                 width, elementwise_affine=config.get("layer_norm_elementwise_affine", True)
             )
-        self.lm_head = nn.Linear(embed, config["vocab_size"], bias=False)
+        self.lm_head = nn.Linear(embed, config["vocab"], bias=False)
         self.layer_windows = (None,) * len(decoder.layers)
         self.window = None
         self.mixed_windows = False

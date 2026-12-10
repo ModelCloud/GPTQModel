@@ -6,14 +6,15 @@
 import os
 from typing import Union
 
-from transformers.configuration_utils import PretrainedConfig
 from transformers.utils import logging
+
+from ..configuration import ModelingConfig
 
 
 logger = logging.get_logger(__name__)
 
 
-class InternVisionConfig(PretrainedConfig):
+class InternVisionConfig(ModelingConfig):
     r"""
     This is the configuration class to store the configuration of a [`InternVisionModel`]. It is used to
     instantiate a vision encoder according to the specified arguments, defining the model architecture.
@@ -105,7 +106,7 @@ class InternVisionConfig(PretrainedConfig):
         self.use_flash_attn = use_flash_attn
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path: Union[str, os.PathLike], **kwargs) -> 'PretrainedConfig':
+    def from_pretrained(cls, pretrained_model_name_or_path: Union[str, os.PathLike], **kwargs) -> 'ModelingConfig':
         config_dict, kwargs = cls.get_config_dict(pretrained_model_name_or_path, **kwargs)
 
         if 'vision_config' in config_dict:

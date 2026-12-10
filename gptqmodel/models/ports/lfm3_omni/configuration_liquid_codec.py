@@ -20,12 +20,13 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
+from ..configuration import ModelingConfig
 from .configuration_lfm3 import Lfm3Config
 
 
 @auto_docstring(checkpoint="LiquidAI/LFM3-Audio-2B-Preview")
 @strict
-class LiquidCodecConfig(PreTrainedConfig):
+class LiquidCodecConfig(ModelingConfig):
     r"""
     Configuration of the [`LiquidCodecModel`] bundled with LFM3-Audio-2B and LFM3-Omni-2B in their
     `audio_tokenizer/` directory.

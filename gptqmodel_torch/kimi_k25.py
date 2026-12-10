@@ -7,14 +7,13 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, rename_checkpoint_prefixes, split_checkpoint_rows
 from .deepseek import StandaloneKimiK2, _fp32_router_keys
 from .llava import _ImageTokenDecoder, _ModalPrefill, _Projector
 from .model_config import _positive_float, _positive_int
-from .qwen2_vl import _Block, _vision_grid
-from .vision_patches import patch_windows
+from .moonvit import moonvit_grids, moonvit_merge, moonvit_position_tables
+from .qwen2_vl import _Block
 
 
 _LANGUAGE = "model.language_model."
@@ -29,9 +28,10 @@ def _moonvit_config(vision):
     if not isinstance(vision, dict):
         raise ValueError("Kimi K2.5 requires a vision configuration")
     config = dict(vision)
+    config["layers_hidden"] = _positive_int(config.get("layers_hidden", 27), "vision_config.layers_hidden")
     for native, publisher, default in (
         ("hidden_size", "vt_hidden_size", 1152), ("intermediate_size", "vt_intermediate_size", 4304),
-        ("num_heads", "vt_num_attention_heads", 16), ("num_hidden_layers", "vt_num_hidden_layers", 27),
+        ("num_heads", "vt_num_attention_heads", 16),
         ("pos_emb_height", "init_pos_emb_height", 64), ("pos_emb_width", "init_pos_emb_width", 64),
         ("pos_emb_time", "init_pos_emb_time", 4), ("patch_size", "patch_size", 14),
     ):
@@ -76,56 +76,24 @@ class _MoonViT(nn.Module):
         self.position_embedding = nn.Parameter(torch.empty(config["pos_emb_height"], config["pos_emb_width"], width))
         self.layers = nn.ModuleList(
             _Block(config, width, False, norm_eps=1e-5, split_qkv=True, rotary_fp32=False)
-            for _ in range(config["num_hidden_layers"])
+            for _ in range(config["layers_hidden"])
         )
         self.final_norm = nn.LayerNorm(width)
 
-    def _position_tables(self, grids, device):
-        dtype = self.position_embedding.dtype
-        pairs = self.position_embedding.size(-1) // 2
-        times = torch.arange(self.max_frames, device=device, dtype=torch.float32)[:, None]
-        temporal = times * 10000 ** (-torch.arange(pairs, device=device, dtype=torch.float32) / pairs)
-        temporal = torch.cat((temporal.sin(), temporal.cos()), dim=-1).to(dtype)
-        positions, angles = [], []
-        half = self.head_dim // 2
-        inverse = 1.0 / self.theta ** (torch.arange(0, half, 2, device=device, dtype=torch.float32) / half)
-        for t, h, w, coords in grids:
-            grid = self.position_embedding
-            if grid.shape[:2] != (h, w):
-                grid = F.interpolate(
-                    grid.permute(2, 0, 1).unsqueeze(0).float(), (h, w), mode="bicubic", align_corners=False,
-                ).squeeze(0).permute(1, 2, 0).to(dtype)
-            positions.append(grid.flatten(0, 1) if t == 1 else (grid[None] + temporal[:t, None, None]).flatten(0, 2))
-            # MoonViT alternates horizontal and vertical phases for each frequency.
-            phase = coords.flip(-1).float().unsqueeze(1) * inverse[:, None]
-            angles.append(phase.flatten(1).repeat(t, 2).unsqueeze(1))
-        phase = torch.cat(angles)
-        return torch.cat(positions), (phase.cos().to(dtype), phase.sin().to(dtype))
-
     def forward(self, pixels, grid):
         patch = self.patch_embed
-        if (
-            not isinstance(pixels, torch.Tensor) or not pixels.is_floating_point()
-            or pixels.ndim != 4 or pixels.shape[1:] != (patch.in_channels, *patch.kernel_size)
-        ):
-            raise ValueError("Kimi K2.5 expects prepared [patches, channels, height, width] pixels")
-        if not isinstance(grid, torch.Tensor) or grid.dtype not in (torch.int32, torch.int64):
-            raise ValueError("Kimi K2.5 expects an integer [media, 3] grid")
-        grids = list(_vision_grid(grid, 1, patch.weight.device, patch_count=pixels.size(0)))
-        kh, kw = self.kernel
-        if any(t > self.max_frames or h % kh or w % kw for t, h, w, _ in grids):
-            raise ValueError("Kimi K2.5 grid exceeds the frame limit or has incomplete spatial merge blocks")
+        grids = moonvit_grids(pixels, grid, patch, self.kernel, self.max_frames, "Kimi K2.5")
         lengths = [t * h * w for t, h, w, _ in grids]
-        positions, tables = self._position_tables(grids, patch.weight.device)
+        positions, phase = moonvit_position_tables(
+            self.position_embedding, grids, self.head_dim, self.theta, self.max_frames, "bicubic",
+        )
         tokens = patch(pixels.to(patch.weight)).flatten(1)
         tokens = tokens + positions.to(tokens)
+        phase = phase.repeat(1, 2).unsqueeze(1)
+        tables = phase.cos().to(tokens), phase.sin().to(tokens)
         for layer in self.layers:
             tokens = layer(tokens, tables, lengths)
-        merged = [
-            patch_windows(chunk.reshape(t, h * w, -1).mean(0), (h, w), self.kernel)
-            for chunk, (t, h, w, _) in zip(self.final_norm(tokens).split(lengths), grids, strict=True)
-        ]
-        return torch.cat(merged), tuple(block.size(0) for block in merged)
+        return moonvit_merge(self.final_norm(tokens), grids, lengths, self.kernel)
 
 
 @dataclass(frozen=True)
@@ -198,7 +166,7 @@ class StandaloneKimiK25(_ImageTokenDecoder):
             raise ValueError("Convert Kimi K2.5 publisher INT4 before loading the standalone model")
         self.config = dict(config)
         self.tied_weights = config.get("tie_word_embeddings", True)
-        vocab = text["vocab_size"]
+        vocab = text["vocab"]
         self.image_token_id = config.get("image_token_id", config.get("media_placeholder_token_id", 163605))
         self.video_token_id = config.get("video_token_id", 163840)
         if (

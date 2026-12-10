@@ -17,13 +17,14 @@
 """RoBERTa configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="FacebookAI/roberta-base")
 @strict
-class RobertaConfig(PreTrainedConfig):
+class RobertaConfig(ModelingConfig):
     r"""
     Examples:
 

@@ -10,7 +10,7 @@ from transformers.generation import GenerationMixin, LogitsProcessorList
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import ModelOutput
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
@@ -18,6 +18,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.molmo3_vision import PatchPositions, vision_blocks
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import eager_attention_forward
 from ..native.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3RMSNorm, Qwen3RotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipMLP
@@ -35,7 +36,7 @@ from .grounding import (
 )
 
 
-class Molmo3PreTrainedModel(PreTrainedModel):
+class Molmo3PreTrainedModel(TypedPreTrainedModel):
     # This port provides its own renames and fused projection conversions.
     # Native Transformers rules would rename the same weights a second time.
     base_model_prefix = "model"
@@ -59,8 +60,8 @@ class Molmo3TextModel(Molmo3PreTrainedModel):
         super().__init__(config)
         if config.qk_norm_type != "qwen3":
             raise ValueError("The released Molmo3 decoder uses per-head Q/K normalization")
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.layers = nn.ModuleList(Qwen3DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
+        self.layers = nn.ModuleList(Qwen3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = Qwen3RotaryEmbedding(config)
         self.norm = Qwen3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
@@ -140,7 +141,7 @@ class Molmo3VisionModel(Molmo3PreTrainedModel):
         super().__init__(config)
         self.positional_embedding = nn.Parameter(torch.zeros(config.num_position_embeddings, config.hidden_size))
         self.patch_embedding = nn.Linear(config.patch_size**2 * config.num_channels, config.hidden_size)
-        self.layers = nn.ModuleList(MolmoVisionBlock(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(MolmoVisionBlock(config) for _ in range(config.layers_hidden))
         self.post_init()
 
     @merge_with_config_defaults
@@ -314,7 +315,7 @@ class Molmo3ForConditionalGeneration(Molmo3PreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Molmo3Model(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     @classmethod
@@ -342,7 +343,7 @@ class Molmo3ForConditionalGeneration(Molmo3PreTrainedModel, GenerationMixin):
             **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits, labels, self.config.text_config.vocab_size)
+        loss = None if labels is None else self.loss_function(logits, labels, self.config.text_config.vocab)
         return MolmoGenerationOutput(
             loss=loss, logits=logits, cache=result.cache, attentions=result.attentions, hidden_states=result.hidden_states,
             image_outputs=result.image_outputs, grounding_queries=result.grounding_queries, grounding_ids=result.grounding_ids,

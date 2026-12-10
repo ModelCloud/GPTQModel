@@ -157,7 +157,7 @@ class _OmniAsrEncoder(nn.Module):
         self.geometry = _conv_geometry(config)
         self.subsampling = _Subsampling(config, self.geometry)
         self.encode_positions = _ConvPositions(config)
-        self.layers = nn.ModuleList(_EncoderLayer(config) for _ in range(config["num_hidden_layers"]))
+        self.layers = nn.ModuleList(_EncoderLayer(config) for _ in range(config["layers_hidden"]))
         self.layer_norm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
 
     def forward(self, input_values, padding_mask):
@@ -193,24 +193,24 @@ class StandaloneOmniAsr(_AudioTokenDecoder):
         self.config = config.copy()
         audio = {
             "model_type": "omniasr_audio", "conv_dim": (512,) * 7, "conv_bias": True, "hidden_size": 1024,
-            "hidden_act": "gelu", "intermediate_size": 4096, "num_attention_heads": 16, "num_hidden_layers": 24,
+            "hidden_act": "gelu", "intermediate_size": 4096, "num_attention_heads": 16, "layers_hidden": 24,
             "num_conv_pos_embeddings": 128, "num_conv_pos_embedding_groups": 16, "layer_norm_eps": 1e-5,
             **(config.get("audio_config") or {}),
         }
         text = {
-            "model_type": "llama", "vocab_size": 11984, "hidden_size": 4096, "intermediate_size": 2816,
-            "num_hidden_layers": 12, "num_attention_heads": 8, "max_position_embeddings": 8192,
+            "model_type": "llama", "vocab": 11984, "hidden_size": 4096, "intermediate_size": 2816,
+            "layers_hidden": 12, "num_attention_heads": 8, "max_position_embeddings": 8192,
             **(config.get("text_config") or {}),
         }
         if audio["model_type"] != "omniasr_audio" or text["model_type"] != "llama":
             raise ValueError("OmniASR requires its waveform encoder and a Llama text decoder")
-        for key in ("hidden_size", "intermediate_size", "num_attention_heads", "num_hidden_layers",
+        for key in ("hidden_size", "intermediate_size", "num_attention_heads", "layers_hidden",
                     "num_conv_pos_embeddings", "num_conv_pos_embedding_groups"):
             _positive_int(audio[key], "audio " + key)
         _positive_float(audio["layer_norm_eps"], "audio layer_norm_eps")
         if type(audio["conv_bias"]) is not bool:
             raise ValueError("OmniASR conv_bias must be a boolean")
-        vocab = _positive_int(text["vocab_size"], "text vocab_size")
+        vocab = _positive_int(text["vocab"], "text vocab_size")
         self.audio_token_id = config.get("audio_token_id", 10289)
         if type(self.audio_token_id) is not int or not 0 <= self.audio_token_id < vocab:
             raise ValueError("OmniASR audio_token_id must identify a token in the text vocabulary")

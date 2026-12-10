@@ -5,10 +5,10 @@
 # Modified by ModelCloud.ai, 2026: Transformers 5 config and explicit validation.
 """Brumby config adapted from the Manifest AI release (manifestai/Brumby-14B-Base@8f162fef)."""
 
-from transformers.configuration_utils import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class BrumbyConfig(PreTrainedConfig):
+class BrumbyConfig(ModelingConfig):
     model_type = "brumby"
     keys_to_ignore_at_inference = ["cache"]
 

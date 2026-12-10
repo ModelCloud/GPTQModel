@@ -151,7 +151,7 @@ class Lfm3VlVisionModel(Lfm3VlPreTrainedModel):
         )
         self.rotary_emb = AxialRotaryEmbedding(c.hidden_size // c.num_attention_heads, c.rope_parameters["rope_theta"])
         self.embedding_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
-        self.layers = nn.ModuleList(Lfm3VlVisionLayer(c, i) for i in range(c.num_hidden_layers))
+        self.layers = nn.ModuleList(Lfm3VlVisionLayer(c, i) for i in range(c.layers_hidden))
         self.post_init()
 
     @capture_outputs
@@ -297,7 +297,7 @@ class Lfm3VlForConditionalGeneration(Lfm3VlPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.model_class(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_image_features(self, pixel_values, image_grid_thw=None, **kwargs):
@@ -345,7 +345,7 @@ class Lfm3VlForConditionalGeneration(Lfm3VlPreTrainedModel, GenerationMixin):
         if cap:
             logits = (logits * self.config.text_config.output_multiplier / cap).tanh() * cap
         loss = (
-            self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs)
+            self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs)
             if labels is not None
             else None
         )

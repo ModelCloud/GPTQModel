@@ -39,7 +39,6 @@ from torch import nn
 from torch.nn.init import trunc_normal_
 from torch.nn.utils.parametrizations import weight_norm
 from tqdm import tqdm
-from transformers import PreTrainedModel
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation.logits_process import TopKLogitsWarper, TopPLogitsWarper
 from transformers.integrations import is_deepspeed_zero3_enabled
@@ -50,6 +49,7 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.qwen3.modeling_qwen3 import Qwen3PreTrainedModel
 from ..native.whisper.configuration_whisper import WhisperConfig
@@ -966,7 +966,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
                     device=self.tts.device,
                 ),
             )
-            for _ in range(self.tts.config.num_hidden_layers)
+            for _ in range(self.tts.config.layers_hidden)
         ]
 
         audio_input_ids = torch.zeros(
@@ -3821,7 +3821,7 @@ class MiniCPMWhisperEncoder(WhisperEncoder):
     def __init__(self, config: WhisperConfig):
         super().__init__(config)
         self.layers = nn.ModuleList(
-            [MiniCPMWhisperEncoderLayer(config, layer_idx=i) for i in range(config.encoder_layers)]
+            [MiniCPMWhisperEncoderLayer(config, layer_idx=i) for i in range(config.layers_hidden)]
         )
 
     @merge_with_config_defaults
@@ -4073,7 +4073,7 @@ def make_streaming_chunk_mask_inference(
     return causal_mask
 
 
-class MiniCPMTTS(PreTrainedModel):
+class MiniCPMTTS(TypedPreTrainedModel):
     config_class = MiniCPMTTSConfig
 
     def __init__(self, config: MiniCPMTTSConfig, audio_tokenizer: None):
@@ -4125,7 +4125,7 @@ class MiniCPMTTS(PreTrainedModel):
                 hidden_size=config.hidden_size,
                 intermediate_size=config.intermediate_size,
                 num_attention_heads=config.num_attention_heads,
-                num_hidden_layers=config.num_hidden_layers,
+                layers_hidden=config.layers_hidden,
                 num_key_value_heads=config.num_key_value_heads,
                 max_position_embeddings=config.max_position_embeddings,
                 attn_implementation=config.attn_implementation,

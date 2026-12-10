@@ -172,9 +172,9 @@ class DeepseekV2Model(_NativeCheckpointLayout, NativeDeepseekV2Model):
     def __init__(self, config):
         DeepseekV2PreTrainedModel.__init__(self, config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList(DeepseekV2DecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.vocab_size = config.vocab
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.layers = nn.ModuleList(DeepseekV2DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = DeepseekV2RotaryEmbedding(config=config)
         self.gradient_checkpointing = False
@@ -186,7 +186,7 @@ class DeepseekV2Model(_NativeCheckpointLayout, NativeDeepseekV2Model):
         self, input_ids=None, attention_mask=None, position_ids=None,
         cache=None, inputs_embeds=None, use_cache=None, **kwargs,
     ):
-        with _cache_transaction(cache, self.config.num_hidden_layers):
+        with _cache_transaction(cache, self.config.layers_hidden):
             return super().forward(
                 input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
                 cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
@@ -199,8 +199,8 @@ class DeepseekV2ForCausalLM(_NativeCheckpointLayout, NativeDeepseekV2ForCausalLM
     def __init__(self, config):
         DeepseekV2PreTrainedModel.__init__(self, config)
         self.model = DeepseekV2Model(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     @wraps(NativeDeepseekV2ForCausalLM.forward)
@@ -210,7 +210,7 @@ class DeepseekV2ForCausalLM(_NativeCheckpointLayout, NativeDeepseekV2ForCausalLM
         cache=None, inputs_embeds=None, labels=None, use_cache=None,
         logits_to_keep=0, **kwargs,
     ):
-        with _cache_transaction(cache, self.config.num_hidden_layers):
+        with _cache_transaction(cache, self.config.layers_hidden):
             return super().forward(
                 input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
                 cache=cache, inputs_embeds=inputs_embeds,

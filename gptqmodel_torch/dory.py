@@ -161,8 +161,8 @@ class StandaloneDory(_StandaloneDecoder):
 
     def __init__(self, config):
         settings = {
-            "vocab_size": 131072, "hidden_size": 2560, "intermediate_size": 7168,
-            "num_hidden_layers": 36, "num_attention_heads": 16, "num_key_value_heads": 4,
+            "vocab": 131072, "hidden_size": 2560, "intermediate_size": 7168,
+            "layers_hidden": 36, "num_attention_heads": 16, "num_key_value_heads": 4,
             "head_dim": 256, "hidden_act": "silu", "sliding_window": 1024, "mlp_bias": False,
             "n_input_layers": 8, "n_output_layers": 8, "n_recurrent_loops": 2,
             "recurrent_kv_cache_mode": "per_loop", "ngpt_alpha_init": 0.05, "initializer_range": 0.0177,
@@ -172,7 +172,7 @@ class StandaloneDory(_StandaloneDecoder):
             },
             **config,
         }
-        layers = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+        layers = _positive_int(settings["layers_hidden"], "layers_hidden")
         leading, trailing = settings["n_input_layers"], settings["n_output_layers"]
         recurrent = settings.get("n_recurrent_layers")
         if recurrent is None:
@@ -191,11 +191,11 @@ class StandaloneDory(_StandaloneDecoder):
         _positive_float(settings["initializer_range"], "initializer_range")
         _positive_float(settings["ngpt_alpha_init"], "ngpt_alpha_init")
         settings.update(
-            layer_types=types, num_hidden_layers=layers, n_input_layers=leading,
+            layer_types=types, layers_hidden=layers, n_input_layers=leading,
             n_recurrent_layers=recurrent, n_output_layers=trailing,
         )
         super().__init__(settings)
-        self.lm_head.register_parameter("logit_scale", nn.Parameter(torch.empty(settings["vocab_size"])))
+        self.lm_head.register_parameter("logit_scale", nn.Parameter(torch.empty(settings["vocab"])))
         self.layer_visits = tuple(dory_layer_visits(leading, recurrent, layers, loops, mode == "per_loop"))
         self.layer_windows = tuple(self.layer_windows[index] for index, _, write in self.layer_visits if write)
 
@@ -220,7 +220,7 @@ class StandaloneDory(_StandaloneDecoder):
         return logits.float() * (self.lm_head.logit_scale.float() / self.config["initializer_range"])
 
     def normalize_checkpoint_index(self, index):
-        aliases = {value: key for key, value in dory_release_names(self.config["num_hidden_layers"]).items()}
+        aliases = {value: key for key, value in dory_release_names(self.config["layers_hidden"]).items()}
 
         def canonical(name):
             if name in aliases:

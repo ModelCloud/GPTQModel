@@ -198,7 +198,7 @@ class ZambaModel(ZambaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
+        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList()
         hybrid = []
         for i, kind in enumerate(config.layers_block_type):

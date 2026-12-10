@@ -16,7 +16,7 @@ def neox_config(config, family, architecture):
         [architecture],
     ):
         raise ValueError(f"Expected a {architecture} checkpoint")
-    for name in ("hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads", "vocab_size"):
+    for name in ("hidden_size", "intermediate_size", "layers_hidden", "num_attention_heads", "vocab"):
         _positive_int(config.get(name), name)
     for name in ("use_parallel_residual", "attention_bias", "tie_word_embeddings"):
         if name in config and type(config[name]) is not bool:
@@ -54,7 +54,7 @@ def phi_config(config, family, architecture, defaults, activations):
     config = {"qk_layernorm": False, "use_parallel_residual": True, "layer_norm_eps": 1e-5, **defaults, **config, "attention_bias": True}
     if config.get("is_encoder_decoder") or config.get("add_cross_attention"):
         raise ValueError(f"{family} requires a decoder-only checkpoint")
-    for name in ("hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads", "vocab_size"):
+    for name in ("hidden_size", "intermediate_size", "layers_hidden", "num_attention_heads", "vocab"):
         _positive_int(config[name], name)
     for name in ("qk_layernorm", "tie_word_embeddings"):
         if name in config and type(config[name]) is not bool:
@@ -82,7 +82,7 @@ def neox_japanese_config(config):
     width = _positive_int(config.get("hidden_size", 2560), "hidden_size")
     multiple = _positive_int(config.get("intermediate_multiple_size", 4), "intermediate_multiple_size")
     return {
-        "hidden_size": width, "num_hidden_layers": 32, "num_attention_heads": 32, "vocab_size": 32000,
+        "hidden_size": width, "layers_hidden": 32, "num_attention_heads": 32, "vocab": 32000,
         "tie_word_embeddings": True, "attention_bias": False, "rotary_pct": 1.0, **config,
         "intermediate_size": width * multiple, "use_parallel_residual": False,
     }

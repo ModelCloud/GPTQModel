@@ -51,7 +51,7 @@ class _PixtralVision(nn.Module):
         self.ln_pre = LlamaRMSNorm(config.hidden_size, 1e-5)
         self.rotary_emb = PixtralVisionRotaryEmbedding(config)
         self.transformer = nn.Module()
-        self.transformer.layers = nn.ModuleList(_PixtralBlock(config) for _ in range(config.num_hidden_layers))
+        self.transformer.layers = nn.ModuleList(_PixtralBlock(config) for _ in range(config.layers_hidden))
 
     def initialize_runtime_buffers(self, device):
         with torch.device(device):

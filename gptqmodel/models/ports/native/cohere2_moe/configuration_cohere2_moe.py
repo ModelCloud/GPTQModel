@@ -17,13 +17,14 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="CohereLabs/command-a-plus-05-2026")
 @strict
-class Cohere2MoeConfig(PreTrainedConfig):
+class Cohere2MoeConfig(ModelingConfig):
     r"""
     logit_scale (`float`, *optional*, defaults to 0.0625):
         The scaling factor for the output logits.

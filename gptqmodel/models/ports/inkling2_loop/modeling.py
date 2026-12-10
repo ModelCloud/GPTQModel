@@ -61,6 +61,7 @@ from gptqmodel_torch.inkling2_layers import (
     run_inkling2_layers,
 )
 
+from ..model_entry import TypedPreTrainedModel
 from .configuration import Inkling2LoopConfig, Inkling2LoopTextConfig
 from .conversion import build_checkpoint_mapping, dense_expert_conversions
 from .experts import Inkling2LoopExperts, build_experts
@@ -117,7 +118,7 @@ def get_relative_distance(
     return q_positions[:, None] - kv_positions[None, :]
 
 
-class Inkling2LoopPreTrainedModel(PreTrainedModel):
+class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = [
@@ -195,9 +196,9 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
     def __init__(self, config: Inkling2LoopTextConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_tokens = Inkling2LoopNormedEmbedding(
-            config.vocab_size, config.hidden_size, self.padding_idx, config.rms_norm_eps
+            config.vocab, config.hidden_size, self.padding_idx, config.rms_norm_eps
         )
         layer_classes = {
             (False, False): Inkling2LoopSlidingDecoderLayer,
@@ -206,7 +207,7 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
             (True, True): Inkling2LoopFullLoopDecoderLayer,
         }
         self.layers = nn.ModuleList()
-        for layer_idx in range(config.num_hidden_layers):
+        for layer_idx in range(config.layers_hidden):
             layer_class = layer_classes[
                 (config.is_loop_layer(layer_idx), not config.is_sliding_layer(layer_idx))
             ]
@@ -264,7 +265,7 @@ class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
         loop_end = self.config.loop_layer_index_end
         num_passes = self.config.loop_num_passes
 
-        if cache is not None and len(cache.layers) == self.config.num_hidden_layers:
+        if cache is not None and len(cache.layers) == self.config.layers_hidden:
             # every extra pass over the loop core needs its own cache layers
             extra = [
                 copy.deepcopy(layer)
@@ -319,7 +320,7 @@ class Inkling2LoopForCausalLM(Inkling2LoopPreTrainedModel, GenerationMixin):
     def __init__(self, config: Inkling2LoopTextConfig):
         super().__init__(config)
         self.model = Inkling2LoopTextModel(config)
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.lm_head_size, bias=False)
         self.logit_softcap = Inkling2LoopSoftcap(config.final_logit_softcapping)
         self.post_init()

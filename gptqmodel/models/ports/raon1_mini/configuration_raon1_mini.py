@@ -11,14 +11,14 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from transformers.configuration_utils import PretrainedConfig
+from ..configuration import ModelingConfig
 
 
 _RELEASED_RDA_LAYERS = [1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 18, 19, 21, 22, 23]
 _RELEASED_MLA_LAYERS = [4, 8, 12, 16, 20, 24, 25]
 
 
-class Raon1MiniConfig(PretrainedConfig):
+class Raon1MiniConfig(ModelingConfig):
     """Configuration of a raon-1-mini model.
 
     Layer indices inside ``rda_config`` (``rda_layers``: Raon Delta Attention, ``mla_layers``:

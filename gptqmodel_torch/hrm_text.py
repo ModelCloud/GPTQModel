@@ -15,14 +15,14 @@ from .nn import rms_norm
 
 def _settings(config):
     config = {
-        "vocab_size": 151808, "hidden_size": 1536, "intermediate_size": 4096,
-        "num_hidden_layers": 16, "num_attention_heads": 12, "head_dim": 128,
+        "vocab": 151808, "hidden_size": 1536, "intermediate_size": 4096,
+        "layers_hidden": 16, "num_attention_heads": 12, "head_dim": 128,
         "H_cycles": 2, "L_cycles": 3, "initializer_range": 0.02, "prefix_lm": True,
         **config,
     }
     high, low = (_positive_int(config[name], name) for name in ("H_cycles", "L_cycles"))
     physical = config.get("num_layers_per_stack")
-    declared = _positive_int(config["num_hidden_layers"], "num_hidden_layers")
+    declared = _positive_int(config["layers_hidden"], "layers_hidden")
     physical = declared if physical is None else _positive_int(physical, "num_layers_per_stack")
     invocations = physical * high * (low + 1)
     if declared not in (physical, invocations):
@@ -36,7 +36,7 @@ def _settings(config):
         scale = 1 / _positive_float(config["initializer_range"], "initializer_range")
     config["embedding_scale"] = _positive_float(scale, "embedding_scale")
     config["num_layers_per_stack"] = physical
-    config["num_hidden_layers"] = invocations
+    config["layers_hidden"] = invocations
     return config
 
 

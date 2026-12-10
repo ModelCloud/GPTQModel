@@ -40,8 +40,8 @@ def _legacy_text(config):
 def deepseek_ocr2_text_config(config, legacy):
     source = _legacy_text(config) if legacy else _subconfig(config.get("text_config"), "deepseek_ocr2_text")
     settings = {
-        "hidden_size": 1280, "vocab_size": 129280, "intermediate_size": 6848,
-        "num_attention_heads": 10, "num_hidden_layers": 12, "num_key_value_heads": 10,
+        "hidden_size": 1280, "vocab": 129280, "intermediate_size": 6848,
+        "num_attention_heads": 10, "layers_hidden": 12, "num_key_value_heads": 10,
         "rope_theta": 10000.0, "first_k_dense_replace": 1, "moe_intermediate_size": 896,
         "n_routed_experts": 64, "n_shared_experts": 2, "num_experts_per_tok": 6,
         "n_group": 1, "topk_group": 1, "topk_method": "greedy", "routed_scaling_factor": 1.0,
@@ -61,7 +61,7 @@ def deepseek_ocr2_text_config(config, legacy):
     _validate_groups(settings, v2=True)
     settings = expert_layer_config(settings)
     schedule = settings["mlp_layer_types"]
-    if len(schedule) != settings["num_hidden_layers"] or any(kind not in ("dense", "sparse") for kind in schedule):
+    if len(schedule) != settings["layers_hidden"] or any(kind not in ("dense", "sparse") for kind in schedule):
         raise ValueError("Invalid DeepSeek-OCR2 MLP layer schedule")
     return settings
 
@@ -70,7 +70,7 @@ def ocr_sam_config(config, model_type="got_ocr2_vision", family="GOT-OCR2"):
     if config is not None and not isinstance(config, dict):
         raise ValueError(f"Expected a {family} vision configuration")
     vision = {
-        "hidden_size": 768, "output_channels": 256, "num_hidden_layers": 12, "num_attention_heads": 12,
+        "hidden_size": 768, "output_channels": 256, "layers_hidden": 12, "num_attention_heads": 12,
         "num_channels": 3, "image_size": 1024, "patch_size": 16, "hidden_act": "gelu", "layer_norm_eps": 1e-6,
         "qkv_bias": True, "use_abs_pos": True, "use_rel_pos": True, "window_size": 14,
         "global_attn_indexes": (2, 5, 8, 11), "mlp_dim": 3072, **(config or {}),
@@ -78,7 +78,7 @@ def ocr_sam_config(config, model_type="got_ocr2_vision", family="GOT-OCR2"):
     if vision.get("model_type") not in (None, "", model_type):
         raise ValueError(f"Expected a {family} vision configuration")
     for field in (
-        "hidden_size", "output_channels", "num_hidden_layers", "num_attention_heads", "num_channels",
+        "hidden_size", "output_channels", "layers_hidden", "num_attention_heads", "num_channels",
         "image_size", "patch_size", "mlp_dim",
     ):
         _positive_int(vision[field], f"vision_config.{field}")
@@ -107,7 +107,7 @@ def unlimited_ocr_text_config(config):
     window = _positive_int(window, "Unlimited-OCR sliding_window")
     schedule = text.pop("layer_types", None)
     options = deepseek_ocr2_text_config(dict(config, text_config=text), False)
-    depth = options["num_hidden_layers"]
+    depth = options["layers_hidden"]
     if schedule is None:
         schedule = ["reference_sliding_attention"] * depth
     if not isinstance(schedule, (list, tuple)) or len(schedule) != depth or any(
@@ -130,17 +130,17 @@ def unlimited_ocr_vision_configs(vision):
         clip_source = widths.get("clip-l-14-224", {})
         sam_options = {"image_size": vision.get("image_size", 1024), **{
             target: sam_source[source] for source, target in (
-                ("width", "hidden_size"), ("heads", "num_attention_heads"), ("layers", "num_hidden_layers"),
+                ("width", "hidden_size"), ("heads", "num_attention_heads"), ("layers", "layers_hidden"),
                 ("downsample_channels", "downsample_channels"), ("global_attn_indexes", "global_attn_indexes"),
             ) if source in sam_source
         }}
         clip_options = {target: clip_source[source] for source, target in (
-            ("width", "hidden_size"), ("heads", "num_attention_heads"), ("layers", "num_hidden_layers"),
+            ("width", "hidden_size"), ("heads", "num_attention_heads"), ("layers", "layers_hidden"),
             ("image_size", "image_size"), ("patch_size", "patch_size"),
         ) if source in clip_source}
     sam = ocr_sam_config(sam_options, "unlimited_ocr_sam_vision_model", "Unlimited-OCR")
     clip = {
-        "hidden_size": 1024, "intermediate_size": 4096, "num_hidden_layers": 24, "num_attention_heads": 16,
+        "hidden_size": 1024, "intermediate_size": 4096, "layers_hidden": 24, "num_attention_heads": 16,
         "image_size": 224, "patch_size": 14, "hidden_act": "quick_gelu", "layer_norm_eps": 1e-5,
         **(clip_options or {}),
     }

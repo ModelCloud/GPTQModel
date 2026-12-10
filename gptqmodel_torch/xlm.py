@@ -79,12 +79,12 @@ class StandaloneXlm(_StandaloneDecoder):
         ):
             raise ValueError("Standalone XLM requires XLMWithLMHeadModel with causal=true")
         config = {
-            "vocab_size": 30145, "emb_dim": 2048, "n_layers": 12, "n_heads": 16,
+            "vocab": 30145, "emb_dim": 2048, "layers_hidden": 12, "n_heads": 16,
             "n_langs": 1, "max_position_embeddings": 512, "layer_norm_eps": 1e-12,
             "gelu_activation": True, "use_lang_emb": True, "asm": False, "pad_token_id": 2,
             "mask_token_id": 0, "lang_id": 0, **config,
         }
-        for key in ("vocab_size", "emb_dim", "n_layers", "n_heads", "n_langs", "max_position_embeddings"):
+        for key in ("vocab", "emb_dim", "layers_hidden", "n_heads", "n_langs", "max_position_embeddings"):
             _positive_int(config[key], key)
         width, heads = config["emb_dim"], config["n_heads"]
         if width % heads:
@@ -93,7 +93,7 @@ class StandaloneXlm(_StandaloneDecoder):
         group = packed_group_size(config)
         self.config = config
         self.mask_id, self.pad_id = config["mask_token_id"], config["pad_token_id"]
-        vocab = config["vocab_size"]
+        vocab = config["vocab"]
         if any(type(token) is not int or not 0 <= token < vocab for token in (self.mask_id, self.pad_id)):
             raise ValueError("XLM mask_token_id and pad_token_id must be in the vocabulary")
         self.default_language = config["lang_id"]
@@ -101,7 +101,7 @@ class StandaloneXlm(_StandaloneDecoder):
             self._language(self.default_language)
         self.adaptive = config["asm"]
         self.tied_weights = not self.adaptive and config.get("tie_word_embeddings", config.get("share_inout_emb", True))
-        self.layer_windows = (None,) * config["n_layers"]
+        self.layer_windows = (None,) * config["layers_hidden"]
         self.transformer = transformer = nn.Module()
         self.pred_layer = nn.Module()
         transformer.embeddings = nn.Embedding(vocab, width, padding_idx=self.pad_id)
@@ -111,7 +111,7 @@ class StandaloneXlm(_StandaloneDecoder):
         transformer.layer_norm_emb = nn.LayerNorm(width, eps=epsilon)
         config_for_layers = dict(config, hidden_size=width, n_head=heads, n_inner=4 * width, scale_attn_weights=True)
         activation = F.gelu if config["gelu_activation"] else F.relu
-        transformer.layers = nn.ModuleList(_Layer(config_for_layers, i, group, activation) for i in range(config["n_layers"]))
+        transformer.layers = nn.ModuleList(_Layer(config_for_layers, i, group, activation) for i in range(config["layers_hidden"]))
         if self.adaptive:
             self.pred_layer.proj = nn.AdaptiveLogSoftmaxWithLoss(
                 width, vocab, config.get("asm_cutoffs"), div_value=config.get("asm_div_value", 4.0), head_bias=True,
@@ -232,6 +232,6 @@ class StandaloneXlm(_StandaloneDecoder):
             raise ValueError("Continuous dispatch requires evaluation mode")
         return ContinuousDispatch(
             self._generation_step, conditional=self, device=self.device, dtype=self.dtype, model_masks=True,
-            layer_count=len(self.layer_windows), vocab_size=self.config["vocab_size"], page_size=page_size,
+            layer_count=len(self.layer_windows), vocab_size=self.config["vocab"], page_size=page_size,
             max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
         )

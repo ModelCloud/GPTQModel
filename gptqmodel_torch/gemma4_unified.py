@@ -86,6 +86,7 @@ class StandaloneGemma4Unified(_ImageTokenDecoder):
         self.window = text.get("sliding_window", self.default_window)
         self.bidirectional = text.get("use_bidirectional_attention", self.default_bidirectional) == "vision"
         self.tied_weights = bool(config.get("tie_word_embeddings", True))
+        self.text_pad_token_id = text.get("pad_token_id") or 0
         text["tie_word_embeddings"] = self.tied_weights
         text["quantization_config"] = config.get("quantization_config")
         self.media_ids = (
@@ -142,8 +143,7 @@ class StandaloneGemma4Unified(_ImageTokenDecoder):
         input_features_mask=None,
         mm_token_type_ids=None,
     ):
-        masks = [input_ids == token for token in self.media_ids]
-        ids = input_ids.masked_fill(masks[0] | masks[1] | masks[2], 0)
+        ids, masks = self._text_tokens(input_ids)
         x = self.get_input_embeddings()(ids)
         media = (
             self.get_image_features(pixel_values, image_position_ids) if pixel_values is not None else None,
@@ -165,10 +165,22 @@ class StandaloneGemma4Unified(_ImageTokenDecoder):
             **self._token_inputs(ids),
         )
 
+    def _text_tokens(self, input_ids):
+        image, video, audio = (input_ids == token for token in self.media_ids)
+        ids = input_ids.masked_fill(image | video | audio, self.text_pad_token_id)
+        return ids, (image, video, audio)
+
     def _token_inputs(self, ids):
         return {}
 
     def continuous_dispatch(self, **kwargs):
         dispatcher = super().continuous_dispatch(**kwargs)
+        text_forward = dispatcher.forward
+
+        def forward_text(*, input_ids, **inputs):
+            ids, _ = self._text_tokens(input_ids)
+            return text_forward(input_ids=ids, **inputs)
+
+        dispatcher.forward = forward_text
         dispatcher.conditional = _Prefill(self)
         return dispatcher

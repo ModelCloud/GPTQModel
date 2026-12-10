@@ -38,8 +38,8 @@ class StandaloneCpmAnt(_StandaloneDecoder):
             "dim_ff": 10240,
             "dim_head": 128,
             "num_attention_heads": 32,
-            "num_hidden_layers": 48,
-            "vocab_size": 30720,
+            "layers_hidden": 48,
+            "vocab": 30720,
             "prompt_length": 32,
             "prompt_types": 32,
             "segment_types": 32,
@@ -52,8 +52,8 @@ class StandaloneCpmAnt(_StandaloneDecoder):
         }
         cfg = self.settings = SimpleNamespace(**self.config)
         for key in (
-            "hidden_size", "dim_ff", "dim_head", "num_attention_heads", "num_hidden_layers",
-            "vocab_size", "prompt_types", "segment_types", "position_bias_num_buckets", "position_bias_max_distance",
+            "hidden_size", "dim_ff", "dim_head", "num_attention_heads", "layers_hidden",
+            "vocab", "prompt_types", "segment_types", "position_bias_num_buckets", "position_bias_max_distance",
         ):
             _positive_int(self.config[key], key)
         _positive_float(cfg.eps, "eps")
@@ -66,11 +66,11 @@ class StandaloneCpmAnt(_StandaloneDecoder):
             or cfg.position_bias_max_distance <= cfg.position_bias_num_buckets // 4
         ):
             raise ValueError("Invalid CPM-Ant prompt, segment or position-bias dimensions")
-        self.layer_windows = (None,) * cfg.num_hidden_layers
+        self.layer_windows = (None,) * cfg.layers_hidden
         self.cpmant = nn.Module()
         linear = partial(packed_linear, self.config, group_size=packed_group_size(self.config))
         build_backbone(self.cpmant, cfg, partial(CpmAntLayer, linear=linear))
-        self.lm_head = None if sliced_head else nn.Linear(cfg.hidden_size, cfg.vocab_size, bias=False)
+        self.lm_head = None if sliced_head else nn.Linear(cfg.hidden_size, cfg.vocab, bias=False)
         self.packed_config = {**self.config, "tie_word_embeddings": sliced_head}
         self.eval()
 
@@ -95,7 +95,7 @@ class StandaloneCpmAnt(_StandaloneDecoder):
 
     def project_logits(self, hidden):
         if self.lm_head is None:
-            return F.linear(hidden, self.token_embedding.weight[:self.settings.vocab_size])
+            return F.linear(hidden, self.token_embedding.weight[:self.settings.vocab])
         return self.lm_head(hidden)
 
     def forward(self, input_ids, attention_mask=None, cache=None, use_cache=False, *, logits_to_keep=0):

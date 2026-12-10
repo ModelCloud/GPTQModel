@@ -103,9 +103,9 @@ def phimoe_config(config):
     config = {
         "hidden_size": 4096,
         "intermediate_size": 6400,
-        "num_hidden_layers": 32,
+        "layers_hidden": 32,
         "num_attention_heads": 32,
-        "vocab_size": 32064,
+        "vocab": 32064,
         **_SPARSEMIXER_DEFAULTS,
         **config,
     }
@@ -180,7 +180,7 @@ def grinmoe_config(config):
     window = config.get("sliding_window")
     if window is not None and (type(window) is not int or window < 0):
         raise ValueError("sliding_window must be a nonnegative integer")
-    count = _positive_int(config.get("num_hidden_layers"), "num_hidden_layers")
+    count = _positive_int(config.get("layers_hidden"), "layers_hidden")
     if config.get("layer_types") not in (None, ["full_attention"] * count):
         raise ValueError("GRIN-MoE requires a uniform attention schedule")
     # The published eager route counts preceding keys. The shared cache

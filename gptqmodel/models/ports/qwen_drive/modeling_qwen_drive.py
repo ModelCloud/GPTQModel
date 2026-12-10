@@ -7,13 +7,14 @@ The upstream wrapper instantiates exactly Qwen3.5 under ``vlm`` and delegates
 VQA to it. No planner weights are in the released root safetensors.
 """
 
-from transformers import GenerationMixin, PreTrainedModel
+from transformers import GenerationMixin
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration
 from .configuration_qwen_drive import QwenDriveConfig
 
 
-class QwenDriveForConditionalGeneration(PreTrainedModel, GenerationMixin):
+class QwenDriveForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     config_class = QwenDriveConfig
     base_model_prefix = "vlm"
     # The wrapper adds only the ``vlm`` prefix: mirror the native capabilities.

@@ -203,7 +203,7 @@ class StandaloneHYV4(StandaloneDeepseekV32):
             "swiglu_limit": 10.0, "hc_mult": 4, "hc_eps": 1e-6, "hc_magnitude": 2.0, "learnable_sink_init": 0.0,
             **config,
         }
-        count = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+        count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
         settings["indexer_types"] = _indexer_schedule(settings, count, "HY-V4")
         for key in ("hc_eps", "hc_magnitude", "swiglu_limit", "rms_norm_eps"):
             _positive_float(settings[key], key)

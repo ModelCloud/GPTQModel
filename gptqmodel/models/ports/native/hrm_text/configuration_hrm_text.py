@@ -22,10 +22,12 @@ from transformers.utils import auto_docstring
 from transformers.utils.generic import is_flash_attention_requested
 from transformers.utils.type_validators import interval
 
+from ...configuration import ModelingConfig
+
 
 @auto_docstring(checkpoint="sapientinc/HRM-Text-1B")
 @strict
-class HrmTextConfig(PreTrainedConfig):
+class HrmTextConfig(ModelingConfig):
     r"""
     H_cycles (`int`, *optional*, defaults to 2):
         Number of high-level cycles.

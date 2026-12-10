@@ -20,13 +20,13 @@ class StandaloneVoxtral(_AudioTokenDecoder):
             raise ValueError("Expected VoxtralForConditionalGeneration")
         self.config = config.copy()
         audio = {
-            "hidden_size": 1280, "intermediate_size": 5120, "num_attention_heads": 20, "num_hidden_layers": 32,
+            "hidden_size": 1280, "intermediate_size": 5120, "num_attention_heads": 20, "layers_hidden": 32,
             "num_mel_bins": 128, "max_source_positions": 1500, "activation_function": "gelu",
             "model_type": "voxtral_encoder", **(config.get("audio_config") or {}),
         }
         text = {
             "model_type": "llama", "hidden_size": 3072, "intermediate_size": 8192, "num_attention_heads": 32,
-            "num_key_value_heads": 8, "num_hidden_layers": 30, "head_dim": 128, "vocab_size": 131072,
+            "num_key_value_heads": 8, "layers_hidden": 30, "head_dim": 128, "vocab": 131072,
             "rms_norm_eps": 1e-5, "rope_theta": 100000000.0, **(config.get("text_config") or {}),
             "quantization_config": config.get("quantization_config"), "tie_word_embeddings": self.tied_weights,
         }
@@ -36,7 +36,7 @@ class StandaloneVoxtral(_AudioTokenDecoder):
             "d_model": _positive_int(audio.get("d_model", audio["hidden_size"]), "audio hidden_size"),
             "encoder_ffn_dim": _positive_int(audio.get("encoder_ffn_dim", audio["intermediate_size"]), "audio intermediate_size"),
             "encoder_attention_heads": _positive_int(audio.get("encoder_attention_heads", audio["num_attention_heads"]), "audio heads"),
-            "encoder_layers": _positive_int(audio.get("encoder_layers", audio["num_hidden_layers"]), "audio layers"),
+            "layers_hidden": _positive_int(audio["layers_hidden"], "audio layers"),
         }
         _positive_int(audio["num_mel_bins"], "audio num_mel_bins")
         frames = _positive_int(audio["max_source_positions"], "audio max_source_positions")
@@ -44,7 +44,7 @@ class StandaloneVoxtral(_AudioTokenDecoder):
         if feature_width % width or frames % (feature_width // width):
             raise ValueError("Voxtral projector groups must each cover whole encoder frames")
         self.audio_token_id = config.get("audio_token_id", 24)
-        if type(self.audio_token_id) is not int or not 0 <= self.audio_token_id < text["vocab_size"]:
+        if type(self.audio_token_id) is not int or not 0 <= self.audio_token_id < text["vocab"]:
             raise ValueError("Voxtral audio_token_id must identify a token in the text vocabulary")
         self.model = nn.Module()
         self.model.audio_tower = LogMelEncoder({**audio, **dimensions})

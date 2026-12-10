@@ -1,10 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
 import pytest
 import torch
 
 from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.calibration import calibration_plan
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from gptqmodel_torch.dispatch import _ExactPrefillIndex
 from tests.test_nemotron_labs_diffusion_local_port import Model, tiny_model
@@ -151,3 +154,27 @@ def test_nemotron_prefill_cache_matches_block_logits_across_cohorts(source, tmp_
     assert warm.cancel("cancelled")
     assert all(request == "late" for request, _, _ in _drain(warm, 1))
     compare([prompt], 4, hit=True)
+
+
+@pytest.mark.parametrize("mode", ["bidirectional", "autoregressive"])
+@torch.inference_mode()
+def test_nemotron_sequential_gptq_replays_checkpoint_attention(tmp_path, mode):
+    directory = tmp_path / "source"
+    oracle = tiny_model(hidden_size=32, intermediate_size=64, dlm_paradigm=mode)
+    oracle.save_pretrained(directory)
+    ids = torch.tensor([[4, 6, 8, 5, 10, 13, 9]])
+    packed = quantize_checkpoint(
+        directory, tmp_path / "calibrated", group_size=16, checkpoint_format="gptq_v2",
+        calibration_data=[ids, [[9, 13, 10, 5, 8, 6, 4]]], desc_act=True,
+    )
+    exported = json.loads((packed / "quantize_config.json").read_text())
+    assert exported["true_sequential"] and exported["desc_act"]
+    model = load_checkpoint(packed, device="cpu", dtype=torch.float32)
+    plan = calibration_plan(model.family)
+    hidden = model.encoder.embed_tokens(ids)
+    rotations = model.rotary_embeddings(torch.arange(ids.size(1))[None], hidden.dtype)
+    for layer in model.encoder.layers:
+        hidden = plan.replay(model, layer, hidden, rotations, None)
+    logits = model.diffusion_head(model.encoder.norm(hidden))
+    torch.testing.assert_close(logits, model(ids).logits, atol=0, rtol=0)
+    assert not torch.equal(logits, model(ids, diffusion_lm=not model.default_diffusion).logits)

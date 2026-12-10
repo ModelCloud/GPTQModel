@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from .dimensions import StandaloneConfigBoundary
 from .checkpoint_metadata import checkpoint_config
 from .llama import StandaloneQwen2, StandaloneQwen3, _AppendCache
 from .llava import StandaloneLlava, _ModalPrefill
@@ -27,7 +28,7 @@ class _MoonVision(MoonViT, nn.Module):
         if config.get("model_type", "moonvit") != "moonvit" or config.get("merge_kernel_size", [2, 2]) != [2, 2]:
             raise ValueError("LocateAnything requires a MoonViT tower with a 2 by 2 patch merge")
         defaults = {
-            "hidden_size": 1152, "num_attention_heads": 16, "num_hidden_layers": 27, "intermediate_size": 4304,
+            "hidden_size": 1152, "num_attention_heads": 16, "layers_hidden": 27, "intermediate_size": 4304,
             "patch_size": 14, "init_pos_emb_height": 64, "init_pos_emb_width": 64,
         }
         geometry = {key: _positive_int(config.get(key, value), key) for key, value in defaults.items()}
@@ -76,7 +77,7 @@ class _LocalizationCache:
         return self.prefix.preview(key[:, :, committed:], value[:, :, committed:], index)
 
 
-class StandaloneLocateAnything(nn.Module):
+class StandaloneLocateAnything(nn.Module, metaclass=StandaloneConfigBoundary):
     family = "locateanything"
     processor_options = frozenset({"pixel_values", "image_grid_hws", "visual_features"})
     tied_embedding_key = "language_model.model.embed_tokens.weight"
@@ -205,7 +206,7 @@ class StandaloneLocateAnything(nn.Module):
         limit = min(self.max_length, input_ids.size(1) + max_new_tokens)
         if max_length is not None:
             limit = min(limit, _positive_int(max_length, "max_length"))
-        vocab = self.language_model.config["vocab_size"]
+        vocab = self.language_model.config["vocab"]
         if any(not 0 <= token < vocab for token in self.token_ids.values()):
             raise ValueError("LocateAnything localization special tokens must fit the vocabulary")
         current = input_ids

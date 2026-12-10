@@ -6,16 +6,17 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers import GenerationMixin, PreTrainedConfig
+from transformers import GenerationMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 
 from gptqmodel_torch.reformer_layers import ReformerBackbone
 from gptqmodel_torch.reformer_layers import ReformerCache as ReformerCache
 
+from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 
 
-class ReformerConfig(PreTrainedConfig):
+class ReformerConfig(ModelingConfig):
     model_type = "reformer"
     vocab_size: int = 320
     hidden_size: int = 256
@@ -82,7 +83,7 @@ class ReformerModel(ReformerBackbone, NativePreTrainedModel):
 class ReformerHead(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.decoder = nn.Linear(2 * config.hidden_size, config.vocab_size)
+        self.decoder = nn.Linear(2 * config.hidden_size, config.vocab)
         self.bias = self.decoder.bias
 
     def forward(self, x):
@@ -114,5 +115,5 @@ class ReformerModelWithLMHead(NativePreTrainedModel, GenerationMixin):
                             cache=cache, use_cache=use_cache, **kwargs)
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(out.last_hidden_state[:, indices])
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size) if labels is not None else None
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab) if labels is not None else None
         return ReformerCausalLMOutput(logits=logits, loss=loss, cache=out.cache)

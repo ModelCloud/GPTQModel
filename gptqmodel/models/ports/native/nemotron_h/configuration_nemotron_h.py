@@ -18,8 +18,10 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig, remap_legacy_layer_types
+from transformers.configuration_utils import remap_legacy_layer_types
 from transformers.utils import auto_docstring, logging
+
+from ...configuration import ModelingConfig
 
 
 logger = logging.get_logger(__name__)
@@ -27,7 +29,7 @@ logger = logging.get_logger(__name__)
 
 @auto_docstring(checkpoint="nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16")
 @strict
-class NemotronHConfig(PreTrainedConfig):
+class NemotronHConfig(ModelingConfig):
     r"""
     layers_block_type (`list`, *optional*):
         Explicit list of layer types for each layer. Each element must be one of: "mlp", "linear_attention", "full_attention", or "moe".

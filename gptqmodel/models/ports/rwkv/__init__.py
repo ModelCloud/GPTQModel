@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from transformers import GenerationMixin, PreTrainedConfig
+from transformers import GenerationMixin
 from transformers.utils import ModelOutput
 
 from gptqmodel_torch.rwkv_blocks import ChannelMix as ChannelMix
@@ -14,10 +14,11 @@ from gptqmodel_torch.rwkv_blocks import RwkvBlock
 from gptqmodel_torch.rwkv_blocks import TimeMix as TimeMix
 from gptqmodel_torch.rwkv_blocks import shifted as shifted
 
+from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 
 
-class RwkvConfig(PreTrainedConfig):
+class RwkvConfig(ModelingConfig):
     model_type = "rwkv"
     vocab_size: int = 50277
     hidden_size: int = 4096
@@ -62,8 +63,8 @@ class RwkvModel(NativePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embeddings = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.blocks = nn.ModuleList(RwkvBlock(config, i) for i in range(config.num_hidden_layers))
+        self.embeddings = nn.Embedding(config.vocab, config.hidden_size)
+        self.blocks = nn.ModuleList(RwkvBlock(config, i) for i in range(config.layers_hidden))
         self.ln_out = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.post_init()
 
@@ -103,7 +104,7 @@ class RwkvForCausalLM(NativePreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.rwkv = RwkvModel(config)
-        self.head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_output_embeddings(self):
@@ -130,6 +131,6 @@ class RwkvForCausalLM(NativePreTrainedModel, GenerationMixin):
         out = self.rwkv(input_ids, inputs_embeds=inputs_embeds, state=state, use_cache=use_cache, **kwargs)
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.head(out.last_hidden_state[:, indices])
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab_size) if labels is not None else None
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab) if labels is not None else None
         output = RwkvCausalLMOutput(loss, logits, out.state, out.hidden_states, out.attentions)
         return output if return_dict is not False else output.to_tuple()

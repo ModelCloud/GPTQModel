@@ -36,7 +36,7 @@ def _vision_config(config, text_width):
     if not isinstance(config, dict) or config.get("model_type") not in (None, "hy_v4_vl", "hy_v4_vl_vision"):
         raise ValueError("Expected an HY-V4 Vision configuration")
     settings = {
-        "hidden_size": 1536, "intermediate_size": 6144, "num_hidden_layers": 40, "num_attention_heads": 16,
+        "hidden_size": 1536, "intermediate_size": 6144, "layers_hidden": 40, "num_attention_heads": 16,
         "num_channels": 3, "patch_size": 16, "max_image_size": 2048, "spatial_merge_size": 2,
         "interpolate_mode": "bilinear", "hidden_act": "gelu",
         "layer_norm_eps": config.get("rms_norm_eps", 1e-5), **config,
@@ -108,7 +108,7 @@ class StandaloneHYV4VL(_ImageTokenDecoder):
         self.video_token_id = config.get("video_token_id", 120124)
         if (
             self.image_token_id == self.video_token_id
-            or any(type(n) is not int or not 0 <= n < text["vocab_size"] for n in (
+            or any(type(n) is not int or not 0 <= n < text["vocab"] for n in (
                 self.image_token_id, self.video_token_id,
             ))
         ):

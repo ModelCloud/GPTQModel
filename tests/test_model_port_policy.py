@@ -468,3 +468,19 @@ def test_native_modeling_reads_normalized_config_fields():
             if name in {"config", "cfg", "c"} or name.endswith("_config"):
                 violations.append(f"{path.relative_to(PORTS)}:{call.lineno}")
     assert not violations, "\n".join(violations)
+
+
+def test_model_ports_use_canonical_layer_and_vocabulary_fields():
+    violations = []
+    for path in PORTS.rglob("modeling*.py"):
+        for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+            if not isinstance(node, ast.Attribute) or node.attr not in {
+                "num_hidden_layers", "n_layers", "n_layer", "num_layers", "vocab_size",
+                "layers_hidden_count", "layers_hiden_size",
+            }:
+                continue
+            owner = node.value
+            name = owner.id if isinstance(owner, ast.Name) else owner.attr if isinstance(owner, ast.Attribute) else ""
+            if name in {"config", "cfg", "c"} or name.endswith("_config"):
+                violations.append(f"{path.relative_to(PORTS)}:{node.lineno} {node.attr}")
+    assert not violations, "\n".join(violations)

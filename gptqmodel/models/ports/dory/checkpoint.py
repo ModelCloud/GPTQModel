@@ -7,7 +7,7 @@ from gptqmodel_torch.dory import dory_release_names
 
 
 def release_names(config):
-    return dory_release_names(config.num_hidden_layers)
+    return dory_release_names(config.layers_hidden)
 
 
 def weight_mapping(config):

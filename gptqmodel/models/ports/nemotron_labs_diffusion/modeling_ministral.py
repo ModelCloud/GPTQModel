@@ -15,10 +15,10 @@ from transformers.cache_utils import DynamicCache
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
-from transformers.modeling_utils import PreTrainedModel
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.output_capturing import capture_outputs
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.ministral3.modeling_ministral3 import Ministral3MLP, Ministral3RMSNorm
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
 
@@ -175,7 +175,7 @@ class Ministral3DecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class Ministral3PreTrainedModel(PreTrainedModel):
+class Ministral3PreTrainedModel(TypedPreTrainedModel):
     config_class = NemotronLabsDiffusionConfig
     base_model_prefix = "encoder"
     supports_gradient_checkpointing = True
@@ -204,8 +204,8 @@ class Ministral3PreTrainedModel(PreTrainedModel):
 class Ministral3Model(Ministral3PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens: nn.Module = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList([Ministral3DecoderLayer(config, i) for i in range(config.num_hidden_layers)])
+        self.embed_tokens: nn.Module = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.layers = nn.ModuleList([Ministral3DecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = Ministral3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Ministral3RotaryEmbedding(config)
         self.gradient_checkpointing = False

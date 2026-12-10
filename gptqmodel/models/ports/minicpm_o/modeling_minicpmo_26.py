@@ -1222,7 +1222,7 @@ class MiniCPMO26(MiniCPMO):
                     device=self.tts.device,
                 ),
             )
-            for _ in range(self.tts.config.num_hidden_layers)
+            for _ in range(self.tts.config.layers_hidden)
         )
 
         audio_input_ids = torch.zeros(1, condition_length, self.tts.num_vq, dtype=torch.long, device=self.tts.device)
@@ -1395,7 +1395,7 @@ class MiniCPMO26(MiniCPMO):
                     device=self.tts.device,
                 ),
             )
-            for _ in range(self.tts.config.num_hidden_layers)
+            for _ in range(self.tts.config.layers_hidden)
         )
         audio_input_ids = torch.zeros(1, condition_length, self.tts.num_vq, dtype=torch.long, device=self.tts.device)
 

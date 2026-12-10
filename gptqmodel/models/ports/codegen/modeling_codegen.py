@@ -68,10 +68,10 @@ class CodeGen2Model(NativeCodeGenModel):
     def __init__(self, config):
         NativeCodeGenPreTrainedModel.__init__(self, config)
         self.embed_dim = config.n_embd
-        self.vocab_size = config.vocab_size
-        self.wte = nn.Embedding(config.vocab_size, self.embed_dim)
+        self.vocab_size = config.vocab
+        self.wte = nn.Embedding(config.vocab, self.embed_dim)
         self.drop = nn.Dropout(config.embd_pdrop)
-        self.h = nn.ModuleList(CodeGen2Block(config, i) for i in range(config.n_layer))
+        self.h = nn.ModuleList(CodeGen2Block(config, i) for i in range(config.layers_hidden))
         self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
         self.rotary_emb = CodeGenRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -90,7 +90,7 @@ class CodeGenForCausalLM(NativeCodeGenForCausalLM):
         NativeCodeGenPreTrainedModel.__init__(self, config)
         model_class = CodeGen2Model if config.qkv_partitions == 8 else NativeCodeGenModel
         self.transformer = model_class(config)
-        self.lm_head = nn.Linear(config.n_embd, config.vocab_size)
+        self.lm_head = nn.Linear(config.n_embd, config.vocab)
         self.post_init()
 
     def _reset_rotary_positions(self):

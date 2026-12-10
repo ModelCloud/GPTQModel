@@ -190,7 +190,7 @@ class AudioTowerLayers:
     def build_audio(self, config):
         self.subsample_conv_projection = Gemma4AudioSubSampleConvProjection(config)
         self.rel_pos_enc = Gemma4AudioRelPositionalEncoding(config)
-        self.layers = nn.ModuleList(Gemma4AudioLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Gemma4AudioLayer(config, i) for i in range(config.layers_hidden))
         self.output_proj = nn.Linear(config.hidden_size, config.output_proj_dims)
 
     def encode_audio(self, input_features, attention_mask=None, **kwargs):
@@ -339,7 +339,7 @@ class Gemma4VisionEncoder(nn.Module):
         super().__init__()
         self.config = config
         self.rotary_emb = Gemma4VisionRotaryEmbedding(config)
-        self.layers = nn.ModuleList(Gemma4VisionEncoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Gemma4VisionEncoderLayer(config, i) for i in range(config.layers_hidden))
 
     def forward(self, x, position_ids, valid, **kwargs):
         mask_factory = kwargs.pop("vision_mask_factory", None)

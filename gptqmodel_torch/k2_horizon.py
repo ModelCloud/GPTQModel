@@ -153,7 +153,7 @@ class StandaloneK2Horizon(_StandaloneDecoder):
             "router_score_func": "softmax", "router_scaling_factor": 1.0, "norm_topk_prob": False,
             "tie_word_embeddings": False, "use_sliding_window": False, **config,
         }
-        layers = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+        layers = _positive_int(settings["layers_hidden"], "layers_hidden")
         width = _positive_int(settings["hidden_size"], "hidden_size")
         norm_groups = _positive_int(settings["layernorm_num_groups"], "layernorm_num_groups")
         head_dim = _positive_int(settings["head_dim"], "head_dim")

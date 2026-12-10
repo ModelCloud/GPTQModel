@@ -15,15 +15,15 @@
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..liquid_config import LiquidDecoderConfig
 
 
 @auto_docstring(checkpoint="LiquidAI/LFM3-1.7B")
 @strict
-class Lfm3Config(LiquidDecoderConfig, PreTrainedConfig):
+class Lfm3Config(LiquidDecoderConfig, ModelingConfig):
     r"""
     conv_bias (`bool`, *optional*, defaults to `False`):
         Whether to use bias in the conv layers.

@@ -3,13 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pinned Ovis2.6 configuration; decoder families are package-selected."""
 
-from transformers import PretrainedConfig
 
+from ..configuration import ModelingConfig
 from ..native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from ..native.qwen3_next.configuration_qwen3_next import Qwen3NextConfig
 
 
-class Siglip2NavitConfig(PretrainedConfig):
+class Siglip2NavitConfig(ModelingConfig):
     model_type = "siglip2_navit"
 
     def __init__(
@@ -62,7 +62,7 @@ class Siglip2NavitConfig(PretrainedConfig):
             raise ValueError("Invalid Ovis2.6 vision geometry")
 
 
-class Ovis2_6_Moe_Config(PretrainedConfig):
+class Ovis2_6_Moe_Config(ModelingConfig):
     model_type = "ovis2_6_moe"
     sub_configs = {"llm_config": Qwen3MoeConfig, "vit_config": Siglip2NavitConfig}
     decoder_config_class = Qwen3MoeConfig

@@ -232,7 +232,7 @@ class Gemma4TextModel(Gemma4UnifiedTextModel, Gemma4PreTrainedModel):
         super().__init__(config)
         size = self.hidden_size_per_layer_input = config.hidden_size_per_layer_input
         if size:
-            width = config.num_hidden_layers * size
+            width = config.layers_hidden * size
             self.embed_tokens_per_layer = Gemma3TextScaledWordEmbedding(
                 config.vocab_size_per_layer_input, width, config.pad_token_id, math.sqrt(size)
             )

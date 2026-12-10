@@ -18,6 +18,7 @@ from .blt_ops import (
     patch_membership,
     positions,
 )
+from .dimensions import StandaloneConfigBoundary
 from .dispatch import ContinuousDispatch
 from .llama import _Attention, _Layer, _RMSNorm, _rotary
 from .model_config import _positive_int, _rope_config, packed_group_size
@@ -26,16 +27,16 @@ from .outputs import DecoderOutput
 
 
 _PATCHER = {
-    "hidden_size": 768, "num_hidden_layers": 14, "num_attention_heads": 12, "intermediate_size": 2048,
+    "hidden_size": 768, "layers_hidden": 14, "num_attention_heads": 12, "intermediate_size": 2048,
     "max_position_embeddings": 8192, "rope_theta": 10000.0, "sliding_window": 512,
 }
 _LOCAL = {
-    "hidden_size": 1024, "num_hidden_layers": 1, "num_attention_heads": 16, "intermediate_size": 2730,
+    "hidden_size": 1024, "layers_hidden": 1, "num_attention_heads": 16, "intermediate_size": 2730,
     "max_position_embeddings": 24576, "hidden_size_global": 2048, "cross_attn_k": 2, "cross_attn_all_layers": False,
 }
-_DECODER = _LOCAL | {"num_hidden_layers": 9, "intermediate_size": 2816, "cross_attn_all_layers": True}
+_DECODER = _LOCAL | {"layers_hidden": 9, "intermediate_size": 2816, "cross_attn_all_layers": True}
 _GLOBAL = {
-    "hidden_size": 2048, "num_hidden_layers": 25, "num_attention_heads": 16, "intermediate_size": 5632,
+    "hidden_size": 2048, "layers_hidden": 25, "num_attention_heads": 16, "intermediate_size": 5632,
     "max_position_embeddings": 4096,
 }
 
@@ -44,7 +45,7 @@ def _component(config, name, defaults):
     given = config.get(name) or {}
     part = {"rope_theta": 500000.0, **defaults, **given, "model_type": "blt"}
     part["rms_norm_eps"] = given.get("norm_eps", given.get("rms_norm_eps", 1e-5))
-    part["vocab_size"] = given.get("vocab_size", config.get("vocab_size", 260))
+    part["vocab"] = given.get("vocab", config.get("vocab", 260))
     if part.get("hidden_act", "silu") != "silu":
         raise ValueError("BLT requires a SiLU feed-forward projection")
     return part
@@ -74,7 +75,7 @@ class _Blocks(nn.Module):
         self.rope = _rope_config(config)
         self.layers = nn.ModuleList(
             _Layer(config, i, self.heads, self.kv_heads, self.head_dim, group, attention_class=_BltAttention)
-            for i in range(_positive_int(config["num_hidden_layers"], "BLT num_hidden_layers"))
+            for i in range(_positive_int(config["layers_hidden"], "BLT num_hidden_layers"))
         )
 
     def rotations(self, inputs, position_ids):
@@ -114,9 +115,9 @@ class _CrossAttention(nn.Module):
 class _Patcher(_Blocks):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config["vocab_size"], self.width)
+        self.embed_tokens = nn.Embedding(config["vocab"], self.width)
         self.norm = _RMSNorm(self.width, config["rms_norm_eps"])
-        self.lm_head = nn.Linear(self.width, config["vocab_size"], bias=False)
+        self.lm_head = nn.Linear(self.width, config["vocab"], bias=False)
         self.window = config["sliding_window"]
 
     def forward(self, ids, *, patch_size, threshold, max_patch_length):
@@ -147,7 +148,7 @@ class _LocalBlocks(_Blocks):
 class _LocalEncoder(_LocalBlocks):
     def __init__(self, config):
         super().__init__(config, config["hidden_size"])
-        self.embed_tokens = nn.Embedding(config["vocab_size"], self.width)
+        self.embed_tokens = nn.Embedding(config["vocab"], self.width)
 
     def forward(self, inputs, mask, position_ids, cross_mask, groups, count):
         rotations = self.rotations(inputs, position_ids)
@@ -248,7 +249,7 @@ class _BltModel(nn.Module):
         return self.local_decoder(inputs, patches, mask, position_ids, additive_mask(decoder_cross[:, None], inputs.dtype))
 
 
-class StandaloneBlt(nn.Module):
+class StandaloneBlt(nn.Module, metaclass=StandaloneConfigBoundary):
     family = "blt"
     tied_embedding_key = "model.local_encoder.embed_tokens.weight"
     tied_head_key = "lm_head.weight"
@@ -258,7 +259,7 @@ class StandaloneBlt(nn.Module):
         if config.get("model_type") != self.family or config.get("patching_mode", "entropy") != "entropy":
             raise ValueError("Expected a BLT checkpoint with entropy patches")
         self.config = dict(config)
-        self.vocab_size = _positive_int(config.get("vocab_size", 260), "BLT vocabulary")
+        self.vocab_size = _positive_int(config.get("vocab", 260), "BLT vocabulary")
         self.model = _BltModel(config, None if dense else packed_group_size(config))
         self.lm_head = nn.Linear(self.model.local_decoder.width, self.vocab_size, bias=False)
         self.tied_weights = bool(config.get("tie_word_embeddings", False))

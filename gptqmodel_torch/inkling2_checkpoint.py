@@ -99,7 +99,7 @@ def normalize_inkling2_index(index, arch, family, *, layers, composite):
     index = rename_checkpoint_keys(index, partial(release_key, composite=composite), family)
     refs = dict(index.refs)
     count, width, inner = arch.n_routed_experts, arch.hidden_size, arch.moe_intermediate_size
-    for layer in range(arch.num_hidden_layers):
+    for layer in range(arch.layers_hidden):
         prefix = f"{layers}.{layer}.mlp.experts"
         gate, down = refs.get(prefix + ".gate_up_weight"), refs.get(prefix + ".down_weight")
         if gate is None and down is None:

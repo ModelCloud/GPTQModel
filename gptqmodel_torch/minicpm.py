@@ -34,7 +34,7 @@ class _MiniCPMLayer(_GraniteLayer):
         self.mlp = mlp(SimpleNamespace(**config), linear=partial(packed_linear, config, group_size=group))
         self.input_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
         self.post_attention_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
-        self.residual_multiplier = config["scale_depth"] / math.sqrt(config["num_hidden_layers"])
+        self.residual_multiplier = config["scale_depth"] / math.sqrt(config["layers_hidden"])
 
 
 class _MiniCPMDecoder(_StandaloneDecoder):

@@ -101,7 +101,7 @@ class Ovis2VisionEncoderLayer(GradientCheckpointingLayer):
 class Ovis2VisionEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.layers = nn.ModuleList(Ovis2VisionEncoderLayer(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Ovis2VisionEncoderLayer(config) for _ in range(config.layers_hidden))
 
     def forward(self, inputs_embeds, attention_mask=None, **kwargs):
         for layer in self.layers:
@@ -132,7 +132,7 @@ class Ovis2VisionModel(Ovis2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = Ovis2VisionTransformer(config)
-        tokens = config.vocab_size - config.num_visual_indicator_tokens
+        tokens = config.vocab - config.num_visual_indicator_tokens
         self.head_linear = nn.Linear(config.hidden_size * config.hidden_stride**2, tokens, bias=False)
         self.head_norm = nn.LayerNorm(tokens)
         self.post_init()
@@ -183,7 +183,7 @@ class Ovis2Model(ImageTokenDecoder, Ovis2PreTrainedModel):
         self.vision_tower = Ovis2VisionModel(config.vision_config)
         self.language_model = AutoModel.from_config(config.text_config)
         self.visual_embeddings_table = Ovis2VisualEmbeddingTable(
-            config.vision_config.vocab_size, config.text_config.hidden_size
+            config.vision_config.vocab, config.text_config.hidden_size
         )
         self.post_init()
 

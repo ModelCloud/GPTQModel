@@ -32,7 +32,7 @@ from transformers.generation.utils import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -46,6 +46,7 @@ from gptqmodel_torch.llada_sampling import LLaDA2Generation, prepare_attention_m
 from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
+from ..model_entry import TypedPreTrainedModel
 from ..native.decoder_rotary import BatchedRotaryForward
 from .configuration_llada2_moe import LLaDA2MoeConfig
 
@@ -364,7 +365,7 @@ class LLaDA2MoeDecoderLayer(GradientCheckpointingLayer):
         return residual + hidden_states.to(residual.device)
 
 
-class LLaDA2MoePreTrainedModel(PreTrainedModel):
+class LLaDA2MoePreTrainedModel(TypedPreTrainedModel):
     config_class = LLaDA2MoeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -392,10 +393,10 @@ class LLaDA2MoeModel(LLaDA2MoePreTrainedModel):
         config.validate_local_architecture()
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
-        self.word_embeddings = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab_size = config.vocab
+        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
-            [LLaDA2MoeDecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
+            [LLaDA2MoeDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
         self.norm = LLaDA2MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = LLaDA2MoeRotaryEmbedding(config=config)
@@ -464,8 +465,8 @@ class LLaDA2MoeModelLM(LLaDA2MoePreTrainedModel, LLaDA2Generation, GenerationMix
             config.llada_version = llada_version
         super().__init__(config)
         self.model = LLaDA2MoeModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -512,7 +513,7 @@ class LLaDA2MoeModelLM(LLaDA2MoePreTrainedModel, LLaDA2Generation, GenerationMix
         loss = None
         if labels is not None:
             # Masked-diffusion objective: labels align with positions (no next-token shift).
-            loss = CrossEntropyLoss()(logits.view(-1, self.config.vocab_size), labels.view(-1).to(logits.device))
+            loss = CrossEntropyLoss()(logits.view(-1, self.config.vocab), labels.view(-1).to(logits.device))
         return MoeCausalLMOutputWithPast(
             loss=loss,
             logits=logits,

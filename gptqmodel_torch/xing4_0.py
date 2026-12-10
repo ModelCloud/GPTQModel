@@ -84,7 +84,7 @@ class StandaloneXing4(StandaloneDeepseekV3):
 
     def __init__(self, config):
         settings = {
-            "vocab_size": 131072, "hidden_size": 3584, "intermediate_size": 9216, "num_hidden_layers": 40,
+            "vocab": 131072, "hidden_size": 3584, "intermediate_size": 9216, "layers_hidden": 40,
             "num_attention_heads": 32, "q_lora_rank": 1536, "moe_intermediate_size": 1024,
             "n_routed_experts": 64, "n_group": 8, "topk_group": 4, "num_experts_per_tok": 4,
             "first_k_dense_replace": 2, "routed_scaling_factor": 2.0,
@@ -103,7 +103,7 @@ class StandaloneXing4(StandaloneDeepseekV3):
         if any(type(bound) not in (int, float) or not math.isfinite(bound) for bound in (lower, upper)) or lower > upper:
             raise ValueError("Invalid Xing4.0 residual mixing bounds")
         draft = settings.get("num_nextn_predict_layers", 0)
-        depth = _positive_int(settings["num_hidden_layers"], "num_hidden_layers")
+        depth = _positive_int(settings["layers_hidden"], "layers_hidden")
         dense = settings["first_k_dense_replace"]
         if type(draft) is not int or draft not in (0, 1):
             raise ValueError("Xing4.0 supports at most one stored draft block")

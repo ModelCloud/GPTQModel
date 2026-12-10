@@ -87,7 +87,7 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
         self.default_diffusion = config.get("dlm_paradigm", "bidirectional") != "autoregressive"
         self.block_size = _positive_int(config.get("block_size", 32), "block_size")
         self.mask_token_id = config.get("mask_token_id", 100)
-        if type(self.mask_token_id) is not int or not 0 <= self.mask_token_id < config.get("vocab_size", 131072):
+        if type(self.mask_token_id) is not int or not 0 <= self.mask_token_id < config.get("vocab", 131072):
             raise ValueError("Nemotron-Labs Diffusion requires a valid mask_token_id")
         rope = {
             "rope_type": "default", "rope_theta": config.get("rope_theta", 1_000_000.0),
@@ -118,7 +118,11 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
         return self.lm_head
 
     def _new_cache(self, batch, page_size):
-        return _History(batch, _positive_int(page_size, "page_size"), self.config["num_hidden_layers"])
+        return _History(batch, _positive_int(page_size, "page_size"), self.config["layers_hidden"])
+
+    @staticmethod
+    def _bidirectional_mask(values, key_length):
+        return torch.ones((1, 1, 1, key_length), device=values.device, dtype=torch.bool)
 
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None, cache=None, use_cache=False,
@@ -136,7 +140,7 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
         prefix = history.get_seq_length() if history is not None else 0
         width = values.size(1)
         if attention_mask is None and not causal:
-            attention_mask = torch.ones((1, 1, 1, prefix + width), device=values.device, dtype=torch.bool)
+            attention_mask = self._bidirectional_mask(values, prefix + width)
         elif attention_mask is not None:
             if attention_mask.ndim == 2 and not causal:
                 if attention_mask.shape != (values.size(0), prefix + width):

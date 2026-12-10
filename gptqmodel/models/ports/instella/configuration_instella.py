@@ -3,7 +3,7 @@
 # Clean-room implementation from cleanroom/instella/SPEC.md; see NOTICE.
 """Configuration for the Instella decoder-only causal LM."""
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
 _ROPE_ERROR = "Instella rope_scaling requires type linear/dynamic and factor > 1"
@@ -25,7 +25,7 @@ def _rope_parameters(scaling, rope_theta):
     return {"rope_type": kind, "rope_theta": rope_theta, "factor": factor}
 
 
-class InstellaConfig(PreTrainedConfig):
+class InstellaConfig(ModelingConfig):
     model_type = "instella"
     keys_to_ignore_at_inference = ["cache"]
 

@@ -18,12 +18,13 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ...configuration import ModelingConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 
 
 @auto_docstring(checkpoint="Qwen/Qwen4-Exp")
 @strict
-class Qwen4ExpTextConfig(PreTrainedConfig):
+class Qwen4ExpTextConfig(ModelingConfig):
     r"""
     linear_conv_kernel_dim (`int`, *optional*, defaults to 4):
         Kernel size of the convolution used in linear attention layers.
@@ -256,7 +257,7 @@ class Qwen4ExpTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen4-Exp")
 @strict
-class Qwen4ExpVisionConfig(AxialVisionConfig, PreTrainedConfig):
+class Qwen4ExpVisionConfig(AxialVisionConfig, ModelingConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 3584):
         The output hidden size of the vision model.
@@ -287,7 +288,7 @@ class Qwen4ExpVisionConfig(AxialVisionConfig, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen4-Exp")
 @strict
-class Qwen4ExpConfig(PreTrainedConfig):
+class Qwen4ExpConfig(ModelingConfig):
     r"""
     Example:
 

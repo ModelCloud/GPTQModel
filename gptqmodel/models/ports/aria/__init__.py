@@ -3,7 +3,6 @@
 
 import torch
 from torch import nn
-from transformers import PreTrainedConfig
 from transformers.modeling_outputs import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
 from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
@@ -11,6 +10,7 @@ from transformers.utils import can_return_tuple
 from gptqmodel_torch.activations import ACT2FN
 
 from ..aria_text import AriaTextConfig, AriaTextModel
+from ..configuration import ModelingConfig
 from ..native.llava.modeling_llava import LlavaForConditionalGeneration, LlavaModel, LlavaPreTrainedModel
 from ..native.smolvlm.configuration_smolvlm import SmolVLMVisionConfig
 from ..native.smolvlm.modeling_smolvlm import SmolVLMVisionTransformer
@@ -20,7 +20,7 @@ class AriaVisionConfig(SmolVLMVisionConfig):
     model_type = "idefics3_vision"
 
 
-class AriaConfig(PreTrainedConfig):
+class AriaConfig(ModelingConfig):
     model_type = "aria"
     sub_configs = {"vision_config": AriaVisionConfig, "text_config": AriaTextConfig}
     vision_config: dict | AriaVisionConfig | None = None
@@ -166,7 +166,7 @@ class AriaForConditionalGeneration(LlavaForConditionalGeneration):
     def __init__(self, config):
         LlavaPreTrainedModel.__init__(self, config)
         self.model = AriaModel(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_image_features(self, pixel_values, pixel_mask=None, vision_feature_layer=None, **kwargs):
@@ -205,7 +205,7 @@ class AriaForConditionalGeneration(LlavaForConditionalGeneration):
             None
             if labels is None
             else self.loss_function(
-                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab_size, **kwargs
+                logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs
             )
         )
         return MultimodalCausalLMOutputWithPast(

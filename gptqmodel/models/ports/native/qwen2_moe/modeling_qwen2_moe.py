@@ -158,9 +158,9 @@ class Qwen2MoeModel(Qwen2MoePreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab_size
+        self.vocab_size = config.vocab
         self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
-        self.layers = nn.ModuleList(Qwen2MoeDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(Qwen2MoeDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen2MoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen2MoeRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -205,8 +205,8 @@ class Qwen2MoeForCausalLM(RoutedCausalLMForward, Qwen2MoePreTrainedModel, Genera
         self.num_experts = config.num_experts
         self.num_experts_per_tok = config.num_experts_per_tok
         self.model = Qwen2MoeModel(config)
-        self.vocab_size = config.vocab_size
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.vocab_size = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
 

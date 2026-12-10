@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Configuration for the released PanGu-α checkpoint layout."""
 
-from transformers import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class GPTPanguConfig(PreTrainedConfig):
+class GPTPanguConfig(ModelingConfig):
     model_type = "gpt_pangu"
     keys_to_ignore_at_inference = ["cache"]
     attribute_map = {"num_hidden_layers": "num_layers", "num_attention_heads": "num_heads"}

@@ -5,10 +5,10 @@
 
 from copy import deepcopy
 
-from transformers.configuration_utils import PreTrainedConfig
+from ..configuration import ModelingConfig
 
 
-class KlearConfig(PreTrainedConfig):
+class KlearConfig(ModelingConfig):
     model_type = "Klear"
     keys_to_ignore_at_inference = ["cache"]
 

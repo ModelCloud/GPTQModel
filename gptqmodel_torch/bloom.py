@@ -121,7 +121,7 @@ class StandaloneBloom(_StandaloneDecoder):
             raise ValueError("Standalone BLOOM requires a decoder-only checkpoint")
         config = dict(config)
         config.setdefault("tie_word_embeddings", True)
-        for name in ("hidden_size", "n_layer", "n_head", "vocab_size"):
+        for name in ("hidden_size", "layers_hidden", "n_head", "vocab"):
             _positive_int(config.get(name), name)
         width = config["hidden_size"]
         if width % config["n_head"]:
@@ -133,12 +133,12 @@ class StandaloneBloom(_StandaloneDecoder):
         group = packed_group_size(config)
         self.config = config
         self.transformer = _Transformer()
-        self.transformer.word_embeddings = nn.Embedding(config["vocab_size"], width)
+        self.transformer.word_embeddings = nn.Embedding(config["vocab"], width)
         self.transformer.word_embeddings_layernorm = nn.LayerNorm(width, eps=eps)
-        self.transformer.h = nn.ModuleList(_Layer(config, i, group) for i in range(config["n_layer"]))
+        self.transformer.h = nn.ModuleList(_Layer(config, i, group) for i in range(config["layers_hidden"]))
         self.transformer.ln_f = nn.LayerNorm(width, eps=eps)
-        self.lm_head = nn.Linear(width, config["vocab_size"], bias=False)
-        self.layer_windows = (None,) * config["n_layer"]
+        self.lm_head = nn.Linear(width, config["vocab"], bias=False)
+        self.layer_windows = (None,) * config["layers_hidden"]
         self.window = None
         self.mixed_windows = False
         self.tie_weights()

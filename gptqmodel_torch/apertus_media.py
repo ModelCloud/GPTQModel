@@ -62,7 +62,7 @@ class StandaloneApertus1p5(_ImageTokenDecoder):
             **text, "model_type": "apertus1p5_text", "tie_word_embeddings": self.tied_weights,
             "quantization_config": config.get("quantization_config"),
         }, StandaloneApertus1p5Text)
-        vocab = self.calibration_decoder.config["vocab_size"]
+        vocab = self.calibration_decoder.config["vocab"]
         self.image_id, self.audio_id = config.get("image_token_id", 131079), config.get("audio_token_id", 131085)
         self.image_offset = config.get("image_token_offset", 131272)
         self.audio_offset = config.get("audio_token_offset", 262344)

@@ -126,8 +126,8 @@ class StandaloneDbrxConverted(_StandaloneDecoder):
         ffn = {"ffn_hidden_size": 3584, "moe_num_experts": 4, "moe_top_k": 1, **(config.get("ffn_config") or {})}
         width = _positive_int(config.get("d_model", 2048), "d_model")
         heads = _positive_int(config.get("n_heads", 16), "n_heads")
-        layers = _positive_int(config.get("n_layers", 24), "n_layers")
-        vocab = _positive_int(config.get("vocab_size", 32000), "vocab_size")
+        layers = _positive_int(config.get("layers_hidden", 24), "layers_hidden")
+        vocab = _positive_int(config.get("vocab", 32000), "vocab")
         kv = _positive_int(attn["kv_n_heads"], "kv_n_heads")
         if width % heads or heads % kv or (width // heads) % 2:
             raise ValueError("DBRX requires divisible grouped heads and an even head width")
@@ -152,7 +152,7 @@ class StandaloneDbrxConverted(_StandaloneDecoder):
             "d_model": width,
             "hidden_size": width,
             "n_heads": heads,
-            "vocab_size": vocab,
+            "vocab": vocab,
             "attn_config": attn,
             "ffn_config": ffn,
         }

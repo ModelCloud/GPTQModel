@@ -122,7 +122,7 @@ class _HunyuanPatchVision(nn.Module):
     def __init__(self, config, text_width):
         super().__init__()
         self.embeddings = _HunyuanPatchEmbeddings(config, position_offset=self.position_offset)
-        self.layers = nn.ModuleList(_OcrVisionLayer(config) for _ in range(config["num_hidden_layers"]))
+        self.layers = nn.ModuleList(_OcrVisionLayer(config) for _ in range(config["layers_hidden"]))
         self.patch_merger = self.merger_class(config, text_width)
         self.merge = config["spatial_merge_size"]
         self.max_patches = config["max_vit_seq_len"]
@@ -178,7 +178,7 @@ class StandaloneHunyuanVL(_ImageTokenDecoder):
         text["tie_word_embeddings"] = self.tied_weights
         self.config = dict(config)
         self.image_token_id = config.get("image_token_id", 120120)
-        vocab = _positive_int(text["vocab_size"], "text_config.vocab_size")
+        vocab = _positive_int(text["vocab"], "text_config.vocab_size")
         if type(self.image_token_id) is not int or not 0 <= self.image_token_id < vocab:
             raise ValueError("HunyuanOCR image token ID must be within the decoder vocabulary")
         self.model = nn.Module()

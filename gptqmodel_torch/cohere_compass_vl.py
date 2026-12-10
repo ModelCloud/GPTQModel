@@ -20,10 +20,10 @@ class StandaloneCohereCompass(StandaloneQwen3VL):
     default_theta = None
     vision_uses_family_type = True
     text_defaults = {
-        "vocab_size": 256000,
+        "vocab": 256000,
         "hidden_size": 8192,
         "intermediate_size": 22528,
-        "num_hidden_layers": 40,
+        "layers_hidden": 40,
         "num_attention_heads": 64,
         "num_key_value_heads": None,
         "head_dim": None,

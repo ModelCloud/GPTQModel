@@ -25,7 +25,7 @@ class Qwen2_5OmniTalkerModel(MultimodalTextModel, Qwen2_5OmniPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.embedding_size, config.pad_token_id)
+        self.embed_tokens = nn.Embedding(config.vocab, config.embedding_size, config.pad_token_id)
         self.post_init()
 
 
@@ -36,7 +36,7 @@ class Qwen2_5OmniTalkerForConditionalGeneration(Qwen2_5OmniPreTrainedModelForCon
         super().__init__(config)
         self.thinker_to_talker_proj = nn.Linear(config.embedding_size, config.hidden_size)
         self.model = Qwen2_5OmniTalkerModel(config)
-        self.codec_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        self.codec_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.rope_deltas = None
         self.post_init()
 

@@ -39,7 +39,7 @@ class _LightningAttention(_BailingAttention):
         channels = heads * head_dim
         self.g_proj = packed_linear(config, config["hidden_size"], channels, group, False)
         self.g_norm = _GroupedNorm(channels, config["group_norm_size"], config["rms_norm_eps"])
-        decay = _lightning_decay(heads, index, config["num_hidden_layers"])
+        decay = _lightning_decay(heads, index, config["layers_hidden"])
         self.register_buffer("decay_bits", decay.view(torch.int32), persistent=False)
 
     def forward(self, x, rotations, mask, cache, *, cache_slot=None, recurrent_mask=None):
@@ -119,7 +119,7 @@ class StandaloneBailingHybrid(_BailingHybridDecoder):
         head_dim = _positive_int(settings["head_dim"], "head_dim")
         groups = _positive_int(settings["group_norm_size"], "group_norm_size")
         _positive_int(settings["layer_group_size"], "layer_group_size")
-        layers = _positive_int(settings.get("num_hidden_layers"), "num_hidden_layers")
+        layers = _positive_int(settings.get("layers_hidden"), "layers_hidden")
         dense = settings["first_k_dense_replace"]
         mtp = settings["num_nextn_predict_layers"]
         if (

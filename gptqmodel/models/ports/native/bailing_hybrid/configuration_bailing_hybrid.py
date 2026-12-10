@@ -17,14 +17,15 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 @auto_docstring(checkpoint="inclusionAI/Ling-3.0-Flash")
 @strict
-class BailingHybridConfig(PreTrainedConfig):
+class BailingHybridConfig(ModelingConfig):
     r"""
     q_lora_rank (`int`, *optional*, defaults to `None`):
         Low-rank dimension of the query projection in MLA layers. When unset, queries use a single projection.

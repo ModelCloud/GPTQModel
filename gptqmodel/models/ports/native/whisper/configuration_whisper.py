@@ -17,8 +17,9 @@
 
 from huggingface_hub.dataclasses import strict
 
-from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
+
+from ...configuration import ModelingConfig
 
 
 # fmt: off
@@ -49,7 +50,7 @@ NON_SPEECH_TOKENS_MULTI = [
 
 @auto_docstring(checkpoint="openai/whisper-tiny")
 @strict
-class WhisperConfig(PreTrainedConfig):
+class WhisperConfig(ModelingConfig):
     r"""
     max_source_positions (`int`, *optional*, defaults to 1500):
         The maximum sequence length of log-mel filter-bank features that this model might ever be used with.

@@ -50,7 +50,7 @@ class LlavaOnevision15VisionModel(NativePreTrainedModel):
         self.cls_embeddings.class_pos_emb = nn.Parameter(torch.empty(1, config.hidden_size // config.num_heads // 2))
         self.rotary_pos_emb = Qwen3VLVisionRotaryEmbedding(config)
         self.pre_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.blocks = nn.ModuleList(VisionBlock(config) for _ in range(config.depth))
+        self.blocks = nn.ModuleList(VisionBlock(config) for _ in range(config.layers_hidden))
         self.merger = Qwen3VLVisionPatchMerger(config)
         self.merger.norm.eps = config.layer_norm_eps
         nn.init.normal_(self.cls_embeddings.class_embedding, std=config.hidden_size**-0.5)
@@ -148,7 +148,7 @@ class LlavaOnevision15ForConditionalGeneration(NativePreTrainedModel, Generation
     def __init__(self, config):
         super().__init__(config)
         self.model = LlavaOnevision15Model(config)
-        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab_size, bias=False)
+        self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):

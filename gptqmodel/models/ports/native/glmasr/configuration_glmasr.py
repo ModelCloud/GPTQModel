@@ -19,6 +19,7 @@ from huggingface_hub.dataclasses import strict
 
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
+from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 from ..auto import AutoConfig
 from ..auto import SubConfigSpec  # package-local registry
@@ -26,7 +27,7 @@ from ..auto import SubConfigSpec  # package-local registry
 
 @auto_docstring(checkpoint="zai-org/GLM-ASR-Nano-2512")
 @strict
-class GlmAsrEncoderConfig(InferredHeadDim, PreTrainedConfig):
+class GlmAsrEncoderConfig(InferredHeadDim, ModelingConfig):
     r"""
     Example:
 
@@ -68,7 +69,7 @@ class GlmAsrEncoderConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="zai-org/GLM-ASR-Nano-2512")
 @strict
-class GlmAsrConfig(PreTrainedConfig):
+class GlmAsrConfig(ModelingConfig):
     r"""
     Example:
 

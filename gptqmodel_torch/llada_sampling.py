@@ -678,7 +678,7 @@ class LLaDA2Generation(LLaDA22Generation):
             raise ValueError("max_steps_per_block must be positive")
         for name, default in (("mask_id", 156895), ("eos_id", 156892)):
             value = kwargs.get(name, default)
-            if value is not None and not 0 <= value < self._generation_setting("vocab_size"):
+            if value is not None and not 0 <= value < self._generation_setting("vocab"):
                 raise ValueError(f"{name} must be in vocabulary; pass the checkpoint's token ids")
         if version == "2.2":
             kwargs.setdefault("delete_token_id", self._generation_setting("delete_token_id"))

@@ -44,7 +44,7 @@ class MuseGlimmerRMSNorm(nn.Module):
 
 class MuseGlimmerTextNormedEmbedding(nn.Embedding):
     def __init__(self, c):
-        super().__init__(c.vocab_size, c.hidden_size, c.pad_token_id)
+        super().__init__(c.vocab, c.hidden_size, c.pad_token_id)
         self.embed_norm = MuseGlimmerRMSNorm(c.hidden_size, c.rms_norm_eps)
 
     def forward(self, input_ids):
@@ -137,7 +137,7 @@ class MuseGlimmerTextModel(MuseGlimmerPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.embed_tokens = MuseGlimmerTextNormedEmbedding(config)
-        self.layers = nn.ModuleList(MuseGlimmerTextDecoderLayer(config, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(MuseGlimmerTextDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = MuseGlimmerRMSNorm(config.hidden_size, config.rms_norm_eps, True)
         self.rotary_emb = Lfm2RotaryEmbedding(config)
         self.post_init()
@@ -274,7 +274,7 @@ class MuseGlimmerVisionModel(MuseGlimmerPreTrainedModel):
         self.patch_embedder = MuseGlimmerVisionPatchEmbedder(c)
         self.rotary_emb = AxialRotaryEmbedding(c.hidden_size // c.num_attention_heads, c.rope_parameters["rope_theta"])
         self.ln_pre = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
-        self.layers = nn.ModuleList(MuseGlimmerVisionEncoderLayer(c) for _ in range(c.num_hidden_layers))
+        self.layers = nn.ModuleList(MuseGlimmerVisionEncoderLayer(c) for _ in range(c.layers_hidden))
         self.ln_post = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.post_init()
 

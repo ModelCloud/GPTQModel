@@ -104,7 +104,7 @@ class SiglipEncoder(CLIPEncoder):
     def __init__(self, config):
         nn.Module.__init__(self)
         self.config = config
-        self.layers = nn.ModuleList(self.layer_type(config) for _ in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(self.layer_type(config) for _ in range(config.layers_hidden))
 
 
 class SiglipMultiheadAttentionPoolingHead(nn.Module):
