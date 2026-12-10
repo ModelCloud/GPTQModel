@@ -23,7 +23,7 @@
      r"""
      embedding_multiplier (`float`, *optional*, defaults to 1.0):
          embedding multiplier.
-@@ -52,6 +56,9 @@
+@@ -52,17 +56,20 @@
      >>> configuration = model.config
      ```"""
  
@@ -33,6 +33,22 @@
      model_type = "granitemoehybrid"
      attribute_map = {"layers_block_type": "layer_types"}
      base_model_tp_plan = {
+-        "layers.*.self_attn.q_proj": "colwise",
+-        "layers.*.self_attn.k_proj": "colwise",
+-        "layers.*.self_attn.v_proj": "colwise",
+-        "layers.*.self_attn.o_proj": "rowwise",
++        "layers.*.self_attn.q": "colwise",
++        "layers.*.self_attn.k": "colwise",
++        "layers.*.self_attn.v": "colwise",
++        "layers.*.self_attn.out": "rowwise",
+     }
+     base_model_ep_plan = {
+         "layers.*.block_sparse_moe.experts.gate_up_proj": "grouped_gemm",
+-        "layers.*.block_sparse_moe.experts.down_proj": "grouped_gemm",
++        "layers.*.block_sparse_moe.experts.down": "grouped_gemm",
+         "layers.*.block_sparse_moe.experts": "ep_dispatch_experts",
+     }
+ 
 @@ -71,6 +78,7 @@
      intermediate_size: int = 11008
      num_hidden_layers: int = 32
