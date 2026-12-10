@@ -859,6 +859,7 @@ _DECODERS = {
     "gpt_neo": (".classic_gpt", "StandaloneGPTNeo"),
     "gpt_pangu": (".classic_gpt", "StandalonePangu"),
     "gpt2": (".gpt2", "StandaloneGPT2"),
+    "decision_transformer": (".decision_transformer", "StandaloneDecisionTransformer"),
     "gptj": (".gptj", "StandaloneGPTJ"),
     "falcon": (".falcon", "StandaloneFalcon"),
     "refinedWeb": (".falcon", "StandaloneFalcon"),

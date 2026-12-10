@@ -631,6 +631,31 @@ class _GriffinPlan(_HybridPlan):
         return (*operators, ("mlp_block.gate_proj", "mlp_block.up_proj"), ("mlp_block.down_proj",))
 
 
+class _DecisionTrajectoryPlan(CalibrationPlan):
+    def prepare_batches(self, data, model, decoder, embedding, encode_media):
+        batches = []
+        fields = ("states", "actions", "returns_to_go", "timesteps")
+        for sample in data:
+            if not isinstance(sample, Mapping) or not set(fields).issubset(sample):
+                raise ValueError("Decision Transformer calibration requires prepared trajectory tensors")
+            values = [torch.as_tensor(sample[name], device="cpu") for name in fields]
+            mask = sample.get("attention_mask")
+            mask = torch.as_tensor(mask, device="cpu") if mask is not None else None
+            if values[-1].ndim == 1:
+                values = [value.unsqueeze(0) for value in values]
+                mask = mask.unsqueeze(0) if mask is not None else None
+            hidden, mask = model.trajectory_embeddings(*values, mask)
+            hidden = (hidden,) if mask is None else tuple(
+                row[keep.bool()].unsqueeze(0) for row, keep in zip(hidden, mask, strict=True) if keep.any()
+            )
+            for row in hidden:
+                row = decoder.add_position_embeddings(row, torch.zeros((1, row.size(1)), dtype=torch.long))
+                batches.append(row)
+        if not batches:
+            raise ValueError("Decision Transformer calibration requires at least one unmasked timestep")
+        return batches, [None] * len(batches), [{} for _ in batches]
+
+
 class _PanguPlan(CalibrationPlan):
     def layer_groups(self, layer):
         if layer.top_query:
@@ -792,6 +817,10 @@ _CALIBRATION_PLANS.update(dict.fromkeys(
 ))
 _CALIBRATION_PLANS.update(dict.fromkeys(("falcon", "refinedweb", "refinedwebmodel"), _FALCON))
 _CALIBRATION_PLANS.update(dict.fromkeys(("gpt2", "gpt-sw3", "gpt_bigcode"), _GPT2))
+_CALIBRATION_PLANS["decision_transformer"] = _DecisionTrajectoryPlan(
+    _GPT2.groups, "encoder.h",
+    ("encoder.wpe", "embed_return", "embed_state", "embed_action", "embed_ln"),
+)
 _CALIBRATION_PLANS.update({
     "k2_horizon": _K2HorizonPlan(shared_path="mlp.shared_experts"),
     "baichuan": CalibrationPlan((("self_attn.W_pack",), *_GROUPS[1:])),
