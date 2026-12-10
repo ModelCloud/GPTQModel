@@ -33,6 +33,7 @@ from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
+from ..dense_mlp import ActivatedGatedMLP
 from ..expert_forward import GatedExpertsForward
 from .configuration_qwen3_moe import Qwen3MoeConfig
 
@@ -78,19 +79,11 @@ class Qwen3MoeAttention(nn.Module):
         return self.o_proj(context.reshape(batch, length, -1)), weights
 
 
-class Qwen3MoeMLP(nn.Module):
+class Qwen3MoeMLP(ActivatedGatedMLP):
     def __init__(self, config, intermediate_size=None):
-        super().__init__()
+        width = config.intermediate_size if intermediate_size is None else intermediate_size
+        super().__init__(config.hidden_size, width, config.hidden_act, bias=False)
         self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size if intermediate_size is None else intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
 class Qwen3MoeRMSNorm(LlamaRMSNorm):
