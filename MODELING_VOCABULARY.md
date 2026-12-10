@@ -21,7 +21,7 @@ contract fits.
 | --- | --- |
 | Config load | Resolve published keys, legacy aliases, defaults, and layout choices before constructing their modeling consumers. Use `model_dimensions` for standalone model dimensions and `ModelingConfig` for typed ports. Use the existing config-group machinery for structured runtime config and its wire mapping. |
 | Config save | Emit the model's published schema, including any supported distinction between omitted and explicitly null values. `checkpoint_dimensions` is the standalone dimension export boundary. |
-| Parameter load and save | Preserve published tensor paths, including fused layouts. A checkpoint may name the split query weight `q_proj.weight` or the fused weight `query_key_value.weight`. Use the existing checkpoint mapping or registered paths for loading, calibration, packing, replacement, and export. Register each module once. Follow the [re-fusion contract](contracts/model/refusion.md) when a container is split or rebuilt. |
+| Parameter load and save | Preserve tensor layout and the meaning of each stored weight, including fused layouts. Register each projection under its canonical runtime name and save that name in new checkpoints. Accept earlier names such as `q_proj.weight` and `query_key_value.weight` through the checkpoint loader. Calibration, packing, and replacement use the registered names. Follow the [re-fusion contract](contracts/model/refusion.md) when a container is split or rebuilt. |
 | Framework integration | Keep required names such as `inputs_embeds`, `attention_mask`, `past_key_values`, and `hidden_states` at the API boundary. Adapt them when handing off to internal methods. |
 
 Modeling consumes resolved config and uses direct field access. Keep checks
@@ -61,9 +61,9 @@ an explicit dimension or axis when it distinguishes two quantities.
 | `latent_projection` | MLA geometry. Use `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, and `query_rank` for the shared projection config. A resolved `query_rank=None` selects a direct query projection. |
 | `indexer`, `candidate_selection` | An auxiliary operator that selects attention positions or groups, and the DeepSeek V4.1 policy for reusing selected blocks. |
 
-For example, expose the registered checkpoint slots through canonical
-accessors when the checkpoint paths carry different names. An accessor
-reads the registered slot so it sees a module replaced during packing.
+Register `self.q`, `self.k`, and `self.v` directly for split projections.
+Register `self.qkv` for a fused projection. The registered module is the
+single owner of its parameters and yields the path written on export.
 
 ```python
 def project_qkv(self, hidden):

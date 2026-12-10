@@ -87,36 +87,26 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
     assert context.shape == (1, 3, 32) and weights.shape == (1, 4, 3, 6)
 
 
-def test_standalone_projection_names_follow_checkpoint_slot_replacement():
-    from gptqmodel_torch.llama import _Attention
+def test_standalone_projection_modules_register_canonical_slots():
+    from gptqmodel_torch.llama import _CanonicalAttention
 
-    class SplitAttention(_Attention):
-        query_projection_name = "query_checkpoint_name"
-
-    class FusedAttention(_Attention):
+    class FusedAttention(_CanonicalAttention):
         fused_qkv = True
-        fused_projection_name = "query_key_value"
 
     config = {"hidden_size": 16, "model_type": "llama"}
     hidden = torch.randn(1, 3, 16)
 
-    split = SplitAttention(config, 0, 2, 1, 8, None)
-    split.query_checkpoint_name = torch.nn.Linear(16, 16, bias=False)
-    assert split.q is split.query_checkpoint_name
-    assert split.k is split.k_proj and split.v is split.v_proj
-    q, k, v = split.project_qkv(hidden)
-    torch.testing.assert_close(q, split.query_checkpoint_name(hidden))
-    torch.testing.assert_close(k, split.k_proj(hidden))
-    torch.testing.assert_close(v, split.v_proj(hidden))
-    assert list(split.state_dict()) == [
-        "query_checkpoint_name.weight", "k_proj.weight", "v_proj.weight", "o_proj.weight",
-    ]
+    split = _CanonicalAttention(config, 0, 2, 1, 8, None)
+    split.q = torch.nn.Linear(16, 16, bias=False)
+    expected = tuple(module(hidden) for module in (split.q, split.k, split.v))
+    for actual, projected in zip(split.project_qkv(hidden), expected, strict=True):
+        torch.testing.assert_close(actual, projected)
+    assert list(split.state_dict()) == ["q.weight", "k.weight", "v.weight", "o_proj.weight"]
 
     fused = FusedAttention(config, 0, 2, 1, 8, None)
-    fused.query_key_value = torch.nn.Linear(16, 32, bias=False)
-    assert fused.qkv is fused.query_key_value
-    torch.testing.assert_close(torch.cat(fused.project_qkv(hidden), dim=-1), fused.query_key_value(hidden))
-    assert list(fused.state_dict()) == ["query_key_value.weight", "o_proj.weight"]
+    fused.qkv = torch.nn.Linear(16, 32, bias=False)
+    torch.testing.assert_close(torch.cat(fused.project_qkv(hidden), dim=-1), fused.qkv(hidden))
+    assert list(fused.state_dict()) == ["qkv.weight", "o_proj.weight"]
 
 
 if __name__ == "__main__":

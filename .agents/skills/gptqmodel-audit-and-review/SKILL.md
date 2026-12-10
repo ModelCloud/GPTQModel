@@ -58,8 +58,8 @@ and link any corresponding repository issues.
 - For modeling reviews, check the changed modules, config, tensors, and
   operations against the [modeling vocabulary](../../../MODELING_VOCABULARY.md).
   Require the existing term or an amendment with a defined meaning in the
-  same PR. Check that checkpoint spellings and framework signatures still
-  resolve at their boundaries.
+  same PR. Check that projections are registered and exported with canonical
+  names and that legacy tensor paths resolve at load time.
 
 - Trace the violated invariant back to the code that owns it. Search for
   callers, sibling implementations, and shared helpers outside the diff before

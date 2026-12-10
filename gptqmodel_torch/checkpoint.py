@@ -290,12 +290,19 @@ def rename_checkpoint_prefixes(index, aliases, family):
 
 
 def _model_index(index, model, *, fp8_block=None):
-    if fp8_block is not None:
-        normalize_fp8 = getattr(model, "normalize_block_fp8_checkpoint_index", None)
-        if normalize_fp8 is not None:
-            return normalize_fp8(index, fp8_block)
-    normalize = getattr(model, "normalize_checkpoint_index", None)
-    return normalize(index) if normalize is not None else index
+    normalize_fp8 = getattr(model, "normalize_block_fp8_checkpoint_index", None) if fp8_block is not None else None
+    if normalize_fp8 is not None:
+        index = normalize_fp8(index, fp8_block)
+    else:
+        normalize = getattr(model, "normalize_checkpoint_index", None)
+        if normalize is not None:
+            index = normalize(index)
+    aliases = getattr(model, "checkpoint_attention_aliases", None)
+    if aliases:
+        from .attention_keys import rename_attention_projection
+
+        index = rename_checkpoint_keys(index, lambda name: rename_attention_projection(name, aliases), "attention projection")
+    return index
 
 
 def auxiliary_checkpoint_keys(index, model):

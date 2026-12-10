@@ -15,7 +15,7 @@ from .attention import _AttentionProjections
 from .checkpoint import rename_checkpoint_prefixes
 from .dimensions import StandaloneConfigBoundary
 from .dispatch import ContinuousBatcher
-from .llama import StandaloneLlama
+from .llama import _LlamaBackbone
 from .llava_config import llava_image_token_id, llava_vision_config
 
 
@@ -252,7 +252,7 @@ class _ImageTokenDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
     def processor_options(self):
         return {"pixel_values"} | self.vision_options
 
-    def _attach_decoder(self, text, decoder_class=StandaloneLlama):
+    def _attach_decoder(self, text, decoder_class=_LlamaBackbone):
         decoder = decoder_class(text)
         # Expose the checkpoint hierarchy while using the existing text model's
         # prefill, decoding and page-mask routines on these very same modules.

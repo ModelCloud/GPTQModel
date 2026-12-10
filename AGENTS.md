@@ -31,8 +31,9 @@ All model ports and standalone implementations must follow
 [MODELING_VOCABULARY.md](MODELING_VOCABULARY.md). Use its canonical module,
 field, tensor, and operation names in new code and in existing modeling code
 you change. Split query, key, and value projections use `q`, `k`, and `v`
-internally. Preserve published checkpoint keys and framework signatures at
-their boundaries. If the vocabulary lacks a concept, amend it in the same PR.
+as their registered module names. Write canonical tensor paths in new
+exports. Resolve legacy tensor paths during loading and preserve required
+framework signatures at their boundaries. If the vocabulary lacks a concept, amend it in the same PR.
 Apply the [model-porting skill](.agents/skills/gptqmodel-model-porting/SKILL.md)
 when changing modeling in either runtime.
 

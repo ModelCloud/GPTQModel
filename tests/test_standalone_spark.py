@@ -35,8 +35,16 @@ def spark_checkpoint(request, tmp_path_factory):
                 weight.normal_(std=0.15)
     source = tmp_path_factory.mktemp("spark-checkpoint")
     state = oracle.state_dict()
-    save_file({name: value for name, value in state.items() if name != "lm_head.weight"}, source / "model.safetensors")
+    legacy = {
+        name.replace(".self_attn.qkv.", ".self_attn.q_k_v_proj."): value
+        for name, value in state.items() if name != "lm_head.weight"
+    }
+    save_file(legacy, source / "model.safetensors")
     (source / "config.json").write_text(json.dumps(config.to_dict() | {"architectures": ["Spark2_5ForCausalLM"]}))
+    restored = Spark2_5ForCausalLM.from_pretrained(source)
+    for name, value in restored.state_dict().items():
+        torch.testing.assert_close(value, state[name], atol=0, rtol=0)
+
     packed = source / "packed"
     mode = request.param
     kind = "gptq_v2" if mode == "calibrated" else mode
@@ -46,11 +54,13 @@ def spark_checkpoint(request, tmp_path_factory):
     quantize_checkpoint(source, packed, group_size=16, checkpoint_format=kind, **options)
     tensors = dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in tensors) == 10
+    assert "model.layers.0.self_attn.qkv.qweight" in tensors
+    assert not any(".self_attn.q_k_v_proj." in name for name in tensors)
     for name in state:
         if name.endswith(".g_proj.weight"):
             assert torch.equal(state[name], tensors[name])
     if mode == "calibrated":
-        assert not torch.equal(tensors["model.layers.0.self_attn.q_k_v_proj.g_idx"], torch.arange(32) // 16)
+        assert not torch.equal(tensors["model.layers.0.self_attn.qkv.g_idx"], torch.arange(32) // 16)
     dense = unpack_weights(tensors, kind, 16, torch.float32)
     dense["lm_head.weight"] = dense["model.embedding.weight"]
     oracle.load_state_dict(dense, strict=True)

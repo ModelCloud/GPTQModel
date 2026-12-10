@@ -7,7 +7,7 @@ from torch import nn
 
 from .dimensions import StandaloneConfigBoundary
 from .checkpoint_metadata import checkpoint_config
-from .llama import StandaloneLlama
+from .llama import _LlamaBackbone
 from .llava import _ExpandedPromptPrefill, _VisionAttention, _VisionMLP
 from .model_config import _positive_float, _positive_int
 from .openvla_ops import (
@@ -164,7 +164,7 @@ class StandaloneOpenVLA(nn.Module, metaclass=StandaloneConfigBoundary):
             **text,
             "model_type": "llama", "quantization_config": config.get("quantization_config"),
         }
-        self.language_model = StandaloneLlama(text)
+        self.language_model = _LlamaBackbone(text)
         self.tied_weights = text.get("tie_word_embeddings", False)
         self.vision_backbone = _VisionBackbone(config)
         self.projector = PrismaticProjector(True, self.vision_backbone.width, text["hidden_size"])

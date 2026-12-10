@@ -9,7 +9,7 @@ from torch.nn import functional as F
 
 from .checkpoint import rename_checkpoint_keys
 from .deepseek_vl import _SiglipEncoder
-from .llama import StandaloneLlama, StandaloneQwen2, StandaloneQwen3, _positive_int
+from .llama import _LlamaBackbone, StandaloneQwen2, StandaloneQwen3, _positive_int
 from .llava import _ImageTokenDecoder
 from .minicpm import StandaloneMiniCPM
 from .minicpmv_resampler import Resampler
@@ -19,8 +19,8 @@ from .vision_patches import pack_image_tiles
 
 
 _DECODERS = {
-    1.0: StandaloneMiniCPM, 2.0: StandaloneMiniCPM, 2.5: StandaloneLlama,
-    2.6: StandaloneQwen2, 4.0: StandaloneLlama, 4.5: StandaloneQwen3,
+    1.0: StandaloneMiniCPM, 2.0: StandaloneMiniCPM, 2.5: _LlamaBackbone,
+    2.6: StandaloneQwen2, 4.0: _LlamaBackbone, 4.5: StandaloneQwen3,
 }
 _ORIGINAL_VISION_ENCODER = "vit_so400m_patch14_siglip_384.webli"
 _VISION_DEFAULTS = {

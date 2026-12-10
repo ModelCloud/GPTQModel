@@ -135,13 +135,13 @@ def test_mixed_source_replays_in_embedding_dtype_and_retains_scale_dtype(tmp_pat
 
     source, state = _dense(tmp_path)
     state["model.embed_tokens.weight"] = state["model.embed_tokens.weight"].bfloat16()
-    state["model.layers.0.self_attn.k_proj.weight"] = state["model.layers.0.self_attn.k_proj.weight"].half()
+    state["model.layers.0.self_attn.k.weight"] = state["model.layers.0.self_attn.k.weight"].half()
     save_file(state, source / "model.safetensors")
     target = tmp_path / "mixed"
     quantize_checkpoint(source, target, checkpoint_format="gptq", group_size=16,
                         calibration_data=[[1, 3, 4, 5], [5, 7, 1, 3]], desc_act=True)
     saved = load_file(target / "model.safetensors")
-    assert saved["model.layers.0.self_attn.k_proj.scales"].dtype == torch.float16
-    assert saved["model.layers.0.self_attn.q_proj.scales"].dtype == torch.float32
+    assert saved["model.layers.0.self_attn.k.scales"].dtype == torch.float16
+    assert saved["model.layers.0.self_attn.q.scales"].dtype == torch.float32
     out = load_checkpoint(target)(torch.tensor([[1, 2, 3]])).logits
     assert out.isfinite().all() and out.dtype == torch.bfloat16

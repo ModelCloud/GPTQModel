@@ -80,9 +80,9 @@ config field, tensor, and operation names as existing consumers with the same
 semantics. For split attention projections and operands, use `q`, `k`, and
 `v`. Reuse the corresponding shared operation when its contract fits.
 
-Resolve checkpoint spellings, defaults, and optional layouts at config or
-checkpoint ingress. Keep published parameter paths and framework signatures
-at their boundaries. When a concept needs a new term, amend the vocabulary
+Register projections under the canonical module names and use those names
+for newly exported tensors. Resolve legacy tensor paths, config defaults,
+and optional layouts at ingress. Preserve required framework signatures. When a concept needs a new term, amend the vocabulary
 in the same PR and define its role and any relevant shape or unit. Review the
 changed modeling code against the vocabulary before publishing.
 

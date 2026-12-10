@@ -18,7 +18,7 @@ from .internvl import (
 )
 from .llama import decoder_class
 from .llava import _ImageTokenDecoder, _VisionMLP
-from .phi3 import StandalonePhi3, fused_gate_up_layers
+from .phi3 import _Phi3Backbone, fused_gate_up_layers
 from .vision_patches import merge_square_patches
 
 
@@ -115,7 +115,7 @@ class StandaloneInternVLChat(_ImageTokenDecoder):
 
         if text["model_type"] == "phi3":
             layers = range(text["layers_hidden"]) if phi3_fused_layers is None else phi3_fused_layers
-            self.language_model = StandalonePhi3(text, fused_layers=layers)
+            self.language_model = _Phi3Backbone(text, fused_layers=layers)
         else:
             self.language_model = decoder_class(text)(text)
         self.tied_embedding_key = "language_model." + getattr(
