@@ -1,6 +1,22 @@
 --- a/qwen3_vl_moe/configuration_qwen3_vl_moe.py
 +++ b/qwen3_vl_moe/configuration_qwen3_vl_moe.py
-@@ -26,6 +26,8 @@
+@@ -14,18 +14,22 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
+ 
++from ...configuration import ModelingConfig
++from ..configuration_vision_geometry import AxialVisionConfig
++
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-VL-30B-A3B-Instruct")
+ @strict
+-class Qwen3VLMoeTextConfig(PreTrainedConfig):
++class Qwen3VLMoeTextConfig(ModelingConfig):
      r"""
      decoder_sparse_step (`int`, *optional*, defaults to 1):
          The frequency of the MoE layer.
@@ -9,7 +25,15 @@
      mlp_only_layers (`List[int]`, *optional*, defaults to `[]`):
          Indicate which layers use Qwen3VLMoeMLP rather than Qwen3VLMoeSparseMoeBlock
          The list contains layer index, from 0 to num_layers-1 if we have num_layers layers
-@@ -90,6 +92,7 @@
+@@ -47,6 +51,7 @@
+     model_type = "qwen3_vl_moe_text"
+ 
+     attribute_map = {
++        "attention_head_dim": "head_dim",
+         "num_experts": "num_local_experts",
+     }
+     # Default tensor parallel plan for base model `Qwen3VLMoe`
+@@ -90,6 +95,7 @@
      moe_intermediate_size: int = 1408
      num_experts_per_tok: int = 4
      num_experts: int = 60
@@ -17,3 +41,21 @@
      output_router_logits: bool = False
      router_aux_loss_coef: float = 0.001
      mlp_only_layers: list[int] | None = None
+@@ -113,7 +119,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-VL-30B-A3B-Instruct")
+ @strict
+-class Qwen3VLMoeVisionConfig(PreTrainedConfig):
++class Qwen3VLMoeVisionConfig(AxialVisionConfig, ModelingConfig):
+     r"""
+     out_hidden_size (`int`, *optional*, defaults to 3584):
+         The output hidden size of the vision model.
+@@ -146,7 +152,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-VL-30B-A3B-Instruct")
+ @strict
+-class Qwen3VLMoeConfig(PreTrainedConfig):
++class Qwen3VLMoeConfig(ModelingConfig):
+     r"""
+     Example:
+ 

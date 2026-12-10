@@ -1,0 +1,30 @@
+--- a/kimi_linear/configuration_kimi_linear.py
++++ b/kimi_linear/configuration_kimi_linear.py
+@@ -17,13 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="moonshotai/Kimi-Linear-48B-A3B-Instruct")
+ @strict
+-class KimiLinearConfig(PreTrainedConfig):
++class KimiLinearConfig(ModelingConfig):
+     r"""
+     n_group (`int`, *optional*, defaults to 8):
+         Number of groups for routed experts.
+@@ -64,8 +65,10 @@
+         "num_local_experts": "num_experts",
+         "num_experts_per_tok": "num_experts_per_token",
+         "n_shared_experts": "num_shared_experts",
++        "n_routed_experts": "num_experts",
+     }
+ 
++    mlp_bias: bool | None = False
+     vocab_size: int = 163840
+     hidden_size: int = 2304
+     intermediate_size: int = 9216

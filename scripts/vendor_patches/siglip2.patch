@@ -1,0 +1,34 @@
+--- a/siglip2/configuration_siglip2.py
++++ b/siglip2/configuration_siglip2.py
+@@ -20,10 +20,12 @@
+ from transformers.configuration_utils import PreTrainedConfig
+ from transformers.utils import auto_docstring
+ 
++from ...configuration import ModelingConfig
++
+ 
+ @auto_docstring(checkpoint="google/siglip2-base-patch16-naflex")
+ @strict
+-class Siglip2TextConfig(PreTrainedConfig):
++class Siglip2TextConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -66,7 +68,7 @@
+ 
+ @auto_docstring(checkpoint="google/siglip2-base-patch16-naflex")
+ @strict
+-class Siglip2VisionConfig(PreTrainedConfig):
++class Siglip2VisionConfig(ModelingConfig):
+     r"""
+     vision_use_head ('bool', *optional*):
+         Whether to use a vision head module or not.
+@@ -110,7 +112,7 @@
+ 
+ @auto_docstring(checkpoint="google/siglip2-base-patch16-naflex")
+ @strict
+-class Siglip2Config(PreTrainedConfig):
++class Siglip2Config(ModelingConfig):
+     r"""
+     Example:
+ 

@@ -1,0 +1,41 @@
+--- a/dbrx/configuration_dbrx.py
++++ b/dbrx/configuration_dbrx.py
+@@ -17,9 +17,10 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ @strict
+@@ -27,7 +28,7 @@
+     custom_intro="This config is used to instantiate attention layers.",
+     checkpoint="transformers-community/dbrx-instruct",
+ )
+-class DbrxAttentionConfig(PreTrainedConfig):
++class DbrxAttentionConfig(ModelingConfig):
+     r"""
+     attn_pdrop (`float`, *optional*, defaults to 0.0):
+         The dropout probability for the attention layers.
+@@ -49,7 +50,7 @@
+     custom_intro="This config is used to instantiate feedforward layers.",
+     checkpoint="transformers-community/dbrx-instruct",
+ )
+-class DbrxFFNConfig(PreTrainedConfig):
++class DbrxFFNConfig(ModelingConfig):
+     r"""
+     ffn_act_fn (`dict`, *optional*, defaults to `None`):
+         A dict specifying activation function for the FFN.
+@@ -88,7 +89,7 @@
+ 
+ @auto_docstring(checkpoint="transformers-community/dbrx-instruct")
+ @strict
+-class DbrxConfig(PreTrainedConfig):
++class DbrxConfig(ModelingConfig):
+     r"""
+     max_seq_len (`int`, *optional*, defaults to 2048):
+         The maximum sequence length of the model.

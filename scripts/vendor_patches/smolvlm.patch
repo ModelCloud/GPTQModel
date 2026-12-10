@@ -1,0 +1,28 @@
+--- a/smolvlm/configuration_smolvlm.py
++++ b/smolvlm/configuration_smolvlm.py
+@@ -20,6 +20,7 @@
+ 
+ from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+ from transformers.utils import auto_docstring, logging
++from ...configuration import ModelingConfig
+ from ..auto import AutoConfig
+ from ..auto import SubConfigSpec  # package-local registry
+ 
+@@ -29,7 +30,7 @@
+ 
+ @auto_docstring(checkpoint="HuggingFaceTB/SmolVLM2-2.2B-Instruct")
+ @strict
+-class SmolVLMVisionConfig(PreTrainedConfig):
++class SmolVLMVisionConfig(ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -65,7 +66,7 @@
+ 
+ @auto_docstring(checkpoint="HuggingFaceTB/SmolVLM2-2.2B-Instruct")
+ @strict
+-class SmolVLMConfig(PreTrainedConfig):
++class SmolVLMConfig(ModelingConfig):
+     r"""
+     scale_factor (`int`, *optional*, defaults to 2):
+         The scale factor for the image encoder.

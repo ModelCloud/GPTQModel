@@ -194,6 +194,17 @@ HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMIL
     "_qwen_omni_thinker.py",
     "auto/__init__.py",
     "auto/_local_registry.py",
+    "causal_lm_forward.py",
+    "classification_config.py",
+    "configuration_omni_geometry.py",
+    "configuration_vision_geometry.py",
+    "decoder_forward.py",
+    "decoder_geometry.py",
+    "decoder_rotary.py",
+    "dense_mlp.py",
+    "expert_forward.py",
+    "liquid_config.py",
+    "mlp_schedule.py",
     "phi4_multimodal/audio_encoder.py",
     "qwen2_5_omni/base.py",
     "qwen2_5_omni/talker.py",
@@ -203,6 +214,7 @@ HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMIL
     "qwen3_omni_moe/code2wav.py",
     "qwen3_omni_moe/talker.py",
     "qwen3_omni_moe/thinker.py",
+    "rotary_forward.py",
 }
 SRC = MODELS = DEST = None
 

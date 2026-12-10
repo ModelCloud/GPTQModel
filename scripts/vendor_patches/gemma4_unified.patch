@@ -1,0 +1,62 @@
+--- a/gemma4_unified/configuration_gemma4_unified.py
++++ b/gemma4_unified/configuration_gemma4_unified.py
+@@ -16,20 +16,21 @@
+ from typing import Any, Literal
+ 
+ from huggingface_hub.dataclasses import strict
+-
+-from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
++from transformers.configuration_utils import SubConfigSpec
+ from transformers.utils import (
+     auto_docstring,
+     logging,
+ )
+ 
++from ...configuration import ModelingConfig
++
+ 
+ logger = logging.get_logger(__name__)
+ 
+ 
+ @auto_docstring(checkpoint="google/gemma-4-12B-it")
+ @strict
+-class Gemma4UnifiedAudioConfig(PreTrainedConfig):
++class Gemma4UnifiedAudioConfig(ModelingConfig):
+     r"""
+     audio_embed_dim (`int`, defaults to 640):
+         Dimension of audio features input to the multimodal embedder. Each audio soft
+@@ -81,7 +82,7 @@
+ 
+ @auto_docstring(checkpoint="google/gemma-4-12B-it")
+ @strict
+-class Gemma4UnifiedTextConfig(PreTrainedConfig):
++class Gemma4UnifiedTextConfig(ModelingConfig):
+     r"""
+     use_bidirectional_attention (`str`, *optional*):
+         Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
+@@ -121,6 +122,7 @@
+     intermediate_size: int = 9216
+     num_hidden_layers: int = 30
+     num_attention_heads: int = 8
++    output_router_logits: bool = False
+     num_key_value_heads: int = 4
+     head_dim: int = 256
+     hidden_activation: str = "gelu_pytorch_tanh"
+@@ -230,7 +232,7 @@
+ 
+ @auto_docstring(checkpoint="google/gemma-4-12B-it")
+ @strict
+-class Gemma4UnifiedVisionConfig(PreTrainedConfig):
++class Gemma4UnifiedVisionConfig(ModelingConfig):
+     r"""
+     patch_size (`int`, defaults to 16):
+         Size of the image patches in pixels. Images are first patchified at this resolution.
+@@ -275,7 +277,7 @@
+ 
+ @auto_docstring(checkpoint="google/gemma-4-12B-it")
+ @strict
+-class Gemma4UnifiedConfig(PreTrainedConfig):
++class Gemma4UnifiedConfig(ModelingConfig):
+     r"""
+     boi_token_id (`int`, *optional*, defaults to 255999):
+         The begin-of-image token index to wrap the image prompt.

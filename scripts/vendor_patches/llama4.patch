@@ -1,0 +1,37 @@
+--- a/llama4/configuration_llama4.py
++++ b/llama4/configuration_llama4.py
+@@ -22,13 +22,15 @@
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring, logging
+ 
++from ...configuration import ModelingConfig
++
+ 
+ logger = logging.get_logger(__name__)
+ 
+ 
+ @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
+ @strict
+-class Llama4VisionConfig(PreTrainedConfig):
++class Llama4VisionConfig(ModelingConfig):
+     r"""
+     vision_output_dim (`int`, *optional*, defaults to 7680):
+         Dimensionality of the vision model output. Includes output of transformer
+@@ -78,7 +80,7 @@
+ 
+ @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
+ @strict
+-class Llama4TextConfig(PreTrainedConfig):
++class Llama4TextConfig(ModelingConfig):
+     r"""
+     intermediate_size_mlp (`int`, *optional*, defaults to 16384):
+         Intermediate size of dense MLP layers. Larger value increases FFN capacity and compute.
+@@ -197,7 +199,7 @@
+ 
+ @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
+ @strict
+-class Llama4Config(PreTrainedConfig):
++class Llama4Config(ModelingConfig):
+     r"""
+     boi_token_index (`int`, *optional*, defaults to 200080):
+         The begin-of-image token index to wrap the image prompt.

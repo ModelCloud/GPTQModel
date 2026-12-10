@@ -1,0 +1,36 @@
+--- a/glmasr/configuration_glmasr.py
++++ b/glmasr/configuration_glmasr.py
+@@ -19,13 +19,15 @@
+ 
+ from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+ from transformers.utils import auto_docstring
++from ...configuration import ModelingConfig
++from ..decoder_geometry import InferredHeadDim
+ from ..auto import AutoConfig
+ from ..auto import SubConfigSpec  # package-local registry
+ 
+ 
+ @auto_docstring(checkpoint="zai-org/GLM-ASR-Nano-2512")
+ @strict
+-class GlmAsrEncoderConfig(PreTrainedConfig):
++class GlmAsrEncoderConfig(InferredHeadDim, ModelingConfig):
+     r"""
+     Example:
+ 
+@@ -48,6 +50,7 @@
+     intermediate_size: int = 5120
+     num_hidden_layers: int = 32
+     num_attention_heads: int = 20
++    head_dim: int | None = None
+     num_key_value_heads: int | None = None
+     hidden_act: str = "gelu"
+     max_position_embeddings: int = 1500
+@@ -66,7 +69,7 @@
+ 
+ @auto_docstring(checkpoint="zai-org/GLM-ASR-Nano-2512")
+ @strict
+-class GlmAsrConfig(PreTrainedConfig):
++class GlmAsrConfig(ModelingConfig):
+     r"""
+     Example:
+ 

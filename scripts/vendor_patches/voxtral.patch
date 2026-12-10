@@ -1,0 +1,27 @@
+--- a/voxtral/configuration_voxtral.py
++++ b/voxtral/configuration_voxtral.py
+@@ -19,13 +19,14 @@
+ 
+ from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
+ from transformers.utils import auto_docstring
++from ...configuration import ModelingConfig
+ from ..auto import AutoConfig
+ from ..auto import SubConfigSpec  # package-local registry
+ 
+ 
+ @auto_docstring(checkpoint="mistralai/Voxtral-Mini-3B-2507")
+ @strict
+-class VoxtralEncoderConfig(PreTrainedConfig):
++class VoxtralEncoderConfig(ModelingConfig):
+     r"""
+     max_source_positions (`int`, *optional*, defaults to 1500):
+         The maximum sequence length of log-mel filter-bank features that this model might ever be used with.
+@@ -76,7 +77,7 @@
+ 
+ @auto_docstring(checkpoint="mistralai/Voxtral-Mini-3B-2507")
+ @strict
+-class VoxtralConfig(PreTrainedConfig):
++class VoxtralConfig(ModelingConfig):
+     r"""
+     Example:
+ 

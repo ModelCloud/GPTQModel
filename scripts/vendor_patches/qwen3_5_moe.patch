@@ -1,6 +1,29 @@
 --- a/qwen3_5_moe/configuration_qwen3_5_moe.py
 +++ b/qwen3_5_moe/configuration_qwen3_5_moe.py
-@@ -30,6 +30,8 @@
+@@ -14,15 +14,20 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
+ 
++from gptqmodel_torch.deltanet_config import DeltaNetConfig
++
++from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
++from ..configuration_vision_geometry import AxialVisionConfig
++
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3.5-35B-A3B")
+ @strict
+-class Qwen3_5MoeTextConfig(PreTrainedConfig):
++class Qwen3_5MoeTextConfig(GroupedConfigMixin, ModelingConfig):
+     r"""
+     linear_conv_kernel_dim (`int`, *optional*, defaults to 4):
+         Kernel size of the convolution used in linear attention layers.
+@@ -30,6 +35,8 @@
          Dimension of each key head in linear attention.
      linear_value_head_dim (`int`, *optional*, defaults to 128):
          Dimension of each value head in linear attention.
@@ -9,7 +32,20 @@
      linear_num_key_heads (`int`, *optional*, defaults to 16):
          Number of key heads used in linear attention layers.
      linear_num_value_heads (`int`, *optional*, defaults to 32):
-@@ -102,6 +104,7 @@
+@@ -49,7 +56,12 @@
+     ```
+     """
+ 
++    DeltaNetConfig = DeltaNetConfig
++    config_groups = {"delta_net": DeltaNetConfig}
++
+     model_type = "qwen3_5_moe_text"
++    mlp_only_layers: tuple[int, ...] | list[int] = ()
++    decoder_sparse_step: int = 1
+ 
+     base_model_tp_plan = {
+         "layers.*.self_attn.q_proj": "colwise",
+@@ -102,6 +114,7 @@
      shared_expert_intermediate_size: int = 512
      num_experts_per_tok: int = 8
      num_experts: int = 256
@@ -17,3 +53,29 @@
      output_router_logits: bool = False
      router_aux_loss_coef: float = 0.001
      layer_types: list[str] | None = None
+@@ -125,7 +138,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3.5-35B-A3B")
+ @strict
+-class Qwen3_5MoeVisionConfig(PreTrainedConfig):
++class Qwen3_5MoeVisionConfig(AxialVisionConfig, ModelingConfig):
+     r"""
+     out_hidden_size (`int`, *optional*, defaults to 3584):
+         The output hidden size of the vision model.
+@@ -139,6 +152,7 @@
+     attribute_map = {"num_attention_heads": "num_heads", "num_hidden_layers": "depth"}
+ 
+     depth: int = 27
++    deepstack_visual_indexes: list[int] | tuple[int, ...] = ()
+     hidden_size: int = 1152
+     hidden_act: str = "gelu_pytorch_tanh"
+     intermediate_size: int = 4304
+@@ -155,7 +169,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3.5-35B-A3B")
+ @strict
+-class Qwen3_5MoeConfig(PreTrainedConfig):
++class Qwen3_5MoeConfig(ModelingConfig):
+     r"""
+     Example:
+ 

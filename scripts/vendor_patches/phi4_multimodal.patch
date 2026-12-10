@@ -1,0 +1,56 @@
+--- a/phi4_multimodal/configuration_phi4_multimodal.py
++++ b/phi4_multimodal/configuration_phi4_multimodal.py
+@@ -17,15 +17,17 @@
+ import math
+ 
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
+ 
++from ...configuration import ModelingConfig
++from ..decoder_geometry import InferredHeadDim
++
+ 
+ @auto_docstring(checkpoint="microsoft/Phi-4-multimodal-instruct")
+ @strict
+-class Phi4MultimodalVisionConfig(PreTrainedConfig):
++class Phi4MultimodalVisionConfig(ModelingConfig):
+     r"""
+     crop_size (`int`, *optional*, defaults to 448):
+         Crop size for the input images.
+@@ -61,7 +63,7 @@
+ 
+ @auto_docstring(checkpoint="microsoft/Phi-4-multimodal-instruct")
+ @strict
+-class Phi4MultimodalAudioConfig(PreTrainedConfig):
++class Phi4MultimodalAudioConfig(ModelingConfig):
+     r"""
+     num_blocks (`int`, *optional*, defaults to 24):
+         Number of hidden layers in the Transformer encoder.
+@@ -112,6 +114,7 @@
+     ```"""
+ 
+     model_type = "phi4_multimodal_audio"
++    attribute_map = {"num_hidden_layers": "num_blocks"}
+ 
+     hidden_size: int = 1024
+     intermediate_size: int = 1536
+@@ -153,7 +156,7 @@
+ 
+ @auto_docstring(checkpoint="microsoft/Phi-4-multimodal-instruct")
+ @strict
+-class Phi4MultimodalConfig(PreTrainedConfig):
++class Phi4MultimodalConfig(InferredHeadDim, ModelingConfig):
+     r"""
+     original_max_position_embeddings (`int`, *optional*, defaults to 4096):
+         The maximum sequence length that this model was trained with. This is used to determine the size of the
+@@ -192,6 +195,7 @@
+     intermediate_size: int = 8192
+     num_hidden_layers: int = 32
+     num_attention_heads: int = 32
++    head_dim: int | None = None
+     num_key_value_heads: int | None = 8
+     resid_pdrop: float | int = 0.0
+     embd_pdrop: float | int = 0.0

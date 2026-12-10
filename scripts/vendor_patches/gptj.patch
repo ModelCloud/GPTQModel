@@ -1,0 +1,19 @@
+--- a/gptj/configuration_gptj.py
++++ b/gptj/configuration_gptj.py
+@@ -17,13 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="EleutherAI/gpt-j-6B")
+ @strict
+-class GPTJConfig(PreTrainedConfig):
++class GPTJConfig(ModelingConfig):
+     r"""
+     rotary_dim (`int`, *optional*, defaults to 64):
+         Number of dimensions in the embedding that Rotary Position Embedding is applied to.

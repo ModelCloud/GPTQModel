@@ -1,0 +1,30 @@
+--- a/deepseek_v3/configuration_deepseek_v3.py
++++ b/deepseek_v3/configuration_deepseek_v3.py
+@@ -19,14 +19,16 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
++from ..mlp_schedule import DensePrefixMLPConfig
+ 
+ 
+ @auto_docstring(checkpoint="bzantium/tiny-deepseek-v3")
+ @strict
+-class DeepseekV3Config(PreTrainedConfig):
++class DeepseekV3Config(DensePrefixMLPConfig, ModelingConfig):
+     r"""
+     n_group (`int`, *optional*, defaults to 8):
+         Number of groups for routed experts.
+@@ -82,6 +84,8 @@
+         "num_mtp_layers": "num_nextn_predict_layers",
+     }
+ 
++    mlp_layer_types: list[str] | None = None
++    mlp_bias: bool | None = False
+     vocab_size: int = 129280
+     hidden_size: int = 7168
+     intermediate_size: int = 18432

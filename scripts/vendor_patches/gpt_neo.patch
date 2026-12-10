@@ -1,0 +1,19 @@
+--- a/gpt_neo/configuration_gpt_neo.py
++++ b/gpt_neo/configuration_gpt_neo.py
+@@ -17,13 +17,14 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="EleutherAI/gpt-neo-1.3B")
+ @strict
+-class GPTNeoConfig(PreTrainedConfig):
++class GPTNeoConfig(ModelingConfig):
+     r"""
+     attention_types (`list`, *optional*, defaults to `[[['global', 'local'], 12]]`):
+         The type of attention for each layer in a `List` of the following format `[[["attention_type"],

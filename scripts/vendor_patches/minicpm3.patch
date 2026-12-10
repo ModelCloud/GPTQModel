@@ -1,0 +1,28 @@
+--- a/minicpm3/configuration_minicpm3.py
++++ b/minicpm3/configuration_minicpm3.py
+@@ -18,14 +18,15 @@
+ 
+ from huggingface_hub.dataclasses import strict
+ 
+-from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
++
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="openbmb/MiniCPM3-4B")
+ @strict
+-class MiniCPM3Config(PreTrainedConfig):
++class MiniCPM3Config(ModelingConfig):
+     r"""
+     kv_lora_rank (`int`, *optional*, defaults to 256):
+         Rank of the low-rank KV projection in multi-head latent attention.
+@@ -80,6 +81,7 @@
+ 
+     # Only fields whose defaults differ from `LlamaConfig` are redeclared here; the rest are inherited.
+     # Defaults match the `openbmb/MiniCPM3-4B` checkpoint.
++    rope_interleave: bool | None = False
+     vocab_size: int = 73448
+     hidden_size: int = 2560
+     intermediate_size: int = 6400

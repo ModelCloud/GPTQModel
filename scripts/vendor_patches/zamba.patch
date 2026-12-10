@@ -7,7 +7,26 @@
  # Copyright 2024 Zyphra Technologies and the HuggingFace Inc. team. All rights reserved.
  #
  # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -35,12 +36,6 @@
+@@ -18,14 +19,15 @@
+ import math
+ 
+ from huggingface_hub.dataclasses import strict
++from transformers.configuration_utils import remap_legacy_layer_types
++from transformers.utils import auto_docstring
+ 
+-from transformers.configuration_utils import PreTrainedConfig, remap_legacy_layer_types
+-from transformers.utils import auto_docstring
++from ...configuration import ModelingConfig
+ 
+ 
+ @auto_docstring(checkpoint="Zyphra/Zamba-7B-v1")
+ @strict
+-class ZambaConfig(PreTrainedConfig):
++class ZambaConfig(ModelingConfig):
+     r"""
+     attention_hidden_size (`int`, *optional*):
+         Dimension of the hidden representations of the inputs to the Attention layer.
+@@ -35,12 +37,6 @@
          Number of mamba heads for each mamba layer.
      hidden_mamba_act (`str` or `function`, *optional*, defaults to `"silu"`):
          The non-linear activation function (function or string) in the mamba layer.
@@ -20,7 +39,12 @@
      attn_layer_period (`int`, *optional*, defaults to 6):
          Once in this many layers, we will have a shared attention layer
      attn_layer_offset (`int`, *optional*, defaults to 4):
-@@ -75,7 +70,6 @@
+@@ -72,10 +68,11 @@
+     n_mamba_heads: int = 2
+     hidden_act: str = "gelu"
+     hidden_mamba_act: str = "silu"
++    use_mem_rope: bool = False
++    num_mem_blocks: int = 1
      initializer_range: float = 0.02
      rms_norm_eps: float = 1e-5
      use_cache: bool = True

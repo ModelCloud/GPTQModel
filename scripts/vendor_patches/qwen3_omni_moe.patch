@@ -1,6 +1,92 @@
 --- a/qwen3_omni_moe/configuration_qwen3_omni_moe.py
 +++ b/qwen3_omni_moe/configuration_qwen3_omni_moe.py
-@@ -284,7 +284,6 @@
+@@ -15,15 +15,19 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
+ from transformers.modeling_rope_utils import RopeParameters
+ from transformers.utils import auto_docstring
+ 
+-
+-@auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
+-@strict
+-class Qwen3OmniMoeAudioEncoderConfig(PreTrainedConfig):
++from ...configuration import ModelingConfig
++from ..configuration_omni_geometry import OmniSpatialConfig, OmniThinkerSpatialConfig
++from ..configuration_vision_geometry import AxialVisionConfig
++from ..decoder_geometry import DecoderGeometryOverrides, InferredHeadDim
++
++
++@auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
++@strict
++class Qwen3OmniMoeAudioEncoderConfig(ModelingConfig):
+     r"""
+     max_source_positions (`int`, *optional*, defaults to 1500):
+         Maximum sequence length for the inputs
+@@ -40,6 +44,7 @@
+     """
+ 
+     model_type = "qwen3_omni_moe_audio_encoder"
++    spatial_convolution = True
+     attribute_map = {
+         "num_hidden_layers": "encoder_layers",
+         "hidden_size": "d_model",
+@@ -69,7 +74,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
+ @strict
+-class Qwen3OmniMoeVisionEncoderConfig(PreTrainedConfig):
++class Qwen3OmniMoeVisionEncoderConfig(AxialVisionConfig, ModelingConfig):
+     r"""
+     out_hidden_size (`int`, *optional*, defaults to 3584):
+         The output hidden size of the vision model.
+@@ -102,7 +107,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
+ @strict
+-class Qwen3OmniMoeTextConfig(PreTrainedConfig):
++class Qwen3OmniMoeTextConfig(DecoderGeometryOverrides, ModelingConfig):
+     r"""
+     decoder_sparse_step (`int`, *optional*, defaults to 1):
+         The frequency of the MoE layer.
+@@ -154,6 +159,7 @@
+     intermediate_size: int = 18944
+     num_hidden_layers: int = 28
+     num_attention_heads: int = 28
++    head_dim: int | None = None
+     num_key_value_heads: int = 4
+     hidden_act: str = "silu"
+     max_position_embeddings: int = 32768
+@@ -180,11 +186,12 @@
+         self.mlp_only_layers = [] if self.mlp_only_layers is None else self.mlp_only_layers
+ 
+         super().__post_init__(**kwargs)
+-
+-
+-@auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
+-@strict
+-class Qwen3OmniMoeThinkerConfig(PreTrainedConfig):
++        self.attention_head_dim = self.hidden_size // self.num_attention_heads if self.head_dim is None else self.head_dim
++
++
++@auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
++@strict
++class Qwen3OmniMoeThinkerConfig(OmniThinkerSpatialConfig, ModelingConfig):
+     r"""
+     position_id_per_seconds (`int`, *optional*, defaults to 25):
+         The increment of position id per second.
+@@ -233,7 +240,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
+ @strict
+-class Qwen3OmniMoeTalkerCodePredictorConfig(PreTrainedConfig):
++class Qwen3OmniMoeTalkerCodePredictorConfig(ModelingConfig):
+     r"""
+     num_code_groups (`int`, *optional*, defaults to 32):
+         Number of codebook groups used in the predicted acoustic token sequence, corresponding to multi-codebook VQ representation.
+@@ -284,7 +291,6 @@
      num_code_groups: int = 32
  
      def __post_init__(self, **kwargs):
@@ -8,7 +94,32 @@
          if self.num_key_value_heads is None:
              self.num_key_value_heads = self.num_attention_heads
  
-@@ -381,7 +380,6 @@
+@@ -300,7 +306,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
+ @strict
+-class Qwen3OmniMoeTalkerTextConfig(PreTrainedConfig):
++class Qwen3OmniMoeTalkerTextConfig(InferredHeadDim, ModelingConfig):
+     r"""
+     decoder_sparse_step (`int`, *optional*, defaults to 1):
+         The frequency of the MoE layer.
+@@ -326,6 +332,7 @@
+     model_type = "qwen3_omni_moe_talker_text"
+ 
+     attribute_map = {
++        "attention_head_dim": "head_dim",
+         "num_experts": "num_local_experts",
+     }
+ 
+@@ -357,6 +364,7 @@
+     intermediate_size: int = 2048
+     num_hidden_layers: int = 20
+     num_attention_heads: int = 16
++    head_dim: int | None = None
+     num_key_value_heads: int = 2
+     hidden_act: str = "silu"
+     max_position_embeddings: int = 32768
+@@ -381,14 +389,13 @@
      eos_token_id: int | list[int] | None = None
  
      def __post_init__(self, **kwargs):
@@ -16,3 +127,48 @@
          self.mlp_only_layers = [] if self.mlp_only_layers is None else self.mlp_only_layers
          super().__post_init__(**kwargs)
  
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
+ @strict
+-class Qwen3OmniMoeTalkerConfig(PreTrainedConfig):
++class Qwen3OmniMoeTalkerConfig(ModelingConfig):
+     r"""
+     code_predictor_config (`dict`, *optional*):
+         A dictionary of configuration parameters used to initialize a [`Qwen3OmniMoeTalkerCodePredictorConfig`].
+@@ -467,7 +474,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
+ @strict
+-class Qwen3OmniMoeCode2WavConfig(PreTrainedConfig):
++class Qwen3OmniMoeCode2WavConfig(InferredHeadDim, ModelingConfig):
+     r"""
+     num_quantizers (`int`, *optional*, defaults to 16):
+         Number of residual vector quantizers used in the vocoder for fine-grained audio reconstruction.
+@@ -498,6 +505,7 @@
+     max_position_embeddings: int = 8000
+     rope_parameters: RopeParameters | dict | None = None
+     num_attention_heads: int = 16
++    head_dim: int | None = None
+     num_key_value_heads: int = 16
+     attention_bias: bool = False
+     sliding_window: int = 72
+@@ -523,7 +531,7 @@
+ 
+ @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
+ @strict
+-class Qwen3OmniMoeConfig(PreTrainedConfig):
++class Qwen3OmniMoeConfig(OmniSpatialConfig, ModelingConfig):
+     r"""
+     thinker_config (`dict`, *optional*):
+         Configuration of the underlying thinker sub-model.
+@@ -571,6 +579,10 @@
+     >>> configuration = model.config
+     ```"""
+ 
++    @property
++    def waveform_config(self):
++        return self.code2wav_config
++
+     model_type = "qwen3_omni_moe"
+     sub_configs_defaults = {
+         "thinker_config": Qwen3OmniMoeThinkerConfig,
