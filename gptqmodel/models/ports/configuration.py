@@ -28,6 +28,16 @@ _CONFIG_READER_KWARGS = frozenset({
     "use_auth_token",
 })
 
+_CONFIG_CONSTRUCTOR_FIELDS = frozenset({
+    "attn_implementation",
+    "dtype",
+    "experts_implementation",
+    "name_or_path",
+    "num_labels",
+    "output_attentions",
+    "torch_dtype",
+})
+
 
 def read_pretrained_config_dict(model_id_or_path, **kwargs):
     """Read config data without invoking the framework's file resolver when possible."""
@@ -221,6 +231,7 @@ class ModelingConfig(PreTrainedConfig):
 
     @classmethod
     def from_dict(cls, config_dict, **kwargs):
+        return_unused_kwargs = kwargs.pop("return_unused_kwargs", False)
         # Geometry overrides participate in family validation and schedule construction.
         config_dict = config_dict.copy()
         cls._normalize_subconfigs(kwargs)
@@ -233,7 +244,29 @@ class ModelingConfig(PreTrainedConfig):
             override = {field: kwargs.pop(field) for field in group & kwargs.keys()}
             cls._normalize_names(override, cls._constructor_fields)
             config_dict.update(override)
-        return super().from_dict(config_dict, **kwargs)
+
+        if "_commit_hash" in config_dict:
+            kwargs.setdefault("_commit_hash", config_dict["_commit_hash"])
+        for key in _CONFIG_CONSTRUCTOR_FIELDS & kwargs.keys():
+            value = kwargs.pop(key)
+            if key not in {"dtype", "torch_dtype"} or value != "auto":
+                config_dict[key] = value
+
+        config = cls(**config_dict)
+        for key, value in tuple(kwargs.items()):
+            if not hasattr(config, key):
+                continue
+            current = getattr(config, key)
+            if isinstance(current, PreTrainedConfig) and isinstance(value, dict):
+                nested = current.to_dict()
+                nested.update(value)
+                value = current.__class__(**nested)
+            setattr(config, key, value)
+            kwargs.pop(key)
+
+        if return_unused_kwargs:
+            return config, kwargs
+        return config
 
     @PreTrainedConfig.per_layer_config.setter
     def per_layer_config(self, overrides):
