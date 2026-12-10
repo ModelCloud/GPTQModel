@@ -37,7 +37,11 @@ A checkpoint's model type and the requested task select its model class. A speec
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.load"] --> B["load_model_config reads selected config.json"]
+    A["GPTQModel.load"] --> M{"Standard local config.json?"}
+    M -- yes --> N["checkpoint_config reads the selected directory"]
+    M -- no --> O["Framework config metadata reader"]
+    N --> B["load_model_config inspects metadata"]
+    O --> B
     B --> C{"Backbone eligible for a JEV sidecar?"}
     C -- yes --> D{"legacy_config finds decision metadata?"}
     D -- yes --> E["JevConfig and JevQModel"]
@@ -56,6 +60,7 @@ flowchart TD
 
 | Operation | Previous behavior | Current behavior |
 | --- | --- | --- |
+| Read local model metadata for dispatch and trust checks | The framework read every config. | GPT-QModel reads standard local config JSON with its checkpoint path policy. Hub, GGUF and version-selected configs use the framework reader. |
 | Look up a task class | `_registry` described generated families only. | `_local_registry` combines generated entries and independent model classes; each task has its own table. |
 | Load a decision checkpoint with a backbone model type | `load_model_config` selected the backbone's definition. | For supported backbone types it checks the selected revision and subfolder for a decision sidecar before selecting the definition. |
 | Load packed query, key and value projections from disk | Equal-sized chunks could assign the wrong rows to grouped-query attention projections. | `CheckpointTranslator` reads each destination shape; `_SizedSplit` uses the cumulative widths to select the correct rows. |

@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-from .checkpoint_paths import assert_source_read_allowed, resolve_checkpoint_path
+from .checkpoint_paths import assert_source_read_allowed, resolve_checkpoint_path, resolve_checkpoint_subfolder
 
 
 def source_file(directory, name):
@@ -37,3 +37,26 @@ def checkpoint_config(directory, filename="config.json", *, optional=False):
     if not isinstance(config, dict):
         raise ValueError(f"Expected {filename} to contain an object")
     return config
+
+
+def local_model_config(model_id_or_path, *, subfolder=None, gguf_file=None, **kwargs):
+    """Return standard local config data, or defer to the caller's compatibility reader."""
+    if (
+        model_id_or_path is None
+        or gguf_file is not None
+        or "_configuration_file" in kwargs
+        or "model_type" in kwargs
+        or not os.path.isdir(model_id_or_path)
+    ):
+        return None
+    root = resolve_checkpoint_subfolder(model_id_or_path, subfolder)
+    try:
+        payload = checkpoint_config(root, optional=True)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise OSError(f"Config file at {os.path.join(root, 'config.json')!r} is not valid JSON.") from exc
+    if payload is None or "configuration_files" in payload:
+        return None
+    # Framework compatibility can infer timm's model type from its config.
+    if "model_type" not in payload and "pretrained_cfg" in payload:
+        return None
+    return payload

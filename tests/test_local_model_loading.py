@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from transformers import AutoConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD, check_and_get_model_definition
@@ -235,13 +235,35 @@ def test_local_config_and_loader_win_over_auto_map_even_with_bypass(tmp_path, mo
     del model
 
 
-def test_config_selection_uses_subfolder_for_policy_and_dispatch(tmp_path):
+def test_config_selection_uses_subfolder_for_policy_and_dispatch(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     root.mkdir()
-    marker = checkpoint(root / "nested", "llama")
-    assert load_model_config(root, subfolder="nested", trust_remote_code=True).model_type == "llama"
-    assert check_and_get_model_definition(str(root), trust_remote_code=True, subfolder="nested").__name__ == "LlamaQModel"
+    marker = checkpoint(root / "nested", "qwen2")
+    read_config = PreTrainedConfig.get_config_dict.__func__
+
+    def typed_config_only(cls, *args, **kwargs):
+        assert cls is not PreTrainedConfig, "Local config dispatch must read metadata in GPT-QModel"
+        return read_config(cls, *args, **kwargs)
+
+    monkeypatch.setattr(PreTrainedConfig, "get_config_dict", classmethod(typed_config_only))
+    assert load_model_config(root, subfolder="nested", trust_remote_code=True).model_type == "qwen2"
+    assert check_and_get_model_definition(str(root), trust_remote_code=True, subfolder="nested").__name__ == "Qwen2QModel"
     assert not marker.exists()
+
+
+def test_version_selected_config_drives_dispatch(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({
+        "model_type": "unported_fixture",
+        "configuration_files": ["config.5.0.0.json"],
+    }))
+    (tmp_path / "config.5.0.0.json").write_text(json.dumps({
+        "model_type": "llama",
+        "hidden_size": 32,
+        "num_attention_heads": 4,
+    }))
+
+    assert load_model_config(tmp_path).hidden_size == 32
+    assert check_and_get_model_definition(str(tmp_path)).__name__ == "LlamaQModel"
 
 
 def _gguf_config(path, architecture="llama"):
