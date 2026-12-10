@@ -87,12 +87,13 @@ def benchmark(args, device, dtype):
     dd = make_layer(fp64_mode="dd") if args.variants and args.backend == "hip" and dtype == torch.float64 else None
     native = None
     compensated = None
-    if args.variants and args.backend != "cpu":
+    if (args.variants or args.native_baseline) and args.backend != "cpu":
         if dtype == torch.float64:
             native = make_layer(fp64_mode="native")
         else:
             native = make_layer(fp32_mode="native")
-            compensated = make_layer(fp32_mode="compensated")
+            if args.variants:
+                compensated = make_layer(fp32_mode="compensated")
     print(f"\n### NF{28 if dtype == torch.float32 else 57} ({len(escapes)} escape groups)\n")
     print("| M | K | N | Path | TFLOPS | Logical bytes/forward | µs/forward | Logical GB/s | Speedup |"
           " Max abs vs CPU FP64 | Relative L2 vs CPU FP64 |")
@@ -123,8 +124,8 @@ def benchmark(args, device, dtype):
             paths.append(("decode + GEMM", decode_linear, default_bytes))
             if dd is not None:
                 paths.append(("double-double", partial(dd, x), packed_bytes))
-            if native is not None:
-                paths.append((f"native FP{64 if dtype == torch.float64 else 32}", partial(native, x), packed_bytes))
+        if native is not None:
+            paths.append((f"native FP{64 if dtype == torch.float64 else 32}", partial(native, x), packed_bytes))
         if args.decimal_samples:
             indices, exact = sampled_reference(xc, w, bias, args.decimal_samples)
             decimal_rows.append((m, "CPU FP64", len(exact), ((reference[indices] - exact).norm() / exact.norm()).item()))
@@ -162,6 +163,7 @@ def main():
     parser.add_argument("--seed", type=int, default=7639)
     parser.add_argument("--interleave", action="store_true", help="rotate measured paths between samples")
     parser.add_argument("--reuse-layer", action="store_true", help="reuse the same default layer across row counts")
+    parser.add_argument("--native-baseline", action="store_true", help="include the packed GPU layer in native arithmetic")
     parser.add_argument("--variants", action="store_true", help="compare all compatible inference modes")
     parser.add_argument("--decimal-samples", type=int, default=0, help="check selected dot products at 90 digits")
     args = parser.parse_args()
