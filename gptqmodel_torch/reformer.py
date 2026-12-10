@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed Reformer decoding with checkpoint-owned axial positions and LSH."""
 
-import math
 from functools import partial
 from types import SimpleNamespace
 
@@ -27,8 +26,7 @@ def _settings(config):
         raise ValueError("Reformer's two-stream LM head cannot share the token embedding")
     settings = {
         "vocab": 320, "hidden_size": 256, "feed_forward_size": 512, "attention_head_size": 64,
-        "attention_heads": 12, "attn_layers": ("local", "lsh") * 3, "axial_pos_embds": True,
-        "axial_pos_shape": (64, 64), "axial_pos_embds_dim": (64, 192), "axial_norm_std": 1.0,
+        "attention_heads": 12, "attn_layers": ("local", "lsh") * 3,
         "hidden_act": "relu", "hidden_dropout_prob": 0.0, "layer_norm_eps": 1e-12,
         "local_attention_probs_dropout_prob": 0.0, "lsh_attention_probs_dropout_prob": 0.0,
         "local_attn_chunk_length": 64, "lsh_attn_chunk_length": 64,
@@ -58,12 +56,7 @@ def _settings(config):
         raise ValueError("Invalid Reformer hash_seed")
     if settings["hidden_act"] not in ACT2FN:
         raise ValueError("Unknown Reformer feed-forward activation")
-    if settings["axial_pos_embds"]:
-        axes, dims = (settings[key] for key in ("axial_pos_shape", "axial_pos_embds_dim"))
-        if (not isinstance(axes, (tuple, list)) or not isinstance(dims, (tuple, list)) or not axes
-            or len(axes) != len(dims) or any(type(x) is not int or x <= 0 for x in (*axes, *dims))
-            or math.prod(axes) < settings["max_position_embeddings"] or sum(dims) != settings["hidden_size"]):
-            raise ValueError("Reformer axial table must cover position and hidden dimensions")
+    settings["axial_position"].validate_coverage(settings["max_position_embeddings"], settings["hidden_size"])
     return settings
 
 

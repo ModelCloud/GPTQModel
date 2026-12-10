@@ -44,13 +44,14 @@ class ReformerCache:
 class PositionEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.shape = tuple(config.axial_pos_shape) if config.axial_pos_embds else ()
+        axial = config.axial_position
+        self.shape = tuple(axial.lengths) if axial.enabled else ()
         if self.shape:
             self.weights = nn.ParameterList()
-            for i, (positions, width) in enumerate(zip(self.shape, config.axial_pos_embds_dim, strict=True)):
+            for i, (positions, width) in enumerate(zip(self.shape, axial.widths, strict=True)):
                 shape = [1] * len(self.shape) + [width]
                 shape[i] = positions
-                self.weights.append(nn.Parameter(torch.empty(shape).normal_(std=config.axial_norm_std)))
+                self.weights.append(nn.Parameter(torch.empty(shape).normal_(std=axial.init_std)))
         else:
             self.embedding = nn.Embedding(config.max_position_embeddings, config.hidden_size)
 
