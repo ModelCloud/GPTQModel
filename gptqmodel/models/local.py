@@ -32,6 +32,28 @@ def _local_class(path: str):
         raise ImportError(f"{name} requires {exc.name}. Install it with `pip install 'gptqmodel[{extra}]'`.") from exc
 
 
+def _checkpoint_keys(model_id_or_path) -> list[str]:
+    """Tensor keys of a local checkpoint directory, without reading weights."""
+
+    from pathlib import Path
+
+    path = Path(model_id_or_path)
+    if not path.is_dir():
+        return []
+    keys: list[str] = []
+    for file in sorted(path.glob("*.safetensors")):
+        from safetensors import safe_open
+
+        with safe_open(file, framework="pt") as handle:
+            keys.extend(handle.keys())
+    for file in sorted(path.glob("*.bin")):
+        import torch
+
+        state = torch.load(file, map_location="meta", weights_only=True)
+        keys.extend(state.keys())
+    return keys
+
+
 @dataclass(frozen=True)
 class LocalModelLoader:
     """Use as a definition's ``loader``; checkpoint ``auto_map`` is never read.
@@ -115,7 +137,34 @@ class LocalModelLoader:
             self.validate_checkpoint(kwargs["config"])
         # GPT-QModel supplies its own kernels. Keep Hub kernelization opt-in at load.
         kwargs.setdefault("use_kernels", False)
+        if kwargs.get("key_mapping") is None:
+            key_mapping = self._native_key_mapping(model_id_or_path, kwargs["config"])
+            if key_mapping:
+                kwargs["key_mapping"] = key_mapping
         return _local_class(self.model_class).from_pretrained(model_id_or_path, **kwargs)
+
+    def _native_key_mapping(self, model_id_or_path, config):
+        """Exact legacy -> canonical renames for a direct Transformers load.
+
+        The lazy loader validates each rename against the shell; the direct
+        path must hand Transformers the same mapping up front. Build the
+        runtime name set on ``meta`` so no weights are allocated.
+        """
+
+        import torch
+
+        from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
+
+        keys = _checkpoint_keys(model_id_or_path)
+        if not keys:
+            return None
+        try:
+            with torch.device("meta"):
+                model = _local_class(self.model_class)._from_config(config)
+            runtime = set(model.state_dict())
+        except Exception:
+            return None
+        return native_checkpoint_key_mapping(runtime, keys) or None
 
     def load_processor(self, model_id_or_path, **kwargs):
         if self.processor_class is None:
