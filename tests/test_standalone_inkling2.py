@@ -210,7 +210,7 @@ def test_inkling2_published_mixed_expert_banks(tmp_path):
                     expected[target] = bank[part::len(projections)].bfloat16().clone()
 
     SafeTensors.save(tmp_path / "model.safetensors", weights, metadata={"format": "pt"})
-    arch = SimpleNamespace(num_hidden_layers=2, n_routed_experts=2, hidden_size=32, moe_intermediate_size=32)
+    arch = SimpleNamespace(layers_hidden=2, n_routed_experts=2, hidden_size=32, moe_intermediate_size=32)
     checked = normalize_inkling2_index(
         _checkpoint_index(tmp_path), arch, "inkling2_text", layers="model.layers", composite=False,
     )

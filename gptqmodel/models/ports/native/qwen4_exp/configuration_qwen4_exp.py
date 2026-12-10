@@ -18,13 +18,16 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..configuration_vision_geometry import AxialVisionConfig
 
 
 @auto_docstring(checkpoint="Qwen/Qwen4-Exp")
 @strict
-class Qwen4ExpTextConfig(ModelingConfig):
+class Qwen4ExpTextConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     linear_conv_kernel_dim (`int`, *optional*, defaults to 4):
         Kernel size of the convolution used in linear attention layers.
@@ -75,6 +78,9 @@ class Qwen4ExpTextConfig(ModelingConfig):
     """
 
     engram_bits: int | None = None
+    PleConfig = Qwen4PLEConfig
+    config_groups = {"ple": PleConfig}
+
     model_type = "qwen4_exp_text"
     base_model_tp_plan = {
         "layers.*.mlp.shared_expert.gate_proj": "colwise",
@@ -163,6 +169,7 @@ class Qwen4ExpTextConfig(ModelingConfig):
 
         # Qwen4-Exp keeps the GatedDeltaNet convolution, PLE convolution and n-gram context in separate cache states.
         # Without PLE, only the GatedDeltaNet state is needed.
+        kwargs.pop("number_of_conv_states", None)
         self.number_of_conv_states = 3 if self.ple_layer_ids else 1
 
         if self.layer_types is None:

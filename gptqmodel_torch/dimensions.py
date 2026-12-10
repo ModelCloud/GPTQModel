@@ -3,6 +3,7 @@
 """Translate checkpoint geometry at standalone decoder boundaries."""
 
 from .gemma_ple_config import GemmaPleConfig
+from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
 
 
 # These fields describe model geometry. Quantizer, tokenizer and generation
@@ -25,6 +26,7 @@ _MODEL_COUNTS.update({
     "swa_num_key_value_heads": "swa_key_value_heads",
     "num_experts_per_tok": "experts_per_token",
 })
+
 
 _LAYER_FIELD = {
     **dict.fromkeys(("bloom", "codegen", "ctrl", "decision_transformer", "gpt2", "gpt-sw3", "gpt_bigcode", "gptj",
@@ -116,6 +118,8 @@ def _model_counts(result, family, section, parent, source, checkpoint):
 def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, section_name=None, parent=None):
     result = config.copy()
     family = family or config.get("model_type")
+    if family in QWEN4_TEXT_FAMILIES or family in QWEN4_TEXT_TYPES and "text_config" not in config:
+        result = checkpoint_qwen4_ple(config, source=source) if checkpoint else normalize_qwen4_ple(config)
     layer_field = layer_field or _LAYER_FIELD.get(family, "num_hidden_layers")
     vocab_field = "padded_vocab_size" if family == "chatglm" else "vocab_size"
     if checkpoint:
@@ -182,6 +186,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             child_family = child_layer_field = None
             if key == "text_config" and family in ("gemma3n", "gemma4"):
                 child_family = result[key].get("model_type", family + "_text")
+            elif key == "text_config" and family in QWEN4_TEXT_TYPES:
+                child_family = QWEN4_TEXT_TYPES[family]
             elif key == "audio_config":
                 child_family = _AUDIO_ENCODERS.get(family)
             elif key == "vision_config" and family in _DEPTH_VISION:

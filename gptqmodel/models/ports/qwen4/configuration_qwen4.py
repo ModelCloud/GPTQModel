@@ -3,11 +3,17 @@
 
 from transformers import PreTrainedConfig
 
+from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
+
 from ..configuration import ModelingConfig
+from ..configuration_group import GroupedConfigMixin
 from ..native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpVisionConfig
 
 
-class Qwen4TextConfig(ModelingConfig):
+class Qwen4TextConfig(GroupedConfigMixin, ModelingConfig):
+    PleConfig = Qwen4PLEConfig
+    config_groups = {"ple": PleConfig}
+
     model_type = "qwen4_text"
     engram_bits: int | None = None
     num_experts: int = 0
