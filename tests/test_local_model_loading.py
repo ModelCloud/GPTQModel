@@ -384,8 +384,8 @@ def test_package_config_reader_decodes_special_floats(tmp_path, source_kind):
     assert payload["time_step_limit"][1] == float("inf")
 
 
-def _gguf_config(path, architecture="llama"):
-    """Tiny metadata-only GGUF, parsed by Transformers' actual reader."""
+def _gguf_config(path, architecture="llama", tensors=()):
+    """Tiny GGUF header with optional tensor descriptors and no tensor payloads."""
     def string(value):
         encoded = value.encode()
         return struct.pack("<Q", len(encoded)) + encoded
@@ -395,9 +395,13 @@ def _gguf_config(path, architecture="llama"):
                        "feed_forward_length": 32, "block_count": 1,
                        "attention.head_count": 2, "attention.head_count_kv": 1}.items():
         fields.append((f"{architecture}.{key}", 4, struct.pack("<I", value)))
-    payload = b"GGUF" + struct.pack("<IQQ", 3, 0, len(fields))
+    payload = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(fields))
     for key, tag, value in fields:
         payload += string(key) + struct.pack("<I", tag) + value
+    for name, shape in tensors:
+        payload += string(name) + struct.pack("<I", len(shape))
+        payload += b"".join(struct.pack("<Q", dimension) for dimension in shape)
+        payload += struct.pack("<IQ", 0, 0)
     path.write_bytes(payload + b"\0" * (-len(payload) % 32))
 
 
@@ -466,6 +470,93 @@ def test_native_config_reads_gguf_metadata_without_config_json(
     assert check_and_get_model_definition(
         str(path), trust_remote_code=False, **selected
     ).__name__ == definition
+
+
+@pytest.mark.parametrize("architecture", ["llama", "qwen2", "phi3"])
+def test_typed_gguf_config_uses_package_reader(tmp_path, monkeypatch, architecture):
+    import transformers.modeling_gguf_pytorch_utils as framework_gguf
+
+    path = tmp_path / "checkpoint"
+    path.mkdir()
+    _gguf_config(path / "tiny.gguf", architecture=architecture)
+
+    def reject_framework_config_read(*_args, **_kwargs):
+        raise AssertionError("typed GGUF construction must use the package metadata reader")
+
+    monkeypatch.setattr(PreTrainedConfig, "get_config_dict", classmethod(reject_framework_config_read))
+    monkeypatch.setattr(framework_gguf, "load_gguf_checkpoint", reject_framework_config_read)
+
+    config = load_model_config(
+        path,
+        trust_remote_code=False,
+        gguf_file="tiny.gguf",
+        local_files_only=True,
+    )
+
+    assert config.model_type == architecture
+    assert config.hidden_size == 16
+    assert config.num_hidden_layers == 1
+    assert config.num_attention_heads == 2
+    assert config.num_key_value_heads == 1
+
+
+def test_typed_gguf_config_infers_vocab_and_untied_output(tmp_path):
+    from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
+
+    path = tmp_path / "checkpoint"
+    path.mkdir()
+    _gguf_config(
+        path / "tiny.gguf",
+        tensors=(
+            ("token_embd.weight", (32, 16)),
+            ("output.weight", (32, 16)),
+        ),
+    )
+
+    payload = read_model_config_metadata(
+        path,
+        gguf_file="tiny.gguf",
+        local_files_only=True,
+    )
+
+    assert payload["vocab_size"] == 32
+    assert payload["tie_word_embeddings"] is False
+
+
+@pytest.mark.parametrize("endian", ["LITTLE", "BIG"])
+def test_package_gguf_reader_handles_real_metadata_arrays(tmp_path, endian):
+    gguf = pytest.importorskip("gguf")
+    from gptqmodel_torch.gguf_metadata import read_gguf_metadata
+
+    path = tmp_path / "real.gguf"
+    writer = gguf.GGUFWriter(path, "llama", endianess=getattr(gguf.GGUFEndian, endian))
+    writer.add_context_length(32)
+    writer.add_embedding_length(16)
+    writer.add_block_count(1)
+    writer.add_head_count(2)
+    writer.add_head_count_kv(1)
+    writer.add_tokenizer_model("gpt2")
+    writer.add_token_list(["a", "b"])
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    metadata, tensors = read_gguf_metadata(
+        path,
+        wanted_fields={
+            "general.architecture",
+            "llama.context_length",
+            "tokenizer.ggml.tokens",
+        },
+    )
+
+    assert metadata == {
+        "general.architecture": "llama",
+        "llama.context_length": 32,
+        "tokenizer.ggml.tokens": ["a", "b"],
+    }
+    assert tensors == {}
 
 
 @pytest.mark.parametrize("entry", ["load", "from_pretrained", "from_quantized"])
