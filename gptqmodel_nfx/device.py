@@ -20,7 +20,7 @@ from .core import encode_matrix, validate_escape_indices
 
 
 _DEFAULT_MTILE = 8
-_AUTO_LAYOUT_LOCK = threading.Lock()
+_AUTO_LAYOUT_LOCK = threading.RLock()
 
 
 def available() -> bool:
@@ -113,6 +113,7 @@ class NfxDeviceLinear(NativeLinear):
         if self.fast_min_rows < 1:
             raise ValueError("fast_min_rows must be positive")
         self._linear57_options = ()
+        self._restore_device = None
         for name in ("high", "mid", "tail", "outliers"):
             self.register_buffer("_plane_" + name, None, persistent=False)
         self._prepare_weight()
@@ -141,12 +142,29 @@ class NfxDeviceLinear(NativeLinear):
             return
         from ._nf28_planes import prepare_nf28_planes
 
-        planes = prepare_nf28_planes(self.packed, self.escapes, self.exp_base, self.out_features, self.in_features)
+        # A cold 4096² RDNA4 conversion fits within its dense BLAS peak. Wider RDNA4
+        # and Ada projections stream the replacement to host before releasing the GPU source.
+        staged = self._auto_pending and (not torch.version.hip or max(self.in_features, self.out_features) > 4096)
+        planes = prepare_nf28_planes(
+            self.packed, self.escapes, self.exp_base, self.out_features, self.in_features, host_output=staged,
+        )
         if planes is not None and planes.wmma_safe:
             if self._auto_pending:
-                torch.cuda.current_stream(device).synchronize()
-            for name in ("high", "mid", "tail", "outliers"):
-                setattr(self, "_plane_" + name, getattr(planes, name))
+                # Earlier canonical forwards may still be running on other caller streams.
+                torch.cuda.synchronize(device)
+            if staged:
+                # Preserve the source bytes until all four replacement tensors are ready.
+                self.packed, self.escapes = self.packed.cpu(), self.escapes.cpu()
+                try:
+                    parts = planes.upload(device)
+                except BaseException:
+                    self._restore_device = device
+                    self._restore_canonical()
+                    raise
+            else:
+                parts = (planes.high, planes.mid, planes.tail, planes.outliers)
+            for name, tensor in zip(("high", "mid", "tail", "outliers"), parts):
+                setattr(self, "_plane_" + name, tensor)
             gemv_shape = self.in_features in (4096, 8192) and self.out_features in (4096, 8192)
             self._native_plane_gemv = (
                 torch.version.hip is None and planes.tag == -2 and gemv_shape and _ext.available()
@@ -161,9 +179,17 @@ class NfxDeviceLinear(NativeLinear):
             self._plane_weight_scale = planes.weight_scale
             self.packed = self.escapes = None
 
+    def _restore_canonical(self):
+        # If a second allocation failure also prevented rollback, the host checkpoint
+        # remains intact. A later call can retry after device memory becomes available.
+        if self._restore_device is not None:
+            self.packed, self.escapes = self.packed.to(self._restore_device), self.escapes.to(self._restore_device)
+            self._restore_device = None
+
     def _apply(self, fn, recurse=True):
         original_device = self.packed.device if self.packed is not None else self._plane_high.device
         super()._apply(fn, recurse)
+        self._restore_device = None
         if (self.packed is not None and self.packed.device != original_device
                 and self.packed.is_cuda and self.fp32_mode == "compensated" and self.fast):
             self._prepare_weight()
@@ -178,9 +204,10 @@ class NfxDeviceLinear(NativeLinear):
         )
 
     def _save_to_state_dict(self, destination, prefix, keep_vars):
-        super()._save_to_state_dict(destination, prefix, keep_vars)
-        if self.packed is None:
-            destination[prefix + "packed"], destination[prefix + "escapes"], _ = self._planes().canonical()
+        with _AUTO_LAYOUT_LOCK:
+            super()._save_to_state_dict(destination, prefix, keep_vars)
+            if self.packed is None:
+                destination[prefix + "packed"], destination[prefix + "escapes"], _ = self._planes().canonical()
 
     def _load_from_state_dict(self, state_dict, prefix, *args):
         if self.packed is None:
@@ -227,6 +254,13 @@ class NfxDeviceLinear(NativeLinear):
     def decode(self) -> torch.Tensor:
         """Reconstruct the exact dense weight on the device."""
 
+        if self._auto_pending and not torch.compiler.is_compiling():
+            with _AUTO_LAYOUT_LOCK:
+                self._restore_canonical()
+                return self._decode()
+        return self._decode()
+
+    def _decode(self):
         if self.packed is None:
             return self._planes().decode()
         mod = self.load_kernel()
@@ -238,15 +272,26 @@ class NfxDeviceLinear(NativeLinear):
         return bits.view(torch.float64)
 
     def _prefill(self, x: torch.Tensor) -> torch.Tensor:
-        if self.dtype == torch.float64 and self.in_features * self.out_features >= 2**21:
+        if self.in_features * self.out_features >= 2**21 and (
+            self.dtype == torch.float64 or (self.fp32_mode == "auto" and self.packed is not None)
+        ):
             from ._fp64_panels import packed_linear
 
-            return packed_linear(
-                x, self.packed, self.escapes, self.exp_base, self.bias, self.load_kernel().decode57_bits,
-            )
+            mod = self.load_kernel()
+            decode = mod.decode57_bits if self.dtype == torch.float64 else mod.decode28
+            return packed_linear(x, self.packed, self.escapes, self.exp_base, self.bias, decode)
         return torch.nn.functional.linear(x, self.decode(), self.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self._auto_pending and not torch.compiler.is_compiling():
+            # Serialize canonical users until layout selection finishes. Warm forwards
+            # access the immutable published buffers without a Python lock.
+            with _AUTO_LAYOUT_LOCK:
+                self._restore_canonical()
+                return self._forward(x)
+        return self._forward(x)
+
+    def _forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.dtype != self.dtype:
             raise TypeError(f"expected {self.dtype} activations, got {x.dtype}")
         device = self._plane_high.device if self.packed is None else self.packed.device
@@ -264,10 +309,8 @@ class NfxDeviceLinear(NativeLinear):
                     # Captured kernels keep the addresses of the canonical buffers for replay.
                     self._auto_pending = False
                 elif full_precision and self._auto_min_rows <= x.shape[0] <= 1024:
-                    with _AUTO_LAYOUT_LOCK:
-                        if self._auto_pending:
-                            self._prepare_planes()
-                            self._auto_pending = False
+                    self._prepare_planes()
+                    self._auto_pending = False
         packed, escapes = self.packed, self.escapes
         if packed is None:
             bias = self.bias

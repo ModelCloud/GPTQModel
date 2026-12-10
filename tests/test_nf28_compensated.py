@@ -162,3 +162,40 @@ def test_small_prefill_recomputes_unsafe_rows_across_partitions(layer_cls, rows)
     expected[0].fill_(5.)
     expected[1].fill_(float("nan"))
     torch.testing.assert_close(layer(x), expected, rtol=0, atol=0, equal_nan=True)
+
+
+def test_staged_upload_rolls_back_and_preserves_caller_storage(layer_cls, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from gptqmodel_nfx._nf28_planes import NF28Planes
+
+    # A short output width exercises the same 8192-wide host upload without a full projection.
+    layer = layer_cls.from_weight(torch.ones(64, 8192))
+    layer._auto_pending = True
+    original = layer.packed
+    expected = original.cpu()
+    x = torch.ones(16, 8192, device="cuda")
+    uploading, resume = Event(), Event()
+
+    def fail_upload(planes, device):
+        assert planes.high.device.type == "cpu"
+        uploading.set()
+        assert resume.wait(60)
+        raise RuntimeError("simulated upload failure")
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as executor:
+        patch.setattr(NF28Planes, "upload", fail_upload)
+        projection = executor.submit(layer, x)
+        try:
+            assert uploading.wait(60)
+            checkpoint = executor.submit(layer.state_dict)
+        finally:
+            resume.set()
+        with pytest.raises(RuntimeError, match="simulated upload failure"):
+            projection.result()
+        assert torch.equal(checkpoint.result()["packed"].cpu(), expected)
+    assert layer.packed.device == x.device and layer._auto_pending
+    torch.testing.assert_close(layer(x), torch.full((16, 64), 8192., device=x.device), rtol=0., atol=0.)
+    assert torch.equal(original.cpu(), expected) and layer.packed is None
+    assert layer._plane_high.untyped_storage().data_ptr() == layer._plane_tail.untyped_storage().data_ptr()
