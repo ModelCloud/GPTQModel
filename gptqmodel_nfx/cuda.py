@@ -113,9 +113,16 @@ class NfxCudaLinear(NfxDeviceLinear):
             )
             with torch.cuda.device(x.device):
                 if self.in_features * self.out_features >= 2**21:
+                    # At M=64, larger GEMMs retain Ada FP64 utilization for
+                    # the 8192 square while limiting decoded weight to 128 MiB.
+                    wide_short = (
+                        fixedpoint and x.shape[0] == 64 and self.in_features == self.out_features == 8192
+                        and torch.cuda.get_device_capability(x.device) == (8, 9)
+                    )
                     return packed_linear(
                         x, self.packed, self.escapes, self.exp_base, self.bias,
                         self.load_kernel().decode57_bits, linear if fixedpoint else None,
+                        panel_rows=2048 if wide_short else None,
                     )
                 return linear(x, self.decode(), self.bias, fixedpoint=fixedpoint)
         # Panel sizes measured on Ada at the 4096-wide prefill shapes.
