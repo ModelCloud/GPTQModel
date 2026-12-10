@@ -206,14 +206,21 @@ def test_radix_reuses_only_complete_text_pages(release_layout, tmp_path, monkeyp
     assert actual == _drain(control, 1)
     assert committed == [(0, 6, 1), (0, 6, 1)]
 
-def test_exact_prompt_cache_preserves_bulk_prefill_across_cohorts(release_layout, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("device", "dtype"), [
+    ("cpu", torch.float32),
+    pytest.param("cuda", torch.bfloat16, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+    pytest.param("cuda", torch.float16, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_exact_prompt_cache_preserves_bulk_prefill_across_cohorts(release_layout, tmp_path, monkeypatch, device, dtype):
     source, _ = release_layout
     packed = quantize_checkpoint(source, tmp_path / "gemm", group_size=16)
-    model = load_checkpoint(packed, dtype=torch.float32)
+    model = load_checkpoint(packed, device=device, dtype=dtype)
     options = {"max_denoising_steps": 2}
-    hot = model.continuous_dispatch(page_size=2, max_prefix_pages=0, generation_kwargs=options)
+    hot = model.continuous_dispatch(page_size=2, max_prefix_pages=16, generation_kwargs=options)
     cold = model.continuous_dispatch(page_size=2, max_prefix_pages=0, generation_kwargs=options)
-    hot._prefix = _GemmaFullPromptIndex(16)
+    if device == "cpu":
+        hot._prefix = _GemmaFullPromptIndex(16)
+    assert isinstance(hot._prefix, _GemmaFullPromptIndex)
     passes = []
     encode = model.encode
 
