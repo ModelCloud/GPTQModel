@@ -808,7 +808,7 @@
   "status": "verbatim"
  },
  "inkling/configuration_inkling.py": {
-  "sha256": "bee5baa183bc2f3515cb0b2d7e853401ba93850c20ccd5198725436fa1689b12",
+  "sha256": "2c7c4f70dbd0e7a527afe46a7dbd5a5a9776a949d8ab6b645f9f9a6ff9f4a67b",
   "status": "patched"
  },
  "inkling/feature_extraction_inkling.py": {
