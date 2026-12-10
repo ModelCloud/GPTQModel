@@ -781,6 +781,19 @@ flowchart LR
 
 The three release inventories each have 19,743 Thinker tensors and 18,624 packable projection matrices. Their canonical name-and-shape SHA-256 digest is `d7864d3ae82a296313c40e5c9942e35a77a13ffcee990aaf73c49fc41b55c1b1`. The Thinker’s vision and audio weights stay in their source precision during conversion. Sequential GPTQ releases the media towers after preparing embeddings and retains only the inputs needed by language-layer replay.
 
+## Generate Qwen-Drive VLM answers from prepared media
+
+`quantize_checkpoint` accepts the published root `qwen_drive` checkpoint with its nested `vlm_config` and `vlm.*` tensor names. The existing Qwen3.5 vision-language decoder serves text, images, and video through paged continuous dispatch. Complete text prompt pages can be reused through the radix index, and media-conditioned requests retain private KV and recurrent state. Weight-only AWQ GEMM and GPTQ v2 are supported, along with sequential GPTQ using text IDs or prepared media. The published tied input and output embedding remains shared after reload. [Pinned Qwen-Drive release](https://huggingface.co/Qwen/Qwen-Drive-1.0-4B/tree/28484089a7cc8c335cf5089fb0745cf7c49b6eaa)
+
+```mermaid
+flowchart LR
+    A[Qwen-Drive root config and vlm weights] --> B[Shared Qwen3.5 standalone VLM]
+    C[Prepared tokens and media tensors] --> B
+    B --> D[Packed generation with paged cache]
+```
+
+The planner and perception modules ship separately from the VLM root checkpoint. Raw media preparation is provided by the integrated tooling.
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.

@@ -799,6 +799,9 @@ _CALIBRATION_PLANS.update({
 })
 
 
+_CALIBRATION_PLANS["qwen_drive"] = _CALIBRATION_PLANS["qwen3_5"]
+
+
 def calibration_plan(model_type):
     if not isinstance(model_type, str):
         return None
