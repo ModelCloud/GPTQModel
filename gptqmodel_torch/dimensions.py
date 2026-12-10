@@ -6,7 +6,18 @@ _LAYER_FIELD = {
     **dict.fromkeys(("bloom", "codegen", "ctrl", "gpt2", "gpt-sw3", "gpt_bigcode", "gptj",
                      "moss", "openai-gpt", "telechat", "xlnet"), "n_layer"),
     **dict.fromkeys(("dbrx", "dbrx_converted", "mpt", "xlm"), "n_layers"),
+    **dict.fromkeys(("moss_transcribe_diarize_audio", "qwen2_audio_encoder", "qwen2_5_omni_audio_encoder",
+                     "qwen3_omni_moe_audio_encoder"), "encoder_layers"),
     **dict.fromkeys(("chatglm", "exaone", "gpt_neo", "gpt_pangu", "xglm"), "num_layers"),
+}
+_AUDIO_ENCODERS = {
+    "moss_transcribe_diarize": "moss_transcribe_diarize_audio",
+    "qwen2_audio": "qwen2_audio_encoder",
+    "qwen2_5_omni": "qwen2_5_omni_audio_encoder",
+    "qwen2_5_omni_thinker": "qwen2_5_omni_audio_encoder",
+    "qwen3_omni_moe": "qwen3_omni_moe_audio_encoder",
+    "qwen3_omni_moe_thinker": "qwen3_omni_moe_audio_encoder",
+    "voxtral": "voxtral_encoder",
 }
 _SUBMODELS = frozenset({
     "audio_config", "audio_encoder_config", "backbone_config", "codebook_config",
@@ -25,9 +36,9 @@ def _move(config, source, target):
         config[target] = value
 
 
-def _dimensions(config, checkpoint, source=None):
+def _dimensions(config, checkpoint, source=None, family=None):
     result = config.copy()
-    family = config.get("model_type")
+    family = family or config.get("model_type")
     layer_field = _LAYER_FIELD.get(family, "num_hidden_layers")
     vocab_field = "padded_vocab_size" if family == "chatglm" else "vocab_size"
     if checkpoint:
@@ -54,6 +65,8 @@ def _dimensions(config, checkpoint, source=None):
                 raise ValueError("LongCat Flash num_layers must count decoder pairs")
             if result.setdefault("layers_hidden", 2 * pairs) != 2 * pairs:
                 raise ValueError("LongCat Flash requires two hidden layers per decoder pair")
+        if family == "voxtral_encoder" and "encoder_layers" in result:
+            result["num_hidden_layers"] = result.pop("encoder_layers")
         if family == "xlstm":
             blocks = result.pop("num_blocks", None)
             if blocks is not None:
@@ -72,7 +85,12 @@ def _dimensions(config, checkpoint, source=None):
     for key in submodels.intersection(result):
         if isinstance(result[key], dict):
             section = source.get(key) if source is not None else None
-            result[key] = _dimensions(result[key], checkpoint, section if isinstance(section, dict) else None)
+            child_family = None
+            if key == "audio_config":
+                child_family = _AUDIO_ENCODERS.get(family)
+            elif key == "thinker_config":
+                child_family = result[key].get("model_type", family)
+            result[key] = _dimensions(result[key], checkpoint, section if isinstance(section, dict) else None, child_family)
     return result
 
 

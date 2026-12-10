@@ -120,7 +120,7 @@ class LogMelEncoder(nn.Module):
         self.embed_positions = nn.Embedding(config["max_source_positions"], width)
         self.layers = nn.ModuleList(
             _AudioLayer(config, self.activation_factory(config["activation_function"]))
-            for _ in range(config["encoder_layers"])
+            for _ in range(config["layers_hidden"])
         )
         self.layer_norm = nn.LayerNorm(width)
 

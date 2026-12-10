@@ -57,7 +57,7 @@ class StandaloneMossTranscribeDiarize(_AudioTokenDecoder):
         self.merge_size = _positive_int(config.get("audio_merge_size", 4), "audio_merge_size")
         audio = {
             "model_type": "whisper", "d_model": 1024, "encoder_ffn_dim": 4096, "encoder_attention_heads": 16,
-            "encoder_layers": 24, "max_source_positions": 1500, "num_mel_bins": 80, "activation_function": "gelu",
+            "layers_hidden": 24, "max_source_positions": 1500, "num_mel_bins": 80, "activation_function": "gelu",
             **(config.get("audio_config") or {}),
         }
         text = {
@@ -67,7 +67,7 @@ class StandaloneMossTranscribeDiarize(_AudioTokenDecoder):
         }
         if audio["model_type"] not in ("whisper", "moss_transcribe_diarize_audio") or text["model_type"] != "qwen3":
             raise ValueError("MOSS transcription requires a Whisper audio tower and a Qwen3 text decoder")
-        for key in ("d_model", "encoder_ffn_dim", "encoder_attention_heads", "encoder_layers",
+        for key in ("d_model", "encoder_ffn_dim", "encoder_attention_heads", "layers_hidden",
                     "max_source_positions", "num_mel_bins"):
             _positive_int(audio[key], "audio " + key)
         vocab = _positive_int(text["vocab"], "text vocab_size")

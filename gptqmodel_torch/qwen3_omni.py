@@ -33,7 +33,7 @@ class _SpatialAudioEncoder(nn.Module):
         self.activation = ACT2FN[config["activation_function"]]
         self.layers = nn.ModuleList(
             _AudioLayer(config, self.activation, clamp_overflow_only=False, key_bias=True)
-            for _ in range(config["encoder_layers"])
+            for _ in range(config["layers_hidden"])
         )
         self.ln_post = nn.LayerNorm(width)
         self.proj1 = nn.Linear(width, width)

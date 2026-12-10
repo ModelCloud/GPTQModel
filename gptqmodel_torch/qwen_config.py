@@ -90,7 +90,7 @@ _QWEN_AUDIO_DEFAULTS = {
     "d_model": 1280,
     "encoder_ffn_dim": 5120,
     "encoder_attention_heads": 20,
-    "encoder_layers": 32,
+    "layers_hidden": 32,
     "num_mel_bins": 128,
     "max_source_positions": 1500,
     "activation_function": "gelu",
@@ -98,6 +98,7 @@ _QWEN_AUDIO_DEFAULTS = {
 
 
 def qwen2_audio_config(config):
+    config = model_dimensions(config)
     if config.get("model_type") != "qwen2_audio" or config.get("architectures") not in (
         None,
         [],
@@ -254,6 +255,7 @@ def _omni_marker_config(thinker, vocab_size):
 
 
 def qwen25_omni_config(config):
+    config = model_dimensions(config)
     if config.get("model_type") != "qwen2_5_omni" or config.get("architectures") not in (
         None, [], ["Qwen2_5OmniModel"], ["Qwen2_5OmniForConditionalGeneration"],
     ):
@@ -275,6 +277,7 @@ def qwen25_omni_config(config):
 
 
 def qwen3_omni_config(config):
+    config = model_dimensions(config)
     if config.get("model_type") != "qwen3_omni_moe" or config.get("architectures") not in (
         None, [], ["Qwen3OmniMoeForConditionalGeneration"],
     ):
@@ -309,7 +312,7 @@ def qwen3_omni_config(config):
     if audio["output_dim"] != width or audio.get("model_type") not in (None, "qwen3_omni_moe_audio_encoder"):
         raise ValueError("Qwen3-Omni audio output must match the thinker width")
     for key in ("d_model", "num_mel_bins", "n_window", "n_window_infer", "conv_chunksize", "max_source_positions",
-                "downsample_hidden_size", "encoder_layers", "encoder_attention_heads", "encoder_ffn_dim"):
+                "downsample_hidden_size", "layers_hidden", "encoder_attention_heads", "encoder_ffn_dim"):
         _positive_int(audio[key], f"audio {key}")
     if (audio["d_model"] < 4 or audio["d_model"] % 2 or audio["n_window_infer"] < 2 * audio["n_window"]
             or audio["max_source_positions"] < (2 * audio["n_window"] + 7) // 8):

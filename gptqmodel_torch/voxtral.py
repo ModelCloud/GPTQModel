@@ -36,7 +36,7 @@ class StandaloneVoxtral(_AudioTokenDecoder):
             "d_model": _positive_int(audio.get("d_model", audio["hidden_size"]), "audio hidden_size"),
             "encoder_ffn_dim": _positive_int(audio.get("encoder_ffn_dim", audio["intermediate_size"]), "audio intermediate_size"),
             "encoder_attention_heads": _positive_int(audio.get("encoder_attention_heads", audio["num_attention_heads"]), "audio heads"),
-            "encoder_layers": _positive_int(audio.get("encoder_layers", audio["layers_hidden"]), "audio layers"),
+            "layers_hidden": _positive_int(audio["layers_hidden"], "audio layers"),
         }
         _positive_int(audio["num_mel_bins"], "audio num_mel_bins")
         frames = _positive_int(audio["max_source_positions"], "audio max_source_positions")
