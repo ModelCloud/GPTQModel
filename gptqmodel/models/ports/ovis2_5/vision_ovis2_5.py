@@ -18,6 +18,7 @@ from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 from gptqmodel_torch.visual_tokens import OVIS2_INDICATOR_IDS as INDICATOR_IDS
 from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID  # noqa: F401
 
@@ -124,13 +125,6 @@ class Siglip2VisionEmbeddings(nn.Module):
             patch_embeds = patch_embeds + pos_embed_new
 
         return patch_embeds
-
-
-def rotate_half(x):
-    """Rotates half the hidden dims of the input."""
-    x1 = x[..., : x.shape[-1] // 2]
-    x2 = x[..., x.shape[-1] // 2 :]
-    return torch.cat((-x2, x1), dim=-1)
 
 
 def apply_rotary_pos_emb_vision(
