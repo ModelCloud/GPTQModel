@@ -11,6 +11,8 @@ Modules whose math and layout match ChatGLM2/3 are inherited from ``core``.
 import torch
 import torch.nn.functional as F
 
+from gptqmodel_torch.nn import rotate_pairs as rotate_pairs
+
 from . import core
 from .core import split_tensor_along_last_dim
 
@@ -33,15 +35,8 @@ def apply_rotary_pos_emb(x: torch.Tensor, rope_cache: torch.Tensor) -> torch.Ten
     rope_cache = rope_cache[:, :sq]
     xshaped = x.reshape(b, np, sq, rot_dim // 2, 2)
     rope_cache = rope_cache.view(-1, 1, sq, xshaped.size(3), 2)
-    x_out2 = torch.stack(
-        [
-            xshaped[..., 0] * rope_cache[..., 0] - xshaped[..., 1] * rope_cache[..., 1],
-            xshaped[..., 1] * rope_cache[..., 0] + xshaped[..., 0] * rope_cache[..., 1],
-        ],
-        -1,
-    )
-    x_out2 = x_out2.flatten(3)
-    return torch.cat((x_out2, x_pass), dim=-1)
+    rotated = rotate_pairs(x, rope_cache[..., 1], rope_cache[..., 0])
+    return torch.cat((rotated, x_pass), dim=-1)
 
 
 class CoreAttention(core.CoreAttention):
