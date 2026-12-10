@@ -33,7 +33,7 @@ GPU layers accept `fast=False` to force the fused path or `fast_min_rows` to cha
 
 - On the RTX 4090 (sm_89), NF28 can overlap FP32 weight-panel decoding and GEMM. For NF57, `fp64_mode="auto"` enables cuBLAS dynamic fixed-point emulation on CUDA 13.4+ at K=N=4096 for M≥256 or M=64 with bias. Use `fp64_mode="native"` to compare native FP64 arithmetic. Fixed-point accumulation can give a different rounded result from the native GEMM.
 - On the R9700 (gfx1201), `fp64_mode="auto"` enables an INT8 digit decomposition for NF57 at M=256 or M=1024 and K=N=4096 when Triton is available. The fast path accepts zero or magnitudes from 2⁻²⁸ inclusive to 16 exclusive. Out-of-range operands use native FP64. Select `fp64_mode="native"` for native double precision or `fp64_mode="dd"` for the two-limb FP32 approximation.
-- GPU NF28 defaults to `fp32_mode="auto"`. For 4096×4096 weights on Ada and RDNA4 the layer starts with the native layout. Its first eligible eager prefill (64 through 1023 rows by default) prepares the compensated layout. A single-token warmup leaves this choice open. Starting graph capture before prefill keeps the native layout so replay can reuse its buffer addresses. After preparation all batch sizes share the same compressed weight until checkpoint reload. Use `fp32_mode="native"` for native arithmetic or `"compensated"` to request the tiled layout explicitly. Both decode the original FP32 bits. Compensated prefill uses three FP16 products with FP32 accumulation and can round differently. Preparation is a one-time cost at the first eligible prefill in auto mode.
+- GPU NF28 defaults to `fp32_mode="auto"`. On Ada and RDNA4, the layer starts with the canonical packed layout. For layers whose input and output widths are each 4096 or 8192, its first eligible eager prefill (16 through 1024 rows by default) prepares the compensated layout. A single-token warmup leaves this choice open. Starting graph capture before prefill keeps the native layout so replay can reuse its buffer addresses. After preparation all batch sizes share the same compressed weight until checkpoint reload. Use `fp32_mode="native"` for native arithmetic or `"compensated"` to request the tiled layout explicitly. Both decode the original FP32 bits. Compensated prefill uses three FP16 products with FP32 accumulation and can round differently. Preparation is a one-time cost at the first eligible prefill in auto mode.
 
 ## Byte layout for NF28 and NF57
 
@@ -44,8 +44,8 @@ Each group stores eight five-bit sign/exponent fields in five bytes, followed by
 Run the benchmark from the checkout with a matching PyTorch build. It measures the public layer forward against `torch.nn.functional.linear` with identical inputs and bias, after packing and JIT compilation. Each table reports TFLOPS, speedup over dense, logical bytes per forward, µs per forward, logical GB/s and error against CPU FP64. The optional decimal check compares both CPU FP64 and the measured paths against selected 90-digit dot products. Logical GB/s counts the resident weight representation, input, bias and output once. Cache reuse, transient decode buffers and secondary reads affect physical bus traffic.
 
 ```sh
-PYTHONPATH=. python scripts/bench_nfx_native.py cuda --rows 1 64 256 1024 --variants --decimal-samples 16
-PYTHONPATH=. python scripts/bench_nfx_native.py hip --rows 1 64 256 1024 --variants --decimal-samples 16
+PYTHONPATH=. python scripts/bench_nfx_native.py cuda --format nf28 --rows 1 16 32 64 128 256 512 1024 1 --variants --interleave --reuse-layer
+PYTHONPATH=. python scripts/bench_nfx_native.py hip --format nf28 --rows 1 16 32 64 128 256 512 1024 1 --variants --interleave --reuse-layer
 PYTHONPATH=. python scripts/bench_nfx_native.py cuda --k 8192 --n 8192 --rows 1
 ```
 

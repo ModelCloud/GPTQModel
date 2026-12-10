@@ -10,13 +10,20 @@ from ._nf28_triton import _load_planes
 
 
 @triton.jit
-def _row_flags(X, Flags, K: tl.constexpr, BLOCK: tl.constexpr):
+def _row_flags(X, Flags, K: tl.constexpr, BLOCK: tl.constexpr, Limbs=None):
     m = tl.program_id(0)
     offsets = tl.arange(0, BLOCK)
     unsafe = tl.full((BLOCK,), False, tl.int1)
     for block in range(triton.cdiv(K, BLOCK)):
         k = block * BLOCK + offsets
         x = tl.load(X + m * K + k, mask=k < K, other=0.)
+        if Limbs is not None:
+            # Pack both activation components once for reuse across output tiles.
+            scaled = x * 4096.
+            high = scaled.to(tl.float16)
+            low = ((scaled - high.to(tl.float32)) * 2048.).to(tl.float16)
+            pair = high.to(tl.uint16, bitcast=True).to(tl.uint32) | (low.to(tl.uint16, bitcast=True).to(tl.uint32) << 16)
+            tl.store(Limbs + m * K + k, pair, mask=k < K)
         mag = x.to(tl.uint32, bitcast=True) & 0x7fffffff
         unsafe |= (mag > 0x41700000) | ((mag != 0) & (mag < 0x32800000))
     tl.store(Flags + m, tl.max(unsafe.to(tl.int32), 0))
@@ -26,10 +33,15 @@ def _row_flags(X, Flags, K: tl.constexpr, BLOCK: tl.constexpr):
 def _partial(
     X, High, Mid, Tail, Outliers, Flags, Partials,
     M: tl.constexpr, N: tl.constexpr, K: tl.constexpr, BASE: tl.constexpr, TAG: tl.constexpr,
-    BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, SPLIT: tl.constexpr,
+    BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, SPLIT: tl.constexpr, WEIGHT_SCALE: tl.constexpr = 4096,
+    Limbs=None, DirectBias=None,
 ):
-    n = tl.program_id(0) * BN + tl.arange(0, BN)
-    m = tl.program_id(1) * BM + tl.arange(0, BM)
+    if Limbs is not None:
+        m = tl.program_id(0) * BM + tl.arange(0, BM)
+        n = tl.program_id(1) * BN + tl.arange(0, BN)
+    else:
+        n = tl.program_id(0) * BN + tl.arange(0, BN)
+        m = tl.program_id(1) * BM + tl.arange(0, BM)
     part = tl.program_id(2)
     unsafe = tl.load(Flags + m, mask=m < M, other=0)
     acc = tl.full((BM, BN), 0, tl.float32)
@@ -44,16 +56,23 @@ def _partial(
         k = part * (K // SPLIT) + tl.arange(0, BK)
         for block in range(K // SPLIT // BK):
             kk = k + block * BK
-            x = tl.load(X + m[:, None] * K + kk[None, :], mask=m[:, None] < M, other=0.) * 4096.
-            w = _load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG) * 4096.
-            xh = x.to(tl.float16)
+            if Limbs is not None:
+                pair = tl.load(Limbs + m[:, None] * K + kk[None, :], mask=m[:, None] < M, other=0)
+                xh = pair.to(tl.uint16).to(tl.float16, bitcast=True)
+                xl = (pair >> 16).to(tl.uint16).to(tl.float16, bitcast=True)
+            else:
+                x = tl.load(X + m[:, None] * K + kk[None, :], mask=m[:, None] < M, other=0.) * 4096.
+                xh = x.to(tl.float16)
+                xl = ((x - xh.to(tl.float32)) * 2048.).to(tl.float16)
+            w = _load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG) * WEIGHT_SCALE
             wh = w.to(tl.float16)
-            xl = ((x - xh.to(tl.float32)) * 2048.).to(tl.float16)
             wl = ((w - wh.to(tl.float32)) * 2048.).to(tl.float16)
             correction = tl.dot(xh, wl)
             correction = tl.dot(xl, wh, correction)
             acc += tl.dot(xh, wh) + correction * (1. / 2048.)
-        acc *= 1. / 16777216.
+        acc *= 1. / (4096. * WEIGHT_SCALE)
+    if DirectBias is not None:
+        acc += tl.load(DirectBias + n)[None, :]
     tl.store(Partials + (part * M + m[:, None]) * N + n[None, :], acc, mask=m[:, None] < M)
 
 
@@ -73,20 +92,45 @@ def linear(x, planes, bias):
     n = planes.high.shape[1]
     bm, bn = (128, 32) if m >= 128 else (64, 64)
     splits = (4, 2, 1) if m >= 128 else (8, 4, 2, 1)
-    split = next(s for s in splits if k % (32 * s) == 0)
+    if not torch.version.hip and k == 4096 and n in (4096, 8192) and m <= 128:
+        bm = min(64, max(16, triton.next_power_of_2(m)))
+        bn = 64
+        splits = (8,)
+    elif not torch.version.hip and k == 4096 and n in (4096, 8192) and m == 256:
+        bm, bn, splits = 128, 64, (2,)
+    elif torch.version.hip and n == k == 4096 and m <= 16:
+        bm, bn, splits = 32, 64, (16,)
+    presplit = bool(torch.version.hip and n == k == 4096 and m >= 256)
+    bk, warps = 32, 4
+    launch_options = {}
+    if presplit:
+        from triton.backends.amd.compiler import HIPOptions
+
+        if hasattr(HIPOptions, "wgp_cu_mode"):
+            launch_options["wgp_cu_mode"] = "cu"
+        bm, bn, bk, warps = 128, 64, 64, 8
+        splits = (1,) if m >= 1024 else (2,)
+    split = next(s for s in splits if k % (bk * s) == 0)
     with torch.cuda.device(x.device):
         x = x.contiguous()
         flags = torch.empty(m, dtype=torch.int32, device=x.device)
-        partials = x.new_empty(split, m, n)
         y = x.new_empty(m, n)
-        _row_flags[(m,)](x, flags, k, 1024)
-        _partial[(n // bn, triton.cdiv(m, bm), split)](
+        partials = y if split == 1 else x.new_empty(split, m, n)
+        limbs = torch.empty_like(x, dtype=torch.uint32) if presplit else None
+        _row_flags[(m,)](x, flags, k, 1024, limbs)
+        m_tiles, n_tiles = triton.cdiv(m, bm), n // bn
+        grid = (m_tiles, n_tiles, split) if presplit else (n_tiles, m_tiles, split)
+        bias = bias.contiguous() if bias is not None else None
+        _partial[grid](
             x, planes.high, planes.mid, planes.tail, planes.outliers, flags, partials,
-            m, n, k, planes.exp_base, planes.tag, bm, bn, 32, split,
-            num_warps=4, num_stages=1, enable_fp_fusion=False,
+            m, n, k, planes.exp_base, planes.tag, bm, bn, bk, split,
+            WEIGHT_SCALE=planes.weight_scale, Limbs=limbs, DirectBias=bias if split == 1 else None,
+            num_warps=warps, num_stages=1, enable_fp_fusion=False, **launch_options,
         )
+        if split == 1:
+            return y
         _finish[(triton.cdiv(y.numel(), 256),)](
-            partials, bias.contiguous() if bias is not None else y, y,
+            partials, bias if bias is not None else y, y,
             y.numel(), n, split, bias is not None, 256,
         )
     return y

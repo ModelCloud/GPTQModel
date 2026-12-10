@@ -28,43 +28,33 @@ from gptqmodel_nfx import cpu, cuda, hip
 from gptqmodel_nfx.device import pack_native_weight
 
 
-def elapsed(fn, device, warmup, samples, iters):
-    for _ in range(warmup):
-        fn()
-    times = []
-    if device.type == "cuda":
-        torch.cuda.synchronize(device)
-        start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
-        for _ in range(samples):
-            start.record()
-            for _ in range(iters):
-                fn()
-            end.record()
-            end.synchronize()
-            times.append(start.elapsed_time(end) * 1e-3)
-    else:
-        for _ in range(samples):
-            start = time.perf_counter()
-            for _ in range(iters):
-                fn()
-            times.append(time.perf_counter() - start)
-    return statistics.median(times) / iters
-
-
-def interleaved_cpu_times(paths, warmup, samples, iters):
-    """Rotate which path runs first to distribute thermal and scheduling effects."""
+def measure(paths, device, warmup, samples, iters, interleave):
+    """Measure complete forwards, optionally rotating paths between samples."""
     times = [[] for _ in paths]
-    for round_index in range(warmup + samples):
-        for offset in range(len(paths)):
+    rounds = warmup + samples
+    events = [torch.cuda.Event(enable_timing=True) for _ in range(2)] if device.type == "cuda" else None
+    for i in range(rounds * len(paths)):
+        if interleave:
+            round_index, offset = divmod(i, len(paths))
             index = (round_index + offset) % len(paths)
-            fn = paths[index][1]
+        else:
+            index, round_index = divmod(i, rounds)
+        fn = paths[index][1]
+        if events:
+            events[0].record()
+        else:
             start = time.perf_counter()
-            for _ in range(iters):
-                fn()
-            duration = (time.perf_counter() - start) / iters
-            if round_index >= warmup:
-                times[index].append(duration)
-    return [statistics.median(measurements) for measurements in times]
+        for _ in range(iters):
+            fn()
+        if events:
+            events[1].record()
+            events[1].synchronize()
+            seconds = events[0].elapsed_time(events[1]) * 1e-3
+        else:
+            seconds = time.perf_counter() - start
+        if round_index >= warmup:
+            times[index].append(seconds / iters)
+    return [statistics.median(values) for values in times]
 
 
 def sampled_reference(x, w, bias, count):
@@ -114,8 +104,9 @@ def benchmark(args, device, dtype):
         reference = F.linear(xc.double(), w.double(), bias.double())
         packed_bytes = packed.nbytes + escapes.nbytes
         if args.backend != "cpu" and dtype == torch.float32:
-            layer = make_layer()
-            layer(x)  # Select the default layout for this workload before timing.
+            if not args.reuse_layer:
+                layer = make_layer()
+            layer(x)  # Exclude one-time layout selection from steady-state timings.
         default_bytes = sum(t.nbytes for name, t in layer.named_buffers(recurse=False) if name != "bias")
         paths = [("dense", partial(F.linear, x, dense, b), dense.nbytes), ("default", partial(layer, x), default_bytes)]
         if args.variants:
@@ -137,10 +128,9 @@ def benchmark(args, device, dtype):
         if args.decimal_samples:
             indices, exact = sampled_reference(xc, w, bias, args.decimal_samples)
             decimal_rows.append((m, "CPU FP64", len(exact), ((reference[indices] - exact).norm() / exact.norm()).item()))
-        cpu_times = interleaved_cpu_times(paths, args.warmup, args.samples, args.iters) if args.interleave else None
-        for index, (name, fn, weight_bytes) in enumerate(paths):
-            result = fn().cpu().double()
-            seconds = cpu_times[index] if cpu_times else elapsed(fn, device, args.warmup, args.samples, args.iters)
+        results = [fn().cpu().double() for _, fn, _ in paths]
+        timings = measure(paths, device, args.warmup, args.samples, args.iters, args.interleave)
+        for (name, _, weight_bytes), result, seconds in zip(paths, results, timings):
             if name == "dense":
                 dense_time = seconds
             traffic = weight_bytes + x.nbytes + b.nbytes + m * n * x.element_size()
@@ -170,12 +160,11 @@ def main():
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--iters", type=int, help="calls per sample (CPU 3, GPU 8)")
     parser.add_argument("--seed", type=int, default=7639)
-    parser.add_argument("--interleave", action="store_true", help="rotate measured paths between CPU samples")
+    parser.add_argument("--interleave", action="store_true", help="rotate measured paths between samples")
+    parser.add_argument("--reuse-layer", action="store_true", help="reuse the same default layer across row counts")
     parser.add_argument("--variants", action="store_true", help="compare all compatible inference modes")
     parser.add_argument("--decimal-samples", type=int, default=0, help="check selected dot products at 90 digits")
     args = parser.parse_args()
-    if args.interleave and args.backend != "cpu":
-        parser.error("--interleave requires the CPU backend")
     if args.iters is None:
         args.iters = 3 if args.backend == "cpu" else 8
     if min(args.k, args.n, *args.rows, args.samples, args.iters, args.threads) < 1 or args.k % 8:

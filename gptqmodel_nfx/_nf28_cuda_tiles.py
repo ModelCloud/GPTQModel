@@ -6,6 +6,8 @@ from dataclasses import replace
 
 import torch
 
+from ._nf28_planes import _restore_outliers
+
 
 def _tiles(tensor, width):
     return tensor.reshape(-1, 64, tensor.shape[1] // width, width).transpose(1, 2)
@@ -29,8 +31,7 @@ def retile(planes):
         low = (planes.mid[rows].int() << 4) | torch.stack((pair & 15, pair >> 4), -1).reshape(64, n)
         correction = torch.zeros_like(low, dtype=torch.int8)
         if planes.tag >= 0:
-            mask = upper == planes.tag
-            raw = planes.outliers[low[mask].long()]
+            mask, raw = _restore_outliers(upper, low, planes.outliers, planes.tag)
             delta = ((raw >> 23) & 255) - 2 * planes.exp_base
             upper[mask] = ((raw >> 16) & 32768) | ((delta & 15) << 11) | ((raw >> 12) & 2047)
             low[mask] = raw & 4095

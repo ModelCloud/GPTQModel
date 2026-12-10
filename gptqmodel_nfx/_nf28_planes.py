@@ -11,6 +11,17 @@ from . import nf28
 from .core import encode_matrix
 
 
+def _restore_outliers(high, low, table, tag):
+    """Return tagged positions and their raw binary32 words."""
+    if tag < 65536:
+        tagged = high == tag
+        return tagged, table[low[tagged].long()]
+    bank = high - (tag & 65535)
+    tagged = (bank >= 0) & (bank <= (tag >> 16))
+    indices = (bank[tagged].long() << 12) | low[tagged].long()
+    return tagged, table[indices]
+
+
 @dataclass(frozen=True)
 class NF28Planes:
     high: torch.Tensor
@@ -20,6 +31,7 @@ class NF28Planes:
     tag: int
     exp_base: int
     wmma_safe: bool
+    weight_scale: int = 4096
 
     def decode(self) -> torch.Tensor:
         """Restore all IEEE binary32 bits, including exceptional values and NaN payloads."""
@@ -48,8 +60,8 @@ class NF28Planes:
             exponent = ((high >> 11) & 15) + 2 * self.exp_base
             raw = ((high & 0x8000) << 16) | (exponent << 23) | ((high & 2047) << 12) | low
             if self.tag >= 0:
-                tagged = high == self.tag
-                raw[tagged] = self.outliers[low[tagged].long()]
+                tagged, escaped = _restore_outliers(high, low, self.outliers, self.tag)
+                raw[tagged] = escaped
             bits[:, rows] = raw.T
         return bits.view(torch.float32)
 
@@ -78,6 +90,7 @@ def prepare_nf28_planes(
     tail = torch.empty((k, n // 2), dtype=torch.uint8, device=device)
     occupied = torch.zeros(1 << 16, dtype=torch.bool, device=device)
     safe = torch.ones((), dtype=torch.bool, device=device)
+    safe_at_double_scale = torch.ones_like(safe)
     locations = []
     outliers = []
     count = 0
@@ -88,18 +101,20 @@ def prepare_nf28_planes(
         magnitude = bits & 0x7fffffff
         # [2^-26, 15] and zero fit the scaled FP16 split used by the WMMA kernel.
         safe &= ((magnitude == 0) | ((magnitude >= (101 << 23)) & (magnitude <= 0x41700000))).all()
+        # Doubling the weight scale preserves the same normal FP16 interval for [2^-27, 7.5].
+        safe_at_double_scale &= ((magnitude == 0) | ((magnitude >= (100 << 23)) & (magnitude <= 0x40f00000))).all()
         delta = (magnitude >> 23) - 2 * exp_base
         exceptional = (delta < 0) | (delta > 15)
         kk, nn = exceptional.nonzero(as_tuple=True)
         end = count + kk.numel()
-        if end > 4096:
+        if end > 4096 and end * 8 >= n * k:
             return None
         upper = ((bits >> 16) & 0x8000) | ((delta & 15) << 11) | ((bits >> 12) & 2047)
         low = bits & 4095
         if end != count:
-            locations.append((kk, nn + start))
+            locations.append((kk, nn + start, count))
             outliers.append(bits[kk, nn])
-            low[kk, nn] = torch.arange(count, end, dtype=torch.int32, device=device)
+            low[kk, nn] = torch.arange(count, end, dtype=torch.int32, device=device) & 4095
             count = end
         # Including occupied codes at exceptional positions only makes the eligibility test conservative.
         occupied[upper.flatten().long()] = True
@@ -109,14 +124,32 @@ def prepare_nf28_planes(
 
     tag = -1
     if count:
-        free = (~occupied).nonzero()
+        # Every unused consecutive upper code adds another 4096 table entries.
+        # Preserve the original scalar tag when one bank suffices.
+        banks = (count + 4095) // 4096
+        if banks > occupied.numel():
+            return None
+        if banks == 1:
+            free = (~occupied).nonzero()
+        else:
+            prefix = torch.nn.functional.pad(occupied.int().cumsum(0), (1, 0))
+            free = (prefix[banks:] == prefix[:-banks]).nonzero()
         if not free.numel():
             return None
-        tag = int(free[0, 0])
-        for kk, nn in locations:
-            high[kk, nn] = tag if tag < 32768 else tag - 65536
+        first = int(free[0, 0])
+        tag = ((banks - 1) << 16) | first
+        for kk, nn, start in locations:
+            if banks == 1:
+                high[kk, nn] = first if first < 32768 else first - 65536
+            else:
+                indices = torch.arange(start, start + kk.numel(), device=device)
+                high[kk, nn] = (first + (indices >> 12)).short()
     raw_outliers = torch.cat(outliers) if outliers else torch.empty(0, dtype=torch.int32, device=device)
-    planes = NF28Planes(high.view(torch.uint16), mid, tail, raw_outliers, tag, int(exp_base), bool(safe))
+    standard, doubled = torch.stack((safe, safe_at_double_scale)).tolist()
+    planes = NF28Planes(
+        high.view(torch.uint16), mid, tail, raw_outliers, tag, int(exp_base),
+        standard or doubled, 4096 if standard else 8192,
+    )
     if device.type == "cuda" and torch.version.hip is None and torch.cuda.get_device_capability(device) == (8, 9):
         from ._nf28_cuda_tiles import retile
 

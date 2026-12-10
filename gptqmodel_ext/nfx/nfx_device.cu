@@ -495,7 +495,14 @@ torch::Tensor nfx_linear57(torch::Tensor x, torch::Tensor packed, torch::Tensor 
   return out;
 }
 
+#if !defined(__HIP_PLATFORM_AMD__)
+#include "nfx_tiled_gemv.h"
+#endif
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+#if !defined(__HIP_PLATFORM_AMD__)
+  m.def("tiled28_gemv", &nfx_tiled28_gemv, "Single-row tiled NF28 projection");
+#endif
   m.def("decode28", &nfx_decode28, "Decode NF28 to float32", py::arg("packed"), py::arg("escapes"),
         py::arg("exp_base"), py::arg("n"), py::arg("k"), py::arg("threads") = 256);
   m.def("decode57_bits", &nfx_decode57_bits, "Decode NF57 to raw uint64 bits", py::arg("packed"),

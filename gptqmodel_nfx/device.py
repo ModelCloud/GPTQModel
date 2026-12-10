@@ -108,6 +108,7 @@ class NfxDeviceLinear(NativeLinear):
         self.fp32_mode = fp32_mode
         self.fast = bool(fast)
         self.fast_min_rows = 64 if fast_min_rows is None else int(fast_min_rows)
+        self._auto_min_rows = 16 if fast_min_rows is None else self.fast_min_rows
         self._plane_min_rows = 1 if fast_min_rows is None else self.fast_min_rows
         if self.fast_min_rows < 1:
             raise ValueError("fast_min_rows must be positive")
@@ -123,7 +124,7 @@ class NfxDeviceLinear(NativeLinear):
     def _prepare_weight(self):
         self._validate_escape_indices()
         self._auto_pending = (self.fp32_mode == "auto" and self.dtype == torch.float32 and self.fast
-                              and self.in_features == self.out_features == 4096)
+                              and self.in_features in (4096, 8192) and self.out_features in (4096, 8192))
         if self.fp32_mode != "compensated" or not self.fast:
             return
         self._prepare_planes()
@@ -146,7 +147,12 @@ class NfxDeviceLinear(NativeLinear):
                 torch.cuda.current_stream(device).synchronize()
             for name in ("high", "mid", "tail", "outliers"):
                 setattr(self, "_plane_" + name, getattr(planes, name))
+            self._native_plane_gemv = (
+                planes.tag == -2 and (self.in_features, self.out_features) in ((4096, 4096), (4096, 8192), (8192, 8192))
+                and _ext.available()
+            )
             self._plane_tag = planes.tag
+            self._plane_weight_scale = planes.weight_scale
             self.packed = self.escapes = None
 
     def _apply(self, fn, recurse=True):
@@ -162,7 +168,7 @@ class NfxDeviceLinear(NativeLinear):
 
         return NF28Planes(
             self._plane_high, self._plane_mid, self._plane_tail, self._plane_outliers,
-            self._plane_tag, self.exp_base, True,
+            self._plane_tag, self.exp_base, True, self._plane_weight_scale,
         )
 
     def _save_to_state_dict(self, destination, prefix, keep_vars):
@@ -254,13 +260,24 @@ class NfxDeviceLinear(NativeLinear):
                 if torch.cuda.is_current_stream_capturing():
                     # Captured kernels keep the addresses of the canonical buffers for replay.
                     self._auto_pending = False
-                elif full_precision and self.fast_min_rows <= x.shape[0] < 1024:
+                elif full_precision and self._auto_min_rows <= x.shape[0] <= 1024:
                     with _AUTO_LAYOUT_LOCK:
                         if self._auto_pending:
                             self._prepare_planes()
                             self._auto_pending = False
         packed, escapes = self.packed, self.escapes
         if packed is None:
+            bias = self.bias
+            if (
+                self._native_plane_gemv and self.fast and full_precision and x.shape[0] == 1
+                and x.is_cuda and torch.cuda.get_device_capability(x.device) == (8, 9)
+                and not (torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad)))
+            ):
+                output = _ext.load().tiled28_gemv(
+                    x.resolve_neg().contiguous(), self._plane_high, self._plane_mid, self._plane_tail,
+                    self._plane_outliers, self.exp_base, bias.resolve_neg().contiguous() if bias is not None else None,
+                )
+                return output.reshape(shape)
             planes = self._planes()
             if self.fast and full_precision and (0 < x.shape[0] <= 4 or x.shape[0] >= self._plane_min_rows):
                 from ._nf28_triton import try_linear

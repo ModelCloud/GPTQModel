@@ -130,3 +130,34 @@ def test_default_layout_prepares_once_across_decode_and_prefill(layer_cls):
     x[0].mul_(2)
     graph.replay()
     torch.testing.assert_close(replayed, x[:1] * 4096)
+
+
+def test_compensated_weight_scale_preserves_tiny_values(layer_cls):
+    weight = torch.ones(64, 128)
+    weight[:, 0] = 2.0**-27
+    weight[0, 1] = 7.5
+    layer = layer_cls.from_weight(weight, fp32_mode="compensated")
+    assert layer.packed is None and layer._plane_weight_scale == 8192
+    assert torch.equal(layer.decode().cpu().view(torch.int32), weight.view(torch.int32))
+    # Exercise both the split-K and single-kernel CUDA paths; ROCm uses split-K.
+    for rows in (16, 256):
+        x = torch.zeros(rows, 128, device="cuda")
+        x[:, 0] = 1
+        torch.testing.assert_close(layer(x), weight[:, 0].cuda().expand(rows, -1), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("rows", [16, 32])
+def test_small_prefill_recomputes_unsafe_rows_across_partitions(layer_cls, rows):
+    if torch.version.hip:
+        pytest.skip("Ada two-pass prefill")
+    weight = torch.ones(4096, 4096)
+    bias = torch.full((4096,), 2.)
+    layer = layer_cls.from_weight(weight, bias)
+    x = torch.ones(rows, 4096, device="cuda")
+    x[0].zero_()
+    x[0, 0], x[0, 2048], x[0, -1] = 2.**80, -(2.**80), 3.
+    x[1, -1] = float("nan")
+    expected = torch.full_like(x, 4098.)
+    expected[0].fill_(5.)
+    expected[1].fill_(float("nan"))
+    torch.testing.assert_close(layer(x), expected, rtol=0, atol=0, equal_nan=True)

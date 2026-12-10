@@ -82,3 +82,36 @@ def test_tiny_operands_take_fp32_fallback():
     actual = module(x).double()
     torch.testing.assert_close(actual, ref, atol=0., rtol=3.e-6)
     torch.testing.assert_close(actual[0], ref[0], atol=0., rtol=1.e-7)
+
+
+def test_tiled_gemv_checks_table_and_replays_bias():
+    from gptqmodel_nfx import _ext
+
+    mod = _ext.load()
+    # A zero mantissa at base 63 reconstructs +0.5. Replace the first
+    # correction ID with a corrupt row to exercise bounded table access.
+    high = torch.zeros((4096, 4096), device="cuda", dtype=torch.uint16)
+    mid = torch.zeros_like(high, dtype=torch.uint8)
+    tail = torch.zeros((4096, 2048), device="cuda", dtype=torch.uint8)
+    table = torch.zeros(65536 + 32, device="cuda", dtype=torch.int32)
+    table.view(torch.int16)[0] = -1
+    x = torch.ones((1, 4096), device="cuda")
+    bias = torch.arange(4096, device="cuda", dtype=torch.float32)
+    args = (x, high, mid, tail)
+    with pytest.raises(RuntimeError, match="single-row FP32 CUDA input"):
+        mod.tiled28_gemv(x._neg_view(), high, mid, tail, table, 63, bias)
+    with pytest.raises(RuntimeError, match="invalid tiled NF28 layout"):
+        mod.tiled28_gemv(x, high[:2048], mid, tail, table, 63, bias)
+    with pytest.raises(RuntimeError, match="correction table"):
+        mod.tiled28_gemv(*args, table[:-32], 63, bias)
+    with pytest.raises(RuntimeError, match="invalid tiled NF28 buffer"):
+        mod.tiled28_gemv(*args, table.cpu(), 63, bias)
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        y = mod.tiled28_gemv(*args, table, 63, bias)
+    graph.replay()
+    torch.testing.assert_close(y[0], 2048 + bias, atol=0, rtol=0)
+    bias.neg_()
+    graph.replay()
+    torch.testing.assert_close(y[0], 2048 + bias, atol=0, rtol=0)
