@@ -15,11 +15,11 @@ from .mixtral import SparseExpertMLP, apply_experts, normalize_expert_index
 class _SparseMLP(SparseExpertMLP):
     def __init__(self, config, group):
         super().__init__(
-            {**config, "num_local_experts": config["num_experts"]}, group, renormalize=config["norm_topk_prob"]
+            {**config, "local_experts": config["experts"]}, group, renormalize=config["norm_topk_prob"]
         )
         self.selection = config["expert_selection_fn"]
         self.average = config["shared_expert_combination_strategy"] == "average"
-        width = config["num_shared_experts"] * config["intermediate_size"]
+        width = config["shared_experts"] * config["intermediate_size"]
         self.shared_experts = _MLP({**config, "intermediate_size": width}, group) if width else None
 
     def forward(self, hidden):
@@ -68,7 +68,7 @@ class StandaloneCohere2Moe(StandaloneCohere2):
     def normalize_checkpoint_index(self, index):
         return normalize_expert_index(
             index,
-            self.config["num_experts"],
+            self.config["experts"],
             self.config["hidden_size"],
             self.config["intermediate_size"],
             "Cohere2-MoE",

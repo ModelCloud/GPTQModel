@@ -83,12 +83,12 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
         self.config = dict(config)
         self.config.setdefault("audio_channels", 1)
         self.config.setdefault("activation_function", "gelu")
-        for key in ("num_codebooks", "audio_channels", "layers_hidden", "num_attention_heads", "ffn_dim",
+        for key in ("codebooks", "audio_channels", "layers_hidden", "attention_heads", "ffn_dim",
                     "hidden_size", "vocab"):
             _positive_int(self.config.get(key), key)
         options = self._codebook_config = SimpleNamespace(**self.config)
         width, vocab = options.hidden_size, options.vocab
-        if width < 4 or width % options.num_attention_heads or options.num_codebooks % options.audio_channels:
+        if width < 4 or width % options.attention_heads or options.codebooks % options.audio_channels:
             raise ValueError("Invalid MusicGen attention or audio channel geometry")
         if options.pad_token_id != vocab or self.config.get("tie_word_embeddings", False):
             raise ValueError("MusicGen requires a terminal padding index and separate codebook heads")
@@ -99,7 +99,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
         cross_linear = partial(packed_linear, layer_config, group_size=group)
         self.model = nn.Module()
         decoder = self.model.decoder = nn.Module()
-        decoder.embed_tokens = nn.ModuleList(nn.Embedding(vocab + 1, width) for _ in range(options.num_codebooks))
+        decoder.embed_tokens = nn.ModuleList(nn.Embedding(vocab + 1, width) for _ in range(options.codebooks))
         if position_shape is not None:
             if position_shape != (options.max_position_embeddings, width):
                 raise ValueError("MusicGen position table does not match the decoder geometry")
@@ -113,7 +113,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
             for i in range(options.layers_hidden)
         )
         decoder.layer_norm = nn.LayerNorm(width)
-        self.lm_heads = nn.ModuleList(nn.Linear(width, vocab, bias=False) for _ in range(options.num_codebooks))
+        self.lm_heads = nn.ModuleList(nn.Linear(width, vocab, bias=False) for _ in range(options.codebooks))
         self.layer_windows = (None,) * options.layers_hidden
         self.generation_config = SimpleNamespace(**{key: self.config.get(key) for key in _GENERATION_FIELDS})
         self.eval()
@@ -183,7 +183,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply MusicGen codebook input_ids or inputs_embeds")
         decoder = self.model.decoder
-        books = self.codebook_config.num_codebooks
+        books = self.codebook_config.codebooks
         if inputs_embeds is None:
             codes = input_ids.reshape(-1, books, input_ids.size(-1))
             inputs_embeds = sum(embedding(codes[:, i]) for i, embedding in enumerate(decoder.embed_tokens))

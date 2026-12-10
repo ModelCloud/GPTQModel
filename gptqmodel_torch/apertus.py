@@ -37,7 +37,7 @@ class StandaloneApertus(_StandaloneDecoder):
             "hidden_size": 4096,
             "intermediate_size": 14336,
             "layers_hidden": 32,
-            "num_attention_heads": 32,
+            "attention_heads": 32,
             "hidden_act": "xielu",
             "rms_norm_eps": 1e-5,
             **config,

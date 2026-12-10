@@ -25,7 +25,7 @@ class MptAttention(nn.Module):
     def __init__(self, config, layer_idx=None, *, linear=nn.Linear):
         super().__init__()
         self.layer_idx = layer_idx
-        self.n_heads = config.n_heads
+        self.n_heads = config.attention_heads
         self.head_dim = config.d_model // self.n_heads
         self.softmax_scale = config.attn_config.softmax_scale or self.head_dim**-0.5
         self.clip_qkv = config.attn_config.clip_qkv

@@ -143,7 +143,7 @@ class StandaloneGemma(_StandaloneDecoder):
         nn.Module.__init__(self)
         config, self.layer_windows = gemma_decoder_config(config, self.family)
         width, layers = config["hidden_size"], config["layers_hidden"]
-        heads, kv = config["num_attention_heads"], config["num_key_value_heads"]
+        heads, kv = config["attention_heads"], config["key_value_heads"]
         self.head_dim = config["head_dim"]
         eps = config["rms_norm_eps"]
         self.rope = self._rotary_config(config)

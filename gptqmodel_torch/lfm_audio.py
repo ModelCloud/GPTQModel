@@ -100,7 +100,7 @@ class LfmAudioEncoder(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        self.num_mel_bins = _positive_int(config.get("num_mel_bins", 128), "num_mel_bins")
+        self.num_mel_bins = _positive_int(config.get("mel_bins", 128), "mel_bins")
         if self.num_mel_bins % _SpectrogramDownsampler.stride:
             raise ValueError("The audio encoder requires a multiple of eight Mel bins")
         channels = _positive_int(config.get("conv_channels", 256), "conv_channels")

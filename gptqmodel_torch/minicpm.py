@@ -30,7 +30,7 @@ class _MiniCPMLayer(_GraniteLayer):
     def __init__(self, config, index, heads, kv, dim, group):
         nn.Module.__init__(self)
         self.self_attn = self.attention_class(config, index, heads, kv, dim, group)
-        mlp = MiniCPMMoE if config["num_experts"] else MiniCPMMLP
+        mlp = MiniCPMMoE if config["experts"] else MiniCPMMLP
         self.mlp = mlp(SimpleNamespace(**config), linear=partial(packed_linear, config, group_size=group))
         self.input_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
         self.post_attention_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
@@ -124,7 +124,7 @@ class StandaloneMiniCPM(_MiniCPMDecoder):
 
     def __init__(self, config):
         super().__init__(minicpm_config(config))
-        if self.head_dim * self.config["num_attention_heads"] != self.config["hidden_size"]:
+        if self.head_dim * self.config["attention_heads"] != self.config["hidden_size"]:
             raise ValueError("MiniCPM requires head_dim = hidden_size / num_attention_heads")
 
 

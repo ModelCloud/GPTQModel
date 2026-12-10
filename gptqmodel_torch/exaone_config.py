@@ -30,7 +30,7 @@ def exaone_config(config):
     settings = {
         "vocab": 102400,
         "hidden_size": width,
-        "num_attention_heads": 32,
+        "attention_heads": 32,
         "layers_hidden": config.get("layers_hidden", 32),
         "rms_norm_eps": config.get("rms_norm_eps", config.get("layer_norm_epsilon", 1e-5)),
         "hidden_act": config.get("hidden_act", config.get("activation_function", "silu")),
@@ -56,8 +56,8 @@ def exaone4_config(config):
         "vocab": 102400,
         "layers_hidden": 32,
         "intermediate_size": 16384,
-        "num_attention_heads": 32,
-        "num_key_value_heads": 32,
+        "attention_heads": 32,
+        "key_value_heads": 32,
         "rms_norm_eps": 1e-5,
         "sliding_window": 4096,
         **config,
@@ -74,14 +74,14 @@ def exaone_moe_config(config):
         "rms_norm_eps": 1e-5,
         "sliding_window": 4096,
         "moe_intermediate_size": 1024,
-        "num_experts_per_tok": 8,
+        "experts_per_token": 8,
         "n_group": 1,
         "topk_group": 1,
         "norm_topk_prob": True,
         "routed_scaling_factor": 2.5,
         **config,
-        "n_routed_experts": config.get("n_routed_experts", config.get("num_experts", 64)),
-        "n_shared_experts": config.get("n_shared_experts", config.get("num_shared_experts", 1)),
+        "n_routed_experts": config.get("n_routed_experts", config.get("experts", 64)),
+        "n_shared_experts": config.get("n_shared_experts", config.get("shared_experts", 1)),
     }
     if any(settings.get(key) for key in ("attention_bias", "mlp_bias")):
         raise ValueError("K-EXAONE requires bias-free projections")
@@ -119,7 +119,7 @@ def exaone_moe_config(config):
         kind not in ("dense", "sparse") for kind in mlp_types
     ):
         raise ValueError("K-EXAONE requires a dense or sparse MLP for each layer")
-    _positive_int(settings["n_shared_experts"], "num_shared_experts")
+    _positive_int(settings["n_shared_experts"], "shared_experts")
     _positive_int(settings["moe_intermediate_size"], "moe_intermediate_size")
     _validate_groups(settings)
     return settings
@@ -131,7 +131,7 @@ def exaone45_config(config):
     if config.get("model_type") != "exaone4_5" or config.get("architectures") not in (None, [], [architecture]):
         raise ValueError(f"Expected an {architecture} checkpoint")
     text = config.get("text_config") or {}
-    vision = qwen_vision_config(config.get("vision_config") or {}, num_key_value_heads=8)
+    vision = qwen_vision_config(config.get("vision_config") or {}, key_value_heads=8)
     if text.get("model_type") not in (None, "exaone4", "exaone4_5_text") or vision.get("model_type") not in (
         None, "exaone4_5_vision",
     ):

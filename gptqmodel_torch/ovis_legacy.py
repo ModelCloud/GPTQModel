@@ -27,12 +27,12 @@ _GEMMA15_RELEASE_SHARD_MAP = "26b54ac1be5b93385ccd2ac90680c15f966567ee36b21a8912
 _LEGACY_TABLES = ("llm.model.embed_tokens.weight", "llm.lm_head.weight")
 
 _AIM_DEFAULTS = {
-    "hidden_size": 1024, "intermediate_size": 2816, "layers_hidden": 24, "num_attention_heads": 8,
-    "num_channels": 3, "image_size": 224, "patch_size": 14, "rms_norm_eps": 1e-5, "hidden_act": "silu",
+    "hidden_size": 1024, "intermediate_size": 2816, "layers_hidden": 24, "attention_heads": 8,
+    "channels": 3, "image_size": 224, "patch_size": 14, "rms_norm_eps": 1e-5, "hidden_act": "silu",
 }
 _SIGLIP_DEFAULTS = {
-    "hidden_size": 768, "intermediate_size": 3072, "layers_hidden": 12, "num_attention_heads": 12,
-    "num_channels": 3, "image_size": 224, "patch_size": 16, "layer_norm_eps": 1e-6,
+    "hidden_size": 768, "intermediate_size": 3072, "layers_hidden": 12, "attention_heads": 12,
+    "channels": 3, "image_size": 224, "patch_size": 16, "layer_norm_eps": 1e-6,
     "hidden_act": "gelu_pytorch_tanh", "vision_use_head": True,
 }
 
@@ -76,7 +76,7 @@ class _AIMEncoder(nn.Module):
         width = config["hidden_size"]
         patch = config["patch_size"]
         count = (config["image_size"] // patch)**2
-        projection = nn.Conv2d(config["num_channels"], width, patch, stride=patch)
+        projection = nn.Conv2d(config["channels"], width, patch, stride=patch)
         norm = LlamaRMSNorm(width, config["rms_norm_eps"])
         layers = nn.ModuleList(_AIMBlock(config, community) for _ in range(config["layers_hidden"]))
         final = LlamaRMSNorm(width, config["rms_norm_eps"])
@@ -135,7 +135,7 @@ class _OvisVisualVocabulary(nn.Module):
         kind = vision["model_type"]
         self.size = _positive_int(vision["image_size"], "Ovis vision image_size")
         patch = _positive_int(vision["patch_size"], "Ovis vision patch_size")
-        self.channels = _positive_int(vision["num_channels"], "Ovis vision num_channels")
+        self.channels = _positive_int(vision["channels"], "Ovis vision num_channels")
         self.stride = _positive_int(options.get("hidden_stride", 1), "Ovis visual hidden_stride")
         self.booster = options.get("hd_booster")
         self.drop_cls = options.get("drop_cls_token", False) and kind == "clip_vision_model"
@@ -145,7 +145,7 @@ class _OvisVisualVocabulary(nn.Module):
         self.community = community
         self.vocab_size = _positive_int(options.get("vocab", 16384), "Ovis visual vocab_size")
         if community:
-            self.indicators = options.get("num_visual_indicator_tokens", len(OVIS_IMAGE_INDICATOR_IDS))
+            self.indicators = options.get("visual_indicator_tokens", len(OVIS_IMAGE_INDICATOR_IDS))
         else:
             self.indicators = (len(OVIS_IMAGE_INDICATOR_IDS) if self.partitioned else
                                2 if options.get("use_indicators", False) else 0)

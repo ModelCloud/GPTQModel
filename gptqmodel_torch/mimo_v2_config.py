@@ -25,7 +25,7 @@ def _layer_schedule(config, key, legacy, types, default):
 def _attention_dimensions(config, prefix):
     heads, kv_heads, head_dim, value_dim = (
         _positive_int(config.get(prefix + name, config[name]), prefix + name)
-        for name in ("num_attention_heads", "num_key_value_heads", "head_dim", "v_head_dim")
+        for name in ("attention_heads", "key_value_heads", "head_dim", "v_head_dim")
     )
     if heads % kv_heads or head_dim % 2:
         raise ValueError("MiMo V2 requires whole query groups and even Q/K head widths")
@@ -34,9 +34,9 @@ def _attention_dimensions(config, prefix):
 
 def mimo_v2_config(config):
     settings = {
-        "num_attention_heads": 64, "num_key_value_heads": 4, "head_dim": 192, "v_head_dim": 128,
+        "attention_heads": 64, "key_value_heads": 4, "head_dim": 192, "v_head_dim": 128,
         "n_routed_experts": 256, "n_shared_experts": None, "moe_intermediate_size": 2048,
-        "num_experts_per_tok": 8, "n_group": 1, "topk_group": 1, "norm_topk_prob": True,
+        "experts_per_token": 8, "n_group": 1, "topk_group": 1, "norm_topk_prob": True,
         "attention_value_scale": 0.707, "add_swa_attention_sink_bias": True, "add_full_attention_sink_bias": False,
         "tie_word_embeddings": False, **config,
     }
@@ -97,6 +97,6 @@ def mimo_v2_fused_config(config):
     if config.get("layer_types") is None and config.get("hybrid_layer_pattern") is None:
         raise ValueError("Standalone MiMo V2 requires an explicit attention schedule")
     return mimo_v2_config({
-        "num_attention_heads": 128, "num_key_value_heads": 8, "n_routed_experts": 384,
+        "attention_heads": 128, "key_value_heads": 8, "n_routed_experts": 384,
         "attention_value_scale": 0.612, "rope_theta": 10_000_000, **config,
     })

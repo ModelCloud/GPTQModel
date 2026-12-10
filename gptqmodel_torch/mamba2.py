@@ -22,7 +22,7 @@ class _Mixer(nn.Module):
             {
                 **config,
                 "intermediate_size": width,
-                "num_heads": heads,
+                "heads": heads,
                 "head_dim": width // heads if head_dim == "auto" else head_dim,
                 "n_groups": config.get("mamba_n_groups", 1),
                 "state_size": config.get("mamba_d_state", 256),
@@ -40,11 +40,11 @@ class _Mixer(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         self.index = index
-        self.heads = config["num_heads"]
+        self.heads = config["heads"]
         self.head_dim = config["head_dim"]
         self.groups = config["n_groups"]
         self.chunk_size = config["chunk_size"]
-        for name in ("num_heads", "n_groups", "head_dim", "chunk_size"):
+        for name in ("heads", "n_groups", "head_dim", "chunk_size"):
             _positive_int(config[name], name)
         width = self.width = config["intermediate_size"]
         if self.heads * config["head_dim"] != width or self.heads % self.groups:
@@ -120,7 +120,7 @@ class StandaloneMamba2(StandaloneMamba):
         "hidden_size": 4096,
         "layers_hidden": 64,
         "state_size": 128,
-        "num_heads": 128,
+        "heads": 128,
         "head_dim": 64,
         "n_groups": 8,
         "chunk_size": 256,

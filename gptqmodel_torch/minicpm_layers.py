@@ -103,12 +103,12 @@ class MiniCPMMoE(nn.Module):
     def __init__(self, config, *, linear=nn.Linear):
         super().__init__()
         self.config = config
-        self.num_experts = config.num_experts
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts = config.experts
+        self.num_experts_per_tok = config.experts_per_token
         self.experts = nn.ModuleList(
-            [MiniCPMMLP(config, expert=True, linear=linear) for _ in range(config.num_experts)]
+            [MiniCPMMLP(config, expert=True, linear=linear) for _ in range(config.experts)]
         )
-        self.gate = nn.Linear(config.hidden_size, config.num_experts, bias=False)
+        self.gate = nn.Linear(config.hidden_size, config.experts, bias=False)
 
     def forward(self, hidden_states):
         shape = hidden_states.shape
@@ -122,7 +122,7 @@ class MiniCPMMoE(nn.Module):
             if rows.numel():
                 output.index_add_(0, rows, expert(x[rows]) * weights[rows, slots, None])
         if self.training:
-            load = indices.reshape(-1).bincount(minlength=self.config.num_experts) / indices.numel()
-            loss = self.config.num_experts * (scores.mean(0) * load).sum()
+            load = indices.reshape(-1).bincount(minlength=self.config.experts) / indices.numel()
+            loss = self.config.experts * (scores.mean(0) * load).sum()
             output = _AuxiliaryLoss.apply(output, loss)
         return output.view(shape)

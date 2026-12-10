@@ -17,7 +17,7 @@ class _Qwen3MoeLayer(_Layer):
         nn.Module.__init__(self)
         self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
         if (
-            config["num_local_experts"]
+            config["local_experts"]
             and index not in config["mlp_only_layers"]
             and (index + 1) % config["decoder_sparse_step"] == 0
         ):
@@ -40,7 +40,7 @@ class StandaloneQwen3Moe(_StandaloneDecoder):
     def normalize_checkpoint_index(self, index):
         return normalize_expert_index(
             index,
-            self.config["num_local_experts"],
+            self.config["local_experts"],
             self.config["hidden_size"],
             self.config["moe_intermediate_size"],
             self.__class__.__name__.removeprefix("Standalone"),

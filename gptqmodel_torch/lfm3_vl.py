@@ -83,7 +83,7 @@ class _VisionLayer(nn.Module):
         width, eps = config["hidden_size"], config.get("norm_eps", 1e-5)
         self.operator = "conv" if kind == "conv" else "self_attn"
         op = _SpatialConv(width, kernel, merge) if kind == "conv" else _SpatialAttention(
-            width, config["num_attention_heads"], config["num_key_value_heads"], eps,
+            width, config["attention_heads"], config["key_value_heads"], eps,
         )
         self.add_module(self.operator, op)
         self.operator_norm = _RMSNorm(width, eps)
@@ -99,8 +99,8 @@ class _VisionTower(nn.Module):
     def __init__(self, config, *, rotary_fp32=False):
         super().__init__()
         width = _positive_int(config.get("hidden_size", 1024), "vision hidden_size")
-        heads = _positive_int(config.get("num_attention_heads", 16), "vision num_attention_heads")
-        kv_heads = _positive_int(config.get("num_key_value_heads", 8), "vision num_key_value_heads")
+        heads = _positive_int(config.get("attention_heads", 16), "vision num_attention_heads")
+        kv_heads = _positive_int(config.get("key_value_heads", 8), "vision num_key_value_heads")
         self.merge = _positive_int(config.get("spatial_merge_size", 2), "vision spatial_merge_size")
         self.head_dim = width // heads
         self.rotary_fp32 = rotary_fp32
@@ -126,7 +126,7 @@ class _VisionTower(nn.Module):
         self.patch_embed = nn.Linear(channels * patch**2 * temporal, width, bias=False)
         self.embedding_norm = _RMSNorm(width, config.get("norm_eps", 1e-5))
         config = {"intermediate_size": 2560, **config, "hidden_size": width,
-                  "num_attention_heads": heads, "num_key_value_heads": kv_heads}
+                  "attention_heads": heads, "key_value_heads": kv_heads}
         self.layers = nn.ModuleList(_VisionLayer(config, kind, self.merge, kernel) for kind in schedule)
 
     def forward(self, pixels, grid_thw):

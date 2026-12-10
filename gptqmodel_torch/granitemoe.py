@@ -15,10 +15,10 @@ from .mixtral import apply_experts, normalize_expert_index
 class _GraniteExperts(nn.Module):
     def __init__(self, config, group, *, stable_routing=True):
         super().__init__()
-        count = config["num_local_experts"]
+        count = config["local_experts"]
         self.router = nn.Linear(config["hidden_size"], count, bias=False)
         self.experts = nn.ModuleList(_MLP(config, group) for _ in range(count))
-        self.top_k = config["num_experts_per_tok"]
+        self.top_k = config["experts_per_token"]
         self.stable_routing = stable_routing
 
     def forward(self, x):
@@ -74,8 +74,8 @@ class StandaloneGraniteMoe(StandaloneGranite):
 
     def __init__(self, config):
         config = dict(config)
-        count = _positive_int(config.setdefault("num_local_experts", 8), "num_local_experts")
-        if _positive_int(config.setdefault("num_experts_per_tok", 2), "num_experts_per_tok") > count:
+        count = _positive_int(config.setdefault("local_experts", 8), "local_experts")
+        if _positive_int(config.setdefault("experts_per_token", 2), "experts_per_token") > count:
             raise ValueError("num_experts_per_tok exceeds num_local_experts")
         shared = config.get("shared_intermediate_size", 0)
         if type(shared) is not int or shared < 0 or (shared and not self.supports_shared_mlp):
@@ -107,7 +107,7 @@ def normalize_granite_expert_index(index, config):
         index = CheckpointIndexView(refs)
     return normalize_expert_index(
         index,
-        config["num_local_experts"],
+        config["local_experts"],
         config["hidden_size"],
         config["intermediate_size"],
         config["model_type"],

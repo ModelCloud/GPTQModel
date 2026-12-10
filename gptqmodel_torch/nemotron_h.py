@@ -17,7 +17,7 @@ from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v3_topk
 
 
-_MOE_BLOCK_FIELDS = ("moe_intermediate_size", "num_experts_per_tok")
+_MOE_BLOCK_FIELDS = ("moe_intermediate_size", "experts_per_token")
 
 
 def _mlp(config, group, width, intermediate, bias):
@@ -45,7 +45,7 @@ class _MoE(nn.Module):
         count = _positive_int(c["n_routed_experts"], "n_routed_experts")
         groups = _positive_int(c["n_group"], "n_group")
         keep = _positive_int(c["topk_group"], "topk_group")
-        top_k = _positive_int(c["num_experts_per_tok"], "num_experts_per_tok")
+        top_k = _positive_int(c["experts_per_token"], "experts_per_token")
         if count % groups or count // groups < 2 or keep > groups or top_k > keep * (count // groups):
             raise ValueError("Nemotron-H MoE router group sizes are inconsistent")
         self.routing = (groups, keep, top_k, c["norm_topk_prob"], c["routed_scaling_factor"])
@@ -168,7 +168,7 @@ class StandaloneNemotronHPuzzle(StandaloneNemotronH):
     def __init__(self, config):
         blocks = config.get("block_configs")
         draft = config.get("mtp_block_configs")
-        mtp = config.get("num_nextn_predict_layers", int(bool(draft)))
+        mtp = config.get("nextn_predict_layers", int(bool(draft)))
         if type(mtp) is not int or mtp not in (0, 1):
             raise ValueError("Nemotron-H Puzzle expects at most one draft predictor")
         if draft and (not mtp or not isinstance(draft, list) or len(draft) != 2 or any(
@@ -177,7 +177,7 @@ class StandaloneNemotronHPuzzle(StandaloneNemotronH):
         )):
             raise ValueError("Nemotron-H Puzzle expects draft attention followed by MoE")
         settings = dict(
-            config, num_nextn_predict_layers=0, use_bias=config.get("attention_bias", config.get("use_bias", False)),
+            config, nextn_predict_layers=0, use_bias=config.get("attention_bias", config.get("use_bias", False)),
         )
         if blocks is not None:
             kinds = ("mamba", "attention", "moe")

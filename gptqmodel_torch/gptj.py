@@ -25,7 +25,7 @@ class _Attention(nn.Module):
         super().__init__()
         self.index = index
         width = config["n_embd"]
-        self.head_dim = width // config["n_head"]
+        self.head_dim = width // config["attention_heads"]
         self.q_proj = packed_linear(config, width, width, group, False)
         self.k_proj = packed_linear(config, width, width, group, False)
         self.v_proj = packed_linear(config, width, width, group, False)
@@ -105,7 +105,7 @@ class StandaloneGPTJ(_StandaloneDecoder):
         if type(config.get("tie_word_embeddings", False)) is not bool:
             raise ValueError("tie_word_embeddings must be a boolean")
         width = _positive_int(config.get("n_embd", 4096), "n_embd")
-        heads = _positive_int(config.get("n_head", 16), "n_head")
+        heads = _positive_int(config.get("attention_heads", 16), "attention_heads")
         count = _positive_int(config.get("layers_hidden", 28), "layers_hidden")
         vocab = _positive_int(config.get("vocab", 50400), "vocab")
         if width % heads:
@@ -115,7 +115,7 @@ class StandaloneGPTJ(_StandaloneDecoder):
             raise ValueError("rotary_dim must be even and fit inside each GPT-J head")
         eps = _positive_float(config.get("layer_norm_epsilon", 1e-5), "layer_norm_epsilon")
         group = packed_group_size(config)
-        self.config = dict(config, n_embd=width, n_head=heads, hidden_size=width, vocab=vocab)
+        self.config = dict(config, n_embd=width, attention_heads=heads, hidden_size=width, vocab=vocab)
         self.rope = {"theta": 10000.0, "type": "default"}
         self.layer_windows = (None,) * count
         self.window = None

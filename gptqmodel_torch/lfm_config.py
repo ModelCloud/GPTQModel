@@ -42,7 +42,7 @@ def lfm2_config(config):
     normalized = {
         "rope_theta": 1e6,
         "use_sandwich_norm": False,
-        "num_key_value_heads": 8,
+        "key_value_heads": 8,
         **config,
         "tie_word_embeddings": lfm_tied_embeddings(config),
         "rms_norm_eps": config.get("norm_eps", config.get("rms_norm_eps", 1e-5)),
@@ -59,7 +59,7 @@ def lfm2_config(config):
 
 def lfm3_config(config):
     settings = {
-        "num_key_value_heads": 4, "sliding_window": 256, "head_dim": 128,
+        "key_value_heads": 4, "sliding_window": 256, "head_dim": 128,
         "conv_L_cache": 7, "conv_bias": False, "use_attention_gate": True,
         "use_sandwich_norm": True, "tie_word_embeddings": True, **config,
         "rms_norm_eps": config.get("norm_eps", config.get("rms_norm_eps", 1e-5)),
@@ -97,19 +97,19 @@ def lfm3_config(config):
 def lfm2_moe_config(config):
     config = {
         "block_auto_adjust_ff_dim": False,
-        "num_dense_layers": 2,
-        "num_experts": 32,
-        "num_experts_per_tok": 4,
+        "dense_layers": 2,
+        "experts": 32,
+        "experts_per_token": 4,
         "moe_intermediate_size": 1792,
         "use_expert_bias": True,
         "norm_topk_prob": True,
         "routed_scaling_factor": 1.0,
         **config,
     }
-    count = _positive_int(config["num_experts"], "num_experts")
-    top_k = _positive_int(config["num_experts_per_tok"], "num_experts_per_tok")
+    count = _positive_int(config["experts"], "experts")
+    top_k = _positive_int(config["experts_per_token"], "experts_per_token")
     layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
-    dense_layers = config["num_dense_layers"]
+    dense_layers = config["dense_layers"]
     if top_k > count or type(dense_layers) is not int or not 0 <= dense_layers <= layers:
         raise ValueError("Invalid LFM2 expert count or dense layer prefix")
     if type(config["use_expert_bias"]) is not bool or type(config["norm_topk_prob"]) is not bool:

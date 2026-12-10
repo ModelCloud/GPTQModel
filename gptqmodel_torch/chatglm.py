@@ -104,12 +104,12 @@ class StandaloneChatGLM(_StandaloneDecoder):
         layers = _positive_int(config.get("layers_hidden", 28), "layers_hidden")
         config = {
             "vocab": 65024, "hidden_size": 4096, "ffn_hidden_size": 13696, "kv_channels": 128,
-            "num_attention_heads": 32, "seq_length": 2048, "layernorm_epsilon": 1e-5,
+            "attention_heads": 32, "seq_length": 2048, "layernorm_epsilon": 1e-5,
             **config,
         }
-        for name in ("vocab", "hidden_size", "ffn_hidden_size", "num_attention_heads", "seq_length"):
+        for name in ("vocab", "hidden_size", "ffn_hidden_size", "attention_heads", "seq_length"):
             _positive_int(config[name], name)
-        width, heads = config["hidden_size"], config["num_attention_heads"]
+        width, heads = config["hidden_size"], config["attention_heads"]
         head_dim = config["kv_channels"]
         self.head_dim = _positive_int(width // heads if head_dim is None else head_dim, "kv_channels")
         kv_heads = (

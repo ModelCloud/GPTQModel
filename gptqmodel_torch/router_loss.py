@@ -5,7 +5,7 @@ import torch
 from torch import nn
 
 
-def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_mask=None):
+def load_balancing_loss_func(gate_logits, experts=None, top_k=2, attention_mask=None):
     if not isinstance(gate_logits, tuple) or not gate_logits:
         return 0
     logits = torch.cat([part.to(gate_logits[0].device) for part in gate_logits])
@@ -21,7 +21,7 @@ def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_m
     return (frequency * importance).sum() * num_experts
 
 
-def masked_load_balancing_loss(gate_logits, num_experts=None, top_k=2, attention_mask=None):
+def masked_load_balancing_loss(gate_logits, experts=None, top_k=2, attention_mask=None):
     """Compute Switch routing loss while retaining the mask's reduction dtype."""
     if not isinstance(gate_logits, tuple):
         return 0

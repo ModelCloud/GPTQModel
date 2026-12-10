@@ -473,8 +473,8 @@ class _Inkling2LoopAttention(nn.Module):
             self.rel_extent = config.sliding_window_size
         else:
             self.head_dim = config.head_dim
-            self.num_heads = config.num_attention_heads
-            self.num_key_value_heads = config.num_key_value_heads
+            self.num_heads = config.attention_heads
+            self.num_key_value_heads = config.key_value_heads
             self.sliding_window = None
             self.rel_extent = config.rel_extent
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
@@ -578,7 +578,7 @@ class Inkling2LoopTopKRouter(nn.Module):
 
     def __init__(self, config: Any):
         super().__init__()
-        self.top_k = config.num_experts_per_tok
+        self.top_k = config.experts_per_token
         self.num_experts = config.n_routed_experts
         self.hidden_dim = config.hidden_size
         self.weight = nn.Parameter(

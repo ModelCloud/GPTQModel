@@ -43,7 +43,7 @@ class _Block(_VisionBlock):
         nn.Module.__init__(self)
         self.norm1 = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.norm2 = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.attn = _Attention(config.hidden_size, config.num_heads)
+        self.attn = _Attention(config.hidden_size, config.attention_heads)
         self.mlp = Qwen3VLVisionMLP(config)
 
 
@@ -57,14 +57,14 @@ class Qwen3VisionTower(nn.Module):
         super().__init__()
         config = SimpleNamespace(**options)
         self.merge = config.spatial_merge_size
-        self.head_dim = config.hidden_size // config.num_heads
-        if config.hidden_size % config.num_heads or self.head_dim % 4:
+        self.head_dim = config.hidden_size // config.attention_heads
+        if config.hidden_size % config.attention_heads or self.head_dim % 4:
             raise ValueError("Qwen3-VL needs whole heads with two rotary axes")
         self.theta = (options.get("rope_parameters") or {}).get("rope_theta", 10000.0)
         self.patch_embed = Qwen3VLVisionPatchEmbed(config)
-        self.pos_embed = nn.Embedding(config.num_position_embeddings, config.hidden_size)
-        self.side = isqrt(config.num_position_embeddings)
-        if self.side**2 != config.num_position_embeddings:
+        self.pos_embed = nn.Embedding(config.position_embeddings, config.hidden_size)
+        self.side = isqrt(config.position_embeddings)
+        if self.side**2 != config.position_embeddings:
             raise ValueError("Expected a square Qwen3-VL position table")
         self.blocks = nn.ModuleList(_Block(config) for _ in range(config.layers_hidden))
         self.merger = self.merger_class(config)
@@ -148,7 +148,7 @@ class _MoeText(_DeepStackText, StandaloneQwen3Moe):
 
     def __init__(self, config):
         config = dict(config)
-        config.setdefault("num_experts", config.get("num_local_experts", 60))
+        config.setdefault("experts", config.get("local_experts", 60))
         super().__init__(config)
 
 
@@ -181,8 +181,8 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             "hidden_size": 4096,
             "intermediate_size": 22016,
             "layers_hidden": 32,
-            "num_attention_heads": 32,
-            "num_key_value_heads": 32,
+            "attention_heads": 32,
+            "key_value_heads": 32,
             "head_dim": 128,
             "vocab": 151936,
             "rms_norm_eps": 1e-6,
@@ -197,8 +197,8 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         if text.get("model_type") not in text_types or vision.get("model_type") not in vision_types:
             raise ValueError("Unexpected Qwen3-VL text or vision architecture")
         text.pop("architectures", None)
-        if text["num_key_value_heads"] is None:
-            text["num_key_value_heads"] = text["num_attention_heads"]
+        if text["key_value_heads"] is None:
+            text["key_value_heads"] = text["attention_heads"]
         self.tied_weights = bool(config.get("tie_word_embeddings", False))
         text.update(
             model_type=self.text_type,
@@ -220,7 +220,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         self.model = nn.Module()
         self.model.visual = Qwen3VisionTower(vision)
         if text["head_dim"] is None:
-            text["head_dim"] = text["hidden_size"] // text["num_attention_heads"]
+            text["head_dim"] = text["hidden_size"] // text["attention_heads"]
         decoder = self._attach_decoder(text, self.text_class)
         self.text_config = decoder.config
 
@@ -255,15 +255,15 @@ class StandaloneQwen3VLMoe(StandaloneQwen3VL):
         "hidden_size": 2048,
         "intermediate_size": 5632,
         "layers_hidden": 24,
-        "num_attention_heads": 16,
-        "num_key_value_heads": 16,
+        "attention_heads": 16,
+        "key_value_heads": 16,
         "head_dim": None,
         "moe_intermediate_size": 1408,
-        "num_experts_per_tok": 4,
+        "experts_per_token": 4,
         "norm_topk_prob": True,
     }
 
-    expert_count_key = "num_local_experts"
+    expert_count_key = "local_experts"
 
 
 class StandaloneQwen35VL(StandaloneQwen3VL):
@@ -279,8 +279,8 @@ class StandaloneQwen35VL(StandaloneQwen3VL):
     text_defaults = {
         "vocab": 248320,
         "intermediate_size": 12288,
-        "num_attention_heads": 16,
-        "num_key_value_heads": 4,
+        "attention_heads": 16,
+        "key_value_heads": 4,
         "head_dim": 256,
     }
 
@@ -328,12 +328,12 @@ class StandaloneQwen35VLMoe(StandaloneQwen35VL):
     family = "qwen3_5_moe"
     architecture = "Qwen3_5MoeForConditionalGeneration"
     text_type = "qwen3_5_moe_text"
-    expert_count_key = "num_experts"
+    expert_count_key = "experts"
     text_defaults = dict(
         StandaloneQwen35VL.text_defaults,
         hidden_size=2048,
         layers_hidden=40,
-        num_key_value_heads=2,
+        key_value_heads=2,
         moe_intermediate_size=512,
         shared_expert_intermediate_size=512,
     )
@@ -366,7 +366,7 @@ class StandaloneQwen4VL(StandaloneQwen35VL):
     text_type_aliases = ("qwen4_dense_text",)
     vision_uses_family_type = False
     text_class = StandaloneQwen4
-    text_defaults = dict(StandaloneQwen35VL.text_defaults, hidden_size=2048, layers_hidden=40, num_key_value_heads=2)
+    text_defaults = dict(StandaloneQwen35VL.text_defaults, hidden_size=2048, layers_hidden=40, key_value_heads=2)
     vision_defaults = {"out_hidden_size": 2048}
     auxiliary_files = tuple(
         "tokenizer-compat/" + name
@@ -380,11 +380,11 @@ class StandaloneQwen4VLMoe(StandaloneQwen4VL):
     architecture = "Qwen4MoeForConditionalGeneration"
     text_type = "qwen4_moe_text"
     text_type_aliases = ()
-    expert_count_key = "num_experts"
+    expert_count_key = "experts"
     text_defaults = dict(
         StandaloneQwen4VL.text_defaults,
-        num_experts=256,
-        num_experts_per_tok=8,
+        experts=256,
+        experts_per_token=8,
         indexer_n_heads=4,
         moe_intermediate_size=512,
         shared_expert_intermediate_size=512,
@@ -410,7 +410,7 @@ class StandaloneQwen4VLExp(StandaloneQwen4VLMoe):
     text_type = "qwen4_exp_text"
     vision_uses_family_type = True
     vision_defaults = {}
-    text_defaults = dict(StandaloneQwen4VLMoe.text_defaults, num_experts=512, num_experts_per_tok=10, indexer_n_heads=None)
+    text_defaults = dict(StandaloneQwen4VLMoe.text_defaults, experts=512, experts_per_token=10, indexer_n_heads=None)
 
 
 _QWEN4_MULTIMODAL = {

@@ -77,7 +77,7 @@ class _BailingHybridDecoder(HybridDecoder):
     def normalize_checkpoint_index(self, index):
         config = self.config
         return normalize_expert_index(
-            index, config["num_experts"], config["hidden_size"], config["moe_intermediate_size"], self.checkpoint_label,
+            index, config["experts"], config["hidden_size"], config["moe_intermediate_size"], self.checkpoint_label,
         )
 
 
@@ -109,23 +109,23 @@ class StandaloneBailingHybrid(_BailingHybridDecoder):
         settings = {
             "head_dim": 128, "rms_norm_eps": 1e-6, "rope_theta": 6000000, "partial_rotary_factor": 0.5,
             "group_norm_size": 4, "layer_group_size": 8, "use_qk_norm": True, "use_qkv_bias": False, "use_bias": False,
-            "num_experts": 256, "num_experts_per_tok": 8, "num_shared_experts": 1, "moe_intermediate_size": 1024,
+            "experts": 256, "experts_per_token": 8, "shared_experts": 1, "moe_intermediate_size": 1024,
             "first_k_dense_replace": 1, "n_group": 8, "topk_group": 4, "routed_scaling_factor": 2.5,
             "norm_topk_prob": True, "q_lora_rank": 1536, "kv_lora_rank": 512, "qk_nope_head_dim": 128,
-            "qk_rope_head_dim": 64, "v_head_dim": 128, "rope_interleave": True, "num_nextn_predict_layers": 0,
+            "qk_rope_head_dim": 64, "v_head_dim": 128, "rope_interleave": True, "nextn_predict_layers": 0,
             **config, "architectures": None, "legacy_gqa": False,
         }
-        heads = _positive_int(settings.get("num_attention_heads"), "num_attention_heads")
+        heads = _positive_int(settings.get("attention_heads"), "attention_heads")
         head_dim = _positive_int(settings["head_dim"], "head_dim")
         groups = _positive_int(settings["group_norm_size"], "group_norm_size")
         _positive_int(settings["layer_group_size"], "layer_group_size")
         layers = _positive_int(settings.get("layers_hidden"), "layers_hidden")
         dense = settings["first_k_dense_replace"]
-        mtp = settings["num_nextn_predict_layers"]
+        mtp = settings["nextn_predict_layers"]
         if (
             type(dense) is not int or not 0 <= dense <= layers or type(mtp) is not int or not 0 <= mtp <= 1
-            or heads * head_dim % groups or settings.get("num_kv_heads_for_linear_attn", heads) != heads
-            or settings.get("num_key_value_heads", heads) != heads
+            or heads * head_dim % groups or settings.get("kv_heads_for_linear_attn", heads) != heads
+            or settings.get("key_value_heads", heads) != heads
         ):
             raise ValueError("Invalid Bailing 2.6 layer or attention geometry")
         if any(settings.get(key) for key in (

@@ -17,7 +17,7 @@ class _GridAttention(nn.Module):
     def __init__(self, config, side):
         super().__init__()
         width = config["hidden_size"]
-        self.heads = config["num_attention_heads"]
+        self.heads = config["attention_heads"]
         self.head_dim = width // self.heads
         self.scale = self.head_dim ** -0.5
         self.qkv = nn.Linear(width, 3 * width, bias=config["qkv_bias"])
@@ -104,7 +104,7 @@ class _PatchTower(nn.Module):
         side = config["image_size"] // config["patch_size"]
         self.patch_embed = nn.Module()
         patch = config["patch_size"]
-        self.patch_embed.projection = nn.Conv2d(config["num_channels"], width, patch, stride=patch)
+        self.patch_embed.projection = nn.Conv2d(config["channels"], width, patch, stride=patch)
         self.pos_embed = nn.Parameter(torch.zeros(1, side, side, width)) if config["use_abs_pos"] else None
         self.layers = nn.ModuleList(
             _GridBlock(config, side, 0 if index in config["global_attn_indexes"] else config["window_size"])
@@ -166,7 +166,7 @@ class StandaloneGotOcr2(_ImageTokenDecoder):
             raise ValueError("Expected a GOT-OCR2 text configuration")
         text = {
             "model_type": "qwen2", "hidden_size": 1024, "intermediate_size": 2816, "layers_hidden": 24,
-            "num_attention_heads": 16, "num_key_value_heads": 16, "vocab": 151860, "rope_theta": 1000000.0,
+            "attention_heads": 16, "key_value_heads": 16, "vocab": 151860, "rope_theta": 1000000.0,
             **(text_config or {}),
         }
         if text["model_type"] != "qwen2":
@@ -180,7 +180,7 @@ class StandaloneGotOcr2(_ImageTokenDecoder):
         if type(self.image_token_id) is not int or not 0 <= self.image_token_id < vocab:
             raise ValueError("GOT-OCR2 image token ID must be within the decoder vocabulary")
         vision = ocr_sam_config(config.get("vision_config"))
-        self.pixel_shape = (vision["num_channels"], vision["image_size"], vision["image_size"])
+        self.pixel_shape = (vision["channels"], vision["image_size"], vision["image_size"])
         # The original HF config reports 576. The tower and processor use
         # two stride-two projections on a 64-by-64 grid, yielding 256.
         projected_side = (vision["image_size"] // vision["patch_size"] + 3) // 4

@@ -95,7 +95,7 @@ def normalize_ergo_index(index, config, *, native):
                 raise ValueError(f"Conflicting Ergo checkpoint tensors for {key}")
             ref = refs.pop(source)
             refs[key] = TransposedCheckpointWeight(key, ref) if transpose else ref
-    width, inner, count = config["hidden_size"], config["moe_intermediate_size"], config["num_experts"]
+    width, inner, count = config["hidden_size"], config["moe_intermediate_size"], config["experts"]
     for i, kind in enumerate(types):
         if kind == "dense":
             continue

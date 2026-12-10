@@ -67,8 +67,8 @@ class _GptOssExpert(nn.Module):
 class _GptOssMLP(nn.Module):
     def __init__(self, config, group):
         super().__init__()
-        count = config["num_local_experts"]
-        self.top_k = config["num_experts_per_tok"]
+        count = config["local_experts"]
+        self.top_k = config["experts_per_token"]
         self.router = nn.Linear(config["hidden_size"], count, bias=True)
         self.experts = nn.ModuleList(_GptOssExpert(config, group) for _ in range(count))
 
@@ -97,12 +97,12 @@ class StandaloneGptOss(_StandaloneDecoder):
 
     def __init__(self, config):
         config = {
-            "attention_bias": True, "head_dim": 64, "num_attention_heads": 64, "num_key_value_heads": 8,
-            "num_local_experts": 128, "rms_norm_eps": 1e-5, "rope_theta": 150000.0, "sliding_window": 128,
+            "attention_bias": True, "head_dim": 64, "attention_heads": 64, "key_value_heads": 8,
+            "local_experts": 128, "rms_norm_eps": 1e-5, "rope_theta": 150000.0, "sliding_window": 128,
             "swiglu_alpha": 1.702, "swiglu_limit": 7.0, "tie_word_embeddings": False, **config,
         }
-        count = _positive_int(config["num_local_experts"], "num_local_experts")
-        top_k = _positive_int(config.setdefault("num_experts_per_tok", config.get("experts_per_token", 4)), "num_experts_per_tok")
+        count = _positive_int(config["local_experts"], "local_experts")
+        top_k = _positive_int(config.setdefault("experts_per_token", config.get("experts_per_token", 4)), "experts_per_token")
         if top_k > count or config.get("experts_per_token", top_k) != top_k:
             raise ValueError("GPT-OSS must declare a consistent expert count per token")
         layers = _positive_int(config.get("layers_hidden"), "layers_hidden")

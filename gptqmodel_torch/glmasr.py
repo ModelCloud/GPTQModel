@@ -21,7 +21,7 @@ class _GlmAsrLayer(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         self.self_attn = _GlmAsrAttention(
-            width, config["num_attention_heads"], kv_heads=config["num_key_value_heads"],
+            width, config["attention_heads"], kv_heads=config["key_value_heads"],
         )
         self.input_layernorm = nn.LayerNorm(width)
         self.post_attention_layernorm = nn.LayerNorm(width)
@@ -35,7 +35,7 @@ class _GlmAsrLayer(nn.Module):
 class _GlmAsrEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width, heads = config["hidden_size"], config["num_attention_heads"]
+        width, heads = config["hidden_size"], config["attention_heads"]
         if width % heads or config.get("head_dim", width // heads) != width // heads:
             raise ValueError("GLM-ASR audio heads must cover hidden_size")
         rope = config.get("rope_parameters") or {}
@@ -47,7 +47,7 @@ class _GlmAsrEncoder(nn.Module):
         if fraction > 1 or self.rotary_width < 2 or self.rotary_width % 2:
             raise ValueError("GLM-ASR audio rotary width must be positive, even, and within each head")
         self.theta = _positive_float(rope.get("rope_theta", 10000.0), "audio rope_theta")
-        self.conv1, self.conv2 = log_mel_convolutions(config["num_mel_bins"], width)
+        self.conv1, self.conv2 = log_mel_convolutions(config["mel_bins"], width)
         self.layers = nn.ModuleList(_GlmAsrLayer(config) for _ in range(config["layers_hidden"]))
         self.norm = nn.LayerNorm(width)
 
@@ -76,21 +76,21 @@ class StandaloneGlmAsr(_AudioTokenDecoder):
         self.config = config.copy()
         audio = {
             "model_type": "glmasr_encoder", "hidden_size": 1280, "intermediate_size": 5120,
-            "num_attention_heads": 20, "layers_hidden": 32,
-            "num_mel_bins": 128, "hidden_act": "gelu", "partial_rotary_factor": 0.5,
+            "attention_heads": 20, "layers_hidden": 32,
+            "mel_bins": 128, "hidden_act": "gelu", "partial_rotary_factor": 0.5,
             **(config.get("audio_config") or {}),
         }
-        if audio.get("num_key_value_heads") is None:
-            audio["num_key_value_heads"] = audio["num_attention_heads"]
+        if audio.get("key_value_heads") is None:
+            audio["key_value_heads"] = audio["attention_heads"]
         text = {
             "model_type": "llama", "vocab": 59264, "hidden_size": 2048, "intermediate_size": 6144,
-            "layers_hidden": 28, "num_attention_heads": 16, "num_key_value_heads": 4,
+            "layers_hidden": 28, "attention_heads": 16, "key_value_heads": 4,
             "max_position_embeddings": 8192, "rms_norm_eps": 1e-5, **(config.get("text_config") or {}),
         }
         if audio["model_type"] != "glmasr_encoder" or text["model_type"] != "llama":
             raise ValueError("GLM-ASR requires its rotary audio encoder and a Llama text decoder")
-        for key in ("hidden_size", "intermediate_size", "num_attention_heads", "num_key_value_heads",
-                    "layers_hidden", "num_mel_bins"):
+        for key in ("hidden_size", "intermediate_size", "attention_heads", "key_value_heads",
+                    "layers_hidden", "mel_bins"):
             _positive_int(audio[key], "audio " + key)
         if audio["intermediate_size"] != 4 * audio["hidden_size"]:
             raise ValueError("GLM-ASR projector requires groups of four encoder frames")

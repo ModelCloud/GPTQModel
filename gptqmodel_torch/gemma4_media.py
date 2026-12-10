@@ -88,7 +88,7 @@ class Gemma4AudioAttention(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
-        self.heads = config.num_attention_heads
+        self.heads = config.attention_heads
         size = config.hidden_size
         self.head_dim = size // self.heads
         self.chunk = config.attention_chunk_size
@@ -262,11 +262,11 @@ class Gemma4VisionAttention(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.is_causal = False
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.attention_dropout = config.attention_dropout
         size = config.hidden_size
-        query = config.num_attention_heads * config.head_dim
-        kv = config.num_key_value_heads * config.head_dim
+        query = config.attention_heads * config.head_dim
+        kv = config.key_value_heads * config.head_dim
         self.q_proj = Gemma4ClippableLinear(config, size, query)
         self.k_proj = Gemma4ClippableLinear(config, size, kv)
         self.v_proj = Gemma4ClippableLinear(config, size, kv)

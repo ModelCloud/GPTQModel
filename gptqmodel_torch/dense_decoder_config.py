@@ -22,14 +22,14 @@ def doge_config(config):
 
 def bitnet_config(config):
     config = {
-        "hidden_size": 2560, "intermediate_size": 6912, "num_attention_heads": 20,
-        "num_key_value_heads": 5, "layers_hidden": 30, "vocab": 128256,
+        "hidden_size": 2560, "intermediate_size": 6912, "attention_heads": 20,
+        "key_value_heads": 5, "layers_hidden": 30, "vocab": 128256,
         "rms_norm_eps": 1e-5, "hidden_act": "relu2", "rope_theta": 500000., "bitnet_online": False, **config,
     }
     head_dim = config.get("head_dim")
     if (type(config["bitnet_online"]) is not bool or config["hidden_act"] not in ACT2FN
             or config.get("sliding_window") is not None
-            or (head_dim is not None and head_dim * config["num_attention_heads"] != config["hidden_size"])):
+            or (head_dim is not None and head_dim * config["attention_heads"] != config["hidden_size"])):
         raise ValueError("Unsupported BitNet attention, activation or online mode")
     config["_attn_implementation"] = config.get("_attn_implementation") or "eager"
     return config
@@ -52,7 +52,7 @@ def starcoder2_config(config):
         raise ValueError("use_bias must be a boolean")
     config["attention_bias"] = bias
     config.setdefault("tie_word_embeddings", True)
-    config.setdefault("num_key_value_heads", 2)
+    config.setdefault("key_value_heads", 2)
     config["norm_epsilon"] = _positive_float(config.setdefault("norm_epsilon", 1e-5), "norm_epsilon")
     act = config.setdefault("hidden_act", "gelu_pytorch_tanh")
     if act not in ("gelu_pytorch_tanh", "gelu", "relu", "silu"):
@@ -66,7 +66,7 @@ def baichuan_config(config):
         "hidden_size": 4096,
         "intermediate_size": 11008,
         "layers_hidden": 32,
-        "num_attention_heads": 32,
+        "attention_heads": 32,
         "max_position_embeddings": 4096,
         "rms_norm_eps": 1e-6,
         **config,
@@ -80,8 +80,8 @@ def baichuan_config(config):
         or type(settings["normalize_lm_head"]) is not bool
     ):
         raise ValueError("Invalid Baichuan positional encoding or head normalization")
-    if settings.get("num_key_value_heads", settings["num_attention_heads"]) != settings[
-        "num_attention_heads"
+    if settings.get("key_value_heads", settings["attention_heads"]) != settings[
+        "attention_heads"
     ] or any(
         settings.get(k)
         for k in ("attention_bias", "mlp_bias", "sliding_window", "rope_scaling", "rope_parameters")
@@ -96,7 +96,7 @@ def baichuan_config(config):
 def nanochat_config(config):
     settings = {
         "vocab": 50304, "hidden_size": 768, "intermediate_size": 8192,
-        "layers_hidden": 12, "num_attention_heads": 6,
+        "layers_hidden": 12, "attention_heads": 6,
         "rms_norm_eps": 1e-6, "hidden_act": "relu2", "final_logit_softcapping": 15.0,
         **config,
     }
@@ -124,7 +124,7 @@ def hyperclovax_config(config):
         "intermediate_size": 11008,
         "layers_hidden": 32,
         "vocab": 32000,
-        "num_attention_heads": 32,
+        "attention_heads": 32,
         **config,
     }
 
@@ -132,11 +132,11 @@ def hyperclovax_config(config):
 def instella_config(config):
     settings = {
         "vocab": 50304, "hidden_size": 4096, "intermediate_size": 11008,
-        "layers_hidden": 32, "num_attention_heads": 32, "rms_norm_eps": 1e-5,
+        "layers_hidden": 32, "attention_heads": 32, "rms_norm_eps": 1e-5,
         **config,
     }
     width = _positive_int(settings["hidden_size"], "hidden_size")
-    heads = _positive_int(settings["num_attention_heads"], "num_attention_heads")
+    heads = _positive_int(settings["attention_heads"], "attention_heads")
     if width % heads or settings.get("head_dim", width // heads) != width // heads:
         raise ValueError("Instella derives head_dim from hidden_size and num_attention_heads")
     if settings.get("mlp_bias") or settings.get("sliding_window") is not None:
@@ -147,7 +147,7 @@ def instella_config(config):
 def mobilellm_config(config):
     settings = {
         "vocab": 32000, "hidden_size": 576, "intermediate_size": 1536,
-        "layers_hidden": 30, "num_attention_heads": 9, "num_key_value_heads": 3,
+        "layers_hidden": 30, "attention_heads": 9, "key_value_heads": 3,
         "rms_norm_eps": 1e-5, "share_embedding": True, "layer_sharing": False,
         **config,
     }
@@ -166,8 +166,8 @@ def seed_oss_config(config):
         "hidden_size": 4096,
         "intermediate_size": 27648,
         "layers_hidden": 64,
-        "num_attention_heads": 80,
-        "num_key_value_heads": 8,
+        "attention_heads": 80,
+        "key_value_heads": 8,
         "head_dim": 128,
         "attention_bias": True,
         **config,
@@ -210,7 +210,7 @@ def falcon_config(config):
     cfg = config.copy()
     aliases = {"n_embed": "hidden_size"}
     if legacy:
-        aliases.update(n_head="num_attention_heads", n_head_kv="num_kv_heads", n_layer="layers_hidden")
+        aliases.update(n_head="attention_heads", n_head_kv="key_value_heads", n_layer="layers_hidden")
     for old, new in aliases.items():
         if old in cfg:
             if new in cfg and cfg[old] != cfg[new]:
@@ -220,7 +220,7 @@ def falcon_config(config):
     if legacy:
         for name, required in (
             ("new_decoder_architecture", grouped),
-            ("num_ln_in_parallel_attn", 2 if grouped else 1),
+            ("ln_in_parallel_attn", 2 if grouped else 1),
         ):
             if cfg.get(name) is not None and cfg[name] != required:
                 raise ValueError(f"{family} requires {name}={required}")
@@ -231,7 +231,7 @@ def falcon_config(config):
         "vocab": 250880 if legacy else 65024,
         "hidden_size": 64 if legacy else 4544,
         "layers_hidden": 2 if legacy else 32,
-        "num_attention_heads": 8 if legacy else 71,
+        "attention_heads": 8 if legacy else 71,
         "parallel_attn": not legacy,
         "multi_query": not legacy,
         "new_decoder_architecture": False,
@@ -242,20 +242,20 @@ def falcon_config(config):
         "activation": "gelu",
     }
     cfg = {**defaults, **cfg}
-    for name in ("vocab", "hidden_size", "layers_hidden", "num_attention_heads"):
+    for name in ("vocab", "hidden_size", "layers_hidden", "attention_heads"):
         _positive_int(cfg[name], name)
     for name in ("parallel_attn", "multi_query", "new_decoder_architecture", "alibi", "bias", "tie_word_embeddings"):
         if type(cfg[name]) is not bool:
             raise ValueError(f"{name} must be boolean")
-    width, heads = cfg["hidden_size"], cfg["num_attention_heads"]
-    kv = cfg.get("num_kv_heads")
-    kv = heads if kv is None else _positive_int(kv, "num_kv_heads")
+    width, heads = cfg["hidden_size"], cfg["attention_heads"]
+    kv = cfg.get("key_value_heads")
+    kv = heads if kv is None else _positive_int(kv, "key_value_heads")
     if width % heads or heads % kv:
         raise ValueError("Falcon hidden and KV widths must divide the attention geometry")
     if legacy and not grouped and kv not in ({heads, 1} if cfg["multi_query"] else {heads}):
         raise ValueError("RefinedWebModel requires MHA or MQA")
     cfg["kv_heads"] = kv if cfg["new_decoder_architecture"] else (1 if cfg["multi_query"] else heads)
-    norms = cfg.get("num_ln_in_parallel_attn")
+    norms = cfg.get("ln_in_parallel_attn")
     if norms is not None and (type(norms) is not int or norms not in (1, 2)):
         raise ValueError("Invalid Falcon parallel norm count")
     cfg["dual_norm"] = cfg["new_decoder_architecture"] and norms != 1

@@ -2,6 +2,59 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translate checkpoint vocabulary and layer counts at standalone decoder boundaries."""
 
+# These fields describe model geometry. Quantizer, tokenizer and generation
+# metadata use separate schemas and do not pass through this translation.
+_MODEL_COUNTS = {
+    "num_attention_heads": "attention_heads",
+    "num_attention_heads_per_layer": "attention_heads_per_layer",
+    "num_buckets": "buckets",
+    "num_channels": "channels",
+    "num_codebooks": "codebooks",
+    "num_conv_pos_embedding_groups": "conv_pos_embedding_groups",
+    "num_conv_pos_embeddings": "conv_pos_embeddings",
+    "num_decoder_attention_heads": "decoder_attention_heads",
+    "num_decoder_layers": "decoder_layers",
+    "num_dense_blocks": "dense_blocks",
+    "num_dense_layers": "dense_layers",
+    "num_expert_group": "expert_group",
+    "num_expert_groups": "expert_groups",
+    "num_experts": "experts",
+    "num_experts_per_tok": "experts_per_token",
+    "num_filters": "filters",
+    "num_global_key_value_heads": "global_key_value_heads",
+    "num_global_layers": "global_layers",
+    "num_hash_layers": "hash_layers",
+    "num_hashes": "hashes",
+    "num_image_with_embedding": "image_with_embedding",
+    "num_key_value_heads": "key_value_heads",
+    "num_key_value_heads_per_layer": "key_value_heads_per_layer",
+    "num_kv_heads_for_linear_attn": "kv_heads_for_linear_attn",
+    "num_kv_shared_layers": "kv_shared_layers",
+    "num_layers_per_stack": "layers_per_stack",
+    "num_limited_groups": "limited_groups",
+    "num_ln_in_parallel_attn": "ln_in_parallel_attn",
+    "num_local_experts": "local_experts",
+    "num_local_patches": "local_patches",
+    "num_loops": "loops",
+    "num_lstm_layers": "lstm_layers",
+    "num_mamba": "mamba",
+    "num_mel_bins": "mel_bins",
+    "num_mem_blocks": "mem_blocks",
+    "num_memory_tokens": "memory_tokens",
+    "num_mtp_layers": "mtp_layers",
+    "num_nextn_predict_layers": "nextn_predict_layers",
+    "num_physical_layers": "physical_layers",
+    "num_pooling_positions": "pooling_positions",
+    "num_position_embeddings": "position_embeddings",
+    "num_query_groups_list": "query_groups_list",
+    "num_res_blocks": "res_blocks",
+    "num_residual_layers": "residual_layers",
+    "num_shared_experts": "shared_experts",
+    "num_sink_tokens": "sink_tokens",
+    "num_visual_indicator_tokens": "visual_indicator_tokens",
+}
+
+
 _LAYER_FIELD = {
     **dict.fromkeys(("bloom", "codegen", "ctrl", "decision_transformer", "gpt2", "gpt-sw3", "gpt_bigcode", "gptj",
                      "moss", "openai-gpt", "telechat", "xlnet"), "n_layer"),
@@ -33,7 +86,7 @@ _SUBMODELS = frozenset({
     "decoder", "depth_config", "encoder", "encoder_config", "language_config",
     "legacy_vision_config", "llm_config", "projector_config", "sam_config",
     "text_config", "thinker_config", "vision_config", "visual_tokenizer_config",
-    "vit_config", "vlm_config", "vq_config", "whisper_config",
+    "vit_config", "linear_attn_config", "vlm_config", "vq_config", "whisper_config",
 })
 
 
@@ -45,7 +98,37 @@ def _move(config, source, target):
         config[target] = value
 
 
-def _dimensions(config, checkpoint, source=None, family=None, layer_field=None):
+def _model_counts(result, family, section, source, checkpoint):
+    fields = _MODEL_COUNTS.copy()
+    if family in ("bloom", "codegen", "ctrl", "decision_transformer", "gpt2", "gpt-sw3", "gpt_bigcode",
+                  "gptj", "moss", "openai-gpt", "telechat", "xlnet"):
+        fields["n_head"] = "attention_heads"
+    elif family in ("dbrx", "dbrx_converted", "mpt", "xlm"):
+        fields["n_heads"] = "attention_heads"
+    elif family == "xglm":
+        fields["attention_heads"] = "attention_heads"
+    if family in ("xlstm", "mamba2"):
+        fields["num_heads"] = "heads"
+    elif section in ("vision_config", "legacy_vision_config", "linear_attn_config") or family in ("gpt_neo", "gpt_pangu"):
+        fields["num_heads"] = "attention_heads"
+    if section == "linear_attn_config":
+        fields["num_kv_heads"] = "key_value_heads"
+    if family == "kimi_linear":
+        fields["num_experts_per_token"] = "experts_per_token"
+    if checkpoint:
+        spellings = {value: key for key, value in fields.items()}
+        if source is not None:
+            for key, name in fields.items():
+                if key in source:
+                    spellings[name] = key
+        for name, key in spellings.items():
+            _move(result, name, key)
+    else:
+        for key, name in fields.items():
+            _move(result, key, name)
+
+
+def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, section_name=None):
     result = config.copy()
     family = family or config.get("model_type")
     layer_field = layer_field or _LAYER_FIELD.get(family, "num_hidden_layers")
@@ -88,6 +171,7 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None):
             result.pop("vocab_size", None)
         _move(result, vocab_field, "vocab")
         _move(result, "vocab_size", "vocab")
+    _model_counts(result, family, section_name, source, checkpoint)
     submodels = _SUBMODELS
     if family == "blt":
         submodels = submodels | {"decoder_config", "global_config", "patcher_config"}
@@ -108,7 +192,7 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None):
             elif key == "thinker_config":
                 child_family = result[key].get("model_type", family)
             result[key] = _dimensions(
-                result[key], checkpoint, section if isinstance(section, dict) else None, child_family, child_layer_field,
+                result[key], checkpoint, section if isinstance(section, dict) else None, child_family, child_layer_field, key,
             )
     return result
 

@@ -40,13 +40,13 @@ class StandaloneProphetNet(_SourceDecoder):
             raise ValueError("Expected ProphetNetForCausalLM")
         self.config = {
             "hidden_size": 1024,
-            "num_decoder_layers": 12,
-            "num_decoder_attention_heads": 16,
+            "decoder_layers": 12,
+            "decoder_attention_heads": 16,
             "vocab": 30522,
             "decoder_ffn_dim": 4096,
             "max_position_embeddings": 512,
             "ngram": 2,
-            "num_buckets": 32,
+            "buckets": 32,
             "relative_max_distance": 128,
             "pad_token_id": 0,
             "use_cache": True,
@@ -65,24 +65,24 @@ class StandaloneProphetNet(_SourceDecoder):
         cfg = self.settings = SimpleNamespace(**self.config)
         for name in (
             "hidden_size",
-            "num_decoder_layers",
-            "num_decoder_attention_heads",
+            "decoder_layers",
+            "decoder_attention_heads",
             "decoder_ffn_dim",
             "max_position_embeddings",
             "vocab",
             "ngram",
-            "num_buckets",
+            "buckets",
         ):
             _positive_int(self.config[name], name)
         if (
-            cfg.hidden_size % cfg.num_decoder_attention_heads
-            or cfg.num_buckets < 2
-            or cfg.relative_max_distance <= cfg.num_buckets // 2
+            cfg.hidden_size % cfg.decoder_attention_heads
+            or cfg.buckets < 2
+            or cfg.relative_max_distance <= cfg.buckets // 2
         ):
             raise ValueError("Invalid ProphetNet attention dimensions or relative-position buckets")
         self.supports_source = cfg.add_cross_attention
         self.tied_weights = cfg.tie_word_embeddings
-        self.layer_windows = (None,) * cfg.num_decoder_layers
+        self.layer_windows = (None,) * cfg.decoder_layers
         self.prophetnet = nn.Module()
         self.prophetnet.word_embeddings = nn.Embedding(cfg.vocab, cfg.hidden_size, cfg.pad_token_id)
         linear = partial(packed_linear, self.config, group_size=packed_group_size(self.config), bias=True)

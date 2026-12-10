@@ -14,9 +14,9 @@ def jamba_config(config):
         "attn_layer_period": 8,
         "expert_layer_offset": 1,
         "expert_layer_period": 2,
-        "num_experts": 16,
-        "num_experts_per_tok": 2,
-        "num_key_value_heads": 8,
+        "experts": 16,
+        "experts_per_token": 2,
+        "key_value_heads": 8,
         "rms_norm_eps": 1e-6,
         "mamba_expand": 2,
         "mamba_d_state": 16,
@@ -38,23 +38,23 @@ def jamba_config(config):
         "mamba_d_state",
         "mamba_d_conv",
         "mamba_dt_rank",
-        "num_experts",
-        "num_experts_per_tok",
+        "experts",
+        "experts_per_token",
     ):
         _positive_int(cfg[key], key)
-    cfg["num_local_experts"] = cfg["num_experts"]
-    if cfg["num_experts_per_tok"] > cfg["num_experts"] or cfg.get("sliding_window") is not None:
+    cfg["local_experts"] = cfg["experts"]
+    if cfg["experts_per_token"] > cfg["experts"] or cfg.get("sliding_window") is not None:
         raise ValueError("Unsupported Jamba routing or sliding attention configuration")
     if cfg.get("attention_bias") or cfg.get("mlp_bias"):
         raise ValueError("Jamba requires bias-free attention and feed-forward projections")
-    heads = _positive_int(cfg["num_attention_heads"], "num_attention_heads")
+    heads = _positive_int(cfg["attention_heads"], "attention_heads")
     if cfg.get("head_dim") not in (None, cfg["hidden_size"] // heads):
         raise ValueError("Jamba uses hidden_size // num_attention_heads for its attention head width")
     return cfg
 
 
 def bamba_config(config):
-    config = {"rms_norm_eps": 1e-5, "num_key_value_heads": 8, **config}
+    config = {"rms_norm_eps": 1e-5, "key_value_heads": 8, **config}
     indices = config.get("attn_layer_indices") or []
     if any(type(i) is not int or i < 0 or i >= config["layers_hidden"] for i in indices) or len(
         set(indices)
@@ -75,8 +75,8 @@ def bamba_config(config):
 def granite_moe_hybrid_config(config):
     c = {
         "rms_norm_eps": 1e-6,
-        "num_local_experts": 8,
-        "num_experts_per_tok": 2,
+        "local_experts": 8,
+        "experts_per_token": 2,
         "shared_intermediate_size": 1024,
         **config,
     }
@@ -94,12 +94,12 @@ def granite_moe_hybrid_config(config):
     }
     if not isinstance(schedule, list) or len(schedule) != count or any(kind not in types for kind in schedule):
         raise ValueError("Invalid Granite hybrid layer schedule")
-    for key in ("num_local_experts", "shared_intermediate_size"):
+    for key in ("local_experts", "shared_intermediate_size"):
         if type(c[key]) is not int or c[key] < 0:
             raise ValueError(f"{key} must be a nonnegative integer")
     if (
-        c["num_local_experts"]
-        and _positive_int(c["num_experts_per_tok"], "num_experts_per_tok") > c["num_local_experts"]
+        c["local_experts"]
+        and _positive_int(c["experts_per_token"], "experts_per_token") > c["local_experts"]
     ):
         raise ValueError("Granite hybrid routing selects more experts than available")
     if c.get("position_embedding_type") not in (None, "nope", "rope") or c.get("mlp_bias"):
@@ -111,8 +111,8 @@ def nemotron_h_config(config):
     cfg = {
         "vocab": 131072,
         "hidden_size": 4096,
-        "num_attention_heads": 32,
-        "num_key_value_heads": 8,
+        "attention_heads": 32,
+        "key_value_heads": 8,
         "intermediate_size": 21504,
         "ssm_state_size": 128,
         "mamba_num_heads": 128,
@@ -125,7 +125,7 @@ def nemotron_h_config(config):
         "time_step_limit": (0.0, math.inf),
         "use_conv_bias": True,
         "n_routed_experts": 8,
-        "num_experts_per_tok": 2,
+        "experts_per_token": 2,
         "n_group": 1,
         "topk_group": 1,
         "norm_topk_prob": True,
@@ -163,7 +163,7 @@ def nemotron_h_config(config):
         raise ValueError("Invalid Nemotron-H layer schedule")
     if (
         cfg.get("sliding_window")
-        or cfg.get("num_nextn_predict_layers")
+        or cfg.get("nextn_predict_layers")
         or cfg.get("mamba_hidden_act", "silu") != "silu"
     ):
         raise ValueError(
@@ -185,7 +185,7 @@ def olmo_hybrid_config(config):
         "linear_a_log_min": 0.0, "linear_a_log_max": 16.0, **config,
     }
     width = _positive_int(settings.get("hidden_size"), "hidden_size")
-    heads = _positive_int(settings.get("num_attention_heads"), "num_attention_heads")
+    heads = _positive_int(settings.get("attention_heads"), "attention_heads")
     count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
     kinds = settings.get("layer_types")
     if kinds is None:
@@ -221,19 +221,19 @@ def zamba_config(config):
         "mamba_proj_bias": False, "mamba_conv_bias": True,
         "rms_norm_eps": 1e-5,
         "tie_word_embeddings": True,
-        "num_key_value_heads": 16,
+        "key_value_heads": 16,
         "hidden_act": "gelu",
         **config,
     }
     if (
-        cfg.get("num_mem_blocks", 1) != 1
+        cfg.get("mem_blocks", 1) != 1
         or cfg.get("use_mem_rope")
         or cfg.get("mlp_bias")
         or cfg.get("attention_bias")
     ):
         raise ValueError("Zamba requires one shared bias-free non-rotary transformer block")
     size = cfg["hidden_size"]
-    heads = _positive_int(cfg["num_attention_heads"], "num_attention_heads")
+    heads = _positive_int(cfg["attention_heads"], "attention_heads")
     if cfg.get("attention_hidden_size") not in (None, 2 * size) or cfg.get("hidden_mamba_act", "silu") != "silu":
         raise ValueError("Unsupported Zamba memory or Mamba activation configuration")
     if cfg.get("sliding_window") is not None or cfg["hidden_act"] not in ("silu", "gelu"):
@@ -261,12 +261,12 @@ def zamba2_config(config):
     config = model_dimensions(config)
     cfg = {
         "rms_norm_eps": 1e-5, "tie_word_embeddings": True, "hidden_act": "gelu", "adapter_rank": 128,
-        "use_shared_attention_adapter": False, "use_mem_rope": False, "num_mem_blocks": 1, **config,
+        "use_shared_attention_adapter": False, "use_mem_rope": False, "mem_blocks": 1, **config,
     }
     width = _positive_int(cfg.get("hidden_size"), "hidden_size")
-    heads = _positive_int(cfg.get("num_attention_heads", 32), "num_attention_heads")
+    heads = _positive_int(cfg.get("attention_heads", 32), "attention_heads")
     count = _positive_int(cfg.get("layers_hidden"), "layers_hidden")
-    memories = _positive_int(cfg["num_mem_blocks"], "num_mem_blocks")
+    memories = _positive_int(cfg["mem_blocks"], "mem_blocks")
     _positive_int(cfg["adapter_rank"], "adapter_rank")
     if (
         cfg.get("attention_hidden_size", 2 * width) != 2 * width or 2 * width % heads
@@ -295,10 +295,10 @@ def zamba2_config(config):
     mamba_heads = _positive_int(cfg.get("n_mamba_heads", 8), "n_mamba_heads")
     if inner % mamba_heads or cfg.get("mamba_headdim", inner // mamba_heads) != inner // mamba_heads:
         raise ValueError("Zamba2 SSM heads must span the Mamba2 inner width")
-    kv_heads = cfg.get("num_key_value_heads")
+    kv_heads = cfg.get("key_value_heads")
     cfg.update(
-        num_attention_heads=heads, head_dim=dim, attention_head_dim=dim,
-        num_key_value_heads=heads if kv_heads is None else kv_heads,
+        attention_heads=heads, head_dim=dim, attention_head_dim=dim,
+        key_value_heads=heads if kv_heads is None else kv_heads,
         intermediate_size=cfg.get("intermediate_size") or 4 * width,
         memory_owners=hybrid[:memories], hybrid_ordinals={index: n for n, index in enumerate(hybrid)},
     )
@@ -329,14 +329,14 @@ def kimi_linear_config(config):
         "v_head_dim": 128,
         "q_lora_rank": None,
         "kv_lora_rank": 512,
-        "n_routed_experts": config.get("num_experts", config.get("num_local_experts", 256)),
-        "n_shared_experts": config.get("num_shared_experts", 1),
-        "num_experts_per_tok": config.get("num_experts_per_token", 8),
+        "n_routed_experts": config.get("experts", config.get("local_experts", 256)),
+        "n_shared_experts": config.get("shared_experts", 1),
+        "experts_per_token": config.get("experts_per_token", 8),
         "first_k_dense_replace": 1,
         "moe_intermediate_size": 1024,
         "routed_scaling_factor": 2.446,
         "norm_topk_prob": config.get("moe_renormalize", True),
-        "n_group": config.get("num_expert_group", 1),
+        "n_group": config.get("expert_group", 1),
         "topk_group": 1,
         "kimi_release_layout": False,
         **config,
@@ -351,10 +351,10 @@ def kimi_linear_config(config):
     linear = {
         "short_conv_kernel_size": settings.get("linear_conv_kernel_dim", 4),
         "head_dim": settings.get("linear_head_dim", 128),
-        "num_heads": settings.get("linear_num_heads", 32),
+        "attention_heads": settings.get("linear_num_heads", 32),
         **(settings.get("linear_attn_config") or {}),
     }
-    linear["num_kv_heads"] = linear["num_heads"]
+    linear["key_value_heads"] = linear["attention_heads"]
     settings["linear_attn_config"] = linear
     if settings.get("layer_types") is None:
         full = linear.get("full_attn_layers")
@@ -379,10 +379,10 @@ def solar_open2_config(config):
     settings = {
         "rms_norm_eps": 1e-5,
         "head_dim": 128,
-        "num_key_value_heads": 8,
-        "n_routed_experts": config.get("num_local_experts", 320),
+        "key_value_heads": 8,
+        "n_routed_experts": config.get("local_experts", 320),
         "n_shared_experts": 1,
-        "num_experts_per_tok": 8,
+        "experts_per_token": 8,
         "first_k_dense_replace": 0,
         "moe_intermediate_size": 1280,
         "routed_scaling_factor": 1.0,
@@ -405,11 +405,11 @@ def solar_open2_config(config):
     linear = {
         "short_conv_kernel_size": 4,
         "head_dim": settings["head_dim"],
-        "num_heads": settings["num_attention_heads"],
+        "attention_heads": settings["attention_heads"],
         **(settings.get("linear_attn_config") or {}),
     }
-    if linear.get("num_kv_heads") is None:
-        linear["num_kv_heads"] = linear["num_heads"]
+    if linear.get("key_value_heads") is None:
+        linear["key_value_heads"] = linear["attention_heads"]
     settings["linear_attn_config"] = linear
     if settings.get("layer_types") is None:
         count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
@@ -428,12 +428,12 @@ _LARA_LAYER_PATTERN = ("linear_attention", "sliding_attention", "linear_attentio
 
 def lara_mini_config(config):
     settings = {
-        "vocab": 151936, "hidden_size": 1024, "layers_hidden": 34, "num_attention_heads": 16,
-        "num_key_value_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "tie_word_embeddings": True,
+        "vocab": 151936, "hidden_size": 1024, "layers_hidden": 34, "attention_heads": 16,
+        "key_value_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "tie_word_embeddings": True,
         "sliding_window": 512, "linear_conv_kernel_dim": 4, "linear_key_head_dim": 128,
         "linear_value_head_dim": 128, "linear_num_key_heads": 8, "linear_num_value_heads": 16,
-        "moe_intermediate_size": 512, "shared_expert_intermediate_size": 512, "num_experts": 128,
-        "num_experts_per_tok": 4, "norm_topk_prob": True,
+        "moe_intermediate_size": 512, "shared_expert_intermediate_size": 512, "experts": 128,
+        "experts_per_token": 4, "norm_topk_prob": True,
         **config,
     }
     count = _positive_int(settings["layers_hidden"], "layers_hidden")
@@ -446,19 +446,19 @@ def lara_mini_config(config):
         _positive_int(settings["sliding_window"], "sliding_window")
     for name in (
         "linear_conv_kernel_dim", "linear_key_head_dim", "linear_value_head_dim", "linear_num_key_heads",
-        "linear_num_value_heads", "moe_intermediate_size", "shared_expert_intermediate_size", "num_experts",
-        "num_experts_per_tok",
+        "linear_num_value_heads", "moe_intermediate_size", "shared_expert_intermediate_size", "experts",
+        "experts_per_token",
     ):
         _positive_int(settings[name], name)
     if settings["linear_num_value_heads"] % settings["linear_num_key_heads"]:
         raise ValueError("Lara Mini DeltaNet value heads must be a multiple of its key heads")
-    if settings["num_experts_per_tok"] > settings["num_experts"]:
+    if settings["experts_per_token"] > settings["experts"]:
         raise ValueError("Lara Mini num_experts_per_tok exceeds num_experts")
     if type(settings["norm_topk_prob"]) is not bool or settings.get("mlp_bias"):
         raise ValueError("Lara Mini requires a boolean norm_topk_prob and bias-free expert projections")
 
     settings.update(
-        layer_types=kinds, intermediate_size=settings["moe_intermediate_size"], num_local_experts=settings["num_experts"],
+        layer_types=kinds, intermediate_size=settings["moe_intermediate_size"], local_experts=settings["experts"],
     )
     return settings
 
@@ -467,7 +467,7 @@ def falcon_h1_config(config):
     if config.get("sliding_window") is not None:
         raise ValueError("Falcon-H1 requires full attention")
     config = {
-        "rms_norm_eps": 1e-5, "num_key_value_heads": 8,
+        "rms_norm_eps": 1e-5, "key_value_heads": 8,
         "ssm_in_multiplier": 1.0, "mamba_norm_before_gate": True, "mamba_rms_norm": False,
         "key_multiplier": 1.0, "attention_in_multiplier": 1.0, "attention_out_multiplier": 1.0,
         "ssm_out_multiplier": 1.0, "embedding_multiplier": 1.0, "lm_head_multiplier": 1.0,
@@ -483,7 +483,7 @@ def falcon_h1_config(config):
         "model_type": config["model_type"],
         "quantization_config": config.get("quantization_config"),
         "intermediate_size": width,
-        "num_heads": heads,
+        "attention_heads": heads,
         "head_dim": width // heads if head_dim == "auto" else head_dim,
         "n_groups": config.get("mamba_n_groups", 1),
         "state_size": config.get("mamba_d_state", 256),

@@ -37,7 +37,7 @@ class StandaloneCpmAnt(_StandaloneDecoder):
             "hidden_size": 4096,
             "dim_ff": 10240,
             "dim_head": 128,
-            "num_attention_heads": 32,
+            "attention_heads": 32,
             "layers_hidden": 48,
             "vocab": 30720,
             "prompt_length": 32,
@@ -52,7 +52,7 @@ class StandaloneCpmAnt(_StandaloneDecoder):
         }
         cfg = self.settings = SimpleNamespace(**self.config)
         for key in (
-            "hidden_size", "dim_ff", "dim_head", "num_attention_heads", "layers_hidden",
+            "hidden_size", "dim_ff", "dim_head", "attention_heads", "layers_hidden",
             "vocab", "prompt_types", "segment_types", "position_bias_num_buckets", "position_bias_max_distance",
         ):
             _positive_int(self.config[key], key)

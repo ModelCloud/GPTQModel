@@ -15,7 +15,7 @@ class _Attention(nn.Module):
     def __init__(self, config, idx, linear=nn.Linear):
         super().__init__()
         width = config.hidden_size
-        self.heads = config.num_decoder_attention_heads
+        self.heads = config.decoder_attention_heads
         self.head_dim = width // self.heads
         self.layer_idx = idx
         self.query_proj = linear(width, width)
@@ -53,7 +53,7 @@ class _FutureAttention(_Attention):
     def __init__(self, config, idx, linear=nn.Linear):
         super().__init__(config, idx, linear)
         self.ngram = config.ngram
-        self.num_buckets = config.num_buckets
+        self.num_buckets = config.buckets
         self.max_distance = config.relative_max_distance
         self.relative_pos_embeddings = linear(config.hidden_size, self.num_buckets * self.heads)
 
@@ -164,7 +164,7 @@ class ProphetNetDecoder(nn.Module):
             config.max_position_embeddings, config.hidden_size, config.pad_token_id
         )
         self.ngram_embeddings = nn.Embedding(config.ngram, config.hidden_size)
-        self.layers = nn.ModuleList(layer(config, idx) for idx in range(config.num_decoder_layers))
+        self.layers = nn.ModuleList(layer(config, idx) for idx in range(config.decoder_layers))
         self.embeddings_layer_norm = nn.LayerNorm(config.hidden_size)
         self.dropout = nn.Dropout(config.dropout)
 

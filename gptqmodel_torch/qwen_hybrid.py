@@ -58,7 +58,7 @@ class _Attention(nn.Module):
         super().__init__()
         self.index = index
         width, self.dim = config["hidden_size"], config["head_dim"]
-        heads, kv_heads = config["num_attention_heads"], config["num_key_value_heads"]
+        heads, kv_heads = config["attention_heads"], config["key_value_heads"]
         self.repeats = heads // kv_heads
         query, kv = heads * self.dim, kv_heads * self.dim
         bias = config["attention_bias"]
@@ -123,12 +123,12 @@ class _Layer(nn.Module):
     @staticmethod
     def create_mlp(config, index, group):
         if (
-            config["num_experts"]
+            config["experts"]
             and index not in config["mlp_only_layers"]
             and (index + 1) % config["decoder_sparse_step"] == 0
         ):
             expert = dict(
-                config, intermediate_size=config["moe_intermediate_size"], num_local_experts=config["num_experts"]
+                config, intermediate_size=config["moe_intermediate_size"], local_experts=config["experts"]
             )
             return _SharedExpertMLP(
                 expert,
@@ -210,11 +210,11 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
         return model
 
     def normalize_checkpoint_index(self, index):
-        if not self.config["num_experts"]:
+        if not self.config["experts"]:
             return index
         return normalize_expert_index(
             index,
-            self.config["num_experts"],
+            self.config["experts"],
             self.config["hidden_size"],
             self.config["moe_intermediate_size"],
             self.config["model_type"],

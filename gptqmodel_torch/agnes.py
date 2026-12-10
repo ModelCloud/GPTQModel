@@ -76,7 +76,7 @@ class StandaloneAgnes(StandaloneQwen35VL):
     default_theta = 10000000.0
     text_defaults = {
         **StandaloneQwen35VL.text_defaults, "hidden_size": 5120, "intermediate_size": 17408,
-        "layers_hidden": 72, "num_attention_heads": 24, "linear_num_value_heads": 48,
+        "layers_hidden": 72, "attention_heads": 24, "linear_num_value_heads": 48,
     }
     vision_defaults = {"out_hidden_size": 5120}
     processor_options = StandaloneQwen35VL.processor_options - {"second_per_grid_ts"}

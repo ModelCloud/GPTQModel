@@ -107,7 +107,7 @@ class _OcrVision(nn.Module):
         sam = ocr_sam_config(config.get("sam_config"), "deepseek_ocr2_sam_vision_model", "DeepSeek-OCR2")
         encoder = {
             "hidden_size": 896, "intermediate_size": 4864, "layers_hidden": 24,
-            "num_attention_heads": 14, "num_key_value_heads": 2, "vocab": 1, "rope_theta": 1000000.0,
+            "attention_heads": 14, "key_value_heads": 2, "vocab": 1, "rope_theta": 1000000.0,
             **_subconfig(config.get("encoder_config"), "deepseek_ocr2_encoder"), "model_type": "qwen2",
         }
         channels = sam.get("downsample_channels", (512, 896))
@@ -116,8 +116,8 @@ class _OcrVision(nn.Module):
             or sam["image_size"] != 64 * sam["patch_size"] or encoder.get("sliding_window") is not None
         ):
             raise ValueError("DeepSeek-OCR2 requires matching vision widths and 64-by-64 and 48-by-48 patch grids")
-        self.global_shape = (sam["num_channels"], sam["image_size"], sam["image_size"])
-        self.local_shape = (sam["num_channels"], 48 * sam["patch_size"], 48 * sam["patch_size"])
+        self.global_shape = (sam["channels"], sam["image_size"], sam["image_size"])
+        self.local_shape = (sam["channels"], 48 * sam["patch_size"], 48 * sam["patch_size"])
         self.sam_encoder = _OcrSamTower(sam, channels)
         self.vision_encoder = _OcrVisionEncoder(encoder)
         self.query_1024_resolution = nn.Embedding(self.global_tokens, channels[-1])
@@ -136,7 +136,7 @@ class _OcrVision(nn.Module):
 class StandaloneDeepseekOcr2(_ImageTokenDecoder):
     """Decode prepared OCR2 views with a packed grouped-query MoE language model."""
 
-    vision_options = frozenset({"pixel_values_local", "num_local_patches"})
+    vision_options = frozenset({"pixel_values_local", "local_patches"})
     tied_weights = False
 
     def __init__(self, config):

@@ -38,7 +38,7 @@ class RMSNorm(nn.Module):
 class RotaryEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.dim = config.hidden_size // config.num_attention_heads
+        self.dim = config.hidden_size // config.attention_heads
         self.fp32_rope = config.normalize_lm_head
         self.max_position_embeddings = config.max_position_embeddings
         # Only Baichuan 1 owns this checkpoint tensor. Baichuan 2's frequencies
@@ -77,7 +77,7 @@ class Attention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = config.hidden_size // self.num_heads
         self.W_pack = linear(config.hidden_size, 3 * config.hidden_size, bias=False)
         self.o_proj = linear(config.hidden_size, config.hidden_size, bias=False)

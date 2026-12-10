@@ -92,7 +92,7 @@ class MusicgenDispatch:
     def submit(self, request_id, input_ids=None, *, max_new_tokens, processor_inputs=None, eos_token_ids=(), **kwargs):
         options = {**self.options, **(processor_inputs or {}), **kwargs}
         config = self.model.generation_config
-        books = self.config.num_codebooks
+        books = self.config.codebooks
         pad = options.pop("decoder_start_token_id", config.decoder_start_token_id)
         pad = self.config.pad_token_id if pad is None else index(pad)
         guidance = options.pop("guidance_scale", config.guidance_scale) or 1.0
@@ -243,7 +243,7 @@ class MusicgenDispatch:
             if prepared[0][key] is not None
         }
         result = self.model(**kwargs, cache=cache, use_cache=True, logits_to_keep=1)
-        scores = result.logits[:, -1].float().reshape(len(requests), branches, self.config.num_codebooks, -1)
+        scores = result.logits[:, -1].float().reshape(len(requests), branches, self.config.codebooks, -1)
         results = []
         for i, req in enumerate(requests):
             if not past:
@@ -270,7 +270,7 @@ class MusicgenDispatch:
                 if bool((keep.sum(-1) != frames).any()):
                     results.append(ValueError("The completed codebooks have different frame counts"))
                 else:
-                    results.append(sequence.masked_select(keep).reshape(1, self.config.num_codebooks, frames))
+                    results.append(sequence.masked_select(keep).reshape(1, self.config.codebooks, frames))
             else:
                 results.append(None)
         return results
