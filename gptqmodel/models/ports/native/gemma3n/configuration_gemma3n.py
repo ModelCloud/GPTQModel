@@ -15,7 +15,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, ClassVar
 
 from huggingface_hub.dataclasses import strict
 
@@ -23,12 +23,15 @@ from transformers.utils import auto_docstring
 
 from gptqmodel.utils.dependency import require_timm_version
 
+from gptqmodel_torch.gemma3n_altup_config import AltUpConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 
 
 @auto_docstring(checkpoint="google/gemma-3n-E4B")
 @strict
-class Gemma3nTextConfig(ModelingConfig):
+class Gemma3nTextConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     vocab_size_per_layer_input (`int`, *optional*, defaults to 262144):
         Vocabulary size of the per-layer text embeddings that augment the standard embeddings.
@@ -112,6 +115,9 @@ class Gemma3nTextConfig(ModelingConfig):
     default_theta = {"global": 1_000_000.0, "local": 10_000.0}
     vocab_size_per_layer_input: int = 262_144
     hidden_size_per_layer_input: int = 256
+    AltUpConfig: ClassVar = AltUpConfig
+    config_groups = {"altup": AltUpConfig}
+
     altup_active_idx: int = 0
     altup_coef_clip: float = 120.0
     altup_correct_scale: bool = True

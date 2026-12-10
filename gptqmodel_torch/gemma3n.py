@@ -55,7 +55,7 @@ class StandaloneGemma3nText(StandaloneGemma4Text):
         super().__init__(cfg)
         width = cfg["hidden_size"]
         self.model.altup_projections = nn.ModuleList(
-            nn.Linear(width, width, bias=False) for _ in range(cfg["altup_num_inputs"] - 1)
+            nn.Linear(width, width, bias=False) for _ in range(cfg["altup"].inputs - 1)
         )
         self.model.altup_unembed_projections = nn.ModuleList(
             nn.Linear(width, width, bias=False) for _ in self.model.altup_projections

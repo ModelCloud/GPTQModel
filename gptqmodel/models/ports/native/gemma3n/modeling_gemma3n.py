@@ -254,7 +254,7 @@ class Gemma3nTextModel(Gemma3nPreTrainedModel):
         self.per_layer_model_projection = nn.Linear(size, width, bias=False)
         self.per_layer_projection_norm = Gemma3nRMSNorm(small, config.rms_norm_eps)
         self.altup_projections = nn.ModuleList(
-            nn.Linear(size, size, bias=False) for _ in range(config.altup_num_inputs - 1)
+            nn.Linear(size, size, bias=False) for _ in range(config.altup.inputs - 1)
         )
         self.altup_unembed_projections = nn.ModuleList(
             nn.Linear(size, size, bias=False) for _ in self.altup_projections

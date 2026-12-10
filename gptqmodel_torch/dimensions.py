@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translate checkpoint geometry at standalone decoder boundaries."""
 
+from .gemma3n_altup_config import AltUpConfig
+
 # These fields describe model geometry. Quantizer, tokenizer and generation
 # metadata use separate schemas and do not pass through this translation.
 _MODEL_COUNTS = {
@@ -153,6 +155,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             result.pop("vocab_size", None)
         _move(result, vocab_field, "vocab")
         _move(result, "vocab_size", "vocab")
+    if family == "gemma3n_text" or (family is None and parent == "gemma3n" and section_name == "text_config"):
+        AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
     _model_counts(result, family, section_name, parent, source, checkpoint)
     if isinstance(result.get("per_layer_config"), dict):
         declarations = {}
