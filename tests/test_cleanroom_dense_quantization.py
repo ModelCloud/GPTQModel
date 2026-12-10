@@ -30,6 +30,18 @@ def test_public_dense_quantize_pack_reload(family, recipe, tmp_path):
     save_tokenizer(src)
     targets = {n for n, m in original.named_modules()
                if (".layers." in n or ".h." in n) and isinstance(m, (torch.nn.Linear, Conv1D))}
+    if family == "modernbert-decoder":
+        # The port registers canonical leaves; the published checkpoint keeps
+        # ``q_proj``/``Wo``/``Wi`` and maps them at the boundary.
+        targets = {
+            name.replace(".attn.q_proj", ".attn.q")
+            .replace(".attn.k_proj", ".attn.k")
+            .replace(".attn.v_proj", ".attn.v")
+            .replace(".attn.Wo", ".attn.out")
+            .replace(".mlp.Wi", ".mlp.gate_up")
+            .replace(".mlp.Wo", ".mlp.down")
+            for name in targets
+        }
     wrapper = GPTQModel.load(
         str(src), quantize_config=recipe(device="cpu", bits=4, group_size=16,
                                             offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")),

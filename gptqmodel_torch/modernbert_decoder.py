@@ -5,7 +5,15 @@
 from torch import nn
 
 from .activations import ACT2FN
-from .llama import _Attention, _positive_int, _rope_config, _rotary, _StandaloneDecoder, packed_group_size, packed_linear
+from .llama import (
+    _Attention,
+    _positive_int,
+    _rope_config,
+    _rotary,
+    _StandaloneDecoder,
+    packed_group_size,
+    packed_linear,
+)
 
 
 def _norm(config):
@@ -13,7 +21,7 @@ def _norm(config):
 
 
 class _ModernAttention(_Attention):
-    output_projection_name = "Wo"
+    output_projection_name = "out"
 
     def __init__(self, config, index, heads, head_dim, group):
         super().__init__(config, index, heads, heads, head_dim, group)
@@ -24,13 +32,13 @@ class _MLP(nn.Module):
         super().__init__()
         width, inner = config["hidden_size"], config["intermediate_size"]
         bias = config.get("mlp_bias", False)
-        self.Wi = packed_linear(config, width, 2 * inner, group, bias)
-        self.Wo = packed_linear(config, inner, width, group, bias)
+        self.gate_up = packed_linear(config, width, 2 * inner, group, bias)
+        self.down = packed_linear(config, inner, width, group, bias)
         self.act = ACT2FN[config.get("hidden_activation", "gelu")]
 
     def forward(self, x):
-        gate, value = self.Wi(x).chunk(2, dim=-1)
-        return self.Wo(self.act(gate) * value)
+        gate, value = self.gate_up(x).chunk(2, dim=-1)
+        return self.down(self.act(gate) * value)
 
 
 class _Layer(nn.Module):
@@ -61,6 +69,17 @@ class StandaloneModernBertDecoder(_StandaloneDecoder):
     family = "modernbert-decoder"
     tied_embedding_key = "model.embeddings.tok_embeddings.weight"
     tied_head_key = "decoder.weight"
+
+    @staticmethod
+    def checkpoint_export_key(name):
+        """Emit the published ``Wi``/``Wo`` leaves for ModernBERT checkpoints."""
+        if ".attn.out." in name:
+            return name.replace(".attn.out.", ".attn.Wo.")
+        if ".mlp.gate_up." in name:
+            return name.replace(".mlp.gate_up.", ".mlp.Wi.")
+        if ".mlp.down." in name:
+            return name.replace(".mlp.down.", ".mlp.Wo.")
+        return name
 
     def __init__(self, config):
         nn.Module.__init__(self)

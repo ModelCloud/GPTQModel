@@ -26,6 +26,9 @@ FFN_PROJECTION_ALIASES = {
     "c_proj": "down",
     "layer_1": "up",
     "layer_2": "down",
+    # ModernBERT publishes its fused gate/up as ``Wi`` and its down as ``Wo``.
+    "Wi": "gate_up",
+    "Wo": "down",
 }
 
 NORM_PROJECTION_ALIASES = {
