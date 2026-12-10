@@ -404,7 +404,7 @@
   "status": "verbatim"
  },
  "gemma3n/configuration_gemma3n.py": {
-  "sha256": "488a9aa0e03ded6762baac44ab02bdd3cead464087e1c1a8e184f09389d9b7b0",
+  "sha256": "00f0a39254232eb539bec7ad46ffa64ea96fb251e4f174d1c6b7e1fe08cd6fa0",
   "status": "patched"
  },
  "gemma3n/feature_extraction_gemma3n.py": {
