@@ -260,7 +260,7 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
     if revision is not None:
         selection = {**selection, "revision": revision}
     config = loader.load_config(checkpoint, **selection)
-    specs = config.gptqmodel_v41_projections or {}
+    specs = config.gptqmodel_v41_projections
     quantization = config.checkpoint_quantization
     method = quantization.get("quant_method")
     if specs and method not in (METHOD.GPTQ, METHOD.EXL3):

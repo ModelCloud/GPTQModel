@@ -61,6 +61,10 @@ class DeepSeekV41FlashConfig(PreTrainedConfig):
         return getattr(self, "quantization_config", {})
 
     def __post_init__(self, **kwargs):
+        if self.gptqmodel_v41_projections is None:
+            self.gptqmodel_v41_projections = {}
+        if kwargs.get("quantization_config") is None:
+            kwargs.pop("quantization_config", None)
         if isinstance(self.text_config, dict):
             self.text_config = DeepSeekV41TextConfig(**self.text_config)
         if isinstance(self.vision_config, dict):
