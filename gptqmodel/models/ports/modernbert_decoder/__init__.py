@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Autoregressive ModernBERT with interleaved full and sliding-window layers."""
 from torch import nn
+from transformers.conversion_mapping import (
+    get_checkpoint_conversion_mapping,
+    register_checkpoint_conversion_mapping,
+)
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import CausalLMOutputWithPast
@@ -11,9 +15,22 @@ from transformers.utils import can_return_tuple
 from gptqmodel_torch.activations import ACT2FN
 
 from ..configuration import ModelingConfig
+from ..inkling2_loop.conversion import CheckpointRename
 from ..native.gemma2.modeling_gemma2 import Gemma2Model
 from ..native.gemma3.modeling_gemma3 import Gemma3PreTrainedModel, Gemma3RotaryEmbedding
 from ..native.llama.modeling_llama import LlamaAttention
+
+
+_CHECKPOINT_CONVERSION_MAPPING = [
+    CheckpointRename(source_patterns=r"\.attn\.q_proj\.", target_patterns=r".attn.q."),
+    CheckpointRename(source_patterns=r"\.attn\.k_proj\.", target_patterns=r".attn.k."),
+    CheckpointRename(source_patterns=r"\.attn\.v_proj\.", target_patterns=r".attn.v."),
+    CheckpointRename(source_patterns=r"\.attn\.Wo\.", target_patterns=r".attn.out."),
+    CheckpointRename(source_patterns=r"\.mlp\.Wi\.", target_patterns=r".mlp.gate_up."),
+    CheckpointRename(source_patterns=r"\.mlp\.Wo\.", target_patterns=r".mlp.down."),
+]
+if get_checkpoint_conversion_mapping("modernbert-decoder") is None:
+    register_checkpoint_conversion_mapping("modernbert-decoder", _CHECKPOINT_CONVERSION_MAPPING)
 
 
 class ModernBertDecoderConfig(ModelingConfig):
@@ -72,25 +89,18 @@ def _norm(config):
 class ModernBertDecoderMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.Wi = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=config.mlp_bias)
-        self.Wo = nn.Linear(config.intermediate_size, config.hidden_size, bias=config.mlp_bias)
+        self.gate_up = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=config.mlp_bias)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=config.mlp_bias)
         self.act = ACT2FN[config.hidden_activation]
         self.drop = nn.Dropout(config.mlp_dropout)
 
     def forward(self, x):
-        gate, value = self.Wi(x).chunk(2, dim=-1)
-        return self.Wo(self.drop(self.act(gate) * value))
+        gate, value = self.gate_up(x).chunk(2, dim=-1)
+        return self.down(self.drop(self.act(gate) * value))
 
 
 class ModernBertDecoderAttention(LlamaAttention):
-    def __init__(self, config, index):
-        super().__init__(config, index)
-        self.Wo = self._modules.pop("out")
-
-    def __getattr__(self, name):
-        # The shared attention forward addresses out. Store the module
-        # under the publisher's Wo key so loading and packing use one weight.
-        return super().__getattr__("Wo" if name == "out" else name)
+    """Attention with the canonical ``out`` projection registered by ``LlamaAttention``."""
 
 
 class ModernBertDecoderLayer(GradientCheckpointingLayer):

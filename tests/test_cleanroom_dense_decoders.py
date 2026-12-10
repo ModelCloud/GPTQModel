@@ -25,7 +25,22 @@ def test_checkpoint_prefill_cache_and_local_reload(model_type, tmp_path):
     reference.save_pretrained(tmp_path)
     port = import_module("gptqmodel.models.ports." + model_type.replace("-", "_"))
     local = getattr(port, type(reference).__name__).from_pretrained(tmp_path, attn_implementation="eager")
-    assert local.state_dict().keys() == reference.state_dict().keys()
+    if model_type == "modernbert-decoder":
+        # The port registers canonical ``q``/``k``/``v``/``out``/``gate_up``/``down``
+        # modules and maps the published ``q_proj``/``Wo``/``Wi`` leaves at the
+        # checkpoint boundary.
+        canonical = {
+            key.replace(".attn.q_proj.", ".attn.q.")
+            .replace(".attn.k_proj.", ".attn.k.")
+            .replace(".attn.v_proj.", ".attn.v.")
+            .replace(".attn.Wo.", ".attn.out.")
+            .replace(".mlp.Wi.", ".mlp.gate_up.")
+            .replace(".mlp.Wo.", ".mlp.down.")
+            for key in reference.state_dict()
+        }
+        assert local.state_dict().keys() == canonical
+    else:
+        assert local.state_dict().keys() == reference.state_dict().keys()
     ids = torch.tensor([[4, 5, 6, 3], [1, 1, 8, 9]])
     mask = ids.ne(1)
     with torch.inference_mode():

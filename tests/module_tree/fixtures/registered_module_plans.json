@@ -592,10 +592,10 @@
       "blocks": [
         ["attn_norm:!"],
         ["attn.q", "attn.k", "attn.v"],
-        ["attn.Wo"],
+        ["attn.out"],
         ["mlp_norm:!"],
-        ["mlp.Wi"],
-        ["mlp.Wo"]
+        ["mlp.gate_up"],
+        ["mlp.down"]
       ]
     },
     "MinistralQModel/gptq": {

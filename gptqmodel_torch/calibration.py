@@ -926,7 +926,7 @@ _CALIBRATION_PLANS.update({
     "olmo_hybrid": _OlmoHybridPlan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
-        (("attn.q", "attn.k", "attn.v"), ("attn.Wo",), ("mlp.Wi",), ("mlp.Wo",)),
+        (("attn.q", "attn.k", "attn.v"), ("attn.out",), ("mlp.gate_up",), ("mlp.down",)),
         extra_embeddings=("model.embeddings.norm",),
     ),
     "openai-gpt": CalibrationPlan(_GPT2.groups, _GPT2.layers, ("transformer.positions_embed",)),
