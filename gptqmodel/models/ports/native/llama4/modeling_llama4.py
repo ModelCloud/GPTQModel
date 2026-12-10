@@ -30,6 +30,8 @@ from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs, OutputRecorder
 
+from gptqmodel_torch.nn import rms_norm
+
 from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, eager_attention_forward, repeat_kv
 from ..auto import NativePreTrainedModel
 from .configuration_llama4 import Llama4Config, Llama4TextConfig, Llama4VisionConfig
@@ -57,8 +59,7 @@ class Llama4TextWeightlessRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, x):
-        fp = x.float()
-        return (fp * torch.rsqrt(fp.square().mean(-1, keepdim=True) + self.variance_epsilon)).to(x.dtype)
+        return rms_norm(x, self.variance_epsilon)
 
 
 class Llama4TextL2Norm(Llama4TextWeightlessRMSNorm):
