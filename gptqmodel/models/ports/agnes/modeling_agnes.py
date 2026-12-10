@@ -21,7 +21,6 @@ merged patch tokens into the language model through placeholder tokens.
 """
 
 import itertools
-from copy import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -290,7 +289,7 @@ class AgnesDeltaAttention(nn.Module):
 
     def __init__(self, config: AgnesTextConfig, layer_idx: int):
         super().__init__()
-        geometry = self.delta_net = copy(config.delta_net)
+        geometry = self.delta_net = config.delta_net
         self.hidden_size = config.hidden_size
         self.layer_idx = layer_idx
         self.activation = config.hidden_act

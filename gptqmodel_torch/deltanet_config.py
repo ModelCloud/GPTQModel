@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from .config_group import FlatConfigGroup
 
 
-@dataclass
+@dataclass(frozen=True)
 class DeltaNetConfig(FlatConfigGroup):
     key_heads: int = 16
     value_heads: int = 32
@@ -51,21 +51,27 @@ class DeltaNetConfig(FlatConfigGroup):
         return 2 * self.key_dim + self.value_dim
 
 
-@dataclass
+@dataclass(frozen=True)
 class AgnesDeltaNetConfig(DeltaNetConfig):
     value_heads: int = 48
 
 
-@dataclass
+@dataclass(frozen=True)
 class LaraDeltaNetConfig(DeltaNetConfig):
     key_heads: int = 8
     value_heads: int = 16
 
 
+@dataclass(frozen=True)
 class OlmoDeltaNetConfig(DeltaNetConfig):
+    key_heads: int = 30
+    value_heads: int = 30
+    key_head_dim: int = 96
+    value_head_dim: int = 192
+
     @classmethod
     def from_members(cls, config, members):
-        heads = config.get("attention_heads", config.get("num_attention_heads", 30))
+        heads = config.get("attention_heads", config.get("num_attention_heads", cls.key_heads))
         if members.get("key_heads") is None:
             members["key_heads"] = heads
         if members.get("value_heads") is None:

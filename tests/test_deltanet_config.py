@@ -24,6 +24,12 @@ def test_projection_geometry_config(cls, tmp_path):
     assert config.to_dict() == cls(**wires).to_dict()
     assert not wires.keys() & vars(config).keys()
     assert (config.delta_net.key_dim, config.delta_net.value_dim, config.delta_net.conv_dim) == (16, 72, 104)
+    config.delta_net = {"key_heads": 5, "value_heads": 10}
+    assert config.delta_net.key_heads == 5
+    assert config.delta_net.value_head_dim == 12
+    with pytest.raises(ValueError, match="multiple"):
+        config.delta_net = {"key_heads": 7, "value_heads": 8}
+    assert config.delta_net.key_heads == 5
     config.linear_conv_kernel_dim = 2
     config.save_pretrained(tmp_path)
     assert cls.from_pretrained(tmp_path).delta_net == config.delta_net
@@ -36,6 +42,7 @@ def test_projection_geometry_config(cls, tmp_path):
 
 
 def test_olmo_derived_geometry_and_lara_family_defaults():
+    assert OlmoHybridConfig().delta_net == OlmoHybridConfig.DeltaNetConfig()
     source = {"model_type": "olmo_hybrid", "hidden_size": 128, "num_attention_heads": 8,
               "linear_num_key_heads": 4, "linear_key_head_dim": None}
     config = model_dimensions(source)

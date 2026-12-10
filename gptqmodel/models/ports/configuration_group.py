@@ -50,13 +50,20 @@ class _GroupAttribute:
         return state[self.name]
 
     def __set__(self, obj, value):
-        # Route replacements through the existing member validators atomically.
+        # Validate individual wire types before evaluating constraints across the complete group.
         updated = copy(obj)
-        for wire, member in _expand_groups({self.name: value}, {self.name: self.group}).items():
+        state = vars(updated)
+        state.update(state.pop(self.name).to_checkpoint())
+        values = _expand_groups({self.name: value}, {self.name: self.group})
+        for wire, member in values.items():
             setattr(updated, wire, member)
-        vars(obj)[self.name] = vars(updated)[self.name]
-        if "_omitted_group_fields" in vars(updated):
-            vars(obj)["_omitted_group_fields"] = vars(updated)["_omitted_group_fields"]
+        group = self.group.from_config(state, self.name)
+        original = vars(obj)
+        original[self.name] = group
+        if "_omitted_group_fields" in original:
+            original["_omitted_group_fields"] = {
+                key: default for key, default in original["_omitted_group_fields"].items() if key not in values
+            }
 
 
 class _WireField:

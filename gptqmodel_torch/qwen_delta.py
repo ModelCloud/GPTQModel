@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Torch implementation of the chunked gated delta rule and stateful decoding."""
 
-from copy import copy
 
 import torch
 from torch import nn
@@ -136,7 +135,7 @@ class GatedDeltaNet(nn.Module):
     def __init__(self, config, layer_idx, *, projection_factory=None):
         super().__init__()
         self.layer_idx = layer_idx
-        self.delta_net = copy(config.delta_net)
+        self.delta_net = config.delta_net
         self.hidden_size = config.hidden_size
 
         def linear(name, inputs, outputs):
