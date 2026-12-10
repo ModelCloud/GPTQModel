@@ -97,9 +97,10 @@ def test_auto_ada_prefill_dispatch_and_transient_weight(monkeypatch):
     consumed = []
     linear = _cuda_fixedpoint.linear
 
-    def track_weight(inputs, decoded, bias):
-        consumed.append(weakref.ref(decoded))
-        return linear(inputs, decoded, bias)
+    def track_weight(inputs, decoded, bias, **kwargs):
+        if kwargs.get("fixedpoint"):
+            consumed.append((weakref.ref(decoded), decoded.shape[0]))
+        return linear(inputs, decoded, bias, **kwargs)
 
     monkeypatch.setattr(_cuda_fixedpoint, "linear", track_weight)
     with torch.inference_mode():
@@ -107,6 +108,47 @@ def test_auto_ada_prefill_dispatch_and_transient_weight(monkeypatch):
         assert not consumed
         for _ in range(2):
             torch.testing.assert_close(layer(x), reference, rtol=1e-12, atol=5e-12)
-        assert len(consumed) == 2
-        assert all(ref() is None for ref in consumed)
+        assert sum(rows for _, rows in consumed) == 2 * weight.shape[0]
+        assert all(rows <= 1024 and ref() is None for ref, rows in consumed)
         assert set(dict(layer.named_buffers())) == {"packed", "escapes"}
+
+
+def test_bounded_panels_input_and_bias_gradients():
+    # Two output panels, a strided activation, a partial final panel, and
+    # escape-table references in both panels.
+    k, n = 2048, 1032
+    rng = torch.Generator().manual_seed(612)
+    w = torch.randn(n, k, generator=rng, dtype=torch.float64)
+    w[0, :2] = torch.tensor([2.0**-80, 2.0**80], dtype=w.dtype)
+    w[-1, :2] = w[0, :2]
+    bias = torch.randn(n, generator=rng, dtype=w.dtype, device="cpu").cuda()
+    layer = NfxCudaLinear.from_weight(w, bias, device=bias.device, fp64_mode="native")
+    layer.bias.requires_grad_()
+    x = torch.randn(64, 2 * k, device=bias.device, dtype=w.dtype)[:, ::2].requires_grad_()
+    expected = torch.nn.functional.linear(x, w.cuda(), layer.bias)
+    output = layer(x)
+    torch.testing.assert_close(output, expected, atol=1e-10, rtol=1e-12)
+    scale = torch.randn_like(output, requires_grad=True)
+    args = (x, layer.bias)
+    grads = torch.autograd.grad(output, args, scale, create_graph=True)
+    reference = torch.autograd.grad(expected, args, scale, create_graph=True)
+    for observed, target in zip(grads, reference):
+        torch.testing.assert_close(observed, target, atol=1e-10, rtol=1e-12)
+    higher = torch.autograd.grad(grads[0].sum(), scale)
+    higher_reference = torch.autograd.grad(reference[0].sum(), scale)
+    torch.testing.assert_close(higher, higher_reference, atol=1e-10, rtol=1e-12)
+
+
+def test_fixedpoint_strided_destination_preserves_neighbours():
+    from gptqmodel_nfx._cuda_fixedpoint import _module
+
+    x = torch.randn(64, 128, device="cuda", dtype=torch.float64)
+    w = torch.randn(63, 128, device=x.device, dtype=x.dtype)
+    destination = x.new_full((64, 67), 123.0)
+    result = _module().fixedpoint_mm(x, w, destination[:, 2:-2])
+    if result is None:
+        pytest.skip("cuBLAS emulation unavailable for this shape")
+    torch.testing.assert_close(result, x @ w.T)
+    assert torch.all(destination[:, :2] == 123) and torch.all(destination[:, -2:] == 123)
+    with pytest.raises(RuntimeError, match="disjoint"):
+        _module().fixedpoint_mm(x, w, x[:, :63])

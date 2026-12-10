@@ -86,7 +86,8 @@ class NfxCudaLinear(NfxDeviceLinear):
     batch is at least ``fast_min_rows`` rows; otherwise it uses the fused tiled
     GEMV.  The dense copy is per-call and never cached.
     With ``fp64_mode="auto"``, CUDA 13.4+ can use dynamic fixed-point cuBLAS
-    for Ada NF57 prefill at K=N=4096 and M>=256, or M=64 with bias. Select ``"native"`` for
+    for Ada NF57 prefill with K and N in {4096, 8192} at M>=256 or M=64 with bias.
+    Large NF57 projections decode output rows in panels. Select ``"native"`` for
     native FP64 or ``"fixedpoint"`` to allow emulation on other shapes.
     Floating-point reduction order can differ.
     """
@@ -100,19 +101,22 @@ class NfxCudaLinear(NfxDeviceLinear):
         self.fp64_mode = fp64_mode
 
     def _prefill(self, x: torch.Tensor) -> torch.Tensor:
-        if self.dtype == torch.float64 and (
-            self.fp64_mode == "fixedpoint"
-            or (
+        if self.dtype == torch.float64:
+            from ._cuda_fixedpoint import linear, packed_linear
+
+            fixedpoint = self.fp64_mode == "fixedpoint" or (
                 self.fp64_mode == "auto"
-                and self.in_features == self.out_features == 4096
+                and self.in_features in (4096, 8192) and self.out_features in (4096, 8192)
                 and (x.shape[0] >= 256 or (x.shape[0] == 64 and self.bias is not None))
                 and torch.cuda.get_device_capability(x.device) == (8, 9)
             )
-        ):
-            from ._cuda_fixedpoint import linear
-
             with torch.cuda.device(x.device):
-                return linear(x, self.decode(), self.bias)
+                if self.in_features * self.out_features >= 2**21:
+                    return packed_linear(
+                        x, self.packed, self.escapes, self.exp_base, self.bias,
+                        self.load_kernel().decode57_bits, fixedpoint,
+                    )
+                return linear(x, self.decode(), self.bias, fixedpoint=fixedpoint)
         # Panel sizes measured on Ada at the 4096-wide prefill shapes.
         if (
             self.dtype != torch.float32
