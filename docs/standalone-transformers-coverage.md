@@ -2849,3 +2849,40 @@ flowchart LR
 Pass `input_ids` for text. For a media prompt, pass flattened `pixel_values` and `image_grid_thw`, `pixel_values_videos` and `video_grid_thw`, or both. Each grid row gives the corresponding patch counts in `[time, height, width]` order. The prompt must contain the matching image and video placeholders. If supplied, `mm_token_type_ids` uses 1 for images and 2 for video. The caller prepares patches from raw media. Continuous dispatch accepts the same prepared media in `processor_inputs`. It keeps media-conditioned state private and can reuse complete text prefix pages with their recurrent snapshots and pooled summaries.
 
 The 62 pinned shard headers contain 76,108 physical entries. The target runs with 37,881 parameters by name and shape, including 36,466 packable projections. The archive also contains 1,760 optional MTP entries. Equal KPool scores resolve by group position so cached append and paged dispatch have the same selection rule.
+
+## Prepare Qwen video frames without Transformers
+
+`QwenVLVideoProcessor` reads the local processor assets for Qwen2.5-VL, Qwen3-VL, Qwen3.5 and SenseNova Loop. It takes decoded uint8 RGB tensors with shape `[frames, channels, height, width]`. Provide the original frame rate for timing and supply one clip per video marker in an already rendered prompt. The processor produces `input_ids`, `attention_mask`, `mm_token_type_ids`, `pixel_values_videos` and `video_grid_thw` for the existing decoder and continuous dispatcher.
+
+```python
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.qwen_video import QwenVLVideoProcessor
+
+processor = QwenVLVideoProcessor.from_checkpoint(checkpoint)
+prepared = processor(rendered_prompt, videos=frames, source_fps=30.0)
+model = load_checkpoint(checkpoint, device="cpu")
+dispatch = model.continuous_dispatch()
+dispatch.submit("video", prepared["input_ids"][0].tolist(), max_new_tokens=32,
+                processor_inputs=prepared)
+```
+
+| Operation | Before | Current |
+| --- | --- | --- |
+| Sample, resize and pack decoded clips | Transformers video processor | Native frame sampling, Torch resize, and temporal patch packing |
+| Format Qwen2.5-VL timing | Transformers multimodal processor | One video token span and `second_per_grid_ts` from effective sampled FPS |
+| Format Qwen3-VL, Qwen3.5 and SenseNova timing | Transformers multimodal processor | Timestamped video groups encoded by Tokenicer |
+| Submit prepared video | Native dispatch with caller-supplied patches | Native dispatch with the same prepared tensor contract |
+
+```mermaid
+flowchart LR
+    A[Decoded RGB frames] --> B["QwenVLVideoProcessor"]
+    C[Local processor config and rendered prompt] --> B
+    B --> D[Family-specific frame sampling and resize]
+    D --> E[Shared spatial and temporal patch packing]
+    D --> F[Video span and effective FPS or timestamps]
+    F --> G[Tokenicer prompt IDs]
+    E --> H[Prepared media dispatch]
+    G --> H
+```
+
+Qwen2.5 defaults to the supplied frames. Qwen3-VL, Qwen3.5 and SenseNova sample at 2 FPS by default and timestamp each temporal patch group. For Qwen2.5 sampling, pass `do_sample_frames=True` with `fps` or `num_frames`. To retain every supplied frame in a timestamped model, pass `do_sample_frames=False`. Video container decoding and variable-rate timestamps are outside this frame-tensor API. [Qwen2.5-VL](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct/tree/cc594898137f460bfe9f0759e9844b3ce807cfb5) · [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct/tree/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b) · [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a) · [SenseNova Loop](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb)

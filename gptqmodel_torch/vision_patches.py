@@ -7,23 +7,25 @@ import math
 import torch
 
 
-def aligned_image_size(height, width, block, min_pixels, max_pixels, *, multiply_downscale=False):
+def aligned_image_size(height, width, block, min_pixels, max_pixels, *, multiply_downscale=False, area_multiplier=1):
+    """Choose patch-aligned dimensions under an image or whole-clip pixel budget."""
     if max(height, width) > 200 * min(height, width):
         raise ValueError("Image aspect ratio must be at most 200")
     dims = height, width
     aligned = tuple(round(dim / block) * block for dim in dims)
-    area = math.prod(aligned)
+    area = area_multiplier * math.prod(aligned)
+    original = area_multiplier * height * width
     if area < min_pixels:
-        scale = math.sqrt(min_pixels / (height * width))
+        scale = math.sqrt(min_pixels / original)
         return tuple(math.ceil(dim * scale / block) * block for dim in dims)
     if area > max_pixels:
         if multiply_downscale:
-            scale = math.sqrt(max_pixels / (height * width))
+            scale = math.sqrt(max_pixels / original)
             scaled = tuple(dim * scale for dim in dims)
         else:
             # Qwen floors the result of division. Reciprocal multiplication can
             # round to the other side of an exact patch boundary.
-            reduction = math.sqrt((height * width) / max_pixels)
+            reduction = math.sqrt(original / max_pixels)
             scaled = tuple(dim / reduction for dim in dims)
         return tuple(max(1, math.floor(dim / block)) * block for dim in scaled)
     return aligned
