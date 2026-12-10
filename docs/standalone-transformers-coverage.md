@@ -307,6 +307,16 @@ flowchart LR
     D --> E[Request-local paged KV and continuous decoding]
 ```
 
+## Intern-S1 Mini and Intern-S1
+
+The `interns1` route uses the same tiled vision path shown above with a dense Qwen3 decoder for Mini and a Qwen3 MoE decoder for Intern-S1. Both checkpoints support weight-only AWQ GEMM and GPTQ v2 plus sequential GPTQ. Conversion packs the language projections and preserves the source floating-point tensors for the router, vision tower, projector, embeddings and output head. The published Mini and MoE safetensors contain 841 and 37,630 tensors, with 252 and 36,472 packed projections respectively. [Intern-S1 Mini](https://huggingface.co/internlm/Intern-S1-mini/tree/0f25c8f60f4190a18dd6620c94bdccedbebc208d) · [Intern-S1](https://huggingface.co/internlm/Intern-S1/tree/4ecad381e28293c4825793f113327cc016cdcbda)
+
+Pass normalized image tiles and sampled video frames in one `pixel_values` tensor of shape `[tiles, 3, 448, 448]`, in prompt order. Each tile replaces 256 occurrences of token `152957` in the published model prompts. Pass the same fields to `processor_inputs` for continuous dispatch. The dispatcher encodes the prepared tiles once per request and stores their conditioned KV in private pages. Text-only requests can share radix prefixes.
+
+Sequential GPTQ accepts unpadded token ID sequences and mappings containing `input_ids` and prepared `pixel_values`. A supplied `attention_mask` must contain all ones. The calibration path captures projected media before replaying the dense and routed layers. Raw media preprocessing remains separate.
+
+Intern-S1-Pro and Intern-S2 Preview are separate architectures. The Preview checkpoints contain a time-series encoder, hybrid text decoder and draft prediction head, and the 397B release also contains a time-series forecaster. Those checkpoints require a separate standalone route. [Intern-S1-Pro](https://huggingface.co/internlm/Intern-S1-Pro/tree/054ef1ef4bb7eaf0543502954e34dfb082f4fad9) · [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
+
 ## Decode original InternVL chat checkpoints
 
 Use the `internvl_chat` route for the OpenGVLab `InternVLChatModel` checkpoint layout.

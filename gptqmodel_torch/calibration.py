@@ -543,6 +543,10 @@ _CALIBRATION_PLANS["apertus1p5"] = replace(
     extra_embeddings=("model.vision_tokenizer", "model.audio_tokenizer"), prepared_media=True,
 )
 _CALIBRATION_PLANS.update(dict.fromkeys(("mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
+_CALIBRATION_PLANS["interns1"] = replace(
+    _ROUTED_GATED, layers="model.language_model.layers",
+    extra_embeddings=("model.vision_tower", "model.multi_modal_projector"), prepared_media=True,
+)
 _CALIBRATION_PLANS["minimax"] = _MiniMax01Plan(shared_path="shared_mlp")
 _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
     (("attention.query_key_value",), ("attention.dense",), *_GROUPS[2:]), shared_path="mlp.shared_experts",
