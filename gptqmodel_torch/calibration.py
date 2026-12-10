@@ -936,7 +936,7 @@ _CALIBRATION_PLANS.update({
     ),
     "persimmon": CalibrationPlan((("self_attn.qkv",), ("self_attn.out",), *_FUSED_MLP)),
     "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.out",), ("mlp.fc2",))),
-    "internlm2": CalibrationPlan((("attention.wqkv",), ("attention.wo",), ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))),
+    "internlm2": CalibrationPlan((("attention.qkv",), ("attention.out",), ("feed_forward.gate", "feed_forward.up"), ("feed_forward.down",))),
     "jetmoe": _JetMoePlan(),
     "phi3": CalibrationPlan((("self_attn.qkv",), *_GROUPS[1:])),
     "recurrent_gemma": _GriffinPlan(),

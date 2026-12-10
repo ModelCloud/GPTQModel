@@ -9,7 +9,7 @@ from torch import nn
 
 from .dense_decoder_config import internlm2_config
 from .llama import (
-    _W1W3W2MLP,
+    _MLP,
     _AppendCache,
     _Attention,
     _dynamic_ntk_frequencies,
@@ -131,7 +131,7 @@ class StandaloneInternLM(_StandaloneDecoder):
 
 
 class _InternAttention(_Attention):
-    output_projection_name = "wo"
+    output_projection_name = "out"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
@@ -142,12 +142,12 @@ class _InternAttention(_Attention):
         self.per_head_qk_norm = False
         self.scale = None
         width = config["hidden_size"]
-        self.wqkv = packed_linear(config, width, (heads + 2 * kv_heads) * head_dim, group, config["bias"])
-        self.wo = packed_linear(config, width, width, group, config["bias"])
+        self.qkv = packed_linear(config, width, (heads + 2 * kv_heads) * head_dim, group, config["bias"])
+        self.out = packed_linear(config, width, width, group, config["bias"])
 
     def project_qkv(self, x):
         # Each KV group stores all its query heads followed by its own key and value.
-        fused = self.wqkv(x).reshape(*x.shape[:2], self.kv_heads, self.repeats + 2, self.head_dim)
+        fused = self.qkv(x).reshape(*x.shape[:2], self.kv_heads, self.repeats + 2, self.head_dim)
         query, key, value = fused.split((self.repeats, 1, 1), dim=-2)
         return query.flatten(2), key.flatten(2), value.flatten(2)
 
@@ -156,7 +156,7 @@ class _InternLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.attention = _InternAttention(config, index, heads, kv_heads, head_dim, group)
-        self.feed_forward = _W1W3W2MLP(config, group)
+        self.feed_forward = _MLP(config, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.attention_norm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)
@@ -173,6 +173,17 @@ class StandaloneInternLM2(_ScaledRotaryDecoder):
     lm_projection_name = "output"
     tied_embedding_key = "model.tok_embeddings.weight"
     tied_head_key = "output.weight"
+
+    @staticmethod
+    def checkpoint_export_key(name):
+        """Emit the published ``wqkv``/``wo``/``w1``/``w3``/``w2`` leaves."""
+        return (
+            name.replace(".attention.qkv.", ".attention.wqkv.")
+            .replace(".attention.out.", ".attention.wo.")
+            .replace(".feed_forward.gate.", ".feed_forward.w1.")
+            .replace(".feed_forward.up.", ".feed_forward.w3.")
+            .replace(".feed_forward.down.", ".feed_forward.w2.")
+        )
 
     def __init__(self, config):
         config = internlm2_config(config)
