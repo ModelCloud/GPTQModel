@@ -8,6 +8,7 @@ from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetCo
 from .gemma3n_altup_config import AltUpConfig
 from .gemma_ple_config import GemmaPleConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
+from .reformer_config import AxialPositionConfig
 
 
 _DELTA_NET_FAMILIES = {
@@ -177,6 +178,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
     if family == "gemma3n_text":
         AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
+    if family == "reformer":
+        AxialPositionConfig.translate(result, "axial_position", checkpoint=checkpoint, source=source)
     if family == "deepseek_v41_text":
         CandidateSelectionConfig.translate(result, "candidate_selection", checkpoint=checkpoint, source=source)
         EngramConfig.translate(result, "engram", checkpoint=checkpoint, source=source)
