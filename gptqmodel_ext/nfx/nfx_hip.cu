@@ -587,8 +587,10 @@ torch::Tensor nfx_linear57(torch::Tensor x, torch::Tensor packed, torch::Tensor 
 }
 
 #include "nfx_hip_plane_gemv.h"
+#include "nfx_tiled_gemv.h"
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("tiled28_gemv", &nfx_tiled28_gemv, "Single-row tiled NF28 projection");
   m.def("flat28_gemv", &nfx_flat28_gemv, "Single-row flat NF28 projection");
   m.def("decode28", &nfx_decode28, "Decode NF28 to float32");
   m.def("decode57_bits", &nfx_decode57_bits, "Decode NF57 to raw uint64 bits");

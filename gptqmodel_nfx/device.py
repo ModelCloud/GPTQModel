@@ -147,16 +147,16 @@ class NfxDeviceLinear(NativeLinear):
                 torch.cuda.current_stream(device).synchronize()
             for name in ("high", "mid", "tail", "outliers"):
                 setattr(self, "_plane_" + name, getattr(planes, name))
+            gemv_shape = self.in_features in (4096, 8192) and self.out_features in (4096, 8192)
             self._native_plane_gemv = (
-                planes.tag == -2 and self.in_features in (4096, 8192) and self.out_features in (4096, 8192)
-                and _ext.available()
+                torch.version.hip is None and planes.tag == -2 and gemv_shape and _ext.available()
             )
             self._hip_plane_gemv = False
-            if (torch.version.hip and planes.tag >= -1 and self.in_features in (4096, 8192)
-                    and self.out_features in (4096, 8192)):
+            if torch.version.hip and gemv_shape:
                 from . import hip
 
-                self._hip_plane_gemv = hip.available()
+                tiled_shape = planes.tag == -2 and (self.in_features, self.out_features) == (8192, 4096)
+                self._hip_plane_gemv = (planes.tag >= -1 or tiled_shape) and hip.available()
             self._plane_tag = planes.tag
             self._plane_weight_scale = planes.weight_scale
             self.packed = self.escapes = None
@@ -291,11 +291,12 @@ class NfxDeviceLinear(NativeLinear):
             ):
                 from . import hip
 
-                output = hip.load().flat28_gemv(
-                    x.resolve_neg().contiguous(), self._plane_high, self._plane_mid, self._plane_tail,
-                    self._plane_outliers, self.exp_base, self._plane_tag,
-                    bias.resolve_neg().contiguous() if bias is not None else None,
-                )
+                module = hip.load()
+                args = (x.resolve_neg().contiguous(), self._plane_high, self._plane_mid, self._plane_tail,
+                        self._plane_outliers, self.exp_base)
+                bias = bias.resolve_neg().contiguous() if bias is not None else None
+                output = (module.tiled28_gemv(*args, bias) if self._plane_tag == -2
+                          else module.flat28_gemv(*args, self._plane_tag, bias))
                 return output.reshape(shape)
             planes = self._planes()
             if self.fast and full_precision and (0 < x.shape[0] <= 4 or x.shape[0] >= self._plane_min_rows):

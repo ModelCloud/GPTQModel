@@ -2,20 +2,32 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#if !defined(__HIP_PLATFORM_AMD__)
 #include <cuda/annotated_ptr>
+#endif
 
 namespace {
+
+#if defined(__HIP_PLATFORM_AMD__)
+constexpr int kTiledGemvSplits = 8;
+inline void check_tiled_gemv_launch() { NFX_HIP_CHECK(hipGetLastError()); }
+#else
+constexpr int kTiledGemvSplits = 16;
+inline void check_tiled_gemv_launch() { NFX_CHECK(cudaGetLastError()); }
+#endif
 
 template <typename T>
 struct alignas(8 * sizeof(T)) NfxEight {
   T value[8];
+  __device__ T operator[](int i) const { return value[i]; }
 };
 
-// Each block covers 64 output columns and one sixteenth of the K tiles.
+// Each block covers 64 output columns and one K partition.
 template <bool StreamWidePlanes>
 __global__ void tiled28_partial(const float* x, const uint16_t* high, const uint8_t* mid,
                                 const uint8_t* tail, const int16_t* ids, int64_t correction_rows,
                                 uint32_t exp_base, int k_tiles, int n_tiles, float* partials) {
+#if !defined(__HIP_PLATFORM_AMD__)
   // A wide projection exceeds Ada L2. Favor the small mantissa-tail plane
   // on successive decode calls, and stream the two larger planes through.
   if constexpr (StreamWidePlanes) {
@@ -23,6 +35,7 @@ __global__ void tiled28_partial(const float* x, const uint16_t* high, const uint
     mid = cuda::associate_access_property(mid, cuda::access_property::streaming{});
     tail = cuda::associate_access_property(tail, cuda::access_property::persisting{});
   }
+#endif
   const int column_tile = blockIdx.x;
   const int split = blockIdx.y;
   const int column = (threadIdx.x % 8) * 8;
@@ -30,13 +43,20 @@ __global__ void tiled28_partial(const float* x, const uint16_t* high, const uint
   const auto* corrections = reinterpret_cast<const int8_t*>(ids + k_tiles * n_tiles * 32);
   float acc[8] = {};
 
-  for (int tile = split; tile < k_tiles; tile += 16) {
+  for (int tile = split; tile < k_tiles; tile += kTiledGemvSplits) {
     const int tile_id = tile * n_tiles + column_tile;
 #pragma unroll
     for (int k = row; k < 64; k += 16) {
       const int offset = tile_id * 4096 + k * 64 + column;
+#if defined(__HIP_PLATFORM_AMD__)
+      using HighVector = uint16_t __attribute__((ext_vector_type(8)));
+      using MidVector = uint8_t __attribute__((ext_vector_type(8)));
+      const auto h = __builtin_nontemporal_load(reinterpret_cast<const HighVector*>(high + offset));
+      const auto m = __builtin_nontemporal_load(reinterpret_cast<const MidVector*>(mid + offset));
+#else
       const auto h = *reinterpret_cast<const NfxEight<uint16_t>*>(high + offset);
       const auto m = *reinterpret_cast<const NfxEight<uint8_t>*>(mid + offset);
+#endif
       const uint32_t tails = *reinterpret_cast<const uint32_t*>(tail + offset / 2);
       const int id = ids[tile_id * 32 + (k / 8) * 4 + column / 16];
       const int valid_id = id >= 0 && id < correction_rows ? id : 0;
@@ -45,9 +65,9 @@ __global__ void tiled28_partial(const float* x, const uint16_t* high, const uint
       const float activation = x[tile * 64 + k];
 #pragma unroll
       for (int v = 0; v < 8; ++v) {
-        const uint32_t upper = h.value[v];
+        const uint32_t upper = h[v];
         uint32_t bits = ((upper & 32768u) << 16) | ((upper & 32767u) << 12) |
-                        (uint32_t(m.value[v]) << 4) | ((tails >> (4 * v)) & 15u);
+                        (uint32_t(m[v]) << 4) | ((tails >> (4 * v)) & 15u);
         bits += (2 * exp_base + 16 * corr.value[v]) << 23;
         acc[v] = fmaf(activation, __uint_as_float(bits), acc[v]);
       }
@@ -69,7 +89,7 @@ __global__ void tiled28_finish(const float* partials, const float* bias, int n_c
   const int n = blockIdx.x * 128 + threadIdx.x;
   float sum = partials[n];
 #pragma unroll
-  for (int i = 1; i < 16; ++i) sum += partials[i * n_cols + n];
+  for (int i = 1; i < kTiledGemvSplits; ++i) sum += partials[i * n_cols + n];
   out[n] = bias ? sum + bias[n] : sum;
 }
 
@@ -104,21 +124,21 @@ torch::Tensor nfx_tiled28_gemv(const torch::Tensor& x, const torch::Tensor& high
     TORCH_CHECK(bias->dim() == 1 && bias->size(0) == n_cols, "invalid NF28 bias");
   }
   const c10::cuda::CUDAGuard guard(x.device());
-  auto partials = torch::empty({16, n_cols}, x.options());
+  auto partials = torch::empty({kTiledGemvSplits, n_cols}, x.options());
   auto out = torch::empty({1, n_cols}, x.options());
   auto stream = c10::cuda::getCurrentCUDAStream().stream();
   const auto launch_partial = [&](auto kernel) {
-    kernel<<<dim3(n_tiles, 16), 128, 0, stream>>>(
+    kernel<<<dim3(n_tiles, kTiledGemvSplits), 128, 0, stream>>>(
         x.data_ptr<float>(), high.data_ptr<uint16_t>(), mid.data_ptr<uint8_t>(), tail.data_ptr<uint8_t>(),
         reinterpret_cast<const int16_t*>(outliers.data_ptr<int32_t>()), (outliers.numel() - id_words) / 32,
         static_cast<uint32_t>(base), k_tiles, n_tiles, partials.data_ptr<float>());
   };
   if (k_tiles == 64 && n_tiles == 64) launch_partial(tiled28_partial<false>);
   else launch_partial(tiled28_partial<true>);
-  NFX_CHECK(cudaGetLastError());
+  check_tiled_gemv_launch();
   tiled28_finish<<<n_cols / 128, 128, 0, stream>>>(
       partials.data_ptr<float>(), bias ? bias->data_ptr<float>() : nullptr, n_cols, out.data_ptr<float>());
-  NFX_CHECK(cudaGetLastError());
+  check_tiled_gemv_launch();
   return out;
 }
 

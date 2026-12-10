@@ -150,8 +150,15 @@ def prepare_nf28_planes(
         high.view(torch.uint16), mid, tail, raw_outliers, tag, int(exp_base),
         standard or doubled, 4096 if standard else 8192,
     )
-    if device.type == "cuda" and torch.version.hip is None and torch.cuda.get_device_capability(device) == (8, 9):
-        from ._nf28_cuda_tiles import retile
+    if device.type == "cuda":
+        if torch.version.hip:
+            tiled = (k, n) == (8192, 4096) and torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] in (
+                "gfx1200", "gfx1201",
+            )
+        else:
+            tiled = torch.cuda.get_device_capability(device) == (8, 9)
+        if tiled:
+            from ._nf28_cuda_tiles import retile
 
-        return retile(planes)
+            return retile(planes)
     return planes

@@ -318,3 +318,31 @@ def test_flat_plane_wide_multibank_gemv():
     expected[0, -2] = -k
     expected[0, -1] = 0.
     torch.testing.assert_close(y, expected, rtol=0, atol=0)
+
+
+def test_tiled_plane_wide_gemv_correction_bounds_and_replay():
+    mod = nfx_hip.load()
+    k, n = 8192, 4096
+    high = torch.zeros(k, n, dtype=torch.uint16, device="cuda")
+    mid = torch.zeros(k, n, dtype=torch.uint8, device="cuda")
+    tail = torch.zeros(k, n // 2, dtype=torch.uint8, device="cuda")
+    id_bytes = k * n // 64
+    table = torch.zeros(id_bytes + 256, dtype=torch.uint8, device="cuda")
+    ids = table[:id_bytes].view(torch.int16)
+    ids[0] = 1
+    ids[1] = -1
+    corrections = table[id_bytes:].view(torch.int8).reshape(2, 128)
+    corrections[1] = -1
+    x = torch.zeros(1, k, device="cuda")
+    x[0, 0] = 1.
+    bias = torch.zeros(n, device="cuda")
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        y = mod.tiled28_gemv(x, high, mid, tail, table.view(torch.int32), 63, bias)
+    for adjustment in (-1, 0):
+        corrections[1].fill_(adjustment)
+        graph.replay()
+        expected = torch.full_like(y, .5)
+        expected[:, :16] = .5 * 2 ** (16 * adjustment)
+        torch.testing.assert_close(y, expected, rtol=0, atol=0)

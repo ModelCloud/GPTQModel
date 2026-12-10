@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""NF28 Ada layout with coalesced tiles and sparse exponent corrections."""
+"""NF28 GPU layout with coalesced tiles and sparse exponent corrections."""
 
 from dataclasses import replace
 
