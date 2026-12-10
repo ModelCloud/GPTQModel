@@ -9,7 +9,6 @@ from transformers.modeling_layers import GenericForSequenceClassification, Gradi
 from transformers.modeling_rope_utils import dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
-from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
@@ -21,6 +20,7 @@ from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import CausalMaskDecoderForward528, PostNormDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
+from ..dense_mlp import DenseDecoderMLP
 from .configuration_olmo2 import Olmo2Config
 
 
@@ -78,19 +78,8 @@ class Olmo2Attention(nn.Module):
         return self.o_proj(context.reshape(batch, length, -1)), weights
 
 
-class Olmo2MLP(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+class Olmo2MLP(DenseDecoderMLP):
+    pass
 
 
 class Olmo2DecoderLayer(PostNormDecoderForward, GradientCheckpointingLayer):
