@@ -77,12 +77,13 @@ def _trace(model, prompts, *, integrated=False):
                 model_inputs = {**values, "position_ids": generation_positions}
                 continuation["position_ids"] = generation_positions[..., -1:] + 1
             else:
-                positions, delta = model._positions(
+                positions, _ = model._positions(
                     ids, values.get("mm_token_type_ids"), mask, image_grid, video_grid, None,
                 )
             traces[f"{label}.positions"] = positions
-            traces[f"{label}.delta"] = delta
         prefill = model(**model_inputs, use_cache=True)
+        if video_grid is not None:
+            traces[f"{label}.delta"] = delta if integrated else prefill.cache.qwen_vl_rope_delta
         traces[f"{label}.prefill"] = prefill.logits if mask is None else prefill.logits[mask.bool()]
         token = prefill.logits[:, -1:].argmax(-1)
         next_mask = torch.cat((mask, torch.ones_like(token)), dim=-1) if mask is not None else None
@@ -121,6 +122,8 @@ def _clean_worker(source, packed, input_file, output_file, fmt, calibrated):
                 observed[label].append(token)
                 assert done == (len(observed[label]) == 2)
     assert observed == expected and len(calls) == 5
+    assert dispatcher._prefix.lookup(None, tuple(prompts["text"]["input_ids"][0, :2].tolist())) is not None
+    assert dispatcher._prefix.lookup(None, tuple(prompts["mixed"]["input_ids"][0, :2].tolist())) is None
     SafeTensors.save(output_file, traces)
 
 
@@ -147,7 +150,7 @@ def test_intern_s2_packed_official_video_and_cache(tmp_path, split, fmt, calibra
     from gptqmodel_torch.checkpoint import checkpoint_tensors
     from tests.test_intern_s2_preview_local_port import tiny_config
     from tests.test_standalone_beam import unpack_weights
-    from tests.test_standalone_qwen2_vl import _fuse_reference_experts
+    from tests.test_standalone_qwen2_vl import _glm_fuse_reference_experts
 
     config = tiny_config()
     torch.manual_seed(591)
@@ -179,7 +182,7 @@ def test_intern_s2_packed_official_video_and_cache(tmp_path, split, fmt, calibra
             assert tensors[name].dtype == tensor.dtype and torch.equal(tensors[name], tensor)
     assert not any(key.endswith(".qweight") and not key.startswith("model.language_model.layers.") for key in tensors)
     unpacked = unpack_weights(tensors, fmt, 16, torch.float32)
-    _fuse_reference_experts(unpacked, config.text_config.num_experts)
+    _glm_fuse_reference_experts(unpacked, config.text_config.num_experts)
     for name in ("mtp.fc.weight", "time_series_forecaster.aligner.horizon_head.weight"):
         unpacked.pop(name)
     oracle.load_state_dict(unpacked, strict=True)

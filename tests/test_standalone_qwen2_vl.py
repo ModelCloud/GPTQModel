@@ -512,7 +512,7 @@ def _glm_unpacked_state(path, device):
     return state
 
 
-def _fuse_reference_experts(state, count):
+def _glm_fuse_reference_experts(state, count):
     for name in tuple(state):
         if name.endswith(".mlp.experts.0.gate_proj.weight"):
             prefix = name.removesuffix("0.gate_proj.weight")
@@ -528,7 +528,7 @@ def _glm_vision_packed_reference(path, device, family):
     config = config_class.from_pretrained(path / "source")
     state = _glm_unpacked_state(path / "packed", device)
     if family == "glm4v_moe":
-        _fuse_reference_experts(state, config.text_config.num_local_experts)
+        _glm_fuse_reference_experts(state, config.text_config.num_local_experts)
     else:
         # The native module declares a fused dense projection and the standalone
         # checkpoint stores separately packed operands for its two children.
@@ -808,7 +808,7 @@ def test_glm4v_moe_headless_checkpoint_and_cache(tmp_path, checkpoint_format):
     reference.set_experts_implementation("eager")
     reference.layers[1].mlp.gate.float()
     state = _glm_unpacked_state(packed, "cpu")
-    _fuse_reference_experts(state, reference.config.num_local_experts)
+    _glm_fuse_reference_experts(state, reference.config.num_local_experts)
     reference.load_state_dict(state, strict=True)
     tokens = torch.tensor([[1, 11, 12, 6, 23, 5]])
     positions = torch.tensor([[[0, 1, 2, 2, 4, 5]], [[0, 1, 2, 3, 4, 5]], [[0, 1, 3, 3, 4, 5]]])
