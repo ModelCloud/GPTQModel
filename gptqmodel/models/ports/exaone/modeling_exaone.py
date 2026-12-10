@@ -25,6 +25,8 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import expand_grouped_kv as expand_grouped_kv
+from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
 from .configuration_exaone import ExaoneConfig
@@ -84,23 +86,13 @@ class ExaoneRMSNorm(nn.Module):
         return self.weight * (hidden_states * torch.rsqrt(variance + self.eps)).to(dtype)
 
 
-def rotate_half(x):
-    left, right = x.chunk(2, dim=-1)
-    return torch.cat((-right, left), dim=-1)
-
-
 def apply_rotary_pos_emb(q, k, cos, sin):
     cos, sin = cos.unsqueeze(1), sin.unsqueeze(1)
     return q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
 
 
 def repeat_kv(hidden_states, repeats):
-    batch, heads, length, dim = hidden_states.shape
-    if repeats == 1:
-        return hidden_states
-    return hidden_states[:, :, None].expand(batch, heads, repeats, length, dim).reshape(
-        batch, heads * repeats, length, dim,
-    )
+    return expand_grouped_kv(hidden_states, repeats)
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
