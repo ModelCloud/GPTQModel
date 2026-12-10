@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-FileCopyrightText: 2026 qubitium@modelcloud.ai
 # SPDX-License-Identifier: Apache-2.0
+# Adapted from Defuser 0.0.35 for GPT-QModel.
 
 """Tensor conversions for fused checkpoint projections and their inverses."""
 

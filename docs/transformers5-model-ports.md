@@ -183,7 +183,10 @@ flowchart TD
 ```
 
 This supports in-memory model interoperability with `torch.save(model)`.
-Published checkpoints continue to use safetensors.
+Safetensors checkpoints store tensor keys and reload across the move to in-tree
+defusing. Whole-model Python pickles created with external Defuser can contain
+its original module paths. Load such pickles in their original environment and
+save a GPT-QModel safetensors checkpoint for use in the new environment.
 
 ## Integrated definitions
 
