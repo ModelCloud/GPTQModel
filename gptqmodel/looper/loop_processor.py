@@ -2,13 +2,16 @@
 # SPDX-FileCopyrightText: 2024-2025 qubitium@modelcloud.ai
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
+import atexit
 import json
 import os
 import threading
+import weakref
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -544,6 +547,64 @@ _DEVICE_SMI_UNINITIALIZED = object()
 
 
 # LoopProcessor is a singleton(), not per module instance
+# Device-SMI starts a daemon sampler thread per handle and registers an atexit
+# ``nvmlShutdown`` when it is imported. Its ``close()`` only joins the sampler
+# for 0.5 s, so a slow ``nvmlDeviceGetUtilizationRates`` call can still be in
+# flight when the interpreter runs the shutdown hook and segfaults (#6509).
+# Track every handle we create so an atexit hook registered *after*
+# Device-SMI's own hook runs first and stops the samplers before NVML tears down.
+_DEVICE_SMI_HANDLES: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def _stop_device_smi_samplers() -> None:
+    """Join Device-SMI sampler threads before its atexit ``nvmlShutdown``."""
+
+    for handle in list(_DEVICE_SMI_HANDLES):
+        stop = getattr(handle, "_fast_metrics_stop_event", None)
+        thread = getattr(handle, "_fast_metrics_thread", None)
+        try:
+            if stop is not None:
+                stop.set()
+        except Exception:
+            log.debug("Failed to signal a device telemetry sampler at exit.", exc_info=True)
+        try:
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=5.0)
+        except Exception:
+            log.debug("Failed to join a device telemetry sampler at exit.", exc_info=True)
+
+
+@lru_cache(maxsize=1)
+def _register_device_smi_exit_hook() -> None:
+    """Register the sampler guard once, after ``device_smi`` registered its own."""
+
+    # Registered after ``device_smi`` imported, so LIFO ordering runs this
+    # before Device-SMI's ``nvmlShutdown``.
+    atexit.register(_stop_device_smi_samplers)
+
+
+def _track_device_smi_handle(handle: Any) -> None:
+    """Register a live Device-SMI handle and the process-exit sampler guard."""
+
+    try:
+        _DEVICE_SMI_HANDLES.add(handle)
+    except TypeError:  # pragma: no cover - defensive, non-weakrefable handle
+        pass
+    _register_device_smi_exit_hook()
+
+
+def _close_device_smi_handle(handle: Any) -> None:
+    """Close a handle and wait out a sampler that is still inside NVML."""
+
+    thread = getattr(handle, "_fast_metrics_thread", None)
+    handle.close()
+    try:
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5.0)
+    except Exception:
+        log.debug("Failed to join a device telemetry sampler during cleanup.", exc_info=True)
+
+
 class LoopProcessor:
     """Base lifecycle coordinator shared by all quantization processors."""
 
@@ -1393,11 +1454,12 @@ class LoopProcessor:
                 log.debug(f"Device-SMI metrics unavailable for `{device_id}`: {exc}")
                 _DEVICE_SMI_UNUSABLE.add(device_id)
                 try:
-                    handle.close()
+                    _close_device_smi_handle(handle)
                 except Exception:
                     log.debug("Failed to close an unusable device telemetry handle.", exc_info=True)
                 continue
 
+            _track_device_smi_handle(handle)
             handles[device_id] = handle
 
         return handles
@@ -1406,10 +1468,12 @@ class LoopProcessor:
         """Creates the optional Device-SMI handle used for CPU memory tracking."""
 
         try:
-            return Device("cpu")
+            handle = Device("cpu")
         except Exception as exc:  # pragma: no cover - defensive, external tool
             log.debug(f"Device-SMI CPU initialisation failed: {exc}")
             return None
+        _track_device_smi_handle(handle)
+        return handle
 
     def _discover_accelerator_devices(self) -> List[str]:
         """Lists CUDA/ROCm/XPU device identifiers visible to the runtime."""
@@ -1537,14 +1601,14 @@ class LoopProcessor:
                 handles = {}
             for handle in handles.values():
                 try:
-                    handle.close()
+                    _close_device_smi_handle(handle)
                 except Exception:
                     log.debug("Failed to close device telemetry handle during cleanup.", exc_info=True)
             self._device_smi_handles = {}
 
             if self._cpu_device_smi is not None:
                 try:
-                    self._cpu_device_smi.close()
+                    _close_device_smi_handle(self._cpu_device_smi)
                 except Exception:
                     log.debug("Failed to close CPU telemetry handle during cleanup.", exc_info=True)
                 self._cpu_device_smi = None
