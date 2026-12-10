@@ -32,7 +32,7 @@ class ExaOneQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "attn": {
-                "attention": ("q:0", "k:0", "v:0", "out:"),
+                "attention": ("q:0", "k:0", "v:0", "out:1"),
             },
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": ("c_fc_0:0", "c_fc_1:0", "c_proj:1"),
