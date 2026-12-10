@@ -12,14 +12,65 @@ from a serial run. The depth-0 switches now also take the model-global-state
 writer, which excludes in-flight compiled calls and their traces.
 """
 
+import subprocess
+import sys
 import threading
 from contextlib import contextmanager
+from pathlib import Path
+from textwrap import dedent
 
 import torch
 
 import gptqmodel.utils.threadx as threadx
 import gptqmodel.utils.torch as torch_utils
+from gptqmodel import _model_global_state
+from gptqmodel.models import loader
 from gptqmodel.utils import cpu_features
+
+
+def test_bootstrap_resolves_the_lock_without_importing_the_model_loader():
+    code = dedent("""\
+        import sys
+        from pathlib import Path
+        from types import ModuleType
+
+        # Exercise the real Torch utility before the integrated package initializer.
+        package = ModuleType("gptqmodel")
+        package.__path__ = [str(Path.cwd() / "gptqmodel")]
+        sys.modules[package.__name__] = package
+
+        class ForbidIntegratedImports:
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "gptqmodel.models" or fullname.partition(".")[0] == "transformers":
+                    raise AssertionError(f"Bootstrap attempted to import {fullname}")
+
+        sys.meta_path.insert(0, ForbidIntegratedImports())
+        from gptqmodel.utils.torch import model_global_state_lock, model_global_state_write_guard
+
+        lock = model_global_state_lock()
+        assert lock is model_global_state_lock()
+        with model_global_state_write_guard():
+            assert not lock.holds_writer()
+        """)
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_initialized_accessors_share_one_lock():
+    assert loader.model_global_state_lock is torch_utils.model_global_state_lock
+    lock = _model_global_state.model_global_state_lock()
+    assert loader.model_global_state_lock() is lock
+    assert loader._MODEL_GLOBAL_STATE_LOCK is lock
+    assert loader._ModelGlobalStateLock is type(lock)
+    assert torch_utils._ModelGlobalStateLock is type(lock)
+    with torch_utils.model_global_state_write_guard():
+        assert lock.holds_writer()
 
 
 def _install_tf32_state(monkeypatch, precision="tf32"):

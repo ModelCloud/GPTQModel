@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
 
 import torch
 
+from .. import _model_global_state
 from ..utils.artifact_security import UnsafeModelArtifactError, validate_checkpoint_artifacts
 from ..utils.hf import _compile_keep_in_fp32_matcher
 from ..utils.kernel import KernelConfig, configure_kernel
@@ -148,10 +149,7 @@ from ..utils.model import (
     simple_dispatch_model,
     validate_checkpoint_qweights,
 )
-from ..utils.torch import (
-    _ModelGlobalStateLock,
-    xla_device_count,
-)
+from ..utils.torch import xla_device_count
 from ._const import DEVICE, EXPERT_INDEX_PLACEHOLDER, HAS_NPU, normalize_device
 
 
@@ -160,7 +158,9 @@ if TYPE_CHECKING:
 
 
 def __getattr__(name: str):
-    """Resolve GGUF-only names on first use so the core never imports NumPy."""
+    """Resolve optional GGUF imports and legacy global-state names."""
+    if name in ("_ModelGlobalStateLock", "_MODEL_GLOBAL_STATE_LOCK"):
+        return getattr(_model_global_state, name)
     if name == "internal_gguf":
         from ..utils import internal_gguf as value
     elif name == "GGUFTorchLinear":
@@ -2397,17 +2397,6 @@ def compare_versions(installed_version, required_version, operator):
 # through this lock; ``quantize()`` on already-loaded models stays concurrent.
 _MODEL_LOAD_LOCK = threading.RLock()
 
-# Compiled calls only read the process-global torch state (dynamo's
-# ``GLOBAL_STATE`` guard reads the default dtype on every call), while
-# transformers' construction changes it. This reader/writer lock lets compiled
-# forwards run concurrently and holds the writer only for the
-# ``local_torch_dtype`` window that saves/sets/restores the dtype -- not for a
-# load's weight I/O, packing or kernel post-init (#5268, #5304). The window
-# itself takes the writer (``gptqmodel.utils.torch``), so no call site can widen
-# it. It is separate from ``_MODEL_LOAD_LOCK`` so load-vs-load serialization
-# does not serialize inference.
-_MODEL_GLOBAL_STATE_LOCK = _ModelGlobalStateLock()
-
 
 def model_load_lock():
     """Return the process-wide, re-entrant lock guarding model construction.
@@ -2422,17 +2411,8 @@ def model_load_lock():
     return _MODEL_LOAD_LOCK
 
 
-def model_global_state_lock():
-    """Return the process-wide reader/writer lock for torch's default dtype.
-
-    Compiled calls take the shared reader side (``.reader()``); transformers'
-    ``local_torch_dtype`` window -- the only code that saves, sets and restores
-    ``torch.set_default_dtype`` -- takes the exclusive writer side (``with``).
-    Look the lock up through this accessor so tests and callers share one
-    object.
-    """
-
-    return _MODEL_GLOBAL_STATE_LOCK
+model_global_state_lock = _model_global_state.model_global_state_lock
+_model_global_state.enable_write_guards()
 
 
 def _default_dtype_outside_construction() -> torch.dtype:

@@ -49,9 +49,9 @@ or save (#5268).
 
 The fix splits the two concerns:
 
-- `_MODEL_GLOBAL_STATE_LOCK` (`gptqmodel/models/loader.py`) is a process-global
-  reader/writer lock. `model_global_state_lock()`
-  (`gptqmodel/utils/torch.py`) resolves it.
+- `_MODEL_GLOBAL_STATE_LOCK` (`gptqmodel/_model_global_state.py`) is a
+  process-global reader/writer lock. The `model_global_state_lock()` accessor
+  is available through both `gptqmodel.utils.torch` and `gptqmodel.models.loader`.
 - A compiled call takes the **reader** side for the duration of the call
   (`_install_callable_compile_fallback.call`,
   `_install_module_compile_fallback.forward`). Readers run concurrently, so

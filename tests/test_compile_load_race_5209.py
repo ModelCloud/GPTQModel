@@ -33,8 +33,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, GPTQModel
-from gptqmodel.models import loader as loader_module
+from gptqmodel import BACKEND, GPTQModel, _model_global_state
 from gptqmodel.utils.torch import dynamo_traced_frames, torch_compile
 from tests.test_model_load_lock_4204 import (
     _SignallingLock,
@@ -137,7 +136,7 @@ def test_every_compiled_call_takes_the_model_global_lock(monkeypatch):
 
     _require_dynamo()
     lock = _SignallingLock()
-    monkeypatch.setattr(loader_module, "_MODEL_GLOBAL_STATE_LOCK", lock)
+    monkeypatch.setattr(_model_global_state, "_MODEL_GLOBAL_STATE_LOCK", lock)
 
     compiled = torch_compile(lambda value: value * 2, backend="eager")
     value = torch.ones(2)
@@ -151,7 +150,7 @@ def test_every_compiled_module_forward_takes_the_model_global_lock(monkeypatch):
 
     _require_dynamo()
     lock = _SignallingLock()
-    monkeypatch.setattr(loader_module, "_MODEL_GLOBAL_STATE_LOCK", lock)
+    monkeypatch.setattr(_model_global_state, "_MODEL_GLOBAL_STATE_LOCK", lock)
 
     module = torch.nn.Linear(2, 2)
     compiled = torch_compile(module, backend="eager")
@@ -212,7 +211,7 @@ def test_optimized_forward_does_not_trace_through_a_loads_bf16_window(tmp_path, 
     state["armed"] = True
 
     lock = _SignallingLock()
-    monkeypatch.setattr(loader_module, "_MODEL_GLOBAL_STATE_LOCK", lock)
+    monkeypatch.setattr(_model_global_state, "_MODEL_GLOBAL_STATE_LOCK", lock)
 
     load_bf16 = threading.Event()
     release_load = threading.Event()

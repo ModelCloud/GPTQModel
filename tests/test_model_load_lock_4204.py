@@ -24,7 +24,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, _model_global_state
 from gptqmodel.models import loader as loader_module
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -345,7 +345,7 @@ def test_first_compile_cannot_restore_dtype_over_a_concurrent_load(tmp_path, mon
     torch.set_default_dtype(original_dtype)
 
     lock = _SignallingLock()
-    monkeypatch.setattr(loader_module, "_MODEL_GLOBAL_STATE_LOCK", lock)
+    monkeypatch.setattr(_model_global_state, "_MODEL_GLOBAL_STATE_LOCK", lock)
 
     load_bf16 = threading.Event()
     compile_restore = threading.Event()
