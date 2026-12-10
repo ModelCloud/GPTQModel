@@ -9,11 +9,67 @@ from torch import nn
 from torch.nn import functional as F
 
 from .audio_text import normalize_audio_checkpoint
+from .checkpoint_metadata import checkpoint_config
 from .llama import StandaloneQwen2
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
 from .log_mel_encoder import LogMelEncoder
 from .outputs import DecoderOutput
 from .qwen_config import qwen2_audio_config
+from .qwen_tokenizer import _load_qwen_marker_tokenizer
+from .whisper_audio import WhisperWaveformProcessor
+
+
+_AUDIO_MARKER = "<|AUDIO|>"
+
+
+def _audio_lengths(feature_attention_mask):
+    if feature_attention_mask is None or feature_attention_mask.ndim != 2:
+        raise ValueError("Audio features require a [recordings, frames] feature_attention_mask")
+    encoded = (feature_attention_mask.long().sum(-1) + 1) // 2
+    return encoded, encoded // 2
+
+
+class Qwen2AudioProcessor:
+    """Prepare mono PCM and expand audio markers in one rendered prompt."""
+
+    def __init__(self, tokenizer, waveform, audio_token):
+        self.tokenizer = tokenizer
+        self.waveform = waveform
+        self.audio_token = audio_token
+
+    @classmethod
+    def from_checkpoint(cls, directory):
+        config = qwen2_audio_config(checkpoint_config(directory))
+        token_id = config["audio_token_index"]
+        waveform = WhisperWaveformProcessor.from_checkpoint(directory)
+        audio = config["audio_config"]
+        if waveform.frames != 2 * audio["max_source_positions"] or waveform.filters.size(1) != audio["mel_bins"]:
+            raise ValueError("Qwen2-Audio feature extractor dimensions must match the audio encoder")
+        tokenizer = _load_qwen_marker_tokenizer(directory, _AUDIO_MARKER, token_id)
+        return cls(tokenizer, waveform, token_id)
+
+    def __call__(self, text, *, audio=None, sampling_rate=None, add_special_tokens=True):
+        """Return token IDs and model inputs for recordings supplied in prompt order."""
+        if not isinstance(text, str):
+            raise TypeError("Expected one rendered Qwen2-Audio prompt string")
+        parts = text.split(_AUDIO_MARKER)
+        result = {}
+        counts = []
+        device = None
+        if audio is not None:
+            features = self.waveform(audio, sampling_rate=sampling_rate)
+            mask = features["attention_mask"]
+            result = {"input_features": features["input_features"], "feature_attention_mask": mask}
+            counts = _audio_lengths(mask)[1].tolist()
+            device = mask.device
+        if len(parts) != len(counts) + 1:
+            raise ValueError("Supply one recording per Qwen2-Audio marker, in prompt order")
+        text = parts[0] + "".join(_AUDIO_MARKER * count + tail for count, tail in zip(counts, parts[1:], strict=True))
+        tokens = self.tokenizer.encode(text, add_special_tokens=add_special_tokens)
+        if tokens.count(self.audio_token) != sum(counts):
+            raise ValueError("The tokenizer must encode each expanded Qwen2-Audio marker as one token")
+        ids = torch.tensor([tokens], device=device, dtype=torch.long)
+        return {**result, "input_ids": ids, "attention_mask": torch.ones_like(ids)}
 
 
 @dataclass
@@ -79,9 +135,9 @@ class _AudioPrefill(_ModalPrefill):
         supplied = context.inputs.get("input_ids")
         if supplied is not None and not torch.equal(torch.as_tensor(supplied, device=ids.device).reshape(1, -1), ids):
             raise ValueError("Processor input_ids differ from the submitted prompt")
-        if ids.size(1) > 1 and self.model._is_legacy(ids):
+        counts = _audio_lengths(context.inputs["feature_attention_mask"])[1]
+        if self.model._is_legacy(ids, counts.numel()):
             mask = context.inputs.get("attention_mask", torch.ones_like(ids))
-            counts = self.model._lengths(context.inputs["feature_attention_mask"])[1]
             expanded, mask = _expand_markers(ids, mask, self.model.audio_token, counts, self.model.pad_token)
             context.inputs.update(input_ids=expanded, attention_mask=mask)
             return expanded[0].tolist()
@@ -109,16 +165,9 @@ class StandaloneQwen2Audio(_ImageTokenDecoder):
     def normalize_checkpoint_index(index):
         return normalize_audio_checkpoint(index, "Qwen2-Audio")
 
-    @staticmethod
-    def _lengths(feature_attention_mask):
-        if feature_attention_mask is None or feature_attention_mask.ndim != 2:
-            raise ValueError("Audio features require a [recordings, frames] feature_attention_mask")
-        encoded = (feature_attention_mask.long().sum(-1) + 1) // 2
-        return encoded, encoded // 2
-
-    def _is_legacy(self, ids):
+    def _is_legacy(self, ids, recordings):
         markers = ids.eq(self.audio_token)
-        return not (markers[:, 1:] & markers[:, :-1]).any()
+        return int(markers.sum()) == recordings and not (markers[:, 1:] & markers[:, :-1]).any()
 
     def forward(
         self,
@@ -131,15 +180,15 @@ class StandaloneQwen2Audio(_ImageTokenDecoder):
         input_features=None,
         feature_attention_mask=None,
     ):
-        if input_features is None or input_ids.size(1) == 1:
+        if input_features is None or (input_ids.size(1) == 1 and cache is not None and cache.get_seq_length() > 0):
             result = self._text_forward(
                 input_ids, position_ids=position_ids, attention_mask=attention_mask, cache=cache, use_cache=use_cache
             )
             return AudioDecoderOutput(result.logits, result.cache, attention_mask)
-        encoded, counts = self._lengths(feature_attention_mask)
+        encoded, counts = _audio_lengths(feature_attention_mask)
         if feature_attention_mask.shape != (input_features.size(0), input_features.size(-1)):
             raise ValueError("The feature mask must match the number of recordings and frames")
-        legacy = self._is_legacy(input_ids)
+        legacy = self._is_legacy(input_ids, counts.numel())
         if legacy:
             mask = torch.ones_like(input_ids) if attention_mask is None else attention_mask
             input_ids, attention_mask = _expand_markers(input_ids, mask, self.audio_token, counts, self.pad_token)

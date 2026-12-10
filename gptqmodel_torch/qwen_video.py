@@ -9,7 +9,7 @@ import torch
 from .checkpoint_metadata import checkpoint_config
 from .clip_image import _RESAMPLE_MODES, _normalize_rgb, _resize_rgb, _rgb_normalization
 from .model_config import _positive_float, _positive_int
-from .qwen_image import _load_qwen_marker_tokenizer
+from .qwen_tokenizer import _load_qwen_marker_tokenizer
 from .vision_patches import aligned_image_size, frame_patch_rows
 
 
