@@ -63,7 +63,7 @@ class StandaloneBailingV3(_BailingHybridDecoder):
         self.auxiliary_tensor_prefixes = (f"model.layers.{settings['layers_hidden']}.",) if settings["nextn_predict_layers"] else ()
 
     def rotary_embeddings(self, position_ids, dtype):
-        return _rotary(position_ids, self.config["qk_rope_head_dim"], self.rope, dtype)
+        return _rotary(position_ids, self.config["latent_projection"].rotary_dim, self.rope, dtype)
 
     def run_layer(self, layer, x, context, mask, recurrent_mask, cache):
         # The released KDA path processes physical token rows, including padding.

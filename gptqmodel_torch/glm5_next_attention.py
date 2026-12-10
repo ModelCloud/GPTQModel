@@ -72,7 +72,7 @@ class _Glm5KPool(nn.Module):
         hidden = config["hidden_size"]
         self.index_kpool_compress_ape = nn.Parameter(torch.zeros(self.group, self.width))
         self.index_kpool_compress_gate = nn.Parameter(torch.empty(self.width, hidden))
-        self.wq_b = nn.Linear(config["q_lora_rank"], self.heads * self.width, bias=False)
+        self.wq_b = nn.Linear(config["latent_projection"].query_rank, self.heads * self.width, bias=False)
         self.wk = nn.Linear(hidden, self.width, bias=False)
         self.k_norm = nn.LayerNorm(self.width, eps=1e-6)
         self.weights_proj = nn.Linear(hidden, self.heads, bias=False)

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translate checkpoint geometry at standalone decoder boundaries."""
 
+from .config_group import expand_groups
 from .deepseek_v41.candidate_config import CandidateSelectionConfig
 from .deepseek_v41.dspark_config import DSparkConfig
 from .deepseek_v41.engram_config import EngramConfig
@@ -9,6 +10,7 @@ from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetCo
 from .gemma3n_altup_config import AltUpConfig
 from .gemma_ple_config import GemmaPleConfig
 from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
+from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
 from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
@@ -133,6 +135,8 @@ def _model_counts(result, family, section, parent, source, checkpoint):
 def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, section_name=None, parent=None):
     result = config.copy()
     family = family or config.get("model_type")
+    if "latent_projection" in result and family in LATENT_PROJECTION_FAMILIES:
+        expand_groups(result, {"latent_projection": LatentProjectionConfig})
     if family in QWEN4_TEXT_FAMILIES or family in QWEN4_TEXT_TYPES and "text_config" not in config:
         result = checkpoint_qwen4_ple(config, source=source) if checkpoint else normalize_qwen4_ple(config)
         text_family = QWEN4_TEXT_TYPES.get(family, family)

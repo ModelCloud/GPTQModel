@@ -61,10 +61,10 @@ class _LongcatMoE(nn.Module):
 class _LongcatAttention(_LatentAttention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        if config["mla_scale_q_lora"] and config["q_lora_rank"] is not None:
-            self.query_lora_scale = (config["hidden_size"] / config["q_lora_rank"]) ** 0.5
+        if config["mla_scale_q_lora"] and config["latent_projection"].query_rank is not None:
+            self.query_lora_scale = (config["hidden_size"] / config["latent_projection"].query_rank) ** 0.5
         if config["mla_scale_kv_lora"]:
-            self.kv_lora_scale = (config["hidden_size"] / config["kv_lora_rank"]) ** 0.5
+            self.kv_lora_scale = (config["hidden_size"] / config["latent_projection"].key_value_rank) ** 0.5
 
 
 class _LongcatLayer(nn.Module):

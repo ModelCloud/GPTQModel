@@ -44,6 +44,7 @@ from typing import Any, Optional, Sequence, Tuple
 import torch
 
 from gptqmodel_torch.deltanet_config import DeltaNetConfig
+from gptqmodel_torch.mla_config import LatentProjectionConfig
 
 
 _DTYPE_ITEMSIZE = {
@@ -647,6 +648,9 @@ def _inferred_layer_type(source: Any, layer_cfg: Any) -> str:
 
 
 def _mla_dims(source: Any, layer_cfg: Any) -> Optional[int]:
+    projection = _safe_get(layer_cfg, "latent_projection")
+    if isinstance(projection, LatentProjectionConfig):
+        return projection.key_value_rank + projection.rotary_dim
     latent = _safe_get(layer_cfg, "kv_lora_rank", _safe_get(source, "kv_lora_rank"))
     if not latent:
         return None

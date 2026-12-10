@@ -6,30 +6,9 @@ from copy import copy, deepcopy
 from functools import wraps
 from typing import ClassVar
 
+from gptqmodel_torch.config_group import expand_groups
+
 from .configuration import ModelingConfig
-
-
-def _expand_groups(options, groups):
-    """Expand only the supplied members so family-specific defaults still apply."""
-    for name, group in groups.items():
-        if name not in options:
-            continue
-        nested = options.pop(name)
-        if isinstance(nested, group):
-            values = nested.constructor_options()
-        elif isinstance(nested, dict):
-            by_member = {member: wire for wire, member in group.wire_fields.items()}
-            unknown = nested.keys() - by_member.keys()
-            if unknown:
-                raise TypeError(f"Unknown {name} members: {sorted(unknown)}")
-            values = {by_member[member]: value for member, value in nested.items()}
-        else:
-            raise TypeError(f"{name} must be a dict or {group.__name__}")
-        for wire, value in values.items():
-            if wire in options and options[wire] != value:
-                raise ValueError(f"Conflicting {wire} and {name}.{group.wire_fields[wire]}")
-            options[wire] = value
-    return options
 
 
 class _GroupAttribute:
@@ -53,7 +32,7 @@ class _GroupAttribute:
         updated = copy(obj)
         state = vars(updated)
         state.update(state.pop(self.name).to_checkpoint())
-        values = _expand_groups({self.name: value}, {self.name: self.group})
+        values = expand_groups({self.name: value}, {self.name: self.group})
         for wire, member in values.items():
             setattr(updated, wire, member)
         group = self.group.from_config(state, self.name)
@@ -116,7 +95,7 @@ class GroupedConfigMixin:
 
         @wraps(init)
         def init_with_groups(self, *args, **options):
-            init(self, *args, **_expand_groups(options, cls.config_groups))
+            init(self, *args, **expand_groups(options, cls.config_groups))
             state = vars(self)
             for name, group in cls.config_groups.items():
                 if name in state:
@@ -138,7 +117,7 @@ class GroupedConfigMixin:
     def per_layer_config(self, overrides):
         if overrides is not None:
             overrides = {
-                layer: _expand_groups(fields.copy(), self.config_groups)
+                layer: expand_groups(fields.copy(), self.config_groups)
                 for layer, fields in overrides.items()
             }
         ModelingConfig.per_layer_config.fset(self, overrides)
@@ -146,7 +125,7 @@ class GroupedConfigMixin:
     @classmethod
     def checkpoint_options(cls, options):
         """Expand supplied group members for checkpoint preset and loader overrides."""
-        return _expand_groups(options.copy(), cls.config_groups)
+        return expand_groups(options.copy(), cls.config_groups)
 
     @classmethod
     def from_dict(cls, config_dict, **kwargs):

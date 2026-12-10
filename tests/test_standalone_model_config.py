@@ -322,3 +322,20 @@ def test_llama_and_phi3_longrope_tables_cross_context_per_request():
     phases = torch.tensor([[7., 0.07], [4., 0.02]]).repeat(1, 2)[:, None, None, :]
     torch.testing.assert_close(cos, phases.cos() * 1.25)
     torch.testing.assert_close(sin, phases.sin() * 1.25)
+
+
+@pytest.mark.parametrize("query_rank", [None, 32])
+def test_latent_projection_normalizes_direct_and_low_rank_queries(query_rank):
+    from gptqmodel_torch.deepseek_config import deepseek_config
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    source = {"model_type": "deepseek_v3", "layers_hidden": 4, "latent_projection": {"query_rank": query_rank, "value_dim": 96}}
+    settings = deepseek_config(model_dimensions(source), "deepseek_v3")
+    projection = settings["latent_projection"]
+    assert (projection.query_rank, projection.value_dim, projection.rotary_dim) == (query_rank, 96, 64)
+    assert projection.wire_fields.keys().isdisjoint(settings)
+    wire = checkpoint_dimensions(settings)
+    assert wire["q_lora_rank"] == query_rank and wire["v_head_dim"] == 96
+    assert "latent_projection" not in wire
+    with pytest.raises(ValueError, match="Conflicting"):
+        model_dimensions({**source, "v_head_dim": 32})
