@@ -2272,7 +2272,7 @@
     "default": {
       "layers": {
         "transformer.h": [
-        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["attn.qkv", "mlp.fc_in"], "boundary": "attn", "feature": "attn.qkv", "search": ["attn.qkv"], "span_roots": true, "status": "ok"}]}
+        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["attn.qkv", "mlp.up"], "boundary": "attn", "feature": "attn.qkv", "search": ["attn.qkv"], "span_roots": true, "status": "ok"}]}
         ]
       }
     }
