@@ -10,6 +10,7 @@ from torch import nn
 from .gemma4 import StandaloneGemma4Text
 from .gemma4_media import AudioTowerLayers, Gemma4ClippableLinear, VisionTowerLayers
 from .gemma4_unified import StandaloneGemma4Unified, _Projection
+from .gemma4_window_config import AudioWindowConfig
 
 
 class _VisionTower(VisionTowerLayers, nn.Module):
@@ -73,9 +74,7 @@ class _AudioTower(AudioTowerLayers, nn.Module):
                 "subsampling_conv_channels": (128, 32),
                 "conv_kernel_size": 5,
                 "residual_weight": 0.5,
-                "attention_chunk_size": 12,
-                "attention_context_left": 13,
-                "attention_context_right": 0,
+                "attention_window": AudioWindowConfig(),
                 "attention_logit_cap": 50.0,
                 "attention_invalid_logits_value": -1e9,
                 "use_clipped_linears": True,

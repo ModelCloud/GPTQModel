@@ -70,8 +70,9 @@ class Gemma4AudioRelPositionalEncoding(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.left = config.attention_context_left - 1
-        self.right = config.attention_context_right
+        window = config.attention_window
+        self.left = window.context_left - 1
+        self.right = window.context_right
         self.register_buffer("inv_timescales", self.timescales(), persistent=False)
 
     def timescales(self, device=None):
@@ -91,9 +92,10 @@ class Gemma4AudioAttention(nn.Module):
         self.heads = config.attention_heads
         size = config.hidden_size
         self.head_dim = size // self.heads
-        self.chunk = config.attention_chunk_size
-        self.left = config.attention_context_left - 1
-        self.right = config.attention_context_right
+        window = config.attention_window
+        self.chunk = window.chunk_size
+        self.left = window.context_left - 1
+        self.right = window.context_right
         self.cap = config.attention_logit_cap
         self.invalid = config.attention_invalid_logits_value
         self.per_dim_scale = nn.Parameter(torch.zeros(self.head_dim))
@@ -196,9 +198,10 @@ class AudioTowerLayers:
     def encode_audio(self, input_features, attention_mask=None, **kwargs):
         x, mask = self.subsample_conv_projection(input_features, attention_mask)
         batch, time, _ = x.shape
-        chunk = self.config.attention_chunk_size
-        left = self.config.attention_context_left - 1
-        right = self.config.attention_context_right
+        window = self.config.attention_window
+        chunk = window.chunk_size
+        left = window.context_left - 1
+        right = window.context_right
         steps = torch.arange(math.ceil(time / chunk) * chunk, device=x.device).reshape(-1, chunk)
         keys = steps[:, :1] + torch.arange(-left, chunk + right, device=x.device)
         distance = steps[:, :, None] - keys[:, None, :]

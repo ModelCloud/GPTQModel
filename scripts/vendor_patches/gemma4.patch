@@ -1,6 +1,6 @@
 --- a/gemma4/configuration_gemma4.py
 +++ b/gemma4/configuration_gemma4.py
-@@ -17,18 +17,22 @@
+@@ -17,18 +17,23 @@
  from typing import Any, Literal
  
  from huggingface_hub.dataclasses import strict
@@ -10,6 +10,7 @@
  from transformers.utils import auto_docstring, logging
  from transformers.utils.type_validators import interval
  
++from gptqmodel_torch.gemma4_window_config import AudioWindowConfig
 +from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
 +
 +from ...configuration import ModelingConfig
@@ -22,11 +23,20 @@
  @auto_docstring(checkpoint="google/gemma-4-e2b-it")
  @strict
 -class Gemma4AudioConfig(PreTrainedConfig):
-+class Gemma4AudioConfig(ModelingConfig):
++class Gemma4AudioConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      subsampling_conv_channels (`list[int]`, defaults to `[128, 32]`):
          Channel sizes for the convolutional layers in the Sub-sample Convolution Projection.
-@@ -86,7 +90,7 @@
+@@ -52,6 +57,8 @@
+         Dimension of the final linear projection from `hidden_size` to the model's output.
+     """
+ 
++    AudioWindowConfig = AudioWindowConfig
++    config_groups = {"attention_window": AudioWindowConfig}
+     model_type = "gemma4_audio"
+ 
+     hidden_size: int = 1024
+@@ -86,7 +93,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-e2b-it")
  @strict
@@ -35,7 +45,7 @@
      r"""
      use_bidirectional_attention (`str`, *optional*):
          Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
-@@ -119,6 +123,8 @@
+@@ -119,6 +126,8 @@
          Only used when `enable_moe_block=True`.
      """
  
@@ -44,7 +54,7 @@
      model_type = "gemma4_text"
      base_model_tp_plan = {
          "layers.*.self_attn.q_proj": "colwise",
-@@ -151,6 +157,7 @@
+@@ -151,6 +160,7 @@
      intermediate_size: int = 9216
      num_hidden_layers: int = 30
      num_attention_heads: int = 8
@@ -52,7 +62,7 @@
      num_key_value_heads: int = 4
      head_dim: int = 256
      hidden_activation: str = "gelu_pytorch_tanh"
-@@ -265,7 +272,7 @@
+@@ -265,7 +275,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-e2b-it")
  @strict
@@ -61,7 +71,7 @@
      r"""
      pooling_kernel_size (`int`, *optional*):
          Spatial pooling kernel size applied after patchification.
-@@ -317,7 +324,7 @@
+@@ -317,7 +327,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-e2b-it")
  @strict

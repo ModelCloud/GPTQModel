@@ -21,6 +21,7 @@ from transformers.configuration_utils import SubConfigSpec
 from transformers.utils import auto_docstring, logging
 from transformers.utils.type_validators import interval
 
+from gptqmodel_torch.gemma4_window_config import AudioWindowConfig
 from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
 
 from ...configuration import ModelingConfig
@@ -32,7 +33,7 @@ logger = logging.get_logger(__name__)
 
 @auto_docstring(checkpoint="google/gemma-4-e2b-it")
 @strict
-class Gemma4AudioConfig(ModelingConfig):
+class Gemma4AudioConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     subsampling_conv_channels (`list[int]`, defaults to `[128, 32]`):
         Channel sizes for the convolutional layers in the Sub-sample Convolution Projection.
@@ -56,6 +57,8 @@ class Gemma4AudioConfig(ModelingConfig):
         Dimension of the final linear projection from `hidden_size` to the model's output.
     """
 
+    AudioWindowConfig = AudioWindowConfig
+    config_groups = {"attention_window": AudioWindowConfig}
     model_type = "gemma4_audio"
 
     hidden_size: int = 1024

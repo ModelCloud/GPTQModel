@@ -325,3 +325,18 @@ def test_text_dispatch_remaps_generated_media_token(tmp_path, regular):
     torch.testing.assert_close(observed[-1], expected, rtol=4e-5, atol=1e-5)
     torch.testing.assert_close(next_logits(media, model), expected)
     assert [token for _, token, _ in events] == [config.image_token_id, expected.argmax(-1).item()]
+
+
+def test_audio_window_checkpoint_round_trip(tmp_path):
+    from gptqmodel.models.ports.native.gemma4.configuration_gemma4 import Gemma4AudioConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    window = Gemma4AudioConfig.AudioWindowConfig(chunk_size=6, context_left=4, context_right=2)
+    typed = Gemma4AudioConfig(attention_window=window)
+    typed.save_pretrained(tmp_path)
+    assert Gemma4AudioConfig.from_pretrained(tmp_path).attention_window == window
+    for audio in (window.to_checkpoint(), {"attention_window": window}):
+        source = {"model_type": "gemma4", "audio_config": audio}
+        normalized = model_dimensions(source)
+        assert normalized["audio_config"]["attention_window"] == window
+        assert checkpoint_dimensions(normalized, source=source)["audio_config"] == window.to_checkpoint()
