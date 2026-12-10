@@ -17,6 +17,23 @@ _MODELS = {"qwen2_vl", "qwen2_5_vl", "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwe
 _IMAGE_MARKER = "<|image_pad|>"
 
 
+def _load_qwen_marker_tokenizer(directory, marker, token_id):
+    asset = source_file(directory, "tokenizer.json")
+    if asset.is_file():
+        tokenizer = load_tokenizer(asset)
+        if tokenizer.encode(marker, add_special_tokens=False) == [token_id]:
+            return tokenizer
+    # Original Qwen2-VL exports declare media tokens in a separate tokenizer config.
+    tokenizer = load_tokenizer(
+        source_file(directory, "vocab.json"), asset_format="qwen_bpe",
+        merges_file=source_file(directory, "merges.txt"),
+        tokenizer_config_file=source_file(directory, "tokenizer_config.json"),
+    )
+    if tokenizer.encode(marker, add_special_tokens=False) != [token_id]:
+        raise ValueError(f"Qwen-VL tokenizer and checkpoint disagree on {marker}")
+    return tokenizer
+
+
 class QwenVLImageProcessor:
     """Process Pillow images or uint8 RGB CHW tensors into standalone Qwen-VL inputs."""
 
@@ -30,15 +47,7 @@ class QwenVLImageProcessor:
         if image is None:
             image = checkpoint_config(directory, "preprocessor_config.json")
         image_token_id = model["image_token_id"]
-        asset = source_file(directory, "tokenizer.json")
-        tokenizer = load_tokenizer(asset) if asset.is_file() else None
-        if tokenizer is None or tokenizer.encode(_IMAGE_MARKER, add_special_tokens=False) != [image_token_id]:
-            # Original Qwen2-VL exports declare their media tokens in the separate tokenizer config.
-            tokenizer = load_tokenizer(
-                source_file(directory, "vocab.json"), asset_format="qwen_bpe",
-                merges_file=source_file(directory, "merges.txt"),
-                tokenizer_config_file=source_file(directory, "tokenizer_config.json"),
-            )
+        tokenizer = _load_qwen_marker_tokenizer(directory, _IMAGE_MARKER, image_token_id)
         return cls(tokenizer, image_token_id, model["vision_config"], image)
 
     def __init__(self, tokenizer, image_token_id, vision_config, image_config):
