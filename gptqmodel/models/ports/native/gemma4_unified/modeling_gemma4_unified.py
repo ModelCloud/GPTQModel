@@ -24,9 +24,9 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
-from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import NativePreTrainedModel
+from ..dense_mlp import ActivatedGatedMLP
 from ..gemma3.modeling_gemma3 import (
     Gemma3RotaryEmbedding,
     Gemma3TextScaledWordEmbedding,
@@ -117,16 +117,9 @@ class Gemma4UnifiedTextAttention(nn.Module):
         return self.o_proj(out.flatten(2)), weights
 
 
-class Gemma4UnifiedTextMLP(nn.Module):
+class Gemma4UnifiedTextMLP(ActivatedGatedMLP):
     def __init__(self, config, width):
-        super().__init__()
-        self.gate_proj = nn.Linear(config.hidden_size, width, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, width, bias=False)
-        self.down_proj = nn.Linear(width, config.hidden_size, bias=False)
-        self.act_fn = ACT2FN[config.hidden_activation]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        super().__init__(config.hidden_size, width, config.hidden_activation, bias=False)
 
 
 class Gemma4UnifiedTextDecoderLayer(GradientCheckpointingLayer):
