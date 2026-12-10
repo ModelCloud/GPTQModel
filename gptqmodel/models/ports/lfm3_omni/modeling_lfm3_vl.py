@@ -42,7 +42,8 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from transformers.vision_utils import get_max_seqlen, get_vision_attention_seqlens, get_vision_position_ids
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
-from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
+from gptqmodel_torch.nn import apply_vision_midpoint_rotary as apply_rotary_pos_emb_vision
+from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
 from .configuration_lfm3_vl import Lfm3VlVisionConfig
 
@@ -127,20 +128,6 @@ class Lfm3VlVisionRotaryEmbedding(nn.Module):
         freq_h, freq_w = freq[:, 0], freq[:, 1]
         freq_hw = torch.cat([freq_h, freq_w], dim=-1)
         return torch.cat([freq_hw, freq_hw], dim=-1)
-
-
-def apply_rotary_pos_emb_vision(
-    q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor]:
-    orig_q_dtype = q.dtype
-    orig_k_dtype = k.dtype
-    q, k = q.float(), k.float()
-    cos, sin = cos.unsqueeze(-2).float(), sin.unsqueeze(-2).float()
-    q_embed = (q * cos) + (rotate_half(q) * sin)
-    k_embed = (k * cos) + (rotate_half(k) * sin)
-    q_embed = q_embed.to(orig_q_dtype)
-    k_embed = k_embed.to(orig_k_dtype)
-    return q_embed, k_embed
 
 
 def eager_attention_forward(
