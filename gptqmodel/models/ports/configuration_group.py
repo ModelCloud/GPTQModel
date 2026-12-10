@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Expose model-owned feature groups while retaining each family's checkpoint schema."""
 
+from copy import copy
 from dataclasses import replace
 from functools import wraps
 from typing import ClassVar
+
+from .configuration import ModelingConfig
 
 
 def _expand_groups(options, groups):
@@ -28,6 +31,32 @@ def _expand_groups(options, groups):
                 raise ValueError(f"Conflicting {wire} and {name}.{group.wire_fields[wire]}")
             options[wire] = value
     return options
+
+
+class _GroupAttribute:
+    def __init__(self, name, group):
+        self.name, self.group = name, group
+
+    def __get__(self, obj, owner):
+        if obj is None:
+            return self
+        state = vars(obj)
+        if self.name not in state:
+            raise AttributeError(self.name)
+        if (spec := state.get("_heterogeneity_spec")) is not None:
+            for key in self.group.wire_fields.keys() & spec.per_layer_attributes:
+                # Preserve the framework's error for an ambiguous global field.
+                getattr(obj, key)
+        return state[self.name]
+
+    def __set__(self, obj, value):
+        # Route replacements through the existing member validators atomically.
+        updated = copy(obj)
+        for wire, member in _expand_groups({self.name: value}, {self.name: self.group}).items():
+            setattr(updated, wire, member)
+        vars(obj)[self.name] = vars(updated)[self.name]
+        if "_omitted_group_fields" in vars(updated):
+            vars(obj)["_omitted_group_fields"] = vars(updated)["_omitted_group_fields"]
 
 
 class _WireField:
@@ -69,6 +98,7 @@ class GroupedConfigMixin:
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         for name, group in cls.config_groups.items():
+            setattr(cls, name, _GroupAttribute(name, group))
             for wire, member in group.wire_fields.items():
                 default = getattr(cls, wire, _MISSING)
                 setattr(cls, wire, _WireField(name, wire, member, default))
@@ -91,6 +121,15 @@ class GroupedConfigMixin:
                 state[name] = value
 
         cls.__init__ = init_with_groups
+
+    @ModelingConfig.per_layer_config.setter
+    def per_layer_config(self, overrides):
+        if overrides is not None:
+            overrides = {
+                layer: _expand_groups(fields.copy(), self.config_groups)
+                for layer, fields in overrides.items()
+            }
+        ModelingConfig.per_layer_config.fset(self, overrides)
 
     @classmethod
     def from_dict(cls, config_dict, **kwargs):
