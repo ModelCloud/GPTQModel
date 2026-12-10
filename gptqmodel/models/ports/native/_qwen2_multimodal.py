@@ -21,6 +21,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.nn import select_multimodal_rotary
 from gptqmodel_torch.qwen3_vl_ops import merge_deepstack
 
+from .configuration_video_timing import normalize_video_timing
 from .qwen2.modeling_qwen2 import (
     Qwen2Attention,
     Qwen2DecoderLayer,
@@ -153,6 +154,7 @@ class CompositeModel(Qwen2PreTrainedModel):
     _can_record_outputs = None
 
     def __init__(self, config):
+        normalize_video_timing(config.vision_config)
         super().__init__(config)
         self.visual = self.vision_class._from_config(config.vision_config)
         self.language_model = self.text_class._from_config(config.text_config)
