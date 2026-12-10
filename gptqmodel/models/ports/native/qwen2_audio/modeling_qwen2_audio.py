@@ -122,6 +122,7 @@ class Qwen2AudioModel(Qwen2AudioPreTrainedModel):
         if inputs_embeds is None:
             inputs_embeds = self.get_input_embeddings()(input_ids)
             if input_features is not None and input_ids.size(1) != 1:
+                input_features = input_features.to(dtype=self.audio_tower.conv1.weight.dtype)
                 lengths, pooled = self.audio_tower._get_feat_extract_output_lengths(feature_attention_mask.sum(-1))
                 encoded_size = (input_features.size(-1) + 1) // 2
                 valid = torch.arange(encoded_size, device=input_features.device)[None] < lengths[:, None]

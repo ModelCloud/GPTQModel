@@ -13,6 +13,7 @@ quantize/save/reload smoke run.
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -321,6 +322,28 @@ def test_qwen2_audio_prepare_dataset_keeps_text_and_audio_inputs(tmp_path):
     assert "input_features" in audio_batch
     assert "feature_attention_mask" in audio_batch
     assert AUDIO_TOKEN_ID in audio_batch["input_ids"].tolist()[0]
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+@torch.inference_mode()
+def test_qwen2_audio_feature_dtype_boundary(tmp_path, device, dtype):
+    _build_tiny_fixture(tmp_path)
+    processor = Qwen2AudioProcessor.from_pretrained(tmp_path)
+    inputs = processor(text=f"tok5 {AUDIO_TOKEN} tok10", audio=[_synthetic_audio()],
+                       sampling_rate=16000, return_tensors="pt").to(device)
+    assert inputs["input_features"].dtype == torch.float32
+    options = {"backend": BACKEND.TORCH, "device": device, "dtype": dtype, "attn_implementation": "eager"}
+    reference_model = GPTQModel.load(str(tmp_path), **options).model.eval()
+    reference_inputs = dict(inputs, input_features=inputs["input_features"].to(dtype))
+    expected = reference_model(**reference_inputs, use_cache=False).logits
+    model = GPTQModel.load(str(tmp_path), **options).model.eval()
+    result = model(**inputs, use_cache=False).logits
+    assert result.dtype == model.model.audio_tower.conv1.weight.dtype == dtype
+    torch.testing.assert_close(result, expected, atol=0, rtol=0)
 
 
 def test_tiny_qwen2_audio_gptq_quantization_smoke(tmp_path):
