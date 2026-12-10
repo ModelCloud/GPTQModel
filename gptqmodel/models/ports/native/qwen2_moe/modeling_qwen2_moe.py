@@ -88,6 +88,11 @@ class Qwen2MoeExperts(GatedExpertsForward, nn.Module):
         self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
 
 class Qwen2MoeTopKRouter(nn.Module):
     def __init__(self, config):
@@ -97,11 +102,6 @@ class Qwen2MoeTopKRouter(nn.Module):
         self.norm_topk_prob = config.norm_topk_prob
         self.hidden_dim = config.hidden_size
         self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim))
-
-    @property
-    def down_proj(self):
-        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
-        return self.down
 
     def forward(self, hidden_states):
         logits = nn.functional.linear(hidden_states.reshape(-1, self.hidden_dim), self.weight)
