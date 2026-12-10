@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint normalization for HunyuanOCR."""
 
+from .hunyuan_patch_grid import PatchGridConfig
 from .model_config import _positive_float, _positive_int
 
 
@@ -50,8 +51,8 @@ def hunyuan_ocr_vision_config(config, text_width):
         raise ValueError("Expected a HunyuanOCR vision configuration")
     vision = {
         "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27,
-        "attention_heads": 16, "channels": 3, "patch_size": 16, "max_image_size": 2048,
-        "max_vit_seq_len": 65536, "spatial_merge_size": 2, "interpolate_mode": "bilinear", "hidden_act": "gelu",
+        "attention_heads": 16, "channels": 3,
+        "max_vit_seq_len": 65536, "interpolate_mode": "bilinear", "hidden_act": "gelu",
         "layer_norm_eps": config.get("rms_norm_eps", 1e-5), **config,
     }
     if vision.get("cat_extra_token", 1) != 1:
@@ -60,17 +61,21 @@ def hunyuan_ocr_vision_config(config, text_width):
 
 
 def validate_patch_vision_config(vision, text_width, family):
+    PatchGridConfig.translate(vision, "patch_grid", checkpoint=False)
+    grid = vision["patch_grid"]
     for key in (
         "hidden_size", "intermediate_size", "layers_hidden", "attention_heads", "channels",
-        "patch_size", "max_image_size", "spatial_merge_size",
     ):
         _positive_int(vision[key], f"vision_config.{key}")
-    vision.setdefault("max_vit_seq_len", (vision["max_image_size"] // vision["patch_size"]) ** 2)
+    _positive_int(grid.patch_edge, "vision_config.patch_size")
+    _positive_int(grid.merge_edge, "vision_config.spatial_merge_size")
+    _positive_int(grid.max_image_edge, "vision_config.max_image_size")
+    vision.setdefault("max_vit_seq_len", grid.patches_per_edge ** 2)
     _positive_int(vision["max_vit_seq_len"], "vision_config.max_vit_seq_len")
     _positive_float(vision["layer_norm_eps"], "vision_config.layer_norm_eps")
     if (
-        vision["max_image_size"] % vision["patch_size"] or vision["hidden_size"] % vision["attention_heads"]
-        or vision.get("temporal_patch_size", 1) != 1
+        grid.max_image_edge % grid.patch_edge or vision["hidden_size"] % vision["attention_heads"]
+        or grid.frames_per_patch != 1
         or vision.get("add_patchemb_bias", True) is not True
         or vision["interpolate_mode"] not in ("bilinear", "bicubic")
         or vision.get("text_hidden_size", text_width) != text_width

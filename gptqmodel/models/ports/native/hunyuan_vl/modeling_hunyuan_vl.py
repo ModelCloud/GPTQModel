@@ -85,7 +85,7 @@ class HunYuanVLVisionPatchEmbed(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        p = config.patch_size
+        p = config.patch_grid.patch_edge
         self.patch_embedding = nn.Conv2d(config.channels, config.hidden_size, p, stride=p)
         self.position_embedding = nn.Embedding(config.max_vit_seq_len + 1, config.hidden_size)
 
@@ -162,7 +162,7 @@ class HunYuanVLVisionPatchMerger(nn.Module):
         super().__init__()
         d = config.hidden_size
         out = config.text_hidden_size
-        merge = config.spatial_merge_size
+        merge = config.patch_grid.merge_edge
         self.proj_conv = nn.Conv2d(d, 2 * d, merge, stride=merge)
         self.proj_act = ACT2FN["silu"]
         self.proj_out = nn.Conv2d(2 * d, 4 * d, 1)
@@ -227,7 +227,7 @@ class HunYuanVLModel(CompositeModel, HunYuanVLPreTrainedModel):
 
     def _features(self, pixels, grid, **kwargs):
         output = self.vision_tower(pixels, grid, return_dict=True)
-        merge = self.config.vision_config.spatial_merge_size
+        merge = self.config.vision_config.patch_grid.merge_edge
         t, h, w = grid.unbind(-1)
         sizes = t * ((h // merge) * (w // merge + 1) + 2)
         output.pooler_output = output.pooler_output[0].split(sizes.tolist())
@@ -245,7 +245,7 @@ class HunYuanVLModel(CompositeModel, HunYuanVLPreTrainedModel):
     ):
         positions = torch.arange(input_ids.size(1), device=input_ids.device).expand(4, *input_ids.shape).clone()
         grids = enumerate([] if image_grid_thw is None else image_grid_thw.tolist())
-        merge = self.config.vision_config.spatial_merge_size
+        merge = self.config.vision_config.patch_grid.merge_edge
         for batch, types in enumerate(mm_token_type_ids):
             indices = types.bool().nonzero().flatten()
             while indices.numel():

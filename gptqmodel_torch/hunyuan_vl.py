@@ -66,9 +66,9 @@ class _OcrVisionLayer(_VisionLayer):
 class _HunyuanPatchEmbeddings(nn.Module):
     def __init__(self, config, *, position_offset=0.0):
         super().__init__()
-        self.patch = config["patch_size"]
+        self.patch = config["patch_grid"].patch_edge
         self.channels = config["channels"]
-        self.side = config["max_image_size"] // self.patch
+        self.side = config["patch_grid"].patches_per_edge
         self.interpolation = config["interpolate_mode"]
         self.position_offset = position_offset
         width = config["hidden_size"]
@@ -92,7 +92,7 @@ class _HunyuanPatchEmbeddings(nn.Module):
 class _OcrPatchMerger(nn.Module):
     def __init__(self, config, text_width):
         super().__init__()
-        width, merge, epsilon = config["hidden_size"], config["spatial_merge_size"], config["layer_norm_eps"]
+        width, merge, epsilon = config["hidden_size"], config["patch_grid"].merge_edge, config["layer_norm_eps"]
         self.before_rms = _RMSNorm(width, epsilon)
         self.proj_conv = nn.Conv2d(width, 2 * width, merge, stride=merge)
         self.proj_out = nn.Conv2d(2 * width, 4 * width, 1)
@@ -124,9 +124,9 @@ class _HunyuanPatchVision(nn.Module):
         self.embeddings = _HunyuanPatchEmbeddings(config, position_offset=self.position_offset)
         self.layers = nn.ModuleList(_OcrVisionLayer(config) for _ in range(config["layers_hidden"]))
         self.patch_merger = self.merger_class(config, text_width)
-        self.merge = config["spatial_merge_size"]
+        self.merge = config["patch_grid"].merge_edge
         self.max_patches = config["max_vit_seq_len"]
-        self.patch_width = config["channels"] * config["patch_size"] ** 2
+        self.patch_width = config["channels"] * config["patch_grid"].patch_edge ** 2
 
     def image_grids(self, pixels, patch_grids):
         if not isinstance(pixels, torch.Tensor) or pixels.ndim != 2 or pixels.size(1) != self.patch_width:

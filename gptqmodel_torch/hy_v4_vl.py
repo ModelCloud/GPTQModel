@@ -37,7 +37,7 @@ def _vision_config(config, text_width):
         raise ValueError("Expected an HY-V4 Vision configuration")
     settings = {
         "hidden_size": 1536, "intermediate_size": 6144, "layers_hidden": 40, "attention_heads": 16,
-        "channels": 3, "patch_size": 16, "max_image_size": 2048, "spatial_merge_size": 2,
+        "channels": 3,
         "interpolate_mode": "bilinear", "hidden_act": "gelu",
         "layer_norm_eps": config.get("rms_norm_eps", 1e-5), **config,
     }
@@ -66,7 +66,7 @@ class _HYV4Text(_MultimodalPositions, StandaloneHYV4):
 class _HYV4PatchMerger(nn.Module):
     def __init__(self, config, text_width):
         super().__init__()
-        width, merge = config["hidden_size"], config["spatial_merge_size"]
+        width, merge = config["hidden_size"], config["patch_grid"].merge_edge
         inner = width * merge**2
         self.before_rms = _RMSNorm(width, config["layer_norm_eps"])
         self.proj_conv = nn.Conv2d(width, inner, merge, stride=merge)
