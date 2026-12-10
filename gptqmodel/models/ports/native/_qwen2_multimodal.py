@@ -91,6 +91,7 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
         super().__init__(config)
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(self.layer_class(config, layer) for layer in range(config.num_hidden_layers))
+        self.has_sliding_layers = any(layer.self_attn.layer_type == "sliding_attention" for layer in self.layers)
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)
         self.gradient_checkpointing = False
@@ -126,7 +127,7 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
         else:
             args = (self.config, x, attention_mask, cache, text_positions)
             masks = {"full_attention": create_causal_mask(*args)}
-            if "sliding_attention" in getattr(self.config, "layer_types", ()):
+            if self.has_sliding_layers:
                 masks["sliding_attention"] = create_sliding_window_causal_mask(*args)
         deepstack = kwargs.pop("deepstack_visual_embeds", None)
         visual_positions = kwargs.pop("visual_pos_masks", None)
