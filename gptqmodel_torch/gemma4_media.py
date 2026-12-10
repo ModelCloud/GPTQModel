@@ -70,6 +70,7 @@ class Gemma4AudioRelPositionalEncoding(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.hidden_size = config.hidden_size
+        window = config.attention_window
         self.left = window.context_left - 1
         self.right = window.context_right
         self.register_buffer("inv_timescales", self.timescales(), persistent=False)
