@@ -11,21 +11,7 @@ from .checkpoint_metadata import checkpoint_config, source_file
 from .clip_image import _RESAMPLE_MODES, _normalize_rgb, _resize_rgb, _rgb_normalization, _rgb_tensor
 from .llava_onevision15 import _media_token_ids, _vision_settings
 from .model_config import _positive_int
-
-
-def _resolution(height, width, block, min_pixels, max_pixels):
-    if max(height, width) > 200 * min(height, width):
-        raise ValueError("OneVision expects a spatial aspect ratio of at most 200")
-    dims = height, width
-    aligned = tuple(round(dim / block) * block for dim in dims)
-    area = math.prod(aligned)
-    if area < min_pixels:
-        scale = math.sqrt(min_pixels / (height * width))
-        return tuple(math.ceil(dim * scale / block) * block for dim in dims)
-    if area > max_pixels:
-        scale = math.sqrt(max_pixels / (height * width))
-        return tuple(max(1, math.floor(dim * scale / block)) * block for dim in dims)
-    return aligned
+from .vision_patches import aligned_image_size, frame_patch_rows
 
 
 class _FramePatches:
@@ -55,16 +41,11 @@ class _FramePatches:
     def __call__(self, frames):
         height, width = frames.shape[-2:]
         block = self.patch * self.merge
-        target = _resolution(height, width, block, self.min_pixels, self.max_pixels) if self.resize else (height, width)
+        target = aligned_image_size(height, width, block, self.min_pixels, self.max_pixels) if self.resize else (height, width)
         if any(dim % block for dim in target):
             raise ValueError("OneVision frames must contain complete spatial merge blocks")
         frames = _normalize_rgb(_resize_rgb(frames, target, self.mode), *self.normalization).float()
-        rows, columns = (dim // self.patch for dim in target)
-        # Visit merge blocks in raster order and each block's patches in raster order.
-        tiles = frames.unfold(2, self.patch, self.patch).unfold(3, self.patch, self.patch)
-        tiles = tiles.unflatten(2, (-1, self.merge)).unflatten(4, (-1, self.merge))
-        patches = tiles.permute(0, 2, 4, 3, 5, 1, 6, 7).reshape(-1, 3 * self.patch**2)
-        return patches, (frames.size(0), rows, columns)
+        return frame_patch_rows(frames, self.patch, self.merge)
 
 
 class OneVision15Processor:
