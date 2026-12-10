@@ -22,6 +22,7 @@ from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.config_group import FlatConfigGroup
+from gptqmodel_torch.qwen_vision_window import VisionWindowConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
@@ -32,7 +33,7 @@ from ..decoder_geometry import InferredHeadDim
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniVisionEncoderConfig(AxialVisionConfig, ModelingConfig):
+class Qwen2_5OmniVisionEncoderConfig(GroupedConfigMixin, AxialVisionConfig, ModelingConfig):
     r"""
     window_size (`int`, *optional*, defaults to 11):
         Size of windows.
@@ -56,6 +57,8 @@ class Qwen2_5OmniVisionEncoderConfig(AxialVisionConfig, ModelingConfig):
     >>> configuration = model.config
     ```"""
 
+    VisionWindowConfig = VisionWindowConfig
+    config_groups = {"attention_window": VisionWindowConfig}
     model_type = "qwen2_5_omni_vision_encoder"
     base_config_key = "vision_config"
     default_rope_type = "axial"
@@ -70,9 +73,9 @@ class Qwen2_5OmniVisionEncoderConfig(AxialVisionConfig, ModelingConfig):
     patch_size: int | list[int] | tuple[int, int] = 14
     spatial_merge_size: int = 2
     temporal_patch_size: int | list[int] | tuple[int, int] = 2
-    window_size: int = 112
+    window_size: int = VisionWindowConfig.pixels
     out_hidden_size: int = 3584
-    fullatt_block_indexes: list[int] | tuple[int, ...] = (7, 15, 23, 31)
+    fullatt_block_indexes: list[int] | tuple[int, ...] = VisionWindowConfig.full_attention_layers
     initializer_range: float = 0.02
     rope_parameters: dict | None = None
 

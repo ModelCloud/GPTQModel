@@ -320,7 +320,7 @@
   "status": "verbatim"
  },
  "exaone4_5/configuration_exaone4_5.py": {
-  "sha256": "18db468c75e331abdc06c52aeb209023a2c9b06bbee5d18b2439be232b10a4ca",
+  "sha256": "0a2fee0606c87f8922122752f5972e7caa7e66f9b24d34d20b09effa8c9f1180",
   "status": "patched"
  },
  "exaone4_5/processing_exaone4_5.py": {
@@ -1348,7 +1348,7 @@
   "status": "verbatim"
  },
  "qwen2_5_omni/configuration_qwen2_5_omni.py": {
-  "sha256": "d7472b7d9a9343accb19e5c67fe51f66912b3ef09a44f6c8640110a112bbedf4",
+  "sha256": "e521572190914730b96169acb2d8ba4f2a95cd8b8a298e5da0cfe4810bb59ed7",
   "status": "patched"
  },
  "qwen2_5_omni/processing_qwen2_5_omni.py": {
@@ -1360,7 +1360,7 @@
   "status": "verbatim"
  },
  "qwen2_5_vl/configuration_qwen2_5_vl.py": {
-  "sha256": "0417bf94ac440265105ce62b1797b3449e6cf293616902df65a70bd9f7b2a6b0",
+  "sha256": "89d61105528515b4ff40a2dab4d8b542f7b7f6742ebcdbad53274c7de1cac799",
   "status": "patched"
  },
  "qwen2_5_vl/processing_qwen2_5_vl.py": {

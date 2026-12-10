@@ -18,7 +18,10 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig, SubConfigSpec
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.qwen_vision_window import VisionWindowConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..auto import (
     AutoConfig,
     SubConfigSpec,  # package-local registry
@@ -28,7 +31,7 @@ from ..configuration_vision_geometry import AxialVisionConfig
 
 @auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.5-33B")
 @strict
-class Exaone4_5_VisionConfig(AxialVisionConfig, ModelingConfig):
+class Exaone4_5_VisionConfig(GroupedConfigMixin, AxialVisionConfig, ModelingConfig):
     r"""
     window_size (`int`, *optional*, defaults to 11):
         Size of windows.
@@ -38,6 +41,8 @@ class Exaone4_5_VisionConfig(AxialVisionConfig, ModelingConfig):
         Indices of layers with full attention
     """
 
+    VisionWindowConfig = VisionWindowConfig
+    config_groups = {"attention_window": VisionWindowConfig}
     model_type = "exaone4_5_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"
@@ -52,9 +57,9 @@ class Exaone4_5_VisionConfig(AxialVisionConfig, ModelingConfig):
     patch_size: int | list[int] | tuple[int, int] = 14
     spatial_merge_size: int = 2
     temporal_patch_size: int | list[int] | tuple[int, int] = 2
-    window_size: int = 112
+    window_size: int = VisionWindowConfig.pixels
     out_hidden_size: int = 3584
-    fullatt_block_indexes: list[int] | tuple[int, ...] = (7, 15, 23, 31)
+    fullatt_block_indexes: list[int] | tuple[int, ...] = VisionWindowConfig.full_attention_layers
     initializer_range: float = 0.02
     rope_parameters: dict | None = None
     num_key_value_heads: int = 8
