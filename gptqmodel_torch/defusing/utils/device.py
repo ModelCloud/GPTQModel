@@ -74,7 +74,7 @@ def clear_memory(
     if isinstance(tensor, list):
         for i in range(len(tensor)):
             tensor[i] = None
-    tensor = None
+    del tensor
     gc.collect()
 
     # ------------------------

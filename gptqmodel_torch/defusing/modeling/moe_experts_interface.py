@@ -413,13 +413,14 @@ def _unfuse_single_projection(
         # per-expert linears back on the original device.
         try:
             setattr(module, proj_name, to_meta(param))
-            param = None
             if has_bias:
                 setattr(module, bias_name, to_meta(bias_param))
-                bias_param = None
-            if DEBUG_ON: logger.debug(f"Released memory for {proj_name} using to_meta()")
-        except Exception:
-            pass
+        except Exception as error:
+            logger.debug(f"Could not move the original {proj_name} tensors to meta before defusing: {error}")
+        else:
+            if DEBUG_ON:
+                logger.debug(f"Released memory for {proj_name} using to_meta()")
+        del param, bias_param
 
     # Create Linear shells on meta device (no memory allocation)
     linears = []

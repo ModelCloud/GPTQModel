@@ -27,4 +27,4 @@ def get_checkpoint_conversion_mapping(model_type):
     return _get_mapping(model_type)
 
 
-__all__ = ["convert_model", "get_checkpoint_conversion_mapping"]
+__all__ = ["DEBUG_ON", "convert_model", "get_checkpoint_conversion_mapping"]

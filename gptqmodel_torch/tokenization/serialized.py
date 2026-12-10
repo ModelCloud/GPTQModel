@@ -43,10 +43,11 @@ def prepare_serialized_tokenizer(path, **kwargs):
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / f"{digest}.json"
     try:
-        if target.read_bytes() == content:
-            return str(target)
+        cached = target.read_bytes()
     except FileNotFoundError:
-        pass
+        cached = None
+    if cached == content:
+        return str(target)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=directory, prefix=f".{digest}-", delete=False) as stream:

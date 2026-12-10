@@ -22,8 +22,10 @@ class DefusedGatedMLP(GatedMLP):
         self.config = config
         self.act_fn = ACT2FN[config.hidden_act]
 
-    def forward(self, x):
-        return super().forward(x, self.act_fn)
+    def forward(self, x, activation=None, *, post_activation_limit=None):
+        if activation is None:
+            activation = self.act_fn
+        return super().forward(x, activation, post_activation_limit=post_activation_limit)
 
 
 class DefusedSoftmaxRouter(nn.Module):

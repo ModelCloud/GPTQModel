@@ -75,6 +75,7 @@ def _native():
     spec = importlib.util.spec_from_file_location(f"{__package__}._gptqmodel_tokenizer_native", target)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module._python_byte_pair_merge_small = _kernels._byte_pair_merge_small
     return module
 
 

@@ -56,6 +56,22 @@ def test_owned_tokenizer_reads_binary_models_and_byte_ranks(tmp_path):
     )
 
 
+def test_owned_bpe_preserves_wide_python_integer_ranks():
+    _run_without_external_packages(
+        """
+        from gptqmodel_torch.tokenization import EngineConfig
+        from gptqmodel_torch.tokenization.engines._jit import kernels
+
+        singles = {b"a": 0, b"b": 1, b"c": 2}
+        wide = 1 << 80
+        for jit in (False, True):
+            merge = kernels(EngineConfig(jit=jit)).byte_pair_encode
+            assert merge(b"abc", singles | {b"ab": wide}) == [0, 1, 2]
+            assert merge(b"abc", singles | {b"ab": -wide}) == [-wide, 2]
+        """,
+    )
+
+
 def test_owned_defusion_splits_a_biased_projection_without_transformers():
     _run_without_external_packages(
         """

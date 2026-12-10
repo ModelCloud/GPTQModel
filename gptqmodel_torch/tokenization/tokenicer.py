@@ -536,7 +536,7 @@ class Tokenicer():
     @staticmethod
     def _warning_filters(pretrained_model_name_or_path):
         if not isinstance(pretrained_model_name_or_path, str):
-            return []
+            return
 
         model_path = pretrained_model_name_or_path
         for model_parts, warning_category, pattern in _KNOWN_LOAD_WARNING_SUPPRESSIONS:

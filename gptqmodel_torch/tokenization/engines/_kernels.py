@@ -1161,6 +1161,10 @@ def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None) ->
     return [ranks[piece[offsets[i]:offsets[i + 1]]] for i in range(count)]
 
 
+# The loader binds this to the Python implementation in the compiled module.
+_python_byte_pair_merge_small = _byte_pair_merge_small
+
+
 def _byte_pair_merge_large(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
     """Heap-based merge for long runs (e.g. whitespace or truncated UTF-8)."""
 
@@ -1219,8 +1223,7 @@ def byte_pair_encode(piece: bytes, ranks: dict[bytes, int], *, pairs=None) -> li
             return _byte_pair_merge_small(piece, ranks, pairs)
         except OverflowError:
             # Python callers can supply ranks wider than native tiktoken's u32.
-            from . import _kernels
-            return _kernels._byte_pair_merge_small(piece, ranks)
+            return _python_byte_pair_merge_small(piece, ranks)
     return _byte_pair_merge_large(piece, ranks)
 
 
