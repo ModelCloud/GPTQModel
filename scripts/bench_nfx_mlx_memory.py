@@ -51,7 +51,7 @@ def measure(case: str, m: int, k: int, n: int) -> dict:
             w, b = mx.array(weight.numpy()), mx.array(bias.numpy())
             mx.eval(x, w, b)
 
-            def forward():
+            def forward(module=None):
                 with mx.stream(mx.gpu if fp32 else mx.cpu):
                     return x @ w.T + b
 
@@ -60,7 +60,8 @@ def measure(case: str, m: int, k: int, n: int) -> dict:
             layer = cls.from_torch(weight, bias)
             mx.eval(x, layer.packed, layer.escapes, layer.bias)
 
-            def forward(module=layer):
+            def forward(module=None):
+                module = layer if module is None else module
                 if fp32:
                     return module(x)
                 return module(x, backend="cpu" if case == "nf57-cpu" else "gpu", fast=case == "nf57-metal-fast")

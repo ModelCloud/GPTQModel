@@ -41,7 +41,7 @@ def checkpoint_path(args, path):
     return args.checkpoint_dir / f"{args.format}-{args.n}x{args.k}-seed{args.seed}-{path}.pt"
 
 
-def prepare_checkpoints(args):
+def prepare_checkpoints(args) -> None:
     if all(checkpoint_path(args, path).is_file() for path in ("dense", "default")):
         return
 
@@ -68,7 +68,8 @@ def prepare_checkpoints(args):
             try:
                 target.hardlink_to(tmp.name)
             except FileExistsError:
-                pass
+                # Another worker published the same complete fixture first.
+                continue
 
 
 def run_worker(args):
