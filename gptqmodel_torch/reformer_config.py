@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Reformer axial position table geometry."""
+"""Reformer position tables and attention chunks."""
 
 import math
 from dataclasses import dataclass
@@ -33,3 +33,33 @@ class AxialPositionConfig(FlatConfigGroup):
     def validate_coverage(self, positions, hidden_size):
         if self.enabled and (math.prod(self.lengths) < positions or sum(self.widths) != hidden_size):
             raise ValueError("Reformer axial table must cover position and hidden dimensions")
+
+
+@dataclass
+class ChunkConfig(FlatConfigGroup):
+    length: int = 64
+    before: int = 1
+    after: int = 0
+    dropout: float = 0.0
+
+    def __post_init__(self):
+        if type(self.length) is not int or self.length < 1:
+            raise ValueError("Reformer chunk length must be a positive integer")
+        if any(type(n) is not int or n < 0 for n in (self.before, self.after)):
+            raise ValueError("Reformer adjacent chunk counts must be nonnegative integers")
+
+
+class LocalChunkConfig(ChunkConfig):
+    wire_fields = {
+        "local_attn_chunk_length": "length", "local_num_chunks_before": "before",
+        "local_num_chunks_after": "after", "local_attention_probs_dropout_prob": "dropout",
+    }
+
+
+class LshChunkConfig(ChunkConfig):
+    wire_fields = {key.replace("local_", "lsh_", 1): field for key, field in LocalChunkConfig.wire_fields.items()}
+
+
+REFORMER_CONFIG_GROUPS = {
+    "axial_position": AxialPositionConfig, "local_chunks": LocalChunkConfig, "lsh_chunks": LshChunkConfig,
+}
