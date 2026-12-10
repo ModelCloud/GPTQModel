@@ -63,12 +63,6 @@ from gptqmodel_torch.raon1_mini_ops import (
     Raon1MiniRDA as _Raon1MiniRDA,
 )
 from gptqmodel_torch.raon1_mini_ops import (
-    helmert_basis as helmert_basis,
-)
-from gptqmodel_torch.raon1_mini_ops import (
-    situ_glu as situ_glu,
-)
-from gptqmodel_torch.raon1_mini_ops import (
     torch_recurrent_rda as torch_recurrent_rda,
 )
 
