@@ -140,7 +140,7 @@ PARSE_TIME_FIELDS = frozenset({"rope_scaling", "torch_dtype", "num_logits_to_kee
 
 def _stale_hits(path):
     hits = set(STALE_PATTERNS.findall(path.read_text(encoding="utf-8")))
-    if path.name.startswith("configuration_"):
+    if path.name == "configuration.py" or path.name.startswith("configuration_"):
         hits -= PARSE_TIME_FIELDS
     return hits - STALE_PATTERN_EXCEPTIONS.get(path.relative_to(PORTS).as_posix(), frozenset())
 
