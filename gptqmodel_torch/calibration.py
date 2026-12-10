@@ -108,10 +108,11 @@ def _hidden_batches(data, decoder, embedding, plan, *, media_options=None, encod
             ids = ids.unsqueeze(0)
         if ids.ndim != 2 or not ids.numel() or ids.dtype not in (torch.int32, torch.int64):
             raise ValueError("Calibration samples must be nonempty unpadded token-ID sequences or matrices")
-        negative = ids[ids < 0]
-        if ids.max() >= embedding.size(0) or (negative.numel() and (
-            not media or not plan.media_sentinels or not torch.isin(negative, ids.new_tensor(plan.media_sentinels)).all()
-        )):
+        outside = ids[(ids < 0) | (ids >= embedding.size(0))]
+        sentinels = getattr(decoder, "media_sentinels", plan.media_sentinels)
+        if outside.numel() and (
+            not media or not sentinels or not torch.isin(outside, ids.new_tensor(sentinels)).all()
+        ):
             raise ValueError("Calibration token ID is outside model vocabulary")
         if mask is not None:
             mask = torch.as_tensor(mask, device=ids.device)
@@ -707,6 +708,10 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("granitemoe", "granitemoeshared", "gran
 _CALIBRATION_PLANS["longcat_flash"] = _LongcatPlan()
 _CALIBRATION_PLANS["dots3_note"] = _Dots3NotePlan(layers="model.language_model.layers", shared_path="mlp.shared_experts")
 _CALIBRATION_PLANS["dots3_note_text"] = _Dots3NotePlan(shared_path="mlp.shared_experts")
+_CALIBRATION_PLANS["kimi_k25"] = _MlaPlan(
+    layers="model.language_model.layers", shared_path="mlp.shared_experts", prepared_media=True,
+    extra_embeddings=("model.vision_tower", "model.mm_projector"),
+)
 _CALIBRATION_PLANS["deepseek_vl_v2"] = _MlaPlan(
     layers="language.model.layers", shared_path="mlp.shared_experts",
     extra_embeddings=("vision", "projector", "image_newline", "view_seperator"), prepared_media=True,

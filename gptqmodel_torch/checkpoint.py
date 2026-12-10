@@ -337,6 +337,9 @@ def _source_shapes(model):
 
 
 def _pack_projection(ref, group_size, checkpoint_format, *, row_bytes=None):
+    repack = getattr(ref, "pack_projection", None)
+    if repack is not None:
+        return repack(group_size, checkpoint_format)
     # Eight output channels share a packed zero-point word. Keeping whole words
     # in every tile works for both AWQ GEMM and GPTQ.
     outputs = ref.shape[0]
@@ -547,6 +550,11 @@ def _quantize_checkpoint(
         from .bitnet_ops import normalize_online_source
 
         normalize_online_source(config)
+    publisher_int4 = False
+    if config.get("model_type") == "kimi_k25":
+        from .kimi_k25_checkpoint import publisher_quantization
+
+        publisher_int4 = publisher_quantization(config, group_size, checkpoint_format, calibration_data)
     fp8_block = None
     fp8_channel = False
     fp8_static_tensor = False
@@ -658,7 +666,11 @@ def _quantize_checkpoint(
 
         index = musicgen_decoder_index(index)
     index = _model_index(index, model)
-    if fp8_block is not None:
+    if publisher_int4:
+        from .kimi_k25_checkpoint import publisher_expert_index
+
+        index, projections = publisher_expert_index(index, shapes, projections)
+    elif fp8_block is not None:
         from .fp8_checkpoint import dequantize_block_fp8_index
 
         fp8_projections = projections.union(getattr(model, "unpacked_fp8_projections", ()))
