@@ -57,23 +57,23 @@ class DiffusionGemmaTextConfig(ModelingConfig):
 
     model_type = "diffusion_gemma_text"
     base_model_tp_plan = {
-        "layers.*.self_attn.q_proj": "colwise",
-        "layers.*.self_attn.k_proj": "colwise",
-        "layers.*.self_attn.v_proj": "colwise",
+        "layers.*.self_attn.q": "colwise",
+        "layers.*.self_attn.k": "colwise",
+        "layers.*.self_attn.v": "colwise",
         "layers.*.self_attn.q_norm": "replicated_with_grad_allreduce",
         "layers.*.self_attn.k_norm": "replicated_with_grad_allreduce",
-        "layers.*.self_attn.o_proj": "rowwise",
-        "layers.*.mlp.gate_proj": "colwise",
-        "layers.*.mlp.up_proj": "colwise",
-        "layers.*.mlp.down_proj": "rowwise",
+        "layers.*.self_attn.out": "rowwise",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
     }
     base_model_ep_plan = {
         # EP plan for google/gemma-4-26B-A4B-it: do not tp in attention (num_global_key_value_heads=2 too small to partition)
-        "layers.*.mlp.gate_proj": "colwise",
-        "layers.*.mlp.up_proj": "colwise",
-        "layers.*.mlp.down_proj": "rowwise",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
         "layers.*.experts.gate_up_proj": "grouped_gemm",
-        "layers.*.experts.down_proj": "grouped_gemm",
+        "layers.*.experts.down": "grouped_gemm",
         "layers.*.experts": "ep_dispatch_experts",
     }
 

@@ -61,7 +61,7 @@ def whisper_decoder_class(config):
 class _WhisperDecoder(_SourceDecoder):
     family = "whisper"
     head_name = "proj_out"
-    tied_embedding_key = "model.decoder.embed_tokens.weight"
+    tied_embedding_key = "model.decoder.token_embedding.weight"
     tied_head_key = "proj_out.weight"
 
     def __init__(self, config):
@@ -118,7 +118,7 @@ class _WhisperDecoder(_SourceDecoder):
         if self.requires_source:
             self.model.encoder = _WhisperEncoder({**cfg, "layers_hidden": cfg["encoder_layers"]})
         decoder = self.model.decoder = nn.Module()
-        decoder.embed_tokens = nn.Embedding(cfg["vocab"], width)
+        decoder.token_embedding = nn.Embedding(cfg["vocab"], width)
         decoder.embed_positions = nn.Embedding(cfg["max_target_positions"], width)
         group = packed_group_size(cfg)
         decoder.layers = nn.ModuleList(

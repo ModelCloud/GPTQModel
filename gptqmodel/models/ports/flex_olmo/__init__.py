@@ -56,7 +56,7 @@ class FlexOlmoModel(OlmoePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(FlexOlmoDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Olmo2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Olmo2RotaryEmbedding(config)

@@ -19,7 +19,7 @@ class MellumQModel(Qwen3MoeQModel):
             **Qwen3MoeQModel.module_tree[-1],
             "mlp:moe:?": {
                 **Qwen3MoeQModel.module_tree[-1]["mlp:moe:?"],
-                "": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "": ("gate:0:in=x", "up:0:in=x", "down:1"),
             },
         },
     ]

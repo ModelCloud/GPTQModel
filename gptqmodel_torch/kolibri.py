@@ -55,10 +55,10 @@ class _KolibriAttention(_Attention):
         self.use_rope = kind == "sliding_attention" or (kind == "full_attention" and config["sliding_window"] is None)
 
     def forward(self, hidden, rotations, mask, cache, *, shared, pool, timeline, commit=True):
-        q = self.q_norm(split_heads(self.q_proj(hidden), self.head_dim)).transpose(1, 2)
+        q = self.q_norm(split_heads(self.q(hidden), self.head_dim)).transpose(1, 2)
         if self.source == self.index:
-            k = self.k_norm(split_heads(self.k_proj(hidden), self.head_dim)).transpose(1, 2)
-            v = split_heads(self.v_proj(hidden), self.head_dim).transpose(1, 2)
+            k = self.k_norm(split_heads(self.k(hidden), self.head_dim)).transpose(1, 2)
+            v = split_heads(self.v(hidden), self.head_dim).transpose(1, 2)
             q, k, v = self.position_and_cache(q, k, v, rotations if self.use_rope else None, cache)
             if self.store and commit:
                 shared[self.index] = k, v

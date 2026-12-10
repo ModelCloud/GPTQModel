@@ -3,19 +3,159 @@
 """Checkpoint spellings for canonical attention projection modules."""
 
 SPLIT_PROJECTION_ALIASES = {
-    "q_proj": "q", "proj_q": "q",
-    "k_proj": "k", "proj_k": "k",
-    "v_proj": "v", "proj_v": "v",
+    "q_proj": "q",
+    "proj_q": "q",
+    "query": "q",
+    "wq": "q",
+    "Wq": "q",
+    "q_lin": "q",
+    "linear_q": "q",
+    "to_q": "q",
+    "k_proj": "k",
+    "proj_k": "k",
+    "key": "k",
+    "wk": "k",
+    "Wk": "k",
+    "k_lin": "k",
+    "linear_k": "k",
+    "to_k": "k",
+    "v_proj": "v",
+    "proj_v": "v",
+    "value": "v",
+    "wv": "v",
+    "Wv": "v",
+    "v_lin": "v",
+    "linear_v": "v",
+    "to_v": "v",
 }
 
-FUSED_PROJECTION_ALIASES = {"qkv_proj": "qkv", "q_k_v_proj": "qkv", "query_key_value": "qkv"}
+FUSED_PROJECTION_ALIASES = {
+    "qkv_proj": "qkv",
+    "q_k_v_proj": "qkv",
+    "query_key_value": "qkv",
+    "wqkv": "qkv",
+    "Wqkv": "qkv",
+    "c_attn": "qkv",
+    "in_proj": "qkv",
+    "W_pack": "qkv",
+    # A fused query/key projection owns Q and K without V.
+    "query_key": "qk",
+    # A fused key/value projection owns K and V without Q.
+    "key_value": "kv",
+}
+
+OUTPUT_PROJECTION_ALIASES = {
+    "o_proj": "out",
+    "out_proj": "out",
+    "wo": "out",
+    "Wo": "out",
+    "c_proj": "out",
+    "dense": "out",
+    "out_lin": "out",
+    "to_out": "out",
+}
+
+NORM_PROJECTION_ALIASES = {
+    "q_layernorm": "q_norm",
+    "query_layernorm": "q_norm",
+    "k_layernorm": "k_norm",
+    "key_layernorm": "k_norm",
+}
+
+ATTENTION_PROJECTION_ALIASES = {
+    **SPLIT_PROJECTION_ALIASES,
+    **FUSED_PROJECTION_ALIASES,
+    **OUTPUT_PROJECTION_ALIASES,
+    **NORM_PROJECTION_ALIASES,
+}
+
+_ATTENTION_CONTAINERS = {
+    "attention",
+    "attentions",
+    "attn",
+    "cross_attn",
+    "crossattention",
+    "multi_head_attention",
+    "encoder_attn",
+    "self_attention",
+    "self_attn",
+}
+
+_DEFAULT_CHECKPOINT_PROJECTIONS = {
+    "q": "q_proj",
+    "k": "k_proj",
+    "v": "v_proj",
+    "qkv": "qkv_proj",
+    "qk": "query_key",
+    "kv": "key_value",
+    "out": "o_proj",
+    "q_norm": "q_layernorm",
+    "k_norm": "k_layernorm",
+}
+
+
+def _attention_projection_parts(name, aliases):
+    """Locate the projection child below the nearest attention container."""
+    parts = name.split(".")
+    projection_names = set(aliases) | set(aliases.values())
+    for index, part in enumerate(parts[:-1]):
+        if part in _ATTENTION_CONTAINERS or part.endswith(("_attn", "_attention")):
+            for projection_index in range(index + 1, len(parts)):
+                if parts[projection_index] in projection_names:
+                    return parts, projection_index
+    return None
+
+
+def attention_projection_path(name):
+    """Return the module path through a direct attention projection child."""
+    located = _attention_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
+    if located is None:
+        return None
+    parts, projection_index = located
+    return ".".join(parts[: projection_index + 1])
 
 
 def rename_attention_projection(name, aliases):
-    """Map a projection child of self_attn at checkpoint ingress."""
-    parent, separator, tail = name.rpartition("self_attn.")
-    if not separator or parent and not parent.endswith("."):
+    """Map a projection child of an attention container to its canonical name."""
+    located = _attention_projection_parts(name, aliases)
+    if located is None:
         return name
-    projection, suffix, field = tail.partition(".")
-    target = aliases.get(projection)
-    return f"{parent}self_attn.{target}{suffix}{field}" if target is not None else name
+    parts, projection_index = located
+    target = aliases.get(parts[projection_index])
+    if target is None:
+        return name
+    parts = list(parts)
+    parts[projection_index] = target
+    return ".".join(parts)
+
+
+def canonicalize_attention_key(name):
+    """Map every recognized external attention projection spelling to its runtime name."""
+    return rename_attention_projection(name, ATTENTION_PROJECTION_ALIASES)
+
+
+def attention_checkpoint_key_candidates(name):
+    """Return published spellings for a canonical runtime attention projection."""
+    located = _attention_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
+    if located is None:
+        return ()
+    parts, projection_index = located
+    projection = parts[projection_index]
+    aliases = tuple(alias for alias, canonical in ATTENTION_PROJECTION_ALIASES.items() if canonical == projection)
+    return tuple(
+        ".".join((*parts[:projection_index], alias, *parts[projection_index + 1 :])) for alias in aliases
+    )
+
+
+def default_checkpoint_attention_key(name):
+    """Map a canonical runtime attention projection to the default published spelling."""
+    located = _attention_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
+    if located is None:
+        return name
+    parts, projection_index = located
+    target = _DEFAULT_CHECKPOINT_PROJECTIONS.get(parts[projection_index])
+    if target is None:
+        return name
+    parts = list(parts)
+    parts[projection_index] = target
+    return ".".join(parts)

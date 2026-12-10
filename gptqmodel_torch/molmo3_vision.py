@@ -36,7 +36,7 @@ def vision_blocks(types):
 
 
 class _MolmoVisionAttention(_VisionAttention):
-    output_projection_name = "o_proj"
+    output_projection_name = "out"
 
 
 class _MolmoVisionLayer(_VisionLayer):
@@ -72,13 +72,13 @@ class _PoolingAttention(nn.Module):
     def __init__(self, width, heads, head_dim, bias):
         super().__init__()
         self.head_dim = head_dim
-        self.q_proj = nn.Linear(width, heads * head_dim, bias=bias)
-        self.k_proj = nn.Linear(width, heads * head_dim, bias=bias)
-        self.v_proj = nn.Linear(width, heads * head_dim, bias=bias)
+        self.q = nn.Linear(width, heads * head_dim, bias=bias)
+        self.k = nn.Linear(width, heads * head_dim, bias=bias)
+        self.v = nn.Linear(width, heads * head_dim, bias=bias)
 
     def forward(self, summary, patches, valid):
         q, k, v = (split_heads(x, self.head_dim).transpose(1, 2) for x in (
-            self.q_proj(summary), self.k_proj(patches), self.v_proj(patches),
+            self.q(summary), self.k(patches), self.v(patches),
         ))
         return F.scaled_dot_product_attention(q, k, v, attn_mask=valid[:, None, None]).flatten(1)
 
@@ -86,13 +86,13 @@ class _PoolingAttention(nn.Module):
 class _PoolingProjector(nn.Module):
     def __init__(self, source_width, intermediate, text_width, activation, bias):
         super().__init__()
-        self.gate_proj = nn.Linear(source_width, intermediate, bias=bias)
-        self.up_proj = nn.Linear(source_width, intermediate, bias=bias)
-        self.down_proj = nn.Linear(intermediate, text_width, bias=bias)
+        self.gate = nn.Linear(source_width, intermediate, bias=bias)
+        self.up = nn.Linear(source_width, intermediate, bias=bias)
+        self.down = nn.Linear(intermediate, text_width, bias=bias)
         self.activation = ACT2FN[activation]
 
     def forward(self, hidden):
-        return self.down_proj(self.activation(self.gate_proj(hidden)) * self.up_proj(hidden))
+        return self.down(self.activation(self.gate(hidden)) * self.up(hidden))
 
 
 class MolmoMediaProjector(nn.Module):

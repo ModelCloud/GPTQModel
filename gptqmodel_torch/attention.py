@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 
 class _AttentionProjections(nn.Module):
-    output_projection_name = "out_proj"
+    output_projection_name = "out"
 
     def __init__(self, config, *, qkv_bias=True, fused_qkv=False, out_bias=True):
         super().__init__()
@@ -18,15 +18,15 @@ class _AttentionProjections(nn.Module):
             raise ValueError("Attention hidden_size must be divisible by attention_heads")
         self.qkv = nn.Linear(width, 3 * width, bias=qkv_bias) if fused_qkv else None
         if self.qkv is None:
-            self.k_proj = nn.Linear(width, width, bias=qkv_bias)
-            self.v_proj = nn.Linear(width, width, bias=qkv_bias)
-            self.q_proj = nn.Linear(width, width, bias=qkv_bias)
+            self.k = nn.Linear(width, width, bias=qkv_bias)
+            self.v = nn.Linear(width, width, bias=qkv_bias)
+            self.q = nn.Linear(width, width, bias=qkv_bias)
         self.add_module(self.output_projection_name, nn.Linear(width, width, bias=out_bias))
 
     def project_qkv(self, tokens):
         if self.qkv is not None:
             return self.qkv(tokens).chunk(3, dim=-1)
-        return self.q_proj(tokens), self.k_proj(tokens), self.v_proj(tokens)
+        return self.q(tokens), self.k(tokens), self.v(tokens)
 
 
 def normalize_empty_attention_queries(query, mask, *, empty=None):

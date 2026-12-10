@@ -163,9 +163,9 @@ class SolarOpen2LinearAttention(nn.Module):
         projection_size = self.head_dim * self.num_heads
         kv_projection_size = self.head_dim * self.num_kv_heads
 
-        self.q_proj = nn.Linear(self.hidden_size, projection_size, bias=False)
-        self.k_proj = nn.Linear(self.hidden_size, kv_projection_size, bias=False)
-        self.v_proj = nn.Linear(self.hidden_size, kv_projection_size, bias=False)
+        self.q = nn.Linear(self.hidden_size, projection_size, bias=False)
+        self.k = nn.Linear(self.hidden_size, kv_projection_size, bias=False)
+        self.v = nn.Linear(self.hidden_size, kv_projection_size, bias=False)
         self.b_proj = nn.Linear(self.hidden_size, self.num_heads, bias=False)
 
         # depthwise causal short convolutions (weight `[channels, 1, kernel]`), applied with silu, no bias.
@@ -207,7 +207,7 @@ class SolarOpen2LinearAttention(nn.Module):
         self.A_log = nn.Parameter(torch.empty(1, 1, self.num_heads, 1))
 
         self.o_norm = SolarOpen2RMSNormGated(self.head_dim, eps=config.rms_norm_eps)
-        self.o_proj = nn.Linear(projection_size, self.hidden_size, bias=False)
+        self.out = nn.Linear(projection_size, self.hidden_size, bias=False)
 
     def _conv_weight(self) -> torch.Tensor:
         # concatenate the per-projection depthwise conv weights so q/k/v share a single grouped conv / conv-state.
@@ -225,9 +225,9 @@ class SolarOpen2LinearAttention(nn.Module):
 
         recurrent_state = past_key_values.get_recurrent_state(self.layer_idx) if past_key_values is not None else None
 
-        q = self.q_proj(hidden_states)
-        k = self.k_proj(hidden_states)
-        v = self.v_proj(hidden_states)
+        q = self.q(hidden_states)
+        k = self.k(hidden_states)
+        v = self.v(hidden_states)
         mixed = torch.cat((q, k, v), dim=-1).transpose(1, 2)  # (batch, 3 * projection, seq_len)
         conv_weight = self._conv_weight()
 
@@ -249,7 +249,7 @@ class SolarOpen2LinearAttention(nn.Module):
 
         mixed = mixed.transpose(1, 2)
         q, k, v = torch.split(
-            mixed, [self.q_proj.out_features, self.k_proj.out_features, self.v_proj.out_features], dim=-1
+            mixed, [self.q.out_features, self.k.out_features, self.v.out_features], dim=-1
         )
         q = q.reshape(batch_size, -1, self.num_heads, self.head_dim)
         k = k.reshape(batch_size, -1, self.num_kv_heads, self.head_dim)
@@ -283,7 +283,7 @@ class SolarOpen2LinearAttention(nn.Module):
         g_out = g_out.reshape(batch_size, -1, self.num_heads, self.head_dim)
         core_attn_out = self.o_norm(core_attn_out, g_out)
         core_attn_out = core_attn_out.reshape(batch_size, seq_len, -1)
-        return self.o_proj(core_attn_out), None
+        return self.out(core_attn_out), None
 
 
 class SolarOpen2Attention(nn.Module):
@@ -300,16 +300,16 @@ class SolarOpen2Attention(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
 
-        self.q_proj = nn.Linear(
+        self.q = nn.Linear(
             config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias
         )
-        self.k_proj = nn.Linear(
+        self.k = nn.Linear(
             config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
-        self.v_proj = nn.Linear(
+        self.v = nn.Linear(
             config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
-        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
         self.use_qk_norm = config.use_qk_norm
         if self.use_qk_norm:
             self.q_norm = SolarOpen2RMSNorm(self.head_dim, eps=config.rms_norm_eps)
@@ -332,9 +332,9 @@ class SolarOpen2Attention(nn.Module):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
 
-        query_states = self.q_proj(hidden_states).view(hidden_shape)
-        key_states = self.k_proj(hidden_states).view(hidden_shape)
-        value_states = self.v_proj(hidden_states).view(hidden_shape)
+        query_states = self.q(hidden_states).view(hidden_shape)
+        key_states = self.k(hidden_states).view(hidden_shape)
+        value_states = self.v(hidden_states).view(hidden_shape)
         if self.use_qk_norm:
             query_states = self.q_norm(query_states)
             key_states = self.k_norm(key_states)
@@ -367,7 +367,7 @@ class SolarOpen2Attention(nn.Module):
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()
         if self.use_gqa_gate:
             attn_output = attn_output * torch.sigmoid(self.g_proj(hidden_states))
-        attn_output = self.o_proj(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
 
@@ -555,7 +555,7 @@ class SolarOpen2Model(SolarOpen2PreTrainedModel):
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [SolarOpen2DecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
@@ -581,7 +581,7 @@ class SolarOpen2Model(SolarOpen2PreTrainedModel):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
 
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
 
         if use_cache and cache is None:
             cache = SolarOpen2DynamicCache(config=self.config)
@@ -635,7 +635,7 @@ class SolarOpen2ForCausalLM(SolarOpen2PreTrainedModel, GenerationMixin):
         # `generate` would build a plain `DynamicCache`; the model creates `SolarOpen2DynamicCache` on prefill.
         return False
 
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
 

@@ -33,17 +33,17 @@ class Cohere2MoeQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "mlp:moe": {
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
                 # Shared experts read the same parallel-block norm as the routed
                 # experts, so they must be folded into the same scaling group.
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_experts": ("gate:0", "up:0", "down:1"),
                 # Dense fallback used by Cohere2-MoE prefix decoder blocks.
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
             },
         },
     ]

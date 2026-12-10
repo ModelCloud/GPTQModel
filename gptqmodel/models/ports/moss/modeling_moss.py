@@ -56,8 +56,8 @@ class MossAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.num_attention_heads, self.head_dim = config.attention_heads, config.head_dim
-        self.qkv_proj = nn.Linear(config.n_embd, 3 * config.n_embd, bias=False)
-        self.out_proj = nn.Linear(config.n_embd, config.n_embd, bias=False)
+        self.qkv = nn.Linear(config.n_embd, 3 * config.n_embd, bias=False)
+        self.out = nn.Linear(config.n_embd, config.n_embd, bias=False)
         # This is a real checkpoint-owned buffer in all three released indices.
         self.register_buffer("causal_mask", torch.ones(
             (1, 1, config.n_positions, config.n_positions), dtype=torch.bool).tril())
@@ -68,7 +68,7 @@ class MossAttention(nn.Module):
                 position_ids=None, head_mask=None, use_cache=False, output_attentions=False):
         batch, length, width = hidden_states.shape
         # Each of four partitions owns Q, V, K for its own contiguous heads.
-        packed = self.qkv_proj(hidden_states).reshape(batch, length, 4, 3, width // 4)
+        packed = self.qkv(hidden_states).reshape(batch, length, 4, 3, width // 4)
         query, value, key = [packed[:, :, :, part].reshape(
             batch, length, self.num_attention_heads, self.head_dim) for part in range(3)]
         query = _rotary(query, position_ids, self.config.rotary_dim).transpose(1, 2)
@@ -96,7 +96,7 @@ class MossAttention(nn.Module):
         if head_mask is not None:
             probabilities = probabilities * head_mask
         attended = (probabilities @ value).transpose(1, 2).reshape(batch, length, width)
-        return self.resid_dropout(self.out_proj(attended)), probabilities if output_attentions else None
+        return self.resid_dropout(self.out(attended)), probabilities if output_attentions else None
 
 
 class MossMLP(nn.Module):
@@ -115,13 +115,13 @@ class MossMLP(nn.Module):
 class MossBlock(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.ln_1 = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
+        self.input_layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
         self.attn = MossAttention(config, layer_idx)
         self.mlp = MossMLP(config)
 
     def forward(self, hidden_states, layer_past=None, attention_mask=None,
                 position_ids=None, head_mask=None, use_cache=False, output_attentions=False):
-        normalized = self.ln_1(hidden_states)
+        normalized = self.input_layernorm(hidden_states)
         attended, weights = self.attn(normalized, layer_past=layer_past, attention_mask=attention_mask,
                                       position_ids=position_ids, head_mask=head_mask,
                                       use_cache=use_cache, output_attentions=output_attentions)
@@ -144,17 +144,17 @@ class MossPreTrainedModel(TypedPreTrainedModel):
 class MossModel(MossPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.wte = nn.Embedding(config.vocab, config.n_embd)
+        self.token_embedding = nn.Embedding(config.vocab, config.n_embd)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList([MossBlock(config, i) for i in range(config.layers_hidden)])
-        self.ln_f = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
+        self.final_layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.wte
+        return self.token_embedding
 
     def set_input_embeddings(self, embeddings):
-        self.wte = embeddings
+        self.token_embedding = embeddings
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, cache=None, attention_mask=None,
@@ -166,7 +166,7 @@ class MossModel(MossPreTrainedModel):
         output_attentions = self.config.output_attentions if output_attentions is None else output_attentions
         output_hidden_states = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
         return_dict = self.config.return_dict if return_dict is None else return_dict
-        hidden = self.wte(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length, _ = hidden.shape
         if cache is None:
             cache = MossCache(self.config) if use_cache else None
@@ -195,7 +195,7 @@ class MossModel(MossPreTrainedModel):
             if attention_mask.shape != (batch, key_length):
                 raise ValueError("MOSS attention_mask must cover the full cached sequence")
         if token_type_ids is not None:
-            hidden = hidden + self.wte(token_type_ids)
+            hidden = hidden + self.token_embedding(token_type_ids)
         if head_mask is not None:
             if head_mask.ndim == 1:
                 head_mask = head_mask[None].expand(self.config.layers_hidden, -1)
@@ -212,7 +212,7 @@ class MossModel(MossPreTrainedModel):
                                     use_cache=use_cache, output_attentions=output_attentions)
             if output_attentions:
                 attentions += (weights,)
-        hidden = self.ln_f(hidden)
+        hidden = self.final_layernorm(hidden)
         if output_hidden_states:
             states += (hidden,)
         result = BaseModelOutputWithPast(last_hidden_state=hidden,
@@ -222,7 +222,7 @@ class MossModel(MossPreTrainedModel):
 
 
 class MossForCausalLM(MossPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

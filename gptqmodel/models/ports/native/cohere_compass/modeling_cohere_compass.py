@@ -171,7 +171,7 @@ class CohereCompassTextModel(CohereModel, CohereCompassPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one text representation.")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -321,14 +321,14 @@ class CohereCompassVisionAttention(nn.Module):
 class CohereCompassVisionBlock(GradientCheckpointingLayer):
     def __init__(self, config, attn_implementation="sdpa"):
         super().__init__()
-        self.norm1 = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.norm2 = nn.LayerNorm(config.hidden_size, eps=1e-6)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.attn = CohereCompassVisionAttention(config)
         self.mlp = CohereCompassVisionMLP(config)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, **kwargs):
-        x = hidden_states + self.attn(self.norm1(hidden_states), cu_seqlens, position_embeddings, **kwargs)
-        return x + self.mlp(self.norm2(x))
+        x = hidden_states + self.attn(self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class CohereCompassVisionModel(CohereCompassPreTrainedModel):
@@ -546,7 +546,7 @@ class CohereCompassModel(CohereCompassPreTrainedModel):
 
 
 class CohereCompassForConditionalGeneration(CohereCompassPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

@@ -58,8 +58,8 @@ class JapaneseMLP(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        self.dense_h_to_4h = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.dense_4h_to_h = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
         self.act = ACT2FN[config.hidden_act]
 
 
@@ -88,11 +88,11 @@ class GPTNeoXJapaneseModel(GPTNeoXPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_in = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.emb_dropout = nn.Identity()
         self.layers = nn.ModuleList(GPTNeoXJapaneseLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = GPTNeoXRotaryEmbedding(config)
-        self.final_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.gradient_checkpointing = False
         self.post_init()
 
@@ -102,7 +102,7 @@ class GPTNeoXJapaneseForCausalLM(GPTNeoXPreTrainedModel, GenerationMixin):
     base_model_prefix = "gpt_neox_japanese"
     _no_split_modules = GPTNeoXJapaneseModel._no_split_modules
     _can_record_outputs = GPTNeoXJapaneseModel._can_record_outputs
-    _tied_weights_keys = {"embed_out.weight": "gpt_neox_japanese.embed_in.weight"}
+    _tied_weights_keys = {"embed_out.weight": "gpt_neox_japanese.token_embedding.weight"}
     forward = LlamaForCausalLM.forward
 
     def __init__(self, config):

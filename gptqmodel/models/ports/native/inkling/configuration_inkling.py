@@ -82,19 +82,19 @@ class InklingTextConfig(InklingCheckpointVocabulary, GroupedConfigMixin, Modelin
     model_type = "inkling_text"
     base_config_key = "text_config"
     base_model_tp_plan = {
-        "embed_tokens": "replicate",
-        "layers.*.mlp.gate_proj": "colwise",
-        "layers.*.mlp.up_proj": "colwise",
-        "layers.*.mlp.down_proj": "rowwise",
+        "token_embedding": "replicate",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
     }
     base_model_pp_plan = {
-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
         "norm": (["hidden_states"], ["hidden_states"]),
     }
     base_model_ep_plan = {
         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
-        "layers.*.mlp.experts.down_proj": "grouped_gemm",
+        "layers.*.mlp.experts.down": "grouped_gemm",
         "layers.*.mlp.experts": "ep_dispatch_experts",
     }
 

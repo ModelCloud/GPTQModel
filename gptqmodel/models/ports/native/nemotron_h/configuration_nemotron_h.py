@@ -89,14 +89,14 @@ class NemotronHConfig(ModelingConfig):
     attribute_map = {"layer_types": "layers_block_type", "num_local_experts": "n_routed_experts"}
     base_model_tp_plan = {
         "embeddings": "embedding_rowwise",
-        "layers.*.mixer.q_proj": "colwise",
-        "layers.*.mixer.k_proj": "colwise",
-        "layers.*.mixer.v_proj": "colwise",
-        "layers.*.mixer.o_proj": "rowwise",
+        "layers.*.mixer.q": "colwise",
+        "layers.*.mixer.k": "colwise",
+        "layers.*.mixer.v": "colwise",
+        "layers.*.mixer.out": "rowwise",
     }
     base_model_ep_plan = {
-        "layers.*.mixer.experts.up_proj": "grouped_gemm",
-        "layers.*.mixer.experts.down_proj": "grouped_gemm",
+        "layers.*.mixer.experts.up": "grouped_gemm",
+        "layers.*.mixer.experts.down": "grouped_gemm",
         "layers.*.mixer.experts": "ep_dispatch_experts",
     }
 

@@ -18,12 +18,12 @@ class BeamQModel(BaseQModel):
     pre_lm_head_norm_module = "model.norm"
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!",),
-        "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "gate_proj:0", "gate_bias:!",
-                      "q_norm:!", "k_norm:!", "o_proj:1"),
+        "self_attn": ("q:0", "k:0", "v:0", "gate:0", "gate_bias:!",
+                      "q_norm:!", "k_norm:!", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!",),
         "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
-        "mlp:moe": {"gate": ("gate:!",), "experts": {"#": ("gate_proj:0", "up_proj:0", "down_proj:1")},
-                    "": ("gate_proj:0", "up_proj:0", "down_proj:1")},
+        "mlp:moe": {"gate": ("gate:!",), "experts": {"#": ("gate:0", "up:0", "down:1")},
+                    "": ("gate:0", "up:0", "down:1")},
         "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),
     }]
 

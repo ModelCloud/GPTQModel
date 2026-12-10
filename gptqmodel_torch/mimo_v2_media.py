@@ -74,14 +74,14 @@ class _VisionBlock(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         eps = config.get("rms_norm_eps", 1e-6)
-        self.norm1 = nn.RMSNorm(width, eps=eps)
-        self.norm2 = nn.RMSNorm(width, eps=eps)
+        self.input_layernorm = nn.RMSNorm(width, eps=eps)
+        self.post_attention_layernorm = nn.RMSNorm(width, eps=eps)
         self.attn = _VisionAttention(config, window)
         self.mlp = GatedMLP(width, config["intermediate_size"], bias=True, linear=nn.Linear)
 
     def forward(self, hidden, rotary, lengths):
-        hidden = hidden + self.attn(self.norm1(hidden), rotary, lengths)
-        return hidden + self.mlp(self.norm2(hidden), F.silu)
+        hidden = hidden + self.attn(self.input_layernorm(hidden), rotary, lengths)
+        return hidden + self.mlp(self.post_attention_layernorm(hidden), F.silu)
 
 
 class _VisionTower(nn.Module):

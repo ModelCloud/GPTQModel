@@ -28,7 +28,7 @@ from .mixtral import iter_expert_routes
 from .model_config import _positive_float, _positive_int
 
 
-_PACKED_ATTENTION = ("q_proj.linear", "k_proj.linear", "v_proj.linear", "o_proj.linear", "o_proj.gate_proj")
+_PACKED_ATTENTION = ("q.linear", "k.linear", "v.linear", "out.linear", "out.gate")
 _FLOAT32_PARTS = (
     ".conv1d.", ".attention_input.", ".mlp_input.", ".final_input.", ".message_input.",
     ".forget_gate_proj.", ".message_gate_proj.", ".mlp.gate.",
@@ -137,10 +137,10 @@ class _Experts(nn.ModuleList):
         for expert, rows, slots in iter_expert_routes(self, selected):
             current = tokens[rows]
             hidden = inkling2_swiglu(
-                expert["gate_proj"](current), expert["up_proj"](current),
+                expert["gate"](current), expert["up"](current),
                 self.gate_cap, self.up_cap, weights[rows, slots, None],
             )
-            result.index_add_(0, rows, expert["down_proj"](hidden).float())
+            result.index_add_(0, rows, expert["down"](hidden).float())
         return result.to(tokens.dtype)
 
 

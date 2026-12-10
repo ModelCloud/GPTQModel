@@ -61,10 +61,10 @@ class NemotronHAttention(JambaAttention):
         self.is_causal = True
         q = config.attention_heads * self.head_dim
         kv = config.key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, q, bias=config.use_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv, bias=config.use_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv, bias=config.use_bias)
-        self.o_proj = nn.Linear(q, config.hidden_size, bias=config.use_bias)
+        self.q = nn.Linear(config.hidden_size, q, bias=config.use_bias)
+        self.k = nn.Linear(config.hidden_size, kv, bias=config.use_bias)
+        self.v = nn.Linear(config.hidden_size, kv, bias=config.use_bias)
+        self.out = nn.Linear(q, config.hidden_size, bias=config.use_bias)
 
 
 class NemotronHMLP(nn.Module):
@@ -72,12 +72,12 @@ class NemotronHMLP(nn.Module):
         super().__init__()
         width = (config.moe_latent_size or config.hidden_size) if is_expert else config.hidden_size
         inner = config.intermediate_size if intermediate_size is None else intermediate_size
-        self.up_proj = nn.Linear(width, inner, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(inner, width, bias=config.mlp_bias)
+        self.up = nn.Linear(width, inner, bias=config.mlp_bias)
+        self.down = nn.Linear(inner, width, bias=config.mlp_bias)
         self.act_fn = ACT2FN[config.mlp_hidden_act]
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.up_proj(x)))
+        return self.down(self.act_fn(self.up(x)))
 
 
 @use_experts_implementation(has_gate=False)
@@ -87,16 +87,16 @@ class NemotronHExperts(nn.Module):
         self.num_experts = config.n_routed_experts
         self.hidden_dim = config.moe_latent_size or config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
-        self.up_proj = nn.Parameter(torch.empty(self.num_experts, self.intermediate_dim, self.hidden_dim))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        self.up = nn.Parameter(torch.empty(self.num_experts, self.intermediate_dim, self.hidden_dim))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.mlp_hidden_act]
 
     def forward(self, hidden_states, top_k_index, top_k_weights):
         y = torch.zeros_like(hidden_states)
         for i in range(self.num_experts):
             slot, row = torch.where(top_k_index.T == i)
-            up = nn.functional.linear(hidden_states[row], self.up_proj[i])
-            down = nn.functional.linear(self.act_fn(up), self.down_proj[i])
+            up = nn.functional.linear(hidden_states[row], self.up[i])
+            down = nn.functional.linear(self.act_fn(up), self.down[i])
             y.index_add_(0, row, (down * top_k_weights[row, slot, None]).to(y.dtype))
         return y
 
@@ -186,8 +186,8 @@ class NemotronHPreTrainedModel(deepseek.DeepseekV3PreTrainedModel):
                 with torch.no_grad():
                     init.copy_(module.dt_bias, inv_dt)
         elif isinstance(module, NemotronHExperts):
-            init.normal_(module.up_proj, mean=0.0, std=self.config.initializer_range)
-            init.normal_(module.down_proj, mean=0.0, std=self.config.initializer_range)
+            init.normal_(module.up, mean=0.0, std=self.config.initializer_range)
+            init.normal_(module.down, mean=0.0, std=self.config.initializer_range)
 
         if isinstance(module, nn.Linear):
             if module.bias is not None:
@@ -221,13 +221,13 @@ class NemotronHModel(NemotronHPreTrainedModel):
         self.has_cache_layers = any(kind in ("full_attention", "linear_attention") for kind in config.layer_types)
         self.embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(NemotronHBlock(config, i) for i in range(config.layers_hidden))
-        self.norm_f = NemotronHRMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.final_layernorm = NemotronHRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
 
     @property
     def norm(self):
-        return self.norm_f
+        return self.final_layernorm
 
 
 class NemotronHForCausalLM(NemotronHPreTrainedModel, deepseek.DeepseekV3ForCausalLM):

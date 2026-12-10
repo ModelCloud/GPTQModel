@@ -138,8 +138,8 @@ def test_xlm_packed_languages_cache_and_mask_generation(xlm_checkpoint, device):
 
 
 @pytest.mark.parametrize("vocab,digest", [
-    (64699, "75ba8dfac8ecd60987b0308bcf82242699ab97c848a498cbd454a78a05a89a0b"),
-    (64139, "987a29ff126a7625a5d97b6b9eb3dfd80803af08fecb9e2f9650105b9a344342"),
+    (64699, "2f69e4eece910b8d9b06a411edbadd642c2b76af38a61cb73a4f70f532bd7f4b"),
+    (64139, "95271c04d4b4b457f53033883fcf60ebeb9d8ba54e02dec8ae1a3c42d2eaf9e1"),
 ], ids=["ende", "enfr"])
 def test_xlm_release_geometry(vocab, digest):
     from gptqmodel_torch.checkpoint import _source_shapes
@@ -154,10 +154,19 @@ def test_xlm_release_geometry(vocab, digest):
         model = StandaloneXlm(config)
     shapes, packed = _source_shapes(model)
     assert len(shapes) == 103 and len(packed) == 36
-    raw_shapes = {
-        re.sub(r"^transformer\.layers\.(\d+)\.(\w+)\.", r"transformer.\2.\1.", key): shape
-        for key, shape in shapes.items()
+    released = {
+        "q": "q_lin", "k": "k_lin", "v": "v_lin", "out": "out_lin",
+        "up": "lin1", "down": "lin2",
+        "input_layernorm": "layer_norm1", "post_attention_layernorm": "layer_norm2",
     }
+    raw_shapes = {}
+    for key, shape in shapes.items():
+        match = re.match(r"^transformer\.layers\.(\d+)\.([a-z_]+)\.(.*)$", key)
+        if match is None:
+            raw_shapes[key] = shape
+            continue
+        block = released.get(match.group(2), match.group(2))
+        raw_shapes[f"transformer.{block}.{match.group(1)}.{match.group(3)}"] = shape
     raw = json.dumps(raw_shapes, sort_keys=True, separators=(",", ":")).encode()
     assert hashlib.sha256(raw).hexdigest() == digest
     with pytest.raises(ValueError, match="causal=true"):

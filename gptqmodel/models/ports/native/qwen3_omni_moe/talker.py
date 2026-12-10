@@ -44,7 +44,7 @@ class Qwen3OmniMoeTalkerCodePredictorModel(Qwen3Model, Qwen3OmniMoePreTrainedMod
 
     def __init__(self, config):
         super().__init__(config)
-        del self.embed_tokens
+        del self.token_embedding
         self.codec_embedding = nn.ModuleList(
             nn.Embedding(config.vocab, config.hidden_size) for _ in range(config.code_groups - 1)
         )
@@ -141,8 +141,8 @@ class Qwen3OmniMoeTalkerModel(Qwen3OmniMoeThinkerTextModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.codec_embedding = self.embed_tokens
-        del self.embed_tokens
+        self.codec_embedding = self.token_embedding
+        del self.token_embedding
 
     def get_input_embeddings(self):
         return self.codec_embedding

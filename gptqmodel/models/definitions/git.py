@@ -2,6 +2,7 @@
 from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
+from .bert_decoders import BERT_ROBERTA_CHECKPOINT_ALIASES
 
 
 class GitQModel(BaseQModel):
@@ -16,12 +17,14 @@ class GitQModel(BaseQModel):
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     calibration_vision_module = "git.image_encoder"
     lm_head = "output"
+    lazy_checkpoint_aliases = BERT_ROBERTA_CHECKPOINT_ALIASES
     calibration_device_modules = ("git.embeddings", "git.image_encoder", "git.visual_projection",
                                   "git.img_temporal_embedding")
     module_tree = ["git", "encoder", "layer", "#", {
-        "attention": ("self.query:0", "self.key:0", "self.value:0", "output.dense:1", "output.LayerNorm:!"),
-        "intermediate": ("dense:2",),
-        "output": ("dense:3", "LayerNorm:!"),
+        "attention.self": ("q:0", "k:0", "v:0"),
+        "attention.output": ("out:1", "LayerNorm:!"),
+        "intermediate": ("up:2",),
+        "output": ("down:3", "LayerNorm:!"),
     }]
     awq_hand_declared_folds = True
 

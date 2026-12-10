@@ -42,7 +42,7 @@ class _RippleAttention(_Attention):
         if value_residual is None:
             return super().forward(x, rotations, mask, cache)
         mixed_values = ripple_value_input(x, value_residual, self.value_res_lambda)
-        heads = self.reshape_qkv_heads(self.q_proj(x), self.k_proj(x), self.v_proj(mixed_values))
+        heads = self.reshape_qkv_heads(self.q(x), self.k(x), self.v(mixed_values))
         return self.forward_projected(x, heads, rotations, mask, cache)
 
     def position_qk(self, q, k, rotations):
@@ -66,7 +66,7 @@ class _RippleMLP(_MLP):
     def _gate_up_product(self, x, activation, *, post_activation_limit=None):
         if not self.limit:
             return super()._gate_up_product(x, activation, post_activation_limit=post_activation_limit)
-        return clamped_glu(self.gate_proj(x), self.up_proj(x), activation, self.limit)
+        return clamped_glu(self.gate(x), self.up(x), activation, self.limit)
 
 
 class _RippleLayer(_Layer):

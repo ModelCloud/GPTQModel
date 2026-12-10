@@ -68,10 +68,10 @@ class Qwen3VLTextAttention(Qwen3Attention):
         self.is_causal = True
         query_width = self.head_dim * config.attention_heads
         key_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, key_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, key_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, key_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, key_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
         self.q_norm = Qwen3RMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Qwen3RMSNorm(self.head_dim, config.rms_norm_eps)
 
@@ -108,8 +108,8 @@ class Qwen3VLVisionBlock(VisionBlock):
 
     def __init__(self, config, attn_implementation="sdpa"):
         nn.Module.__init__(self)
-        self.norm1 = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.norm2 = nn.LayerNorm(config.hidden_size, eps=1e-6)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.attn = self.attention_class(config)
         self.mlp = self.mlp_class(config)
 

@@ -60,17 +60,17 @@ class _LightningAttention(_BailingAttention):
         if cache is not None:
             cache.update_recurrent_state(state, slot)
         context = torch.stack(outputs, dim=1).flatten(-2).to(x.dtype)
-        return self.dense(self.g_norm(context) * self.g_proj(x).sigmoid())
+        return self.out(self.g_norm(context) * self.g_proj(x).sigmoid())
 
 
 class _BailingLatentAttention(_LatentAttention):
-    output_projection_name = "dense"
+    output_projection_name = "out"
 
 
 class _BailingHybridDecoder(HybridDecoder):
     family = "bailing_hybrid"
-    token_embedding_name = "word_embeddings"
-    tied_embedding_key = "model.word_embeddings.weight"
+    token_embedding_name = "token_embedding"
+    tied_embedding_key = "model.token_embedding.weight"
     final_norm_name = "norm"
     keep_in_fp32 = ("expert_bias",)
 

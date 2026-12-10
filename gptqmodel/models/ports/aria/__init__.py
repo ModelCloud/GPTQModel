@@ -49,16 +49,16 @@ class _CrossAttention(nn.Module):
         size = config.hidden_size
         self.layer_norm = nn.LayerNorm(size)
         self.layer_norm_kv = nn.LayerNorm(size)
-        self.q_proj = nn.Linear(size, size, bias=False)
-        self.k_proj = nn.Linear(size, size, bias=False)
-        self.v_proj = nn.Linear(size, size, bias=False)
+        self.q = nn.Linear(size, size, bias=False)
+        self.k = nn.Linear(size, size, bias=False)
+        self.v = nn.Linear(size, size, bias=False)
         self.multihead_attn = nn.MultiheadAttention(size, config.attention_heads, batch_first=True)
         self.linear = nn.Linear(size, size)
 
     def forward(self, queries, features, padding_mask):
-        q = self.q_proj(self.layer_norm(queries))
+        q = self.q(self.layer_norm(queries))
         memory = self.layer_norm_kv(features)
-        content, _ = self.multihead_attn(q, self.k_proj(memory), self.v_proj(memory), key_padding_mask=padding_mask)
+        content, _ = self.multihead_attn(q, self.k(memory), self.v(memory), key_padding_mask=padding_mask)
         return self.linear(content)
 
 
@@ -139,7 +139,7 @@ class AriaModel(LlavaPreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         if inputs_embeds is None:
-            inputs_embeds = self.language_model.embed_tokens(input_ids)
+            inputs_embeds = self.language_model.token_embedding(input_ids)
         image = (mm_encoder_outputs or {}).get("image")
         if pixel_values is not None:
             if image is not None:

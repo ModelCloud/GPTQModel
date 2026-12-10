@@ -33,7 +33,7 @@ class _MLPWithSwiGLU(_MLP):
     def forward(self, x, activation=None):
         if activation is not None:
             return GatedMLP.forward(self, x, activation)
-        return self.down_proj(swiglu_oai(self.gate_proj(x), self.up_proj(x), self.alpha, self.limit))
+        return self.down(swiglu_oai(self.gate(x), self.up(x), self.alpha, self.limit))
 
 
 class _Experts(SparseExpertMLP):
@@ -105,6 +105,6 @@ class StandaloneMiniMaxM3Text(_StandaloneDecoder):
             else:
                 prefix += "shared_experts."
                 inner = config["shared_intermediate_size"]
-            targets = tuple((prefix + name + ".weight", inner) for name in ("gate_proj", "up_proj"))
+            targets = tuple((prefix + name + ".weight", inner) for name in ("gate", "up"))
             split_checkpoint_rows(refs, prefix + "gate_up_proj.weight", targets, (config["hidden_size"],))
         return CheckpointIndexView(refs)

@@ -25,7 +25,7 @@ class _WindowMerger(nn.Module):
         area = math.prod(window)
         self.window = window
         self.self_attn = _VisionAttention(config)
-        self.layer_norm1 = nn.LayerNorm(channels, eps=config["layer_norm_eps"])
+        self.input_layernorm = nn.LayerNorm(channels, eps=config["layer_norm_eps"])
         self.pre_norm = nn.LayerNorm(channels * area, eps=config["layer_norm_eps"])
         self.linear_1 = nn.Linear(channels * area, config["intermediate_size"] * area)
         self.linear_2 = nn.Linear(config["intermediate_size"] * area, channels)
@@ -33,7 +33,7 @@ class _WindowMerger(nn.Module):
 
     def forward(self, features, grid):
         blocks = patch_windows(features, grid, self.window)
-        attended = blocks + self.self_attn(self.layer_norm1(blocks))
+        attended = blocks + self.self_attn(self.input_layernorm(blocks))
         hidden = self.linear_1(self.pre_norm(attended.flatten(1)))
         return self.linear_2(self.activation(hidden)) + attended.mean(1)
 
@@ -70,7 +70,7 @@ class _VisionTower(_SiglipEncoder):
                 if use_window_merger and i == self.insert_layer:
                     features = self.vit_merger(features, grid)
                     grid = _downsample_grid(grid, self.window)
-            outputs.append((self.post_layernorm(features), grid))
+            outputs.append((self.post_attention_layernorm(features), grid))
         return outputs
 
 

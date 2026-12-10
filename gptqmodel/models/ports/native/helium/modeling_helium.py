@@ -75,10 +75,10 @@ class HeliumAttention(nn.Module):
         self.attention_dropout = config.attention_dropout
         query_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=False)
 
     forward = GemmaAttention.forward
 
@@ -120,7 +120,7 @@ class HeliumModel(CausalMaskDecoderForward, HeliumPreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(HeliumDecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = HeliumRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = HeliumRotaryEmbedding(config)
@@ -129,7 +129,7 @@ class HeliumModel(CausalMaskDecoderForward, HeliumPreTrainedModel):
 
 
 class HeliumForCausalLM(SlicedCausalLMForward, HeliumPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

@@ -65,13 +65,13 @@ class PhiAttention(nn.Module):
         kv_width = self.head_dim * config.key_value_heads
         self.rotary_ndims = int(self.head_dim * config.rope_parameters.get("partial_rotary_factor", 1.0))
         self.qk_layernorm = config.qk_layernorm
-        self.q_proj = nn.Linear(width, q_width, bias=True)
-        self.k_proj = nn.Linear(width, kv_width, bias=True)
-        self.v_proj = nn.Linear(width, kv_width, bias=True)
-        self.dense = nn.Linear(q_width, width, bias=True)
+        self.q = nn.Linear(width, q_width, bias=True)
+        self.k = nn.Linear(width, kv_width, bias=True)
+        self.v = nn.Linear(width, kv_width, bias=True)
+        self.out = nn.Linear(q_width, width, bias=True)
         if self.qk_layernorm:
-            self.q_layernorm = nn.LayerNorm(self.head_dim, eps=config.layer_norm_eps)
-            self.k_layernorm = nn.LayerNorm(self.head_dim, eps=config.layer_norm_eps)
+            self.q_norm = nn.LayerNorm(self.head_dim, eps=config.layer_norm_eps)
+            self.k_norm = nn.LayerNorm(self.head_dim, eps=config.layer_norm_eps)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
@@ -79,14 +79,14 @@ class PhiAttention(nn.Module):
         def project(layer):
             return layer(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
-        query, key = project(self.q_proj), project(self.k_proj)
+        query, key = project(self.q), project(self.k)
         if self.qk_layernorm:
-            query, key = self.q_layernorm(query), self.k_layernorm(key)
+            query, key = self.q_norm(query), self.k_norm(key)
         n = self.rotary_ndims
         rotated_q, rotated_k = apply_rotary_pos_emb(query[..., :n], key[..., :n], *position_embeddings)
         query = torch.cat((rotated_q, query[..., n:]), dim=-1)
         key = torch.cat((rotated_k, key[..., n:]), dim=-1)
-        value = project(self.v_proj)
+        value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -100,7 +100,7 @@ class PhiAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        output = self.dense(context.reshape(batch, length, -1))
+        output = self.out(context.reshape(batch, length, -1))
         return output, weights
 
 
@@ -159,7 +159,7 @@ class PhiModel(PhiPreTrainedModel):
         super().__init__(config)
         self.vocab_size = config.vocab
         self.padding_idx = config.pad_token_id
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(PhiDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = PhiRotaryEmbedding(config)
         self.embed_dropout = nn.Dropout(config.embd_pdrop)
@@ -183,7 +183,7 @@ class PhiModel(PhiPreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -206,7 +206,7 @@ class PhiModel(PhiPreTrainedModel):
 
 
 class PhiForCausalLM(SlicedCausalLMForward, PhiPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

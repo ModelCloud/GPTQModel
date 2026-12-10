@@ -142,7 +142,7 @@ _NATIVE_AUDIO_PROJECTIONS = {
     "up_proj_for_vision_speech": "audio_projection.vision.0",
     "down_proj_for_vision_speech": "audio_projection.vision.2",
 }
-_NATIVE_AUDIO_ATTENTION = {"q_proj": "linear_q", "k_proj": "linear_k", "v_proj": "linear_v", "o_proj": "linear_out"}
+_NATIVE_AUDIO_ATTENTION = {"q": "linear_q", "k": "linear_k", "v": "linear_v", "out": "linear_out"}
 
 
 def _native_name(name):
@@ -160,7 +160,7 @@ def _native_name(name):
             if path[3] == "self_attn":
                 path[4] = _NATIVE_AUDIO_ATTENTION.get(path[4], path[4])
             elif path[3] in ("feed_forward_in", "feed_forward_out"):
-                path[4] = {"gate_up_proj": "net.0.linear", "down_proj": "net.2"}.get(path[4], path[4])
+                path[4] = {"gate_up_proj": "net.0.linear", "down": "net.2"}.get(path[4], path[4])
     return root + ".".join((section, *path))
 
 
@@ -264,7 +264,7 @@ class StandalonePhi4Media(_Phi3Backbone):
     def layer_class(self, config, index, heads, kv_heads, head_dim, group):
         layer = super().layer_class(config, index, heads, kv_heads, head_dim, group)
         if self.legacy:
-            for module, names in ((layer.self_attn, ("qkv_proj", "o_proj")), (layer.mlp, ("gate_up_proj", "down_proj"))):
+            for module, names in ((layer.self_attn, ("qkv", "out")), (layer.mlp, ("gate_up_proj", "down"))):
                 for name in names:
                     setattr(module, name, _ModalityLinear(getattr(module, name), self.adapters))
         return layer

@@ -24,9 +24,9 @@ class OlmoGatedDeltaNet(GatedDeltaNet):
         self.A_log = nn.Parameter(spectrum.log())
         self.dt_bias = nn.Parameter(torch.ones(geometry.value_heads))
         widths = (*geometry.qkv_dims, geometry.value_heads, geometry.value_heads, geometry.value_dim)
-        for name, width in zip(("q_proj", "k_proj", "v_proj", "a_proj", "b_proj", "g_proj"), widths, strict=True):
+        for name, width in zip(("q", "k", "v", "a_proj", "b_proj", "g_proj"), widths, strict=True):
             self.add_module(name, linear(name, self.hidden_size, width))
-        self.o_proj = linear("o_proj", geometry.value_dim, self.hidden_size)
+        self.out = linear("out", geometry.value_dim, self.hidden_size)
         self.conv1d = self._new_convolution()
         self.o_norm = self.gated_norm_class(geometry.value_head_dim, 1e-5)
 
@@ -36,11 +36,11 @@ class OlmoGatedDeltaNet(GatedDeltaNet):
 
     @property
     def out_proj(self):
-        return self.o_proj
+        return self.out
 
     def _project(self, x):
         geometry = self.delta_net
-        qkv = torch.cat((self.q_proj(x), self.k_proj(x), self.v_proj(x)), dim=-1)
+        qkv = torch.cat((self.q(x), self.k(x), self.v(x)), dim=-1)
         gate = self.g_proj(x).unflatten(-1, (geometry.value_heads, geometry.value_head_dim))
         return qkv, gate, self.b_proj(x), self.a_proj(x)
 

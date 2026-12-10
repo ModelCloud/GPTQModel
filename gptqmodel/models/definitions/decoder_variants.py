@@ -35,7 +35,7 @@ class ArceeQModel(_PlainAWQ, BaseQModel):
         "#",
         {
             **LlamaQModel.module_tree[-1],
-            "mlp": ("up_proj:0:up", "down_proj:1:down"),
+            "mlp": ("up:0:up", "down:1:down"),
         },
     ]
 

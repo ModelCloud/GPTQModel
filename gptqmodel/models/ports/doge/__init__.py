@@ -49,14 +49,14 @@ class DogeAttention(Qwen3MoeAttention):
         super().__init__(config, idx)
         self.keep_window_size = config.keep_window_size
         self.A = nn.Parameter(torch.zeros(config.key_value_heads))
-        self.dt_proj = nn.Linear(self.v_proj.out_features, config.key_value_heads, bias=config.attention_bias)
+        self.dt_proj = nn.Linear(self.v.out_features, config.key_value_heads, bias=config.attention_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         b, t, _ = hidden_states.shape
         shape = (b, t, -1, self.head_dim)
-        q = self.q_norm(self.q_proj(hidden_states).view(shape)).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden_states).view(shape)).transpose(1, 2)
-        v = self.v_proj(hidden_states).view(shape).transpose(1, 2)
+        q = self.q_norm(self.q(hidden_states).view(shape)).transpose(1, 2)
+        k = self.k_norm(self.k(hidden_states).view(shape)).transpose(1, 2)
+        v = self.v(hidden_states).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
@@ -65,7 +65,7 @@ class DogeAttention(Qwen3MoeAttention):
         interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         output, weights = interface(self, q, k, v, bias, scaling=self.scaling,
                                     dropout=self.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(output.reshape(b, t, -1)), weights
+        return self.out(output.reshape(b, t, -1)), weights
 
 
 class DogeCDMoE(LlamaMLP):
@@ -130,7 +130,7 @@ class DogeModel(Qwen3MoePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(DogeDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)

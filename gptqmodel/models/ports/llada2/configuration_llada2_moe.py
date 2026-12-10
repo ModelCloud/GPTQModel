@@ -161,7 +161,7 @@ class LLaDA2MoeConfig(ModelingConfig):
         elif any(value is not None for value in signature):
             raise ValueError("Block-routing/edit metadata requires llada_version='2.2'")
         if getattr(self, "using_split_qkv_in_self_attention", False):
-            raise ValueError("Pinned LLaDA2 sources implement packed query_key_value only, not split QKV")
+            raise ValueError("Pinned LLaDA2 sources implement packed qkv only, not split QKV")
         if self.num_key_value_heads < 1 or self.num_attention_heads < 1 or self.head_dim < 1:
             raise ValueError("Attention head counts and dimensions must be positive")
         if self.num_attention_heads % self.num_key_value_heads:

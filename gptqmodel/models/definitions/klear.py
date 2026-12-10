@@ -18,7 +18,7 @@ class KlearQModel(BaseQModel):
 
     pre_lm_head_norm_module = "model.norm"
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     module_tree = [
@@ -27,18 +27,18 @@ class KlearQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "q_norm:!", "k_norm:!", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "q_norm:!", "k_norm:!", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
                 "coefficient": ("coefficient:!",),
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
-                "gate_proj:0": ("gate_proj:0",),
-                "up_proj:0": ("up_proj:0",),
-                "down_proj:1": ("down_proj:1",),
+                "shared_experts": ("gate:0", "up:0", "down:1"),
+                "gate:0": ("gate:0",),
+                "up:0": ("up:0",),
+                "down:1": ("down:1",),
             }
         }
     ]

@@ -143,7 +143,7 @@ class InternLMAttention(nn.Module):
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+        for name in ("q", "k", "v", "out"):
             setattr(self, name, nn.Linear(config.hidden_size, config.hidden_size, bias=config.bias))
         self.rotary_emb = InternLMRotaryEmbedding(config)
 
@@ -152,7 +152,7 @@ class InternLMAttention(nn.Module):
         batch, length, width = hidden_states.shape
         def project(layer):
             return layer(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
-        query, key, value = project(self.q_proj), project(self.k_proj), project(self.v_proj)
+        query, key, value = project(self.q), project(self.k), project(self.v)
         key_positions = position_ids
         if past_key_values is not None:
             key, value, key_positions = past_key_values.append(
@@ -173,7 +173,7 @@ class InternLMAttention(nn.Module):
             weights = (weights + attention_mask).clamp_min(torch.finfo(weights.dtype).min)
             weights = weights.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
             result = (weights @ value).transpose(1, 2)
-        result = self.o_proj(result.reshape(batch, length, width))
+        result = self.out(result.reshape(batch, length, width))
         return result, weights if output_attentions else None
 
 
@@ -216,17 +216,17 @@ class InternLMPreTrainedModel(TypedPreTrainedModel):
 class InternLMModel(InternLMPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([InternLMDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = InternLMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embed_tokens
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embed_tokens = value
+        self.token_embedding = value
 
     @can_return_tuple
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
@@ -241,7 +241,7 @@ class InternLMModel(InternLMPreTrainedModel):
         output_attentions = self.config.output_attentions if output_attentions is None else output_attentions
         output_hidden_states = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         paged = is_dispatch_cache(cache)
         if cache is not None and not paged and not isinstance(cache, InternLMCache):
             if type(cache) is DynamicCache and cache.get_seq_length() == 0:
@@ -292,7 +292,7 @@ class InternLMModel(InternLMPreTrainedModel):
 
 
 class InternLMForCausalLM(InternLMPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

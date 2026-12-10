@@ -19,12 +19,12 @@ class _Attention(nn.Module):
         if config.get("scale_attn_by_inverse_layer_idx", False):
             self.scale /= index + 1
         self.upcast = config.get("reorder_and_upcast_attn", False)
-        self.c_attn = packed_linear(config, width, 3 * width, group, True)
-        self.c_proj = packed_linear(config, width, width, group, True)
+        self.qkv = packed_linear(config, width, 3 * width, group, True)
+        self.out = packed_linear(config, width, width, group, True)
 
     def forward(self, x, mask, cache):
         shape = (*x.shape[:2], -1, self.head_dim)
-        q, k, v = (part.reshape(shape).transpose(1, 2) for part in self.c_attn(x).chunk(3, -1))
+        q, k, v = (part.reshape(shape).transpose(1, 2) for part in self.qkv(x).chunk(3, -1))
         if cache is not None:
             k, v = cache.update(k, v, self.index)
         if self.upcast:
@@ -34,12 +34,12 @@ class _Attention(nn.Module):
         attention = F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=mask is None and x.shape[1] > 1, scale=self.scale
         )
-        return self.c_proj(attention.transpose(1, 2).reshape_as(x).to(x.dtype))
+        return self.out(attention.transpose(1, 2).reshape_as(x).to(x.dtype))
 
 
 class _MLP(nn.Module):
-    input_projection_name = "c_fc"
-    output_projection_name = "c_proj"
+    input_projection_name = "up"
+    output_projection_name = "down"
 
     def __init__(self, config, group, activation):
         super().__init__()
@@ -59,20 +59,17 @@ class _Block(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         eps = config.get("layer_norm_epsilon", 1e-5)
-        self.ln_1 = nn.LayerNorm(width, eps=eps)
+        self.input_layernorm = nn.LayerNorm(width, eps=eps)
         self.attn = _Attention(config, index, group)
-        self.ln_2 = nn.LayerNorm(width, eps=eps)
+        self.post_attention_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = _MLP(config, group, activation)
 
     def forward(self, x, rotations, mask, cache):
-        x = x + self.attn(self.ln_1(x), mask, cache)
-        return x + self.mlp(self.ln_2(x))
+        x = x + self.attn(self.input_layernorm(x), mask, cache)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class _Transformer(nn.Module):
-    @property
-    def embed_tokens(self):
-        return self.wte
 
     @property
     def layers(self):
@@ -80,12 +77,12 @@ class _Transformer(nn.Module):
 
     @property
     def norm(self):
-        return self.ln_f
+        return self.final_layernorm
 
 
 class StandaloneGPT2(_StandaloneDecoder):
     family = "gpt2"
-    tied_embedding_key = "transformer.wte.weight"
+    tied_embedding_key = "transformer.token_embedding.weight"
     tied_head_key = "lm_head.weight"
 
     def __init__(self, config):
@@ -126,12 +123,12 @@ class StandaloneGPT2(_StandaloneDecoder):
         self.config = config
         group = packed_group_size(config)
         self.transformer = _Transformer()
-        self.transformer.wte = nn.Embedding(config["vocab"], width)
+        self.transformer.token_embedding = nn.Embedding(config["vocab"], width)
         self.transformer.wpe = nn.Embedding(config["n_positions"], width)
         self.transformer.h = nn.ModuleList(
             _Block(config, i, group, activations[kind]) for i in range(config["layers_hidden"])
         )
-        self.transformer.ln_f = nn.LayerNorm(width, eps=eps)
+        self.transformer.final_layernorm = nn.LayerNorm(width, eps=eps)
         if not self.backbone_only:
             self.lm_head = nn.Linear(width, config["vocab"], bias=False)
         self.layer_windows = (None,) * config["layers_hidden"]

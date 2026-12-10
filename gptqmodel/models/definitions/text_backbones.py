@@ -21,14 +21,14 @@ class _TextBackbone:
     conversation_calibration = False
     modality = [MODALITY.TEXT]
     pre_lm_head_norm_module = "model.norm"
-    calibration_device_modules = ("model.embed_tokens",)
+    calibration_device_modules = ("model.token_embedding",)
     prepare_dataset = BaseQModel.prepare_dataset
 
 
 class CohereCompassTextQModel(_TextBackbone, CohereCompassQModel):
     rotary_embedding = "model.rotary_emb"
     module_tree = ["model", *CohereCompassQModel.module_tree[2:]]
-    calibration_device_modules = ("model.embed_tokens", "model.norm", "model.rotary_emb")
+    calibration_device_modules = ("model.token_embedding", "model.norm", "model.rotary_emb")
 
 
 class Dots3NoteTextQModel(Dots3NoteQModel):
@@ -48,17 +48,17 @@ class _Inkling2TextBackbone(_TextBackbone):
 
 class Inkling2TextQModel(_Inkling2TextBackbone, Inkling2QModel):
     module_tree = ["model", *Inkling2QModel.module_tree[2:]]
-    calibration_device_modules = ("model.embed_tokens", "model.final_input")
+    calibration_device_modules = ("model.token_embedding", "model.final_input")
 
 
 class Inkling2LoopTextQModel(_Inkling2TextBackbone, Inkling2LoopQModel):
     defuser_generic_experts = True
     module_tree = ["model", *Inkling2LoopQModel.module_tree[2:]]
-    calibration_device_modules = ("model.embed_tokens", "model.final_input", "model.message_input")
+    calibration_device_modules = ("model.token_embedding", "model.final_input", "model.message_input")
 
 
 class MiniMaxM3VLTextQModel(_TextBackbone, MiniMaxM3VLGPTQ):
     rotary_embedding = "model.rotary_emb"
     module_tree = ["model", *MiniMaxM3VLGPTQ.module_tree[2:]]
-    calibration_device_modules = ("model.embed_tokens", "model.rotary_emb")
+    calibration_device_modules = ("model.token_embedding", "model.rotary_emb")
     defuser_generic_experts = True

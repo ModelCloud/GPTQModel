@@ -19,7 +19,7 @@ class TeleChat2QModel(BaseQModel):
     )
     fusable = None
 
-    pre_lm_head_norm_module = "transformer.ln_f"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
 
     module_tree = [
         "transformer",
@@ -33,9 +33,9 @@ class TeleChat2QModel(BaseQModel):
             # claimed every spec matched. `key_value` interleaves K and V per
             # KV head, so its output rows are not `dense`'s input channels even
             # when the widths match: never an AWQ source (`nosrc`).
-            "self_attention": ("query:0", "key_value:0:nosrc", "dense:1"),
+            "self_attention": ("q:0", "kv:0:nosrc", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]
 

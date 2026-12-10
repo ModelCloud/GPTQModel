@@ -23,7 +23,7 @@ class _PixtralBlock(nn.Module):
         self.attention_norm = LlamaRMSNorm(width, 1e-5)
         self.ffn_norm = LlamaRMSNorm(width, 1e-5)
         self.attention = nn.ModuleDict(
-            {name: nn.Linear(width, width, bias=False) for name in ("q_proj", "k_proj", "v_proj", "o_proj")}
+            {name: nn.Linear(width, width, bias=False) for name in ("q", "k", "v", "out")}
         )
         self.feed_forward = PixtralMLP(config)
 
@@ -33,12 +33,12 @@ class _PixtralBlock(nn.Module):
 
         def project(name):
             value = self.attention[name](norm).view(1, x.size(1), -1, self.head_dim).transpose(1, 2)
-            if name == "v_proj":
+            if name == "v":
                 return value
             return apply_rotary(value, cos, sin)
 
-        output = F.scaled_dot_product_attention(project("q_proj"), project("k_proj"), project("v_proj"))
-        x = x + self.attention.o_proj(output.transpose(1, 2).reshape_as(x))
+        output = F.scaled_dot_product_attention(project("q"), project("k"), project("v"))
+        x = x + self.attention.out(output.transpose(1, 2).reshape_as(x))
         return x + self.feed_forward(self.ffn_norm(x))
 
 

@@ -34,7 +34,7 @@ def _thinker_output_embeddings(model: nn.Module) -> Optional[nn.Module]:
 class ThinkerEmbeddingsMixin:
     """Resolve the Omni embedding endpoints through the ``thinker`` submodule."""
 
-    #: Wrapper attribute that owns ``embed_tokens`` and ``lm_head``.
+    #: Wrapper attribute that owns ``token_embedding`` and ``lm_head``.
     THINKER_ROOT = "thinker"
 
     @classmethod

@@ -39,18 +39,18 @@ class PersimmonAttention(nn.Module):
         self.head_dim = config.hidden_size // config.attention_heads
         self.num_key_value_groups = 1
         self.is_causal = True
-        self.query_key_value = nn.Linear(config.hidden_size, 3 * config.hidden_size)
-        self.dense = nn.Linear(config.hidden_size, config.hidden_size)
+        self.qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size)
         if config.qk_layernorm:
-            self.q_layernorm = nn.LayerNorm(self.head_dim, eps=config.layer_norm_eps)
-            self.k_layernorm = nn.LayerNorm(self.head_dim, eps=config.layer_norm_eps)
+            self.q_norm = nn.LayerNorm(self.head_dim, eps=config.layer_norm_eps)
+            self.k_norm = nn.LayerNorm(self.head_dim, eps=config.layer_norm_eps)
 
     def forward(self, hidden_states, attention_mask, position_embeddings, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
-        fused = self.query_key_value(hidden_states).reshape(batch, length, -1, 3, self.head_dim)
+        fused = self.qkv(hidden_states).reshape(batch, length, -1, 3, self.head_dim)
         query, key, value = fused.transpose(1, 2).unbind(3)
         if self.config.qk_layernorm:
-            query, key = self.q_layernorm(query), self.k_layernorm(key)
+            query, key = self.q_norm(query), self.k_norm(key)
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
@@ -58,7 +58,7 @@ class PersimmonAttention(nn.Module):
         context, weights = attention(self, query, key, value, attention_mask,
                                      scaling=self.head_dim**-0.5,
                                      dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
-        return self.dense(context.reshape(batch, length, -1)), weights
+        return self.out(context.reshape(batch, length, -1)), weights
 
 
 class PersimmonDecoderLayer(GradientCheckpointingLayer):
@@ -88,7 +88,7 @@ class PersimmonModel(LlamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(PersimmonDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = GPTNeoXRotaryEmbedding(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)

@@ -39,7 +39,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
     require_trust_remote_code = False
     # Deliberately non-strict: one tree serves both dense and sparse layers, so
     # each decoder layer legitimately misses the other branch's specs. A dense
-    # layer has `mlp.gate_proj`/`up_proj`/`down_proj` but no experts; a sparse
+    # layer has `mlp.gate`/`up`/`down` but no experts; a sparse
     # layer has both MoE families but no dense MLP. Strictness would therefore
     # fail on every layer regardless of expert coverage. The expert specs are
     # still fully expanded by `dynamic_expert_index` below, and
@@ -66,17 +66,17 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "gate_proj": ("gate_proj",),
-                "up_proj": ("up_proj",),
-                "down_proj": ("down_proj",),
+                "gate": ("gate",),
+                "up": ("up",),
+                "down": ("down",),
 
                 "shared_experts": {
-                    "gate_proj": ("gate_proj:0",),
-                    "up_proj": ("up_proj:0",),
-                    "down_proj": ("down_proj:1",),
+                    "gate": ("gate:0",),
+                    "up": ("up:0",),
+                    "down": ("down:1",),
                 },
                 "text_moe": {
                     # `gate.moe_statics.e_score_correction_bias` is a separate
@@ -85,14 +85,14 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
                     # bias with no owning spec, so it needs its own `:!` entry.
                     "gate": ("gate:!", "moe_statics:!"),
                     "experts": {
-                        "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                        "#": ("gate:0", "up:0", "down:1"),
                     },
                 },
                 "vision_moe": {
                     # Same score-correction bias, one per modality router.
                     "gate": ("gate:!", "moe_statics:!"),
                     "experts": {
-                        "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                        "#": ("gate:0", "up:0", "down:1"),
                     },
                 }
             },
@@ -153,7 +153,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         core_model = self._core_multimodal_model()
         language_model = core_model.language_model
         self._materialize_module(core_model, "vision_tower")
-        self._materialize_module(language_model, "embed_tokens")
+        self._materialize_module(language_model, "token_embedding")
         self._materialize_module(language_model, "rotary_emb")
         self._materialize_module(core_model, "resampler_model")
 
@@ -169,7 +169,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         # `offload_to_disk()` cannot help because it early-returns on `meta`.
         first_error = None
         for parent, attr_name in (
-            (language_model, "embed_tokens"),
+            (language_model, "token_embedding"),
             (language_model, "rotary_emb"),
             (core_model, "vision_tower"),
             (core_model, "resampler_model"),
@@ -275,7 +275,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
 
         input_embedder = core_model.get_input_embeddings() if hasattr(core_model, "get_input_embeddings") else None
         if input_embedder is None:
-            input_embedder = language_model.embed_tokens
+            input_embedder = language_model.token_embedding
         inputs_embeds = input_embedder(input_ids)
 
         model_config = getattr(self.model, "config", None)
@@ -397,7 +397,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         # the fold changes its input at inference.
         readers = [
             child for name, child in mlp.named_modules()
-            if name.rsplit(".", 1)[-1] in ("gate_proj", "up_proj")
+            if name.rsplit(".", 1)[-1] in ("gate", "up")
         ]
         for node in nodes:
             if node.get("prev_op") is module.post_attention_layernorm:

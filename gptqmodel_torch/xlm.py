@@ -19,18 +19,31 @@ from .outputs import DecoderOutput
 
 
 _RELEASE_LAYER = re.compile(r"^transformer\.(attentions|ffns|layer_norm1|layer_norm2)\.(\d+)\.")
+_LAYER_TARGET = {
+    "attentions": "attentions",
+    "ffns": "ffns",
+    "layer_norm1": "input_layernorm",
+    "layer_norm2": "post_attention_layernorm",
+}
+
+
+def _release_layer(name):
+    match = _RELEASE_LAYER.match(name)
+    if match is None:
+        return name
+    return f"transformer.layers.{match.group(2)}.{_LAYER_TARGET[match.group(1)]}." + name[match.end():]
 
 
 class _Attention(_SplitAttention):
     projection_bias = True
-    input_projection_names = ("q_lin", "k_lin", "v_lin")
-    output_projection_name = "out_lin"
+    input_projection_names = ("q", "k", "v")
+    output_projection_name = "out"
     scaled_attention = True
 
 
 class _FeedForward(_MLP):
-    input_projection_name = "lin1"
-    output_projection_name = "lin2"
+    input_projection_name = "up"
+    output_projection_name = "down"
 
 
 class _Layer(nn.Module):
@@ -38,13 +51,13 @@ class _Layer(nn.Module):
         super().__init__()
         width, epsilon = config["emb_dim"], config["layer_norm_eps"]
         self.attentions = _Attention(config, layer, group)
-        self.layer_norm1 = nn.LayerNorm(width, eps=epsilon)
+        self.input_layernorm = nn.LayerNorm(width, eps=epsilon)
         self.ffns = _FeedForward(config, group, activation)
-        self.layer_norm2 = nn.LayerNorm(width, eps=epsilon)
+        self.post_attention_layernorm = nn.LayerNorm(width, eps=epsilon)
 
     def forward(self, hidden, valid, allowed, cache):
-        hidden = self.layer_norm1(hidden + self.attentions(hidden, allowed, cache))
-        return self.layer_norm2(hidden + self.ffns(hidden)) * valid
+        hidden = self.input_layernorm(hidden + self.attentions(hidden, allowed, cache))
+        return self.post_attention_layernorm(hidden + self.ffns(hidden)) * valid
 
 
 class _MaskProbeCache:
@@ -131,7 +144,7 @@ class StandaloneXlm(_StandaloneDecoder):
 
     def normalize_checkpoint_index(self, checkpoint):
         return rename_checkpoint_keys(
-            checkpoint, lambda name: _RELEASE_LAYER.sub(r"transformer.layers.\2.\1.", name), "XLM",
+            checkpoint, _release_layer, "XLM",
         )
 
     def forward(

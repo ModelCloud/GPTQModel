@@ -42,14 +42,14 @@ class InternS1QModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "q_norm:!",
-                "q_proj:0",
+                "q:0",
                 "k_norm:!",
-                "k_proj:0",
-                "v_proj:0",
-                "o_proj:1",
+                "k:0",
+                "v:0",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 
@@ -58,7 +58,7 @@ class InternS1QModel(BaseQModel):
     require_load_processor = True
 
     calibration_device_modules = (
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.rotary_emb",
         "model.vision_tower",
         "model.multi_modal_projector",
@@ -83,10 +83,10 @@ class InternS1QModel(BaseQModel):
                 return tree
             moe = {
                 "gate": ("gate:!",),
-                "experts": {"#": ("gate_proj:0", "up_proj:0", "down_proj:1")},
+                "experts": {"#": ("gate:0", "up:0", "down:1")},
             }
             if len(sparse_layers) < text.num_hidden_layers:
-                for projection, order in (("gate_proj", 0), ("up_proj", 0), ("down_proj", 1)):
+                for projection, order in (("gate", 0), ("up", 0), ("down", 1)):
                     moe[projection] = (f"{projection}:{order}",)
             blocks["mlp:moe:?"] = moe
             blocks.pop("mlp", None)

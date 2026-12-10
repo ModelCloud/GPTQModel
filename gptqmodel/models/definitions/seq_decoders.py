@@ -21,9 +21,9 @@ class BartQModel(BaseQModel):
     loader = StandaloneDecoderLoader(config_class="gptqmodel.models.ports.native.bart.configuration_bart.BartConfig",
                                      model_class="gptqmodel.models.ports.native.bart.modeling_bart.BartForCausalLM")
     module_tree = ["model", "decoder", "layers", "#", {
-        "self_attn_layer_norm:!": (), "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "out_proj:1"),
+        "self_attn_layer_norm:!": (), "self_attn": ("q:0", "k:0", "v:0", "out:"),
         "encoder_attn_layer_norm:!": (), "encoder_attn:!": (),
-        "final_layer_norm:!": (), "fc1": ("fc1",), "fc2": ("fc2",),
+        "final_layernorm:!": (), "fc1": ("fc1",), "fc2": ("fc2",),
     }]
 
     def awq_fold_declarations(self, layer):
@@ -46,7 +46,7 @@ class WhisperConditionalQModel(WhisperDecoderQModel):
     )
     module_tree = [*WhisperDecoderQModel.module_tree[:-1], {
         **WhisperDecoderQModel.module_tree[-1],
-        "encoder_attn:!": ("q_proj:!", "k_proj:!", "v_proj:!", "out_proj:!"),
+        "encoder_attn:!": ("q:!", "k:!", "v:!", "out:!"),
     }]
 
 

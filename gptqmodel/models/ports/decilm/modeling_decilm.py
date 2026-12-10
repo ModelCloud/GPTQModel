@@ -236,15 +236,15 @@ class DeciLMMLP(nn.Module):
             # NVIDIA's _ffn_mult_to_intermediate_size / _find_multiple.
             raw = int(2 * round(part["ffn_mult"], 6) * config.hidden_size / 3)
             width = ((raw + 255) // 256) * 256
-        self.gate_proj = nn.Linear(config.hidden_size, width, bias=config.mlp_bias)
-        self.up_proj = nn.Linear(config.hidden_size, width, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(width, config.hidden_size, bias=config.mlp_bias)
+        self.gate = nn.Linear(config.hidden_size, width, bias=config.mlp_bias)
+        self.up = nn.Linear(config.hidden_size, width, bias=config.mlp_bias)
+        self.down = nn.Linear(width, config.hidden_size, bias=config.mlp_bias)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
         tp = self.config.pretraining_tp
-        hidden = self.act_fn(project(self.gate_proj, x, tp)) * project(self.up_proj, x, tp)
-        return project(self.down_proj, hidden, tp, output_split=True)
+        hidden = self.act_fn(project(self.gate, x, tp)) * project(self.up, x, tp)
+        return project(self.down, hidden, tp, output_split=True)
 
 
 class DeciLMLinear(nn.Module):
@@ -267,19 +267,19 @@ class DeciLMAttention(nn.Module):
         self.num_key_value_heads = self.num_heads // self.num_key_value_groups
         self.scaling = self.head_dim ** -0.5
         self.is_causal = True
-        self.q_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
+        self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
                                 bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
+        self.v = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
                                 bias=config.attention_bias)
-        self.o_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, past_key_values=None, **kwargs):
         batch, length, _ = hidden_states.shape
         tp = self.config.pretraining_tp
-        q = project(self.q_proj, hidden_states, tp).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
-        k = project(self.k_proj, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        v = project(self.v_proj, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        q = project(self.q, hidden_states, tp).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
+        k = project(self.k, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        v = project(self.v, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         seen = past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0
         cos, sin = rope(self.config, hidden_states, position_ids, max(seen + length, int(position_ids.max()) + 1))
         q = q * cos[:, None] + rotate_half(q) * sin[:, None]
@@ -297,7 +297,7 @@ class DeciLMAttention(nn.Module):
             scaling=self.scaling, **kwargs,
         )
         output = output.reshape(batch, length, -1).contiguous()
-        return project(self.o_proj, output, tp, output_split=True), weights
+        return project(self.out, output, tp, output_split=True), weights
 
 
 class DeciLMDecoderLayer(GradientCheckpointingLayer):
@@ -350,7 +350,7 @@ class DeciLMPreTrainedModel(TypedPreTrainedModel):
 class DeciLMModel(DeciLMPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([DeciLMDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = DeciLMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_init()
@@ -373,7 +373,7 @@ class DeciLMModel(DeciLMPreTrainedModel):
             working = _PagedDeciLMCache(active_cache, self.config, use_cache)
         else:
             working = active_cache.fork() if active_cache is not None else None
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if position_ids is None:
             seen = active_cache.get_seq_length() if active_cache is not None else 0
             position_ids = torch.arange(seen, seen + x.shape[1], device=x.device)[None]
@@ -388,7 +388,7 @@ class DeciLMModel(DeciLMPreTrainedModel):
 
 
 class DeciLMForCausalLM(DeciLMPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -397,10 +397,10 @@ class DeciLMForCausalLM(DeciLMPreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

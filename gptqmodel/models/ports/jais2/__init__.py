@@ -32,18 +32,18 @@ class Jais2Config(LlamaConfig):
     eos_token_id: int = 150024
     mlp_bias: bool = True
     attention_bias: bool = True
-    base_model_tp_plan = {k: v for k, v in LlamaConfig.base_model_tp_plan.items() if "gate_proj" not in k}
+    base_model_tp_plan = {k: v for k, v in LlamaConfig.base_model_tp_plan.items() if "gate" not in k}
 
 
 class Jais2MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=config.mlp_bias)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.mlp_bias)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=config.mlp_bias)
         self.act = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states):
-        return self.down_proj(self.act(self.up_proj(hidden_states)))
+        return self.down(self.act(self.up(hidden_states)))
 
 
 class Jais2DecoderLayer(GradientCheckpointingLayer):
@@ -65,7 +65,7 @@ class Jais2Model(LlamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(Jais2DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)

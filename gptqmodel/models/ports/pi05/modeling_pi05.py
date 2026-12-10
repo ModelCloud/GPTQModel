@@ -90,7 +90,7 @@ class PI05Model(PI05PreTrainedModel):
 
     def embed_prefix(self, input_ids, pixel_values, pixel_attention_mask=None, attention_mask=None):
         is_image = input_ids == self.config.vlm_config.image_token_index
-        words = self.vlm.language_model.embed_tokens(input_ids.masked_fill(is_image, 0))
+        words = self.vlm.language_model.token_embedding(input_ids.masked_fill(is_image, 0))
         if pixel_values is None:
             return words
         if pixel_values.ndim == 4:

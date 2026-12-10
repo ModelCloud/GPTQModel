@@ -78,7 +78,7 @@ class NanoChatModel(LlamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(NanoChatDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = NanoChatRotaryEmbedding(config)
         self.norm = _norm(config.hidden_size, config)
@@ -88,7 +88,7 @@ class NanoChatModel(LlamaPreTrainedModel):
     def forward(self, input_ids=None, inputs_embeds=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply input_ids or inputs_embeds.")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         return LlamaModel.forward(self, inputs_embeds=self.norm(x), **kwargs)
 
 

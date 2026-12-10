@@ -112,7 +112,7 @@ class MossTranscribeDiarizeModel(_MossPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.language_model.embed_tokens
+        return self.language_model.token_embedding
 
     def get_audio_features(self, input_features, input_features_mask, padding_mask=None, **kwargs):
         audio = self.audio_tower(input_features.to(self.audio_tower.conv1.weight), **kwargs).last_hidden_state
@@ -149,7 +149,7 @@ class MossTranscribeDiarizeForConditionalGeneration(_MossPreTrainedModel, Genera
     config_class = MossTranscribeDiarizeConfig
     base_model_prefix = "model"
     _supports_sdpa = True
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _no_split_modules = MossTranscribeDiarizeModel._no_split_modules
 
     def __init__(self, config):

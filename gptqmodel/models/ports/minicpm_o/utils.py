@@ -1569,7 +1569,7 @@ class StreamDecoder:
         new_prefix_prev_suffix_cache = prefix_cache
         if prev_suffix_len > 0:
             # Embed tokens
-            prev_suffix_embeds = self.embed_tokens(prev_suffix_tokens)
+            prev_suffix_embeds = self.token_embedding(prev_suffix_tokens)
             # calculate start position (after prefix)
             start_pos = self._preserve_prefix_length + self._position_offset
 
@@ -1938,9 +1938,9 @@ class StreamDecoder:
     def embed_token(self, tid):
         if isinstance(tid, int):
             tid = torch.tensor([tid], device=self.m.device)
-        return self.m.model.embed_tokens(tid)
+        return self.m.model.token_embedding(tid)
 
-    def embed_tokens(self, token_ids: List[int]) -> torch.Tensor:
+    def token_embedding(self, token_ids: List[int]) -> torch.Tensor:
         """batch embed multiple tokens
 
         Args:
@@ -1952,7 +1952,7 @@ class StreamDecoder:
         if not token_ids:
             return torch.empty(0, self.m.config.hidden_size, device=self.m.device)
         tids = torch.tensor(token_ids, device=self.m.device)
-        return self.m.model.embed_tokens(tids)
+        return self.m.model.token_embedding(tids)
 
     @torch.no_grad()
     def feed(self, embeds: torch.Tensor, return_logits: bool = False):

@@ -27,7 +27,7 @@ class GrinMoeQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "block_sparse_moe:moe": {
                 # Top-k router keeps its checkpoint dtype.

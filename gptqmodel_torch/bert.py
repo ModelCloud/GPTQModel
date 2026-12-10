@@ -57,10 +57,10 @@ class _Attention(nn.Module):
 
         self.self = nn.Module()
         qkv_bias = config["model_type"] != "big_bird" or config.get("use_bias", True)
-        for name in ("query", "key", "value"):
+        for name in ("q", "k", "v"):
             setattr(self.self, name, projection(qkv_bias))
         self.output = nn.Module()
-        self.output.dense = projection()
+        self.output.out = projection()
         norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.input_norm = {
             "roberta-prelayernorm": "LayerNorm", "megatron-bert": "ln", "xlm-roberta-xl": "self_attn_layer_norm",
@@ -81,11 +81,11 @@ class _Attention(nn.Module):
             query_input = getattr(self, self.input_norm)(hidden) if self.input_norm else hidden
         if not self.cross:
             source = query_input
-        q = self.split(self.self.query(query_input))
+        q = self.split(self.self.q(query_input))
         if self.cross and cache is not None and cache.is_updated.get(self.index):
             k, v = cache.layers[self.index]
         else:
-            k, v = self.split(self.self.key(source)), self.split(self.self.value(source))
+            k, v = self.split(self.self.k(source)), self.split(self.self.v(source))
             if rotations is not None:
                 q, k = rotate_pairs(q, *rotations), rotate_pairs(k, *rotations)
                 if self.rotary_value:
@@ -95,7 +95,7 @@ class _Attention(nn.Module):
                 if self.cross:
                     cache.is_updated[self.index] = True
         mixed = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
-        residual = hidden + self.output.dense(mixed.transpose(1, 2).reshape_as(hidden))
+        residual = hidden + self.output.out(mixed.transpose(1, 2).reshape_as(hidden))
         return residual if self.xmod_pre_norm else self.output.LayerNorm(residual)
 
 
@@ -107,9 +107,9 @@ class _Layer(nn.Module):
         if config.get("add_cross_attention"):
             self.crossattention = _Attention(config, group, index, True)
         self.intermediate = nn.Module()
-        self.intermediate.dense = packed_linear(config, width, inner, group, True)
+        self.intermediate.up = packed_linear(config, width, inner, group, True)
         self.output = nn.Module()
-        self.output.dense = packed_linear(config, inner, width, group, True)
+        self.output.down = packed_linear(config, inner, width, group, True)
         norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.input_norm = {
             "roberta-prelayernorm": "intermediate.LayerNorm",
@@ -130,7 +130,7 @@ class _Layer(nn.Module):
         return self.feed_forward(x, rows)
 
     def mlp_update(self, x):
-        return self.output.dense(self.activate(self.intermediate.dense(x)))
+        return self.output.down(self.activate(self.intermediate.up(x)))
 
     def feed_forward(self, x, rows):
         mlp_input = self.get_submodule(self.input_norm)(x) if self.input_norm else x
@@ -246,7 +246,7 @@ class StandaloneBert(_StandaloneDecoder):
         emb = backbone.embeddings = CharacterEmbeddings() if family == "roc_bert" else nn.Module()
         if family == "roc_bert":
             emb.configure_character_features(config)
-        emb.word_embeddings = nn.Embedding(config["vocab"], embedding_width, padding_idx=self.pad_id)
+        emb.token_embedding = nn.Embedding(config["vocab"], embedding_width, padding_idx=self.pad_id)
         if not roformer:
             emb.position_embeddings = nn.Embedding(
                 config["max_position_embeddings"], embedding_width, padding_idx=self.pad_id if self.relative_to_pad else None
@@ -299,7 +299,7 @@ class StandaloneBert(_StandaloneDecoder):
                 self.cls.predictions = head
             self.tied_head_key = self.head_path + ".decoder.weight"
         self.tied_weights = family != "rembert" and config.get("tie_word_embeddings", True)
-        self.tied_embedding_key = self.prefix + ".embeddings.word_embeddings.weight"
+        self.tied_embedding_key = self.prefix + ".embeddings.token_embedding.weight"
         self.tie_weights()
         self.eval()
 
@@ -326,7 +326,7 @@ class StandaloneBert(_StandaloneDecoder):
 
     def tie_weights(self):
         if self.tied_weights:
-            self.get_submodule(self.tied_head_key.removesuffix(".weight")).weight = self.backbone.embeddings.word_embeddings.weight
+            self.get_submodule(self.tied_head_key.removesuffix(".weight")).weight = self.backbone.embeddings.token_embedding.weight
 
     @property
     def backbone(self):
@@ -334,11 +334,11 @@ class StandaloneBert(_StandaloneDecoder):
 
     @property
     def dtype(self):
-        return self.backbone.embeddings.word_embeddings.weight.dtype
+        return self.backbone.embeddings.token_embedding.weight.dtype
 
     @property
     def device(self):
-        return self.backbone.embeddings.word_embeddings.weight.device
+        return self.backbone.embeddings.token_embedding.weight.device
 
     def forward(
         self,
@@ -360,8 +360,8 @@ class StandaloneBert(_StandaloneDecoder):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         emb = self.backbone.embeddings
-        x = emb.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
-        if x.ndim != 3 or x.size(-1) != emb.word_embeddings.embedding_dim or not x.size(1):
+        x = emb.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
+        if x.ndim != 3 or x.size(-1) != emb.token_embedding.embedding_dim or not x.size(1):
             raise ValueError("Expected a nonempty sequence of decoder embeddings")
         if use_cache and cache is None:
             cache = (XmodCache if self.family == "xmod" else _SelfCache)(self.layer_windows)

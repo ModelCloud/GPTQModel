@@ -59,7 +59,17 @@ def test_opt_checkpoint_generation(tmp_path, fmt, before, projected, tied, devic
             grid = projection(torch.eye(projection.in_features, device=device))
             if projection.bias is not None:
                 grid = grid - projection.bias
-            reference.get_submodule(name).weight.copy_(grid.T)
+            reference_name = name
+            for canonical, published in (
+                (".self_attn.q", ".self_attn.q_proj"),
+                (".self_attn.k", ".self_attn.k_proj"),
+                (".self_attn.v", ".self_attn.v_proj"),
+                (".self_attn.out", ".self_attn.out_proj"),
+            ):
+                if reference_name.endswith(canonical):
+                    reference_name = reference_name.removesuffix(canonical) + published
+                    break
+            reference.get_submodule(reference_name).weight.copy_(grid.T)
             found.append(name)
     assert len(found) == config.num_hidden_layers * 6
     ids = torch.tensor([[1, 1, 4, 5, 6, 7], [3, 4, 8, 9, 10, 11]], device=device)

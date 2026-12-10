@@ -100,7 +100,7 @@ class Gemma4AudioAttention(nn.Module):
         self.invalid = config.attention_invalid_logits_value
         self.per_dim_scale = nn.Parameter(torch.zeros(self.head_dim))
         self.register_buffer("softcap", torch.tensor(self.cap, device="cpu"), persistent=False)
-        for name in ("q_proj", "k_proj", "v_proj", "post"):
+        for name in ("q", "k", "v", "post"):
             setattr(self, name, Gemma4ClippableLinear(config, size, size))
         self.relative_k_proj = nn.Linear(size, size, bias=False)
 
@@ -114,9 +114,9 @@ class Gemma4AudioAttention(nn.Module):
         def heads(proj):
             return proj(hidden_states).unflatten(-1, (self.heads, self.head_dim))
 
-        q = heads(self.q_proj) * (self.head_dim**-0.5 / math.log(2)) * F.softplus(self.per_dim_scale)
-        k = self.windows(heads(self.k_proj) * 1.8946361239720115)
-        v = self.windows(heads(self.v_proj))
+        q = heads(self.q) * (self.head_dim**-0.5 / math.log(2)) * F.softplus(self.per_dim_scale)
+        k = self.windows(heads(self.k) * 1.8946361239720115)
+        v = self.windows(heads(self.v))
         q = F.pad(q, (0, 0, 0, 0, 0, -time % self.chunk)).unflatten(1, (-1, self.chunk)).permute(0, 3, 1, 2, 4)
         content = q @ k.permute(0, 3, 1, 4, 2)
         rel = self.relative_k_proj(position_embeddings).reshape(-1, self.heads, self.head_dim)
@@ -271,10 +271,10 @@ class Gemma4VisionAttention(nn.Module):
         size = config.hidden_size
         query = config.attention_heads * config.head_dim
         kv = config.key_value_heads * config.head_dim
-        self.q_proj = Gemma4ClippableLinear(config, size, query)
-        self.k_proj = Gemma4ClippableLinear(config, size, kv)
-        self.v_proj = Gemma4ClippableLinear(config, size, kv)
-        self.o_proj = Gemma4ClippableLinear(config, query, size)
+        self.q = Gemma4ClippableLinear(config, size, query)
+        self.k = Gemma4ClippableLinear(config, size, kv)
+        self.v = Gemma4ClippableLinear(config, size, kv)
+        self.out = Gemma4ClippableLinear(config, query, size)
         self.q_norm = _Norm(self.head_dim, config.rms_norm_eps)
         self.k_norm = _Norm(self.head_dim, config.rms_norm_eps)
         self.v_norm = _Norm(self.head_dim, config.rms_norm_eps, False)
@@ -289,9 +289,9 @@ class Gemma4VisionAttention(nn.Module):
                 x = x * cos + rotated * sin
             return x.transpose(1, 2)
 
-        q = project(self.q_proj, self.q_norm, True)
-        k = project(self.k_proj, self.k_norm, True)
-        v = project(self.v_proj, self.v_norm, False)
+        q = project(self.q, self.q_norm, True)
+        k = project(self.k, self.k_norm, True)
+        v = project(self.v, self.v_norm, False)
         attend = kwargs.pop("vision_attention", _vision_attention)
         out, weights = attend(
             self,
@@ -303,20 +303,20 @@ class Gemma4VisionAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0,
             **kwargs,
         )
-        return self.o_proj(out.flatten(2)), weights
+        return self.out(out.flatten(2)), weights
 
 
 class Gemma4VisionMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         size, width = config.hidden_size, config.intermediate_size
-        self.gate_proj = Gemma4ClippableLinear(config, size, width)
-        self.up_proj = Gemma4ClippableLinear(config, size, width)
-        self.down_proj = Gemma4ClippableLinear(config, width, size)
+        self.gate = Gemma4ClippableLinear(config, size, width)
+        self.up = Gemma4ClippableLinear(config, size, width)
+        self.down = Gemma4ClippableLinear(config, width, size)
         self.act_fn = ACT2FN[config.hidden_activation]
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class Gemma4VisionEncoderLayer(nn.Module):

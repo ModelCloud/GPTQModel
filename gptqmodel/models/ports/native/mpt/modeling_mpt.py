@@ -45,17 +45,17 @@ class MptPreTrainedModel(NativePreTrainedModel):
 class MptModel(MptPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.wte = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.blocks = nn.ModuleList(MptBlock(config, index) for index in range(config.layers_hidden))
-        self.norm_f = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon, bias=False)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon, bias=False)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.wte
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.wte = value
+        self.token_embedding = value
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
@@ -72,7 +72,7 @@ class MptModel(MptPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
-        hidden = self.wte(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         offset = cache.get_seq_length() if cache is not None else 0
@@ -84,11 +84,11 @@ class MptModel(MptPreTrainedModel):
         )
         for layer in self.blocks:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, position_bias=bias, **kwargs)
-        return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.norm_f(hidden), cache=cache)
+        return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)
 
 
 class MptForCausalLM(TransformerCausalLMForward, MptPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

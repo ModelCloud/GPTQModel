@@ -41,28 +41,28 @@ class OlmoHybridQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0:q",
+                "q:0:q",
                 "q_norm:0:!",
-                "k_proj:0:k",
+                "k:0:k",
                 "k_norm:0:!",
-                "v_proj:0:v",
-                "o_proj:1:o",
+                "v:0:v",
+                "out:1:o",
             ),
             # ``A_log`` and ``dt_bias`` are parameters of the DeltaNet module
             # itself, so the container must be an explicit dense owner too.
             "linear_attn:!": (
-                "q_proj:0:q",
-                "k_proj:0:k",
-                "v_proj:0:v",
+                "q:0:q",
+                "k:0:k",
+                "v:0:v",
                 "a_proj:0:!",
                 "b_proj:0:!",
                 "g_proj:0",
-                "o_proj:1:o",
+                "out:1:o",
                 "conv1d:0:!",
                 "o_norm:0:!",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+            "mlp": ("gate:0:gate", "up:0:up", "down:1:down"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),
         },
     ]

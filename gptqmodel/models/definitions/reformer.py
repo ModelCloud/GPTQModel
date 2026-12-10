@@ -12,16 +12,26 @@ class ReformerQModel(BaseQModel):
     lm_head = "lm_head.decoder"
     pre_lm_head_norm_module = "reformer.encoder.layer_norm"
     layer_modules_strict = False
+    lazy_checkpoint_aliases = (
+        (r"\.attention\.output\.out\.", ".attention.output.dense."),
+        (r"\.feed_forward\.dense\.up\.", ".feed_forward.dense.dense."),
+        (r"\.feed_forward\.output\.down\.", ".feed_forward.output.dense."),
+        (r"\.attention\.self_attention\.qk\.", ".attention.self_attention.query_key."),
+        (r"\.attention\.self_attention\.q\.", ".attention.self_attention.query."),
+        (r"\.attention\.self_attention\.k\.", ".attention.self_attention.key."),
+        (r"\.attention\.self_attention\.v\.", ".attention.self_attention.value."),
+        (r"\.embeddings\.token_embedding\.", ".embeddings.word_embeddings."),
+    )
     module_tree = ["reformer.encoder", "layers", "#", {
         "attention": {
             "layer_norm": ("layer_norm:!",),
-            "self_attention": ("query:0", "key:0", "query_key:0", "value:0"),
-            "output": ("dense:1",),
+            "self_attention": ("q:0", "k:0", "qk:0", "v:0"),
+            "output": ("out:1",),
         },
         "feed_forward": {
             "layer_norm": ("layer_norm:!",),
-            "dense.dense": ("dense:0",),
-            "output": ("dense:1",),
+            "dense": ("up:0",),
+            "output": ("down:1",),
         },
     }]
 

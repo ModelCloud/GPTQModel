@@ -70,7 +70,7 @@ class BambaBlock(GradientCheckpointingLayer):
         if self.full_attention:
             self.self_attn = StableLmAttention(config, index)
             if config.attention_bias:
-                self.self_attn.o_proj = nn.Linear(config.hidden_size, config.hidden_size)
+                self.self_attn.out = nn.Linear(config.hidden_size, config.hidden_size)
         else:
             self.mamba = GraniteMoeHybridMambaLayer(config, index)
 
@@ -93,7 +93,7 @@ class BambaModel(GraniteMoeHybridPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(BambaBlock(config, i) for i in range(config.layers_hidden))
         self.final_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = StableLmRotaryEmbedding(config)

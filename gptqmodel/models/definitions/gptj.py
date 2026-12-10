@@ -18,20 +18,20 @@ class GptJQModel(BaseQModel):
 
     fusable = FusableConfig("gptj").merge(LlamaFusableConfig(), profiles=("qkv",))
 
-    pre_lm_head_norm_module = "transformer.ln_f"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
 
     module_tree = [
         "transformer",
         "h",
         "#",
         {
-            # GPT-J runs attention and the MLP in parallel from ``ln_1``; the
+            # GPT-J runs attention and the MLP in parallel from ``input_layernorm``; the
             # attention output projection is added to the residual, and the MLP
             # output projection follows the GELU.
-            "ln_1": ("ln_1:!:nosrc",),
-            "attn": ("q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "out_proj:1:nosrc"),
+            "input_layernorm": ("input_layernorm:!:nosrc",),
+            "attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out_proj:1:nosrc"),
             "mlp": ("fc_in:0:nosrc", "fc_out:1"),
         }
     ]
     # `out_proj` carries no o role.
-    awq_folds = (AWQFoldDeclaration("attn.v_proj", "attn.out_proj"),)
+    awq_folds = (AWQFoldDeclaration("attn.v", "attn.out"),)

@@ -15,7 +15,7 @@ class MossQModel(BaseQModel):
     )
     fusable = None
 
-    pre_lm_head_norm_module = "transformer.ln_f"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
 
     module_tree = [
         "transformer",
@@ -24,8 +24,8 @@ class MossQModel(BaseQModel):
         {
             # One LayerNorm feeds attention and the MLP in parallel. The shared
             # `:in=` tag folds it once into both readers.
-            "ln_1": ("ln_1:!",),
-            "attn:!": ("qkv_proj:0:in=x", "out_proj:1:nosrc"),
+            "input_layernorm": ("input_layernorm:!",),
+            "attn:!": ("qkv:0:in=x", "out_proj:1:nosrc"),
             # GELU between fc_in and fc_out is not positively homogeneous.
             "mlp": ("fc_in:0:in=x:nosrc", "fc_out:1"),
         }

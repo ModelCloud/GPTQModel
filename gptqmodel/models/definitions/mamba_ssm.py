@@ -9,7 +9,7 @@ class MambaQModel(BaseQModel):
         config_class="gptqmodel.models.ports.mamba_ssm.MambaConfig",
         model_class="gptqmodel.models.ports.mamba_ssm.MambaForCausalLM",
     )
-    pre_lm_head_norm_module = "backbone.norm_f"
+    pre_lm_head_norm_module = "backbone.final_layernorm"
     module_tree = ["backbone", "layers", "#", {
         "norm": ("norm:!",),
         "mixer:!": ("in_proj:0:nosrc", "x_proj:1:nosrc", "out_proj:2:nosrc", "conv1d:!", "dt_proj:!"),

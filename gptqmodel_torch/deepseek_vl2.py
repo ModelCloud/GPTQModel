@@ -78,7 +78,7 @@ class _VLText(StandaloneDeepseekV2):
 
 class StandaloneDeepseekVLV2(_ImageTokenDecoder):
     vision_options = frozenset({"images", "images_seq_mask", "images_spatial_crop"})
-    tied_embedding_key = activation_dtype_key = "language.model.embed_tokens.weight"
+    tied_embedding_key = activation_dtype_key = "language.model.token_embedding.weight"
     tied_head_key = "language.lm_head.weight"
 
     def __init__(self, config):

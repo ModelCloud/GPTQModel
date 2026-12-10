@@ -40,9 +40,9 @@ class StandaloneGit(_StandaloneDecoder):
     cache_class = _GitCache
     mixed_windows = False
     window = None
-    token_embedding_name = "word_embeddings"
+    token_embedding_name = "token_embedding"
     lm_projection_name = "output"
-    tied_embedding_key = "git.embeddings.word_embeddings.weight"
+    tied_embedding_key = "git.embeddings.token_embedding.weight"
     tied_head_key = "output.weight"
     processor_options = frozenset({"pixel_values", "interpolate_pos_encoding"})
     auxiliary_tensor_keys = (
@@ -88,7 +88,7 @@ class StandaloneGit(_StandaloneDecoder):
 
         self.git = nn.Module()
         embeddings = self.git.embeddings = nn.Module()
-        embeddings.word_embeddings = nn.Embedding(config["vocab"], width, padding_idx=config.get("pad_token_id", 0))
+        embeddings.token_embedding = nn.Embedding(config["vocab"], width, padding_idx=config.get("pad_token_id", 0))
         embeddings.position_embeddings = nn.Embedding(config["max_position_embeddings"], width)
         embeddings.LayerNorm = nn.LayerNorm(width, eps=eps)
         self.git.encoder = nn.Module()
@@ -125,7 +125,7 @@ class StandaloneGit(_StandaloneDecoder):
             raise ValueError("The number of frames exceeds the GIT checkpoint's temporal embeddings")
         tower = self.git.image_encoder.vision_model
         frames = pixels.flatten(0, 1) if video else pixels
-        hidden = tower.post_layernorm(tower(frames, [-1], interpolate))
+        hidden = tower.post_attention_layernorm(tower(frames, [-1], interpolate))
         if video:
             hidden = hidden.unflatten(0, pixels.shape[:2])
             frame_positions = torch.stack(list(temporal)[:pixels.size(1)], dim=1)

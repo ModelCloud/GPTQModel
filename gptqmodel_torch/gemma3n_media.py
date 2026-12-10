@@ -118,7 +118,7 @@ class Gemma3nAudioAttention(nn.Module):
         self.cap = attention.logit_cap
         self.per_dim_scale = nn.Parameter(torch.zeros(self.head_dim))
         self.relative_position_embedding = Gemma3nAudioRelativePositionEmbedding(config)
-        for name in ("q_proj", "k_proj", "v_proj"):
+        for name in ("q", "k", "v"):
             setattr(self, name, nn.Linear(config.hidden_size, config.hidden_size, bias=False))
         self.register_buffer("q_scale", torch.tensor(self.query_scale()), persistent=False)
         self.register_buffer("local_causal_valid_mask", self.window_mask(), persistent=False)
@@ -141,12 +141,12 @@ class Gemma3nAudioAttention(nn.Module):
 
     def forward(self, x, mask):
         batch, time, _ = x.shape
-        q = self.q_proj(x).unflatten(-1, (self.heads, self.head_dim))
+        q = self.q(x).unflatten(-1, (self.heads, self.head_dim))
         q = q * self.q_scale * F.softplus(self.per_dim_scale)
         q = F.pad(q, (0, 0, 0, 0, 0, -time % self.chunk))
         q = q.unflatten(1, (-1, self.chunk)).permute(0, 3, 1, 2, 4)
-        k = self.windows(self.k_proj(x).unflatten(-1, (self.heads, self.head_dim)))
-        v = self.windows(self.v_proj(x).unflatten(-1, (self.heads, self.head_dim)))
+        k = self.windows(self.k(x).unflatten(-1, (self.heads, self.head_dim)))
+        v = self.windows(self.v(x).unflatten(-1, (self.heads, self.head_dim)))
         content = q @ k.permute(0, 3, 1, 4, 2)
         offsets = torch.arange(self.left, -self.right - 1, -1, device=x.device)
         relative = self.relative_position_embedding(offsets).reshape(-1, self.heads, self.head_dim)

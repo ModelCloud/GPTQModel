@@ -170,15 +170,15 @@ class QWenMLP(nn.Module):
 class QWenBlock(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.ln_1 = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.attn = QWenAttention(config, layer_idx)
-        self.ln_2 = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.post_attention_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = QWenMLP(config)
 
     def forward(self, hidden_states, use_cache=False, **kwargs):
-        attn, weights = self.attn(self.ln_1(hidden_states), **kwargs)
+        attn, weights = self.attn(self.input_layernorm(hidden_states), **kwargs)
         hidden_states = hidden_states + attn
-        return hidden_states + self.mlp(self.ln_2(hidden_states)), weights
+        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)), weights
 
 
 class QWenPreTrainedModel(TypedPreTrainedModel):
@@ -203,17 +203,17 @@ class QWenModel(QWenPreTrainedModel):
         super().__init__(config)
         if config.use_cache_quantization:
             raise ValueError("Legacy uint8 Qwen cache is unqualified; use_cache_quantization=False")
-        self.wte = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.drop = nn.Dropout(config.emb_dropout_prob)
         self.h = nn.ModuleList([QWenBlock(config, idx) for idx in range(config.layers_hidden)])
-        self.ln_f = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.final_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.wte
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.wte = value
+        self.token_embedding = value
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
@@ -251,7 +251,7 @@ class QWenModel(QWenPreTrainedModel):
             raise ValueError("Original Qwen requires QWenCache, not a foreign/static/offloaded cache")
         active_cache = cache if cache is not None else (QWenCache() if use_cache else None)
         past_length = active_cache.get_seq_length() if active_cache is not None else 0
-        x = self.wte(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length, _ = x.shape
         total = past_length + length
         if attention_mask is not None:
@@ -296,7 +296,7 @@ class QWenModel(QWenPreTrainedModel):
             )
             if output_attentions:
                 attentions += (weights,)
-        x = self.ln_f(x)
+        x = self.final_layernorm(x)
         if output_hidden_states:
             hidden += (x,)
         result_cache = active_cache if use_cache else None
@@ -329,7 +329,7 @@ class StopWordsLogitsProcessor(LogitsProcessor):
 
 
 class QWenLMHeadModel(QWenPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -342,10 +342,10 @@ class QWenLMHeadModel(QWenPreTrainedModel, GenerationMixin):
         return False  # The forward creates QWenCache with NTK ownership.
 
     def get_input_embeddings(self):
-        return self.transformer.wte
+        return self.transformer.token_embedding
 
     def set_input_embeddings(self, value):
-        self.transformer.wte = value
+        self.transformer.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

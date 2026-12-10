@@ -49,10 +49,10 @@ class _FusedGroupedQueryExpertDecoder(StandaloneGlm4Moe):
 
     def normalize_checkpoint_index(self, index):
         def canonical(name):
-            if name == "model.word_embeddings.weight":
-                return "model.embed_tokens.weight"
+            if name == "model.token_embedding.weight":
+                return "model.token_embedding.weight"
             return (name.replace(".attention.", ".self_attn.")
-                    .replace(".self_attn.dense.", ".self_attn.o_proj.")
+                    .replace(".self_attn.dense.", ".self_attn.out.")
                     .replace(".self_attn.query_layernorm.", ".self_attn.q_norm.")
                     .replace(".self_attn.key_layernorm.", ".self_attn.k_norm.")
                     .replace(".mlp.gate.expert_bias", ".mlp.gate.e_score_correction_bias"))
@@ -60,12 +60,12 @@ class _FusedGroupedQueryExpertDecoder(StandaloneGlm4Moe):
         index = rename_checkpoint_keys(index, canonical, self.config["model_type"])
         refs = dict(index.refs)
         kv = self.config["key_value_heads"] * self.head_dim
-        rows = (("q_proj", self.config["attention_heads"] * self.head_dim), ("k_proj", kv), ("v_proj", kv))
+        rows = (("q", self.config["attention_heads"] * self.head_dim), ("k", kv), ("v", kv))
         for i in range(self.config["layers_hidden"]):
             prefix = f"model.layers.{i}.self_attn."
             for suffix, tail in ((".weight", (self.config["hidden_size"],)), (".bias", ())):
                 targets = [(prefix + projection + suffix, width) for projection, width in rows]
-                split_checkpoint_rows(refs, prefix + "query_key_value" + suffix, targets, tail)
+                split_checkpoint_rows(refs, prefix + "qkv" + suffix, targets, tail)
         if refs.keys() != index.refs.keys():
             index = CheckpointIndexView(refs)
         return super().normalize_checkpoint_index(index)

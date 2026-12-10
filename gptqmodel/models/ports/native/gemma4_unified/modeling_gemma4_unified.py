@@ -66,16 +66,16 @@ class Gemma4UnifiedTextAttention(nn.Module):
             not self.is_kv_shared_layer and self.layer_type not in config.layer_types[layer_idx + 1 : first_shared]
         )
         width = layer.num_attention_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
         self.q_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)
         if not self.is_kv_shared_layer:
             self.k_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)
             self.v_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps, False)
             kv_width = layer.num_key_value_heads * self.head_dim
-            self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+            self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
             if not self.use_alternative_attention:
-                self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(width, config.hidden_size, bias=config.attention_bias)
+                self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(width, config.hidden_size, bias=config.attention_bias)
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(
@@ -89,13 +89,13 @@ class Gemma4UnifiedTextAttention(nn.Module):
         def heads(proj):
             return proj(hidden_states).unflatten(-1, (-1, self.head_dim))
 
-        query = rotate(self.q_norm(heads(self.q_proj)))
+        query = rotate(self.q_norm(heads(self.q)))
         if self.is_kv_shared_layer:
             key, value = shared_kv_states[self.layer_type]
             key, value = key.to(query.device), value.to(query.device)
         else:
-            k = heads(self.k_proj)
-            v = k if self.use_alternative_attention else heads(self.v_proj)
+            k = heads(self.k)
+            v = k if self.use_alternative_attention else heads(self.v)
             key = rotate(self.k_norm(k))
             value = self.v_norm(v).transpose(1, 2)
             if cache is not None:
@@ -114,7 +114,7 @@ class Gemma4UnifiedTextAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0,
             **kwargs,
         )
-        return self.o_proj(out.flatten(2)), weights
+        return self.out(out.flatten(2)), weights
 
 
 class Gemma4UnifiedTextMLP(ActivatedGatedMLP):
@@ -193,7 +193,7 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.vocab_size = config.vocab
-        self.embed_tokens = Gemma3TextScaledWordEmbedding(
+        self.token_embedding = Gemma3TextScaledWordEmbedding(
             config.vocab, config.hidden_size, config.pad_token_id, math.sqrt(config.hidden_size)
         )
         self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.layers_hidden))
@@ -218,7 +218,7 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         per_layer_inputs = None
         if self.hidden_size_per_layer_input:
             per_layer_inputs = kwargs.pop("per_layer_inputs", None)
@@ -300,7 +300,7 @@ class Gemma4UnifiedForCausalLM(Gemma4UnifiedPreTrainedModel, GenerationMixin):
     config_class = Gemma4UnifiedTextConfig
     text_class = Gemma4UnifiedTextModel
     output_class = Gemma4UnifiedCausalLMOutputWithPast
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -545,7 +545,7 @@ def _multimodal_masks(config, inputs_embeds, attention_mask, cache, position_ids
 
 
 class Gemma4UnifiedForConditionalGeneration(Gemma4UnifiedPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     output_class = Gemma4UnifiedCausalLMOutputWithPast
     model_class = Gemma4UnifiedModel
     accepts_loss_kwargs = False

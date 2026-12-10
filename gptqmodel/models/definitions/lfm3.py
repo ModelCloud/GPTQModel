@@ -37,7 +37,7 @@ class LFM3QModel(BaseQModel):
     `position_ids` and raw `attention_mask`.
 
     Transformers 5 owns the native implementation, including conversion of
-    checkpoint `self_attn.gate_proj` weights to native `self_attn.g_proj`.
+    checkpoint `self_attn.gate` weights to native `self_attn.g_proj`.
     """
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
@@ -67,17 +67,17 @@ class LFM3QModel(BaseQModel):
                 "out_proj": ("out_proj:1",),
             },
             "self_attn": (
-                "q_proj:0",
+                "q:0",
                 "q_norm:0:!",
-                "k_proj:0",
+                "k:0",
                 "k_norm:0:!",
                 # Both gate names describe consumers of the same norm as Q/K/V.
                 # End the block with V, which exists even when the gate is off.
-                # Its no-source flag keeps the next stage's o_proj plain.
+                # Its no-source flag keeps the next stage's out plain.
                 "g_proj:!:nosrc",
-                "gate_proj:!:nosrc",
-                "v_proj:0:nosrc",
-                "o_proj:1:nosrc",
+                "gate:!:nosrc",
+                "v:0:nosrc",
+                "out:1:nosrc",
             ),
             "ffn_norm": ("ffn_norm:!",),
             "post_ffn_norm": ("post_ffn_norm:!:postnorm",),
@@ -232,7 +232,7 @@ class LFM3QModel(BaseQModel):
 
     def pre_quantize_generate_hook_start(self):
         language_model = self._language_model()
-        self.shell_module_materialize(language_model.embed_tokens, self.quantize_config.device)
+        self.shell_module_materialize(language_model.token_embedding, self.quantize_config.device)
         self.shell_module_materialize(language_model.rotary_emb, self.quantize_config.device)
         self.shell_module_materialize(language_model.embedding_norm, self.quantize_config.device)
         super().pre_quantize_generate_hook_start()

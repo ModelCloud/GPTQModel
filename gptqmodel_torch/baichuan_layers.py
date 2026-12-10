@@ -80,7 +80,7 @@ class Attention(nn.Module):
         self.num_heads = config.attention_heads
         self.head_dim = config.hidden_size // self.num_heads
         self.W_pack = linear(config.hidden_size, 3 * config.hidden_size, bias=False)
-        self.o_proj = linear(config.hidden_size, config.hidden_size, bias=False)
+        self.out = linear(config.hidden_size, config.hidden_size, bias=False)
         if config.position_embedding_type == "rope":
             self.rotary_emb = RotaryEmbedding(config)
 
@@ -104,7 +104,7 @@ class Attention(nn.Module):
         # Original 7B computes softmax in FP32; 13B retains activation dtype.
         probs = F.softmax(scores, dim=-1, dtype=(torch.float32 if hasattr(self, "rotary_emb") else None)).to(q.dtype)
         output = torch.matmul(probs, v).transpose(1, 2).reshape(batch, length, width)
-        return self.o_proj(output), probs if output_attentions else None
+        return self.out(output), probs if output_attentions else None
 
 
 def normalized_logits(hidden_states, weight):

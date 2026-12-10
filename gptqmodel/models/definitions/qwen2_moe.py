@@ -27,7 +27,7 @@ class Qwen2MoeQModel(BaseQModel):
 
     pre_lm_head_norm_module = "model.norm"
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     # The module tree is the forward-order ground truth for subset replay and
@@ -40,16 +40,16 @@ class Qwen2MoeQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
                 "gate": ("gate:!",),
                 "shared_expert_gate": ("shared_expert_gate:!",),
-                "shared_expert:0": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "shared_expert:0": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 "experts:0": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
-                "": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "": ("gate:0:in=x", "up:0:in=x", "down:1"),
             },
         }
     ]

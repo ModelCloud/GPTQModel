@@ -27,7 +27,7 @@ class HYV4VLQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
     pre_lm_head_norm_module = "model.language_model.norm"
     calibration_device_modules = (
         "model.vision_tower",
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.rotary_emb",
         "model.language_model.hc_head",
     )
@@ -68,18 +68,18 @@ class HYV4VLQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
                 "indexer.weights_proj:!",
                 "q_a_proj:0:nosrc",
                 "kv_a_proj_with_mqa:0:nosrc",
-                "gate_proj:0:nosrc",
+                "gate:0:nosrc",
                 "indexer.wk:0:nosrc",
                 "q_b_proj:1:nosrc",
                 "kv_b_proj:1:nosrc",
                 "indexer.wq_b:1:nosrc",
-                "o_proj:2:nosrc",
+                "out:2:nosrc",
             ),
             "mlp:moe": {
-                "": ("gate_proj:0:nosrc", "up_proj:0:nosrc", "down_proj:1:nosrc"),
+                "": ("gate:0:nosrc", "up:0:nosrc", "down:1:nosrc"),
                 "gate": ("gate:!:nosrc",),
-                "experts": {"#": ("gate_proj:0:nosrc", "up_proj:0:nosrc", "down_proj:1:nosrc")},
-                "shared_experts": ("gate_proj:0:nosrc", "up_proj:0:nosrc", "down_proj:1:nosrc"),
+                "experts": {"#": ("gate:0:nosrc", "up:0:nosrc", "down:1:nosrc")},
+                "shared_experts": ("gate:0:nosrc", "up:0:nosrc", "down:1:nosrc"),
             },
         },
     ]

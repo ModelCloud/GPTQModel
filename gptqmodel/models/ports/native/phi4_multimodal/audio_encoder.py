@@ -34,12 +34,12 @@ class Phi4MultimodalAudioMLP(nn.Module):
         self.layer_norm = nn.LayerNorm(config.hidden_size)
         self.act_fn = ACT2FN[config.activation]
         self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.intermediate_size)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
         self.dropout = nn.Dropout(config.dropout_rate)
 
     def forward(self, hidden_states):
         value, gate = self.gate_up_proj(self.layer_norm(hidden_states)).chunk(2, dim=-1)
-        return self.dropout(self.down_proj(value * self.act_fn(gate)))
+        return self.dropout(self.down(value * self.act_fn(gate)))
 
 
 class Phi4MultimodalAudioAttention(nn.Module):
@@ -51,16 +51,16 @@ class Phi4MultimodalAudioAttention(nn.Module):
         self.attention_dropout = config.dropout_rate
         self.is_causal = True
         self.num_key_value_groups = 1
-        self.q_proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.k_proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.v_proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.o_proj = nn.Linear(config.hidden_size, config.hidden_size)
+        self.q = nn.Linear(config.hidden_size, config.hidden_size)
+        self.k = nn.Linear(config.hidden_size, config.hidden_size)
+        self.v = nn.Linear(config.hidden_size, config.hidden_size)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size)
 
     def forward(self, hidden_states, attention_mask, **kwargs):
         b, s, _ = hidden_states.shape
         q, k, v = (
             proj(hidden_states).reshape(b, s, -1, self.head_dim).transpose(1, 2)
-            for proj in (self.q_proj, self.k_proj, self.v_proj)
+            for proj in (self.q, self.k, self.v)
         )
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         y, _ = attend(
@@ -73,7 +73,7 @@ class Phi4MultimodalAudioAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(y.reshape_as(hidden_states))
+        return self.out(y.reshape_as(hidden_states))
 
 
 class Phi4MultimodalAudioDepthWiseSeparableConv1d(nn.Module):

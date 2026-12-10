@@ -33,7 +33,7 @@ class MuseGlimmerQModel(BaseQModel):
     conversation_calibration = True
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
-    # The attention gate consumes the same hidden states as Q/K/V, while o_proj
+    # The attention gate consumes the same hidden states as Q/K/V, while out
     # consumes the gated attention result. The vision tower intentionally stays
     # outside this tree and remains in its original precision.
     module_tree = [
@@ -44,24 +44,24 @@ class MuseGlimmerQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0:q",
-                "k_proj:0:k",
-                "v_proj:0:v",
-                # o_proj reads `attn * sigmoid(gate_proj(x))`; the gate makes
-                # gate_proj's output non-homogeneous.
-                "gate_proj:0:nosrc",
-                "o_proj:1",
+                "q:0:q",
+                "k:0:k",
+                "v:0:v",
+                # out reads `attn * sigmoid(gate(x))`; the gate makes
+                # gate's output non-homogeneous.
+                "gate:0:nosrc",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
-            "mlp": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+            "mlp": ("gate:0:gate", "up:0:up", "down:1:down"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),
         },
     ]
 
     # Muse Glimmer uses GQA, so the attention output projection cannot reuse an
     # AWQ scale unless its predecessor has the exact compatible shape.
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         additional_inputs = super().prepare_layer_replay_kwargs(

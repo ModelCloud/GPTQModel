@@ -243,7 +243,7 @@ class Lfm3OmniDepthDecoder(nn.Module):
         self.depth_linear = nn.Linear(config.text_config.hidden_size, self.num_codebooks * self.hidden_size)
         self.mask_embedding = nn.Parameter(torch.empty(self.hidden_size))
         self.model = Lfm3Model(depth_config)
-        self.model.register_module("embed_tokens", None)
+        self.model.register_module("token_embedding", None)
         self.depth_embeddings = nn.ModuleList(Lfm3OmniCodebookEmbedding(config) for _ in range(self.num_codebooks))
 
     def embed_codes(self, codes: torch.Tensor) -> torch.Tensor:
@@ -415,7 +415,7 @@ class Lfm3OmniEncoder(nn.Module):
         self.downsample = Lfm3OmniDownsampler(config)
         self.lfm = Lfm2Model(config.text_config)
         # the encoder only ever consumes spectrogram features
-        self.lfm.register_module("embed_tokens", None)
+        self.lfm.register_module("token_embedding", None)
 
     def forward(
         self, input_features: torch.Tensor, feature_lengths: torch.Tensor
@@ -772,7 +772,7 @@ class Lfm3OmniGenerationMode(str, Enum):
 class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin):
     # Trainer counts text labels only; the joint loss also supervises speech frames.
     accepts_loss_kwargs = False
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _checkpoint_conversion_mapping = {}
 
     def __init__(self, config: Lfm3OmniConfig):
@@ -1227,13 +1227,13 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
         embeddings, state.encoder_cache = self.model.get_audio_features_stream(
             input_features, state.encoder_cache, is_final
         )
-        embed_tokens = self.get_input_embeddings()
+        token_embedding = self.get_input_embeddings()
         # an offloaded table sits on `meta`: the device comes from the embedding output it is joined with
-        embeddings = embeddings.to(dtype=embed_tokens.weight.dtype)
+        embeddings = embeddings.to(dtype=token_embedding.weight.dtype)
         if input_ids is not None:
             state.past_key_values = DynamicCache(config=self.config.text_config)
             state.attention_mask = torch.zeros((1, 0), dtype=torch.long, device=input_features.device)
-            state.pending = embed_tokens(input_ids)
+            state.pending = token_embedding(input_ids)
         num_audio_tokens = embeddings.shape[1]
         generated, closed = [], False
         if num_audio_tokens or is_final:
@@ -1258,12 +1258,12 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
                     closed = True
                     break
                 generated.append(token)
-                logits = self.lm_head(self._live_forward(state, embed_tokens(next_token)))
+                logits = self.lm_head(self._live_forward(state, token_embedding(next_token)))
             if is_final:
                 state.finished = True
             else:
                 # the block closes with `<|text_end|>`, fed together with the next chunk's audio
-                state.pending = embed_tokens(torch.tensor([[text_end_token_id]], device=input_features.device))
+                state.pending = token_embedding(torch.tensor([[text_end_token_id]], device=input_features.device))
         return Lfm3OmniLiveTranscriptionOutput(
             sequences=torch.tensor([generated], dtype=torch.long, device=input_features.device),
             num_audio_tokens=num_audio_tokens,
@@ -1620,7 +1620,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
                     if bool((audio_out_codes[last_frame] == config.audio_eos_code).any()):
                         modes[row] = Lfm3OmniGenerationMode.TEXT
         hidden, cache = outputs.last_hidden_state[:, -1], outputs.past_key_values
-        embed_tokens = self.get_input_embeddings()
+        token_embedding = self.get_input_embeddings()
         for row, stream in enumerate(text_streams):
             if stream is not None:
                 stream.put(input_ids[row : row + 1])
@@ -1717,7 +1717,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
                     elif token_id == config.mixed_start_token_id:
                         modes[row] = Lfm3OmniGenerationMode.INTERLEAVED
                         slots_left[row], speaking[row], text_done[row] = config.interleaved_n_text, False, False
-                    next_embeds[row] = embed_tokens(token.view(1))
+                    next_embeds[row] = token_embedding(token.view(1))
                 if interleaving[row] and not text_done[row]:
                     slots_left[row] -= 1
                     if slots_left[row] == 0:

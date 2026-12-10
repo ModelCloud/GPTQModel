@@ -57,11 +57,11 @@ class QwenDriveQModel(Qwen3_5QModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "q_norm:!",
-                "q_proj:0:in=x",
+                "q:0:in=x",
                 "k_norm:!",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
-                "o_proj:1",
+                "k:0:in=x",
+                "v:0:in=x",
+                "out:1",
             ),
             "linear_attn:!": (
                 "norm:!",
@@ -70,10 +70,10 @@ class QwenDriveQModel(Qwen3_5QModel):
                 "in_proj_z:1:in=x",
                 "in_proj_b:!:1",
                 "in_proj_a:!:1",
-                "out_proj:2",
+                "out:2",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+            "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
     ]
 

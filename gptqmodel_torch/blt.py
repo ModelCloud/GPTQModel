@@ -92,10 +92,10 @@ class _CrossAttention(nn.Module):
         super().__init__()
         self.head_dim = width // heads
         self.repeats = heads // kv_heads
-        self.q_proj = nn.Linear(width, width, bias=False)
-        self.k_proj = nn.Linear(width, self.head_dim * kv_heads, bias=False)
-        self.v_proj = nn.Linear(width, self.head_dim * kv_heads, bias=False)
-        self.o_proj = nn.Linear(width, width, bias=False)
+        self.q = nn.Linear(width, width, bias=False)
+        self.k = nn.Linear(width, self.head_dim * kv_heads, bias=False)
+        self.v = nn.Linear(width, self.head_dim * kv_heads, bias=False)
+        self.out = nn.Linear(width, width, bias=False)
         self.q_norm = _RMSNorm(width, eps)
         self.k_norm = _RMSNorm(width, eps)
 
@@ -104,23 +104,23 @@ class _CrossAttention(nn.Module):
             return tensor.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         normalized = self.k_norm(context)
-        query, mask = normalize_empty_attention_queries(heads(self.q_proj(self.q_norm(inputs))), mask)
-        key = repeat_kv(heads(self.k_proj(normalized)), self.repeats)
-        value = repeat_kv(heads(self.v_proj(normalized)), self.repeats)
+        query, mask = normalize_empty_attention_queries(heads(self.q(self.q_norm(inputs))), mask)
+        key = repeat_kv(heads(self.k(normalized)), self.repeats)
+        value = repeat_kv(heads(self.v(normalized)), self.repeats)
         attention = F.scaled_dot_product_attention(query, key, value, attn_mask=mask)
-        return inputs + self.o_proj(attention.transpose(1, 2).flatten(-2))
+        return inputs + self.out(attention.transpose(1, 2).flatten(-2))
 
 
 class _Patcher(_Blocks):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config["vocab"], self.width)
+        self.token_embedding = nn.Embedding(config["vocab"], self.width)
         self.norm = _RMSNorm(self.width, config["rms_norm_eps"])
         self.lm_head = nn.Linear(self.width, config["vocab"], bias=False)
         self.window = config["sliding_window"]
 
     def forward(self, ids, *, patch_size, threshold, max_patch_length):
-        hidden = self.embed_tokens(ids)
+        hidden = self.token_embedding(ids)
         hidden = self.run(hidden, causal_mask(hidden, self.window), positions(hidden))
         logits = self.lm_head(self.norm(hidden))
         logprob = logits.float().log_softmax(-1)
@@ -147,7 +147,7 @@ class _LocalBlocks(_Blocks):
 class _LocalEncoder(_LocalBlocks):
     def __init__(self, config):
         super().__init__(config, config["hidden_size"])
-        self.embed_tokens = nn.Embedding(config["vocab"], self.width)
+        self.token_embedding = nn.Embedding(config["vocab"], self.width)
 
     def forward(self, inputs, mask, position_ids, cross_mask, groups, count):
         rotations = self.rotations(inputs, position_ids)
@@ -226,7 +226,7 @@ class _BltModel(nn.Module):
         inputs = inputs_embeds
         if inputs is None:
             inputs = byte_embeddings(
-                ids, self.local_encoder.embed_tokens, self.encoder_hash_tok_embedding,
+                ids, self.local_encoder.token_embedding, self.encoder_hash_tok_embedding,
                 self.hash_vocab, self.hash_sizes, self.hash_functions,
             )
         if patch_lengths is None:
@@ -250,7 +250,7 @@ class _BltModel(nn.Module):
 
 class StandaloneBlt(nn.Module, metaclass=StandaloneConfigBoundary):
     family = "blt"
-    tied_embedding_key = "model.local_encoder.embed_tokens.weight"
+    tied_embedding_key = "model.local_encoder.token_embedding.weight"
     tied_head_key = "lm_head.weight"
 
     def __init__(self, config, *, dense=False):
@@ -263,16 +263,16 @@ class StandaloneBlt(nn.Module, metaclass=StandaloneConfigBoundary):
         self.lm_head = nn.Linear(self.model.local_decoder.width, self.vocab_size, bias=False)
         self.tied_weights = bool(config.get("tie_word_embeddings", False))
         if self.tied_weights:
-            self.lm_head.weight = self.model.local_encoder.embed_tokens.weight
+            self.lm_head.weight = self.model.local_encoder.token_embedding.weight
         self.eval()
 
     @property
     def device(self):
-        return self.model.local_encoder.embed_tokens.weight.device
+        return self.model.local_encoder.token_embedding.weight.device
 
     @property
     def dtype(self):
-        return self.model.local_encoder.embed_tokens.weight.dtype
+        return self.model.local_encoder.token_embedding.weight.dtype
 
     def forward(
         self, input_ids, attention_mask=None, position_ids=None, cache=None, use_cache=False,

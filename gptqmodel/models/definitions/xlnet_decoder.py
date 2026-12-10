@@ -18,7 +18,7 @@ class XLNetDecoderQModel(BaseQModel):
         "#",
         {
             "rel_attn": ("rel_attn:!:nosrc",),
-            "ff": ("layer_1:0:nosrc", "layer_2:1", "layer_norm:1:!:nosrc"),
+            "ff": ("up:0:nosrc", "down:1", "layer_norm:1:!:nosrc"),
         },
     ]
     awq_folds = ()

@@ -50,8 +50,8 @@ class CohereCompassQModel(BaseQModel):
     pre_lm_head_norm_module = "model.language_model.norm"
     rotary_embedding = "model.language_model.rotary_emb"
 
-    # Cohere Compass uses GQA, so o_proj does not match v_proj's output shape.
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    # Cohere Compass uses GQA, so out does not match v's output shape.
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
     awq_preserve_explicit_position_embeddings = True
 
     # Decoder forward order is:
@@ -64,13 +64,13 @@ class CohereCompassQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0:q:in=normalized", "k_proj:0:k:in=normalized", "v_proj:0:v:in=normalized", "o_proj:1:nosrc"),
-            "mlp": ("gate_proj:0:gate:in=normalized", "up_proj:0:up:in=normalized", "down_proj:1:down"),
+            "self_attn": ("q:0:q:in=normalized", "k:0:k:in=normalized", "v:0:v:in=normalized", "out:1:nosrc"),
+            "mlp": ("gate:0:gate:in=normalized", "up:0:up:in=normalized", "down:1:down"),
         },
     ]
 
     calibration_device_modules = (
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.norm",
         "model.language_model.rotary_emb",
         "model.visual",

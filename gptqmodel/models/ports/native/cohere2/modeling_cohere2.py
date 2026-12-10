@@ -100,7 +100,7 @@ class Cohere2Model(CohereModel, Cohere2PreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds.")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if cache is None and use_cache:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

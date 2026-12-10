@@ -38,9 +38,9 @@ class GPTPanguAttention(nn.Module):
         length = config.max_position_embeddings
         self.register_buffer("bias", torch.ones(length, length, dtype=torch.uint8).tril()[None, None])
         self.register_buffer("masked_bias", torch.tensor(-1e4))
-        self.q_proj = nn.Linear(width, width)
-        self.k_proj = nn.Linear(width, width)
-        self.v_proj = nn.Linear(width, width)
+        self.q = nn.Linear(width, width)
+        self.k = nn.Linear(width, width)
+        self.v = nn.Linear(width, width)
         self.c_proj = nn.Linear(width, width)
         self.attn_dropout = nn.Dropout(config.attn_pdrop)
         self.resid_dropout = nn.Dropout(config.resid_pdrop)
@@ -61,8 +61,8 @@ class GPTPanguAttention(nn.Module):
         def split(x):
             return x.view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
 
-        query = split(self.q_proj(hidden_states if custom_query is None else custom_query))
-        key, value = split(self.k_proj(hidden_states)), split(self.v_proj(hidden_states))
+        query = split(self.q(hidden_states if custom_query is None else custom_query))
+        key, value = split(self.k(hidden_states)), split(self.v(hidden_states))
         if layer_past is not None:
             if use_cache:
                 key, value = layer_past.update(key, value, self.layer_idx)
@@ -105,9 +105,9 @@ class GPTPanguMLP(nn.Module):
 class GPTPanguBlock(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.ln_1 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.attn = GPTPanguAttention(config, layer_idx)
-        self.ln_2 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.mlp = GPTPanguMLP(config)
 
     def forward(
@@ -122,7 +122,7 @@ class GPTPanguBlock(nn.Module):
         **kwargs,
     ):
         attention = self.attn(
-            self.ln_1(hidden_states),
+            self.input_layernorm(hidden_states),
             layer_past=layer_past,
             attention_mask=attention_mask,
             head_mask=head_mask,
@@ -131,7 +131,7 @@ class GPTPanguBlock(nn.Module):
             output_attentions=output_attentions,
         )
         hidden_states = hidden_states + attention[0]
-        hidden_states = hidden_states + self.mlp(self.ln_2(hidden_states))
+        hidden_states = hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
         return (hidden_states,) + (attention[1:] if use_cache else attention[2:])
 
 
@@ -157,19 +157,19 @@ class GPTPanguPreTrainedModel(TypedPreTrainedModel):
 class GPTPanguModel(GPTPanguPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.wte = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.wpe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.wqe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList([GPTPanguBlock(config, i) for i in range(config.layers_hidden)])
-        self.ln_f = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.wte
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.wte = value
+        self.token_embedding = value
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
@@ -201,7 +201,7 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
             self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
         )
         return_dict = self.config.return_dict if return_dict is None else return_dict
-        inputs_embeds = self.wte(input_ids) if inputs_embeds is None else inputs_embeds
+        inputs_embeds = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length = inputs_embeds.shape[:2]
         past_length = cache.get_seq_length() if cache is not None else 0
         total = past_length + length
@@ -213,7 +213,7 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
             raise ValueError("position_ids must match the current batch/sequence")
         hidden = inputs_embeds + self.wpe(position_ids)
         if token_type_ids is not None:
-            hidden = hidden + self.wte(token_type_ids)
+            hidden = hidden + self.token_embedding(token_type_ids)
         hidden = self.drop(hidden)
         query = self.wqe(position_ids).expand(batch, -1, -1)
         if attention_mask is not None:
@@ -243,7 +243,7 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
         for i, block in enumerate(self.h):
             final = i == len(self.h) - 1
             if final:
-                hidden = self.ln_f(hidden)
+                hidden = self.final_layernorm(hidden)
             if output_hidden_states:
                 states.append(hidden)
             outputs = block(
@@ -271,7 +271,7 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
 
 
 class GPTPanguForCausalLM(GPTPanguPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -280,10 +280,10 @@ class GPTPanguForCausalLM(GPTPanguPreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.transformer.wte
+        return self.transformer.token_embedding
 
     def set_input_embeddings(self, value):
-        self.transformer.wte = value
+        self.transformer.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

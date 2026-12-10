@@ -36,9 +36,9 @@ class Ovis2_5QModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "q_norm:!", "k_proj:0", "k_norm:!", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "q_norm:!", "k:0", "k_norm:!", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]
 
@@ -56,7 +56,7 @@ class Ovis2_5QModel(BaseQModel):
         return input_ids
 
     def pre_quantize_generate_hook_start(self):
-        self.shell_module_materialize(self.model.llm.model.embed_tokens, self.quantize_config.device)
+        self.shell_module_materialize(self.model.llm.model.token_embedding, self.quantize_config.device)
         self.shell_module_materialize(self.model.llm.model.rotary_emb, self.quantize_config.device)
         self.shell_module_materialize(self.model.visual_tokenizer, self.quantize_config.device)
         self.shell_module_materialize(self.model.vte, self.quantize_config.device)
@@ -72,7 +72,7 @@ class Ovis2_5QModel(BaseQModel):
     def pre_quantize_generate_hook_end(self):
         if self.quantize_config.offload_to_disk:
             offload_to_disk(model=self.model.llm,
-                            module=self.model.llm.model.embed_tokens,
+                            module=self.model.llm.model.token_embedding,
                             disk_path=self.quantize_config.offload_to_disk_path,
                             )
             offload_to_disk(model=self.model.llm,
@@ -89,7 +89,7 @@ class Ovis2_5QModel(BaseQModel):
                             )
             return
 
-        self.model.llm.model.embed_tokens = move_to(self.model.llm.model.embed_tokens, device=CPU)
+        self.model.llm.model.token_embedding = move_to(self.model.llm.model.token_embedding, device=CPU)
         self.model.llm.model.rotary_emb = move_to(self.model.llm.model.rotary_emb, device=CPU)
         self.model.visual_tokenizer = move_to(self.model.visual_tokenizer, device=CPU)
         self.model.vte = move_to(self.model.vte, device=CPU)

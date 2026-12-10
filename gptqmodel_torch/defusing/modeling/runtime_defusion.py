@@ -15,10 +15,10 @@ from torch import nn
 class _ExpertContainer(nn.Module):
     """Lightweight container for a single expert's projection layers.
 
-    Each expert has its projections (e.g., gate_proj, up_proj, down_proj)
+    Each expert has its projections (e.g., gate, up, down)
     as direct attributes. When attached as numbered children of the experts
     module (e.g., module.add_module("0", container)), PyTorch naturally
-    produces state_dict keys like: {prefix}0.gate_proj.weight
+    produces state_dict keys like: {prefix}0.gate.weight
     which matches the standard checkpoint format without any hooks.
     """
 
@@ -86,9 +86,9 @@ def _install_compact_expert_repr(module: nn.Module) -> None:
 
         GptOssExperts(
           (0-63): 64 x _ExpertContainer(
-            (gate_proj): Linear(...)
-            (up_proj): Linear(...)
-            (down_proj): Linear(...)
+            (gate): Linear(...)
+            (up): Linear(...)
+            (down): Linear(...)
           )
         )
     """
@@ -197,34 +197,34 @@ def _split_gate_up_linear(gate_up_proj: nn.Linear) -> tuple[nn.Linear, nn.Linear
     bias = gate_up_proj.bias
     gate_bias = bias[:split_size].contiguous() if bias is not None else None
     up_bias = bias[split_size:].contiguous() if bias is not None else None
-    gate_proj = _make_linear(
+    gate = _make_linear(
         in_features=gate_up_proj.in_features,
         out_features=split_size,
         weight=gate_up_proj.weight[:split_size].contiguous(),
         bias=gate_bias,
     )
-    up_proj = _make_linear(
+    up = _make_linear(
         in_features=gate_up_proj.in_features,
         out_features=split_size,
         weight=gate_up_proj.weight[split_size:].contiguous(),
         bias=up_bias,
     )
-    return gate_proj, up_proj
+    return gate, up
 
 
 def _standard_split_gate_up_forward(self: nn.Module, hidden_states: torch.Tensor) -> torch.Tensor:
-    gate = self.gate_proj(hidden_states)
-    up = self.up_proj(hidden_states)
-    return self.down_proj(up * _activation_fn(self)(gate))
+    gate = self.gate(hidden_states)
+    up = self.up(hidden_states)
+    return self.down(up * _activation_fn(self)(gate))
 
 
 def _phi4_audio_split_gate_up_forward(self: nn.Module, hidden_states: torch.Tensor) -> torch.Tensor:
     hidden_states = self.layer_norm(hidden_states)
-    gate = self.gate_proj(hidden_states)
-    up = self.up_proj(hidden_states)
+    gate = self.gate(hidden_states)
+    up = self.up(hidden_states)
     up = up * self.act_fn(gate)
     up = self.dropout(up)
-    hidden_states = self.down_proj(up)
+    hidden_states = self.down(up)
     return self.dropout(hidden_states)
 
 
@@ -236,9 +236,9 @@ def _zamba2_split_gate_up_forward(
     layer_idx = self.layer_dic[layer_idx]
     adapter_out = self.gate_up_proj_adapter_list[layer_idx](hidden_state)
     gate_adapter, up_adapter = torch.chunk(adapter_out, 2, dim=-1)
-    gate_state = self.gate_proj(hidden_state) + gate_adapter
-    up_state = self.up_proj(hidden_state) + up_adapter
-    return self.down_proj(self.act_fn(gate_state) * up_state)
+    gate_state = self.gate(hidden_state) + gate_adapter
+    up_state = self.up(hidden_state) + up_adapter
+    return self.down(self.act_fn(gate_state) * up_state)
 
 
 def patch_split_gate_up_mlp(module: nn.Module, variant: str = "standard") -> bool:
@@ -249,11 +249,11 @@ def patch_split_gate_up_mlp(module: nn.Module, variant: str = "standard") -> boo
     if not isinstance(gate_up_proj, nn.Linear):
         return False
 
-    gate_proj, up_proj = _split_gate_up_linear(gate_up_proj)
+    gate, up = _split_gate_up_linear(gate_up_proj)
     if variant == "phi4_audio":
-        gate_proj, up_proj = up_proj, gate_proj
-    module.add_module("gate_proj", gate_proj)
-    module.add_module("up_proj", up_proj)
+        gate, up = up, gate
+    module.add_module("gate", gate)
+    module.add_module("up", up)
     delattr(module, "gate_up_proj")
 
     if variant == "standard":
@@ -326,10 +326,10 @@ def _longcat_flash_forward(
         if hasattr(expert, "identity"):
             current_hidden_states = expert.identity(current_state)
         else:
-            gate = expert.gate_proj(current_state)
-            up = expert.up_proj(current_state)
+            gate = expert.gate(current_state)
+            up = expert.up(current_state)
             current_hidden_states = self.act_fn(gate) * up
-            current_hidden_states = expert.down_proj(current_hidden_states)
+            current_hidden_states = expert.down(current_hidden_states)
 
         current_hidden_states = current_hidden_states * top_k_weights[token_idx, selection_idx, None]
         final_hidden_states.index_add_(0, token_idx, current_hidden_states.to(hidden_states.dtype))
@@ -348,21 +348,21 @@ def patch_longcat_flash_experts(module: nn.Module) -> bool:
         return False
 
     gate_up_proj = getattr(module, "gate_up_proj", None)
-    down_proj = getattr(module, "down_proj", None)
-    if gate_up_proj is None and down_proj is None and hasattr(module, "0"):
+    down = getattr(module, "down", None)
+    if gate_up_proj is None and down is None and hasattr(module, "0"):
         return False
 
     for expert_idx in range(module.total_experts):
         container = _ExpertContainer()
-        if expert_idx < module.num_routed_experts and gate_up_proj is not None and down_proj is not None:
+        if expert_idx < module.num_routed_experts and gate_up_proj is not None and down is not None:
             fused_gate_up = gate_up_proj[expert_idx]
             split_size = fused_gate_up.shape[0] // 2
-            gate_proj = _make_linear(
+            gate = _make_linear(
                 in_features=module.hidden_size,
                 out_features=split_size,
                 weight=fused_gate_up[:split_size].contiguous(),
             )
-            up_proj = _make_linear(
+            up = _make_linear(
                 in_features=module.hidden_size,
                 out_features=split_size,
                 weight=fused_gate_up[split_size:].contiguous(),
@@ -370,19 +370,19 @@ def patch_longcat_flash_experts(module: nn.Module) -> bool:
             down_linear = _make_linear(
                 in_features=module.intermediate_size,
                 out_features=module.hidden_size,
-                weight=down_proj[expert_idx].contiguous(),
+                weight=down[expert_idx].contiguous(),
             )
-            container.add_module("gate_proj", gate_proj)
-            container.add_module("up_proj", up_proj)
-            container.add_module("down_proj", down_linear)
+            container.add_module("gate", gate)
+            container.add_module("up", up)
+            container.add_module("down", down_linear)
         else:
             container.add_module("identity", nn.Identity())
         module.add_module(str(expert_idx), container)
 
     if hasattr(module, "gate_up_proj"):
         delattr(module, "gate_up_proj")
-    if hasattr(module, "down_proj"):
-        delattr(module, "down_proj")
+    if hasattr(module, "down"):
+        delattr(module, "down")
 
     module.num_experts = module.total_experts
     module.forward = MethodType(_longcat_flash_forward, module)
@@ -410,8 +410,8 @@ def _dbrx_experts_forward(
         idx, token_idx = torch.where(expert_mask[expert_idx])
         expert = getattr(self, str(expert_idx))
         current_state = hidden_states[token_idx]
-        current_hidden_states = self.act_fn(expert.gate_proj(current_state)) * expert.up_proj(current_state)
-        current_hidden_states = expert.down_proj(current_hidden_states)
+        current_hidden_states = self.act_fn(expert.gate(current_state)) * expert.up(current_state)
+        current_hidden_states = expert.down(current_hidden_states)
         current_hidden_states = current_hidden_states.view(-1, self.ffn_hidden_size) * top_k_weights[token_idx, idx, None]
         next_states.index_add_(0, token_idx, current_hidden_states)
 
@@ -434,7 +434,7 @@ def patch_dbrx_experts(module: nn.Module) -> bool:
     for expert_idx in range(module.num_experts):
         container = _ExpertContainer()
         container.add_module(
-            "gate_proj",
+            "gate",
             _make_linear(
                 in_features=module.ffn_hidden_size,
                 out_features=module.hidden_size,
@@ -442,7 +442,7 @@ def patch_dbrx_experts(module: nn.Module) -> bool:
             ),
         )
         container.add_module(
-            "up_proj",
+            "up",
             _make_linear(
                 in_features=module.ffn_hidden_size,
                 out_features=module.hidden_size,
@@ -450,7 +450,7 @@ def patch_dbrx_experts(module: nn.Module) -> bool:
             ),
         )
         container.add_module(
-            "down_proj",
+            "down",
             _make_linear(
                 in_features=module.hidden_size,
                 out_features=module.ffn_hidden_size,

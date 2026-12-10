@@ -45,14 +45,14 @@ class _VisionBlock(nn.Module):
     def __init__(self, config, dtype):
         super().__init__()
         eps = config.rms_norm_eps
-        self.norm1 = V41RMSNorm(config.hidden_size, eps, dtype)
-        self.norm2 = V41RMSNorm(config.hidden_size, eps, dtype)
+        self.input_layernorm = V41RMSNorm(config.hidden_size, eps, dtype)
+        self.post_attention_layernorm = V41RMSNorm(config.hidden_size, eps, dtype)
         self.attn = _VisionAttention(config, dtype)
         self.mlp = _VisionMLP(config, dtype)
 
     def forward(self, x, cos, sin):
-        x = x + self.attn(self.norm1(x), cos, sin)
-        return x + self.mlp(self.norm2(x))
+        x = x + self.attn(self.input_layernorm(x), cos, sin)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class V41VisionTower(nn.Module):

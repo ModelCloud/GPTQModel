@@ -124,7 +124,7 @@ class LiquidCodecLfm(nn.Module):
     def __init__(self, config: LiquidCodecConfig, sliding_window: int | None = None):
         super().__init__()
         self.lfm = Lfm3Model(config.lfm_config(sliding_window))
-        self.lfm.register_module("embed_tokens", None)
+        self.lfm.register_module("token_embedding", None)
         # the projections run in the model dtype but the rotary tables stay in float32; a named hook keeps the
         # module picklable
         self.lfm.rotary_emb.register_forward_pre_hook(self._rotary_in_float32)

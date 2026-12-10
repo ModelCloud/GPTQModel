@@ -71,7 +71,7 @@ class RicursiveConfig(ModelingConfig):
         # Embedding scale convention (see modeling_ricursive.RicursiveModel.forward):
         #   - non-folded checkpoints set embed_scale (e.g. sqrt(hidden_size)) and the model
         #     scales the embeddings at runtime;
-        #   - folded checkpoints bake the scale into embed_tokens.weight and leave this None.
+        #   - folded checkpoints bake the scale into token_embedding.weight and leave this None.
         # Either way the SGLang native port (sglang_ricursive) reads this same key, so the
         # served and trained forwards agree.
         self.embed_scale = embed_scale
@@ -108,14 +108,14 @@ class RicursiveConfig(ModelingConfig):
         self.use_cache = kwargs.pop("use_cache", True)
 
         self.base_model_tp_plan = {
-            "layers.*.self_attn.q_proj": "colwise",
-            "layers.*.self_attn.k_proj": "colwise",
-            "layers.*.self_attn.v_proj": "colwise",
-            "layers.*.self_attn.o_proj": "rowwise",
+            "layers.*.self_attn.q": "colwise",
+            "layers.*.self_attn.k": "colwise",
+            "layers.*.self_attn.v": "colwise",
+            "layers.*.self_attn.out": "rowwise",
             "layers.*.self_attn.g_proj": "colwise",
-            "layers.*.mlp.gate_proj": "colwise",
-            "layers.*.mlp.up_proj": "colwise",
-            "layers.*.mlp.down_proj": "rowwise",
+            "layers.*.mlp.gate": "colwise",
+            "layers.*.mlp.up": "colwise",
+            "layers.*.mlp.down": "rowwise",
         }
         # Checkpoint Python is never part of a package-owned config.
         kwargs.pop("auto_map", None)

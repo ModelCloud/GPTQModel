@@ -117,15 +117,15 @@ class Gemma3nTextAttention(nn.Module):
             not self.is_kv_shared_layer and self.layer_type not in config.layer_types[layer_idx + 1 : first_shared]
         )
         width = config.attention_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
         self.q_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)
         if not self.is_kv_shared_layer:
             kv_width = config.key_value_heads * self.head_dim
-            self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-            self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+            self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+            self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
             self.k_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)
             self.v_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps, with_scale=False)
-        self.o_proj = nn.Linear(width, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(width, config.hidden_size, bias=config.attention_bias)
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(
@@ -139,13 +139,13 @@ class Gemma3nTextAttention(nn.Module):
         def rotate(x):
             return (x * cos + rotate_half(x) * sin).transpose(1, 2)
 
-        query = rotate(self.q_norm(heads(self.q_proj(hidden_states))))
+        query = rotate(self.q_norm(heads(self.q(hidden_states))))
         if self.is_kv_shared_layer:
             key, value = shared_kv_states[self.layer_type]
             key, value = key.to(query.device), value.to(query.device)
         else:
-            key = rotate(self.k_norm(heads(self.k_proj(hidden_states))))
-            value = self.v_norm(heads(self.v_proj(hidden_states))).transpose(1, 2)
+            key = rotate(self.k_norm(heads(self.k(hidden_states))))
+            value = self.v_norm(heads(self.v(hidden_states))).transpose(1, 2)
             if cache is not None:
                 key, value = cache.update(key, value, self.layer_idx)
             if self.store_full_length_kv and shared_kv_states is not None:
@@ -162,7 +162,7 @@ class Gemma3nTextAttention(nn.Module):
             sliding_window=self.sliding_window,
             **kwargs,
         )
-        return self.o_proj(context.flatten(2)), weights
+        return self.out(context.flatten(2)), weights
 
 
 class Gemma3nTextDecoderLayer(GradientCheckpointingLayer):
@@ -243,7 +243,7 @@ class Gemma3nTextModel(Gemma3nPreTrainedModel):
         small = self.hidden_size_per_layer_input = config.ple.embed_dim
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = Gemma3TextScaledWordEmbedding(config.vocab, size, self.padding_idx, math.sqrt(size))
+        self.token_embedding = Gemma3TextScaledWordEmbedding(config.vocab, size, self.padding_idx, math.sqrt(size))
         self.layers = nn.ModuleList(Gemma3nTextDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Gemma3nRMSNorm(size, config.rms_norm_eps)
         self.rotary_emb = Gemma3RotaryEmbedding(config)
@@ -293,7 +293,7 @@ class Gemma3nTextModel(Gemma3nPreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
             if per_layer_inputs is None:
                 per_layer_inputs = self.get_per_layer_inputs(input_ids)
         per_layer_inputs = self.project_per_layer_inputs(inputs_embeds, per_layer_inputs)
@@ -336,7 +336,7 @@ class Gemma3nTextModel(Gemma3nPreTrainedModel):
 
 class Gemma3nForCausalLM(Gemma3nPreTrainedModel, GenerationMixin):
     config_class = Gemma3nTextConfig
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -421,7 +421,7 @@ class Gemma3nModel(MediaInputs, Gemma3nPreTrainedModel):
 
 class Gemma3nForConditionalGeneration(Gemma3nPreTrainedModel, GenerationMixin):
     accepts_loss_kwargs = False
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

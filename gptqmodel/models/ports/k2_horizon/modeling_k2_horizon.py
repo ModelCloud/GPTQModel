@@ -165,22 +165,22 @@ class K2HorizonAttention(nn.Module):
 
         self.rope_head_dim = self.head_dim if config.rope_head_dim is None else config.rope_head_dim
 
-        self.q_proj = nn.Linear(
+        self.q = nn.Linear(
             config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias
         )
-        self.k_proj = nn.Linear(
+        self.k = nn.Linear(
             config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
-        self.v_proj = nn.Linear(
+        self.v = nn.Linear(
             config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
-        self.o_proj = nn.Linear(
+        self.out = nn.Linear(
             config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
         )
 
         self.gate_func = config.attention_gate_func
         if self.gate_func is not None:
-            self.gate_proj = nn.Linear(
+            self.gate = nn.Linear(
                 config.hidden_size,
                 config.attention_heads * self.head_dim,
                 bias=False)
@@ -209,13 +209,13 @@ class K2HorizonAttention(nn.Module):
         hidden_shape = (*input_shape, -1, self.head_dim)
 
         if self.config.query_key_norm:
-            query_states = self.q_norm(self.q_proj(hidden_states)).view(hidden_shape).transpose(1, 2)
-            key_states = self.k_norm(self.k_proj(hidden_states)).view(hidden_shape).transpose(1, 2)
+            query_states = self.q_norm(self.q(hidden_states)).view(hidden_shape).transpose(1, 2)
+            key_states = self.k_norm(self.k(hidden_states)).view(hidden_shape).transpose(1, 2)
         else:
-            query_states = self.q_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-            key_states = self.k_proj(hidden_states).view(hidden_shape).transpose(1, 2)
+            query_states = self.q(hidden_states).view(hidden_shape).transpose(1, 2)
+            key_states = self.k(hidden_states).view(hidden_shape).transpose(1, 2)
 
-        value_states = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
+        value_states = self.v(hidden_states).view(hidden_shape).transpose(1, 2)
 
         cos, sin = position_embeddings
         if self.rope_head_dim == self.head_dim:
@@ -262,7 +262,7 @@ class K2HorizonAttention(nn.Module):
         )
 
         if self.gate_func is not None:
-            gate = self.gate_proj(hidden_states).view(
+            gate = self.gate(hidden_states).view(
                 input_shape + (-1, self.head_dim))
             if self.gate_func == 'silu':
                 gate = F.silu(gate)
@@ -273,7 +273,7 @@ class K2HorizonAttention(nn.Module):
             attn_output = attn_output * gate
 
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        attn_output = self.o_proj(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
 
@@ -320,13 +320,13 @@ class K2HorizonMoVAAttention(nn.Module):
 
         self.rope_head_dim = self.head_dim if config.rope_head_dim is None else config.rope_head_dim
 
-        self.q_proj = nn.Linear(
+        self.q = nn.Linear(
             config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias
         )
-        self.k_proj = nn.Linear(
+        self.k = nn.Linear(
             config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
-        self.o_proj = nn.Linear(
+        self.out = nn.Linear(
             config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
         )
         self.v_router = nn.Linear(
@@ -342,7 +342,7 @@ class K2HorizonMoVAAttention(nn.Module):
         ])
 
         if self.gate_func is not None:
-            self.gate_proj = nn.Linear(
+            self.gate = nn.Linear(
                 config.hidden_size,
                 config.attention_heads * self.head_dim,
                 bias=False)
@@ -394,11 +394,11 @@ class K2HorizonMoVAAttention(nn.Module):
         value_states = mixed_value_states.view(hidden_shape).transpose(1, 2)
 
         if self.config.query_key_norm:
-            query_states = self.q_norm(self.q_proj(hidden_states)).view(hidden_shape).transpose(1, 2)
-            key_states = self.k_norm(self.k_proj(hidden_states)).view(hidden_shape).transpose(1, 2)
+            query_states = self.q_norm(self.q(hidden_states)).view(hidden_shape).transpose(1, 2)
+            key_states = self.k_norm(self.k(hidden_states)).view(hidden_shape).transpose(1, 2)
         else:
-            query_states = self.q_proj(hidden_states).view(hidden_shape).transpose(1, 2)
-            key_states = self.k_proj(hidden_states).view(hidden_shape).transpose(1, 2)
+            query_states = self.q(hidden_states).view(hidden_shape).transpose(1, 2)
+            key_states = self.k(hidden_states).view(hidden_shape).transpose(1, 2)
 
         cos, sin = position_embeddings
         if self.rope_head_dim == self.head_dim:
@@ -445,7 +445,7 @@ class K2HorizonMoVAAttention(nn.Module):
         )
 
         if self.gate_func is not None:
-            gate = self.gate_proj(hidden_states).view(input_shape + (-1, self.head_dim))
+            gate = self.gate(hidden_states).view(input_shape + (-1, self.head_dim))
             if self.gate_func == 'silu':
                 gate = F.silu(gate)
             else:
@@ -455,7 +455,7 @@ class K2HorizonMoVAAttention(nn.Module):
             attn_output = attn_output * gate
 
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()
-        attn_output = self.o_proj(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
 
@@ -465,14 +465,14 @@ class K2HorizonMLP(nn.Module):
         self.config = config
         self.hidden_size = config.hidden_size
         self.intermediate_size = intermediate_size if intermediate_size is not None else config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
+        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        down_proj = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
-        return down_proj
+        down = self.down(self.act_fn(self.gate(x)) * self.up(x))
+        return down
 
 
 class K2HorizonSparseMoeBlock(nn.Module):
@@ -771,7 +771,7 @@ class K2HorizonModel(K2HorizonPreTrainedModel):
         self.padding_idx = config.padding_idx
         self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [K2HorizonDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
@@ -808,7 +808,7 @@ class K2HorizonModel(K2HorizonPreTrainedModel):
             cache = DynamicCache(config=self.config)
 
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
 
         if position_ids is None:
             past_seen_tokens = cache.get_seq_length() if cache is not None else 0
@@ -850,7 +850,7 @@ class K2HorizonModel(K2HorizonPreTrainedModel):
 
 
 class K2HorizonForCausalLM(K2HorizonPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     # _tp_plan = {"lm_head": "colwise_rep"}
     # _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
 

@@ -130,22 +130,22 @@ class CLIPAttention(nn.Module):
             raise ValueError("CLIP hidden_size must be divisible by num_attention_heads.")
         self.scale = self.head_dim ** -0.5
         self.dropout = config.attention_dropout
-        self.k_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.v_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.q_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.out_proj = nn.Linear(self.embed_dim, self.embed_dim)
+        self.k = nn.Linear(self.embed_dim, self.embed_dim)
+        self.v = nn.Linear(self.embed_dim, self.embed_dim)
+        self.q = nn.Linear(self.embed_dim, self.embed_dim)
+        self.out = nn.Linear(self.embed_dim, self.embed_dim)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         shape = (*hidden_states.shape[:2], self.num_heads, self.head_dim)
-        query = self.q_proj(hidden_states).reshape(shape).transpose(1, 2)
-        key = self.k_proj(hidden_states).reshape(shape).transpose(1, 2)
-        value = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
+        query = self.q(hidden_states).reshape(shape).transpose(1, 2)
+        key = self.k(hidden_states).reshape(shape).transpose(1, 2)
+        value = self.v(hidden_states).reshape(shape).transpose(1, 2)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         attended, weights = attend(
             self, query, key, value, attention_mask, scaling=self.scale,
             dropout=self.dropout if self.training else 0.0, **kwargs,
         )
-        return self.out_proj(attended.reshape_as(hidden_states)), weights
+        return self.out(attended.reshape_as(hidden_states)), weights
 
 
 class CLIPMLP(nn.Module):
@@ -164,14 +164,14 @@ class CLIPEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         self.self_attn = CLIPAttention(config)
-        self.layer_norm1 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = CLIPMLP(config)
-        self.layer_norm2 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
     def forward(self, hidden_states, attention_mask, **kwargs):
-        attention, _ = self.self_attn(self.layer_norm1(hidden_states), attention_mask, **kwargs)
+        attention, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask, **kwargs)
         hidden_states = hidden_states + attention
-        return hidden_states + self.mlp(self.layer_norm2(hidden_states))
+        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class CLIPEncoder(nn.Module):
@@ -215,9 +215,9 @@ class CLIPPreTrainedModel(NativePreTrainedModel):
             config = module.config
             residual_std = (2 * config.layers_hidden * config.hidden_size) ** -0.5 * factor
             if isinstance(module, CLIPAttention):
-                for linear in (module.q_proj, module.k_proj, module.v_proj):
+                for linear in (module.q, module.k, module.v):
                     init.normal_(linear.weight, std=residual_std)
-                init.normal_(module.out_proj.weight, std=config.hidden_size ** -0.5 * factor)
+                init.normal_(module.out.weight, std=config.hidden_size ** -0.5 * factor)
             else:
                 init.normal_(module.fc1.weight, std=(2 * config.hidden_size) ** -0.5 * factor)
                 init.normal_(module.fc2.weight, std=residual_std)
@@ -242,7 +242,7 @@ class CLIPTextModel(CLIPPreTrainedModel):
         super().__init__(config)
         self.embeddings = CLIPTextEmbeddings(config)
         self.encoder = CLIPEncoder(config)
-        self.final_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.eos_token_id = config.eos_token_id
         self.post_init()
 
@@ -254,7 +254,7 @@ class CLIPTextModel(CLIPPreTrainedModel):
         embedded = self.embeddings(ids, position_ids)
         mask = create_causal_mask(self.config, embedded, attention_mask, cache=None)
         encoded = self.encoder(embedded, mask, is_causal=True, **kwargs)
-        hidden = self.final_layer_norm(encoded.last_hidden_state)
+        hidden = self.final_layernorm(encoded.last_hidden_state)
         if self.eos_token_id == 2:
             indices = ids.int().argmax(-1)
         else:
@@ -274,7 +274,7 @@ class CLIPVisionModel(CLIPPreTrainedModel):
         self.embeddings = CLIPVisionEmbeddings(config)
         self.pre_layrnorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.encoder = CLIPEncoder(config)
-        self.post_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
 
     @capture_outputs
@@ -283,7 +283,7 @@ class CLIPVisionModel(CLIPPreTrainedModel):
             raise ValueError("CLIP vision encoding requires pixel_values.")
         embedded = self.embeddings(pixel_values, interpolate_pos_encoding)
         hidden = self.encoder(self.pre_layrnorm(embedded), is_causal=False, **kwargs).last_hidden_state
-        return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=self.post_layernorm(hidden[:, 0]))
+        return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=self.post_attention_layernorm(hidden[:, 0]))
 
 
 class CLIPTextModelWithProjection(CLIPPreTrainedModel):

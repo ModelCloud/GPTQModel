@@ -95,9 +95,9 @@ class VisionMLP(nn.Module):
         super().__init__()
         self.gated = gated
         if gated:
-            self.gate_proj = nn.Linear(width, config.intermediate_size)
-            self.up_proj = nn.Linear(width, config.intermediate_size)
-            self.down_proj = nn.Linear(config.intermediate_size, width)
+            self.gate = nn.Linear(width, config.intermediate_size)
+            self.up = nn.Linear(width, config.intermediate_size)
+            self.down = nn.Linear(config.intermediate_size, width)
         else:
             self.fc1 = nn.Linear(width, int(config.mlp_ratio * width))
             self.fc2 = nn.Linear(self.fc1.out_features, width)
@@ -105,7 +105,7 @@ class VisionMLP(nn.Module):
 
     def forward(self, x):
         if self.gated:
-            return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+            return self.down(self.act_fn(self.gate(x)) * self.up(x))
         return self.fc2(self.act_fn(self.fc1(x)))
 
 
@@ -113,14 +113,14 @@ class VisionBlock(GradientCheckpointingLayer):
     def __init__(self, config, width, gated):
         super().__init__()
         norm = Qwen2RMSNorm if gated else nn.LayerNorm
-        self.norm1 = norm(width, eps=1e-6)
-        self.norm2 = norm(width, eps=1e-6)
+        self.input_layernorm = norm(width, eps=1e-6)
+        self.post_attention_layernorm = norm(width, eps=1e-6)
         self.attn = VisionAttention(config, width)
         self.mlp = VisionMLP(config, width, gated)
 
     def forward(self, hidden_states, **kwargs):
-        hidden_states = hidden_states + self.attn(self.norm1(hidden_states), **kwargs)
-        return hidden_states + self.mlp(self.norm2(hidden_states))
+        hidden_states = hidden_states + self.attn(self.input_layernorm(hidden_states), **kwargs)
+        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class SpatialMerger(nn.Module):

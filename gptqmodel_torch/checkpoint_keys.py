@@ -1,0 +1,181 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Checkpoint spellings for canonical embedding, feed-forward, and norm leaves."""
+
+TOKEN_EMBEDDING_ALIASES = (
+    "embed_tokens",
+    "word_embeddings",
+    "wte",
+    "tok_embeddings",
+    "embed_in",
+)
+
+FFN_PROJECTION_ALIASES = {
+    "gate_proj": "gate",
+    "w1": "gate",
+    "up_proj": "up",
+    "w3": "up",
+    "down_proj": "down",
+    "w2": "down",
+    "gate_up_proj": "gate_up",
+    "dense_h_to_4h": "up",
+    "dense_4h_to_h": "down",
+    "lin1": "up",
+    "lin2": "down",
+    "c_fc": "up",
+    "c_proj": "down",
+    "layer_1": "up",
+    "layer_2": "down",
+}
+
+NORM_PROJECTION_ALIASES = {
+    "ln_1": "input_layernorm",
+    "ln_2": "post_attention_layernorm",
+    "norm1": "input_layernorm",
+    "layer_norm1": "input_layernorm",
+    "post_layernorm": "post_attention_layernorm",
+    "norm2": "post_attention_layernorm",
+    "layer_norm2": "post_attention_layernorm",
+    "ln_f": "final_layernorm",
+    "norm_f": "final_layernorm",
+    "final_layer_norm": "final_layernorm",
+    "word_embeddings_layernorm": "token_embedding_layernorm",
+    "dense_bias": "out_bias",
+}
+
+DEFAULT_CHECKPOINT_LEAVES = {
+    "token_embedding": "embed_tokens",
+    "gate": "gate_proj",
+    "up": "up_proj",
+    "down": "down_proj",
+    "gate_up": "gate_up_proj",
+    "input_layernorm": "input_layernorm",
+    "post_attention_layernorm": "post_attention_layernorm",
+    "final_layernorm": "final_layernorm",
+    "token_embedding_layernorm": "word_embeddings_layernorm",
+    "out_bias": "dense_bias",
+}
+
+_ALIAS_TO_CANONICAL = {
+    **dict.fromkeys(TOKEN_EMBEDDING_ALIASES, "token_embedding"),
+    **FFN_PROJECTION_ALIASES,
+    **NORM_PROJECTION_ALIASES,
+}
+
+_CANONICAL_TO_ALIASES = {}
+for _alias, _canonical in _ALIAS_TO_CANONICAL.items():
+    _CANONICAL_TO_ALIASES.setdefault(_canonical, []).append(_alias)
+_CANONICAL_TO_ALIASES = {canonical: tuple(aliases) for canonical, aliases in _CANONICAL_TO_ALIASES.items()}
+
+_FFN_CONTAINERS = {
+    "block_sparse_moe",
+    "experts",
+    "feed_forward",
+    "ff",
+    "ffn",
+    "ffns",
+    "mlp",
+    "shared_experts",
+}
+_FFN_PROJECTIONS = frozenset({"gate", "up", "down", "gate_up"})
+
+
+def _leaf_location(name):
+    parts = name.split(".")
+    for index in range(len(parts) - 1, -1, -1):
+        if parts[index] == "dense" or parts[index] in _ALIAS_TO_CANONICAL or parts[index] in DEFAULT_CHECKPOINT_LEAVES:
+            return parts, index
+    return None
+
+
+def _has_ffn_context(parts, leaf_index):
+    return any(part in _FFN_CONTAINERS for part in parts[:leaf_index])
+
+
+def _replace_leaf(parts, leaf_index, leaf):
+    updated = list(parts)
+    updated[leaf_index] = leaf
+    return ".".join(updated)
+
+
+def canonicalize_checkpoint_leaf(name):
+    """Map one recognized external module leaf to its canonical runtime name."""
+    located = _leaf_location(name)
+    if located is None:
+        return name
+    parts, leaf_index = located
+    leaf = parts[leaf_index]
+    if leaf == "dense":
+        parent = parts[leaf_index - 1] if leaf_index else ""
+        if parent == "intermediate":
+            return _replace_leaf(parts, leaf_index, "up")
+        if parent == "dense" and "feed_forward" in parts[:leaf_index]:
+            return _replace_leaf(parts, leaf_index, "up")
+        if parent == "output" and "attention" not in parts[:leaf_index]:
+            return _replace_leaf(parts, leaf_index, "down")
+        return name
+    canonical = _ALIAS_TO_CANONICAL.get(leaf)
+    if canonical is None:
+        return name
+    if canonical in _FFN_PROJECTIONS and not _has_ffn_context(parts, leaf_index):
+        return name
+    return _replace_leaf(parts, leaf_index, canonical)
+
+
+def is_canonical_checkpoint_leaf_module(name, model):
+    """Return whether a canonical leaf names a structurally valid runtime module."""
+    located = _leaf_location(name)
+    if located is None:
+        return False
+    parts, leaf_index = located
+    leaf = parts[leaf_index]
+    if leaf not in DEFAULT_CHECKPOINT_LEAVES:
+        return False
+    if leaf not in _FFN_PROJECTIONS:
+        return True
+    if leaf == "gate_up":
+        return True
+    parent = parts[leaf_index - 1] if leaf_index else ""
+    if leaf == "up" and parent == "dense" and "feed_forward" in parts[:leaf_index]:
+        return True
+    parent_path = ".".join(parts[:leaf_index])
+    try:
+        parent = model.get_submodule(parent_path)
+    except AttributeError:
+        return False
+    siblings = {name for name, _ in parent.named_children()}
+    return bool((_FFN_PROJECTIONS - {leaf}) & siblings)
+
+
+def checkpoint_leaf_candidates(name, model=None):
+    """Return external spellings for one canonical runtime module leaf."""
+    located = _leaf_location(name)
+    if located is None:
+        return ()
+    parts, leaf_index = located
+    leaf = parts[leaf_index]
+    aliases = _CANONICAL_TO_ALIASES.get(leaf)
+    if aliases is None:
+        parent = parts[leaf_index - 1] if leaf_index else ""
+        if (leaf, parent) not in {("up", "intermediate"), ("up", "dense"), ("down", "output")}:
+            return ()
+        aliases = ("dense",)
+    if model is not None and not is_canonical_checkpoint_leaf_module(name, model):
+        return ()
+    return tuple(_replace_leaf(parts, leaf_index, alias) for alias in aliases)
+
+
+def default_checkpoint_leaf(name, model=None):
+    """Map a canonical runtime module leaf to its default published spelling."""
+    located = _leaf_location(name)
+    if located is None:
+        return name
+    parts, leaf_index = located
+    leaf = parts[leaf_index]
+    parent = parts[leaf_index - 1] if leaf_index else ""
+    target = "dense" if (leaf, parent) in {("up", "intermediate"), ("up", "dense"), ("down", "output")} else DEFAULT_CHECKPOINT_LEAVES.get(leaf)
+    if target is None:
+        return name
+    if model is not None and not is_canonical_checkpoint_leaf_module(name, model):
+        return name
+    return _replace_leaf(parts, leaf_index, target)

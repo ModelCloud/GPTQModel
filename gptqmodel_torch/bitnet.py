@@ -47,7 +47,7 @@ class _BitNetAttention(_Attention):
         return context.transpose(1, 2)
 
     def project_output(self, context):
-        return self.o_proj(bitnet_input(self.attn_sub_norm(context), self.online))
+        return self.out(bitnet_input(self.attn_sub_norm(context), self.online))
 
 
 class _BitNetMLP(_MLP):
@@ -59,8 +59,8 @@ class _BitNetMLP(_MLP):
 
     def forward(self, x):
         x = bitnet_input(x, self.online)
-        hidden = self.act_fn(self.gate_proj(x)) * self.up_proj(x)
-        return self.down_proj(bitnet_input(self.ffn_sub_norm(hidden), self.online))
+        hidden = self.act_fn(self.gate(x)) * self.up(x)
+        return self.down(bitnet_input(self.ffn_sub_norm(hidden), self.online))
 
 
 class _BitNetLayer(_Layer):

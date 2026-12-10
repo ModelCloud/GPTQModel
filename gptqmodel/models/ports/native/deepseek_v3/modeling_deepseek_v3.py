@@ -70,7 +70,7 @@ class DeepseekV3Attention(nn.Module):
         self.scaling = yarn_apply_mscale(config.rope_parameters, self.qk_head_dim**-0.5)
         query_width = self.num_heads * self.qk_head_dim
         if self.q_lora_rank is None:
-            self.q_proj = nn.Linear(config.hidden_size, query_width, bias=False)
+            self.q = nn.Linear(config.hidden_size, query_width, bias=False)
         else:
             self.q_a_proj = nn.Linear(config.hidden_size, self.q_lora_rank, bias=config.attention_bias)
             self.q_a_layernorm = self.norm_class(self.q_lora_rank)
@@ -82,7 +82,7 @@ class DeepseekV3Attention(nn.Module):
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
-        self.o_proj = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
 
     def rotate_queries_keys(self, query, key, position_embeddings):
         rotate = (
@@ -101,7 +101,7 @@ class DeepseekV3Attention(nn.Module):
         batch, length, _ = hidden_states.shape
         latent_q = None
         if self.q_lora_rank is None:
-            query = self.q_proj(hidden_states)
+            query = self.q(hidden_states)
         else:
             latent_q = self.q_a_layernorm(self.q_a_proj(hidden_states))
             query = self.q_b_proj(latent_q)
@@ -132,7 +132,7 @@ class DeepseekV3Attention(nn.Module):
         )
         if hasattr(self, "g_proj"):
             result = result * self.g_proj(hidden_states).sigmoid().unsqueeze(-1)
-        return self.o_proj(result.reshape(*hidden_states.shape[:2], -1)), weights
+        return self.out(result.reshape(*hidden_states.shape[:2], -1)), weights
 
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         query, key, value, latent_q = self._project_attention(hidden_states, position_embeddings, cache)
@@ -147,9 +147,9 @@ class DeepseekV3MLP(mistral.MistralMLP):
         width = config.hidden_size
         inner = intermediate_size or config.intermediate_size
         bias = config.mlp_bias
-        self.gate_proj = nn.Linear(width, inner, bias=bias)
-        self.up_proj = nn.Linear(width, inner, bias=bias)
-        self.down_proj = nn.Linear(inner, width, bias=bias)
+        self.gate = nn.Linear(width, inner, bias=bias)
+        self.up = nn.Linear(width, inner, bias=bias)
+        self.down = nn.Linear(inner, width, bias=bias)
         self.act_fn = ACT2FN[config.hidden_act]
 
 
@@ -161,7 +161,7 @@ class DeepseekV3Experts(nn.Module):
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states, top_k_index, top_k_weights):
@@ -169,7 +169,7 @@ class DeepseekV3Experts(nn.Module):
         for expert in range(self.num_experts):
             slot, token = torch.where(top_k_index.T == expert)
             gate, value = nn.functional.linear(hidden_states[token], self.gate_up_proj[expert]).chunk(2, dim=-1)
-            output = nn.functional.linear(self.act_fn(gate) * value, self.down_proj[expert])
+            output = nn.functional.linear(self.act_fn(gate) * value, self.down[expert])
             combined.index_add_(0, token, (output * top_k_weights[token, slot, None]).to(combined.dtype))
         return combined
 
@@ -274,7 +274,7 @@ class DeepseekV3Model(DeepseekV3PreTrainedModel, mistral.MistralModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

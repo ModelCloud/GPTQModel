@@ -21,11 +21,11 @@ class Molmo3QModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0", "k_proj:0", "v_proj:0",
-                "q_norm:!", "k_norm:!", "o_proj:1",
+                "q:0", "k:0", "v:0",
+                "q_norm:!", "k_norm:!", "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 

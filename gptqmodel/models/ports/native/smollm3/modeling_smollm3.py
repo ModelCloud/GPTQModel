@@ -41,10 +41,10 @@ class SmolLM3Attention(nn.Module):
         self.is_causal = True
         query_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
@@ -54,10 +54,10 @@ class SmolLM3Attention(nn.Module):
             projected = linear(hidden_states)
             return projected.reshape(batch, length, -1, self.head_dim).transpose(1, 2)
 
-        query, key = project(self.q_proj), project(self.k_proj)
+        query, key = project(self.q), project(self.k)
         if self.config.no_rope_layers[self.layer_idx]:
             query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
-        value = project(self.v_proj)
+        value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -74,7 +74,7 @@ class SmolLM3Attention(nn.Module):
             else None,
             **kwargs,
         )
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+        return self.out(context.reshape(batch, length, -1)), weights
 
 
 class SmolLM3DecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
@@ -105,7 +105,7 @@ class SmolLM3Model(SmolLM3PreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(SmolLM3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = SmolLM3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = SmolLM3RotaryEmbedding(config)
@@ -127,7 +127,7 @@ class SmolLM3Model(SmolLM3PreTrainedModel):
     ):
         if (inputs_embeds is None) == (input_ids is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -156,7 +156,7 @@ class SmolLM3Model(SmolLM3PreTrainedModel):
 
 
 class SmolLM3ForCausalLM(IndexedCausalLMForward, SmolLM3PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

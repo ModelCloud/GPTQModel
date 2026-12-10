@@ -142,12 +142,12 @@ class Lfm3VlVisionAttention(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = 0.0
         self.is_causal = False
-        self.q_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=False)
-        self.out_proj = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=False)
-        self.q_layernorm = Lfm3VlRMSNorm(self.head_dim, eps=config.norm_eps)
-        self.k_layernorm = Lfm3VlRMSNorm(self.head_dim, eps=config.norm_eps)
+        self.q = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q_norm = Lfm3VlRMSNorm(self.head_dim, eps=config.norm_eps)
+        self.k_norm = Lfm3VlRMSNorm(self.head_dim, eps=config.norm_eps)
 
     def forward(
         self,
@@ -159,11 +159,11 @@ class Lfm3VlVisionAttention(nn.Module):
         **kwargs,
     ) -> torch.Tensor:
         seq_length = hidden_states.shape[0]
-        query_states = self.q_layernorm(self.q_proj(hidden_states).view(seq_length, self.num_heads, self.head_dim))
-        key_states = self.k_layernorm(
-            self.k_proj(hidden_states).view(seq_length, self.num_key_value_heads, self.head_dim)
+        query_states = self.q_norm(self.q(hidden_states).view(seq_length, self.num_heads, self.head_dim))
+        key_states = self.k_norm(
+            self.k(hidden_states).view(seq_length, self.num_key_value_heads, self.head_dim)
         )
-        value_states = self.v_proj(hidden_states).view(seq_length, self.num_key_value_heads, self.head_dim)
+        value_states = self.v(hidden_states).view(seq_length, self.num_key_value_heads, self.head_dim)
 
         cos, sin = position_embeddings
         query_states, key_states = apply_rotary_pos_emb_vision(query_states, key_states, cos, sin)
@@ -238,7 +238,7 @@ class Lfm3VlVisionAttention(nn.Module):
                 attn_weights = None if attn_weights[0] is None else tuple(attn_weights)
 
         attn_output = attn_output.reshape(seq_length, -1).contiguous()
-        attn_output = self.out_proj(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
 

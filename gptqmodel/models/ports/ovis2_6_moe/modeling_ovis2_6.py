@@ -19,7 +19,7 @@ class Ovis2_6_MoeForCausalLM(TypedPreTrainedModel, GenerationMixin):
     decoder_class = Qwen3MoeForCausalLM
     _supports_sdpa = True
     _supports_flash_attn = False
-    _keys_to_ignore_on_load_missing = [r"visual_tokenizer.vit.vision_model.post_layernorm\.(weight|bias)"]
+    _keys_to_ignore_on_load_missing = [r"visual_tokenizer.vit.vision_model.post_attention_layernorm\.(weight|bias)"]
     _no_split_modules = ["Siglip2EncoderLayer", "Qwen3MoeDecoderLayer", "Qwen3NextDecoderLayer"]
 
     def __init__(self, config):

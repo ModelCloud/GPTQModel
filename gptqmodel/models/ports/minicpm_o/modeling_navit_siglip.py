@@ -97,7 +97,7 @@ class SiglipVisionTransformer(SiglipPreTrainedModel):
         super().__init__(config)
         self.embeddings = SiglipVisionEmbeddings(config)
         self.encoder = SiglipEncoder(config)
-        self.post_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
 
     def get_input_embeddings(self) -> nn.Module:
@@ -136,4 +136,4 @@ class SiglipVisionTransformer(SiglipPreTrainedModel):
             attention_mask=patch_attention_mask.view(batch_size, -1),
         )
         encoder_outputs = self.encoder(inputs_embeds=hidden_states, attention_mask=attention_mask, **kwargs)
-        return BaseModelOutputWithPooling(last_hidden_state=self.post_layernorm(encoder_outputs.last_hidden_state))
+        return BaseModelOutputWithPooling(last_hidden_state=self.post_attention_layernorm(encoder_outputs.last_hidden_state))

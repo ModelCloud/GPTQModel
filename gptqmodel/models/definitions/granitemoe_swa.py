@@ -11,8 +11,8 @@ class GraniteMoeSWAQModel(BaseQModel):
     """Quantization definition for the sparse Granite MoE SWA decoder.
 
     The upstream checkpoint stores every routed expert as packed
-    ``gate_up_proj``/``down_proj`` tensors. Defuser exposes those as numbered
-    ``gate_proj``/``up_proj``/``down_proj`` Linear modules before GPT-QModel
+    ``gate_up_proj``/``down`` tensors. Defuser exposes those as numbered
+    ``gate``/``up``/``down`` Linear modules before GPT-QModel
     walks the tree, and the shared expert MLP stays a plain SwiGLU block.
     """
 
@@ -38,12 +38,12 @@ class GraniteMoeSWAQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             # Exclude the direct sink parameter, while quantizing the linears.
-            "self_attn:!": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn:!": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "block_sparse_moe:moe:?": {
                 "router": ("router:!",),
                 "experts": {
-                    "#": ("gate_proj:0:in=normalized", "up_proj:0:in=normalized", "down_proj:1"),
+                    "#": ("gate:0:in=normalized", "up:0:in=normalized", "down:1"),
                 },
             },
             "shared_mlp": ("input_linear:0:in=normalized", "output_linear:1"),

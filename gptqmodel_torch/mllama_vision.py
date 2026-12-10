@@ -99,17 +99,17 @@ class MllamaVisionAttention(nn.Module):
         self.head_dim = d // config.attention_heads
         self.num_key_value_groups = 1
         self.is_causal = False
-        self.q_proj = nn.Linear(d, d, bias=False)
-        self.k_proj = nn.Linear(d, d, bias=False)
-        self.v_proj = nn.Linear(d, d, bias=False)
-        self.o_proj = nn.Linear(d, d, bias=False)
+        self.q = nn.Linear(d, d, bias=False)
+        self.k = nn.Linear(d, d, bias=False)
+        self.v = nn.Linear(d, d, bias=False)
+        self.out = nn.Linear(d, d, bias=False)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         def heads(linear):
             return linear(hidden_states).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        y, w = self.attend(heads(self.q_proj), heads(self.k_proj), heads(self.v_proj), attention_mask, **kwargs)
-        return self.o_proj(y.flatten(2)), w
+        y, w = self.attend(heads(self.q), heads(self.k), heads(self.v), attention_mask, **kwargs)
+        return self.out(y.flatten(2)), w
 
     def attend(self, q, k, v, mask, **kwargs):
         return eager_gqa(q, k, v, mask, self.head_dim**-0.5, 1, 0, self.training)

@@ -13,7 +13,7 @@ class ActivatedGatedMLP(GatedMLP):
         self.act_fn = ACT2FN[hidden_act]
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class DenseDecoderMLP(ActivatedGatedMLP):

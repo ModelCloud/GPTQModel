@@ -21,8 +21,8 @@ _PRE_NORM_TREE = [
     "#",
     {
         "self_attn_layer_norm": ("self_attn_layer_norm:!",),
-        "self_attn": ("q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "out_proj:1"),
-        "final_layer_norm": ("final_layer_norm:!",),
+        "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
+        "final_layernorm": ("final_layernorm:!",),
         "fc1": ("fc1",),
         "fc2": ("fc2",),
     }
@@ -38,11 +38,11 @@ _POST_NORM_TREE = [
     "layers",
     "#",
     {
-        "self_attn": ("q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "out_proj:1"),
+        "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
         "self_attn_layer_norm": ("self_attn_layer_norm:!:nosrc",),
         "fc1": ("fc1",),
         "fc2": ("fc2",),
-        "final_layer_norm": ("final_layer_norm:!",),
+        "final_layernorm": ("final_layernorm:!",),
     }
 ]
 
@@ -56,12 +56,12 @@ class OptQModel(BaseQModel):
 
     fusable = FusableConfig("opt").merge(LlamaFusableConfig(), profiles=("qkv",))
 
-    pre_lm_head_norm_module = "model.decoder.final_layer_norm"
+    pre_lm_head_norm_module = "model.decoder.final_layernorm"
 
     module_tree = _PRE_NORM_TREE
     # `out_proj` and `fc2` carry no o/down role; `fc2(relu(fc1(x)))` is exact for positive scales.
     awq_folds = (
-        AWQFoldDeclaration("self_attn.v_proj", "self_attn.out_proj"),
+        AWQFoldDeclaration("self_attn.v", "self_attn.out"),
         AWQFoldDeclaration("fc1", "fc2"),
     )
 

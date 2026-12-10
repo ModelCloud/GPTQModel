@@ -26,7 +26,7 @@ class Ovis2_5(TypedPreTrainedModel, GenerationMixin):
     base_model_prefix = "ovis2_5"
     _supports_sdpa = True
     _no_split_modules = ["Qwen3DecoderLayer", "Siglip2EncoderLayer"]
-    _tied_weights_keys = {"llm.lm_head.weight": "llm.model.embed_tokens.weight"}
+    _tied_weights_keys = {"llm.lm_head.weight": "llm.model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

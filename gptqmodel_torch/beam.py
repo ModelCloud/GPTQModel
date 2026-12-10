@@ -59,7 +59,7 @@ class _BeamAttention(_Attention):
         eps = config["rms_norm_eps"]
         self.q_norm = BeamRMSNorm(head_dim, eps)
         self.k_norm = BeamRMSNorm(head_dim, eps)
-        self.gate_proj = packed_linear(config, config["hidden_size"], heads * head_dim, group, False)
+        self.gate = packed_linear(config, config["hidden_size"], heads * head_dim, group, False)
         self.gate_bias = nn.Parameter(torch.zeros(heads))
 
     def position_qk(self, q, k, positions):
@@ -70,7 +70,7 @@ class _BeamAttention(_Attention):
 
     def attention_context(self, x, q, k, v, mask):
         attended, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=mask is None)
-        return beam_attention_gate(attended, self.gate_proj(x), self.gate_bias).transpose(1, 2)
+        return beam_attention_gate(attended, self.gate(x), self.gate_bias).transpose(1, 2)
 
 
 class _BeamMLP(_MLP):

@@ -196,18 +196,18 @@ class Siglip2Attention(nn.Module):
         self.scale = self.head_dim**-0.5
         self.dropout = config.attention_dropout
         self.is_causal = False
-        self.k_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.v_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.q_proj = nn.Linear(self.embed_dim, self.embed_dim)
-        self.out_proj = nn.Linear(self.embed_dim, self.embed_dim)
+        self.k = nn.Linear(self.embed_dim, self.embed_dim)
+        self.v = nn.Linear(self.embed_dim, self.embed_dim)
+        self.q = nn.Linear(self.embed_dim, self.embed_dim)
+        self.out = nn.Linear(self.embed_dim, self.embed_dim)
         self.use_rope = config.use_rope
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, **kwargs):
         seq_length = hidden_states.shape[0]
         shape = (seq_length, self.num_heads, self.head_dim)
-        queries = self.q_proj(hidden_states).view(shape)
-        keys = self.k_proj(hidden_states).view(shape)
-        values = self.v_proj(hidden_states).view(shape)
+        queries = self.q(hidden_states).view(shape)
+        keys = self.k(hidden_states).view(shape)
+        values = self.v(hidden_states).view(shape)
         if self.use_rope:
             cos, sin = position_embeddings
             queries, keys = apply_rotary_pos_emb_vision(queries, keys, cos, sin)
@@ -229,23 +229,23 @@ class Siglip2Attention(nn.Module):
             )[0].reshape(-1, self.embed_dim)
             for q, k, v in zip(*(x.split(lengths) for x in (queries, keys, values)))
         ]
-        return self.out_proj(torch.cat(outputs))
+        return self.out(torch.cat(outputs))
 
 
 class Siglip2EncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: Siglip2NavitConfig):
         super().__init__()
         self.embed_dim = config.hidden_size
-        self.layer_norm1 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+        self.input_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
         self.self_attn = Siglip2Attention(config)
-        self.layer_norm2 = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
         self.mlp = Siglip2MLP(config)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, **kwargs):
         residual = hidden_states
-        hidden_states = self.self_attn(self.layer_norm1(hidden_states), cu_seqlens, position_embeddings, **kwargs)
+        hidden_states = self.self_attn(self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs)
         hidden_states = residual + hidden_states
-        return hidden_states + self.mlp(self.layer_norm2(hidden_states))
+        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class Siglip2Encoder(nn.Module):
@@ -400,13 +400,13 @@ class Siglip2VisionTransformer(nn.Module):
 
         self.embeddings = Siglip2VisionEmbeddings(config)
         self.encoder = Siglip2Encoder(config)
-        self.post_layernorm = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
 
     def forward(self, pixel_values, grid_thws, output_hidden_states=True) -> BaseModelOutputWithNoAttention:
         hidden_states = self.embeddings(pixel_values, grid_thws)
 
         last_hidden_state, hidden_states = self.encoder(hidden_states, grid_thws, output_hidden_states)
-        last_hidden_state = self.post_layernorm(last_hidden_state)
+        last_hidden_state = self.post_attention_layernorm(last_hidden_state)
         return BaseModelOutputWithNoAttention(last_hidden_state=last_hidden_state, hidden_states=hidden_states)
 
 

@@ -25,7 +25,7 @@ class Ovis2_6_MoeQModel(Ovis2_5QModel):
     pre_lm_head_norm_module = "llm.model.norm"
     rotary_embedding = "llm.model.rotary_emb"
 
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     defuser_module_paths = ("llm",)
 
@@ -38,12 +38,12 @@ class Ovis2_6_MoeQModel(Ovis2_5QModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_norm:!", "k_norm:!", "q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q_norm:!", "k_norm:!", "q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },
@@ -68,16 +68,16 @@ class Ovis2_6_MoeQModel(Ovis2_5QModel):
             )
 
     def _materialize_missing_vision_post_layernorm(self, device: torch.device) -> None:
-        post_layernorm = getattr(
+        post_attention_layernorm = getattr(
             getattr(getattr(self.model.visual_tokenizer, "vit", None), "vision_model", None),
-            "post_layernorm",
+            "post_attention_layernorm",
             None,
         )
-        if isinstance(post_layernorm, nn.LayerNorm):
-            self._materialize_layernorm_defaults(post_layernorm, device)
+        if isinstance(post_attention_layernorm, nn.LayerNorm):
+            self._materialize_layernorm_defaults(post_attention_layernorm, device)
 
     def pre_quantize_generate_hook_start(self):
-        # Ovis 2.6 checkpoints omit SigLIP2 post_layernorm tensors even though
+        # Ovis 2.6 checkpoints omit SigLIP2 post_attention_layernorm tensors even though
         # the remote code constructs the LayerNorm. Keep its default init instead of
         # resolving nonexistent checkpoint keys.
         self._materialize_missing_vision_post_layernorm(as_torch_device(self.quantize_config.device))
@@ -126,7 +126,7 @@ class Ovis2_6_NextQModel(Ovis2_6_MoeQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             # Token mixers
-            "self_attn": ("q_norm:!", "k_norm:!", "q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q_norm:!", "k_norm:!", "q:0", "k:0", "v:0", "out:1"),
             "linear_attn": ("linear_attn:!", "norm:!", "conv1d:!", "in_proj_qkvz:0", "in_proj_ba:!:0", "out_proj:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # MLP / MoE
@@ -135,10 +135,10 @@ class Ovis2_6_NextQModel(Ovis2_6_MoeQModel):
                 "gate": ("gate:!",),  # router gate linear
                 "shared_expert_gate": ("shared_expert_gate:!",),
                 # <-- single (1, N) logic projections should not be quantized
-                "shared_expert:0": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_expert:0": ("gate:0", "up:0", "down:1"),
                 # Experts list with dynamic index
                 "experts:0": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },

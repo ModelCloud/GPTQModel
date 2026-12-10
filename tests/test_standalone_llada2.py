@@ -30,8 +30,8 @@ def test_released_packed_projection_layout(name):
     assert len(source) == audit["key_count"]
     assert hashlib.sha256("\n".join(sorted(source)).encode()).hexdigest() == audit["keys_sha256"]
     layers = model.text_backbone.layers
-    assert layers[0].attention.query_key_value.in_features == config["hidden_size"]
-    assert layers[0].attention.query_key_value.out_features == config["head_dim"] * (
+    assert layers[0].attention.qkv.in_features == config["hidden_size"]
+    assert layers[0].attention.qkv.out_features == config["head_dim"] * (
         config["num_attention_heads"] + 2 * config["num_key_value_heads"]
     )
 

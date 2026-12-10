@@ -85,9 +85,13 @@ def test_conv1d_conversion_transposes_every_packed_projection(monkeypatch, tmp_p
     monkeypatch.setattr(checkpoint, "_TILE_BYTES", 1024)
     checkpoint.quantize_checkpoint(source, target, group_size=16)
     state = load_file(target / "model.safetensors")
+    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
     for name in ("attn.c_attn", "attn.c_proj", "mlp.c_fc", "mlp.c_proj"):
         owner = "transformer.h.0." + name
         source_weights = model.get_submodule(owner).weight.detach()
         expected = quantize_awq_weight(source_weights.T.contiguous(), group_size=16)
+        target_owner = canonicalize_checkpoint_leaf(canonicalize_attention_key(owner))
         for suffix, tensor in expected.items():
-            torch.testing.assert_close(state[owner + "." + suffix], tensor, atol=0, rtol=0)
+            torch.testing.assert_close(state[target_owner + "." + suffix], tensor, atol=0, rtol=0)

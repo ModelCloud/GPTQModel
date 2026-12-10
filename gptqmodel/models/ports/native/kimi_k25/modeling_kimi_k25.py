@@ -112,15 +112,15 @@ class Kimi_K25VisionAttention(nn.Module):
         self.is_causal = False
         self.num_key_value_groups = 1
         self.proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.q_proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.k_proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.v_proj = nn.Linear(config.hidden_size, config.hidden_size)
+        self.q = nn.Linear(config.hidden_size, config.hidden_size)
+        self.k = nn.Linear(config.hidden_size, config.hidden_size)
+        self.v = nn.Linear(config.hidden_size, config.hidden_size)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, max_seqlen=None, **kwargs):
         def project(linear):
             return linear(hidden_states).reshape(1, hidden_states.size(0), -1, self.head_dim).transpose(1, 2)
 
-        q, k, v = [project(p) for p in (self.q_proj, self.k_proj, self.v_proj)]
+        q, k, v = [project(p) for p in (self.q, self.k, self.v)]
         cos, sin = position_embeddings
         q, k = apply_rotary_pos_emb(q, k, cos[None], sin[None])
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -142,14 +142,14 @@ class Kimi_K25VisionAttention(nn.Module):
 class Kimi_K25VisionEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.norm1 = nn.LayerNorm(config.hidden_size)
-        self.norm2 = nn.LayerNorm(config.hidden_size)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size)
         self.attn = Kimi_K25VisionAttention(config)
         self.mlp = Kimi_K25VisionMLP(config)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, **kwargs):
-        state = hidden_states + self.attn(self.norm1(hidden_states), cu_seqlens, position_embeddings, **kwargs)
-        return state + self.mlp(self.norm2(state))
+        state = hidden_states + self.attn(self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs)
+        return state + self.mlp(self.post_attention_layernorm(state))
 
 
 class Kimi_K25PreTrainedModel(NativePreTrainedModel):
@@ -328,7 +328,7 @@ class Kimi_K25Model(Kimi_K25PreTrainedModel):
 
 
 class Kimi_K25ForConditionalGeneration(Kimi_K25PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

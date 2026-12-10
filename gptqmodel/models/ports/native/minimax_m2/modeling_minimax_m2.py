@@ -71,10 +71,10 @@ class MiniMaxM2Attention(nn.Module):
         self.is_causal = True
         q_width = config.attention_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, q_width, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=False)
-        self.o_proj = nn.Linear(q_width, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, q_width, bias=False)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=False)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=False)
+        self.out = nn.Linear(q_width, config.hidden_size, bias=False)
         self.q_norm = LlamaRMSNorm(q_width, config.rms_norm_eps)
         self.k_norm = LlamaRMSNorm(kv_width, config.rms_norm_eps)
 
@@ -82,9 +82,9 @@ class MiniMaxM2Attention(nn.Module):
         def heads(x):
             return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        q = heads(self.q_norm(self.q_proj(hidden_states)))
-        k = heads(self.k_norm(self.k_proj(hidden_states)))
-        v = heads(self.v_proj(hidden_states))
+        q = heads(self.q_norm(self.q(hidden_states)))
+        k = heads(self.k_norm(self.k(hidden_states)))
+        v = heads(self.v(hidden_states))
         width = position_embeddings[0].size(-1)
         qr, kr = apply_rotary_pos_emb(q[..., :width], k[..., :width], *position_embeddings)
         q = torch.cat((qr, q[..., width:]), -1)
@@ -102,7 +102,7 @@ class MiniMaxM2Attention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(result.flatten(2)), weights
+        return self.out(result.flatten(2)), weights
 
 
 class MiniMaxM2DecoderLayer(MixtralDecoderLayer):
@@ -139,7 +139,7 @@ class MiniMaxM2Model(MiniMaxM2PreTrainedModel, MixtralModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply token IDs or embeddings")
-        states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if cache is None and use_cache:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

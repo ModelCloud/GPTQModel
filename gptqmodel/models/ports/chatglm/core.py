@@ -212,7 +212,7 @@ class SelfAttention(torch.nn.Module):
             self.qkv_hidden_size = (
                     self.projection_size + 2 * self.hidden_size_per_attention_head * config.multi_query_group_num
             )
-        self.query_key_value = nn.Linear(config.hidden_size, self.qkv_hidden_size,
+        self.qkv = nn.Linear(config.hidden_size, self.qkv_hidden_size,
                                          bias=config.add_bias_linear or config.add_qkv_bias,
                                          device=device, **_config_to_kwargs(config)
                                          )
@@ -220,7 +220,7 @@ class SelfAttention(torch.nn.Module):
         self.core_attention = CoreAttention(config, self.layer_number)
 
         # Output.
-        self.dense = nn.Linear(self.projection_size, config.hidden_size, bias=config.add_bias_linear,
+        self.out = nn.Linear(self.projection_size, config.hidden_size, bias=config.add_bias_linear,
                                device=device, **_config_to_kwargs(config)
                                )
 
@@ -237,7 +237,7 @@ class SelfAttention(torch.nn.Module):
         # =====================
 
         # Attention heads [sq, b, h] --> [sq, b, (np * 3 * hn)]
-        mixed_x_layer = self.query_key_value(hidden_states)
+        mixed_x_layer = self.qkv(hidden_states)
 
         if self.multi_query_attention:
             (query_layer, key_layer, value_layer) = mixed_x_layer.split(
@@ -305,7 +305,7 @@ class SelfAttention(torch.nn.Module):
         # Output. [sq, b, h]
         # =================
 
-        output = self.dense(context_layer)
+        output = self.out(context_layer)
 
         return output
 
@@ -331,7 +331,7 @@ class MLP(torch.nn.Module):
         self.add_bias = config.add_bias_linear
 
         # Project to 4h. If using swiglu double the output width, see https://arxiv.org/pdf/2002.05202.pdf
-        self.dense_h_to_4h = nn.Linear(
+        self.up = nn.Linear(
             config.hidden_size,
             config.ffn_hidden_size * 2,
             bias=self.add_bias,
@@ -346,7 +346,7 @@ class MLP(torch.nn.Module):
         self.activation_func = swiglu
 
         # Project back to h.
-        self.dense_4h_to_h = nn.Linear(
+        self.down = nn.Linear(
             config.ffn_hidden_size,
             config.hidden_size,
             bias=self.add_bias,
@@ -356,10 +356,10 @@ class MLP(torch.nn.Module):
 
     def forward(self, hidden_states):
         # [s, b, 4hp]
-        intermediate_parallel = self.dense_h_to_4h(hidden_states)
+        intermediate_parallel = self.up(hidden_states)
         intermediate_parallel = self.activation_func(intermediate_parallel)
         # [s, b, h]
-        output = self.dense_4h_to_h(intermediate_parallel)
+        output = self.down(intermediate_parallel)
         return output
 
 

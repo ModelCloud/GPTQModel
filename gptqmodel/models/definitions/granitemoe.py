@@ -11,7 +11,7 @@ class GraniteMoeQModel(BaseQModel):
     """Quantization definition for the Transformers Granite MoE decoder.
 
     Defuser expands Granite's packed expert projections into numbered expert
-    containers exposing ``gate_proj``/``up_proj``/``down_proj`` leaves.
+    containers exposing ``gate``/``up``/``down`` leaves.
     """
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
@@ -31,11 +31,11 @@ class GraniteMoeQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "block_sparse_moe:moe:?": {
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },

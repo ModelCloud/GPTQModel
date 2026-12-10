@@ -59,9 +59,9 @@ class FalconH1Attention(LlamaAttention):
             return proj(hidden_states).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         q, k = apply_rotary_pos_emb(
-            heads(self.q_proj), heads(self.k_proj) * self.config.key_multiplier, *position_embeddings
+            heads(self.q), heads(self.k) * self.config.key_multiplier, *position_embeddings
         )
-        v = heads(self.v_proj)
+        v = heads(self.v)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
@@ -75,13 +75,13 @@ class FalconH1Attention(LlamaAttention):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(context.flatten(-2)), probs
+        return self.out(context.flatten(-2)), probs
 
 
 class FalconH1MLP(LlamaMLP):
     def forward(self, x):
         gate, down = self.config.mlp_multipliers
-        return self.down_proj(self.act_fn(self.gate_proj(x) * gate) * self.up_proj(x)) * down
+        return self.down(self.act_fn(self.gate(x) * gate) * self.up(x)) * down
 
 
 class FalconH1RMSNormGated(nn.Module):
@@ -273,7 +273,7 @@ class FalconH1PreTrainedModel(NativePreTrainedModel):
 class FalconH1Model(FalconH1PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
         self.layers = nn.ModuleList(FalconH1DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.final_layernorm = FalconH1RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = FalconH1RotaryEmbedding(config)
@@ -296,7 +296,7 @@ class FalconH1Model(FalconH1PreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
         x = (
-            self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+            self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         ) * self.config.embedding_multiplier
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
@@ -321,7 +321,7 @@ class FalconH1Model(FalconH1PreTrainedModel):
 
 
 class FalconH1ForCausalLM(FalconH1PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

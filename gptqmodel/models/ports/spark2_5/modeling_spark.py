@@ -140,9 +140,9 @@ class Spark2_5MLP(nn.Module):
         self.config = config
         self.hidden_size = config.hidden_size
         self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.mlp_bias)
+        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
+        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.mlp_bias)
+        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.mlp_bias)
 
         if config.hidden_act != "gelu":
             raise ValueError("Spark2.5 supports hidden_act='gelu' only")
@@ -150,7 +150,7 @@ class Spark2_5MLP(nn.Module):
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class Spark2_5Attention(nn.Module):
@@ -177,7 +177,7 @@ class Spark2_5Attention(nn.Module):
             if self.headwise_attn_output_gate
             else None
         )
-        self.out_proj = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=config.attention_bias)
         self.sliding_window = None
 
     def forward(
@@ -236,7 +236,7 @@ class Spark2_5Attention(nn.Module):
             attn_output = attn_output * gate
 
         attn_output = attn_output.reshape(bsz, seq_len, -1).contiguous()
-        attn_output = self.out_proj(attn_output)
+        attn_output = self.out(attn_output)
 
         return attn_output, attn_weights
 
@@ -288,7 +288,7 @@ class Spark2_5DecoderLayer(GradientCheckpointingLayer):
         residual = hidden_states
         hidden_states = self.post_attention_layernorm(hidden_states)
         hidden_states = hidden_states.to(
-            projection_input_dtype(self.mlp.gate_proj, self.post_attention_layernorm.weight.dtype)
+            projection_input_dtype(self.mlp.gate, self.post_attention_layernorm.weight.dtype)
         )
 
         hidden_states = self.mlp(hidden_states)

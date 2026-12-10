@@ -77,10 +77,25 @@ def test_reformer_packed_chunking_cached_decoding_and_dispatch(tmp_path, kind, a
             torch.testing.assert_close(tensors[name], weight, atol=0, rtol=0)
     dense = unpack_weights(tensors, fmt, 16, torch.float32)
     dense["lm_head.bias"] = dense["lm_head.decoder.bias"]
-    upstream.load_state_dict(dense, strict=True)
+    import re
+
+    from gptqmodel.models.definitions.reformer import ReformerQModel
+
+    released = {}
+    for name, value in dense.items():
+        for pattern, replacement in ReformerQModel.lazy_checkpoint_aliases:
+            name = re.sub(pattern, replacement, name)
+        released[name] = value
+    upstream.load_state_dict(released, strict=True)
     upstream.to(device)
     reference = ReformerModelWithLMHead(ReformerConfig.from_dict(config.to_dict())).to(device).eval()
-    reference.load_state_dict(dense, strict=True)
+    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+    reference.load_state_dict(
+        {canonicalize_checkpoint_leaf(canonicalize_attention_key(name)): value for name, value in dense.items()},
+        strict=True,
+    )
     packed = load_checkpoint(out, device=device)
     prompts = [
         torch.tensor([[1, 5, 7]], device=device),
@@ -186,7 +201,7 @@ def test_reformer_calibration_counts_only_live_rows():
             "num_attention_heads": 2, "axial_pos_shape": [512, 1024],
             "max_position_embeddings": 524288, "num_buckets": [64, 128],
         },
-        76, 33, "4c1c5574615a0c27248eea5a3b5b05602217feb6f729fa827205a88adc9ea692",
+        76, 33, "f2cf2aa3a84617dae9705ce1583fdb9d30b6370de64170f4a0eb947287c2e356",
     ),
     (
         {
@@ -196,7 +211,7 @@ def test_reformer_calibration_counts_only_live_rows():
             "local_attn_chunk_length": 128, "lsh_attn_chunk_length": 256,
             "max_position_embeddings": 65536, "num_hashes": 4, "num_buckets": 512,
         },
-        148, 69, "2c4860765f55ff25f51b55f1135650d242a20828184e18f9a6b2a5042610e368",
+        148, 69, "16dceeb38387357905272d09d5e4d65bd9c02f6a67e46d6eca6b7290f1b527a0",
     ),
 ], ids=["crime-and-punishment", "enwik8"])
 def test_reformer_published_canonical_inventory(config, count, projections, digest):

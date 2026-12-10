@@ -59,8 +59,8 @@ class _RelAttention(nn.Module):
 
 
 class _FeedForward(_MLP):
-    input_projection_name = "layer_1"
-    output_projection_name = "layer_2"
+    input_projection_name = "up"
+    output_projection_name = "down"
 
     def __init__(self, config, group, activation):
         super().__init__(config, group, activation)

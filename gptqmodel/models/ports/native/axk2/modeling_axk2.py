@@ -79,7 +79,7 @@ class AXK2Attention(indexed.DeepseekV32Attention):
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
-        self.o_proj = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
 
         self.indexer = AXK2Indexer(config, layer_idx)
 
@@ -110,7 +110,7 @@ class AXK2Attention(indexed.DeepseekV32Attention):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(result.reshape(batch, length, -1) * gate.reshape(batch, length, -1).sigmoid()), weights
+        return self.out(result.reshape(batch, length, -1) * gate.reshape(batch, length, -1).sigmoid()), weights
 
 
 class AXK2TopkRouter(mla.DeepseekV3TopkRouter):

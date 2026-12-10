@@ -36,12 +36,12 @@ if TYPE_CHECKING:
 
 _THINKER_LAYER_MODULES = {
     "input_layernorm": ("input_layernorm:!",),
-    "self_attn": ("q_norm:!", "k_norm:!", "q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+    "self_attn": ("q_norm:!", "k_norm:!", "q:0", "k:0", "v:0", "out:1"),
     "post_attention_layernorm": ("post_attention_layernorm:!",),
     "mlp:moe": {
         "gate": ("gate:!",),  # router gate is tiny and accuracy-sensitive
         "experts": {
-            "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "#": ("gate:0", "up:0", "down:1"),
         },
     },
 }
@@ -78,7 +78,7 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, T
 
     pre_lm_head_norm_module = "thinker.model.language_model.norm"
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     # transformers >= 5.22 nests the thinker decoder under `language_model`.
@@ -162,7 +162,7 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, T
         # Qwen2.5-Omni shell, so a checkpoint-local ``spk_dict.pt`` is ignored.
         text_model = thinker_text_model(self.model)
         mm_model = thinker_multimodal_model(self.model)
-        self.shell_module_materialize(text_model.embed_tokens, self.quantize_config.device)
+        self.shell_module_materialize(text_model.token_embedding, self.quantize_config.device)
         self.shell_module_materialize(mm_model.visual, self.quantize_config.device)
         self.shell_module_materialize(mm_model.audio_tower, self.quantize_config.device)
         self.shell_module_materialize(mm_model.visual.rotary_pos_emb, self.quantize_config.device)
@@ -179,7 +179,7 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, T
         mm_model = thinker_multimodal_model(self.model)
         if self.quantize_config.offload_to_disk:
             offload_to_disk(model=text_model,
-                            module=text_model.embed_tokens,
+                            module=text_model.token_embedding,
                             disk_path=self.quantize_config.offload_to_disk_path,
                             )
 
@@ -215,7 +215,7 @@ class Qwen3OmniMoeGPTQ(DeepStackReplayMixin, OmniThinkerCheckpointLayoutMixin, T
                                 )
             return
 
-        text_model.embed_tokens = text_model.embed_tokens.to(CPU)
+        text_model.token_embedding = text_model.token_embedding.to(CPU)
         mm_model.visual = mm_model.visual.to(CPU)
         mm_model.audio_tower = mm_model.audio_tower.to(CPU)
         if hasattr(self.model, "talker"):

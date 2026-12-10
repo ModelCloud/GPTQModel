@@ -31,11 +31,8 @@ from .olmo2 import _Layer as _PostNormLayer
 
 
 class _ReleasedAttention(_Attention):
-    output_projection_name = "out_proj"
+    output_projection_name = "out"
 
-    @property
-    def o_proj(self):
-        return self.out_proj
 
 
 class _ReleasedMLP(_MLP):
@@ -47,20 +44,20 @@ class _ReleasedMLP(_MLP):
 class _ReleasedBlock(nn.Module):
     def __init__(self, config, index, heads, kv, dim, group):
         super().__init__()
-        self.ln_1 = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
+        self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.attn = nn.Module()
         self.attn.attention = _ReleasedAttention(config, index, heads, kv, dim, group)
-        self.ln_2 = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
+        self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.mlp = _ReleasedMLP(config, group)
 
     def forward(self, x, rotations, mask, cache):
-        x = x + self.attn.attention(self.ln_1(x), rotations, mask, cache)
-        return x + self.mlp(self.ln_2(x))
+        x = x + self.attn.attention(self.input_layernorm(x), rotations, mask, cache)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class StandaloneExaone(_StandaloneDecoder):
     family = "exaone"
-    tied_embedding_key = "transformer.wte.weight"
+    tied_embedding_key = "transformer.token_embedding.weight"
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -110,11 +107,11 @@ class StandaloneExaone(_StandaloneDecoder):
         self.window = None
         self.mixed_windows = False
         self.transformer = _Transformer()
-        self.transformer.wte = nn.Embedding(settings["vocab"], width)
+        self.transformer.token_embedding = nn.Embedding(settings["vocab"], width)
         self.transformer.h = nn.ModuleList(
             _ReleasedBlock(settings, i, heads, kv, self.head_dim, group) for i in range(settings["layers_hidden"])
         )
-        self.transformer.ln_f = _RMSNorm(width, settings["rms_norm_eps"])
+        self.transformer.final_layernorm = _RMSNorm(width, settings["rms_norm_eps"])
         self.lm_head = nn.Linear(width, settings["vocab"], bias=False)
         self.tie_weights()
         self.eval()
@@ -196,7 +193,7 @@ class _ExaoneClampedMLP(_MLP):
 
     def forward(self, x, activation=None):
         activate = self.activation if activation is None else activation
-        return self.down_proj(clamped_glu(self.gate_proj(x), self.up_proj(x), activate, self.limit))
+        return self.down(clamped_glu(self.gate(x), self.up(x), activate, self.limit))
 
 
 class _ExaoneClampedExperts(_RoutedMLP):

@@ -102,7 +102,7 @@ class MiniCPMO26(MiniCPMO):
         return self.llm.get_input_embeddings()
 
     def set_input_embeddings(self, value):
-        self.llm.embed_tokens = value
+        self.llm.token_embedding = value
 
     def get_output_embeddings(self):
         return self.llm.lm_head
@@ -174,8 +174,8 @@ class MiniCPMO26(MiniCPMO):
                 embedding with vision, vision_hidden_states
         """
         if "vision_hidden_states" not in data:
-            dtype = self.llm.model.embed_tokens.weight.dtype
-            device = self.llm.model.embed_tokens.weight.device
+            dtype = self.llm.model.token_embedding.weight.dtype
+            device = self.llm.model.token_embedding.weight.device
             tgt_sizes = data["tgt_sizes"]
             pixel_values_list = data["pixel_values"]
             vision_hidden_states = []

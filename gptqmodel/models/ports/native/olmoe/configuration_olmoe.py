@@ -49,14 +49,14 @@ class OlmoeConfig(InferredHeadDim, ModelingConfig):
 
     # Default tensor parallel plan for base model `Olmoe`
     base_model_tp_plan = {
-        "layers.*.self_attn.q_proj": "colwise_gather_output",  # due to the norm, we have to gather
-        "layers.*.self_attn.k_proj": "colwise_gather_output",  # due to the norm, we have to gather
-        "layers.*.self_attn.v_proj": "colwise_gather_output",  # due to the norm, we have to gather
-        "layers.*.self_attn.o_proj": "rowwise_split_input",  # due to the norm, we have to gather
+        "layers.*.self_attn.q": "colwise_gather_output",  # due to the norm, we have to gather
+        "layers.*.self_attn.k": "colwise_gather_output",  # due to the norm, we have to gather
+        "layers.*.self_attn.v": "colwise_gather_output",  # due to the norm, we have to gather
+        "layers.*.self_attn.out": "rowwise_split_input",  # due to the norm, we have to gather
     }
     base_model_ep_plan = {
         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
-        "layers.*.mlp.experts.down_proj": "grouped_gemm",
+        "layers.*.mlp.experts.down": "grouped_gemm",
         "layers.*.mlp.experts": "ep_dispatch_experts",
     }
 

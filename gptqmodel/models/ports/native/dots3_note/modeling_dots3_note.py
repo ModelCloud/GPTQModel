@@ -134,7 +134,7 @@ class Dots3NoteTextAttention(mla.DeepseekV3Attention):
             **kwargs,
         )
         y = y * self.g_proj(hidden_states).sigmoid().unsqueeze(-1)
-        return self.o_proj(y.reshape(b, s, -1)), w
+        return self.out(y.reshape(b, s, -1)), w
 
 
 class Dots3NoteTextMLP(mla.DeepseekV3MLP):
@@ -150,7 +150,7 @@ class Dots3NoteExperts(mla.DeepseekV3Experts):
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
 
 
@@ -226,7 +226,7 @@ class Dots3NoteTextModel(Dots3NotePreTrainedModel, mla.DeepseekV3Model):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -296,16 +296,16 @@ class Dots3NoteAudioAttention(nn.Module):
         self.head_dim = config.head_dim
         self.num_key_value_groups = 1
         self.is_causal = False
-        self.q_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
-        self.o_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
+        self.v = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, **kwargs):
         b, s, _ = hidden_states.shape
         q, k, v = (
             proj(hidden_states).reshape(b, s, -1, self.head_dim).transpose(1, 2)
-            for proj in (self.q_proj, self.k_proj, self.v_proj)
+            for proj in (self.q, self.k, self.v)
         )
         width = position_embeddings[0].size(-1)
         qr, kr = mla.apply_rotary_pos_emb(q[..., :width], k[..., :width], *position_embeddings)
@@ -322,19 +322,19 @@ class Dots3NoteAudioAttention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(y.reshape(b, s, -1)), w
+        return self.out(y.reshape(b, s, -1)), w
 
 
 class Dots3NoteAudioMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.intermediate_size)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
         self.activation_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states):
         gate, up = self.gate_up_proj(hidden_states).chunk(2, -1)
-        return self.down_proj(self.activation_fn(gate) * up)
+        return self.down(self.activation_fn(gate) * up)
 
 
 class Dots3NoteAudioLayer(mistral.MistralDecoderLayer):
@@ -496,9 +496,9 @@ class Dots3NoteVisionMoE(nn.Module):
 class Dots3NoteVisionBlock(nn.Module):
     def __init__(self, config, idx):
         super().__init__()
-        self.norm1 = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.input_layernorm = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.attn = Dots3NoteVisionAttention(config)
-        self.norm2 = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attention_layernorm = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = (
             Dots3NoteVisionMoE(config.per_layer_config[idx])
             if config.mlp_layer_types[idx] == "sparse"
@@ -506,8 +506,8 @@ class Dots3NoteVisionBlock(nn.Module):
         )
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, **kwargs):
-        x = hidden_states + self.attn(self.norm1(hidden_states), cu_seqlens, position_embeddings, **kwargs)
-        return x + self.mlp(self.norm2(x))
+        x = hidden_states + self.attn(self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class Dots3NoteVisionMerger(nn.Module):
@@ -646,7 +646,7 @@ class Dots3NoteModel(Dots3NotePreTrainedModel):
 
 class Dots3NoteForConditionalGeneration(Dots3NotePreTrainedModel, GenerationMixin):
     input_modalities = ("image", "video", "audio", "text")
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

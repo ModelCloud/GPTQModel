@@ -296,7 +296,7 @@ class UnlimitedOcrTextAttention(LlamaAttention):
             return super().forward(hidden_states, position_embeddings, attention_mask, cache, **kwargs)
         shape = (*hidden_states.shape[:2], -1, self.head_dim)
         query, key, value = [
-            proj(hidden_states).reshape(shape).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj)
+            proj(hidden_states).reshape(shape).transpose(1, 2) for proj in (self.q, self.k, self.v)
         ]
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if cache is not None:
@@ -307,7 +307,7 @@ class UnlimitedOcrTextAttention(LlamaAttention):
         weights = scores.softmax(-1, dtype=torch.float32).to(query.dtype)
         weights = nn.functional.dropout(weights, p=self.attention_dropout, training=self.training)
         result = (weights @ value).transpose(1, 2).reshape(*hidden_states.shape[:2], -1)
-        return self.o_proj(result), weights
+        return self.out(result), weights
 
 
 class UnlimitedOcrTextDecoderLayer(DeepseekOcr2TextDecoderLayer):

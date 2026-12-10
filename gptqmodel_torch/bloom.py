@@ -26,12 +26,12 @@ class _Attention(nn.Module):
         width = config["hidden_size"]
         self.heads = config["attention_heads"]
         self.head_dim = width // self.heads
-        self.query_key_value = packed_linear(config, width, 3 * width, group, True)
-        self.dense = packed_linear(config, width, width, group, True)
+        self.qkv = packed_linear(config, width, 3 * width, group, True)
+        self.out = packed_linear(config, width, width, group, True)
 
     def forward(self, x, slopes, mask, cache):
         batch, length, width = x.shape
-        qkv = self.query_key_value(x).reshape(batch, length, self.heads, 3, self.head_dim)
+        qkv = self.qkv(x).reshape(batch, length, self.heads, 3, self.head_dim)
         q, k, v = (p.transpose(1, 2) for p in qkv.unbind(3))
         if cache is not None:
             k, v = cache.update(k, v, self.index)
@@ -58,20 +58,20 @@ class _Attention(nn.Module):
             else:
                 scores = scores + mask
         probs = scores.softmax(-1, dtype=torch.float32).to(v.dtype)
-        return self.dense((probs @ v).transpose(1, 2).reshape(batch, length, width))
+        return self.out((probs @ v).transpose(1, 2).reshape(batch, length, width))
 
 
 class _MLP(nn.Module):
     def __init__(self, config, group):
         super().__init__()
         width = config["hidden_size"]
-        self.dense_h_to_4h = packed_linear(config, width, 4 * width, group, True)
-        self.dense_4h_to_h = packed_linear(config, 4 * width, width, group, True)
+        self.up = packed_linear(config, width, 4 * width, group, True)
+        self.down = packed_linear(config, 4 * width, width, group, True)
 
     def forward(self, x):
-        y = self.dense_h_to_4h(x)
+        y = self.up(x)
         y = y * 0.5 * (1 + torch.tanh(0.79788456 * y * (1 + 0.044715 * y * y)))
-        return self.dense_4h_to_h(y)
+        return self.down(y)
 
 
 class _Layer(nn.Module):
@@ -94,21 +94,17 @@ class _Layer(nn.Module):
 
 class _Transformer(nn.Module):
     @property
-    def embed_tokens(self):
-        return self.word_embeddings
-
-    @property
     def layers(self):
         return self.h
 
     @property
     def norm(self):
-        return self.ln_f
+        return self.final_layernorm
 
 
 class StandaloneBloom(_StandaloneDecoder):
     family = "bloom"
-    tied_embedding_key = "transformer.word_embeddings.weight"
+    tied_embedding_key = "transformer.token_embedding.weight"
     tied_head_key = "lm_head.weight"
 
     def __init__(self, config):
@@ -133,10 +129,10 @@ class StandaloneBloom(_StandaloneDecoder):
         group = packed_group_size(config)
         self.config = config
         self.transformer = _Transformer()
-        self.transformer.word_embeddings = nn.Embedding(config["vocab"], width)
-        self.transformer.word_embeddings_layernorm = nn.LayerNorm(width, eps=eps)
+        self.transformer.token_embedding = nn.Embedding(config["vocab"], width)
+        self.transformer.token_embedding_layernorm = nn.LayerNorm(width, eps=eps)
         self.transformer.h = nn.ModuleList(_Layer(config, i, group) for i in range(config["layers_hidden"]))
-        self.transformer.ln_f = nn.LayerNorm(width, eps=eps)
+        self.transformer.final_layernorm = nn.LayerNorm(width, eps=eps)
         self.lm_head = nn.Linear(width, config["vocab"], bias=False)
         self.layer_windows = (None,) * config["layers_hidden"]
         self.window = None
@@ -149,7 +145,7 @@ class StandaloneBloom(_StandaloneDecoder):
         return self.transformer
 
     def prepare_embeddings(self, hidden):
-        return self.transformer.word_embeddings_layernorm(hidden)
+        return self.transformer.token_embedding_layernorm(hidden)
 
     def rotary_embeddings(self, position_ids, dtype):
         heads = self.config["attention_heads"]

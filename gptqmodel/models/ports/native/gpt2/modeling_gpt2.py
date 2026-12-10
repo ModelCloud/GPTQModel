@@ -62,10 +62,10 @@ class GPT2Attention(nn.Module):
         if self.scale_attn_by_inverse_layer_idx:
             self.scaling /= layer_idx + 1
         self.reorder_and_upcast_attn = config.reorder_and_upcast_attn
-        self.c_attn = Conv1D(self.embed_dim * (2 if is_cross_attention else 3), self.embed_dim)
+        self.qkv = Conv1D(self.embed_dim * (2 if is_cross_attention else 3), self.embed_dim)
         if is_cross_attention:
-            self.q_attn = Conv1D(self.embed_dim, self.embed_dim)
-        self.c_proj = Conv1D(self.embed_dim, self.embed_dim)
+            self.q = Conv1D(self.embed_dim, self.embed_dim)
+        self.out = Conv1D(self.embed_dim, self.embed_dim)
         self.attn_dropout = nn.Dropout(config.attn_pdrop)
         self.resid_dropout = nn.Dropout(config.resid_pdrop)
 
@@ -76,18 +76,18 @@ class GPT2Attention(nn.Module):
 
         cross = encoder_hidden_states is not None
         if cross:
-            query = heads(self.q_attn(hidden_states))
+            query = heads(self.q(hidden_states))
             attention_mask = encoder_attention_mask
             store = cache.cross_attention_cache if hasattr(cache, "cross_attention_cache") else None
             if store is not None and cache.is_updated.get(self.layer_idx, False):
                 key, value = store.layers[self.layer_idx].keys, store.layers[self.layer_idx].values
             else:
-                key, value = map(heads, self.c_attn(encoder_hidden_states).chunk(2, dim=-1))
+                key, value = map(heads, self.qkv(encoder_hidden_states).chunk(2, dim=-1))
                 if store is not None:
                     key, value = store.update(key, value, self.layer_idx)
                     cache.is_updated[self.layer_idx] = True
         else:
-            packed = self.c_attn(hidden_states)
+            packed = self.qkv(hidden_states)
             query, key, value = map(heads, packed.chunk(3, dim=-1))
             store = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             if store is not None:
@@ -97,27 +97,27 @@ class GPT2Attention(nn.Module):
                                    dropout=self.config.attn_pdrop if self.training else 0.0,
                                    is_causal=self.is_causal and not cross, **kwargs)
         context = context.reshape(*hidden_states.shape)
-        return self.resid_dropout(self.c_proj(context)), weights
+        return self.resid_dropout(self.out(context)), weights
 
 
 class GPT2MLP(nn.Module):
     def __init__(self, intermediate_size, config):
         super().__init__()
-        self.c_fc = Conv1D(intermediate_size, config.hidden_size)
-        self.c_proj = Conv1D(config.hidden_size, intermediate_size)
+        self.up = Conv1D(intermediate_size, config.hidden_size)
+        self.down = Conv1D(config.hidden_size, intermediate_size)
         self.act = ACT2FN[config.activation_function]
         self.dropout = nn.Dropout(config.resid_pdrop)
 
     def forward(self, hidden_states):
-        return self.dropout(self.c_proj(self.act(self.c_fc(hidden_states))))
+        return self.dropout(self.down(self.act(self.up(hidden_states))))
 
 
 class GPT2Block(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.ln_1 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.attn = GPT2Attention(config, layer_idx=layer_idx)
-        self.ln_2 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         if config.add_cross_attention:
             self.crossattention = GPT2Attention(config, is_cross_attention=True, layer_idx=layer_idx)
             self.ln_cross_attn = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
@@ -125,13 +125,13 @@ class GPT2Block(GradientCheckpointingLayer):
 
     def forward(self, hidden_states, cache=None, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,
                 use_cache=False, **kwargs):
-        attended, _ = self.attn(self.ln_1(hidden_states), cache, attention_mask, **kwargs)
+        attended, _ = self.attn(self.input_layernorm(hidden_states), cache, attention_mask, **kwargs)
         hidden_states = hidden_states + attended
         if encoder_hidden_states is not None:
             cross, _ = self.crossattention(self.ln_cross_attn(hidden_states), cache, attention_mask,
                                             encoder_hidden_states, encoder_attention_mask, **kwargs)
             hidden_states = hidden_states + cross
-        return hidden_states + self.mlp(self.ln_2(hidden_states))
+        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class GPT2PreTrainedModel(NativePreTrainedModel):
@@ -153,7 +153,7 @@ class GPT2PreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, (GPT2Attention, GPT2MLP)):
-            nn.init.normal_(module.c_proj.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
+            nn.init.normal_(module.down.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
 
 
 class GPT2Model(GPT2PreTrainedModel):
@@ -161,19 +161,19 @@ class GPT2Model(GPT2PreTrainedModel):
         super().__init__(config)
         self.vocab_size = config.vocab
         self.embed_dim = config.hidden_size
-        self.wte = nn.Embedding(self.vocab_size, self.embed_dim)
+        self.token_embedding = nn.Embedding(self.vocab_size, self.embed_dim)
         self.wpe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList(GPT2Block(config, i) for i in range(config.layers_hidden))
-        self.ln_f = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
+        self.final_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.wte
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.wte = value
+        self.token_embedding = value
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
@@ -195,7 +195,7 @@ class GPT2Model(GPT2PreTrainedModel):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
         if inputs_embeds is None:
             original_shape = input_ids.shape
-            inputs_embeds = self.wte(input_ids.reshape(-1, original_shape[-1]))
+            inputs_embeds = self.token_embedding(input_ids.reshape(-1, original_shape[-1]))
         else:
             original_shape = inputs_embeds.shape[:-1]
         if use_cache and cache is None:
@@ -208,7 +208,7 @@ class GPT2Model(GPT2PreTrainedModel):
         mask = create_causal_mask(self.config, inputs_embeds, attention_mask, cache, position_ids)
         hidden = inputs_embeds + self.wpe(position_ids)
         if token_type_ids is not None:
-            hidden = hidden + self.wte(token_type_ids.reshape(-1, original_shape[-1]))
+            hidden = hidden + self.token_embedding(token_type_ids.reshape(-1, original_shape[-1]))
         hidden = self.drop(hidden)
         if encoder_hidden_states is not None:
             encoder_attention_mask = create_bidirectional_mask(self.config, hidden, encoder_attention_mask,
@@ -216,12 +216,12 @@ class GPT2Model(GPT2PreTrainedModel):
         for layer in self.h:
             hidden = layer(hidden, cache=cache, attention_mask=mask, encoder_hidden_states=encoder_hidden_states,
                            encoder_attention_mask=encoder_attention_mask, use_cache=use_cache, **kwargs)
-        last = self.ln_f(hidden).reshape(*original_shape, self.embed_dim)
+        last = self.final_layernorm(hidden).reshape(*original_shape, self.embed_dim)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=last, cache=cache)
 
 
 class GPT2LMHeadModel(GPT2PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
 
@@ -293,10 +293,10 @@ class GPT2ForQuestionAnswering(GenericForQuestionAnswering, GPT2PreTrainedModel)
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.transformer.wte
+        return self.transformer.token_embedding
 
     def set_input_embeddings(self, value):
-        self.transformer.wte = value
+        self.transformer.token_embedding = value
 
 
 class GPT2ForTokenClassification(GenericForTokenClassification, GPT2PreTrainedModel):
@@ -351,7 +351,7 @@ class GPT2SequenceSummary(nn.Module):
 
 
 class GPT2DoubleHeadsModel(GPT2PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.wte.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

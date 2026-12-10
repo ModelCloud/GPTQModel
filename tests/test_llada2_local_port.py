@@ -57,7 +57,7 @@ def tiny_model(version="2.1", **overrides):
     model = LLaDA2MoeModelLM(tiny_config(version, **overrides)).eval()
     with torch.no_grad():
         for layer in model.model.layers:
-            if hasattr(layer.mlp, "gate"):
+            if hasattr(layer.mlp, "gate") and hasattr(layer.mlp.gate, "expert_bias"):
                 layer.mlp.gate.expert_bias.copy_(torch.tensor([0.09, -0.08, 0.13, -0.04]))
     return model
 

@@ -104,8 +104,8 @@ class Exaone4_5_MLP(ActivatedGatedMLP):
 class Exaone4_5_VisionBlock(VisionBlock):
     def __init__(self, config, attn_implementation="sdpa"):
         nn.Module.__init__(self)
-        self.norm1 = Exaone4_5_RMSNorm(config.hidden_size, 1e-6)
-        self.norm2 = Exaone4_5_RMSNorm(config.hidden_size, 1e-6)
+        self.input_layernorm = Exaone4_5_RMSNorm(config.hidden_size, 1e-6)
+        self.post_attention_layernorm = Exaone4_5_RMSNorm(config.hidden_size, 1e-6)
         self.attn = Exaone4_5_VisionAttention(config)
         self.mlp = Exaone4_5_MLP(config, bias=True)
 

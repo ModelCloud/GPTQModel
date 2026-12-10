@@ -210,7 +210,7 @@ class StandaloneErnie45VL(StandaloneQwen2VL):
     def normalize_checkpoint_index(self, index):
         aliases = [("vision_model.", "model.vision_tower."), ("model.vision_model.", "model.vision_tower."),
                    ("model.layers.", _LAYERS + "."),
-                   ("model.embed_tokens.", "model.language_model.embed_tokens."),
+                   ("model.token_embedding.", "model.language_model.token_embedding."),
                    ("model.norm.", "model.language_model.norm.")]
         for block in ("spatial_linear", "temporal_linear"):
             root = f"model.resampler_model.{block}."

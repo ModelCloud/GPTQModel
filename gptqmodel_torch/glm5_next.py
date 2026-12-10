@@ -245,7 +245,7 @@ class StandaloneGlm5Next(_ImageTokenDecoder):
                 self.keep_in_fp32.update(stem + f"self_attn.{part}_conv1d.weight" for part in "qkv")
             if isinstance(layer.mlp, _Glm5RoutedMLP) and layer.mlp.shared_experts is not None:
                 dense_fp8.update(stem + "mlp.shared_experts." + field + ".weight"
-                                 for field in ("gate_proj", "up_proj", "down_proj"))
+                                 for field in ("gate", "up", "down"))
             for branch in ("attn_hc", "ffn_hc"):
                 self.keep_in_fp32.update(stem + branch + "." + field for field in ("base", "scale"))
         self.unpacked_fp8_projections = frozenset(dense_fp8)

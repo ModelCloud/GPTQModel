@@ -49,7 +49,7 @@ class BioGptDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.self_attn = OPTAttention(config, index)
         self.self_attn_layer_norm = nn.LayerNorm(config.hidden_size)
-        self.final_layer_norm = nn.LayerNorm(config.hidden_size)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size)
         self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
         self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
         self.act = ACT2FN[config.hidden_act]
@@ -60,7 +60,7 @@ class BioGptDecoderLayer(GradientCheckpointingLayer):
         delta, _ = self.self_attn(self.self_attn_layer_norm(hidden_states), attention_mask=attention_mask,
                                   cache=cache, **kwargs)
         hidden_states = hidden_states + self.dropout(delta)
-        activated = self.act(self.fc1(self.final_layer_norm(hidden_states)))
+        activated = self.act(self.fc1(self.final_layernorm(hidden_states)))
         return hidden_states + self.dropout(self.fc2(self.act_dropout(activated)))
 
 
@@ -73,7 +73,7 @@ class BioGptModel(OPTPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         scale = config.hidden_size**0.5 if config.scale_embedding else 1.0
-        self.embed_tokens = BartScaledWordEmbedding(config.vocab, config.hidden_size, config.pad_token_id, scale)
+        self.token_embedding = BartScaledWordEmbedding(config.vocab, config.hidden_size, config.pad_token_id, scale)
         self.embed_positions = nn.Embedding(config.max_position_embeddings + 2, config.hidden_size)
         self.layers = nn.ModuleList(BioGptDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.layer_norm = nn.LayerNorm(config.hidden_size)
@@ -87,7 +87,7 @@ class BioGptModel(OPTPreTrainedModel):
                 use_cache=None, position_ids=None, **kwargs):
         if (inputs_embeds is None) == (input_ids is None):
             raise ValueError("Supply input_ids or inputs_embeds.")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         past = cache.get_seq_length() if cache is not None else 0
@@ -107,7 +107,7 @@ class BioGptForCausalLM(OPTPreTrainedModel, GenerationMixin):
     base_model_prefix = "biogpt"
     _no_split_modules = BioGptModel._no_split_modules
     _can_record_outputs = BioGptModel._can_record_outputs
-    _tied_weights_keys = {"output_projection.weight": "biogpt.embed_tokens.weight"}
+    _tied_weights_keys = {"output_projection.weight": "biogpt.token_embedding.weight"}
     forward = LlamaForCausalLM.forward
 
     def __init__(self, config):
@@ -125,4 +125,4 @@ class BioGptForCausalLM(OPTPreTrainedModel, GenerationMixin):
         return self.output_projection
 
     def get_input_embeddings(self):
-        return self.biogpt.embed_tokens
+        return self.biogpt.token_embedding

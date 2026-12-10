@@ -32,7 +32,7 @@ GLM5_NEXT_CAPTURE_INPUT_IDS = "_gptqmodel_glm5_next_input_ids"
 GLM5_NEXT_ROUTED_EXPERT_PATTERN = (
     r"^model\.language_model\.layers\."
     r"(?:[3-9]|[1-3][0-9]|4[0-5])\.mlp\.experts\.\d+\."
-    r"(?:gate_proj|up_proj|down_proj)$"
+    r"(?:gate|up|down)$"
 )
 
 
@@ -147,7 +147,7 @@ class Glm5NextMTPDecoderLayer(nn.Module):
         if language_model is None:
             raise RuntimeError("GLM-5.3 MTP lost its embedding reference")
         previous_hidden = self._target_hidden(hidden_states)[:, :-1]
-        inputs_embeds = language_model.embed_tokens(input_ids)
+        inputs_embeds = language_model.token_embedding(input_ids)
         inputs_embeds = torch.where(
             position_ids.unsqueeze(-1).eq(0),
             torch.zeros((), dtype=inputs_embeds.dtype, device=inputs_embeds.device),
@@ -249,7 +249,7 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
             for index in range(int(config.n_routed_experts)):
                 expert = experts.get_submodule(str(index))
                 if not all(isinstance(getattr(expert, part, None), nn.Linear)
-                           for part in ("gate_proj", "up_proj", "down_proj")):
+                           for part in ("gate", "up", "down")):
                     raise RuntimeError("GLM-5.3 expert projections were not defused")
 
     module_tree = [
@@ -282,9 +282,9 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
                 "g_a_proj:!",
                 "g_b_proj:!",
                 "o_norm:!",
-                "q_proj:0:q",
-                "k_proj:0:k",
-                "v_proj:0:v",
+                "q:0:q",
+                "k:0:k",
+                "v:0:v",
                 # DSA layers. The low-rank input and sparse indexer stay dense.
                 "q_a_proj:!",
                 "q_a_layernorm:!",
@@ -297,21 +297,21 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
                 "indexer.weights_proj:!",
                 "q_b_proj:0:q:in=q_a",
                 "kv_b_proj:0:k:v:in=kv_a",
-                "o_proj:1",
+                "out:1",
             ),
             "ffn_hc:!": ("input_norm:!",),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 # Dense fallback used by the first three decoder layers.
-                "": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                "": ("gate:0:gate", "up:0:up", "down:1:down"),
                 "gate": ("gate:!", "e_score_correction_bias:!"),
                 "experts:routed:expert_activation=experts._apply_gate": {
-                    "#": ("gate_proj:0:gate:in=x", "up_proj:0:up:in=x", "down_proj:1:down"),
+                    "#": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
                 },
                 "shared_experts:shared": (
-                    "gate_proj:!",
-                    "up_proj:!",
-                    "down_proj:!",
+                    "gate:!",
+                    "up:!",
+                    "down:!",
                 ),
             },
             # MTP output normalization before the shared target head. Absent on

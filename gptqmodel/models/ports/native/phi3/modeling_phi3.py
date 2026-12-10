@@ -65,12 +65,12 @@ class Phi3Attention(nn.Module):
         q_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
         self.num_key_value_heads = config.key_value_heads
-        self.o_proj = nn.Linear(q_width, width, bias=False)
-        self.qkv_proj = nn.Linear(width, q_width + 2 * kv_width, bias=False)
+        self.out = nn.Linear(q_width, width, bias=False)
+        self.qkv = nn.Linear(width, q_width + 2 * kv_width, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
-        qkv = self.qkv_proj(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
+        qkv = self.qkv(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
         query, key, value = qkv.split(
             [self.config.attention_heads, self.num_key_value_heads, self.num_key_value_heads], dim=1
         )
@@ -89,7 +89,7 @@ class Phi3Attention(nn.Module):
             sliding_window=self.config.sliding_window,
             **kwargs,
         )
-        output = self.o_proj(context.reshape(batch, length, -1))
+        output = self.out(context.reshape(batch, length, -1))
         return output, weights
 
 
@@ -97,12 +97,12 @@ class Phi3MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
         self.activation_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states):
         gate, up = self.gate_up_proj(hidden_states).chunk(2, dim=-1)
-        return self.down_proj(self.activation_fn(gate) * up)
+        return self.down(self.activation_fn(gate) * up)
 
 
 class Phi3RMSNorm(LlamaRMSNorm):
@@ -157,7 +157,7 @@ class Phi3Model(Phi3PreTrainedModel):
         super().__init__(config)
         self.vocab_size = config.vocab
         self.padding_idx = config.pad_token_id
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Phi3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Phi3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = Phi3RotaryEmbedding(config)
@@ -180,7 +180,7 @@ class Phi3Model(Phi3PreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -204,7 +204,7 @@ class Phi3Model(Phi3PreTrainedModel):
 
 
 class Phi3ForCausalLM(SlicedCausalLMForward, Phi3PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

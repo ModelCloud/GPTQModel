@@ -42,7 +42,7 @@ MODEL_CONFIG = {
         PATCH.EXPERTS_DEFUSE: [
             {
                 # Inkling 2 Mini keeps routed experts as 3-D gate_up_proj /
-                # down_proj parameters. Expand them into per-expert Linear
+                # down parameters. Expand them into per-expert Linear
                 # modules so quantizers can discover and quantize each expert.
                 "module_class": "transformers.models.inkling2_loop.modeling_inkling2_loop.Inkling2LoopExperts",
                 "forward_impl": "linear_loop",
@@ -248,30 +248,30 @@ def get_checkpoint_conversion_mapping(model_type):
         return [
             WeightRenaming(".block_sparse_moe.", ".mlp."),
             WeightRenaming(
-                r".experts.(\d+).w1.weight", r".experts.\1.gate_proj.weight"
+                r".experts.(\d+).w1.weight", r".experts.\1.gate.weight"
             ),
             WeightRenaming(
-                r".experts.(\d+).w2.weight", r".experts.\1.down_proj.weight"
+                r".experts.(\d+).w2.weight", r".experts.\1.down.weight"
             ),
-            WeightRenaming(r".experts.(\d+).w3.weight", r".experts.\1.up_proj.weight"),
+            WeightRenaming(r".experts.(\d+).w3.weight", r".experts.\1.up.weight"),
             WeightConverter(
                 source_patterns=".experts.gate_up_proj",
                 target_patterns=[
-                    ".experts.0.gate_proj.weight",
-                    ".experts.0.up_proj.weight",
+                    ".experts.0.gate.weight",
+                    ".experts.0.up.weight",
                 ],
                 operations=[SplitFusedExpertGateUpProj()],
             ),
             WeightConverter(
-                source_patterns=".experts.down_proj",
-                target_patterns=".experts.0.down_proj.weight",
+                source_patterns=".experts.down",
+                target_patterns=".experts.0.down.weight",
                 operations=[SplitFusedExpertDownProj()],
             ),
         ]
     return [
         WeightConverter(
             source_patterns="mlp.gate_up_proj.weight",
-            target_patterns=["mlp.gate_proj.weight", "mlp.up_proj.weight"],
+            target_patterns=["mlp.gate.weight", "mlp.up.weight"],
             operations=[OwnedChunk(dim=0)],
         ),
     ]

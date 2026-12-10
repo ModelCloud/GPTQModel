@@ -50,9 +50,9 @@ class SmolVLMEncoderLayer(Idefics2EncoderLayer):
     def __init__(self,config):
         nn.Module.__init__(self)
         self.self_attn=SmolVLMVisionAttention(config)
-        self.layer_norm1=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
+        self.input_layernorm=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
         self.mlp=SmolVLMVisionMLP(config)
-        self.layer_norm2=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
+        self.post_attention_layernorm=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
 
 
 class SmolVLMEncoder(Idefics2Encoder):

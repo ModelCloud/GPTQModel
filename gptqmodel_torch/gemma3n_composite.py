@@ -56,7 +56,7 @@ class _AudioEncoder(AudioTower, nn.Module):
 
 class _Backbone(MediaInputs, nn.Module):
     def get_input_embeddings(self):
-        return self.language_model.embed_tokens
+        return self.language_model.token_embedding
 
 
 class StandaloneGemma3n(_ImageTokenDecoder):

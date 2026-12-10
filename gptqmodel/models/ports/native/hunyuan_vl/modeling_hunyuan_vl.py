@@ -110,16 +110,16 @@ class HunYuanVLVisionAttention(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         width = config.hidden_size
-        self.q_proj = nn.Linear(width, width)
-        self.k_proj = nn.Linear(width, self.head_dim * config.key_value_heads)
-        self.v_proj = nn.Linear(width, self.head_dim * config.key_value_heads)
-        self.o_proj = nn.Linear(width, width)
+        self.q = nn.Linear(width, width)
+        self.k = nn.Linear(width, self.head_dim * config.key_value_heads)
+        self.v = nn.Linear(width, self.head_dim * config.key_value_heads)
+        self.out = nn.Linear(width, width)
 
     def forward(self, hidden_states, cu_seqlens, **kwargs):
         b, n, _ = hidden_states.shape
         q, k, v = [
             layer(hidden_states).reshape(b, n, -1, self.head_dim).transpose(1, 2)
-            for layer in (self.q_proj, self.k_proj, self.v_proj)
+            for layer in (self.q, self.k, self.v)
         ]
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, core.eager_attention_forward
@@ -129,7 +129,7 @@ class HunYuanVLVisionAttention(nn.Module):
             attention(self, *group, None, scaling=self.scaling, is_causal=False)[0]
             for group in zip(*(t.split(sizes, dim=2) for t in (q, k, v)))
         ]
-        return self.o_proj(torch.cat(outputs, 1).reshape_as(hidden_states)), None
+        return self.out(torch.cat(outputs, 1).reshape_as(hidden_states)), None
 
 
 class HunYuanVLVisionMLP(nn.Module):
@@ -146,15 +146,15 @@ class HunYuanVLVisionMLP(nn.Module):
 class HunYuanVLVisionBlock(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.layer_norm1 = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.self_attn = HunYuanVLVisionAttention(config)
-        self.layer_norm2 = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.mlp = HunYuanVLVisionMLP(config)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
-        attn, _ = self.self_attn(self.layer_norm1(hidden_states), **kwargs)
+        attn, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         x = hidden_states + attn
-        return x + self.mlp(self.layer_norm2(x))
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class HunYuanVLVisionPatchMerger(nn.Module):

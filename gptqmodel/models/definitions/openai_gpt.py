@@ -10,10 +10,10 @@ class OpenAIGPTQModel(BaseQModel):
         model_class="gptqmodel.models.ports.openai_gpt.OpenAIGPTLMHeadModel",
     )
     module_tree = ["transformer", "h", "#", {
-        "attn": ("c_attn:0", "c_proj:1"),
-        "ln_1": ("ln_1:!:norm",),
-        "mlp": ("c_fc:0", "c_proj:1"),
-        "ln_2": ("ln_2:!:nosrc",),
+        "attn": ("qkv:0", "out:1"),
+        "input_layernorm": ("input_layernorm:!:norm",),
+        "mlp": ("up:0", "down:1"),
+        "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
     }]
 
     def awq_fold_declarations(self, layer):

@@ -122,7 +122,7 @@ class HunYuanVLTextConfig(InferredHeadDim, ModelingConfig):
     """
 
     model_type = "hunyuan_vl_text"
-    base_model_tp_plan = {"embed_tokens": "embedding_rowwise"}
+    base_model_tp_plan = {"token_embedding": "embedding_rowwise"}
 
     vocab_size: int = 290943
     hidden_size: int = 4096

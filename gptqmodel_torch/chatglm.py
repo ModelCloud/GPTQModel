@@ -27,7 +27,7 @@ class _ChatGLMRMSNorm(_RMSNorm):
 
 
 class _ChatGLMAttention(_InterleavedRotaryAttention):
-    output_projection_name = "dense"
+    output_projection_name = "out"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
@@ -39,11 +39,11 @@ class _ChatGLMAttention(_InterleavedRotaryAttention):
         width, q, kv = config["hidden_size"], heads * head_dim, kv_heads * head_dim
         self.qkv_widths = (q, kv, kv)
         bias = config.get("add_bias_linear", False)
-        self.query_key_value = packed_linear(config, width, q + 2 * kv, group, bias or config.get("add_qkv_bias", False))
-        self.dense = packed_linear(config, q, width, group, bias)
+        self.qkv = packed_linear(config, width, q + 2 * kv, group, bias or config.get("add_qkv_bias", False))
+        self.out = packed_linear(config, q, width, group, bias)
 
     def project_heads(self, hidden):
-        packed = self.query_key_value(hidden)
+        packed = self.qkv(hidden)
         if self.grouped_qkv:
             projections = (value.unflatten(-1, (-1, self.head_dim)) for value in packed.split(self.qkv_widths, dim=-1))
         else:
@@ -52,8 +52,8 @@ class _ChatGLMAttention(_InterleavedRotaryAttention):
 
 
 class _ChatGLMMLP(FusedSwiGLU):
-    up_name = "dense_h_to_4h"
-    down_name = "dense_4h_to_h"
+    up_name = "up"
+    down_name = "down"
 
     def __init__(self, config, group):
         super().__init__(
@@ -87,7 +87,7 @@ class _ChatGLMLayer(nn.Module):
 class StandaloneChatGLM(_StandaloneDecoder):
     family = "chatglm"
     final_norm_name = "final_layernorm"
-    tied_embedding_key = "transformer.embedding.word_embeddings.weight"
+    tied_embedding_key = "transformer.embedding.token_embedding.weight"
     tied_head_key = "transformer.output_layer.weight"
     auxiliary_tensor_keys = ("transformer.rotary_pos_emb.inv_freq",)
 
@@ -131,7 +131,7 @@ class StandaloneChatGLM(_StandaloneDecoder):
         eps = _positive_float(config["layernorm_epsilon"], "layernorm_epsilon")
         self.transformer = nn.Module()
         self.transformer.embedding = nn.Module()
-        self.transformer.embedding.word_embeddings = nn.Embedding(self.config["vocab"], width)
+        self.transformer.embedding.token_embedding = nn.Embedding(self.config["vocab"], width)
         self.transformer.encoder = nn.Module()
         self.transformer.encoder.layers = nn.ModuleList(
             _ChatGLMLayer(config, i, heads, kv_heads, self.head_dim, group, norm) for i in range(layers)
@@ -147,7 +147,7 @@ class StandaloneChatGLM(_StandaloneDecoder):
 
     @property
     def token_embedding(self):
-        return self.transformer.embedding.word_embeddings
+        return self.transformer.embedding.token_embedding
 
     @property
     def lm_head(self):

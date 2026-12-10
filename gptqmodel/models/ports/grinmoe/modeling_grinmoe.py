@@ -303,19 +303,19 @@ class GRINMoEAttention(nn.Module):
         self.head_dim = config.hidden_size // self.num_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
+        self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
                                 bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
+        self.v = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
                                 bias=config.attention_bias)
-        self.o_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.rotary_emb = GRINMoERotaryEmbedding(config)
 
     def forward(self, hidden_states, attention_mask, position_ids, past_key_values=None, **kwargs):
         batch, length, _ = hidden_states.shape
-        query = self.q_proj(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
-        key = self.k_proj(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        value = self.v_proj(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        query = self.q(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
+        key = self.k(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        value = self.v(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         cos, sin = self.rotary_emb(value, position_ids)
         query = query * cos + rotate_half(query) * sin
         key = key * cos + rotate_half(key) * sin
@@ -328,7 +328,7 @@ class GRINMoEAttention(nn.Module):
             self, query, key, value, attention_mask,
             dropout=self.config.attention_dropout if self.training else 0.0, scaling=self.scaling, **kwargs,
         )
-        return self.o_proj(output.reshape(batch, length, -1).contiguous()), weights
+        return self.out(output.reshape(batch, length, -1).contiguous()), weights
 
 
 class GRINMoEDecoderLayer(GradientCheckpointingLayer):
@@ -374,17 +374,17 @@ class GRINMoEPreTrainedModel(TypedPreTrainedModel):
 class GRINMoEModel(GRINMoEPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([GRINMoEDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embed_tokens
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embed_tokens = value
+        self.token_embedding = value
 
     @merge_with_config_defaults
     @capture_outputs
@@ -396,7 +396,7 @@ class GRINMoEModel(GRINMoEPreTrainedModel):
         if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise ValueError("GRIN-MoE supports Transformers DynamicCache, not legacy tuples or static caches")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         batch, length, _ = inputs_embeds.shape
         past_length = cache.get_seq_length() if cache is not None else 0
         kv_length = past_length + length
@@ -440,7 +440,7 @@ class GRINMoEModel(GRINMoEPreTrainedModel):
 
 
 class GRINMoEForCausalLM(GRINMoEPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -450,10 +450,10 @@ class GRINMoEForCausalLM(GRINMoEPreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

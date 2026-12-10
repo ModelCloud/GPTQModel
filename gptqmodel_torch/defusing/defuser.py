@@ -53,8 +53,8 @@ def convert_model(
         return False
 
     # Perform runtime defusing of fused projections
-    # Split already-loaded fused modules (e.g., gate_up_proj/down_proj) into
-    # independent expert layers: gate_proj / up_proj / down_proj
+    # Split already-loaded fused modules (e.g., gate_up_proj/down) into
+    # independent expert layers: gate / up / down
     update_module(
         model,
         cleanup_original=cleanup_original,

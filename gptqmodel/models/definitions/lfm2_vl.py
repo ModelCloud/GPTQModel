@@ -48,11 +48,11 @@ class LFM2VLQModel(BaseQModel):
             "operator_norm": ("operator_norm:!",),
             "conv": ("in_proj:0", "out_proj:1"),
             "self_attn": (
-                "q_proj:0",
-                "q_layernorm:0:!",
-                "k_proj:0",
-                "k_layernorm:0:!",
-                "v_proj:0",
+                "q:0",
+                "q_norm:0:!",
+                "k:0",
+                "k_norm:0:!",
+                "v:0",
                 "out_proj:1",
             ),
             "ffn_norm": ("ffn_norm:!",),
@@ -68,7 +68,7 @@ class LFM2VLQModel(BaseQModel):
     layer_modules_strict = False
 
     calibration_device_modules = (
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.rotary_emb",
         "model.language_model.embedding_norm",
         "model.vision_tower",

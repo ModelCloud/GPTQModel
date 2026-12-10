@@ -31,9 +31,9 @@ class GraniteSWAQModel(LlamaQModel):
         {
             "input_layernorm": ("input_layernorm:!:norm",),
             # Exclude the direct sink parameter, while quantizing the linears.
-            "self_attn:!": ("q_proj:0:q:in=x", "k_proj:0:k:in=x", "v_proj:0:v:in=x", "o_proj:1:o"),
+            "self_attn:!": ("q:0:q:in=x", "k:0:k:in=x", "v:0:v:in=x", "out:1:o"),
             "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
-            "mlp": ("gate_proj:0:gate:in=x", "up_proj:0:up:in=x", "down_proj:1:down"),
+            "mlp": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
         },
     ]
 

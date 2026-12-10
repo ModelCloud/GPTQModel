@@ -33,7 +33,7 @@ def telechat_rotary(positions, head_dim, theta, base_length, training_length, bf
 
 
 class _TelechatAttention(_Attention):
-    output_projection_name = "dense"
+    output_projection_name = "out"
 
     def __init__(self, cfg, index, head_dim, group):
         nn.Module.__init__(self)
@@ -43,13 +43,13 @@ class _TelechatAttention(_Attention):
         self.repeats = cfg["attention_heads"] // kv_heads
         self.scale = None
         self.per_head_qk_norm = False
-        self.query = packed_linear(cfg, width, width, group, False)
-        self.key_value = packed_linear(cfg, width, 2 * kv_heads * head_dim, group, False)
-        self.dense = packed_linear(cfg, width, width, group, True)
+        self.q = packed_linear(cfg, width, width, group, False)
+        self.kv = packed_linear(cfg, width, 2 * kv_heads * head_dim, group, False)
+        self.out = packed_linear(cfg, width, width, group, True)
 
     def project_qkv(self, hidden):
-        key, value = self.key_value(hidden).unflatten(-1, (-1, 2 * self.head_dim)).chunk(2, dim=-1)
-        return self.query(hidden), key.flatten(-2), value.flatten(-2)
+        key, value = self.kv(hidden).unflatten(-1, (-1, 2 * self.head_dim)).chunk(2, dim=-1)
+        return self.q(hidden), key.flatten(-2), value.flatten(-2)
 
     def position_qk(self, q, k, rotations):
         rotated_q, rotated_k = super().position_qk(q, k, rotations)
@@ -82,7 +82,7 @@ class _TelechatLayer(nn.Module):
 
 class StandaloneTelechat(_StandaloneDecoder):
     family = "telechat"
-    tied_embedding_key = "transformer.word_embeddings.weight"
+    tied_embedding_key = "transformer.token_embedding.weight"
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -93,10 +93,10 @@ class StandaloneTelechat(_StandaloneDecoder):
         self.bf16_rotary = cfg["telechat_rope_precision"] == "bfloat16"
         group = packed_group_size(cfg)
         self.transformer = _Transformer()
-        self.transformer.word_embeddings = nn.Embedding(vocab, width)
-        self.transformer.word_embeddings_layernorm = _RMSNorm(width, eps) if cfg["embed_layernorm"] else nn.Identity()
+        self.transformer.token_embedding = nn.Embedding(vocab, width)
+        self.transformer.token_embedding_layernorm = _RMSNorm(width, eps) if cfg["embed_layernorm"] else nn.Identity()
         self.transformer.h = nn.ModuleList(_TelechatLayer(cfg, i, self.head_dim, group) for i in range(layers))
-        self.transformer.ln_f = _RMSNorm(width, eps)
+        self.transformer.final_layernorm = _RMSNorm(width, eps)
         self.lm_head = nn.Linear(width, vocab, bias=False)
         self.layer_windows = (None,) * layers
         self.window = None
@@ -109,7 +109,7 @@ class StandaloneTelechat(_StandaloneDecoder):
         return self.transformer
 
     def prepare_embeddings(self, hidden):
-        return self.transformer.word_embeddings_layernorm(hidden)
+        return self.transformer.token_embedding_layernorm(hidden)
 
     def rotary_embeddings(self, position_ids, dtype):
         cfg = self.config

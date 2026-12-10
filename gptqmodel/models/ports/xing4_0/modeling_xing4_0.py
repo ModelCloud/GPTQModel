@@ -254,7 +254,7 @@ class Xing4_0Attention(nn.Module):
 
         self.is_causal = True
         if self.q_lora_rank is None:
-            self.q_proj = nn.Linear(config.hidden_size, self.num_heads * self.qk_head_dim, bias=False)
+            self.q = nn.Linear(config.hidden_size, self.num_heads * self.qk_head_dim, bias=False)
         else:
             self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
             self.q_a_layernorm = Xing4_0RMSNorm(config.q_lora_rank)
@@ -272,7 +272,7 @@ class Xing4_0Attention(nn.Module):
             bias=False,
         )
 
-        self.o_proj = nn.Linear(
+        self.out = nn.Linear(
             self.num_heads * self.v_head_dim,
             config.hidden_size,
             bias=config.attention_bias,
@@ -293,7 +293,7 @@ class Xing4_0Attention(nn.Module):
         key_shape = (batch_size, seq_length, -1, self.qk_nope_head_dim + self.v_head_dim)
 
         if self.q_lora_rank is None:
-            q_states = self.q_proj(hidden_states)
+            q_states = self.q(hidden_states)
         else:
             q_states = self.q_b_proj(self.q_a_layernorm(self.q_a_proj(hidden_states)))
         q_states = q_states.view(query_shape).transpose(1, 2)
@@ -342,7 +342,7 @@ class Xing4_0Attention(nn.Module):
             attn_output = attn_output[:, :, :, : self.v_head_dim]
 
         attn_output = attn_output.reshape(batch_size, seq_length, -1).contiguous()
-        attn_output = self.o_proj(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
 
@@ -468,7 +468,7 @@ class Xing4_0Model(Xing4_0PreTrainedModel):
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [Xing4_0DecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
@@ -495,7 +495,7 @@ class Xing4_0Model(Xing4_0PreTrainedModel):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
 
         if inputs_embeds is None:
-            inputs_embeds: torch.Tensor = self.embed_tokens(input_ids)
+            inputs_embeds: torch.Tensor = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
 
@@ -533,7 +533,7 @@ class Xing4_0Model(Xing4_0PreTrainedModel):
 
 
 class Xing4_0ForCausalLM(Xing4_0PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

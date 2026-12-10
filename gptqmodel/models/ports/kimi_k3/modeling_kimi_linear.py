@@ -230,9 +230,9 @@ class KimiMLP(nn.Module):
         self.config = config
         self.hidden_size = config.hidden_size if hidden_size is None else hidden_size
         self.intermediate_size = config.intermediate_size if intermediate_size is None else intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
+        self.gate = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.up = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
+        self.down = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
         if config.hidden_act == "situ":
             beta, linear_beta = _get_situ_activation_params(config)
             self.act_fn = SituAndMul(
@@ -244,11 +244,11 @@ class KimiMLP(nn.Module):
 
     def forward(self, x):
         if self.config.hidden_act == "situ":
-            gate_up = torch.cat([self.gate_proj(x), self.up_proj(x)], dim=-1)
-            down_proj = self.down_proj(self.act_fn(gate_up))
+            gate_up = torch.cat([self.gate(x), self.up(x)], dim=-1)
+            down = self.down(self.act_fn(gate_up))
         else:
-            down_proj = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
-        return down_proj
+            down = self.down(self.act_fn(self.gate(x)) * self.up(x))
+        return down
 
 
 class KimiMLAAttention(nn.Module):
@@ -292,7 +292,7 @@ class KimiMLAAttention(nn.Module):
                 bias=False,
             )
         else:
-            self.q_proj = nn.Linear(
+            self.q = nn.Linear(
                 self.hidden_size,
                 self.num_heads * self.q_head_dim,
                 bias=False,
@@ -308,7 +308,7 @@ class KimiMLAAttention(nn.Module):
             self.num_heads * (self.q_head_dim - self.qk_rope_head_dim + self.v_head_dim),
             bias=False,
         )
-        self.o_proj = nn.Linear(
+        self.out = nn.Linear(
             self.num_heads * self.v_head_dim,
             self.hidden_size,
             bias=False,
@@ -338,7 +338,7 @@ class KimiMLAAttention(nn.Module):
         if self.q_lora_rank is not None:
             q_states = self.q_b_proj(self.q_a_layernorm(self.q_a_proj(hidden_states)))
         else:
-            q_states = self.q_proj(hidden_states)
+            q_states = self.q(hidden_states)
         q_states = q_states.view(query_shape).transpose(1, 2)
         q_pass, q_rot = torch.split(q_states, [self.qk_nope_head_dim, self.qk_rope_head_dim], dim=-1)
 
@@ -383,7 +383,7 @@ class KimiMLAAttention(nn.Module):
         if self.use_output_gate:
             g = self.g_proj(hidden_states).sigmoid()
             attn_output = attn_output * g
-        attn_output = self.o_proj(attn_output)
+        attn_output = self.out(attn_output)
         return attn_output
 
 
@@ -414,9 +414,9 @@ class KimiDeltaAttention(nn.Module):
         projection_k_size = self.head_k_dim * self.num_k_heads
         projection_size = self.head_dim * self.num_heads
 
-        self.q_proj = nn.Linear(self.hidden_size, projection_k_size, bias=False)
-        self.k_proj = nn.Linear(self.hidden_size, projection_k_size, bias=False)
-        self.v_proj = nn.Linear(self.hidden_size, projection_size, bias=False)
+        self.q = nn.Linear(self.hidden_size, projection_k_size, bias=False)
+        self.k = nn.Linear(self.hidden_size, projection_k_size, bias=False)
+        self.v = nn.Linear(self.hidden_size, projection_size, bias=False)
 
         self.q_conv1d = ShortConvolution(
             hidden_size=projection_k_size,
@@ -452,7 +452,7 @@ class KimiDeltaAttention(nn.Module):
             self.g_b_proj = nn.Linear(self.head_dim, projection_size, bias=False)
 
         self.o_norm = FusedRMSNormGated(self.head_dim, eps=config.rms_norm_eps, activation="sigmoid")
-        self.o_proj = nn.Linear(projection_size, self.hidden_size, bias=False)
+        self.out = nn.Linear(projection_size, self.hidden_size, bias=False)
 
     def forward(
         self,
@@ -494,9 +494,9 @@ class KimiDeltaAttention(nn.Module):
             if conv_states is not None:
                 conv_state_q, conv_state_k, conv_state_v = conv_states
 
-        q_proj_states = self.q_proj(hidden_states)
-        k_proj_states = self.k_proj(hidden_states)
-        v_proj_states = self.v_proj(hidden_states)
+        q_proj_states = self.q(hidden_states)
+        k_proj_states = self.k(hidden_states)
+        v_proj_states = self.v(hidden_states)
         q, conv_state_q = self.q_conv1d(
             x=q_proj_states,
             cache=conv_state_q,
@@ -590,7 +590,7 @@ class KimiDeltaAttention(nn.Module):
         o = self.o_norm(o, g)
 
         o = o.flatten(-2)
-        o = self.o_proj(o)
+        o = self.out(o)
         if attention_mask is not None:
             o = pad_input(o.squeeze(0), indices, batch_size, q_len)
 
@@ -1025,7 +1025,7 @@ class KimiLinearModel(KimiPreTrainedModel):
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
 
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [KimiDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
         )
@@ -1073,7 +1073,7 @@ class KimiLinearModel(KimiPreTrainedModel):
 
         # Get inputs_embeds
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
 
         if use_cache and cache is None:
             cache = KimiDynamicCache(
@@ -1144,7 +1144,7 @@ class KimiLinearForCausalLM(KimiPreTrainedModel, GenerationMixin):
     def _supports_default_dynamic_cache(cls) -> bool:
         return False
 
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

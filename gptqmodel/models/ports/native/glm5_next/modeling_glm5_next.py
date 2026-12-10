@@ -96,14 +96,14 @@ class Glm5NextVisionBlock(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
-        self.norm1 = Glm5NextRMSNorm(width, config.rms_norm_eps)
-        self.norm2 = Glm5NextRMSNorm(width, config.rms_norm_eps)
+        self.input_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
+        self.post_attention_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
         self.attn = Glm5NextVisionAttention(config, width)
         self.mlp = Glm5NextVisionMLP(config)
 
     def forward(self, x, **kwargs):
-        x = x + self.attn(self.norm1(x), **kwargs)
-        return x + self.mlp(self.norm2(x))
+        x = x + self.attn(self.input_layernorm(x), **kwargs)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class Glm5NextVisionAttention(vision.VisionAttention):
@@ -128,9 +128,9 @@ class Glm5NextVisionMLP(vision.VisionMLP):
         self.limit = config.swiglu_limit
 
     def forward(self, x):
-        gate = self.act_fn(self.gate_proj(x)).clamp(max=self.limit)
-        value = self.up_proj(x).clamp(-self.limit, self.limit)
-        return self.down_proj(gate * value)
+        gate = self.act_fn(self.gate(x)).clamp(max=self.limit)
+        value = self.up(x).clamp(-self.limit, self.limit)
+        return self.down(gate * value)
 
 
 class Glm5NextVisionPatchMerger(nn.Module):
@@ -141,15 +141,15 @@ class Glm5NextVisionPatchMerger(nn.Module):
             intermediate_size = config.projection_intermediate_size
         self.proj = nn.Linear(width, width, bias=False)
         self.post_projection_norm = nn.LayerNorm(width)
-        self.gate_proj = nn.Linear(width, intermediate_size, bias=False)
-        self.up_proj = nn.Linear(width, intermediate_size, bias=False)
-        self.down_proj = nn.Linear(intermediate_size, width, bias=False)
+        self.gate = nn.Linear(width, intermediate_size, bias=False)
+        self.up = nn.Linear(width, intermediate_size, bias=False)
+        self.down = nn.Linear(intermediate_size, width, bias=False)
         self.act1 = nn.GELU()
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
         x = self.act1(self.post_projection_norm(self.proj(x)))
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class Glm5NextVisionModel(Glm5NextPreTrainedModel):
@@ -166,7 +166,7 @@ class Glm5NextVisionModel(Glm5NextPreTrainedModel):
         self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.layers_hidden))
         self.merger = self.merger_class(config)
         self.downsample = nn.Conv2d(width, config.out_hidden_size, merge, stride=merge)
-        self.post_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
+        self.post_attention_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
         self.spatial_merge_size = merge
         self.post_init()
 
@@ -179,7 +179,7 @@ class Glm5NextVisionModel(Glm5NextPreTrainedModel):
         cu, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
         for block in self.blocks:
             x = block(x, cu_seqlens=cu, position_embeddings=rope, max_seqlen=maximum)
-        x = self.post_layernorm(x)
+        x = self.post_attention_layernorm(x)
         merge = self.spatial_merge_size
         x = self.downsample(x.reshape(-1, merge, merge, x.size(-1)).permute(0, 3, 1, 2)).flatten(1)
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=self.merger(x))
@@ -283,9 +283,9 @@ class Glm5NextTextLinearAttention(nn.Module):
         super().__init__()
         width, d, h = config.hidden_size, config.linear_head_dim, config.linear_num_heads
         self.layer_idx, self.head_dim = layer_idx, d
-        self.q_proj = nn.Linear(width, h * d, bias=False)
-        self.k_proj = nn.Linear(width, h * d, bias=False)
-        self.v_proj = nn.Linear(width, h * d, bias=False)
+        self.q = nn.Linear(width, h * d, bias=False)
+        self.k = nn.Linear(width, h * d, bias=False)
+        self.v = nn.Linear(width, h * d, bias=False)
         kernel = config.linear_conv_kernel_dim
         self.conv1d = nn.Conv1d(3 * h * d, 3 * h * d, kernel, padding=kernel - 1, groups=3 * h * d, bias=False)
         self.forget_gate = Glm5NextTextForgetGate(config)
@@ -293,7 +293,7 @@ class Glm5NextTextLinearAttention(nn.Module):
         self.g_a_proj = nn.Linear(width, d, bias=False)
         self.g_b_proj = nn.Linear(d, h * d, bias=False)
         self.o_norm = Glm5NextTextRMSNormGated(d, config.rms_norm_eps)
-        self.o_proj = nn.Linear(h * d, width, bias=False)
+        self.out = nn.Linear(h * d, width, bias=False)
 
     def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
         if cache is None:
@@ -307,7 +307,7 @@ class Glm5NextTextLinearAttention(nn.Module):
         if attention_mask is not None:
             x = x * attention_mask[:, -x.size(1) :, None].to(x.dtype)
         d = self.head_dim
-        raw = torch.cat((self.q_proj(x), self.k_proj(x), self.v_proj(x)), dim=-1).transpose(1, 2)
+        raw = torch.cat((self.q(x), self.k(x), self.v(x)), dim=-1).transpose(1, 2)
         state = cache.get_recurrent_state(self.layer_idx) if history and not quantized else None
         if cache is not None:
             raw = cache.update_conv_state(raw, self.layer_idx, conv_kernel_size=self.conv1d.kernel_size[0])
@@ -336,7 +336,7 @@ class Glm5NextTextLinearAttention(nn.Module):
         if cache is not None and not (quantized and history):
             cache.update_recurrent_state(state, self.layer_idx)
         gate = self.g_b_proj(self.g_a_proj(x)).unflatten(-1, (-1, d))
-        return self.o_proj(self.o_norm(outputs.to(x.dtype), gate).flatten(-2))
+        return self.out(self.o_norm(outputs.to(x.dtype), gate).flatten(-2))
 
 
 class Glm5NextTextIndexer(nn.Module):
@@ -425,7 +425,7 @@ class Glm5NextTextAttention(nn.Module):
         self.kv_a_proj_with_mqa = nn.Linear(config.hidden_size, config.kv_lora_rank, bias=config.attention_bias)
         self.kv_a_layernorm = Glm5NextTextRMSNorm(config.kv_lora_rank, config.rms_norm_eps)
         self.kv_b_proj = nn.Linear(config.kv_lora_rank, h * (d + config.v_head_dim), bias=False)
-        self.o_proj = nn.Linear(config.v_head_dim * h, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(config.v_head_dim * h, config.hidden_size, bias=config.attention_bias)
         self.skip_topk = config.indexer_types[layer_idx] == "shared"
         if not self.skip_topk:
             self.indexer = Glm5NextTextIndexer(config, layer_idx)
@@ -453,7 +453,7 @@ class Glm5NextTextAttention(nn.Module):
         out, weights = attend(
             self, q, k, v, mask, scaling=cfg.qk_head_dim**-0.5, dropout=cfg.attention_dropout if self.training else 0.0
         )
-        return self.o_proj(out.reshape(*hidden_states.shape[:2], -1)), weights, indices
+        return self.out(out.reshape(*hidden_states.shape[:2], -1)), weights, indices
 
 
 class Glm5NextTextMLP(core.DeepseekV3MLP):
@@ -462,8 +462,8 @@ class Glm5NextTextMLP(core.DeepseekV3MLP):
         self.limit = config.swiglu_limit
 
     def forward(self, x):
-        gate = self.act_fn(self.gate_proj(x)).clamp(max=self.limit)
-        return self.down_proj(gate * self.up_proj(x).clamp(-self.limit, self.limit))
+        gate = self.act_fn(self.gate(x)).clamp(max=self.limit)
+        return self.down(gate * self.up(x).clamp(-self.limit, self.limit))
 
 
 @use_experts_implementation
@@ -478,7 +478,7 @@ class Glm5NextTextExperts(core.DeepseekV3Experts):
             slot, token = torch.where(top_k_index.T == expert)
             gate, value = F.linear(hidden_states[token], self.gate_up_proj[expert]).chunk(2, dim=-1)
             activated = self.act_fn(gate).clamp(max=self.limit) * value.clamp(-self.limit, self.limit)
-            contribution = F.linear(activated, self.down_proj[expert]) * top_k_weights[token, slot, None]
+            contribution = F.linear(activated, self.down[expert]) * top_k_weights[token, slot, None]
             output.index_add_(0, token, contribution.to(output.dtype))
         return output
 
@@ -535,7 +535,7 @@ class Glm5NextTextModel(Glm5NextPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.supports_state_quant = "linear_attention" in config.layer_types
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(Glm5NextTextDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Glm5NextTextRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.hc_head = Glm5NextTextHyperHead()
@@ -556,7 +556,7 @@ class Glm5NextTextModel(Glm5NextPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide one input representation.")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         state_quant = getattr(self, "_gptqmodel_state_quant", None)
         if use_cache and cache is None:
             cache = make_leapquant_cache(self.config, state_quant)

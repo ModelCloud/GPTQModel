@@ -71,15 +71,15 @@ class DbrxAttention(nn.Module):
         self.clip_qkv = config.attn_config.clip_qkv
         self.attention_dropout = config.attn_config.attn_pdrop
         self.is_causal = True
-        self.q_proj = nn.Linear(config.d_model, config.d_model, bias=False)
-        self.k_proj = nn.Linear(config.d_model, self.num_key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(config.d_model, self.num_key_value_heads * self.head_dim, bias=False)
-        self.out_proj = nn.Linear(config.d_model, config.d_model, bias=False)
+        self.q = nn.Linear(config.d_model, config.d_model, bias=False)
+        self.k = nn.Linear(config.d_model, self.num_key_value_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(config.d_model, self.num_key_value_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(config.d_model, config.d_model, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
-        states = [proj(hidden_states) for proj in (self.q_proj, self.k_proj, self.v_proj)]
+        states = [proj(hidden_states) for proj in (self.q, self.k, self.v)]
         if self.clip_qkv is not None:
             states = [state.clamp(-self.clip_qkv, self.clip_qkv) for state in states]
         query, key, value = (state.view(hidden_shape).transpose(1, 2) for state in states)
@@ -94,7 +94,7 @@ class DbrxAttention(nn.Module):
             self, query, key, value, attention_mask,
             dropout=0.0 if not self.training else self.attention_dropout, scaling=self.scaling, **kwargs,
         )
-        return self.out_proj(output.reshape(*input_shape, -1).contiguous()), weights
+        return self.out(output.reshape(*input_shape, -1).contiguous()), weights
 
 
 class DbrxNormAttentionNorm(nn.Module):
@@ -217,7 +217,7 @@ class DbrxPreTrainedModel(TypedPreTrainedModel):
         "hidden_states": DbrxBlock,
         "attentions": DbrxAttention,
     }
-    _input_embed_layer = "wte"
+    _input_embed_layer = "token_embedding"
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -237,9 +237,9 @@ class DbrxPreTrainedModel(TypedPreTrainedModel):
 class DbrxModel(DbrxPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.wte = nn.Embedding(config.vocab, config.d_model, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.d_model, config.pad_token_id)
         self.blocks = nn.ModuleList([DbrxBlock(config, index) for index in range(config.layers_hidden)])
-        self.norm_f = nn.LayerNorm(config.d_model, bias=False)
+        self.final_layernorm = nn.LayerNorm(config.d_model, bias=False)
         self.rotary_emb = DbrxRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
@@ -256,7 +256,7 @@ class DbrxModel(DbrxPreTrainedModel):
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if inputs_embeds is None:
-            inputs_embeds = self.wte(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if position_ids is None:
             past_seen_tokens = cache.get_seq_length() if cache is not None else 0
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
@@ -272,7 +272,7 @@ class DbrxModel(DbrxPreTrainedModel):
                 hidden_states, attention_mask=causal_mask, position_embeddings=position_embeddings,
                 position_ids=position_ids, past_key_values=cache, use_cache=use_cache, **kwargs,
             )
-        return MoeModelOutputWithPast(last_hidden_state=self.norm_f(hidden_states), past_key_values=cache)
+        return MoeModelOutputWithPast(last_hidden_state=self.final_layernorm(hidden_states), past_key_values=cache)
 
 
 class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):

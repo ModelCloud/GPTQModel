@@ -36,10 +36,10 @@ class XverseQModel(LlamaQModel):
             blocks.pop("mlp", None)
             experts = {
                 "router": ("router:!",),
-                "experts": {"#": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down")},
+                "experts": {"#": ("gate:0:gate", "up:0:up", "down:1:down")},
             }
             if model.config.num_shared_experts is not None:
-                experts["shared_experts"] = ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down")
+                experts["shared_experts"] = ("gate:0:gate", "up:0:up", "down:1:down")
             blocks["mlp:moe"] = experts
         return tree
 

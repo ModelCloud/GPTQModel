@@ -68,7 +68,7 @@ class _FeedForward(_Projector):
 
 
 class _RelativeAttention(_AttentionProjections):
-    output_projection_name = "o_proj"
+    output_projection_name = "out"
 
     def __init__(self, config):
         bias = config["attention_bias"]
@@ -93,7 +93,7 @@ class _RelativeAttention(_AttentionProjections):
             # A terminal projection can consume a padded query at an exact subsampling boundary.
             q, bias = normalize_empty_attention_queries(q, bias, empty=~valid[:, None, :, None])
         context = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
-        return self.o_proj(context.transpose(1, 2).reshape_as(hidden))
+        return self.out(context.transpose(1, 2).reshape_as(hidden))
 
 
 class _Convolution(nn.Module):

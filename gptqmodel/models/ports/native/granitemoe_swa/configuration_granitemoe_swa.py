@@ -54,16 +54,16 @@ class GraniteMoeSWAConfig(InferredHeadDim, ModelingConfig):
 
     model_type = "granitemoe_swa"
     base_model_tp_plan = {
-        "layers.*.self_attn.q_proj": "colwise",
-        "layers.*.self_attn.k_proj": "colwise",
-        "layers.*.self_attn.v_proj": "colwise",
-        "layers.*.self_attn.o_proj": "rowwise",
+        "layers.*.self_attn.q": "colwise",
+        "layers.*.self_attn.k": "colwise",
+        "layers.*.self_attn.v": "colwise",
+        "layers.*.self_attn.out": "rowwise",
         "layers.*.self_attn.sinks": "colwise",
         "layers.*.self_attn": "local_params",
     }
     base_model_ep_plan = {
         "layers.*.block_sparse_moe.experts.gate_up_proj": "grouped_gemm",
-        "layers.*.block_sparse_moe.experts.down_proj": "grouped_gemm",
+        "layers.*.block_sparse_moe.experts.down": "grouped_gemm",
         "layers.*.block_sparse_moe.experts": "ep_dispatch_experts",
     }
 

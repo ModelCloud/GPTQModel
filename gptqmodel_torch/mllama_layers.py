@@ -11,12 +11,12 @@ def cross_qkv(layer, hidden, states, cache):
     def heads(projected):
         return split_heads(projected.reshape(hidden.size(0), -1, projected.size(-1)), layer.head_dim).transpose(1, 2)
 
-    q = layer.q_norm(heads(layer.q_proj(hidden)))
+    q = layer.q_norm(heads(layer.q(hidden)))
     if states is None:
         entry = cache.layers[layer.layer_idx]
         return q, entry.keys, entry.values
-    k = layer.k_norm(heads(layer.k_proj(states)))
-    v = heads(layer.v_proj(states))
+    k = layer.k_norm(heads(layer.k(states)))
+    v = heads(layer.v(states))
     if cache is not None:
         k, v = cache.update(k, v, layer.layer_idx)
     return q, k, v

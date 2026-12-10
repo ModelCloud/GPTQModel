@@ -32,7 +32,7 @@ class AdapterLayer(RobertaLayer):
         out = attention.output
         normalized = out.LayerNorm(hidden) if self.config.pre_norm else hidden
         attended, _ = attention.self(normalized, attention_mask=mask, cache=cache, **kwargs)
-        residual = hidden + out.dropout(out.dense(attended))
+        residual = hidden + out.dropout(out.out(attended))
         return residual if self.config.pre_norm else out.LayerNorm(residual)
 
     def forward(
@@ -58,7 +58,7 @@ class AdapterLayer(RobertaLayer):
             )
         out = self.output
         ffn_input = out.LayerNorm(hidden) if config.pre_norm else hidden
-        residual = hidden + out.dropout(out.dense(self.intermediate(ffn_input)))
+        residual = hidden + out.dropout(out.down(self.intermediate(ffn_input)))
         if config.adapter_layer_norm:
             adapter_input = out.adapter_layer_norm(residual)
         elif config.adapter_reuse_layer_norm:

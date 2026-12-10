@@ -19,7 +19,7 @@ class _DenseDecoderForward:
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (inputs_embeds is None) == (input_ids is None):
             raise ValueError(self.input_error)
-        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -54,7 +54,7 @@ class LayerTypeMaskDecoderForward:
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:

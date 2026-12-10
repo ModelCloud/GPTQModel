@@ -27,9 +27,9 @@ class NanbeigeQModel(LoopedLayerCaptureMixin, BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0:q", "k_proj:0:k", "v_proj:0:v", "o_proj:1"),
+            "self_attn": ("q:0:q", "k:0:k", "v:0:v", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+            "mlp": ("gate:0:gate", "up:0:up", "down:1:down"),
         },
     ]
 
@@ -40,7 +40,7 @@ class NanbeigeQModel(LoopedLayerCaptureMixin, BaseQModel):
         if config is None:
             return tree
         if getattr(config, "qk_layernorm", False):
-            tree[-1]["self_attn"] = tuple(dict.fromkeys((*tree[-1]["self_attn"], "q_layernorm:!", "k_layernorm:!")))
+            tree[-1]["self_attn"] = tuple(dict.fromkeys((*tree[-1]["self_attn"], "q_norm:!", "k_norm:!")))
         if getattr(config, "enable_hyper_connection", False):
             for name in ("self_attn_hc", "mlp_hc"):
                 tree[-1][name] = (f"{name}:!", "mapping_proj:!")
@@ -55,6 +55,6 @@ class NanbeigeQModel(LoopedLayerCaptureMixin, BaseQModel):
         if not getattr(self.model.config, "enable_depth_attention", False):
             return nodes
         # Depth-Attention mixes this layer's values with other layers' cached
-        # values before `o_proj`, so a `v_proj -> o_proj` fold is not neutral.
-        v_proj = getattr(getattr(module, "self_attn", None), "v_proj", None)
-        return [node for node in nodes if v_proj is None or node.get("prev_op") is not v_proj]
+        # values before `out`, so a `v -> out` fold is not neutral.
+        v = getattr(getattr(module, "self_attn", None), "v", None)
+        return [node for node in nodes if v is None or node.get("prev_op") is not v]

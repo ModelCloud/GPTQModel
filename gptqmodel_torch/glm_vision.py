@@ -69,7 +69,7 @@ class _GlmVision(nn.Module):
             )
             for _ in range(config.layers_hidden)
         )
-        self.post_layernorm = _RMSNorm(width, config.rms_norm_eps)
+        self.post_attention_layernorm = _RMSNorm(width, config.rms_norm_eps)
         self.downsample = nn.Conv2d(width, output, self.merge, stride=self.merge)
         inner = merger_width if merger_width is not None else config.intermediate_size if learned_positions else 3 * output
         self.merger = _GlmVisionMerger(output, inner, config.hidden_act)
@@ -93,7 +93,7 @@ class _GlmVision(nn.Module):
         tables = _vision_rotary(torch.cat(coords), self.head_dim, self.theta)
         for block in self.blocks:
             patches = block(patches, tables, lengths)
-        patches = self.post_layernorm(patches).reshape(-1, self.merge, self.merge, patches.size(-1))
+        patches = self.post_attention_layernorm(patches).reshape(-1, self.merge, self.merge, patches.size(-1))
         return self.merger(self.downsample(patches.permute(0, 3, 1, 2)).flatten(1))
 
 
@@ -217,7 +217,7 @@ class StandaloneGlm4VMoeText(_Glm4VMoeText):
 
     backbone_only = True
     tied_weights = False
-    tied_embedding_key = "embed_tokens.weight"
+    tied_embedding_key = "token_embedding.weight"
 
     def __init__(self, config):
         super().__init__(glm4v_headless_config(config))

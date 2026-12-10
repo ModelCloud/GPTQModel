@@ -32,34 +32,34 @@ class _NativeExtraTensors:
 # convolution of the other in the source dtype with no error (issue #4355).
 NEMOTRON_H_LAYER_MODULES = {
     "norm": ("norm:!",),
-    # NemotronH's MLP is `down_proj(act(up_proj(x)))` with no gate, and
+    # NemotronH's MLP is `down(act(up(x)))` with no gate, and
     # the default activation is `relu2`. `relu(x)^2` is not positively
-    # homogeneous, so `up_proj`'s output is not `down_proj`'s input
+    # homogeneous, so `up`'s output is not `down`'s input
     # scale source (fold error 2.2e-2).
     # `out_proj` consumes the SSM output produced from `in_proj`, so it must be
     # a later subset. A layer has one mixer type, so sharing index 3 with the
     # dense MLP gate/up (which never coexist with `out_proj`) is free.
-    "mixer": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1", "in_proj:2", "out_proj:3", "gate_proj:3", "up_proj:3:nosrc", "down_proj:4"),
+    "mixer": ("q:0", "k:0", "v:0", "out:1", "in_proj:2", "out_proj:3", "gate:3", "up:3:nosrc", "down:4"),
     # The SSM conv is checkpoint-owned but is not a quantizable Linear.
     "mixer.conv1d": ("conv1d:!",),
     # Routed top-k router keeps its checkpoint dtype.
     "mixer.gate": ("gate:!",),
     # Shared experts are dense Linears; declare them so they do not stay
     # in the source dtype just because the MoE root is nested. They read the
-    # block input norm, and their own `up_proj` is not a fold source: the
-    # expert MLP is `down_proj(relu2(up_proj(x)))`, the same non-homogeneous
-    # activation that makes the dense `mixer.up_proj` unsafe.
-    "mixer.shared_experts": ("up_proj:0:nosrc", "down_proj:1"),
+    # block input norm, and their own `up` is not a fold source: the
+    # expert MLP is `down(relu2(up(x)))`, the same non-homogeneous
+    # activation that makes the dense `mixer.up` unsafe.
+    "mixer.shared_experts": ("up:0:nosrc", "down:1"),
     # Latent-MoE layouts (`moe_latent_size` set) own a low-rank pair around the
     # routed experts. The native forward is `experts(fc1_latent_proj(x))`
     # followed by `fc2_latent_proj`, so the declarations must keep that order
     # for sequential quantization. Distinct group ids avoid merging these
     # blocks into the Mamba/attention groups above.
     "mixer.fc1_latent_proj:5": ("fc1_latent_proj:0",),
-    # Routed experts are the same `relu2` MLP, so `up_proj` is not a source
+    # Routed experts are the same `relu2` MLP, so `up` is not a source
     # here either.
     "mixer.experts:moe": {
-        "#": ("up_proj:0:nosrc", "down_proj:1"),
+        "#": ("up:0:nosrc", "down:1"),
     },
     "mixer.fc2_latent_proj:6": ("fc2_latent_proj:0",),
 }
@@ -76,7 +76,7 @@ class NemotronHQModel(BaseQModel):
     layer_modules_strict = False
     # Routed-expert cardinality lives on `n_routed_experts` (not `num_experts`).
     dynamic_expert_index = "n_routed_experts"
-    pre_lm_head_norm_module = "model.norm_f"
+    pre_lm_head_norm_module = "model.final_layernorm"
 
     # Transformers 5.22 renamed the native tree root ``backbone`` -> ``model``
     # through the ``nemotron_h`` checkpoint conversion mapping. The definition
@@ -95,9 +95,9 @@ class NemotronHQModel(BaseQModel):
             # The SSM state parameters are not modules, so they must not close the
             # attention q/k/v subset. Appended to `mixer` they became its last
             # entry; `_try_update_last_module` cannot resolve a Parameter, so
-            # the next projection (`o_proj`) fell back to the block norm and
-            # `_merge_shared_source_nodes` folded q/k/v and `o_proj` into one
-            # group. `o_proj` reads the attention output, not the norm, and that
+            # the next projection (`out`) fell back to the block norm and
+            # `_merge_shared_source_nodes` folded q/k/v and `out` into one
+            # group. `out` reads the attention output, not the norm, and that
             # group changed the layer output by 8.1e-02. Declared as their own
             # trailing subsets they keep their `:!` ownership without taking
             # part in the projection ordering.
@@ -118,7 +118,7 @@ class NemotronHQModel(BaseQModel):
             # branches. Measured on the native tiny layout: a shared-expert-only
             # fold changed the layer output by 2.445e-02, and with
             # `moe_latent_size` the emitted groups mix 32-wide and 16-wide
-            # consumers (and fold a down_proj into an unrelated latent
+            # consumers (and fold a down into an unrelated latent
             # projection). Mamba, full-attention and dense-MLP layers use the
             # generic planner unchanged.
             from ..ports.native.nemotron_h.modeling_nemotron_h import NemotronHMoE

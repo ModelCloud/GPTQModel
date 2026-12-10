@@ -24,7 +24,7 @@ class SolarOpen2QModel(BaseQModel):
     rotary_embedding = "model.rotary_emb"
 
     # Full-attention GQA projections do not all have matching output shapes.
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
@@ -41,17 +41,17 @@ class SolarOpen2QModel(BaseQModel):
             # and depthwise-convolution parameters dense. The large Q/K/V/O
             # projections are shared by both attention variants, while g_proj
             # is the full-attention output gate in the released checkpoint.
-            # o_proj reads the sigmoid-gated (full attention) or gated-norm
-            # (KDA) output, never v_proj's, so v_proj is no fold source.
+            # out reads the sigmoid-gated (full attention) or gated-norm
+            # (KDA) output, never v's, so v is no fold source.
             "self_attn": (
-                "q_proj:0",
+                "q:0",
                 "q_norm:!",
-                "k_proj:0",
+                "k:0",
                 "k_norm:!",
-                "v_proj:0:nosrc",
+                "v:0:nosrc",
                 "g_proj:0",
                 "o_norm:!",
-                "o_proj:1",
+                "out:1",
                 "A_log:!",
                 "dt_bias:!",
                 "b_proj:!",
@@ -67,14 +67,14 @@ class SolarOpen2QModel(BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 # Dense fallback for configurations with leading dense layers.
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
                 "gate": ("gate:!", "e_score_correction_bias:!"),
                 # Match SolarOpen2MoE.forward(): routed experts run before the
                 # shared expert contribution is added.
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
-                "shared_experts:0": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_experts:0": ("gate:0", "up:0", "down:1"),
             },
         },
     ]

@@ -31,7 +31,7 @@ class NemotronLabsDiffusionOutputWithPast(ModelOutput):
 
 
 class NemotronLabsDiffusionModel(Ministral3PreTrainedModel, DiffusionGenerationMixin):
-    _tied_weights_keys = {"diffusion_head.weight": "encoder.embed_tokens.weight"}
+    _tied_weights_keys = {"diffusion_head.weight": "encoder.token_embedding.weight"}
 
     def __init__(self, config: NemotronLabsDiffusionConfig):
         super().__init__(config)
@@ -42,10 +42,10 @@ class NemotronLabsDiffusionModel(Ministral3PreTrainedModel, DiffusionGenerationM
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.encoder.embed_tokens
+        return self.encoder.token_embedding
 
     def set_input_embeddings(self, value):
-        self.encoder.embed_tokens = value
+        self.encoder.token_embedding = value
 
     def get_output_embeddings(self):
         return self.diffusion_head

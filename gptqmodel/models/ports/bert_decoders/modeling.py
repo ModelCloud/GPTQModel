@@ -36,7 +36,7 @@ from .configuration import (
 class _AbsoluteEmbeddings(nn.Module):
     def __init__(self, config, width):
         super().__init__()
-        self.word_embeddings = nn.Embedding(config.vocab, width, padding_idx=config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, width, padding_idx=config.pad_token_id)
         self.scale = width**0.5 if config.rescale_embeddings else 1.0
         self.position_embeddings = None
         self.token_type_embeddings = None
@@ -51,7 +51,7 @@ class _AbsoluteEmbeddings(nn.Module):
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
     def forward(self, input_ids, inputs_embeds, position_ids, token_type_ids, task_type_ids):
-        hidden = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if self.scale != 1.0:
             hidden = hidden * self.scale
         for bank, ids in ((self.token_type_embeddings, token_type_ids), (self.task_type_embeddings, task_type_ids)):
@@ -68,7 +68,7 @@ class _CharacterEmbeddings(_AbsoluteEmbeddings, CharacterEmbeddings):
         self.configure_character_features(config.to_dict())
 
     def forward(self, input_ids, inputs_embeds, position_ids, token_type_ids, task_type_ids, shape_ids, sound_ids):
-        chars = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
+        chars = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         chars, features = self.character_features(chars, shape_ids, sound_ids)
         hidden = super().forward(None, chars, position_ids, token_type_ids, task_type_ids)
         return self.combine_character_features(hidden, features)
@@ -124,7 +124,7 @@ class _Backbone(RobertaPreTrainedModel):
                 for layer in self.encoder.layer:
                     for attention in (layer.attention, getattr(layer, "crossattention", None)):
                         if attention is not None:
-                            for linear in (attention.self.query, attention.self.key, attention.self.value):
+                            for linear in (attention.self.q, attention.self.k, attention.self.v):
                                 linear.register_parameter("bias", None)
         if config.model_type == "roformer":
             from .rotary import RotaryAttention, sinusoidal_positions
@@ -135,10 +135,10 @@ class _Backbone(RobertaPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embeddings.word_embeddings
+        return self.embeddings.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embeddings.word_embeddings = value
+        self.embeddings.token_embedding = value
 
     @merge_with_config_defaults
     @capture_outputs
@@ -237,7 +237,7 @@ class _Decoder(RobertaPreTrainedModel, GenerationMixin):
     base_model_prefix = "roberta"
     config_class = RobertaConfig
     _tied_weights_keys = {
-        "lm_head.decoder.weight": "roberta.embeddings.word_embeddings.weight",
+        "lm_head.decoder.weight": "roberta.embeddings.token_embedding.weight",
         "lm_head.decoder.bias": "lm_head.bias",
     }
 
@@ -330,7 +330,7 @@ class Data2VecTextForCausalLM(_Decoder):
     base_model_prefix = "data2vec_text"
     _tied_weights_keys = {
         **_Decoder._tied_weights_keys,
-        "lm_head.decoder.weight": "data2vec_text.embeddings.word_embeddings.weight",
+        "lm_head.decoder.weight": "data2vec_text.embeddings.token_embedding.weight",
     }
 
 
@@ -339,7 +339,7 @@ class BertLMHeadModel(_Decoder):
     head_path = "cls.predictions"
     base_model_prefix = "bert"
     _tied_weights_keys = {
-        "cls.predictions.decoder.weight": "bert.embeddings.word_embeddings.weight",
+        "cls.predictions.decoder.weight": "bert.embeddings.token_embedding.weight",
         "cls.predictions.decoder.bias": "cls.predictions.bias",
     }
 
@@ -349,7 +349,7 @@ class BertGenerationDecoder(_Decoder):
     base_model_prefix = "bert"
     _tied_weights_keys = {
         **_Decoder._tied_weights_keys,
-        "lm_head.decoder.weight": "bert.embeddings.word_embeddings.weight",
+        "lm_head.decoder.weight": "bert.embeddings.token_embedding.weight",
     }
 
 
@@ -358,7 +358,7 @@ class ErnieForCausalLM(BertLMHeadModel):
     base_model_prefix = "ernie"
     _tied_weights_keys = {
         **BertLMHeadModel._tied_weights_keys,
-        "cls.predictions.decoder.weight": "ernie.embeddings.word_embeddings.weight",
+        "cls.predictions.decoder.weight": "ernie.embeddings.token_embedding.weight",
     }
 
 
@@ -366,7 +366,7 @@ class ElectraForCausalLM(_Decoder):
     config_class = ElectraConfig
     head_path = "generator_lm_head"
     base_model_prefix = "electra"
-    _tied_weights_keys = {"generator_lm_head.weight": "electra.embeddings.word_embeddings.weight"}
+    _tied_weights_keys = {"generator_lm_head.weight": "electra.embeddings.token_embedding.weight"}
 
 
 class BigBirdForCausalLM(BertLMHeadModel):
@@ -383,7 +383,7 @@ class RoFormerForCausalLM(BertLMHeadModel):
     base_model_prefix = "roformer"
     _tied_weights_keys = {
         **BertLMHeadModel._tied_weights_keys,
-        "cls.predictions.decoder.weight": "roformer.embeddings.word_embeddings.weight",
+        "cls.predictions.decoder.weight": "roformer.embeddings.token_embedding.weight",
     }
 
 
@@ -402,7 +402,7 @@ class RobertaPreLayerNormForCausalLM(_Decoder):
     base_model_prefix = "roberta_prelayernorm"
     _tied_weights_keys = {
         **_Decoder._tied_weights_keys,
-        "lm_head.decoder.weight": "roberta_prelayernorm.embeddings.word_embeddings.weight",
+        "lm_head.decoder.weight": "roberta_prelayernorm.embeddings.token_embedding.weight",
     }
 
 
@@ -415,7 +415,7 @@ class RoCBertForCausalLM(BertLMHeadModel):
     base_model_prefix = "roc_bert"
     _tied_weights_keys = {
         **BertLMHeadModel._tied_weights_keys,
-        "cls.predictions.decoder.weight": "roc_bert.embeddings.word_embeddings.weight",
+        "cls.predictions.decoder.weight": "roc_bert.embeddings.token_embedding.weight",
     }
 
     def prepare_inputs_for_generation(

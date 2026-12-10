@@ -4,6 +4,20 @@ from ..base import AWQFoldDeclaration, BaseQModel
 from ..local import DecoderCheckpointLoader
 
 
+BERT_ROBERTA_CHECKPOINT_ALIASES = (
+    (r"\.attention\.self\.q\.", ".attention.self.query."),
+    (r"\.attention\.self\.k\.", ".attention.self.key."),
+    (r"\.attention\.self\.v\.", ".attention.self.value."),
+    (r"\.crossattention\.self\.q\.", ".crossattention.self.query."),
+    (r"\.crossattention\.self\.k\.", ".crossattention.self.key."),
+    (r"\.crossattention\.self\.v\.", ".crossattention.self.value."),
+    (r"\.attention\.output\.out\.", ".attention.output.dense."),
+    (r"\.crossattention\.output\.out\.", ".crossattention.output.dense."),
+    (r"\.intermediate\.up\.", ".intermediate.dense."),
+    (r"\.output\.down\.", ".output.dense."),
+)
+
+
 def _loader(config, model):
     package = "gptqmodel.models.ports.bert_decoders."
     return DecoderCheckpointLoader(config_class=package + "modeling." + config, model_class=package + "modeling." + model)
@@ -16,13 +30,13 @@ def _tree(prefix):
         "layer",
         "#",
         {
-            "attention.self": ("query:0:in=x", "key:0:in=x", "value:0:in=x"),
-            "attention.output": ("dense:0", "LayerNorm:!:nosrc"),
+            "attention.self": ("q:0:in=x", "k:0:in=x", "v:0:in=x"),
+            "attention.output": ("out:0", "LayerNorm:!:nosrc"),
             # Cross-attention uses separate encoder activations unavailable to text calibration.
-            "crossattention.self": ("query:!", "key:!", "value:!"),
-            "crossattention.output": ("dense:!", "LayerNorm:!"),
-            "intermediate": ("dense:0:nosrc",),
-            "output": ("dense:0", "LayerNorm:!:nosrc"),
+            "crossattention.self": ("q:!", "k:!", "v:!"),
+            "crossattention.output": ("out:!", "LayerNorm:!"),
+            "intermediate": ("up:0:nosrc",),
+            "output": ("down:0", "LayerNorm:!:nosrc"),
         },
     ]
 
@@ -31,8 +45,9 @@ class RobertaDecoderQModel(BaseQModel):
     loader = _loader("RobertaConfig", "RobertaForCausalLM")
     module_tree = _tree("roberta")
     lm_head = "lm_head.decoder"
+    lazy_checkpoint_aliases = BERT_ROBERTA_CHECKPOINT_ALIASES
     # The post-residual norms and GELU do not admit an inverse scale fold.
-    awq_folds = (AWQFoldDeclaration("attention.self.value", "attention.output.dense"),)
+    awq_folds = (AWQFoldDeclaration("attention.self.v", "attention.output.out"),)
 
 
 class CamembertDecoderQModel(RobertaDecoderQModel):
@@ -86,14 +101,14 @@ def _pre_norm_tree(prefix, attention_norm, ffn_norm):
     tree = _tree(prefix)
     tree[-1] = {
         "attention": (attention_norm + ":!:nosrc",),
-        "attention.self": ("query:0:in=x", "key:0:in=x", "value:0:in=x"),
-        "attention.output": ("dense:0",),
+        "attention.self": ("q:0:in=x", "k:0:in=x", "v:0:in=x"),
+        "attention.output": ("out:0",),
         "crossattention": (attention_norm + ":!:nosrc",),
-        "crossattention.self": ("query:!", "key:!", "value:!"),
-        "crossattention.output": ("dense:!",),
+        "crossattention.self": ("q:!", "k:!", "v:!"),
+        "crossattention.output": ("out:!",),
         ffn_norm: (ffn_norm + ":!:nosrc",),
-        "intermediate": ("dense:0:nosrc",),
-        "output": ("dense:0",),
+        "intermediate": ("up:0:nosrc",),
+        "output": ("down:0",),
     }
     return tree
 

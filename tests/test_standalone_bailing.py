@@ -129,23 +129,23 @@ def test_bailing_load_other_projection_format_then_repeat(packed_bailing, device
     [
         pytest.param(
             True, 2048, 5632, 28, 16, 4, 1408, 2, 0, 5603,
-            "eb0d3b1de133ff143bce2f9bf809208e5091e8f963e5efd95e9d2b890b96a9b3", id="lite",
+            "0f2e71a31d1d1e7b32496fddab4f4e48e3ddda85670205a14c2fe6bb0a967c02", id="lite",
         ),
         pytest.param(
             True, 5376, 12288, 88, 56, 8, 3072, 1, 0, 17603,
-            "584721859848da374d9a15ab55c44c6324d63bc5cf48f4ac584b0c721bfcab42", id="plus",
+            "e1d06cddbe1a69ad94cdb99cb3dffc49fc7ac0e96789e01684e5867074093dcd", id="plus",
         ),
         pytest.param(
             False, 2048, 5120, 20, 16, 4, 512, 1, 1, 14813,
-            "cd8ea4795b4550775bf2cea034d8a44b9d372a96fbc76ba391644bca663430e2", id="mini-2.0",
+            "e40bbe8b048707418ae9de09a86ce98cf29f0deefe0c712e7471d4cd7bb8a5c1", id="mini-2.0",
         ),
         pytest.param(
             False, 4096, 9216, 32, 32, 4, 1024, 1, 1, 24161,
-            "0fcbf457efed1cf261d8f497a7b6c232a2b3bda965d8e24f04d7617ba9f96ce3", id="flash-2.0",
+            "503138ff30cc053eeba2b9adb7c86764bb43657985a14fe849ae6831fd65790b", id="flash-2.0",
         ),
         pytest.param(
             False, 8192, 18432, 80, 64, 8, 2048, 1, 4, 59243,
-            "79e486744abadee26d4f6b5531ccd512517239ab39ac726b3bffe607ff9a009a", id="1t",
+            "681073e9b39ccea68ae5243152081222bb0b66492a457d440ec7ef09a6c11331", id="1t",
         ),
     ],
 )

@@ -73,7 +73,7 @@ class MiniCPMMLP(nn.Module):
     def __init__(self, config, expert=False, *, linear=nn.Linear):
         super().__init__()
         self.config = config
-        self.names = ("w1", "w3", "w2") if expert else ("gate_proj", "up_proj", "down_proj")
+        self.names = ("w1", "w3", "w2") if expert else ("gate", "up", "down")
         for name in self.names[:2]:
             setattr(self, name, linear(config.hidden_size, config.intermediate_size, bias=False))
         setattr(self, self.names[2], linear(config.intermediate_size, config.hidden_size, bias=False))

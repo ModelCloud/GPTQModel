@@ -25,8 +25,8 @@ class _Attention(nn.Module):
         if config["model_type"] == "gpt_neox_japanese" and index == config["layers_hidden"] - 1:
             self.dense_bias = nn.Parameter(torch.zeros(width))
         bias = config["attention_bias"]
-        self.query_key_value = packed_linear(config, width, 3 * width, group, bias)
-        self.dense = packed_linear(config, width, width, group, bias)
+        self.qkv = packed_linear(config, width, 3 * width, group, bias)
+        self.out = packed_linear(config, width, width, group, bias)
 
     def normalize_qk(self, query, key):
         return query, key
@@ -34,7 +34,7 @@ class _Attention(nn.Module):
     def forward(self, hidden, rotations, mask, cache):
         batch, length, width = hidden.shape
         # NeoX stores Q, K and V consecutively within each attention head.
-        packed = self.query_key_value(hidden).reshape(batch, length, -1, 3 * self.head_width)
+        packed = self.qkv(hidden).reshape(batch, length, -1, 3 * self.head_width)
         query, key, value = packed.transpose(1, 2).chunk(3, dim=-1)
         query, key = self.normalize_qk(query, key)
         query, key = apply_rotary_prefix(query, *rotations), apply_rotary_prefix(key, *rotations)
@@ -47,13 +47,13 @@ class _Attention(nn.Module):
             attn_mask=mask,
             is_causal=mask is None and length > 1,
         )
-        output = self.dense(attended.transpose(1, 2).reshape(batch, length, width))
+        output = self.out(attended.transpose(1, 2).reshape(batch, length, width))
         return output + self.dense_bias if self.dense_bias is not None else output
 
 
 class _MLP(TwoProjectionMLP):
-    up_name = "dense_h_to_4h"
-    down_name = "dense_4h_to_h"
+    up_name = "up"
+    down_name = "down"
 
     def __init__(self, config, group):
         super().__init__(
@@ -88,11 +88,7 @@ class _Layer(nn.Module):
 class _Backbone(nn.Module):
     @property
     def norm(self):
-        return self.final_layer_norm
-
-    @property
-    def embed_tokens(self):
-        return self.embed_in
+        return self.final_layernorm
 
 
 class StandaloneGPTNeoX(_StandaloneDecoder):
@@ -100,7 +96,7 @@ class StandaloneGPTNeoX(_StandaloneDecoder):
 
     family = "gpt_neox"
     architecture = "GPTNeoXForCausalLM"
-    tied_embedding_key = "gpt_neox.embed_in.weight"
+    tied_embedding_key = "gpt_neox.token_embedding.weight"
     tied_head_key = "embed_out.weight"
 
     def __init__(self, config):
@@ -113,9 +109,9 @@ class StandaloneGPTNeoX(_StandaloneDecoder):
         self.window = None
         self.mixed_windows = False
         self.add_module(self.family, _Backbone())
-        self.model.embed_in = nn.Embedding(config["vocab"], width)
+        self.model.token_embedding = nn.Embedding(config["vocab"], width)
         self.model.layers = nn.ModuleList(_Layer(config, i, group) for i in range(len(self.layer_windows)))
-        self.model.final_layer_norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+        self.model.final_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.embed_out = nn.Linear(width, config["vocab"], bias=False)
         self.tie_weights()
         self.eval()
@@ -132,7 +128,7 @@ class StandaloneGPTNeoX(_StandaloneDecoder):
 class StandaloneGPTNeoXJapanese(StandaloneGPTNeoX):
     family = "gpt_neox_japanese"
     architecture = "GPTNeoXJapaneseForCausalLM"
-    tied_embedding_key = "gpt_neox_japanese.embed_in.weight"
+    tied_embedding_key = "gpt_neox_japanese.token_embedding.weight"
 
     def __init__(self, config):
         super().__init__(neox_japanese_config(config))

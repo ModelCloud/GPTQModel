@@ -49,7 +49,7 @@ class GraniteMoeHybridQModel(BaseQModel):
                 "conv1d:!",
                 "norm:!",
             ),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             # The post-attention norm feeds three consumers: the router, the
             # routed experts and `shared_mlp`. The current replay boundary is
             # the MoE block, which does not contain `shared_mlp`, so a fold
@@ -64,9 +64,9 @@ class GraniteMoeHybridQModel(BaseQModel):
                 # stays in the source dtype.
                 "router:!": (),
                 # Defuser expands each packed parallel projection into
-                # `<projection>.<expert>.gate_proj/up_proj/down_proj` modules.
+                # `<projection>.<expert>.gate/up/down` modules.
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
             "shared_mlp": ("input_linear:0", "output_linear:1"),

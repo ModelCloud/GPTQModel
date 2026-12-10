@@ -84,7 +84,7 @@ class _HyV4Attention(_IndexedAttention):
             config, index, heads, kv_heads, head_dim, group, full_indexer=config["indexer_types"][index] == "full",
         )
         self.sinks = nn.Parameter(torch.full((heads,), config["learnable_sink_init"]))
-        self.gate_proj = packed_linear(config, config["hidden_size"], heads * self.value_width, group, False)
+        self.gate = packed_linear(config, config["hidden_size"], heads * self.value_width, group, False)
 
     def _cache_and_select(self, x, query_residual, rotations, latent, kr, mask, cache, index_selection):
         latent, kr, _ = self._indexed_cache(x, query_residual, rotations, latent, kr, mask, cache, index_selection)
@@ -143,7 +143,7 @@ class _HyV4Attention(_IndexedAttention):
         return output[0] if len(output) == 1 else torch.cat(output, dim=1)
 
     def project_context(self, x, context):
-        return self.o_proj(context.flatten(2) * self.gate_proj(x).sigmoid())
+        return self.out(context.flatten(2) * self.gate(x).sigmoid())
 
 
 class _HyV4Expert(_MLP):
@@ -152,7 +152,7 @@ class _HyV4Expert(_MLP):
         self.swiglu_limit = config["swiglu_limit"]
 
     def _gate_up_product(self, x, activation, *, post_activation_limit=None):
-        return clamped_glu(self.gate_proj(x), self.up_proj(x), activation, self.swiglu_limit)
+        return clamped_glu(self.gate(x), self.up(x), activation, self.swiglu_limit)
 
 
 class _HyV4MoE(_RoutedMLP):
@@ -185,7 +185,7 @@ def _checkpoint_name(name):
     name = (
         name.replace(".hc_head.hc_pre.hc_head_", ".hc_head.hc_")
         .replace(".hc_head.hc_head_", ".hc_head.hc_")
-        .replace(".linear_gate.", ".gate_proj.")
+        .replace(".linear_gate.", ".gate.")
     )
     if name.endswith(".learnable_sink_param"):
         return name.removesuffix(".learnable_sink_param") + ".sinks"

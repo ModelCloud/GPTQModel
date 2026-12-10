@@ -38,14 +38,14 @@ class AriaExperts(nn.Module):
         self.num_experts = config.moe_num_experts
         self.act_fn = ACT2FN[config.hidden_act]
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, 2 * config.intermediate_size))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, config.intermediate_size, config.hidden_size))
+        self.down = nn.Parameter(torch.empty(self.num_experts, config.intermediate_size, config.hidden_size))
 
     def forward(self, x, indices, scores):
         result = torch.zeros_like(x)
         for expert in indices.unique().tolist():
             rows, slots = torch.where(indices == expert)
             gate, up = (x[rows] @ self.gate_up_proj[expert]).chunk(2, dim=-1)
-            output = (self.act_fn(gate) * up) @ self.down_proj[expert]
+            output = (self.act_fn(gate) * up) @ self.down[expert]
             result.index_add_(0, rows, (output * scores[rows, slots, None]).to(result.dtype))
         return result
 
@@ -84,7 +84,7 @@ class AriaTextModel(LlamaPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(AriaTextDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)
@@ -95,7 +95,7 @@ class AriaTextModel(LlamaPreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, AriaExperts):
             nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            nn.init.normal_(module.down_proj, std=self.config.initializer_range)
+            nn.init.normal_(module.down, std=self.config.initializer_range)
 
 
 class AriaTextForCausalLM(LlamaForCausalLM):

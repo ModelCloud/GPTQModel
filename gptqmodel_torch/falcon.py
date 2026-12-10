@@ -39,13 +39,13 @@ class _Attention(nn.Module):
         self.head_dim = width // config["attention_heads"]
         self.group_size = config["attention_heads"] // self.kv_heads
         self.alibi = config["alibi"]
-        self.query_key_value = packed_linear(
+        self.qkv = packed_linear(
             config, width, (config["attention_heads"] + 2 * self.kv_heads) * self.head_dim, group, config["bias"]
         )
-        self.dense = packed_linear(config, width, width, group, config["bias"])
+        self.out = packed_linear(config, width, width, group, config["bias"])
 
     def forward(self, x, positions, mask, cache):
-        grouped = self.query_key_value(x).unflatten(-1, (self.kv_heads, self.group_size + 2, self.head_dim))
+        grouped = self.qkv(x).unflatten(-1, (self.kv_heads, self.group_size + 2, self.head_dim))
         q = grouped[..., : self.group_size, :].flatten(2, 3).transpose(1, 2)
         k, v = (grouped[..., i, :].transpose(1, 2) for i in (-2, -1))
         if not self.alibi:
@@ -57,22 +57,22 @@ class _Attention(nn.Module):
         y = F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=mask is None and x.size(1) > 1, enable_gqa=self.group_size != 1
         )
-        return self.dense(y.transpose(1, 2).reshape_as(x))
+        return self.out(y.transpose(1, 2).reshape_as(x))
 
 
 class _MLP(nn.Module):
     def __init__(self, config, group):
         super().__init__()
         width, inner = config["hidden_size"], config["ffn_hidden_size"]
-        self.dense_h_to_4h = packed_linear(config, width, inner, group, config["bias"])
-        self.dense_4h_to_h = packed_linear(config, inner, width, group, config["bias"])
+        self.up = packed_linear(config, width, inner, group, config["bias"])
+        self.down = packed_linear(config, inner, width, group, config["bias"])
         activations = {"gelu": F.gelu, "relu": F.relu, "silu": F.silu}
         if config["activation"] not in activations:
             raise ValueError(f"Unsupported Falcon activation {config['activation']!r}")
         self.activation = activations[config["activation"]]
 
     def forward(self, x):
-        return self.dense_4h_to_h(self.activation(self.dense_h_to_4h(x)))
+        return self.down(self.activation(self.up(x)))
 
 
 class _Layer(nn.Module):
@@ -103,7 +103,7 @@ class _Layer(nn.Module):
 
 class StandaloneFalcon(_StandaloneDecoder):
     family = "falcon"
-    tied_embedding_key = "transformer.word_embeddings.weight"
+    tied_embedding_key = "transformer.token_embedding.weight"
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -116,9 +116,9 @@ class StandaloneFalcon(_StandaloneDecoder):
             self.rope = _rope_config(cfg)
         group = packed_group_size(cfg)
         self.transformer = _Transformer()
-        self.transformer.word_embeddings = nn.Embedding(vocab, width)
+        self.transformer.token_embedding = nn.Embedding(vocab, width)
         self.transformer.h = nn.ModuleList(_Layer(cfg, i, group) for i in range(cfg["layers_hidden"]))
-        self.transformer.ln_f = nn.LayerNorm(width, cfg["layer_norm_epsilon"])
+        self.transformer.final_layernorm = nn.LayerNorm(width, cfg["layer_norm_epsilon"])
         self.lm_head = nn.Linear(width, vocab, bias=False)
         self.layer_windows = (None,) * len(self.transformer.h)
         self.window = None

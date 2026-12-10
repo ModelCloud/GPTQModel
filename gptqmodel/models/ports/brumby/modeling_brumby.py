@@ -103,17 +103,17 @@ class BrumbyAttention(nn.Module):
         self.config, self.layer_idx = config, layer_idx
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
-        self.q_proj = nn.Linear(
+        self.q = nn.Linear(
             config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias
         )
-        self.k_proj = nn.Linear(
+        self.k = nn.Linear(
             config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
-        self.v_proj = nn.Linear(
+        self.v = nn.Linear(
             config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
         self.g_proj = nn.Linear(config.hidden_size, config.key_value_heads, bias=config.attention_bias)
-        self.o_proj = nn.Linear(
+        self.out = nn.Linear(
             config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
         )
         self.q_norm = BrumbyRMSNorm(self.head_dim, config.rms_norm_eps)
@@ -122,9 +122,9 @@ class BrumbyAttention(nn.Module):
 
     def forward(self, hidden_states, position_embeddings, attention_mask, past_key_values=None, **kwargs):
         shape = (*hidden_states.shape[:-1], -1, self.head_dim)
-        query = self.q_norm(self.q_proj(hidden_states).view(shape)).transpose(1, 2)
-        key = self.k_norm(self.k_proj(hidden_states).view(shape)).transpose(1, 2)
-        value = self.v_proj(hidden_states).view(shape).transpose(1, 2)
+        query = self.q_norm(self.q(hidden_states).view(shape)).transpose(1, 2)
+        key = self.k_norm(self.k(hidden_states).view(shape)).transpose(1, 2)
+        value = self.v(hidden_states).view(shape).transpose(1, 2)
         gate = nn.functional.logsigmoid(self.g_proj(hidden_states).float()).transpose(1, 2)
         gate = gate * attention_mask[:, None, :]
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
@@ -180,7 +180,7 @@ class BrumbyAttention(nn.Module):
                 state = getattr(layer, name)
                 if state is not None:
                     past_key_values.update_recurrent_state(state, ("brumby", self.layer_idx, name))
-        return self.o_proj(output.transpose(1, 2).reshape(*hidden_states.shape[:-1], -1).contiguous()), None
+        return self.out(output.transpose(1, 2).reshape(*hidden_states.shape[:-1], -1).contiguous()), None
 
 
 class BrumbyDecoderLayer(GradientCheckpointingLayer):
@@ -214,7 +214,7 @@ class BrumbyPreTrainedModel(TypedPreTrainedModel):
 class BrumbyModel(BrumbyPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([BrumbyDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = BrumbyRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = BrumbyRotaryEmbedding(config)
@@ -239,7 +239,7 @@ class BrumbyModel(BrumbyPreTrainedModel):
             raise TypeError("Brumby requires PowerAttentionDynamicCache, not a KV-only or legacy cache")
         if cache is not None and not use_cache:
             raise ValueError("A Brumby cache requires use_cache=True; omit it for an independent forward")
-        hidden_states = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden_states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length = hidden_states.shape[:2]
         past = cache.get_seq_length() if cache is not None else 0
         if attention_mask is None:
@@ -274,7 +274,7 @@ class BrumbyModel(BrumbyPreTrainedModel):
 
 
 class BrumbyForCausalLM(BrumbyPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

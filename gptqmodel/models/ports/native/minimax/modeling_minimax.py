@@ -82,8 +82,8 @@ class MiniMaxLightningAttention(nn.Module):
         width = self.num_attention_heads * self.head_dim
         self.act_fn = ACT2FN[config.hidden_act]
         self.norm = MiniMaxRMSNorm(width)
-        self.qkv_proj = nn.Linear(config.hidden_size, width * 3, bias=False)
-        self.out_proj = nn.Linear(width, config.hidden_size, bias=False)
+        self.qkv = nn.Linear(config.hidden_size, width * 3, bias=False)
+        self.out = nn.Linear(width, config.hidden_size, bias=False)
         self.output_gate = nn.Linear(config.hidden_size, width, bias=False)
         slope = self.get_slope_rate()
         self.register_buffer("slope_rate", slope)
@@ -111,7 +111,7 @@ class MiniMaxLightningAttention(nn.Module):
 
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, seq, _ = hidden_states.shape
-        packed = self.act_fn(self.qkv_proj(hidden_states)).reshape(
+        packed = self.act_fn(self.qkv(hidden_states)).reshape(
             batch, seq, self.num_attention_heads, 3 * self.head_dim
         )
         q, k, v = packed.transpose(1, 2).chunk(3, dim=-1)
@@ -142,7 +142,7 @@ class MiniMaxLightningAttention(nn.Module):
         if cache is not None:
             cache.set_linear_cache(self.layer_idx, memory)
         result = self.norm(result.transpose(1, 2).reshape(batch, seq, -1).to(hidden_states.dtype))
-        return self.out_proj(result * self.output_gate(hidden_states).sigmoid()), memory
+        return self.out(result * self.output_gate(hidden_states).sigmoid()), memory
 
 
 class MiniMaxDecoderLayer(GradientCheckpointingLayer):
@@ -213,7 +213,7 @@ class MiniMaxModel(MiniMaxPreTrainedModel, MixtralModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply tokens or embeddings")
-        state = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        state = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = MiniMaxCache()
         if position_ids is None:

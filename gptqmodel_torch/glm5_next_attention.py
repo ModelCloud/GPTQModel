@@ -33,7 +33,7 @@ class _Glm5DeltaAttention(nn.Module):
         self.A_log = nn.Parameter(torch.zeros(self.heads))
         self.dt_bias = nn.Parameter(torch.zeros(projected))
         self.o_norm = _RMSNorm(self.dim, config["rms_norm_eps"])
-        self.o_proj = packed_linear(config, projected, width, group, False)
+        self.out = packed_linear(config, projected, width, group, False)
 
     def convolve(self, signal):
         weight = torch.cat((self.q_conv1d.weight, self.k_conv1d.weight, self.v_conv1d.weight))
@@ -42,7 +42,7 @@ class _Glm5DeltaAttention(nn.Module):
     def forward(self, x, mask, cache):
         if mask is not None:
             x = x * mask.unsqueeze(-1).to(x.dtype)
-        raw = torch.cat((self.q_proj(x), self.k_proj(x), self.v_proj(x)), dim=-1).transpose(1, 2)
+        raw = torch.cat((self.q(x), self.k(x), self.v(x)), dim=-1).transpose(1, 2)
         mixed = F.silu(causal_convolution(self.convolve, self.kernel, raw, cache, self.index)).transpose(1, 2).to(x.dtype)
         q, k, v = (value.unflatten(-1, (-1, self.dim)).transpose(1, 2).float() for value in mixed.chunk(3, -1))
         beta = self.b_proj(x).sigmoid().transpose(1, 2).float()
@@ -57,7 +57,7 @@ class _Glm5DeltaAttention(nn.Module):
             cache.update_recurrent_state(state, self.index)
         gate = self.g_b_proj(self.g_a_proj(x)).unflatten(-1, (self.heads, self.dim))
         normalized = self.o_norm(output.to(x.dtype).float())
-        return self.o_proj((normalized * gate.float().sigmoid()).flatten(-2).to(x.dtype))
+        return self.out((normalized * gate.float().sigmoid()).flatten(-2).to(x.dtype))
 
 
 class _Glm5KPool(nn.Module):

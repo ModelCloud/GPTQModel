@@ -98,23 +98,23 @@ class AgnesTextConfig(GroupedConfigMixin, ModelingConfig):
     use_cache: bool = True
 
     base_model_pp_plan = {
-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
         "norm": (["hidden_states"], ["hidden_states"]),
     }
     base_model_tp_plan = {
-        "layers.*.global_attn.q_proj": "colwise",
-        "layers.*.global_attn.k_proj": "colwise",
-        "layers.*.global_attn.v_proj": "colwise",
-        "layers.*.global_attn.o_proj": "rowwise",
+        "layers.*.global_attn.q": "colwise",
+        "layers.*.global_attn.k": "colwise",
+        "layers.*.global_attn.v": "colwise",
+        "layers.*.global_attn.out": "rowwise",
         "layers.*.global_attn.q_norm": "replicated_with_grad_allreduce",
         "layers.*.global_attn.k_norm": "replicated_with_grad_allreduce",
-        "layers.*.mlp.gate_proj": "colwise",
-        "layers.*.mlp.up_proj": "colwise",
-        "layers.*.mlp.down_proj": "rowwise",
-        "layers.*.mlp.parallel_ffn.gate_proj": "colwise",
-        "layers.*.mlp.parallel_ffn.up_proj": "colwise",
-        "layers.*.mlp.parallel_ffn.down_proj": "rowwise",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
+        "layers.*.mlp.parallel_ffn.gate": "colwise",
+        "layers.*.mlp.parallel_ffn.up": "colwise",
+        "layers.*.mlp.parallel_ffn.down": "rowwise",
     }
 
     def __post_init__(self, **kwargs):

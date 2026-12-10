@@ -60,7 +60,7 @@ class FusedPatchEncoder(nn.Module):
         return self.norm(self.blocks(grid.flatten(2).transpose(1, 2) + position))
 
 
-_BLOCK_OWNERS = {"attn": "self_attn", "norm1": "layer_norm1", "norm2": "layer_norm2"}
+_BLOCK_OWNERS = {"attn": "self_attn", "input_layernorm": "input_layernorm", "post_attention_layernorm": "post_attention_layernorm"}
 _CHECKPOINT_OWNERS = {value: key for key, value in _BLOCK_OWNERS.items()}
 
 

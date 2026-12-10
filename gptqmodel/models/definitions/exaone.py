@@ -17,7 +17,7 @@ class ExaOneQModel(BaseQModel):
         model_class="gptqmodel.models.ports.exaone.modeling_exaone.ExaoneForCausalLM",
     )
 
-    pre_lm_head_norm_module = "transformer.ln_f"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
 
     # Exaone keeps one rotary module on the model (`ExaoneModel.rotary`), not
     # per attention layer. Declaring it lets AWQ rebuild `position_ids` /
@@ -30,16 +30,16 @@ class ExaOneQModel(BaseQModel):
         "h",
         "#",
         {
-            "ln_1": ("ln_1:!",),
+            "input_layernorm": ("input_layernorm:!",),
             "attn": {
-                "attention": ("q_proj:0", "k_proj:0", "v_proj:0", "out_proj:1"),
+                "attention": ("q:0", "k:0", "v:0", "out:"),
             },
-            "ln_2": ("ln_2:!",),
+            "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": ("c_fc_0:0", "c_fc_1:0", "c_proj:1"),
         }
     ]
     # `out_proj` and `c_proj` carry no o/down role; `c_proj` reads `act(c_fc_0(x)) * c_fc_1(x)`, linear in `c_fc_1`.
     awq_folds = (
-        AWQFoldDeclaration("attn.attention.v_proj", "attn.attention.out_proj"),
+        AWQFoldDeclaration("attn.attention.v", "attn.attention.out"),
         AWQFoldDeclaration("mlp.c_fc_1", "mlp.c_proj"),
     )

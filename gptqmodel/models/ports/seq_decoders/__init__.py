@@ -60,7 +60,7 @@ class _Decoder(BartPreTrainedModel):
         kind = config.model_type
         width = config.d_model
         vocab = config.output_vocab_size
-        self.embed_tokens = BartScaledWordEmbedding(vocab, width, config.pad_token_id,
+        self.token_embedding = BartScaledWordEmbedding(vocab, width, config.pad_token_id,
                                                      math.sqrt(width) if config.scale_embedding else 1)
         self.position_offset = 2 if kind in _OFFSET_TWO else 0
         positions = config.max_position_embeddings + self.position_offset
@@ -83,8 +83,8 @@ class _Decoder(BartPreTrainedModel):
                 layer = BartDecoderLayer(config, idx)
             cross_width = config.cross_attention_hidden_size
             if cross_width is not None and cross_width != width:
-                layer.encoder_attn.k_proj = nn.Linear(cross_width, width)
-                layer.encoder_attn.v_proj = nn.Linear(cross_width, width)
+                layer.encoder_attn.k = nn.Linear(cross_width, width)
+                layer.encoder_attn.v = nn.Linear(cross_width, width)
             self.layers.append(layer)
         self.gradient_checkpointing = False
         self.dropout = nn.Dropout(config.dropout)
@@ -102,7 +102,7 @@ class _Decoder(BartPreTrainedModel):
                 cache=None, inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache(config=self.config))
         seen = cache.get_seq_length() if cache is not None else 0
@@ -136,7 +136,7 @@ class _Decoder(BartPreTrainedModel):
 
 
 class DecoderForCausalLM(BartPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.decoder.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
     _no_split_modules = ["BartDecoderLayer", "XGLMDecoderLayer"]
     head_name = "lm_head"
 
@@ -146,15 +146,15 @@ class DecoderForCausalLM(BartPreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.model = nn.Module()
         self.model.decoder = _Decoder(config)
-        vocab = self.model.decoder.embed_tokens.num_embeddings
+        vocab = self.model.decoder.token_embedding.num_embeddings
         setattr(self, self.head_name, nn.Linear(config.d_model, vocab, bias=False))
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.decoder.embed_tokens
+        return self.model.decoder.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.decoder.embed_tokens = value
+        self.model.decoder.token_embedding = value
 
     def get_output_embeddings(self):
         return getattr(self, self.head_name)
@@ -211,4 +211,4 @@ class PLBartForCausalLM(DecoderForCausalLM):
 class TrOCRForCausalLM(DecoderForCausalLM):
     config_class = TrOCRConfig
     head_name = "output_projection"
-    _tied_weights_keys = {"output_projection.weight": "model.decoder.embed_tokens.weight"}
+    _tied_weights_keys = {"output_projection.weight": "model.decoder.token_embedding.weight"}

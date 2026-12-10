@@ -48,7 +48,7 @@ class _NaViTAttention(_VisionAttention):
         if tables is not None:
             q, k = (apply_rotary(value.float(), *tables).to(value.dtype) for value in (q, k))
         attended = _segmented_vision_attention(q, k, v, lengths)
-        return self.out_proj(attended.reshape_as(tokens))
+        return self.out(attended.reshape_as(tokens))
 
 
 class _NaViTLayer(_VisionLayer):
@@ -117,7 +117,7 @@ class _NaViT(nn.Module):
         # Preserve the checkpoint-owned norm. The visual vocabulary reads the
         # unnormalized trunk features, including when the norm is stored.
         if post_norm:
-            self.post_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+            self.post_attention_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
 
     def forward(self, pixels, grid):
         embedding = self.embeddings
@@ -178,7 +178,7 @@ class StandaloneOvisNaViT(_ImageTokenDecoder):
 
     vision_options = frozenset({"grid_thws", "image_grid_thw", "video_grid_thw", "pixel_values_videos"})
     prefill_class = _OvisPrefill
-    tied_embedding_key = "llm.model.embed_tokens.weight"
+    tied_embedding_key = "llm.model.token_embedding.weight"
     tied_head_key = "llm.lm_head.weight"
 
     def __init__(self, config, *, post_norm=True):
@@ -230,7 +230,7 @@ class StandaloneOvisNaViT(_ImageTokenDecoder):
     def from_dense_index(cls, config, index):
         keys = index.keys()
         post_norm = any(
-            prefix + "post_layernorm." + field in keys
+            prefix + "post_attention_layernorm." + field in keys
             for prefix in (_VISION_PREFIX, "model.vision_tower.") for field in ("weight", "bias")
         )
         # Only the 2.6 MoE release has an optional final vision norm.
@@ -271,7 +271,7 @@ class StandaloneOvisNaViT(_ImageTokenDecoder):
         )
 
     def get_input_embeddings(self):
-        return self.llm.model.embed_tokens
+        return self.llm.model.token_embedding
 
     def media_embeddings(
         self, input_ids, pixel_values, *, grid_thws=None, image_grid_thw=None,

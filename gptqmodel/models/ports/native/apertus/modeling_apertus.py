@@ -63,10 +63,10 @@ class ApertusAttention(nn.Module):
         self.attention_dropout = config.attention_dropout
         query_width = self.head_dim * config.attention_heads
         kv_width = self.head_dim * config.key_value_heads
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
         self.q_norm = ApertusRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = ApertusRMSNorm(self.head_dim, config.rms_norm_eps)
 
@@ -76,16 +76,16 @@ class ApertusAttention(nn.Module):
         def project(linear):
             return split_heads(linear(hidden_states), self.head_dim).transpose(1, 2)
 
-        query = self.q_norm(project(self.q_proj))
-        key = self.k_norm(project(self.k_proj))
+        query = self.q_norm(project(self.q))
+        key = self.k_norm(project(self.k))
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
-        value = project(self.v_proj)
+        value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(context.reshape(batch, length, -1)), weights
+        return self.out(context.reshape(batch, length, -1)), weights
 
 
 class ApertusDecoderLayer(GradientCheckpointingLayer):
@@ -121,7 +121,7 @@ class ApertusModel(CausalMaskDecoderForward, ApertusPreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(ApertusDecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = ApertusRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = ApertusRotaryEmbedding(config)
@@ -130,7 +130,7 @@ class ApertusModel(CausalMaskDecoderForward, ApertusPreTrainedModel):
 
 
 class ApertusForCausalLM(SlicedCausalLMForward, ApertusPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

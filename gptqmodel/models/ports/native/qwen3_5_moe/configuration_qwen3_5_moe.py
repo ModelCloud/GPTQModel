@@ -64,15 +64,15 @@ class Qwen3_5MoeTextConfig(GroupedConfigMixin, ModelingConfig):
     decoder_sparse_step: int = 1
 
     base_model_tp_plan = {
-        "layers.*.self_attn.q_proj": "colwise",
-        "layers.*.self_attn.k_proj": "colwise",
-        "layers.*.self_attn.v_proj": "colwise",
-        "layers.*.self_attn.o_proj": "rowwise",
+        "layers.*.self_attn.q": "colwise",
+        "layers.*.self_attn.k": "colwise",
+        "layers.*.self_attn.v": "colwise",
+        "layers.*.self_attn.out": "rowwise",
         "layers.*.self_attn.q_norm": "replicated_with_grad_allreduce",
         "layers.*.self_attn.k_norm": "replicated_with_grad_allreduce",
-        "layers.*.mlp.shared_expert.gate_proj": "colwise",
-        "layers.*.mlp.shared_expert.up_proj": "colwise",
-        "layers.*.mlp.shared_expert.down_proj": "rowwise",
+        "layers.*.mlp.shared_expert.gate": "colwise",
+        "layers.*.mlp.shared_expert.up": "colwise",
+        "layers.*.mlp.shared_expert.down": "rowwise",
         "layers.*.linear_attn.in_proj_qkv": "colwise_gather_output",
         "layers.*.linear_attn.in_proj_z": "colwise_gather_output",
         "layers.*.linear_attn.in_proj_b": "colwise_gather_output",
@@ -80,13 +80,13 @@ class Qwen3_5MoeTextConfig(GroupedConfigMixin, ModelingConfig):
         "layers.*.linear_attn.out_proj": "colwise_gather_output",
     }
     base_model_pp_plan = {
-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
         "norm": (["hidden_states"], ["hidden_states"]),
     }
     base_model_ep_plan = {
         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
-        "layers.*.mlp.experts.down_proj": "grouped_gemm",
+        "layers.*.mlp.experts.down": "grouped_gemm",
         "layers.*.mlp.experts": "ep_dispatch_experts",
     }
 

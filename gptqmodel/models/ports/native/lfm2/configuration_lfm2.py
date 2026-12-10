@@ -55,7 +55,7 @@ class Lfm2Config(LiquidDecoderConfig, ModelingConfig):
     """
 
     model_type = "lfm2"
-    base_model_tp_plan = {"embed_tokens": "embedding_rowwise"}
+    base_model_tp_plan = {"token_embedding": "embedding_rowwise"}
     default_theta = 1000000.0
 
     vocab_size: int = 65536

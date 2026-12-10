@@ -33,7 +33,7 @@ class InternS2PreviewQModel(BaseQModel):
     rotary_embedding = "model.language_model.rotary_emb"
     out_of_model_tensors = {"prefixes": ["mtp"]}
 
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     module_tree = [
         "model",
@@ -48,11 +48,11 @@ class InternS2PreviewQModel(BaseQModel):
             # `in_proj_qkv` while the norm scale was never compensated.
             "self_attn": (
                 "q_norm:!",
-                "q_proj:0:in=x",
+                "q:0:in=x",
                 "k_norm:!",
-                "k_proj:0:in=x",
-                "v_proj:0:in=x",
-                "o_proj:1",
+                "k:0:in=x",
+                "v:0:in=x",
+                "out:1",
             ),
             "linear_attn:!": (
                 "norm:!",
@@ -68,19 +68,19 @@ class InternS2PreviewQModel(BaseQModel):
                 "gate": ("gate:!",),
                 "shared_expert_gate": ("shared_expert_gate:!",),
                 "shared_expert:0": (
-                    "gate_proj:0:in=x",
-                    "up_proj:0:in=x",
-                    "down_proj:1",
+                    "gate:0:in=x",
+                    "up:0:in=x",
+                    "down:1",
                 ),
                 "experts:0": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
             },
         },
     ]
 
     calibration_device_modules = (
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.rotary_emb",
         "model.visual",
     )

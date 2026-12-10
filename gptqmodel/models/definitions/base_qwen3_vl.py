@@ -133,15 +133,15 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
-                "o_proj:1",
+                "q:0",
+                "k:0",
+                "v:0",
+                "out:1",
                 "q_norm:!",
                 "k_norm:!",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 
@@ -164,7 +164,7 @@ class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
         prefix, _ = self._resolve_multimodal_layout(self.model)
         prefix = f"{prefix}." if prefix else ""
         return tuple(
-            f"{prefix}{path}" for path in ("language_model.embed_tokens", "language_model.rotary_emb", "visual")
+            f"{prefix}{path}" for path in ("language_model.token_embedding", "language_model.rotary_emb", "visual")
         )
 
     @staticmethod

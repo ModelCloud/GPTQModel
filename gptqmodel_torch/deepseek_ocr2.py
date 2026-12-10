@@ -23,9 +23,9 @@ _ALIASES = {
     "model.sam_model.patch_embed.proj.": f"{_SAM}.patch_embed.projection.",
     "model.sam_model.pos_embed": f"{_SAM}.pos_embed",
     "model.sam_model.neck.0.": f"{_SAM}.neck.conv1.",
-    "model.sam_model.neck.1.": f"{_SAM}.neck.layer_norm1.",
+    "model.sam_model.neck.1.": f"{_SAM}.neck.input_layernorm.",
     "model.sam_model.neck.2.": f"{_SAM}.neck.conv2.",
-    "model.sam_model.neck.3.": f"{_SAM}.neck.layer_norm2.",
+    "model.sam_model.neck.3.": f"{_SAM}.neck.post_attention_layernorm.",
     "model.sam_model.net_2.": f"{_SAM}.proj.conv1.",
     "model.sam_model.net_3.": f"{_SAM}.proj.conv2.",
     "model.qwen2_model.model.model.": f"{_TOWER}.vision_encoder.",
@@ -33,7 +33,7 @@ _ALIASES = {
     "model.qwen2_model.query_1024.": f"{_TOWER}.query_1024_resolution.",
     "model.projector.layers.": "model.multi_modal_projector.",
     "model.view_seperator": "model.view_separator",
-    "model.embed_tokens.": "model.language_model.embed_tokens.",
+    "model.token_embedding.": "model.language_model.token_embedding.",
     "model.layers.": f"{_LANGUAGE_LAYERS}.",
     "model.norm.": "model.language_model.norm.",
 }
@@ -43,7 +43,7 @@ def _checkpoint_key(name):
     block = re.match(r"model\.sam_model\.blocks\.(\d+)\.([^.]+)\.", name)
     if block is not None:
         layer, child = block.groups()
-        child = {"norm1": "layer_norm1", "norm2": "layer_norm2"}.get(child, child)
+        child = {"input_layernorm": "input_layernorm", "post_attention_layernorm": "post_attention_layernorm"}.get(child, child)
         return f"{_SAM}.layers.{layer}.{child}." + name[block.end():]
     for source, target in _ALIASES.items():
         if name == source or (source.endswith(".") and name.startswith(source)):

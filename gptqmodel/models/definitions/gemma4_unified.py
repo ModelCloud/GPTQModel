@@ -67,18 +67,18 @@ _GEMMA4_UNIFIED_DECODER = {
     "input_layernorm": ("input_layernorm:!",),
     "self_attn": (
         "q_norm:!",
-        "q_proj:0",
+        "q:0",
         "k_norm:!",
-        "k_proj:0",
+        "k:0",
         "v_norm:!",
-        # MHA configs pass v through a scale-free `v_norm`, so v_proj's output
-        # is not o_proj's input (same declaration as the text tree).
-        "v_proj:0:nosrc",
-        "o_proj:1",
+        # MHA configs pass v through a scale-free `v_norm`, so v's output
+        # is not out's input (same declaration as the text tree).
+        "v:0:nosrc",
+        "out:1",
     ),
     "post_attention_layernorm": ("post_attention_layernorm:!",),
     "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
-    "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+    "mlp": ("gate:0", "up:0", "down:1"),
     # Applied to the MLP output before the residual add.
     "post_feedforward_layernorm": ("post_feedforward_layernorm:!:postnorm",),
 }

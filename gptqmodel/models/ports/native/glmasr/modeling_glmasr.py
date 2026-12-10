@@ -37,15 +37,15 @@ class GlmAsrAttention(nn.Module):
         self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.is_causal = False
-        self.q_proj = nn.Linear(width, width)
-        self.k_proj = nn.Linear(width, kv_width, bias=False)
-        self.v_proj = nn.Linear(width, kv_width)
-        self.o_proj = nn.Linear(width, width)
+        self.q = nn.Linear(width, width)
+        self.k = nn.Linear(width, kv_width, bias=False)
+        self.v = nn.Linear(width, kv_width)
+        self.out = nn.Linear(width, width)
 
     def forward(self, hidden_states, position_embeddings, **kwargs):
         def split(x):
             return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-        query, key, value = [split(proj(hidden_states)) for proj in (self.q_proj, self.k_proj, self.v_proj)]
+        query, key, value = [split(proj(hidden_states)) for proj in (self.q, self.k, self.v)]
         cos, sin = position_embeddings
         n = cos.size(-1)
         qrot, krot = apply_rotary_pos_emb(query[..., :n], key[..., :n], cos, sin)
@@ -54,7 +54,7 @@ class GlmAsrAttention(nn.Module):
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         state, weights = attend(self, query, key, value, None, scaling=self.scaling,
                                 dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
-        return self.o_proj(state.reshape_as(hidden_states)), weights
+        return self.out(state.reshape_as(hidden_states)), weights
 
 
 class GlmAsrMLP(nn.Module):
@@ -162,7 +162,7 @@ class GlmAsrForConditionalGeneration(VoxtralForConditionalGeneration, GlmAsrPreT
     config_class = GlmAsrConfig
     model_class = GlmAsrModel
     output_class = GlmAsrCausalLMOutputWithPast
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def forward(self, input_ids=None, input_features=None, input_features_mask=None, attention_mask=None, position_ids=None,
                 cache=None, inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):

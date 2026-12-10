@@ -247,45 +247,36 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
     checkpoint written by GPT-QModel is the identity.
     """
 
+    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
     explicit = getattr(
         cls,
         "checkpoint_key_for_load" if to_runtime else "checkpoint_key_for_save",
         None,
     )
-    if callable(explicit):
-        return explicit
-
-    # Standalone exports use canonical slots. Typed ports still migrating
-    # can load them using their registered layout.
-    family = getattr(getattr(model, "config", None), "model_type", None) if to_runtime else None
-    standalone_slots = {
-        "llama": {"q": "q_proj", "k": "k_proj", "v": "v_proj"},
-        "phi3": {"qkv": "qkv_proj"},
-    }.get(family)
+    if not callable(explicit):
+        explicit = None
 
     try:
         mapping = cls.resolve_hf_conversion_map_reversed(target_model=model)
     except Exception:
         log.debug("Loader: could not infer an HF checkpoint conversion map", exc_info=True)
-        return None
-    if mapping is None and standalone_slots is None:
-        return None
-
+        mapping = None
     # Runtime names only exist for the load direction. The save direction is
     # asked for checkpoint-side names (for example quantized module aliases),
     # where a module name is not a parameter name.
     runtime_names = _runtime_checkpoint_names(model) if to_runtime else frozenset()
 
     def rename_once(name: str) -> str:
-        if standalone_slots is not None:
-            from gptqmodel_torch.attention_keys import rename_attention_projection
-
-            candidate = rename_attention_projection(name, standalone_slots)
-            if candidate in runtime_names:
-                return candidate
+        if explicit is not None:
+            return explicit(name)
         if mapping is None:
             return name
         return CheckpointTranslator.convert_hf_checkpoint_key(name, mapping, to_runtime=to_runtime)
+
+    def canonical(name: str) -> str:
+        return canonicalize_checkpoint_leaf(canonicalize_attention_key(name))
 
     def convert(name: str) -> str:
         renamed = rename_once(name)
@@ -301,7 +292,14 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
                 )
             return name
 
-        if not to_runtime or renamed == name or renamed in runtime_names:
+        if not to_runtime:
+            return renamed
+
+        candidate = canonical(renamed)
+        if candidate in runtime_names:
+            return candidate
+
+        if renamed == name:
             return renamed
 
         # A source layout can need several renames before it matches the shell.
@@ -315,6 +313,9 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
                 break
             if candidate in runtime_names:
                 return candidate
+            canonical_candidate = canonical(candidate)
+            if canonical_candidate in runtime_names:
+                return canonical_candidate
             current = candidate
         return renamed
 

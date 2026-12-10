@@ -38,8 +38,8 @@ def test_chatglm_packed_checkpoint_and_dispatch(tmp_path, ratio, checkpoint_form
 
 
 @pytest.mark.parametrize(("ratio", "layers", "vocab", "eps", "digest"), [
-    (None, 28, 65024, 1e-5, "0b81d47b5f7b80f3ac32f626c8303a332256cc1f47ef9d0e47e67efdf3037c02"),
-    (500, 40, 151552, 1.5625e-7, "17339871026cb8916ed08759bed3981fee273366aad4d22c88645d58947d8e95"),
+    (None, 28, 65024, 1e-5, "29f95dec120c71723bcc02ef618a90be9169be05f97ae3673f1b8499987b6d28"),
+    (500, 40, 151552, 1.5625e-7, "782d9927a108b245e0de6128f1f200b448e035a73bfe40f56c31fb1c8f674f07"),
 ])
 def test_chatglm_released_checkpoint_inventory(ratio, layers, vocab, eps, digest):
     from gptqmodel_torch.checkpoint import _source_shapes
@@ -91,8 +91,8 @@ def _worker(mode, root, checkpoint_format, device):
         model = load_checkpoint(packed, device=device)
         assert model.dtype == torch.float16
         state = model.state_dict()
-        assert "transformer.encoder.layers.0.self_attention.query_key_value.qweight" in state
-        assert "transformer.encoder.layers.0.mlp.dense_h_to_4h.qweight" in state
+        assert "transformer.encoder.layers.0.self_attention.qkv.qweight" in state
+        assert "transformer.encoder.layers.0.mlp.up.qweight" in state
     else:
         from gptqmodel.models.ports.chatglm.configuration_chatglm import ChatGLMConfig
         from gptqmodel.models.ports.chatglm.modeling_chatglm import ChatGLMForConditionalGeneration

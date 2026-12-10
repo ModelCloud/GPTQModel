@@ -52,19 +52,19 @@ class GPTJConfig(ModelingConfig):
         "num_hidden_layers": "n_layer",
     }
     base_model_tp_plan = {
-        "wte": "embedding_rowwise",
-        "h.*.attn.q_proj": "colwise",
-        "h.*.attn.k_proj": "colwise",
-        "h.*.attn.v_proj": "colwise",
-        "h.*.attn.out_proj": "rowwise",
+        "token_embedding": "embedding_rowwise",
+        "h.*.attn.q": "colwise",
+        "h.*.attn.k": "colwise",
+        "h.*.attn.v": "colwise",
+        "h.*.attn.out": "rowwise",
         "h.*.mlp.fc_in": "colwise",
         "h.*.mlp.fc_out": "rowwise",
     }
     base_model_pp_plan = {
-        "wte": (["input_ids"], ["inputs_embeds"]),
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
         "drop": (["inputs_embeds"], ["hidden_states"]),
         "h": (["hidden_states", "attention_mask"], ["hidden_states"]),
-        "ln_f": (["hidden_states"], ["hidden_states"]),
+        "final_layernorm": (["hidden_states"], ["hidden_states"]),
     }
 
     vocab_size: int = 50400

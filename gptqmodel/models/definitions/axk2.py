@@ -17,7 +17,7 @@ class AXK2QModel(BaseQModel):
     - Per-layer input_layernorm is an AXK2GatedRMSNorm; its small MLP gate is not
       quantized.
     - Dense MLP fallback on layer 0, sparse AXK2MoE on all other layers.
-    - Shared expert and routed experts both use gate_proj/up_proj/down_proj.
+    - Shared expert and routed experts both use gate/up/down.
     """
 
     loader = LocalModelLoader(
@@ -33,7 +33,7 @@ class AXK2QModel(BaseQModel):
 
     pre_lm_head_norm_module = "model.norm"
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     # Layer 0 is a dense MLP while the rest are MoE; don't fail if some expected
@@ -53,7 +53,7 @@ class AXK2QModel(BaseQModel):
                 "kv_a_proj_with_mqa:0:k:v:nosrc",
                 "q_gate_proj:1:q:in=q_a:nosrc",
                 "kv_b_proj:1:k:v:in=kv_a:nosrc",
-                "o_proj:2:nosrc",
+                "out:2:nosrc",
                 # The DSA indexer linears are intentionally kept in their
                 # checkpoint dtype (see `_keep_in_fp32_modules`), but they are
                 # still called `nn.Linear` modules. Declare them so the plan
@@ -69,12 +69,12 @@ class AXK2QModel(BaseQModel):
             "post_attention_layernorm:!": ("norm:!:nosrc",),
             "post_attention_layernorm.mlp": ("fc1:!", "fc2:!"),
             "mlp:moe": {
-                "": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                "": ("gate:0:gate", "up:0:up", "down:1:down"),
                 "gate": ("gate:!", "e_score_correction_bias:!"),
                 "experts:routed": {
-                    "#": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                    "#": ("gate:0:gate", "up:0:up", "down:1:down"),
                 },
-                "shared_experts:shared": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
+                "shared_experts:shared": ("gate:0:gate", "up:0:up", "down:1:down"),
             },
         },
     ]

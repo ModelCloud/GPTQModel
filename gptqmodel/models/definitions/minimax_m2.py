@@ -29,7 +29,7 @@ class MiniMaxM2GPTQ(BaseQModel):
 
     dynamic_expert_index = "num_local_experts"
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     module_tree = [
@@ -39,19 +39,19 @@ class MiniMaxM2GPTQ(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "q_proj:0",
+                "q:0",
                 "q_norm:0:!",
-                "k_proj:0",
+                "k:0",
                 "k_norm:0:!",
-                "v_proj:0",
-                "o_proj:1",
+                "v:0",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {  # MoE module
                 "gate": ("gate:!",),
                 "e_score_correction_bias": ("e_score_correction_bias:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },
@@ -63,10 +63,10 @@ class MiniMaxQModel(BaseQModel):
     """GPTQ config for the original MiniMax-Text-01 family (HF: ``MiniMax*``).
 
     Unlike MiniMax-M2, this architecture interleaves full-attention layers
-    (``q_proj``/``k_proj``/``v_proj``/``o_proj``) with linear-attention
-    ("lightning") layers that expose a fused ``qkv_proj`` plus ``out_proj`` and
+    (``q``/``k``/``v``/``out``) with linear-attention
+    ("lightning") layers that expose a fused ``qkv`` plus ``out_proj`` and
     ``output_gate``. Both variants keep their routed experts under
-    ``mlp.experts`` with per-expert ``gate_proj``/``up_proj``/``down_proj``
+    ``mlp.experts`` with per-expert ``gate``/``up``/``down``
     leaves after Defuser expansion.
     """
 
@@ -103,13 +103,13 @@ class MiniMaxQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!:nosrc",),
             "self_attn": (
                 # full-attention layers
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
-                "o_proj:1",
+                "q:0",
+                "k:0",
+                "v:0",
+                "out:1",
                 # linear-attention ("lightning") layers
-                "qkv_proj:0",
-                # `output_gate` reads the same normed input as qkv_proj, so it
+                "qkv:0",
+                # `output_gate` reads the same normed input as qkv, so it
                 # belongs in that group and receives the folded scale. Its own
                 # output feeds `out_proj` through a sigmoid, so it is a
                 # non-source and `out_proj` keeps its own group.
@@ -118,12 +118,12 @@ class MiniMaxQModel(BaseQModel):
                 "norm:!:nosrc",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
-            "shared_mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "shared_mlp": ("gate:0", "up:0", "down:1"),
             "coefficient": ("coefficient:!",),
             "mlp:moe": {  # MoE module
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },

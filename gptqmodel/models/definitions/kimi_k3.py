@@ -15,9 +15,9 @@ _ROUTED_MODULES = {
     "mlp_res_norm": ("mlp_res_norm:!",),
     "mlp_res_proj": ("mlp_res_proj:!",),
     "self_attn:!": (
-        "q_proj:!",
-        "k_proj:!",
-        "v_proj:!",
+        "q:!",
+        "k:!",
+        "v:!",
         "b_proj:!",
         "q_a_proj:!",
         "q_a_layernorm:!",
@@ -25,7 +25,7 @@ _ROUTED_MODULES = {
         "kv_a_proj_with_mqa:!",
         "kv_a_layernorm:!",
         "kv_b_proj:!",
-        "o_proj:!",
+        "out:!",
         "g_proj:!",
         "f_a_proj:!",
         "f_b_proj:!",
@@ -36,14 +36,14 @@ _ROUTED_MODULES = {
         "v_conv1d:!",
         "o_norm:!",
     ),
-    "mlp": ("gate_proj:!", "up_proj:!", "down_proj:!"),
+    "mlp": ("gate:!", "up:!", "down:!"),
     "block_sparse_moe:moe": {
         "gate": ("gate:!",),
         "routed_expert_down_proj": ("routed_expert_down_proj:!",),
         "routed_expert_up_proj": ("routed_expert_up_proj:!",),
         "routed_expert_norm": ("routed_expert_norm:!",),
         "experts": {"#": ("w1:0:in=latent", "w3:0:in=latent", "w2:1")},
-        "shared_experts": ("gate_proj:!", "up_proj:!", "down_proj:!"),
+        "shared_experts": ("gate:!", "up:!", "down:!"),
     },
 }
 

@@ -29,9 +29,9 @@ class Raon1MiniQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn_raon_mhc": ("self_attn_raon_mhc:!", "res:!"),
             "self_attn": (
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
+                "q:0",
+                "k:0",
+                "v:0",
                 "q_a_proj:0",
                 "q_b_proj:0",
                 "kv_a_proj_with_mqa:0",
@@ -41,7 +41,7 @@ class Raon1MiniQModel(BaseQModel):
                 "rda_w_proj:0",
                 "f_a_proj:0",
                 "f_b_proj:0",
-                "o_proj:1",
+                "out:1",
                 "q_a_layernorm:!",
                 "kv_a_layernorm:!",
                 "o_norm:!",
@@ -54,22 +54,22 @@ class Raon1MiniQModel(BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp_raon_mhc": ("mlp_raon_mhc:!", "res:!"),
             "mlp": {
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
             },
             "moe:moe": {
                 "gate": ("gate:!", "e_score_correction_bias:!"),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
-                "shared_experts": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_experts": ("gate:0", "up:0", "down:1"),
             },
         },
     ]
 
     def awq_fold_declarations(self, layer):
-        # Only the two decoder norms are fold sources. SiTU-GLU bounds `up_proj`
-        # with tanh, so `up_proj -> down_proj` is not neutral, and `o_proj` reads
-        # the gated o_norm (RDA) or gated attention context (MLA), not `v_proj`.
+        # Only the two decoder norms are fold sources. SiTU-GLU bounds `up`
+        # with tanh, so `up -> down` is not neutral, and `out` reads
+        # the gated o_norm (RDA) or gated attention context (MLA), not `v`.
         sources = ("input_layernorm", "post_attention_layernorm")
         return [fold for fold in super().awq_fold_declarations(layer) if fold.source in sources]
 

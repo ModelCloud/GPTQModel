@@ -16,9 +16,9 @@ class DoryQModel(LoopedLayerCaptureMixin, BaseQModel):
     module_tree = [
         "model", "layers", "#", {
             "lambda_1:!": (), "lambda_2:!": (),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "gate_proj:0",
-                          "sqk:!", "s_gate:!", "o_proj:1"),
-            "mlp": ("gate_proj:0", "up_proj:0", "suv_gate:!", "suv_up:!", "down_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "gate:0",
+                          "sqk:!", "s_gate:!", "out:1"),
+            "mlp": ("gate:0", "up:0", "suv_gate:!", "suv_up:!", "down:1"),
         },
     ]
 

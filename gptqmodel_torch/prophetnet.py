@@ -32,7 +32,7 @@ class _Output(dict):
 
 class StandaloneProphetNet(_SourceDecoder):
     family = "prophetnet"
-    tied_embedding_key = "prophetnet.word_embeddings.weight"
+    tied_embedding_key = "prophetnet.token_embedding.weight"
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -77,7 +77,7 @@ class StandaloneProphetNet(_SourceDecoder):
         self.tied_weights = cfg.tie_word_embeddings
         self.layer_windows = (None,) * cfg.decoder_layers
         self.prophetnet = nn.Module()
-        self.prophetnet.word_embeddings = nn.Embedding(cfg.vocab, cfg.hidden_size, cfg.pad_token_id)
+        self.prophetnet.token_embedding = nn.Embedding(cfg.vocab, cfg.hidden_size, cfg.pad_token_id)
         linear = partial(packed_linear, self.config, group_size=packed_group_size(self.config), bias=True)
         # Canonical tied checkpoints serialize only the outer embedding table.
         tokens = None if self.tied_weights else nn.Embedding(cfg.vocab, cfg.hidden_size, cfg.pad_token_id)
@@ -92,15 +92,15 @@ class StandaloneProphetNet(_SourceDecoder):
 
     def tie_weights(self):
         if self.tied_weights:
-            self.lm_head.weight = self.prophetnet.word_embeddings.weight
+            self.lm_head.weight = self.prophetnet.token_embedding.weight
 
     def normalize_checkpoint_index(self, index):
         if not self.tied_weights:
             return index
         return rename_checkpoint_keys(
             index,
-            lambda key: "prophetnet.word_embeddings.weight"
-            if key == "prophetnet.decoder.word_embeddings.weight"
+            lambda key: "prophetnet.token_embedding.weight"
+            if key == "prophetnet.decoder.token_embedding.weight"
             else key,
             "ProphetNet",
         )
@@ -122,7 +122,7 @@ class StandaloneProphetNet(_SourceDecoder):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
         if inputs_embeds is None:
-            tokens = self.prophetnet.word_embeddings if self.tied_weights else self.decoder.word_embeddings
+            tokens = self.prophetnet.token_embedding if self.tied_weights else self.decoder.token_embedding
             inputs_embeds = tokens(input_ids)
         if encoder_hidden_states is not None and not self.supports_source:
             raise ValueError("This ProphetNet checkpoint does not have cross attention")

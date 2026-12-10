@@ -15,7 +15,14 @@ def test_checkpoint_image_video_logits_cache_and_generation(frames):
               "attn_implementation": "eager", "bos_token_id": 1, "eos_token_id": 2}
     ref = transformers.GitForCausalLM(transformers.GitConfig(**params)).eval()
     ours = GitForCausalLM(GitConfig(**params)).eval()
-    ours.load_state_dict(ref.state_dict(), strict=True)
+    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+    ours.load_state_dict(
+        {canonicalize_checkpoint_leaf(canonicalize_attention_key(name)): value
+         for name, value in ref.state_dict().items()},
+        strict=True,
+    )
     ids = torch.tensor([[1, 5, 6], [0, 1, 4]])
     pixels = None if frames == 0 else torch.randn((2, 3, 8, 8) if frames == 1 else (2, frames, 3, 8, 8))
     results = []

@@ -67,7 +67,7 @@ class Kimi_K25ForConditionalGeneration(NativeKimiForConditionalGeneration):
         self.post_init()
 
     def save_pretrained(self, *args, save_original_format=False, **kwargs):
-        # Native reverse QKV conversion also matches dense text q_proj in 5.23.
+        # Native reverse QKV conversion also matches dense text q in 5.23.
         return super().save_pretrained(*args, save_original_format=save_original_format, **kwargs)
 
 

@@ -19,7 +19,7 @@ class DbrxConvertedQModel(BaseQModel):
     # base ``_expert_count_config`` resolver follows that nesting.
     dynamic_expert_index = "moe_num_experts"
 
-    pre_lm_head_norm_module = "transformer.norm_f"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
 
     module_tree= [
         "transformer",
@@ -28,7 +28,7 @@ class DbrxConvertedQModel(BaseQModel):
         {
             "norm_attn_norm": {
                 "norm_1": ("norm_1:!",),
-                "attn": ("q_proj:0", "k_proj:0", "v_proj:0", "out_proj:1"),
+                "attn": ("q:0", "k:0", "v:0", "out:"),
                 "norm_2": ("norm_2:!",),
             },
             "ffn:moe": {
@@ -52,8 +52,8 @@ class DbrxConvertedQModel(BaseQModel):
         attention = getattr(getattr(module, "norm_attn_norm", None), "attn", None)
         if getattr(attention, "clip_qkv", None) is None:
             return nodes
-        # `clip_qkv` clamps the q/k/v outputs, so dividing `v_proj`'s rows by a
+        # `clip_qkv` clamps the q/k/v outputs, so dividing `v`'s rows by a
         # scale is not undone by `out_proj`. The norm -> q/k/v fold keeps the
         # projection outputs, and therefore the clamp, exact.
-        v_proj = getattr(attention, "v_proj", None)
-        return [node for node in nodes if node.get("prev_op") is not v_proj]
+        v = getattr(attention, "v", None)
+        return [node for node in nodes if node.get("prev_op") is not v]

@@ -25,14 +25,14 @@ from .configuration import LlavaOnevision15Config, LlavaOnevision15VisionConfig
 class VisionBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.norm1 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.norm2 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.attn = Qwen3VLVisionAttention(config)
         self.mlp = SiglipMLP(config)
 
     def forward(self, x, boundaries, embeddings):
-        x = x + self.attn(self.norm1(x), boundaries, position_embeddings=embeddings)
-        return x + self.mlp(self.norm2(x))
+        x = x + self.attn(self.input_layernorm(x), boundaries, position_embeddings=embeddings)
+        return x + self.mlp(self.post_attention_layernorm(x))
 
 
 class LlavaOnevision15VisionModel(NativePreTrainedModel):
@@ -90,7 +90,7 @@ class LlavaOnevision15Model(NativePreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.language_model.embed_tokens
+        return self.language_model.token_embedding
 
     def get_image_features(self, pixel_values, image_grid_thw, **kwargs):
         output = self.visual(pixel_values, image_grid_thw, **kwargs)
@@ -143,7 +143,7 @@ class LlavaOnevision15ForConditionalGeneration(NativePreTrainedModel, Generation
     config_class = LlavaOnevision15Config
     _supports_sdpa = True
     input_modalities = ("image", "video", "text")
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

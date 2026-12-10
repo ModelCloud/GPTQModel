@@ -51,22 +51,22 @@ class AfmoeAttention(nn.Module):
         self.is_causal = True
         query_width = config.attention_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
         self.q_norm = AfmoeRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = AfmoeRMSNorm(self.head_dim, config.rms_norm_eps)
 
-        self.gate_proj = nn.Linear(config.hidden_size, query_width, bias=False)
+        self.gate = nn.Linear(config.hidden_size, query_width, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         shape = (batch, length, -1, self.head_dim)
-        q = self.q_norm(self.q_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden_states).reshape(shape)).transpose(1, 2)
-        v = self.v_proj(hidden_states).reshape(shape).transpose(1, 2)
+        q = self.q_norm(self.q(hidden_states).reshape(shape)).transpose(1, 2)
+        k = self.k_norm(self.k(hidden_states).reshape(shape)).transpose(1, 2)
+        v = self.v(hidden_states).reshape(shape).transpose(1, 2)
         if isinstance(attention_mask, dict):
             attention_mask = attention_mask[self.layer_type]
         if self.layer_type == "sliding_attention":
@@ -87,7 +87,7 @@ class AfmoeAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(context.reshape(batch, length, -1) * self.gate_proj(hidden_states).sigmoid()), weights
+        return self.out(context.reshape(batch, length, -1) * self.gate(hidden_states).sigmoid()), weights
 
 
 class AfmoeTokenChoiceRouter(nn.Module):
@@ -183,7 +183,7 @@ class AfmoeModel(AfmoePreTrainedModel, mla.DeepseekV3Model):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if self.config.mup_enabled:
             x = x * self.config.hidden_size**0.5
         if use_cache and cache is None:

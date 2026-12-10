@@ -62,13 +62,13 @@ class _StableLmAttention(_PartialRotaryAttention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         if config.get("qk_layernorm", False):
-            self.q_layernorm = _PerHeadNorm(heads, head_dim, config["layer_norm_eps"])
-            self.k_layernorm = _PerHeadNorm(kv_heads, head_dim, config["layer_norm_eps"])
+            self.q_norm = _PerHeadNorm(heads, head_dim, config["layer_norm_eps"])
+            self.k_norm = _PerHeadNorm(kv_heads, head_dim, config["layer_norm_eps"])
         else:
-            self.q_layernorm = self.k_layernorm = nn.Identity()
+            self.q_norm = self.k_norm = nn.Identity()
 
     def position_qk(self, q, k, rotations):
-        return super().position_qk(self.q_layernorm(q), self.k_layernorm(k), rotations)
+        return super().position_qk(self.q_norm(q), self.k_norm(k), rotations)
 
 
 class _StableLmLayer(_Layer):

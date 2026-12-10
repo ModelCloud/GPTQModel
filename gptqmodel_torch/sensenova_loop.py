@@ -65,7 +65,7 @@ class _LoopText(StandaloneQwenHybrid):
             if quant.get("quant_method") != "awq" or not quant.get("lm_head") or self.config["tie_word_embeddings"]:
                 raise ValueError("SenseNova AWQ requires separately exported embedding and LM head tensors")
             width, vocab = self.config["hidden_size"], self.config["vocab"]
-            self.model.embed_tokens = _AWQEmbedding(width, vocab, quant["embedding"])
+            self.model.token_embedding = _AWQEmbedding(width, vocab, quant["embedding"])
             self.lm_head = packed_linear(self.config, width, vocab, packed_group_size(self.config), False)
 
     @property
@@ -108,7 +108,7 @@ class StandaloneSenseNovaLoop(StandaloneQwen35VL):
         } | {"A_log", "dt_bias"}
         if isinstance(decoder.get_input_embeddings(), _AWQEmbedding):
             self.activation_dtype_key = "model.visual.patch_embed.proj.weight"
-            self.keep_in_fp32.add("model.language_model.embed_tokens.scales")
+            self.keep_in_fp32.add("model.language_model.token_embedding.scales")
         return decoder
 
     @property

@@ -30,7 +30,7 @@ _INDEX_TEMPLATE = "\\1"
 def _key_template(pattern: str) -> str:
     r"""Turn a rename pattern into the key template it describes.
 
-    ``layers\.(\d+)\.ln_1\.`` becomes ``layers.\1.ln_1.``: anchors and regex
+    ``layers\.(\d+)\.input_layernorm\.`` becomes ``layers.\1.input_layernorm.``: anchors and regex
     escapes are dropped, and the index capture becomes the ``\\1`` template.
     """
 
@@ -125,13 +125,13 @@ def build_checkpoint_mapping():
         # re-wrapping its own output.
         CheckpointRename(
             source_patterns=r"^model\.language_model\.embed_norm\.",
-            target_patterns=r"model.language_model.embed_tokens.embed_norm.",
+            target_patterns=r"model.language_model.token_embedding.embed_norm.",
         ),
         CheckpointRename(
             source_patterns=r"^embed_norm\.",
-            target_patterns=r"embed_tokens.embed_norm.",
+            target_patterns=r"token_embedding.embed_norm.",
         ),
-        CheckpointRename(source_patterns=r"\.embed\.weight$", target_patterns=r".embed_tokens.weight"),
+        CheckpointRename(source_patterns=r"\.embed\.weight$", target_patterns=r".token_embedding.weight"),
     ]
     mapping += [CheckpointRename(source_patterns=src, target_patterns=dst) for src, dst in _VISION_RENAMES]
     mapping += [CheckpointRename(source_patterns=src, target_patterns=dst) for src, dst in _ATTENTION_RENAMES]
@@ -204,6 +204,6 @@ def dense_expert_conversions(text_config):
         ))
         mapping.append(CheckpointRename(
             source_patterns=rf"\.layers\.{index}\.mlp\.experts\.down_weight$",
-            target_patterns=f".{prefix}down_proj",
+            target_patterns=f".{prefix}down",
         ))
     return mapping

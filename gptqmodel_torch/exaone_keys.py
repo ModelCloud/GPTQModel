@@ -3,22 +3,22 @@
 """Equivalent EXAONE 3 owners in Transformers-native and release safetensors."""
 
 _LAYER_OWNERS = (
-    ("input_layernorm", "ln_1"),
-    ("post_attention_layernorm", "ln_2"),
-    ("self_attn.q_proj", "attn.attention.q_proj"),
-    ("self_attn.k_proj", "attn.attention.k_proj"),
-    ("self_attn.v_proj", "attn.attention.v_proj"),
-    ("self_attn.o_proj", "attn.attention.out_proj"),
-    ("mlp.gate_proj", "mlp.c_fc_0"),
-    ("mlp.up_proj", "mlp.c_fc_1"),
-    ("mlp.down_proj", "mlp.c_proj"),
+    ("input_layernorm", "input_layernorm"),
+    ("post_attention_layernorm", "post_attention_layernorm"),
+    ("self_attn.q", "attn.attention.q"),
+    ("self_attn.k", "attn.attention.k"),
+    ("self_attn.v", "attn.attention.v"),
+    ("self_attn.out", "attn.attention.out"),
+    ("mlp.gate", "mlp.c_fc_0"),
+    ("mlp.up", "mlp.c_fc_1"),
+    ("mlp.down", "mlp.c_proj"),
 )
 
 
 def checkpoint_key_mapping(native_to_release, *, bare=False):
     """Match whole tensor owners and preserve their weight/bias suffixes."""
     native_root, original_root = ("", "") if bare else ("model.", "transformer.")
-    owners = [("embed_tokens", "wte"), ("norm", "ln_f")]
+    owners = [("token_embedding", "token_embedding"), ("norm", "final_layernorm")]
     owners.extend(("layers.#." + native, "h.#." + released) for native, released in _LAYER_OWNERS)
     rules = {}
     for native, released in owners:

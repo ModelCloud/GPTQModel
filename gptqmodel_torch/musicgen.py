@@ -68,7 +68,7 @@ def _allow_empty_rows(allowed, available=True):
 
 
 class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=StandaloneConfigBoundary):
-    activation_dtype_key = "model.decoder.embed_tokens.0.weight"
+    activation_dtype_key = "model.decoder.token_embedding.0.weight"
     calibration_embedding_key = activation_dtype_key
     keep_in_fp32 = frozenset({_POSITION_KEY})
 
@@ -99,7 +99,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
         cross_linear = partial(packed_linear, layer_config, group_size=group)
         self.model = nn.Module()
         decoder = self.model.decoder = nn.Module()
-        decoder.embed_tokens = nn.ModuleList(nn.Embedding(vocab + 1, width) for _ in range(options.codebooks))
+        decoder.token_embedding = nn.ModuleList(nn.Embedding(vocab + 1, width) for _ in range(options.codebooks))
         if position_shape is not None:
             if position_shape != (options.max_position_embeddings, width):
                 raise ValueError("MusicGen position table does not match the decoder geometry")
@@ -131,11 +131,11 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
 
     @property
     def device(self):
-        return self.model.decoder.embed_tokens[0].weight.device
+        return self.model.decoder.token_embedding[0].weight.device
 
     @property
     def dtype(self):
-        return self.model.decoder.embed_tokens[0].weight.dtype
+        return self.model.decoder.token_embedding[0].weight.dtype
 
     def load_generation_settings(self, directory):
         sidecar = checkpoint_config(directory, "generation_config.json", optional=True) or {}
@@ -186,7 +186,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
         books = self.codebook_config.codebooks
         if inputs_embeds is None:
             codes = input_ids.reshape(-1, books, input_ids.size(-1))
-            inputs_embeds = sum(embedding(codes[:, i]) for i, embedding in enumerate(decoder.embed_tokens))
+            inputs_embeds = sum(embedding(codes[:, i]) for i, embedding in enumerate(decoder.token_embedding))
         hidden = inputs_embeds
         if attention_mask is not None and attention_mask.size(0) != hidden.size(0):
             attention_mask = attention_mask.reshape(hidden.size(0), books, -1)[:, 0]

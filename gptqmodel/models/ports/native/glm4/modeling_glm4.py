@@ -35,12 +35,12 @@ class Glm4MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.gate_up_proj = nn.Linear(config.hidden_size, config.intermediate_size * 2, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
         self.activation_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states):
         gate, up = self.gate_up_proj(hidden_states).chunk(2, dim=-1)
-        return self.down_proj(self.activation_fn(gate) * up)
+        return self.down(self.activation_fn(gate) * up)
 
 
 class Glm4Attention(GlmAttention):
@@ -101,7 +101,7 @@ class Glm4Model(DenseDecoderForward, Glm4PreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(Glm4DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Glm4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Glm4RotaryEmbedding(config)
@@ -110,7 +110,7 @@ class Glm4Model(DenseDecoderForward, Glm4PreTrainedModel):
 
 
 class Glm4ForCausalLM(IndexedCausalLMForward, Glm4PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

@@ -131,27 +131,27 @@ class Gemma4TextConfig(GroupedConfigMixin, ModelingConfig):
     config_groups = {"ple": GemmaPleConfig}
     model_type = "gemma4_text"
     base_model_tp_plan = {
-        "layers.*.self_attn.q_proj": "colwise",
-        "layers.*.self_attn.k_proj": "colwise",
-        "layers.*.self_attn.v_proj": "colwise",
+        "layers.*.self_attn.q": "colwise",
+        "layers.*.self_attn.k": "colwise",
+        "layers.*.self_attn.v": "colwise",
         "layers.*.self_attn.q_norm": "replicated_with_grad_allreduce",
         "layers.*.self_attn.k_norm": "replicated_with_grad_allreduce",
-        "layers.*.self_attn.o_proj": "rowwise",
-        "layers.*.mlp.gate_proj": "colwise",
-        "layers.*.mlp.up_proj": "colwise",
-        "layers.*.mlp.down_proj": "rowwise",
+        "layers.*.self_attn.out": "rowwise",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
     }
     base_model_ep_plan = {
         # EP plan for google/gemma-4-26B-A4B-it: do not tp in attention (num_global_key_value_heads=2 too small to partition)
-        "layers.*.mlp.gate_proj": "colwise",
-        "layers.*.mlp.up_proj": "colwise",
-        "layers.*.mlp.down_proj": "rowwise",
+        "layers.*.mlp.gate": "colwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
         "layers.*.experts.gate_up_proj": "grouped_gemm",
-        "layers.*.experts.down_proj": "grouped_gemm",
+        "layers.*.experts.down": "grouped_gemm",
         "layers.*.experts": "ep_dispatch_experts",
     }
     base_model_pp_plan = {
-        "embed_tokens": (["input_ids"], ["inputs_embeds"]),
+        "token_embedding": (["input_ids"], ["inputs_embeds"]),
         "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
         "norm": (["hidden_states"], ["hidden_states"]),
     }
@@ -294,15 +294,15 @@ class Gemma4VisionConfig(GroupedConfigMixin, ModelingConfig):
     config_groups = {"patches": VisionPatchConfig}
     model_type = "gemma4_vision"
     base_model_tp_plan = {
-        "encoder.layers.*.self_attn.q_proj.linear": "colwise",
-        "encoder.layers.*.self_attn.k_proj.linear": "colwise",
-        "encoder.layers.*.self_attn.v_proj.linear": "colwise",
+        "encoder.layers.*.self_attn.q.linear": "colwise",
+        "encoder.layers.*.self_attn.k.linear": "colwise",
+        "encoder.layers.*.self_attn.v.linear": "colwise",
         "encoder.layers.*.self_attn.q_norm": "replicated_with_grad_allreduce",
         "encoder.layers.*.self_attn.k_norm": "replicated_with_grad_allreduce",
-        "encoder.layers.*.self_attn.o_proj.linear": "rowwise",
-        "encoder.layers.*.mlp.gate_proj.linear": "colwise",
-        "encoder.layers.*.mlp.up_proj.linear": "colwise",
-        "encoder.layers.*.mlp.down_proj.linear": "rowwise",
+        "encoder.layers.*.self_attn.out.linear": "rowwise",
+        "encoder.layers.*.mlp.gate.linear": "colwise",
+        "encoder.layers.*.mlp.up.linear": "colwise",
+        "encoder.layers.*.mlp.down.linear": "rowwise",
     }
 
     default_theta = 100.0

@@ -28,14 +28,14 @@ class _AfmoeAttention(_Attention):
         eps = config["rms_norm_eps"]
         self.q_norm = _RMSNorm(head_dim, eps)
         self.k_norm = _RMSNorm(head_dim, eps)
-        self.gate_proj = packed_linear(config, config["hidden_size"], heads * head_dim, group, False)
+        self.gate = packed_linear(config, config["hidden_size"], heads * head_dim, group, False)
 
     def position_qk(self, q, k, rotations):
         return super().position_qk(q, k, rotations if self.rotates else None)
 
     def attention_context(self, x, q, k, v, mask):
         attended = super().attention_context(x, q, k, v, mask)
-        gate = self.gate_proj(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+        gate = self.gate(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         return attended * gate.sigmoid()
 
 

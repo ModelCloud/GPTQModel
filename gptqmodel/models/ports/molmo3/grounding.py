@@ -84,11 +84,11 @@ class SpatialKeys(nn.Module):
         output_width = config.point_query_dims[1] + config.point_query_dims[2] * config.subpatch_location_size**2
         self.pooled_patch_gate_up_proj = nn.Linear(config.text_config.hidden_size, 4 * patch_width, bias=False)
         self.subpatch_gate_up_proj = nn.Linear(patch_width, 4 * patch_width, bias=False)
-        self.down_proj = nn.Linear(2 * patch_width, output_width)
+        self.down = nn.Linear(2 * patch_width, output_width)
 
     def forward(self, pooled, subpatches):
         up, gate = (self.pooled_patch_gate_up_proj(pooled) + self.subpatch_gate_up_proj(subpatches)).chunk(2, -1)
-        return self.down_proj(up * F.silu(gate))
+        return self.down(up * F.silu(gate))
 
 
 @dataclass

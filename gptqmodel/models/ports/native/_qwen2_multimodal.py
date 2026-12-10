@@ -50,7 +50,7 @@ class MultimodalAttention(Qwen2Attention):
         batch, length = hidden_states.shape[:2]
         shape = (batch, length, -1, self.head_dim)
         q, k, v = [
-            proj(hidden_states).reshape(shape).transpose(1, 2) for proj in (self.q_proj, self.k_proj, self.v_proj)
+            proj(hidden_states).reshape(shape).transpose(1, 2) for proj in (self.q, self.k, self.v)
         ]
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
@@ -67,7 +67,7 @@ class MultimodalAttention(Qwen2Attention):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.o_proj(result.reshape(batch, length, -1)), weights
+        return self.out(result.reshape(batch, length, -1)), weights
 
 
 class MultimodalDecoderLayer(Qwen2DecoderLayer):
@@ -90,7 +90,7 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(self.layer_class(config, layer) for layer in range(config.layers_hidden))
         self.has_sliding_layers = any(layer.self_attn.layer_type == "sliding_attention" for layer in self.layers)
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
@@ -113,7 +113,7 @@ class MultimodalTextModel(Qwen2PreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds.")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -162,10 +162,10 @@ class CompositeModel(Qwen2PreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.language_model.embed_tokens
+        return self.language_model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.language_model.embed_tokens = value
+        self.language_model.token_embedding = value
 
     @staticmethod
     def get_vision_position_ids(
@@ -346,7 +346,7 @@ class CompositeModel(Qwen2PreTrainedModel):
 class ConditionalGeneration(Qwen2PreTrainedModel, GenerationMixin):
     output_class = MultimodalCausalLMOutputWithPast
     input_modalities = ("image", "video", "text")
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _can_record_outputs = None
 
     @staticmethod

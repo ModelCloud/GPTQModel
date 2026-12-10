@@ -14,9 +14,9 @@ class DiffLlamaQModel(BaseQModel):
     pre_lm_head_norm_module = "model.norm"
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!",),
-        "self_attn:!": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+        "self_attn:!": ("q:0", "k:0", "v:0", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!",),
-        "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+        "mlp": ("gate:0", "up:0", "down:1"),
     }]
 
     def awq_fold_declarations(self, layer):
@@ -31,9 +31,9 @@ class BitNetQModel(DiffLlamaQModel):
     )
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!",),
-        "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "attn_sub_norm:!", "o_proj:1"),
+        "self_attn": ("q:0", "k:0", "v:0", "attn_sub_norm:!", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!",),
-        "mlp": ("gate_proj:0", "up_proj:0", "ffn_sub_norm:!", "down_proj:1"),
+        "mlp": ("gate:0", "up:0", "ffn_sub_norm:!", "down:1"),
     }]
 
     @torch.no_grad()

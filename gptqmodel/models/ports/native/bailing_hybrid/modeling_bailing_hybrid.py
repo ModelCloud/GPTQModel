@@ -88,9 +88,9 @@ class BailingHybridDeltaAttention(nn.Module):
         self.head_dim = config.linear_head_dim
         width = self.num_heads * self.head_dim
         self.conv_kernel_size = config.short_conv_kernel_size
-        self.q_proj = nn.Linear(config.hidden_size, width, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, width, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, width, bias=False)
+        self.q = nn.Linear(config.hidden_size, width, bias=False)
+        self.k = nn.Linear(config.hidden_size, width, bias=False)
+        self.v = nn.Linear(config.hidden_size, width, bias=False)
         self.conv1d = nn.Conv1d(
             3 * width,
             3 * width,
@@ -102,12 +102,12 @@ class BailingHybridDeltaAttention(nn.Module):
         self.forget_gate = BailingHybridForgetGate(config)
         self.b_proj = nn.Linear(config.hidden_size, self.num_heads, bias=False)
         self.o_norm = BailingHybridRMSNormGated(self.head_dim, config.rms_norm_eps)
-        self.o_proj = nn.Linear(width, config.hidden_size, bias=False)
+        self.out = nn.Linear(width, config.hidden_size, bias=False)
         self.g_proj = nn.Linear(config.hidden_size, width, bias=False)
 
     def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
         x = apply_mask_to_padding_states(hidden_states, attention_mask)
-        qkv = torch.cat((self.q_proj(x), self.k_proj(x), self.v_proj(x)), -1).transpose(1, 2)
+        qkv = torch.cat((self.q(x), self.k(x), self.v(x)), -1).transpose(1, 2)
         batch, length = x.shape[:2]
         state = None
         if cache is not None:
@@ -137,19 +137,19 @@ class BailingHybridDeltaAttention(nn.Module):
         if cache is not None:
             cache.update_recurrent_state(state, self.layer_idx)
         y = y.to(x.dtype)
-        return self.o_proj(self.o_norm(y, self.g_proj(x).reshape_as(y)).flatten(-2))
+        return self.out(self.o_norm(y, self.g_proj(x).reshape_as(y)).flatten(-2))
 
 
 class BailingHybridMLP(mla.DeepseekV3MLP):
     limit = None
 
     def forward(self, x):
-        gate = self.act_fn(self.gate_proj(x))
-        up = self.up_proj(x)
+        gate = self.act_fn(self.gate(x))
+        up = self.up(x)
         if self.limit:
             gate = gate.clamp(max=self.limit)
             up = up.clamp(-self.limit, self.limit)
-        return self.down_proj(gate * up)
+        return self.down(gate * up)
 
 
 class BailingHybridExperts(mla.DeepseekV3Experts):
@@ -163,7 +163,7 @@ class BailingHybridExperts(mla.DeepseekV3Experts):
             slots, tokens = torch.where(top_k_index.T == i)
             gate, up = F.linear(hidden_states[tokens], self.gate_up_proj[i]).chunk(2, -1)
             activated = self.act_fn(gate).clamp(max=self.limit) * up.clamp(-self.limit, self.limit)
-            weighted = F.linear(activated, self.down_proj[i]) * top_k_weights[tokens, slots, None]
+            weighted = F.linear(activated, self.down[i]) * top_k_weights[tokens, slots, None]
             output.index_add_(0, tokens, weighted.to(output.dtype))
         return output
 

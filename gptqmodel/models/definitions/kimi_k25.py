@@ -44,17 +44,17 @@ class KimiK25QModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "q_a_layernorm:!", "kv_a_layernorm:!",
-                "q_proj:0:q", "q_a_proj:0:q:in=h", "kv_a_proj_with_mqa:0:k:v:in=h",
-                "q_b_proj:1:q:in=q_a", "kv_b_proj:1:k:v:in=kv_a", "o_proj:2:o",
+                "q:0:q", "q_a_proj:0:q:in=h", "kv_a_proj_with_mqa:0:k:v:in=h",
+                "q_b_proj:1:q:in=q_a", "kv_b_proj:1:k:v:in=kv_a", "out:2:o",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
-                "shared_experts": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "shared_experts": ("gate:0:in=x", "up:0:in=x", "down:1"),
             },
         },
     ]

@@ -38,17 +38,17 @@ def dory_layer_visits(leading, recurrent, layers, loops, separate):
 
 
 def dory_release_names(layers):
-    names = {"model.embed_tokens.weight": "backbone.embeddings.weight"}
+    names = {"model.token_embedding.weight": "backbone.embeddings.weight"}
     for index in range(layers):
         block = f"model.layers.{index}."
         attention, ffn = f"backbone.layers.{2 * index}.", f"backbone.layers.{2 * index + 1}."
         names[block + "lambda_1"], names[block + "lambda_2"] = attention + "attn_alpha", ffn + "mlp_alpha"
         for prefix, path, projections, scales in (
-            ("self_attn.", attention, ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj"), ("s_gate", "sqk")),
-            ("mlp.", ffn, ("gate_proj", "up_proj", "down_proj"), ("suv_gate", "suv_up")),
+            ("self_attn.", attention, ("q", "k", "v", "out", "gate"), ("s_gate", "sqk")),
+            ("mlp.", ffn, ("gate", "up", "down"), ("suv_gate", "suv_up")),
         ):
             for projection in projections:
-                source = "g_proj" if prefix == "self_attn." and projection == "gate_proj" else projection
+                source = "g_proj" if prefix == "self_attn." and projection == "gate" else projection
                 for suffix in (".weight", ".bias"):
                     names[block + prefix + projection + suffix] = path + "mixer." + source + suffix
             for scale in scales:
@@ -83,7 +83,7 @@ class _DoryAttention(_Attention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         width, query_width = config["hidden_size"], heads * head_dim
-        self.gate_proj = packed_linear(config, width, query_width, group, False)
+        self.gate = packed_linear(config, width, query_width, group, False)
         self.sqk = nn.Parameter(torch.empty(query_width))
         self.s_gate = nn.Parameter(torch.empty(query_width))
         self.initial = config["initializer_range"]
@@ -110,8 +110,8 @@ class _DoryAttention(_Attention):
             context = bounded_math_attention(q, k, v, mask, self.scale).transpose(1, 2)
         else:
             context, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=True)
-        gate = dory_gate(self.gate_proj(x), self.s_gate, self.initial, x.size(-1))
-        return self.o_proj(self.norm(context.reshape_as(gate) * gate))
+        gate = dory_gate(self.gate(x), self.s_gate, self.initial, x.size(-1))
+        return self.out(self.norm(context.reshape_as(gate) * gate))
 
 
 class _DoryMLP(nn.Module):
@@ -119,9 +119,9 @@ class _DoryMLP(nn.Module):
         super().__init__()
         width, expand = config["hidden_size"], config["intermediate_size"]
         bias = config["mlp_bias"]
-        self.gate_proj = packed_linear(config, width, expand, group, bias)
-        self.up_proj = packed_linear(config, width, expand, group, bias)
-        self.down_proj = packed_linear(config, expand, width, group, bias)
+        self.gate = packed_linear(config, width, expand, group, bias)
+        self.up = packed_linear(config, width, expand, group, bias)
+        self.down = packed_linear(config, expand, width, group, bias)
         self.suv_gate = nn.Parameter(torch.empty(expand))
         self.suv_up = nn.Parameter(torch.empty(expand))
         self.scale = width**0.5
@@ -129,8 +129,8 @@ class _DoryMLP(nn.Module):
         self.norm = _FixedDoryL2Norm()
 
     def forward(self, x):
-        features = dory_ffn_input(self.gate_proj(x), self.up_proj(x), self.suv_gate, self.suv_up, self.activation, self.scale)
-        return self.down_proj(self.norm(features))
+        features = dory_ffn_input(self.gate(x), self.up(x), self.suv_gate, self.suv_up, self.activation, self.scale)
+        return self.down(self.norm(features))
 
 
 class _DoryLayer(nn.Module):
@@ -226,7 +226,7 @@ class StandaloneDory(_StandaloneDecoder):
             if name in aliases:
                 return aliases[name]
             if name.startswith("backbone.layers."):
-                return ("model.layers." + name.removeprefix("backbone.layers.")).replace(".self_attn.g_proj.", ".self_attn.gate_proj.")
+                return ("model.layers." + name.removeprefix("backbone.layers.")).replace(".self_attn.g_proj.", ".self_attn.gate.")
             return name
 
         return rename_checkpoint_keys(index, canonical, "Dory")

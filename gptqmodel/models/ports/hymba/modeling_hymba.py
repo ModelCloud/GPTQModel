@@ -361,14 +361,14 @@ class HymbaMLP(nn.Module):
         self.act_fn_name = config.mlp_hidden_act
         self.act_fn = ACT2FN[self.act_fn_name]
         if self.act_fn_name == "silu":
-            self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+            self.gate = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
 
     def forward(self, x):
         if self.act_fn_name == "silu":
-            return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
-        return self.down_proj(self.act_fn(self.up_proj(x)))
+            return self.down(self.act_fn(self.gate(x)) * self.up(x))
+        return self.down(self.act_fn(self.up(x)))
 
 
 class HymbaSparseMoeBlock(nn.Module):
@@ -451,7 +451,7 @@ class HymbaPreTrainedModel(TypedPreTrainedModel):
 class HymbaModel(HymbaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([HymbaDecoderLayer(config, i, source != i)
                                      for i, source in enumerate(config.kv_sources)])
         self.final_layernorm = HymbaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -497,7 +497,7 @@ class HymbaModel(HymbaPreTrainedModel):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
         if cache is not None and not use_cache:
             raise ValueError("Hymba past_key_values requires use_cache=True")
-        embeds = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        embeds = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if not embeds.shape[1]:
             raise ValueError("Hymba requires at least one input token")
         if use_cache and cache is None:
@@ -584,7 +584,7 @@ class HymbaModel(HymbaPreTrainedModel):
 
 
 class HymbaForCausalLM(HymbaPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -593,10 +593,10 @@ class HymbaForCausalLM(HymbaPreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

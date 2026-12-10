@@ -58,13 +58,13 @@ class _HorizonAttention(BoundedMathAttention, _Attention):
             self.q_norm = _GroupedRMSNorm(heads * head_dim, eps, groups=heads)
             self.k_norm = _GroupedRMSNorm(kv_heads * head_dim, eps, groups=kv_heads)
         if self.gate_func is not None:
-            self.gate_proj = packed_linear(config, config["hidden_size"], heads * head_dim, group, False)
+            self.gate = packed_linear(config, config["hidden_size"], heads * head_dim, group, False)
 
     def values(self, hidden):
-        return self.v_proj(hidden)
+        return self.v(hidden)
 
     def project_qkv(self, x):
-        query, key = self.q_proj(x), self.k_proj(x)
+        query, key = self.q(x), self.k(x)
         if self.query_key_norm:
             query, key = self.q_norm(query), self.k_norm(key)
         return query, key, self.values(x)
@@ -87,7 +87,7 @@ class _HorizonAttention(BoundedMathAttention, _Attention):
         context = super().attention_context(x, q, k, v, mask)
         if self.gate_func is None:
             return context
-        gate = self.gate_proj(x).reshape(*x.shape[:2], -1, self.head_dim).transpose(1, 2)
+        gate = self.gate(x).reshape(*x.shape[:2], -1, self.head_dim).transpose(1, 2)
         if self.gate_func == "silu":
             return context * F.silu(gate)
         return context * F.softplus(gate, beta=math.log(2))

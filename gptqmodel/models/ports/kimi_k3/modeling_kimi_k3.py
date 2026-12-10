@@ -441,10 +441,10 @@ class MoonViTEncoderLayer(nn.Module):
 
         if norm_type == "layernorm":
             self.norm0 = nn.LayerNorm(hidden_dim)
-            self.norm1 = nn.LayerNorm(hidden_dim)
+            self.input_layernorm = nn.LayerNorm(hidden_dim)
         elif norm_type == "rmsnorm":
             self.norm0 = nn.RMSNorm(hidden_dim)
-            self.norm1 = nn.RMSNorm(hidden_dim)
+            self.input_layernorm = nn.RMSNorm(hidden_dim)
         else:
             raise NotImplementedError(f"Not support norm_type: {norm_type}")
 
@@ -510,7 +510,7 @@ class MoonViTEncoderLayer(nn.Module):
         hidden_states = residual + hidden_states
 
         residual = hidden_states
-        hidden_states = self.norm1(hidden_states)
+        hidden_states = self.input_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         hidden_states = residual + hidden_states
 
@@ -804,7 +804,7 @@ class ProjectorConfig:
 
 # ref https://github.com/huggingface/transformers/blob/78b2929c0554b79e0489b451ce4ece14d265ead2/src/transformers/models/llava/modeling_llava.py#L240
 class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.embed_tokens.weight"}
+    _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.token_embedding.weight"}
 
     @classmethod
     def _supports_default_dynamic_cache(cls) -> bool:

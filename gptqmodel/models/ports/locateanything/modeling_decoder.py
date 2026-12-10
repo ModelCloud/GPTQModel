@@ -56,7 +56,7 @@ def _embed(model: nn.Module, input_ids, inputs_embeds, visual_features, image_to
     if input_ids is None and inputs_embeds is None:
         raise ValueError("You must specify input_ids or inputs_embeds")
     if inputs_embeds is None:
-        inputs_embeds = model.embed_tokens(input_ids)
+        inputs_embeds = model.token_embedding(input_ids)
     return inject_visual_features(inputs_embeds, input_ids, visual_features, image_token_index)
 
 

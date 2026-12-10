@@ -51,14 +51,14 @@ class ChatGLMPreTrainedModel(TypedPreTrainedModel):
 class Embedding(nn.Module):
     def __init__(self, config, device=None):
         super().__init__()
-        self.word_embeddings = nn.Embedding(
+        self.token_embedding = nn.Embedding(
             config.vocab, config.hidden_size, device=device, dtype=config.dtype
         )
         self.batch_first = config.rope_ratio is not None
         self.fp32_residual_connection = config.fp32_residual_connection
 
     def forward(self, input_ids):
-        hidden = self.word_embeddings(input_ids)
+        hidden = self.token_embedding(input_ids)
         if not self.batch_first:
             hidden = hidden.transpose(0, 1).contiguous()
         return hidden.float() if self.fp32_residual_connection else hidden
@@ -94,10 +94,10 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embedding.word_embeddings
+        return self.embedding.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embedding.word_embeddings = value
+        self.embedding.token_embedding = value
 
     def _prefix_cache(self, batch_size, device, dtype, cache=None):
         """Prefix-tuning keys/values as an ordinary cache holding ``pre_seq_len`` positions."""
@@ -177,7 +177,7 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
 
 
 class ChatGLMForConditionalGeneration(ChatGLMPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"transformer.output_layer.weight": "transformer.embedding.word_embeddings.weight"}
+    _tied_weights_keys = {"transformer.output_layer.weight": "transformer.embedding.token_embedding.weight"}
 
     def __init__(self, config, empty_init=False, device=None):
         super().__init__(config)
@@ -217,7 +217,7 @@ class ChatGLMForConditionalGeneration(ChatGLMPreTrainedModel, GenerationMixin):
             logits_to_keep = 1
         # Without final normalization the encoder still owns an FP32 residual
         # stream. The language head consumes the embedding/model compute dtype.
-        hidden = hidden.to(self.transformer.embedding.word_embeddings.weight.dtype)
+        hidden = hidden.to(self.transformer.embedding.token_embedding.weight.dtype)
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.transformer.output_layer(hidden[:, indices]).contiguous()
         loss = None

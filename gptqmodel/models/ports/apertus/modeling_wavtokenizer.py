@@ -93,8 +93,8 @@ class WavTokenizerVectorQuantization(nn.Module):
 
     def encode(self, hidden_states):
         hidden_states = hidden_states.permute(0, 2, 1)
-        embed_in = self.codebook.encode(hidden_states)
-        return embed_in
+        token_embedding = self.codebook.encode(hidden_states)
+        return token_embedding
 
     def decode(self, embed_ind):
         quantize = self.codebook.decode(embed_ind)

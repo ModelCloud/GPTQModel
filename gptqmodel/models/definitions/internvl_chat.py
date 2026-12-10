@@ -61,13 +61,13 @@ class InternVLChatQModel(BaseQModel):
             "self_attn": (
                 "q_norm:!",
                 "k_norm:!",
-                "q_proj:0",
-                "k_proj:0",
-                "v_proj:0",
-                "o_proj:1",
+                "q:0",
+                "k:0",
+                "v:0",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 
@@ -89,12 +89,12 @@ class InternVLChatQModel(BaseQModel):
                 "feed_forward": ("w1:0", "w3:0", "w2:1"),
             }
         elif architecture == "Phi3ForCausalLM":
-            blocks["self_attn"] = ("qkv_proj:0", "o_proj:1")
+            blocks["self_attn"] = ("qkv:0", "out:1")
         elif architecture == "Qwen3MoeForCausalLM" and "mlp:moe:?" not in blocks:
             blocks.pop("mlp", None)
             blocks["mlp:moe:?"] = {
                 "gate": ("gate:!",),
-                "experts": {"#": ("gate_proj:0", "up_proj:0", "down_proj:1")},
+                "experts": {"#": ("gate:0", "up:0", "down:1")},
             }
         return tree
 

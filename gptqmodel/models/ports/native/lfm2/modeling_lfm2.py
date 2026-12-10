@@ -96,16 +96,16 @@ class Lfm2Attention(nn.Module):
         )
         self.modern = c.model_type in ("lfm3", "laguna")
         bias = c.attention_bias
-        self.q_proj = nn.Linear(h, q, bias=bias)
-        self.k_proj = nn.Linear(h, kv, bias=bias)
-        self.v_proj = nn.Linear(h, kv, bias=bias)
+        self.q = nn.Linear(h, q, bias=bias)
+        self.k = nn.Linear(h, kv, bias=bias)
+        self.v = nn.Linear(h, kv, bias=bias)
         output = nn.Linear(q, h, bias=bias)
         q_norm = Lfm2RMSNorm(self.head_dim, eps=c.norm_eps)
         k_norm = Lfm2RMSNorm(self.head_dim, eps=c.norm_eps)
         if self.modern:
-            self.o_proj, self.q_norm, self.k_norm = output, q_norm, k_norm
+            self.out, self.q_norm, self.k_norm = output, q_norm, k_norm
         else:
-            self.out_proj, self.q_layernorm, self.k_layernorm = output, q_norm, k_norm
+            self.out, self.q_norm, self.k_norm = output, q_norm, k_norm
         self.g_proj = None
         if c.attention_gate_mode is not None:
             self.element_gate = c.attention_gate_mode == "per-element"
@@ -117,9 +117,9 @@ class Lfm2Attention(nn.Module):
         def project(linear):
             return linear(x).view(*x.shape[:2], -1, self.head_dim).transpose(1, 2)
 
-        q_norm, k_norm = (self.q_norm, self.k_norm) if self.modern else (self.q_layernorm, self.k_layernorm)
-        q = q_norm(project(self.q_proj))
-        k = k_norm(project(self.k_proj))
+        q_norm, k_norm = (self.q_norm, self.k_norm) if self.modern else (self.q_norm, self.k_norm)
+        q = q_norm(project(self.q))
+        k = k_norm(project(self.k))
         if position_embeddings is None:
             positions = kwargs.get("position_ids")
             if positions is None:
@@ -130,7 +130,7 @@ class Lfm2Attention(nn.Module):
         qr, kr = apply_rotary_pos_emb(q[..., :rotary_width], k[..., :rotary_width], *position_embeddings)
         q = torch.cat((qr, q[..., rotary_width:]), dim=-1) if rotary_width < q.size(-1) else qr
         k = torch.cat((kr, k[..., rotary_width:]), dim=-1) if rotary_width < k.size(-1) else kr
-        v = project(self.v_proj)
+        v = project(self.v)
         q, k = q.to(v.dtype), k.to(v.dtype)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
@@ -150,7 +150,7 @@ class Lfm2Attention(nn.Module):
             gate = self.g_proj(x)
             gate = F.softplus(gate) if self.config.model_type == "laguna" else gate.sigmoid()
             y = y * (gate.view_as(y) if self.element_gate else gate.unsqueeze(-1))
-        output = self.o_proj if self.modern else self.out_proj
+        output = self.out if self.modern else self.out
         return output(y.reshape(*x.shape[:2], -1)), attn
 
 
@@ -263,7 +263,7 @@ class Lfm2Model(Lfm2PreTrainedModel):
     def __init__(self, config):
         normalize_liquid_decoder_config(config)
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = self.rotary_class(config)
         setattr(
@@ -289,7 +289,7 @@ class Lfm2Model(Lfm2PreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if cache is None and use_cache:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -319,7 +319,7 @@ class Lfm2Model(Lfm2PreTrainedModel):
 
 class Lfm2ForCausalLM(Lfm2PreTrainedModel, GenerationMixin):
     model_class = Lfm2Model
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)

@@ -13,10 +13,10 @@ class BambaQModel(BaseQModel):
     pre_lm_head_norm_module = "model.final_layernorm"
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!",),
-        "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+        "self_attn": ("q:0", "k:0", "v:0", "out:1"),
         "mamba:!": ("in_proj:0:nosrc", "out_proj:1:nosrc", "conv1d:!", "norm:!"),
         "pre_ff_layernorm": ("pre_ff_layernorm:!",),
-        "feed_forward": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+        "feed_forward": ("gate:0", "up:0", "down:1"),
     }]
 
     def awq_fold_declarations(self, layer):

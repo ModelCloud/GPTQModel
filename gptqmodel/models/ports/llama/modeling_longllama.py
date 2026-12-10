@@ -92,13 +92,13 @@ def rotate_as_if_first(x, rotary_emb):
 class LongLlamaMLP(nn.Module):
     def __init__(self, hidden_size: int, intermediate_size: int, hidden_act: str):
         super().__init__()
-        self.gate_proj = nn.Linear(hidden_size, intermediate_size, bias=False)
-        self.down_proj = nn.Linear(intermediate_size, hidden_size, bias=False)
-        self.up_proj = nn.Linear(hidden_size, intermediate_size, bias=False)
+        self.gate = nn.Linear(hidden_size, intermediate_size, bias=False)
+        self.down = nn.Linear(intermediate_size, hidden_size, bias=False)
+        self.up = nn.Linear(hidden_size, intermediate_size, bias=False)
         self.act_fn = ACT2FN[hidden_act]
 
     def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
 class LongLlamaAttention(nn.Module):
@@ -114,10 +114,10 @@ class LongLlamaAttention(nn.Module):
             raise ValueError(
                 f"hidden_size must be divisible by num_heads (got `hidden_size`: {self.hidden_size} and `num_heads`: {self.num_heads})."
             )
-        self.q_proj = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=False)
+        self.q = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=False)
         self.rotary_emb = LongLlamaRotaryEmbedding(self.head_dim, max_position_embeddings=self.max_position_embeddings)
         self.mem_config = mem_config
 
@@ -155,9 +155,9 @@ class LongLlamaAttention(nn.Module):
                 dtype=hidden_states.dtype,
             )
         bsz, q_len, _ = hidden_states.size()
-        query_states = self.q_proj(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
-        key_states = self.k_proj(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
-        value_states = self.v_proj(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
+        query_states = self.q(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
+        key_states = self.k(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
+        value_states = self.v(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
         position_ids = position_ids[:, None, :, None]
         if position_ids.shape != (key_states.shape[0], 1, key_states.shape[-2], 1):
             raise ValueError("position_ids should match batch and seq_len of the input")
@@ -314,7 +314,7 @@ class LongLlamaAttention(nn.Module):
             )
         attn_output = attn_output.transpose(1, 2)
         attn_output = attn_output.reshape(bsz, q_len, self.hidden_size)
-        attn_output = self.o_proj(attn_output)
+        attn_output = self.out(attn_output)
         if self.config.torch_attention:
             attn_weights = None
         if mem_no_local_cache:
@@ -585,7 +585,7 @@ class LongLlamaModel(LongLlamaPreTrainedModel):
         )
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         for mem_layer_id in self.mem_layers:
             if mem_layer_id < 0 or mem_layer_id >= config.layers_hidden:
                 raise ValueError(
@@ -602,10 +602,10 @@ class LongLlamaModel(LongLlamaPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embed_tokens
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embed_tokens = value
+        self.token_embedding = value
 
     @merge_with_config_defaults
     @capture_outputs
@@ -627,7 +627,7 @@ class LongLlamaModel(LongLlamaPreTrainedModel):
         if cache is not None and not isinstance(cache, LongLlamaCache):
             raise ValueError("LongLLaMA requires its own six-tensor memory/local cache")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         batch_size, seq_length = inputs_embeds.shape[:2]
         past_length = cache.get_local_length() if cache is not None else 0
         if position_ids is None:
@@ -761,7 +761,7 @@ def _handle_long_input(
 
 
 class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     @classmethod
     def _supports_default_dynamic_cache(cls):
@@ -775,10 +775,10 @@ class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

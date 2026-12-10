@@ -87,15 +87,15 @@ class SiglipEncoderLayer(GradientCheckpointingLayer):
 
     def __init__(self, config):
         super().__init__()
-        self.layer_norm1 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = self.attention_type(config)
-        self.layer_norm2 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = self.mlp_type(config)
 
     def forward(self, hidden_states, attention_mask, **kwargs):
-        update, _ = self.self_attn(self.layer_norm1(hidden_states), attention_mask, **kwargs)
+        update, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask, **kwargs)
         hidden_states = hidden_states + update
-        return hidden_states + self.mlp(self.layer_norm2(hidden_states))
+        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
 class SiglipEncoder(CLIPEncoder):
@@ -174,7 +174,7 @@ class SiglipTextModel(SiglipPreTrainedModel):
         super().__init__(config)
         self.embeddings = self.embeddings_type(config)
         self.encoder = self.encoder_type(config)
-        self.final_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.head = nn.Linear(config.hidden_size, config.projection_size)
         self.post_init()
 
@@ -184,7 +184,7 @@ class SiglipTextModel(SiglipPreTrainedModel):
             raise ValueError("SigLIP text encoding requires input_ids.")
         embedded = self.embeddings(input_ids.reshape(-1, input_ids.shape[-1]), position_ids)
         mask = create_bidirectional_mask(self.config, embedded, attention_mask)
-        tokens = self.final_layer_norm(self.encoder(embedded, mask, **kwargs).last_hidden_state)
+        tokens = self.final_layernorm(self.encoder(embedded, mask, **kwargs).last_hidden_state)
         return BaseModelOutputWithPooling(last_hidden_state=tokens, pooler_output=self.head(tokens[:, -1]))
 
 
@@ -201,7 +201,7 @@ class SiglipVisionModel(SiglipPreTrainedModel):
         super().__init__(config)
         self.embeddings = self.embeddings_type(config)
         self.encoder = self.encoder_type(config)
-        self.post_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.use_head = config.vision_use_head
         if self.use_head:
             self.head = self.head_type(config)
@@ -209,7 +209,7 @@ class SiglipVisionModel(SiglipPreTrainedModel):
 
     def _encode_patches(self, embedded, padding, **kwargs):
         mask = create_bidirectional_mask(self.config, embedded, padding)
-        hidden = self.post_layernorm(self.encoder(embedded, mask, **kwargs).last_hidden_state)
+        hidden = self.post_attention_layernorm(self.encoder(embedded, mask, **kwargs).last_hidden_state)
         pooled = self.head(hidden, padding) if self.use_head else None
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled)
 

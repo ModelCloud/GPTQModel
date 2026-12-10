@@ -63,13 +63,13 @@ class BloomAttention(nn.Module):
         self.layer_idx = layer_idx
         self.num_heads = config.attention_heads
         self.head_dim = config.hidden_size // self.num_heads
-        self.query_key_value = nn.Linear(config.hidden_size, config.hidden_size * 3)
-        self.dense = nn.Linear(config.hidden_size, config.hidden_size)
+        self.qkv = nn.Linear(config.hidden_size, config.hidden_size * 3)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size)
         self.attention_dropout = nn.Dropout(config.attention_dropout)
 
     def forward(self, hidden_states, residual, alibi, attention_mask, layer_past=None, **kwargs):
         batch, length, width = hidden_states.shape
-        packed = self.query_key_value(hidden_states).reshape(batch, length, self.num_heads, 3, self.head_dim)
+        packed = self.qkv(hidden_states).reshape(batch, length, self.num_heads, 3, self.head_dim)
         q, k, v = (tensor.transpose(1, 2) for tensor in packed.unbind(dim=3))
         if layer_past is not None:
             k, v = layer_past.update(k, v, self.layer_idx)
@@ -80,7 +80,7 @@ class BloomAttention(nn.Module):
         probs = self.attention_dropout(scores.softmax(-1, dtype=torch.float32).to(v.dtype))
         context = (probs @ v).transpose(1, 2).reshape(batch, length, width)
         return residual + F.dropout(
-            _project_partial_sums(self.dense, context, self.config), self.config.hidden_dropout, self.training
+            _project_partial_sums(self.out, context, self.config), self.config.hidden_dropout, self.training
         ), probs
 
 
@@ -89,12 +89,12 @@ class BloomMLP(nn.Module):
         super().__init__()
         self.config = config
         self.hidden_dropout = config.hidden_dropout
-        self.dense_h_to_4h = nn.Linear(config.hidden_size, config.hidden_size * 4)
-        self.dense_4h_to_h = nn.Linear(config.hidden_size * 4, config.hidden_size)
+        self.up = nn.Linear(config.hidden_size, config.hidden_size * 4)
+        self.down = nn.Linear(config.hidden_size * 4, config.hidden_size)
         self.gelu_impl = BloomGelu()
 
     def forward(self, hidden_states, residual):
-        feed = _project_partial_sums(self.dense_4h_to_h, self.gelu_impl(self.dense_h_to_4h(hidden_states)), self.config)
+        feed = _project_partial_sums(self.down, self.gelu_impl(self.up(hidden_states)), self.config)
         return residual + F.dropout(feed, self.hidden_dropout, self.training)
 
 
@@ -127,18 +127,18 @@ class BloomPreTrainedModel(NativePreTrainedModel):
 class BloomModel(BloomPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size)
-        self.word_embeddings_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.h = nn.ModuleList(BloomBlock(config, index) for index in range(config.layers_hidden))
-        self.ln_f = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.word_embeddings
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.word_embeddings = value
+        self.token_embedding = value
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
@@ -155,25 +155,25 @@ class BloomModel(BloomPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
-        hidden = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         offset = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
             position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
         mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
-        hidden = self.word_embeddings_layernorm(hidden)
+        hidden = self.token_embedding_layernorm(hidden)
         padding = (
             attention_mask if attention_mask is not None else hidden.new_ones(hidden.size(0), hidden.size(1) + offset)
         )
         alibi = build_alibi_tensor(padding, self.config.attention_heads, hidden.dtype)
         for layer in self.h:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, alibi=alibi, **kwargs)
-        return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.ln_f(hidden), cache=cache)
+        return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)
 
 
 class BloomForCausalLM(TransformerCausalLMForward, BloomPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.word_embeddings.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

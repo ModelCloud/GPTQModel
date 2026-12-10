@@ -39,25 +39,25 @@ class _CrossAttention(nn.Module):
         self.index = index
         self.attention = attention
         # Production BART retains encoder_attn in checkpoint precision.
-        self.q_proj = linear(width, width, bias=bias)
-        self.k_proj = linear(source_width or width, width, bias=key_bias and bias)
-        self.v_proj = linear(source_width or width, width, bias=bias)
-        self.out_proj = linear(width, width, bias=bias)
+        self.q = linear(width, width, bias=bias)
+        self.k = linear(source_width or width, width, bias=key_bias and bias)
+        self.v = linear(source_width or width, width, bias=bias)
+        self.out = linear(width, width, bias=bias)
 
     def split(self, tensor):
         return tensor.unflatten(-1, (self.heads, -1)).transpose(1, 2)
 
     def forward(self, x, source, mask, cache):
-        q = self.split(self.q_proj(x))
+        q = self.split(self.q(x))
         if cache is not None and cache.is_updated.get(self.index):
             k, v = cache.layers[self.index]
         else:
-            k, v = self.split(self.k_proj(source)), self.split(self.v_proj(source))
+            k, v = self.split(self.k(source)), self.split(self.v(source))
             if cache is not None:
                 k, v = cache.update(k, v, self.index)
                 cache.is_updated[self.index] = True
         mixed = self.attention(q, k, v, attn_mask=mask)
-        return self.out_proj(mixed.transpose(1, 2).reshape_as(x))
+        return self.out(mixed.transpose(1, 2).reshape_as(x))
 
 
 class _SourceLayer(_OPTLayer):
@@ -150,7 +150,7 @@ class _SourceDecoder(_StandaloneDecoder):
 
     def tie_weights(self):
         if self.tied_weights:
-            self.get_output_embeddings().weight = self.decoder.embed_tokens.weight
+            self.get_output_embeddings().weight = self.decoder.token_embedding.weight
 
     @property
     def device(self):
@@ -178,7 +178,7 @@ class _SourceDecoder(_StandaloneDecoder):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply input_ids or inputs_embeds")
         decoder = self.decoder
-        x = inputs_embeds if inputs_embeds is not None else decoder.embed_tokens(input_ids) * self.embedding_scale
+        x = inputs_embeds if inputs_embeds is not None else decoder.token_embedding(input_ids) * self.embedding_scale
         if x.ndim != 3 or x.size(-1) != self.config["hidden_size"] or not x.size(1):
             raise ValueError("Expected a nonempty sequence of decoder embeddings")
         if not self.supports_source and encoder_hidden_states is not None:
@@ -242,7 +242,7 @@ class StandaloneBart(_SourceDecoder):
     position_offset = 2
     normalize_embeddings = True
     config_defaults = {}
-    tied_embedding_key = "model.decoder.embed_tokens.weight"
+    tied_embedding_key = "model.decoder.token_embedding.weight"
 
     def __init__(self, config, *, _fixed_positions=None):
         nn.Module.__init__(self)
@@ -282,7 +282,7 @@ class StandaloneBart(_SourceDecoder):
         self.embedding_scale = math.sqrt(width) if config.get("scale_embedding") else 1.0
         self.model = nn.Module()
         decoder = self.model.decoder = nn.Module()
-        decoder.embed_tokens = nn.Embedding(config["vocab"], width)
+        decoder.token_embedding = nn.Embedding(config["vocab"], width)
         if _fixed_positions is None:
             decoder.embed_positions = nn.Embedding(config["max_position_embeddings"] + self.position_offset, width)
         else:

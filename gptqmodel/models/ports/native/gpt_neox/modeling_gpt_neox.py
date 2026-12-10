@@ -72,12 +72,12 @@ class GPTNeoXAttention(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         self.rotary_ndims = int(self.head_size * config.rope_parameters.get("partial_rotary_factor", 1.0))
-        self.query_key_value = nn.Linear(width, 3 * width, bias=config.attention_bias)
-        self.dense = nn.Linear(width, width, bias=config.attention_bias)
+        self.qkv = nn.Linear(width, 3 * width, bias=config.attention_bias)
+        self.out = nn.Linear(width, width, bias=config.attention_bias)
 
     def forward(self, hidden_states, attention_mask, layer_past=None, position_embeddings=None, **kwargs):
         batch, length = hidden_states.shape[:2]
-        packed = self.query_key_value(hidden_states).reshape(batch, length, -1, 3 * self.head_size).transpose(1, 2)
+        packed = self.qkv(hidden_states).reshape(batch, length, -1, 3 * self.head_size).transpose(1, 2)
         query, key, value = packed.chunk(3, dim=-1)
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if layer_past is not None:
@@ -93,19 +93,19 @@ class GPTNeoXAttention(nn.Module):
             dropout=self.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        output = self.dense(context.reshape(batch, length, -1))
+        output = self.out(context.reshape(batch, length, -1))
         return output, weights
 
 
 class GPTNeoXMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.dense_h_to_4h = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.dense_4h_to_h = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
         self.act = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states):
-        return self.dense_4h_to_h(self.act(self.dense_h_to_4h(hidden_states)))
+        return self.down(self.act(self.up(hidden_states)))
 
 
 class GPTNeoXLayer(GradientCheckpointingLayer):
@@ -149,19 +149,19 @@ class GPTNeoXModel(GPTNeoXPreTrainedModel):
         super().__init__(config)
         self.vocab_size = config.vocab
         self.padding_idx = config.pad_token_id
-        self.embed_in = nn.Embedding(self.vocab_size, config.hidden_size)
+        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size)
         self.emb_dropout = nn.Dropout(config.hidden_dropout)
         self.layers = nn.ModuleList(GPTNeoXLayer(config, i) for i in range(config.layers_hidden))
-        self.final_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.rotary_emb = GPTNeoXRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embed_in
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embed_in = value
+        self.token_embedding = value
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
@@ -179,7 +179,7 @@ class GPTNeoXModel(GPTNeoXPreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_in(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -198,11 +198,11 @@ class GPTNeoXModel(GPTNeoXPreTrainedModel):
                 position_embeddings=rotations,
                 **kwargs,
             )
-        return BaseModelOutputWithPast(last_hidden_state=self.final_layer_norm(hidden), cache=cache)
+        return BaseModelOutputWithPast(last_hidden_state=self.final_layernorm(hidden), cache=cache)
 
 
 class GPTNeoXForCausalLM(GPTNeoXPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "gpt_neox.embed_in.weight"}
+    _tied_weights_keys = {"lm_head.weight": "gpt_neox.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

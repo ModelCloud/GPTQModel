@@ -110,7 +110,7 @@ class Mistral3Model(Mistral3PreTrainedModel):
 
 
 class Mistral3ForConditionalGeneration(Mistral3PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
 
     def __init__(self, config):

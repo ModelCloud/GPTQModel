@@ -61,10 +61,10 @@ class Ovis2VisionAttention(nn.Module):
         self.head_dim = d // config.attention_heads
         self.num_key_value_groups = 1
         self.is_causal = False
-        self.k_proj = nn.Linear(d, d, bias=config.qkv_bias)
-        self.v_proj = nn.Linear(d, d, bias=config.qkv_bias)
-        self.q_proj = nn.Linear(d, d, bias=config.qkv_bias)
-        self.out_proj = nn.Linear(d, d, bias=False)
+        self.k = nn.Linear(d, d, bias=config.qkv_bias)
+        self.v = nn.Linear(d, d, bias=config.qkv_bias)
+        self.q = nn.Linear(d, d, bias=config.qkv_bias)
+        self.out = nn.Linear(d, d, bias=False)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         def split(proj):
@@ -73,15 +73,15 @@ class Ovis2VisionAttention(nn.Module):
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         x, w = fn(
             self,
-            split(self.q_proj),
-            split(self.k_proj),
-            split(self.v_proj),
+            split(self.q),
+            split(self.k),
+            split(self.v),
             attention_mask,
             scaling=self.head_dim**-0.5,
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.out_proj(x.flatten(2)), w
+        return self.out(x.flatten(2)), w
 
 
 class Ovis2VisionEncoderLayer(GradientCheckpointingLayer):

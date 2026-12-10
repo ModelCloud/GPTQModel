@@ -55,7 +55,7 @@ class ZDTaichu5QModel(Qwen3_5TextQModel):
     module_tree.insert(0, "language_model")
 
     calibration_device_modules = (
-        "language_model.model.embed_tokens",
+        "language_model.model.token_embedding",
         "language_model.model.rotary_emb",
         "vision_model",
         "mlp1",

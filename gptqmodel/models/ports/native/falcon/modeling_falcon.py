@@ -69,10 +69,10 @@ class FalconAttention(nn.Module):
         self.num_kv_heads = (
             config.configured_key_value_heads if config.new_decoder_architecture else (1 if config.multi_query else self.num_heads)
         )
-        self.query_key_value = FalconLinear(
+        self.qkv = FalconLinear(
             config.hidden_size, (self.num_heads + 2 * self.num_kv_heads) * self.head_dim, bias=config.bias
         )
-        self.dense = FalconLinear(config.hidden_size, config.hidden_size, bias=config.bias)
+        self.out = FalconLinear(config.hidden_size, config.hidden_size, bias=config.bias)
 
     def forward(
         self,
@@ -87,7 +87,7 @@ class FalconAttention(nn.Module):
     ):
         batch, length, width = hidden_states.shape
         groups = self.num_heads // self.num_kv_heads
-        packed = self.query_key_value(hidden_states).reshape(
+        packed = self.qkv(hidden_states).reshape(
             batch, length, self.num_kv_heads, groups + 2, self.head_dim
         )
         query = packed[:, :, :, :groups].reshape(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
@@ -110,18 +110,18 @@ class FalconAttention(nn.Module):
             scaling=self.scaling,
             dropout=self.config.attention_dropout if self.training and self.config.alibi else 0.0,
         )
-        return self.dense(context.reshape(batch, length, width)), weights
+        return self.out(context.reshape(batch, length, width)), weights
 
 
 class FalconMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.dense_h_to_4h = FalconLinear(config.hidden_size, config.ffn_hidden_size, bias=config.bias)
-        self.dense_4h_to_h = FalconLinear(config.ffn_hidden_size, config.hidden_size, bias=config.bias)
+        self.up = FalconLinear(config.hidden_size, config.ffn_hidden_size, bias=config.bias)
+        self.down = FalconLinear(config.ffn_hidden_size, config.hidden_size, bias=config.bias)
         self.act = ACT2FN[config.activation]
 
     def forward(self, x):
-        return self.dense_4h_to_h(self.act(self.dense_h_to_4h(x)))
+        return self.down(self.act(self.up(x)))
 
 
 class FalconDecoderLayer(GradientCheckpointingLayer):
@@ -184,18 +184,18 @@ class FalconPreTrainedModel(NativePreTrainedModel):
 class FalconModel(FalconPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.word_embeddings = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.h = nn.ModuleList(FalconDecoderLayer(config, index) for index in range(config.layers_hidden))
-        self.ln_f = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.rotary_emb = FalconRotaryEmbedding(config) if not config.alibi else None
         self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.word_embeddings
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.word_embeddings = value
+        self.token_embedding = value
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
@@ -212,7 +212,7 @@ class FalconModel(FalconPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
-        hidden = self.word_embeddings(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         offset = cache.get_seq_length() if cache is not None else 0
@@ -238,11 +238,11 @@ class FalconModel(FalconPreTrainedModel):
             )
         for layer in self.h:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, position_embeddings=rotations, **kwargs)
-        return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.ln_f(hidden), cache=cache)
+        return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)
 
 
 class FalconForCausalLM(TransformerCausalLMForward, FalconPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "transformer.word_embeddings.weight"}
+    _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}

@@ -43,7 +43,7 @@ def _aria_expert_index(index, config, layers):
             return name
         return (
             name.replace(".mlp.experts.fc1.weight", ".mlp.experts.gate_up_proj")
-            .replace(".mlp.experts.fc2.weight", ".mlp.experts.down_proj")
+            .replace(".mlp.experts.fc2.weight", ".mlp.experts.down")
             .replace(".mlp.experts.experts.", ".mlp.experts.")
         )
 
@@ -70,19 +70,19 @@ class _VisionCrossAttention(nn.Module):
         super().__init__()
         self.layer_norm = nn.LayerNorm(width)
         self.layer_norm_kv = nn.LayerNorm(width)
-        self.q_proj = nn.Linear(width, width, bias=False)
-        self.k_proj = nn.Linear(width, width, bias=False)
-        self.v_proj = nn.Linear(width, width, bias=False)
+        self.q = nn.Linear(width, width, bias=False)
+        self.k = nn.Linear(width, width, bias=False)
+        self.v = nn.Linear(width, width, bias=False)
         self.multihead_attn = nn.MultiheadAttention(width, heads, batch_first=True)
         self.linear = nn.Linear(width, width)
 
     def forward(self, queries, features, mask):
-        queries = self.q_proj(self.layer_norm(queries))
+        queries = self.q(self.layer_norm(queries))
         memory = self.layer_norm_kv(features)
         # The released projector rounds the attention probabilities before
         # their value product, as in the eager MultiheadAttention path.
         attended, _ = self.multihead_attn(
-            queries, self.k_proj(memory), self.v_proj(memory), key_padding_mask=mask,
+            queries, self.k(memory), self.v(memory), key_padding_mask=mask,
         )
         return self.linear(attended)
 
@@ -143,7 +143,7 @@ class StandaloneAria(_ImageTokenDecoder):
         self.model = nn.Module()
         self.model.vision_tower = _MaskedSiglipEncoder(vision)
         if kind == "aria_vision_model":
-            self.model.vision_tower.post_layernorm = nn.Identity()
+            self.model.vision_tower.post_attention_layernorm = nn.Identity()
         queries = config.get("projector_patch_to_query_dict") or {1225: 128, 4900: 256}
         self.model.multi_modal_projector = _AriaProjector(
             vision["hidden_size"], vision["attention_heads"], text["hidden_size"], queries,

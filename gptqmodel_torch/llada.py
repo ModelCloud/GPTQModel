@@ -191,8 +191,8 @@ class StandaloneLlada2(_StandaloneDecoder, LLaDA2Generation):
 
     family = "llada2_moe"
     layer_class = _LladaLayer
-    token_embedding_name = "word_embeddings"
-    tied_embedding_key = "model.word_embeddings.weight"
+    token_embedding_name = "token_embedding"
+    tied_embedding_key = "model.token_embedding.weight"
     keep_in_fp32 = ("expert_bias",)
 
     def __init__(self, config):

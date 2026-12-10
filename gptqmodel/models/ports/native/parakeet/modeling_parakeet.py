@@ -123,19 +123,19 @@ class ParakeetEncoderAttention(nn.Module):
         self.head_dim = width // heads
         self.bias_u = nn.Parameter(torch.empty(heads, self.head_dim))
         self.bias_v = nn.Parameter(torch.empty(heads, self.head_dim))
-        self.q_proj = nn.Linear(width, width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(width, width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(width, width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(width, width, bias=config.attention_bias)
+        self.q = nn.Linear(width, width, bias=config.attention_bias)
+        self.k = nn.Linear(width, width, bias=config.attention_bias)
+        self.v = nn.Linear(width, width, bias=config.attention_bias)
+        self.out = nn.Linear(width, width, bias=config.attention_bias)
         self.relative_k_proj = nn.Linear(width, width, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, **kwargs):
         def heads(x):
             return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        q = heads(self.q_proj(hidden_states))
-        k = heads(self.k_proj(hidden_states))
-        v = heads(self.v_proj(hidden_states))
+        q = heads(self.q(hidden_states))
+        k = heads(self.k(hidden_states))
+        v = heads(self.v(hidden_states))
         position = heads(self.relative_k_proj(position_embeddings))
         rel = (q + self.bias_v[:, None]) @ position.transpose(-2, -1)
         length = hidden_states.size(1)
@@ -158,14 +158,14 @@ class ParakeetEncoderAttention(nn.Module):
                 dropout=self.config.attention_dropout if self.training else 0.0,
                 **kwargs,
             )
-            return self.o_proj(context.reshape_as(hidden_states)), weights
+            return self.out(context.reshape_as(hidden_states)), weights
         scores = ((q + self.bias_u[:, None]) @ k.transpose(-1, -2)) * scale
         scores = scores + rel * scale
         if attention_mask is not None:
             scores = scores.masked_fill(~attention_mask, torch.finfo(scores.dtype).min)
         weights = F.dropout(scores.softmax(-1), self.config.attention_dropout, self.training)
         state = (weights @ v).transpose(1, 2).reshape_as(hidden_states)
-        return self.o_proj(state), weights
+        return self.out(state), weights
 
 
 class ParakeetEncoderConvolutionModule(nn.Module):

@@ -172,7 +172,7 @@ class Apertus1p5TextModel(ApertusModel):
 
 @auto_docstring
 class Apertus1p5TextForCausalLM(Apertus1p5TextPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
     _fsdp_plan = {"lm_head": "keep_full_weight"}
@@ -503,7 +503,7 @@ class Apertus1p5Model(Apertus1p5PreTrainedModel):
 @auto_docstring
 class Apertus1p5ForConditionalGeneration(Apertus1p5PreTrainedModel, GenerationMixin):
     output_modalities = ("text",)
-    _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
 
     def __init__(self, config: Apertus1p5Config):

@@ -33,7 +33,7 @@ class MoshiProjection(nn.Module):
 class _MoshiAttention(_Attention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+        for name in ("q", "k", "v", "out"):
             setattr(self, name, MoshiProjection(getattr(self, name)))
 
 

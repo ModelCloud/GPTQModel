@@ -88,8 +88,8 @@ class Qwen4Indexer(nn.Module):
         self.group_size = indexer.compress_ratio
         self.group_budget = indexer.group_budget
         self.index_qk_proj = nn.Linear(config.hidden_size, (indexer.heads + 1) * self.head_dim, bias=False)
-        self.q_layernorm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
-        self.k_layernorm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
+        self.q_norm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
+        self.k_norm = Qwen4ExpTextRMSNorm(self.head_dim, eps=config.rms_norm_eps)
 
     def _row_mask(self, queries, history, valid, packed_bounds, centers=None):
         query_length = queries.shape[0]
@@ -116,7 +116,7 @@ class Qwen4Indexer(nn.Module):
                 keys = history[members, : self.head_dim].float().mean(dim=1).to(history.dtype)
                 phase = history[members[:, 0], self.head_dim :]
                 cos, sin = phase.chunk(2, dim=-1)
-                centers = apply_rotary_pos_emb(self.k_layernorm(keys).unsqueeze(1), cos=cos, sin=sin).squeeze(1)
+                centers = apply_rotary_pos_emb(self.k_norm(keys).unsqueeze(1), cos=cos, sin=sin).squeeze(1)
             else:
                 centers = centers[:group_count]
             scores = (queries.float() @ centers.float().T).relu().sum(dim=1) / math.sqrt(self.head_dim)
@@ -140,7 +140,7 @@ class Qwen4Indexer(nn.Module):
         projected = self.index_qk_proj(hidden_states).unflatten(-1, (-1, self.head_dim))
         query, key = projected[..., :-1, :], projected[..., -1, :]
         cos, sin = (phase.expand(hidden_states.shape[0], -1, -1) for phase in phases)
-        queries = apply_rotary_pos_emb(self.q_layernorm(query), cos=cos, sin=sin, unsqueeze_dim=2)
+        queries = apply_rotary_pos_emb(self.q_norm(query), cos=cos, sin=sin, unsqueeze_dim=2)
         history = torch.cat((key, cos, sin), dim=-1)
         if cache is not None:
             length = history.size(1)
@@ -164,7 +164,7 @@ class Qwen4Indexer(nn.Module):
                         groups[row, complete] = next_tail[row]
             means = groups[..., : self.head_dim].float().mean(2).to(history.dtype)
             pooled_cos, pooled_sin = groups[:, :, 0, self.head_dim :].chunk(2, -1)
-            centers = apply_rotary_pos_emb(self.k_layernorm(means)[:, None], cos=pooled_cos, sin=pooled_sin).squeeze(1)
+            centers = apply_rotary_pos_emb(self.k_norm(means)[:, None], cos=pooled_cos, sin=pooled_sin).squeeze(1)
             centers = cache.update_compressed_states(
                 centers, self.layer_idx, counts, length, group_size=size, tail=next_tail, groups=groups
             )

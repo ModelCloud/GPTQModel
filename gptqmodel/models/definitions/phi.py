@@ -29,9 +29,9 @@ class PhiQModel(BaseQModel):
             # no post-attention norm. The shared norm cannot be a scale source
             # for either branch alone, and the MLP's GELU separates fc1 from fc2.
             "input_layernorm": ("input_layernorm:!:nosrc",),
-            "self_attn": ("q_proj:0:in=x", "k_proj:0:in=x", "v_proj:0:in=x", "dense:1:nosrc"),
+            "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1:nosrc"),
             "mlp": ("fc1:0:nosrc", "fc2:1"),
         }
     ]
     # `dense` carries no o role.
-    awq_folds = (AWQFoldDeclaration("self_attn.v_proj", "self_attn.dense"),)
+    awq_folds = (AWQFoldDeclaration("self_attn.v", "self_attn.out"),)

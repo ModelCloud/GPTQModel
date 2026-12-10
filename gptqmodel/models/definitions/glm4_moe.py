@@ -20,9 +20,9 @@ class GLM4MoEGPTQ(BaseQModel):
     shared_input_verified_model_types = frozenset({"glm4_moe"})
 
     # GLM-4.5-Air MoE Model Structure:
-    # Layer 0: Standard MLP (no MoE experts) - handled by ["mlp.down_proj"], ["mlp.gate_proj"], ["mlp.up_proj"]
+    # Layer 0: Standard MLP (no MoE experts) - handled by ["mlp.down"], ["mlp.gate"], ["mlp.up"]
     # Layers 1-46: MoE with shared_experts and individual experts (128 experts total) - handled by MoE components
-    # Layer 46: Additional special structure with expanded parameters (embed_tokens, shared_head, eh_proj, etc.)
+    # Layer 46: Additional special structure with expanded parameters (token_embedding, shared_head, eh_proj, etc.)
     #   This is handled dynamically through layer_modules_strict = False
     #
     # allow dynamic expert index for layer_modules so we don't need to write out 128 layers here
@@ -36,7 +36,7 @@ class GLM4MoEGPTQ(BaseQModel):
 
     out_of_model_tensors = {"files": ["mtp.safetensors"]}
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     module_tree = [
@@ -45,21 +45,21 @@ class GLM4MoEGPTQ(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0:in=x", "q_norm:0:!", "k_proj:0:in=x", "k_norm:0:!", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q:0:in=x", "q_norm:0:!", "k:0:in=x", "k_norm:0:!", "v:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {  # MoE module - can be Glm4MoeMLP (layer 0) or Glm4MoeMoE (layers 1-46)
                 "gate": ("gate:!",),
                 # Glm4MoeTopKRouter, ~1.6MB float32 per layer.  We really do not quant to quantize this.
                 "experts": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
                 "shared_experts": {
-                    "gate_proj": ("gate_proj:0:in=x",),
-                    "up_proj": ("up_proj:0:in=x",),
-                    "down_proj": ("down_proj:1",),
+                    "gate": ("gate:0:in=x",),
+                    "up": ("up:0:in=x",),
+                    "down": ("down:1",),
                 },
                 # Standard MLP components for layer 0
-                "": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "": ("gate:0:in=x", "up:0:in=x", "down:1"),
             },
         }
     ]

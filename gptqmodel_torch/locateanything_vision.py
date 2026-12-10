@@ -102,7 +102,7 @@ class MoonViTBlock(nn.Module):
         self.num_heads = config.attention_heads
         self.head_dim = config.hidden_size // config.attention_heads
         self.norm0 = nn.LayerNorm(config.hidden_size, eps=1e-5)
-        self.norm1 = nn.LayerNorm(config.hidden_size, eps=1e-5)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-5)
         self.wqkv = nn.Linear(config.hidden_size, 3 * config.hidden_size)
         self.wo = nn.Linear(config.hidden_size, config.hidden_size)
         self.mlp = MoonViTMLP(config)
@@ -124,7 +124,7 @@ class MoonViTBlock(nn.Module):
 
     def forward(self, x: torch.Tensor, rotations: torch.Tensor, visible: torch.Tensor) -> torch.Tensor:
         x = x + self.attend(self.norm0(x), rotations, visible)
-        return x + self.mlp(self.norm1(x))
+        return x + self.mlp(self.input_layernorm(x))
 
 
 class MoonViTEncoder(nn.Module):

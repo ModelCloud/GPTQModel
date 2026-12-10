@@ -20,7 +20,7 @@ _LANGUAGE = "model.language_model."
 _VISION = "model.vision_tower."
 _PROJECTOR = "model.mm_projector."
 _RELEASE_VISION_LAYERS = {
-    "norm0": "norm1", "norm1": "norm2", "wo": "attn.proj", "mlp.fc0": "mlp.fc1", "mlp.fc1": "mlp.fc2",
+    "norm0": "input_layernorm", "input_layernorm": "post_attention_layernorm", "wo": "attn.proj", "mlp.fc0": "mlp.fc1", "mlp.fc1": "mlp.fc2",
 }
 
 
@@ -127,7 +127,7 @@ def _vision_checkpoint_key(name):
         owner, _, leaf = parameter.rpartition(".")
         return f"{_VISION}layers.{layer}.{_RELEASE_VISION_LAYERS.get(owner, owner)}.{leaf}"
     if name.startswith("layers."):
-        for alias, canonical in (("q_proj", "q"), ("k_proj", "k"), ("v_proj", "v")):
+        for alias, canonical in (("q", "q"), ("k", "k"), ("v", "v")):
             name = name.replace(f".attn.{alias}.", f".attn.{canonical}.")
     if name in ("patch_embed.pos_emb.weight", "patch_embed.pos_emb.position_embeddings"):
         return _VISION + "position_embedding"
@@ -206,7 +206,7 @@ class StandaloneKimiK25(_ImageTokenDecoder):
         index = self.calibration_decoder.normalize_checkpoint_index(index)
         index = rename_checkpoint_prefixes(index, (
             ("model.layers.", _LANGUAGE + "layers."),
-            ("model.embed_tokens.", _LANGUAGE + "embed_tokens."),
+            ("model.token_embedding.", _LANGUAGE + "token_embedding."),
             ("model.norm.", _LANGUAGE + "norm."),
             (_PROJECTOR + "proj.0.", _PROJECTOR + "linear_1."),
             (_PROJECTOR + "proj.2.", _PROJECTOR + "linear_2."),

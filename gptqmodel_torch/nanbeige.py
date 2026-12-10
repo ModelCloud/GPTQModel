@@ -8,15 +8,15 @@ from .llama import _Attention, _Layer, _positive_int, _RMSNorm, _ScaledRotaryDec
 class _NanbeigeAttention(_Attention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        self.q_layernorm = self.k_layernorm = None
+        self.q_norm = self.k_norm = None
         if config.get("qk_layernorm", False):
             eps = config.get("rms_norm_eps", 1e-6)
-            self.q_layernorm = _RMSNorm(head_dim, eps)
-            self.k_layernorm = _RMSNorm(head_dim, eps)
+            self.q_norm = _RMSNorm(head_dim, eps)
+            self.k_norm = _RMSNorm(head_dim, eps)
 
     def position_qk(self, q, k, rotations):
-        if self.q_layernorm is not None:
-            q, k = self.q_layernorm(q), self.k_layernorm(k)
+        if self.q_norm is not None:
+            q, k = self.q_norm(q), self.k_norm(k)
         return super().position_qk(q, k, rotations)
 
 

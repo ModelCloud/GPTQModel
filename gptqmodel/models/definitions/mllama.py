@@ -61,9 +61,9 @@ class MLlamaQModel(BaseQModel):
             "#",
             {
                 "input_layernorm": ("input_layernorm:!",),
-                "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+                "self_attn": ("q:0", "k:0", "v:0", "out:1"),
                 "post_attention_layernorm": ("post_attention_layernorm:!",),
-                "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "mlp": ("gate:0", "up:0", "down:1"),
             },
         ],
         [
@@ -73,9 +73,9 @@ class MLlamaQModel(BaseQModel):
             "#",
             {
                 "input_layernorm": ("input_layernorm:!",),
-                "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+                "self_attn": ("q:0", "k:0", "v:0", "out:1"),
                 "post_attention_layernorm": ("post_attention_layernorm:!",),
-                "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "mlp": ("gate:0", "up:0", "down:1"),
             },
         ],
     ]
@@ -142,7 +142,7 @@ class MLlamaQModel(BaseQModel):
         prefix = get_module_name(self.model, language_model)
         return tuple(
             f"{prefix}.{name}"
-            for name in ("embed_tokens", "rotary_emb")
+            for name in ("token_embedding", "rotary_emb")
             if getattr(language_model, name, None) is not None
         )
 
@@ -190,16 +190,16 @@ class MLlamaQModel(BaseQModel):
         position_ids = example.get("position_ids")
         past_key_values = example.get("past_key_values")
 
-        embedding_weight = getattr(language_model.embed_tokens, "weight", None)
+        embedding_weight = getattr(language_model.token_embedding, "weight", None)
         if torch.is_tensor(embedding_weight) and input_ids.device != embedding_weight.device:
             input_ids = input_ids.to(device=embedding_weight.device)
 
         # Input capture only needs the tensors entering the first decoder layer.
         # Calling it directly avoids the multimodal wrapper's mask construction
         # path, which can inspect meta tensors during lazy quantization.
-        inputs_embeds = language_model.embed_tokens(input_ids)
+        inputs_embeds = language_model.token_embedding(input_ids)
         if getattr(inputs_embeds, "is_meta", False):
-            raise RuntimeError("Mllama input capture produced meta inputs_embeds after materializing embed_tokens.")
+            raise RuntimeError("Mllama input capture produced meta inputs_embeds after materializing token_embedding.")
 
         if position_ids is None:
             past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
@@ -248,9 +248,9 @@ class MLlamaTextQModel(MLlamaQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
 

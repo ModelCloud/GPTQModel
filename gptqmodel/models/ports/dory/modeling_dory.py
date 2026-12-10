@@ -36,11 +36,11 @@ class DoryAttention(nn.Module):
         self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.is_causal = True
         self.sliding_window = config.sliding_window if config.layer_types[layer_idx] == "sliding_attention" else None
-        self.q_proj = nn.Linear(config.hidden_size, q_size, config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_size, config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_size, config.attention_bias)
-        self.o_proj = nn.Linear(q_size, config.hidden_size, config.attention_bias)
-        self.gate_proj = nn.Linear(config.hidden_size, q_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, q_size, config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_size, config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_size, config.attention_bias)
+        self.out = nn.Linear(q_size, config.hidden_size, config.attention_bias)
+        self.gate = nn.Linear(config.hidden_size, q_size, bias=False)
         self.sqk = nn.Parameter(torch.full((q_size,), config.initializer_range))
         self.s_gate = nn.Parameter(torch.full((q_size,), config.initializer_range))
         self.q_norm = DoryL2Norm()
@@ -49,9 +49,9 @@ class DoryAttention(nn.Module):
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, slot=None, write=True, **kwargs):
         shape = (*hidden_states.shape[:-1], -1, self.head_dim)
-        q = self.q_norm(self.q_proj(hidden_states).view(shape)).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden_states).view(shape)).transpose(1, 2)
-        v = self.v_proj(hidden_states).view(shape).transpose(1, 2)
+        q = self.q_norm(self.q(hidden_states).view(shape)).transpose(1, 2)
+        k = self.k_norm(self.k(hidden_states).view(shape)).transpose(1, 2)
+        v = self.v(hidden_states).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         q_scale = (self.sqk / self.config.initializer_range).square() * self.head_dim
         q = q * q_scale.view(1, -1, 1, self.head_dim).to(q.dtype)
@@ -68,18 +68,18 @@ class DoryAttention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             sliding_window=self.sliding_window, **kwargs,
         )
-        gate = dory_gate(self.gate_proj(hidden_states), self.s_gate, self.config.initializer_range, self.config.hidden_size)
+        gate = dory_gate(self.gate(hidden_states), self.s_gate, self.config.initializer_range, self.config.hidden_size)
         context = self.attn_sub_norm(context.reshape_as(gate) * gate)
-        return self.o_proj(context), weights
+        return self.out(context), weights
 
 
 class DoryMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         width, intermediate = config.hidden_size, config.intermediate_size
-        self.gate_proj = nn.Linear(width, intermediate, config.mlp_bias)
-        self.up_proj = nn.Linear(width, intermediate, config.mlp_bias)
-        self.down_proj = nn.Linear(intermediate, width, config.mlp_bias)
+        self.gate = nn.Linear(width, intermediate, config.mlp_bias)
+        self.up = nn.Linear(width, intermediate, config.mlp_bias)
+        self.down = nn.Linear(intermediate, width, config.mlp_bias)
         self.suv_gate = nn.Parameter(torch.ones(intermediate))
         self.suv_up = nn.Parameter(torch.ones(intermediate))
         self.scale = width**0.5
@@ -87,8 +87,8 @@ class DoryMLP(nn.Module):
         self.ffn_sub_norm = DoryL2Norm()
 
     def forward(self, x):
-        features = dory_ffn_input(self.gate_proj(x), self.up_proj(x), self.suv_gate, self.suv_up, self.activation, self.scale)
-        return self.down_proj(self.ffn_sub_norm(features))
+        features = dory_ffn_input(self.gate(x), self.up(x), self.suv_gate, self.suv_up, self.activation, self.scale)
+        return self.down(self.ffn_sub_norm(features))
 
 
 class DoryDecoderLayer(GradientCheckpointingLayer):
@@ -131,7 +131,7 @@ class DoryPreTrainedModel(TypedPreTrainedModel):
 class DoryModel(DoryPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(DoryDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = LayerRotaryEmbedding(config)
         self.norm = DoryL2Norm()
@@ -149,7 +149,7 @@ class DoryModel(DoryPreTrainedModel):
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = self.new_cache()
         if position_ids is None:
@@ -185,7 +185,7 @@ class DoryLMHead(nn.Linear):
 
 
 class DoryForCausalLM(DoryPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     forward = LlamaForCausalLM.forward
 
     def save_pretrained(self, *args, save_original_format=False, **kwargs):

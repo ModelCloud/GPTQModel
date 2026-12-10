@@ -44,13 +44,13 @@ class Llama4TextExperts(nn.Module):
         self.hidden_size = config.hidden_size
         self.intermediate_size = self.expert_dim = config.intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_size, 2 * self.expert_dim))
-        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.expert_dim, self.hidden_size))
+        self.down = nn.Parameter(torch.empty(self.num_experts, self.expert_dim, self.hidden_size))
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states):
         grouped = hidden_states.reshape(self.num_experts, -1, self.hidden_size)
         gate, up = torch.bmm(grouped, self.gate_up_proj).chunk(2, dim=-1)
-        return torch.bmm(self.act_fn(gate) * up, self.down_proj).reshape_as(hidden_states)
+        return torch.bmm(self.act_fn(gate) * up, self.down).reshape_as(hidden_states)
 
 
 class Llama4TextWeightlessRMSNorm(nn.Module):
@@ -116,16 +116,16 @@ class Llama4TextAttention(nn.Module):
         self.use_rope = config.no_rope_layers[layer_idx]
         q_width = self.num_attention_heads * self.head_dim
         kv_width = self.num_key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, q_width, bias=config.attention_bias)
-        self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.o_proj = nn.Linear(q_width, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, q_width, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
+        self.out = nn.Linear(q_width, config.hidden_size, bias=config.attention_bias)
         self.qk_norm = Llama4TextWeightlessRMSNorm(config.rms_norm_eps) if config.use_qk_norm and self.use_rope else None
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         q, k, v = [p(hidden_states).reshape(batch, length, -1, self.head_dim)
-                   for p in (self.q_proj, self.k_proj, self.v_proj)]
+                   for p in (self.q, self.k, self.v)]
         if self.use_rope:
             q, k = apply_rotary_emb(q, k, position_embeddings)
         if self.qk_norm is not None:
@@ -141,7 +141,7 @@ class Llama4TextAttention(nn.Module):
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         result, weights = backend(self, q, k, v, attention_mask, scaling=self.scaling,
                                   dropout=self.attention_dropout if self.training else 0, **kwargs)
-        return self.o_proj(result.reshape(batch, length, -1)), weights
+        return self.out(result.reshape(batch, length, -1)), weights
 
 
 class Llama4TextDecoderLayer(GradientCheckpointingLayer):
@@ -179,7 +179,7 @@ class Llama4PreTrainedModel(NativePreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, Llama4TextExperts):
             nn.init.normal_(module.gate_up_proj, std=self.config.get_text_config().initializer_range)
-            nn.init.normal_(module.down_proj, std=self.config.get_text_config().initializer_range)
+            nn.init.normal_(module.down, std=self.config.get_text_config().initializer_range)
         elif isinstance(module, Llama4VisionRotaryEmbedding):
             module.freqs_ci.copy_(module._compute_freqs_ci(module.config))
         elif isinstance(module, Llama4VisionModel):
@@ -196,7 +196,7 @@ class Llama4TextModel(Llama4PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(Llama4TextDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Llama4TextRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Llama4TextRotaryEmbedding(config)
@@ -209,7 +209,7 @@ class Llama4TextModel(Llama4PreTrainedModel):
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        hidden = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -229,7 +229,7 @@ class Llama4TextModel(Llama4PreTrainedModel):
 
 class Llama4ForCausalLM(Llama4PreTrainedModel, GenerationMixin):
     config_class = Llama4TextConfig
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     base_model_prefix = "language_model"
     _no_split_modules = ["Llama4TextDecoderLayer"]
 
@@ -346,10 +346,10 @@ class Llama4ForConditionalGeneration(Llama4PreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.language_model.model.embed_tokens
+        return self.language_model.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.language_model.model.embed_tokens = value
+        self.language_model.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.language_model.lm_head

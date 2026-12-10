@@ -26,7 +26,7 @@ class NemotronOmniQModel(NemotronHQModel):
     # Kept on the tree tracker: the MoE group's `mixer` search feature (which
     # lets the processor split a starved routed expert, #4675) has no
     # declaration form; the declared feature would be
-    # `mixer.shared_experts.up_proj` and the unrouted-expert target set differs.
+    # `mixer.shared_experts.up` and the unrouted-expert target set differs.
     awq_groups_from_tree_order = True
 
     loader = LocalModelLoader(
@@ -53,7 +53,7 @@ class NemotronOmniQModel(NemotronHQModel):
     # Calibrate one multimodal conversation at a time.
     support_batch_quantize = False
 
-    pre_lm_head_norm_module = "language_model.model.norm_f"
+    pre_lm_head_norm_module = "language_model.model.final_layernorm"
 
     # The embedded language backbone is the Nemotron-H decoder, so the layer
     # inventory must be the one `NemotronHQModel` declares. Reusing it keeps
@@ -88,7 +88,7 @@ class NemotronOmniQModel(NemotronHQModel):
                 for name in ("vision_model", "multi_modal_projector", "audio_tower", "embed_audio")
                 if getattr(self.model, name, None) is not None
             ),
-            "language_model.model.norm_f",
+            "language_model.model.final_layernorm",
         )
 
     def forward(self, *args, **kwargs):
@@ -198,7 +198,7 @@ class NemotronOmniQModel(NemotronHQModel):
             layers = list(node.get("layers") or [])
             if latent and any(layer is fc1 or layer is mixer.fc2_latent_proj for layer in layers):
                 # Tree order hands `fc1_latent_proj` the shared expert's
-                # `down_proj` and `fc2_latent_proj` the last routed `down_proj`;
+                # `down` and `fc2_latent_proj` the last routed `down`;
                 # neither produces their input.
                 continue
             if node.get("prev_op") is getattr(module, "norm", None):
@@ -229,8 +229,8 @@ class NemotronOmniQModel(NemotronHQModel):
         tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
         # The SSM parameters belong to the `in_proj` (index 2) stage. Untagged they
         # joined the attention q/k/v stage, and that stage's last entry, absent on
-        # an attention layer, hid `v_proj` as the `o_proj` source, so the planner
-        # merged `o_proj` into the input-norm group.
+        # an attention layer, hid `v` as the `out` source, so the planner
+        # merged `out` into the input-norm group.
         tree[-1]["mixer"] = tuple(dict.fromkeys((*tree[-1]["mixer"], "A_log:2:!", "D:2:!", "dt_bias:2:!")))
         tree[-1]["mixer.norm"] = ("norm:!",)
         return tree

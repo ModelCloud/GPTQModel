@@ -62,18 +62,18 @@ class _Attention(nn.Module):
         self.repeats = heads // kv_heads
         query, kv = heads * self.dim, kv_heads * self.dim
         bias = config["attention_bias"]
-        self.q_proj = packed_linear(config, width, query * 2, group, bias)
-        self.k_proj = packed_linear(config, width, kv, group, bias)
-        self.v_proj = packed_linear(config, width, kv, group, bias)
-        self.o_proj = packed_linear(config, query, width, group, bias)
+        self.q = packed_linear(config, width, query * 2, group, bias)
+        self.k = packed_linear(config, width, kv, group, bias)
+        self.v = packed_linear(config, width, kv, group, bias)
+        self.out = packed_linear(config, query, width, group, bias)
         self.q_norm = OffsetRMSNorm(self.dim, config["rms_norm_eps"])
         self.k_norm = OffsetRMSNorm(self.dim, config["rms_norm_eps"])
 
     def forward(self, x, rotary, mask, cache, *, cache_index=None):
-        q, gate = split_gated_query(self.q_proj(x), self.dim)
+        q, gate = split_gated_query(self.q(x), self.dim)
         q = self.q_norm(q).transpose(1, 2)
-        k = self.k_norm(self.k_proj(x).reshape(*x.shape[:2], -1, self.dim)).transpose(1, 2)
-        v = self.v_proj(x).reshape(*x.shape[:2], -1, self.dim).transpose(1, 2)
+        k = self.k_norm(self.k(x).reshape(*x.shape[:2], -1, self.dim)).transpose(1, 2)
+        v = self.v(x).reshape(*x.shape[:2], -1, self.dim).transpose(1, 2)
         cos, sin = rotary
         q, k = apply_rotary_prefix(q, cos, sin), apply_rotary_prefix(k, cos, sin)
         if cache is not None:
@@ -87,7 +87,7 @@ class _Attention(nn.Module):
         else:
             scores = scores + mask
         y = scores.softmax(-1, dtype=torch.float32).to(v.dtype) @ v
-        return self.o_proj(y.transpose(1, 2).reshape(*x.shape[:2], -1) * gate.reshape(*x.shape[:2], -1).sigmoid())
+        return self.out(y.transpose(1, 2).reshape(*x.shape[:2], -1) * gate.reshape(*x.shape[:2], -1).sigmoid())
 
 
 class _CombinedDelta(GatedDeltaNet):
@@ -156,7 +156,7 @@ class _Layer(nn.Module):
 
 class _QwenHybridDecoder(RecurrentDecoder):
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def get_blocks(self):
         return self.model.layers
@@ -185,7 +185,7 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
         self.config = config
         group = packed_group_size(config) if config.get("quantization_config") is not None else None
         self.model = nn.Module()
-        self.model.embed_tokens = nn.Embedding(config["vocab"], config["hidden_size"])
+        self.model.token_embedding = nn.Embedding(config["vocab"], config["hidden_size"])
         self.model.layers = nn.ModuleList(self.layer_class(config, i, group) for i in range(config["layers_hidden"]))
         self.layer_windows = (None,) * len(self.model.layers)
         self.model.norm = OffsetRMSNorm(config["hidden_size"], config["rms_norm_eps"])
@@ -193,7 +193,7 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
             nn.Linear(config["hidden_size"], config["vocab"], bias=False) if self.has_language_head else nn.Identity()
         )
         if self.has_language_head and config["tie_word_embeddings"]:
-            self.lm_head.weight = self.model.embed_tokens.weight
+            self.lm_head.weight = self.model.token_embedding.weight
         self.eval()
 
     @classmethod

@@ -26,7 +26,7 @@ class _SiglipEncoder(nn.Module):
             self.embeddings = embeddings
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(_VisionLayer(config) for _ in range(config["layers_hidden"]))
-        self.post_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+        self.post_attention_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         # DeepSeek-VL projects all normalized patches. The optional SigLIP
         # contrastive pooling head still belongs to the dense checkpoint.
         if config["vision_use_head"]:
@@ -56,7 +56,7 @@ class _SiglipEncoder(nn.Module):
             tokens = layer(tokens, attention_mask)
             if feature_indices is not None and index in feature_indices:
                 intermediate.append(tokens)
-        output = self.post_layernorm(tokens) if feature_layer is None else tokens
+        output = self.post_attention_layernorm(tokens) if feature_layer is None else tokens
         return output if feature_indices is None else (output, intermediate)
 
 

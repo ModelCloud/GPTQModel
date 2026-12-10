@@ -94,10 +94,10 @@ class RicursiveAttention(nn.Module):
         self.head_dim = config.head_dim
         self.num_kv_groups = self.num_heads // self.num_kv_heads
 
-        self.q_proj = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=False)
+        self.q = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=False)
         if config.use_valres:
             self.value_res_lambda = nn.Parameter(torch.zeros(1))
 
@@ -125,14 +125,14 @@ class RicursiveAttention(nn.Module):
         bsz, q_len, _ = hidden_states.shape
 
         # Project Q, K, V
-        q = self.q_proj(hidden_states)
-        k = self.k_proj(hidden_states)
+        q = self.q(hidden_states)
+        k = self.k(hidden_states)
         value_states = hidden_states
         if value_residual is not None:
             if not self.config.use_valres:
                 raise RuntimeError("value_residual was supplied but config.use_valres is false")
             value_states = ripple_value_input(hidden_states, value_residual, self.value_res_lambda)
-        v = self.v_proj(value_states)
+        v = self.v(value_states)
 
         # Infer rank-local head counts from projections after tensor parallel sharding.
         q = q.view(bsz, q_len, -1, self.head_dim)
@@ -195,7 +195,7 @@ class RicursiveAttention(nn.Module):
             )
 
         # Output projection
-        attn_output = self.o_proj(attn_output)
+        attn_output = self.out(attn_output)
 
         return attn_output, attn_weights
 
@@ -205,16 +205,16 @@ class RicursiveMLP(nn.Module):
         super().__init__()
         self.clamp_threshold = config.ffn_clamp_threshold
         self.chunk_size = config.mlp_chunk_size
-        self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.gate = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
 
     def _forward_rows(self, x: torch.Tensor) -> torch.Tensor:
-        gate = self.gate_proj(x)
-        up = self.up_proj(x)
+        gate = self.gate(x)
+        up = self.up(x)
         if self.clamp_threshold:
-            return self.down_proj(clamped_glu(gate, up, F.silu, self.clamp_threshold))
-        return self.down_proj(F.silu(gate) * up)
+            return self.down(clamped_glu(gate, up, F.silu, self.clamp_threshold))
+        return self.down(F.silu(gate) * up)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # Ripple's MLP expands hidden_size -> intermediate_size (5120 -> 40960
@@ -306,7 +306,7 @@ class RicursivePreTrainedModel(TypedPreTrainedModel):
 class RicursiveModel(RicursivePreTrainedModel):
     def __init__(self, config: RicursiveConfig):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.layers = nn.ModuleList(
             [RicursiveDecoderLayer(config, i) for i in range(config.layers_hidden)]
         )
@@ -330,11 +330,11 @@ class RicursiveModel(RicursivePreTrainedModel):
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
 
         # embed_scale: non-folded checkpoints carry the scale (e.g. sqrt(hidden_size)) in the
         # config and apply it here at runtime; folded checkpoints set embed_scale=None and bake
-        # the scale into embed_tokens.weight, so this is a no-op. This mirrors the SGLang native
+        # the scale into token_embedding.weight, so this is a no-op. This mirrors the SGLang native
         # port (sglang_ricursive) so served and trained forwards agree. It must run BEFORE the
         # value-residual seed below, whose source is the (scaled) layer-0 embeddings.
         embed_scale = self.config.embed_scale
@@ -386,7 +386,7 @@ class RicursiveModel(RicursivePreTrainedModel):
 
 class RicursiveForCausalLM(RicursivePreTrainedModel, GenerationMixin):
     # Transformers 5 target-to-source tied-weight ownership.
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     # Transformers 5 no longer injects `GenerationMixin`; it is inherited explicitly.
 
@@ -397,10 +397,10 @@ class RicursiveForCausalLM(RicursivePreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

@@ -119,7 +119,7 @@ class StreamMindGate(nn.Module):
         target_ids = torch.zeros(batch, time, dtype=torch.long, device=tokens.device)
         if response_positions is not None:
             target_ids[:, torch.as_tensor(response_positions, device=tokens.device) - 1] = 1
-        targets = self.cls_net.cls_model.model.embed_tokens(
+        targets = self.cls_net.cls_model.model.token_embedding(
             target_ids.reshape(batch * time)
         )
         pair = torch.stack((tokens.reshape(batch * time, dim), targets), dim=1)

@@ -35,7 +35,7 @@ class Qwen3_5_MoeTextQModel(Qwen3MoeQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_norm:!", "q_proj:0:in=x", "k_norm:!", "k_proj:0:in=x", "v_proj:0:in=x", "o_proj:1"),
+            "self_attn": ("q_norm:!", "q:0:in=x", "k_norm:!", "k:0:in=x", "v:0:in=x", "out:1"),
             "linear_attn": (
                 "norm:!",
                 "conv1d:!",
@@ -49,9 +49,9 @@ class Qwen3_5_MoeTextQModel(Qwen3MoeQModel):
             "mlp:moe:?": {
                 "gate": ("gate:!",),
                 "shared_expert_gate": ("shared_expert_gate:!",),
-                "shared_expert:0": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "shared_expert:0": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 "experts:0": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
             },
         },

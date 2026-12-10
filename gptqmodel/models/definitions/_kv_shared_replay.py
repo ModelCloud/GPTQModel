@@ -14,8 +14,8 @@ the hook fires before any layer ran) rather than a token-aligned producer state.
 Replaying a consumer attention with it raises ``KeyError`` (empty dict) or
 broadcasts another sample's K/V (stale row set). The helpers here rebuild the
 producer's K/V for the exact packed replay rows, and keep the consumer's
-norm-fed projection as the AWQ scoring boundary: a consumer owns only ``q_proj``
-and ``o_proj``, and only ``q_proj`` reads the input norm.
+norm-fed projection as the AWQ scoring boundary: a consumer owns only ``q``
+and ``out``, and only ``q`` reads the input norm.
 """
 
 from __future__ import annotations
@@ -173,10 +173,10 @@ def rebuild_kv_shared_replay_states(
             f"rebuild `shared_kv_states` for {type(module).__name__}."
         )
 
-    k_proj = getattr(producer, "k_proj", None)
+    k = getattr(producer, "k", None)
     k_norm = getattr(producer, "k_norm", None)
     v_norm = getattr(producer, "v_norm", None)
-    for name, child in (("k_proj", k_proj), ("k_norm", k_norm), ("v_norm", v_norm)):
+    for name, child in (("k", k), ("k_norm", k_norm), ("v_norm", v_norm)):
         if child is None:
             raise NotImplementedError(
                 f"AWQ: producer layer {producer_index} has no `{name}`; cannot rebuild "
@@ -189,12 +189,12 @@ def rebuild_kv_shared_replay_states(
                 f"AWQ: producer layer {producer_index} `{name}` is not materialized; "
                 f"cannot rebuild `shared_kv_states` for {type(module).__name__}."
             )
-    v_proj = getattr(producer, "v_proj", None)
-    if v_proj is not None and any(
-        tensor.device.type == "meta" for tensor in _module_tensors(v_proj)
+    v = getattr(producer, "v", None)
+    if v is not None and any(
+        tensor.device.type == "meta" for tensor in _module_tensors(v)
     ):
         raise NotImplementedError(
-            f"AWQ: producer layer {producer_index} `v_proj` is not materialized; "
+            f"AWQ: producer layer {producer_index} `v` is not materialized; "
             f"cannot rebuild `shared_kv_states` for {type(module).__name__}."
         )
 
@@ -219,8 +219,8 @@ def rebuild_kv_shared_replay_states(
     # placement) and may be packed at a different dtype than the captured
     # activation. Project on the producer's own device/dtype, then hand the
     # consumer tensors on its replay device in the activation's dtype.
-    producer_device = _module_device(k_proj, x.device)
-    producer_dtype = _module_dtype(k_proj, x.dtype)
+    producer_device = _module_device(k, x.device)
+    producer_dtype = _module_dtype(k, x.dtype)
     seq_len = int(x.shape[-2]) if x.dim() >= 3 else int(x.shape[0])
     batch = int(x.shape[0]) if x.dim() >= 3 else 1
     positions = _packed_position_ids(
@@ -237,8 +237,8 @@ def rebuild_kv_shared_replay_states(
             f"AWQ: cannot resolve the KV head dimension for {type(module).__name__}."
         )
     hidden_shape = (*x_for_kv.shape[:-1], -1, head_dim)
-    key_states = k_proj(x_for_kv).view(hidden_shape)
-    value_states = v_proj(x_for_kv).view(hidden_shape) if v_proj is not None else key_states
+    key_states = k(x_for_kv).view(hidden_shape)
+    value_states = v(x_for_kv).view(hidden_shape) if v is not None else key_states
     key_states = k_norm(key_states)
     key_states = _apply_rotary_pos_emb(key_states, cos, sin).transpose(1, 2)
     value_states = v_norm(value_states).transpose(1, 2)
@@ -256,20 +256,20 @@ def rebuild_kv_shared_replay_states(
 def kv_shared_attention_folds(layer: nn.Module, folds: List[Any]) -> List[Any]:
     """Score a KV-shared consumer's norm-fed projection on its own.
 
-    A KV-shared consumer owns ``q_proj`` and ``o_proj``; only ``q_proj`` reads
+    A KV-shared consumer owns ``q`` and ``out``; only ``q`` reads
     the input norm, and its fold's replay boundary is the attention block,
     which needs the producer's K/V (cross-layer state). Re-anchor that fold on
-    ``q_proj`` alone: the projection's own reconstruction is the exact fold
+    ``q`` alone: the projection's own reconstruction is the exact fold
     objective (the Hymba single-member precedent, #5098). Any other target, or
-    a fold without ``q_proj``, is quantized plainly.
+    a fold without ``q``, is quantized plainly.
     """
 
     if not _is_kv_shared_attention(getattr(layer, "self_attn", None)):
         return folds
     return [
-        replace(fold, targets=("self_attn.q_proj",), boundary="self_attn.q_proj")
+        replace(fold, targets=("self_attn.q",), boundary="self_attn.q")
         if fold.boundary == "self_attn"
         else fold
         for fold in folds
-        if fold.boundary != "self_attn" or "self_attn.q_proj" in fold.targets
+        if fold.boundary != "self_attn" or "self_attn.q" in fold.targets
     ]

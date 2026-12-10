@@ -24,8 +24,8 @@ class SolarOpenQModel(BaseQModel):
     pre_lm_head_norm_module = "model.norm"
     rotary_embedding = "model.rotary_emb"
 
-    # Solar Open uses GQA, so o_proj does not match v_proj's shape.
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    # Solar Open uses GQA, so out does not match v's shape.
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
@@ -35,7 +35,7 @@ class SolarOpenQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 # Router weights and the score-correction bias remain dense.
@@ -43,9 +43,9 @@ class SolarOpenQModel(BaseQModel):
                 # Match SolarOpenMoE.forward(): routed experts execute before
                 # the shared expert contribution is added.
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
-                "shared_experts:0": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "shared_experts:0": ("gate:0", "up:0", "down:1"),
             },
         },
     ]

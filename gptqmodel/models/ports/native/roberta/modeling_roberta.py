@@ -38,7 +38,7 @@ class RobertaEmbeddings(nn.Module):
         super().__init__()
         width = config.hidden_size
         self.padding_idx = config.pad_token_id
-        self.word_embeddings = nn.Embedding(config.vocab, width, self.padding_idx)
+        self.token_embedding = nn.Embedding(config.vocab, width, self.padding_idx)
         self.token_type_embeddings = nn.Embedding(config.type_vocab_size, width)
         self.LayerNorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
@@ -49,7 +49,7 @@ class RobertaEmbeddings(nn.Module):
 
     def forward(self, input_ids=None, token_type_ids=None, position_ids=None, inputs_embeds=None, cache_length=0):
         if inputs_embeds is None:
-            inputs_embeds = self.word_embeddings(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if position_ids is None:
             if input_ids is None:
                 position_ids = self.position_ids[:, : inputs_embeds.size(1)] + self.padding_idx + 1
@@ -71,7 +71,7 @@ class _ProjectedAttention(nn.Module):
         self.is_causal = is_causal
         self.scaling = self.head_dim**-0.5
         self.attention_head_size = self.head_dim
-        for name in ("query", "key", "value"):
+        for name in ("q", "k", "v"):
             setattr(self, name, nn.Linear(config.hidden_size, config.hidden_size))
         self.dropout = nn.Dropout(config.attention_probs_dropout_prob)
 
@@ -84,12 +84,12 @@ class _ProjectedAttention(nn.Module):
         store = cache
         if hasattr(cache, "cross_attention_cache"):
             store = cache.cross_attention_cache if cross else cache.self_attention_cache
-        q = heads(self.query(hidden_states))
+        q = heads(self.q(hidden_states))
         if cross and hasattr(cache, "cross_attention_cache") and cache.is_updated.get(self.layer_idx):
             layer = store.layers[self.layer_idx]
             k, v = layer.keys, layer.values
         else:
-            k, v = heads(self.key(source)), heads(self.value(source))
+            k, v = heads(self.k(source)), heads(self.v(source))
             if store is not None:
                 k, v = store.update(k, v, self.layer_idx)
                 if cross and hasattr(cache, "cross_attention_cache"):
@@ -119,12 +119,22 @@ class RobertaCrossAttention(_ProjectedAttention):
 class RobertaOutput(nn.Module):
     def __init__(self, config, input_size):
         super().__init__()
-        self.dense = nn.Linear(input_size, config.hidden_size)
+        self.out = nn.Linear(input_size, config.hidden_size)
         self.LayerNorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
     def forward(self, x, residual):
-        return self.LayerNorm(self.dropout(self.dense(x)) + residual)
+        return self.LayerNorm(self.dropout(self.out(x)) + residual)
+
+
+class RobertaFFNOutput(RobertaOutput):
+    def __init__(self, config, input_size):
+        super().__init__(config, input_size)
+        self.down = nn.Linear(input_size, config.hidden_size)
+        del self.out
+
+    def forward(self, x, residual):
+        return self.LayerNorm(self.dropout(self.down(x)) + residual)
 
 
 class RobertaAttention(nn.Module):
@@ -153,13 +163,13 @@ class RobertaAttention(nn.Module):
 class RobertaIntermediate(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.dense = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
         self.intermediate_act_fn = (
             ACT2FN[config.hidden_act] if isinstance(config.hidden_act, str) else config.hidden_act
         )
 
     def forward(self, hidden_states):
-        return self.intermediate_act_fn(self.dense(hidden_states))
+        return self.intermediate_act_fn(self.up(hidden_states))
 
 
 class RobertaLayer(GradientCheckpointingLayer):
@@ -169,7 +179,7 @@ class RobertaLayer(GradientCheckpointingLayer):
         if config.add_cross_attention:
             self.crossattention = RobertaAttention(config, layer_idx=layer_idx, is_cross_attention=True)
         self.intermediate = RobertaIntermediate(config)
-        self.output = RobertaOutput(config, config.intermediate_size)
+        self.output = RobertaFFNOutput(config, config.intermediate_size)
 
     def forward(
         self,
@@ -254,10 +264,10 @@ class RobertaModel(RobertaPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embeddings.word_embeddings
+        return self.embeddings.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embeddings.word_embeddings = value
+        self.embeddings.token_embedding = value
 
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
@@ -321,7 +331,7 @@ class RobertaLMHead(nn.Module):
 
 class _RobertaLanguageModel(RobertaPreTrainedModel):
     _tied_weights_keys = {
-        "lm_head.decoder.weight": "roberta.embeddings.word_embeddings.weight",
+        "lm_head.decoder.weight": "roberta.embeddings.token_embedding.weight",
         "lm_head.decoder.bias": "lm_head.bias",
     }
 

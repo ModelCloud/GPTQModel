@@ -27,7 +27,7 @@ class NemotronHPuzzleQModel(NemotronHQModel):
     require_pkgs = []
     fusable = None
     dynamic_expert_index = "n_routed_experts"
-    pre_lm_head_norm_module = "model.norm_f"
+    pre_lm_head_norm_module = "model.final_layernorm"
     out_of_model_tensors = {"prefixes": ["mtp"]}
 
     module_tree = [
@@ -37,16 +37,16 @@ class NemotronHPuzzleQModel(NemotronHQModel):
         {
             "norm": ("norm:!",),
             "mixer:moe": {
-                "": ("q_proj:0", "k_proj:0", "v_proj:0", "in_proj:0", "o_proj:1", "out_proj:1",
+                "": ("q:0", "k:0", "v:0", "in_proj:0", "out:1", "out_proj:1",
                      "A_log:!", "D:!", "dt_bias:!"),
                 "conv1d": ("conv1d:!",),
                 "norm": ("norm:!",),
                 "gate": ("gate:!",),
                 "fc1_latent_proj:2": ("fc1_latent_proj:0",),
                 # A scale cannot move across the experts' squared ReLU (#5739).
-                "experts": {"#": ("up_proj:0:nosrc", "down_proj:1")},
+                "experts": {"#": ("up:0:nosrc", "down:1")},
                 "fc2_latent_proj:3": ("fc2_latent_proj:0",),
-                "shared_experts": ("up_proj:0:nosrc", "down_proj:1"),
+                "shared_experts": ("up:0:nosrc", "down:1"),
             },
         },
     ]
@@ -58,15 +58,15 @@ class NemotronHPuzzleQModel(NemotronHQModel):
         ``norm`` for every later projection. Only the projections that read
         ``norm`` directly may receive its scale:
 
-        * ``o_proj`` reads the attention output and ``out_proj`` reads the
+        * ``out`` reads the attention output and ``out_proj`` reads the
           gated-RMSNorm SSM output, never the block norm.
         * With ``moe_latent_size`` the routed experts read the
           ``fc1_latent_proj`` output (a different, narrower tensor).
         * ``fc2_latent_proj`` reads the router-weighted sum of every routed
-          expert, so no single expert ``down_proj`` can absorb its scale.
+          expert, so no single expert ``down`` can absorb its scale.
 
         What remains is ``norm -> q/k/v``, ``norm -> in_proj`` and
-        ``norm -> [fc1_latent_proj | routed up_proj] + shared up_proj`` with the
+        ``norm -> [fc1_latent_proj | routed up] + shared up`` with the
         sigmoid router compensated.
         """
 
@@ -74,9 +74,9 @@ class NemotronHPuzzleQModel(NemotronHQModel):
         mixer = getattr(module, "mixer", None)
         if mixer is None:
             return nodes
-        excluded = [getattr(mixer, name, None) for name in ("o_proj", "out_proj", "fc2_latent_proj")]
+        excluded = [getattr(mixer, name, None) for name in ("out", "out_proj", "fc2_latent_proj")]
         if isinstance(getattr(mixer, "fc1_latent_proj", None), torch.nn.Linear):
-            excluded.extend(expert.up_proj for expert in mixer.experts)
+            excluded.extend(expert.up for expert in mixer.experts)
         excluded = {id(target) for target in excluded if target is not None}
         kept = []
         for node in nodes:

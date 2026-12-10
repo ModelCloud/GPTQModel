@@ -54,7 +54,7 @@ class MimoV2QModel(BaseQModel):
     # variant), so the definition supplies the per-layer variant itself.
     awq_preserve_explicit_position_embeddings = True
 
-    awq_scale_optimize_shape_dependent_modules = ["self_attn.o_proj"]
+    awq_scale_optimize_shape_dependent_modules = ["self_attn.out"]
 
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
@@ -71,13 +71,13 @@ class MimoV2QModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("qkv_proj:0", "q_proj:0", "k_proj:0", "v_proj:0", "o_proj:1", "attention_sink_bias:!"),
+            "self_attn": ("qkv:0", "q:0", "k:0", "v:0", "out:1", "attention_sink_bias:!"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
-                "": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                "": ("gate:0", "up:0", "down:1"),
                 "gate": ("gate:!",),
                 "experts": {
-                    "#": ("gate_proj:0", "up_proj:0", "down_proj:1"),
+                    "#": ("gate:0", "up:0", "down:1"),
                 },
             },
         },
@@ -150,7 +150,7 @@ class MimoV2QModel(BaseQModel):
         MimoV2QModel._drop_parameter_if_checkpoint_omits_it(
             model,
             model_local_path,
-            "audio_encoder.input_local_transformer.embed_tokens.weight",
+            "audio_encoder.input_local_transformer.token_embedding.weight",
         )
 
     def after_model_load(self, model, load_quantized_model=False):

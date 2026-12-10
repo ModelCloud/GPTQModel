@@ -22,8 +22,8 @@ class _CCAProjection(nn.Module):
         self.index, self.head_dim, self.repeats = index, dim, heads // kv_heads
         width, qsize, ksize = config["hidden_size"], heads * dim, kv_heads * dim
         bias = config.get("attention_bias", False)
-        self.q_proj = packed_linear(config, width, qsize, group, bias)
-        self.k_proj = packed_linear(config, width, ksize, group, bias)
+        self.q = packed_linear(config, width, qsize, group, bias)
+        self.k = packed_linear(config, width, ksize, group, bias)
         self.v_proj_current = packed_linear(config, width, ksize // 2, group, bias)
         self.v_proj_delayed = packed_linear(config, width, ksize // 2, group, bias)
         channels = qsize + ksize
@@ -53,7 +53,7 @@ class _CCAProjection(nn.Module):
     def forward(self, hidden, padding, cache):
         if padding is not None:
             hidden = hidden * padding
-        query, key = self.q_proj(hidden), self.k_proj(hidden)
+        query, key = self.q(hidden), self.k(hidden)
         signal = torch.cat((query, key), dim=-1).transpose(1, 2)
         mixed = causal_convolution(self.convolve, self.history, signal, cache, self.index) if self.history else self.convolve(signal)
         delta_q, delta_k = mixed.transpose(1, 2).split((query.size(-1), key.size(-1)), dim=-1)
@@ -86,16 +86,16 @@ class _ZayaAttention(_PartialRotaryAttention):
     def __init__(self, config, index, heads, kv_heads, dim, group):
         nn.Module.__init__(self)
         self.index, self.head_dim, self.scale, self.repeats = index, dim, None, heads // kv_heads
-        self.qkv_proj = _CCAProjection(config, index, heads, kv_heads, dim, group)
+        self.qkv = _CCAProjection(config, index, heads, kv_heads, dim, group)
         self.qk_norm = _QKTemperature(dim, kv_heads)
-        self.o_proj = packed_linear(config, heads * dim, config["hidden_size"], group, config.get("attention_bias", False))
+        self.out = packed_linear(config, heads * dim, config["hidden_size"], group, config.get("attention_bias", False))
 
     def forward(self, hidden, rotations, mask, cache, *, padding=None):
-        q, k, v = self.qkv_proj(hidden, padding, cache)
+        q, k, v = self.qkv(hidden, padding, cache)
         q, k = self.qk_norm(q, k)
         q, k, v = (x.transpose(1, 2) for x in (q, k, v))
         q, k, v = self.position_and_cache(q, k, v, rotations, cache)
-        return self.o_proj(self.attend(q, k, v, mask).transpose(1, 2).flatten(2))
+        return self.out(self.attend(q, k, v, mask).transpose(1, 2).flatten(2))
 
     def attend(self, q, k, v, mask):
         # A change in attention reduction can reach the top-1 router.
@@ -120,14 +120,14 @@ class _Router(nn.Module):
     def __init__(self, config, index):
         super().__init__()
         width, choices = config["router_hidden_size"], config["experts"] + 1
-        self.down_proj = FixedRowLinear(config["hidden_size"], width)
+        self.down = FixedRowLinear(config["hidden_size"], width)
         self.router_mlp = _RouterMLP(config, width, choices)
         self.register_buffer("balancing_biases", torch.zeros(choices))
         if index:
             self.router_states_scale = nn.Parameter(torch.ones(width))
 
     def forward(self, hidden, previous):
-        state = self.down_proj(hidden)
+        state = self.down(hidden)
         if previous is not None:
             state = state + previous * self.router_states_scale
         probabilities = self.router_mlp(state).flatten(0, 1).softmax(-1)

@@ -14,7 +14,7 @@ class GatedExpertsForward:
             if tokens.numel() == 0:
                 continue
             gate, up = nn.functional.linear(hidden_states[tokens], self.gate_up_proj[expert]).chunk(2, dim=-1)
-            update = nn.functional.linear(self.act_fn(gate) * up, self.down_proj[expert])
+            update = nn.functional.linear(self.act_fn(gate) * up, self.down[expert])
             weighted = update * top_k_weights[tokens, rank, None]
             output.index_add_(0, tokens, weighted.to(output.dtype))
         return output

@@ -87,9 +87,9 @@ class Qwen4ExpTextConfig(GroupedConfigMixin, ModelingConfig):
 
     model_type = "qwen4_exp_text"
     base_model_tp_plan = {
-        "layers.*.mlp.shared_expert.gate_proj": "colwise",
-        "layers.*.mlp.shared_expert.up_proj": "colwise",
-        "layers.*.mlp.shared_expert.down_proj": "rowwise",
+        "layers.*.mlp.shared_expert.gate": "colwise",
+        "layers.*.mlp.shared_expert.up": "colwise",
+        "layers.*.mlp.shared_expert.down": "rowwise",
         "layers.*.linear_attn.in_proj_qkv": "colwise_gather_output",
         "layers.*.linear_attn.in_proj_z": "colwise_gather_output",
         "layers.*.linear_attn.in_proj_b": "colwise_gather_output",
@@ -106,7 +106,7 @@ class Qwen4ExpTextConfig(GroupedConfigMixin, ModelingConfig):
     base_model_pp_plan = None
     base_model_ep_plan = {
         "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
-        "layers.*.mlp.experts.down_proj": "grouped_gemm",
+        "layers.*.mlp.experts.down": "grouped_gemm",
         "layers.*.mlp.experts": "ep_dispatch_experts",
     }
 
@@ -143,7 +143,7 @@ class Qwen4ExpTextConfig(GroupedConfigMixin, ModelingConfig):
     base_config_key = "text_config"
     ignore_keys_at_rope_validation = {"mrope_section", "mrope_interleaved"}
     base_model_fsdp_plan = {
-        "embed_tokens": "free_full_weight",
+        "token_embedding": "free_full_weight",
         "layers.*": "free_full_weight",
         "hyper_connection_mixer": "keep_full_weight",
     }

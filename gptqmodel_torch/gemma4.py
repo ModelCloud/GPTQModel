@@ -41,25 +41,25 @@ class _Attention(nn.Module):
         self.repeats = self.heads // kv
         eps = cfg["rms_norm_eps"]
         bias = cfg["attention_bias"]
-        self.q_proj = packed_linear(cfg, width, self.heads * self.dim, group, bias)
+        self.q = packed_linear(cfg, width, self.heads * self.dim, group, bias)
         self.q_norm = _Norm(self.dim, eps)
         if not shared:
-            self.k_proj = packed_linear(cfg, width, kv * self.dim, group, bias)
+            self.k = packed_linear(cfg, width, kv * self.dim, group, bias)
             self.k_norm = _Norm(self.dim, eps)
             self.v_norm = _Norm(self.dim, eps, False)
             self.shared_kv_projection = kind == "full_attention" and cfg["attention_k_eq_v"]
             if not self.shared_kv_projection:
-                self.v_proj = packed_linear(cfg, width, kv * self.dim, group, bias)
-        self.o_proj = packed_linear(cfg, self.heads * self.dim, width, group, bias)
+                self.v = packed_linear(cfg, width, kv * self.dim, group, bias)
+        self.out = packed_linear(cfg, self.heads * self.dim, width, group, bias)
 
     def forward(self, x, rotation, mask, cache, shared_kv):
         shape = (*x.shape[:2], -1, self.dim)
-        q = apply_rotary(self.q_norm(self.q_proj(x).reshape(shape)).transpose(1, 2), *rotation)
+        q = apply_rotary(self.q_norm(self.q(x).reshape(shape)).transpose(1, 2), *rotation)
         if self.shared:
             k, v = shared_kv[self.kind]
         else:
-            raw = self.k_proj(x).reshape(shape)
-            v = raw if self.shared_kv_projection else self.v_proj(x).reshape(shape)
+            raw = self.k(x).reshape(shape)
+            v = raw if self.shared_kv_projection else self.v(x).reshape(shape)
             k = apply_rotary(self.k_norm(raw).transpose(1, 2), *rotation)
             v = self.v_norm(v).transpose(1, 2)
             if cache is not None:
@@ -70,7 +70,7 @@ class _Attention(nn.Module):
             k = k.repeat_interleave(self.repeats, dim=1)
             v = v.repeat_interleave(self.repeats, dim=1)
         y = _gemma_attention(q, k, v, mask, 1.0)
-        return self.o_proj(y.transpose(1, 2).reshape(*x.shape[:2], -1))
+        return self.out(y.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 
 class _Router(nn.Module):
@@ -176,7 +176,7 @@ class StandaloneGemma4Text(_StandaloneDecoder):
         eps = cfg["rms_norm_eps"]
         group = packed_group_size(cfg)
         self.model = nn.Module()
-        self.model.embed_tokens = _GemmaEmbedding(cfg["vocab"], width)
+        self.model.token_embedding = _GemmaEmbedding(cfg["vocab"], width)
         self.ple_width = cfg["ple"].embed_dim if self.uses_per_layer_inputs else 0
         if self.ple_width:
             self.model.embed_tokens_per_layer = nn.Embedding(
@@ -210,7 +210,7 @@ class StandaloneGemma4Text(_StandaloneDecoder):
     def _per_layer_inputs(self, x, ids, terms):
         if terms is None:
             if ids is None:
-                weight = self.model.embed_tokens.weight
+                weight = self.model.token_embedding.weight
                 ids = scaled_embedding_ids(weight, math.sqrt(weight.size(1)), x)
             terms = self.lookup_per_layer_inputs(ids)
         elif terms.shape != (*x.shape[:2], len(self.model.layers), self.ple_width):

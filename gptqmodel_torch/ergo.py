@@ -29,14 +29,14 @@ class _ErgoAttention(_Attention):
         self.widths = tuple(n * head_dim for n in (heads, kv_heads, kv_heads))
         self.local = config["layer_types"][index] == "sliding_attention"
         self.global_scale = config.get("global_attention_scale")
-        self.qkv_proj = packed_linear(config, config["hidden_size"], sum(self.widths), group, False)
-        self.o_proj = packed_linear(config, self.widths[0], config["hidden_size"], group, False)
+        self.qkv = packed_linear(config, config["hidden_size"], sum(self.widths), group, False)
+        self.out = packed_linear(config, self.widths[0], config["hidden_size"], group, False)
         self.per_head_qk_norm = True
         self.q_norm = ErgoRMSNorm(head_dim, config["rms_norm_eps"])
         self.k_norm = ErgoRMSNorm(head_dim, config["rms_norm_eps"])
 
     def project_qkv(self, x):
-        return self.qkv_proj(x).split(self.widths, dim=-1)
+        return self.qkv(x).split(self.widths, dim=-1)
 
     def position_qk(self, q, k, rotations):
         if self.local:
@@ -165,7 +165,7 @@ class StandaloneErgo(_StandaloneDecoder):
         options.setdefault("intermediate_size", options["moe_intermediate_size"])
         self.has_native_packed_weights = self.dense_projections = is_native_ergo(options)
         super().__init__(options)
-        self.keep_in_fp32 = {"model.embed_tokens.weight", "e_score_correction_bias"} | {
+        self.keep_in_fp32 = {"model.token_embedding.weight", "e_score_correction_bias"} | {
             f"{name}.weight" for name, module in self.named_modules()
             if isinstance(module, (ErgoRMSNorm, ErgoResidualGate, ErgoFP32Linear))
         }

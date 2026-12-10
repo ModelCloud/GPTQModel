@@ -60,9 +60,9 @@ class _BltSelfAttention(LlamaAttention):
         cos = cos[..., : self.head_dim // 2].unsqueeze(1)
         sin = sin[..., : self.head_dim // 2].unsqueeze(1)
 
-        query = rotate_pairs(heads(self.q_proj), sin, cos)
-        key = rotate_pairs(heads(self.k_proj), sin, cos)
-        value = heads(self.v_proj)
+        query = rotate_pairs(heads(self.q), sin, cos)
+        key = rotate_pairs(heads(self.k), sin, cos)
+        value = heads(self.v)
         query, attention_mask = normalize_empty_attention_queries(query, attention_mask)
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         out, weights = backend(
@@ -74,7 +74,7 @@ class _BltSelfAttention(LlamaAttention):
             scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0,
         )
-        return self.o_proj(out.flatten(-2)), weights
+        return self.out(out.flatten(-2)), weights
 
 
 class _BltBlock(GradientCheckpointingLayer):
@@ -107,10 +107,10 @@ class _CrossAttention(nn.Module):
         self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
-        self.q_proj = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
         self.q_norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.k_norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
@@ -119,18 +119,18 @@ class _CrossAttention(nn.Module):
             return tensor.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         key = self.k_norm(context)
-        query, mask = normalize_empty_attention_queries(heads(self.q_proj(self.q_norm(x))), mask)
+        query, mask = normalize_empty_attention_queries(heads(self.q(self.q_norm(x))), mask)
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         result, _ = backend(
             self,
             query,
-            heads(self.k_proj(key)),
-            heads(self.v_proj(key)),
+            heads(self.k(key)),
+            heads(self.v(key)),
             mask,
             scaling=self.scaling,
             dropout=self.config.dropout if self.training else 0.0,
         )
-        return x + self.o_proj(result.flatten(-2))
+        return x + self.out(result.flatten(-2))
 
 
 class BltPatcher(_Backbone):
@@ -138,7 +138,7 @@ class BltPatcher(_Backbone):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
@@ -156,7 +156,7 @@ class BltPatcher(_Backbone):
         max_patch_length=None,
         **kwargs,
     ):
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         pos = _positions(x) if position_ids is None else position_ids
         rope = self.rotary_emb(x, pos)
         mask = _causal(x, self.config.sliding_window, attention_mask)
@@ -177,7 +177,7 @@ class BltLocalEncoder(_Backbone):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
         self.patch_embedding_projection = nn.Linear(
             config.hidden_size, config.cross_attn_k * config.hidden_size, bias=False
         )
@@ -265,11 +265,11 @@ class BltModel(NativePreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.local_encoder.embed_tokens
+        return self.local_encoder.token_embedding
 
     def _byte_embeddings(self, ids):
         return byte_embeddings(
-            ids, self.local_encoder.embed_tokens, self.encoder_hash_tok_embedding,
+            ids, self.local_encoder.token_embedding, self.encoder_hash_tok_embedding,
             self.config.encoder_hash_byte_group_vocab, self.config.encoder_hash_byte_group_size,
             self.config.encoder_hash_byte_group_nb_functions,
         )
@@ -334,7 +334,7 @@ class BltForCausalLM(NativePreTrainedModel, GenerationMixin):
     base_model_prefix = "model"
     _no_split_modules = _Backbone._no_split_modules
     _supports_sdpa = True
-    _tied_weights_keys = {"lm_head.weight": "model.local_encoder.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.local_encoder.token_embedding.weight"}
     forward = LlamaForCausalLM.forward
 
     def prepare_inputs_for_generation(

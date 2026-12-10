@@ -47,11 +47,11 @@ class BeamAttention(nn.Module):
         self.sliding_window = c.sliding_window if c.layer_types[index] == "sliding_attention" else None
         q_width = c.attention_heads * c.head_dim
         kv_width = c.key_value_heads * c.head_dim
-        self.q_proj = nn.Linear(c.hidden_size, q_width, bias=c.attention_bias)
-        self.k_proj = nn.Linear(c.hidden_size, kv_width, bias=c.attention_bias)
-        self.v_proj = nn.Linear(c.hidden_size, kv_width, bias=c.attention_bias)
-        self.o_proj = nn.Linear(q_width, c.hidden_size, bias=c.attention_bias)
-        self.gate_proj = nn.Linear(c.hidden_size, q_width, bias=False)
+        self.q = nn.Linear(c.hidden_size, q_width, bias=c.attention_bias)
+        self.k = nn.Linear(c.hidden_size, kv_width, bias=c.attention_bias)
+        self.v = nn.Linear(c.hidden_size, kv_width, bias=c.attention_bias)
+        self.out = nn.Linear(q_width, c.hidden_size, bias=c.attention_bias)
+        self.gate = nn.Linear(c.hidden_size, q_width, bias=False)
         self.gate_bias = nn.Parameter(torch.zeros(c.attention_heads))
         self.q_norm = BeamRMSNorm(c.head_dim, eps=c.rms_norm_eps)
         self.k_norm = BeamRMSNorm(c.head_dim, eps=c.rms_norm_eps)
@@ -62,9 +62,9 @@ class BeamAttention(nn.Module):
         def heads(linear):
             return linear(x).view(b, t, -1, self.head_dim).transpose(1, 2)
 
-        q = self.q_norm(heads(self.q_proj))
-        k = self.k_norm(heads(self.k_proj))
-        v = heads(self.v_proj)
+        q = self.q_norm(heads(self.q))
+        k = self.k_norm(heads(self.k))
+        v = heads(self.v)
         if isinstance(positions, tuple):
             q, k = apply_rotary_pos_emb(q.float(), k.float(), *positions)
             q, k = q.to(v.dtype), k.to(v.dtype)
@@ -75,20 +75,20 @@ class BeamAttention(nn.Module):
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         attended, weights = fn(self, q, k, v, attention_mask, scaling=self.scaling, sliding_window=self.sliding_window,
                                dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
-        gated = beam_attention_gate(attended, self.gate_proj(x), self.gate_bias)
-        return self.o_proj(gated.reshape(b, t, -1)), weights
+        gated = beam_attention_gate(attended, self.gate(x), self.gate_bias)
+        return self.out(gated.reshape(b, t, -1)), weights
 
 
 class DenseMLP(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.gate_proj = nn.Linear(c.hidden_size, c.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(c.hidden_size, c.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(c.intermediate_size, c.hidden_size, bias=False)
+        self.gate = nn.Linear(c.hidden_size, c.intermediate_size, bias=False)
+        self.up = nn.Linear(c.hidden_size, c.intermediate_size, bias=False)
+        self.down = nn.Linear(c.intermediate_size, c.hidden_size, bias=False)
         self.act_fn = ACT2FN[c.hidden_act]
 
     def forward(self, x):
-        return self.down_proj(beam_gated_product(self.gate_proj(x), self.up_proj(x), self.act_fn))
+        return self.down(beam_gated_product(self.gate(x), self.up(x), self.act_fn))
 
 
 class Router(nn.Module):
@@ -113,7 +113,7 @@ class Experts(nn.Module):
         super().__init__()
         self.num_experts = c.experts
         self.gate_up_proj = nn.Parameter(torch.empty(c.experts, 2 * c.moe_intermediate_size, c.hidden_size))
-        self.down_proj = nn.Parameter(torch.empty(c.experts, c.hidden_size, c.moe_intermediate_size))
+        self.down = nn.Parameter(torch.empty(c.experts, c.hidden_size, c.moe_intermediate_size))
         self.act_fn = ACT2FN[c.hidden_act]
 
     def _forward_routed(self, x, indices, weights):
@@ -124,9 +124,9 @@ class Experts(nn.Module):
             if block is None:
                 gate, up = F.linear(x[token], self.gate_up_proj[expert]).chunk(2, -1)
             else:
-                gate, up = block.gate_proj(x[token]), block.up_proj(x[token])
+                gate, up = block.gate(x[token]), block.up(x[token])
             product = beam_gated_product(gate, up, self.act_fn)
-            projected = F.linear(product, self.down_proj[expert]) if block is None else block.down_proj(product)
+            projected = F.linear(product, self.down[expert]) if block is None else block.down(product)
             out.index_add_(0, token, projected.float() * weights[token, slot, None])
         return out.to(x.dtype)
 
@@ -183,7 +183,7 @@ class BeamPreTrainedModel(TypedPreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, Experts):
             init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            init.normal_(module.down_proj, std=self.config.initializer_range)
+            init.normal_(module.down, std=self.config.initializer_range)
         elif isinstance(module, BeamRMSNorm):
             init.ones_(module.weight)
         elif isinstance(module, Router):
@@ -203,13 +203,13 @@ class BeamPreTrainedModel(TypedPreTrainedModel):
         mappings = list(load_config.weight_mapping or [])
         mappings.extend([
             WeightConverter(
-                source_patterns=["mlp.experts.*.gate_proj.weight", "mlp.experts.*.up_proj.weight"],
+                source_patterns=["mlp.experts.*.gate.weight", "mlp.experts.*.up.weight"],
                 target_patterns="mlp.experts.gate_up_proj",
                 operations=[MergeModulelist(dim=0), Concatenate(dim=1)],
             ),
             WeightConverter(
-                source_patterns="mlp.experts.*.down_proj.weight",
-                target_patterns="mlp.experts.down_proj",
+                source_patterns="mlp.experts.*.down.weight",
+                target_patterns="mlp.experts.down",
                 operations=[MergeModulelist(dim=0)],
             ),
         ])
@@ -220,14 +220,14 @@ class BeamPreTrainedModel(TypedPreTrainedModel):
 class BeamModel(BeamPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(BeamLayer(config, i) for i in range(config.layers_hidden))
         self.norm = BeamRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = Lfm3RotaryEmbedding(config)
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embed_tokens
+        return self.token_embedding
 
     @merge_with_config_defaults
     @capture_outputs
@@ -235,7 +235,7 @@ class BeamModel(BeamPreTrainedModel):
                 use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds")
-        x = self.embed_tokens(input_ids) if inputs_embeds is None else inputs_embeds
+        x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -277,7 +277,7 @@ class BeamForTokenClassification(BeamPreTrainedModel):
 
 
 class BeamForCausalLM(BeamPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         if config.architectures and "BeamForCausalLM" not in config.architectures:

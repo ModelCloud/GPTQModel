@@ -56,10 +56,10 @@ class MiniCPMAttention(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        for name, heads in (("q_proj", config.attention_heads), ("k_proj", config.key_value_heads),
-                            ("v_proj", config.key_value_heads)):
+        for name, heads in (("q", config.attention_heads), ("k", config.key_value_heads),
+                            ("v", config.key_value_heads)):
             setattr(self, name, nn.Linear(config.hidden_size, heads * config.head_dim, bias=config.attention_bias))
-        self.o_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None, **kwargs):
         c = self.config
@@ -67,8 +67,8 @@ class MiniCPMAttention(nn.Module):
         # The source pretraining_tp simulation only exists on its eager path.
         tp = c.pretraining_tp if c._attn_implementation == "eager" else 1
         projections = []
-        for module, heads in ((self.q_proj, c.attention_heads), (self.k_proj, c.key_value_heads),
-                              (self.v_proj, c.key_value_heads)):
+        for module, heads in ((self.q, c.attention_heads), (self.k, c.key_value_heads),
+                              (self.v, c.key_value_heads)):
             value = _column_parallel(module, hidden_states, tp) if tp > 1 else module(hidden_states)
             projections.append(value.view(batch, length, heads, c.head_dim).transpose(1, 2))
         q, k, v = projections
@@ -84,7 +84,7 @@ class MiniCPMAttention(nn.Module):
             dropout=0.0 if not self.training else self.attention_dropout, scaling=self.scaling, **kwargs,
         )
         output = output.reshape(batch, length, c.hidden_size).contiguous()
-        output = _row_parallel(self.o_proj, output, tp) if tp > 1 else self.o_proj(output)
+        output = _row_parallel(self.out, output, tp) if tp > 1 else self.out(output)
         return output, weights
 
 
@@ -135,7 +135,7 @@ class MiniCPMPreTrainedModel(TypedPreTrainedModel):
 class MiniCPMModel(MiniCPMPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.embed_tokens = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([MiniCPMDecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = MiniCPMRotaryEmbedding(config)
@@ -143,10 +143,10 @@ class MiniCPMModel(MiniCPMPreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.embed_tokens
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.embed_tokens = value
+        self.token_embedding = value
 
     @merge_with_config_defaults
     @capture_outputs
@@ -164,7 +164,7 @@ class MiniCPMModel(MiniCPMPreTrainedModel):
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if inputs_embeds is None:
-            inputs_embeds = self.embed_tokens(input_ids) * self.config.scale_emb
+            inputs_embeds = self.token_embedding(input_ids) * self.config.scale_emb
         past_seen_tokens = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
@@ -193,7 +193,7 @@ class MiniCPMModel(MiniCPMPreTrainedModel):
 
 
 class MiniCPMForCausalLM(MiniCPMPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -203,10 +203,10 @@ class MiniCPMForCausalLM(MiniCPMPreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.embed_tokens
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.embed_tokens = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.lm_head

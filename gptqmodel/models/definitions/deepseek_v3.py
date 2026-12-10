@@ -42,7 +42,7 @@ class DeepSeekV3QModel(BaseQModel):
         start = config.num_hidden_layers
         return {"prefixes": [f"model.layers.{index}" for index in range(start, start + count)]}
 
-    # MoE lifecycle hooks for gate_proj/up_proj/down_proj pattern
+    # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 
     # DeepSeek V3 uses dynamic modules based on lora(rank):
@@ -61,20 +61,20 @@ class DeepSeekV3QModel(BaseQModel):
             #
             # Moonlight:
             #   self_attn uses a single Q projection:
-            #     - q_proj
+            #     - q
             "self_attn": (
                 "q_a_layernorm:!", "kv_a_layernorm:!",
-                "q_proj:0:q", "q_a_proj:0:q:in=h", "kv_a_proj_with_mqa:0:k:v:in=h",
-                "q_b_proj:1:q:in=q_a", "kv_b_proj:1:k:v:in=kv_a", "o_proj:2:o",
+                "q:0:q", "q_a_proj:0:q:in=h", "kv_a_proj_with_mqa:0:k:v:in=h",
+                "q_b_proj:1:q:in=q_a", "kv_b_proj:1:k:v:in=kv_a", "out:2:o",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
-                "": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 "gate": ("gate:!", "e_score_correction_bias:!"),
                 "experts": {
-                    "#": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                    "#": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 },
-                "shared_experts": ("gate_proj:0:in=x", "up_proj:0:in=x", "down_proj:1"),
+                "shared_experts": ("gate:0:in=x", "up:0:in=x", "down:1"),
             },
         }
     ]
