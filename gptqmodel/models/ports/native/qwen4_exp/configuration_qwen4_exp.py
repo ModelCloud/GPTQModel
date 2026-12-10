@@ -169,6 +169,7 @@ class Qwen4ExpTextConfig(GroupedConfigMixin, ModelingConfig):
 
         # Qwen4-Exp keeps the GatedDeltaNet convolution, PLE convolution and n-gram context in separate cache states.
         # Without PLE, only the GatedDeltaNet state is needed.
+        kwargs.pop("number_of_conv_states", None)
         self.number_of_conv_states = 3 if self.ple_layer_ids else 1
 
         if self.layer_types is None:
