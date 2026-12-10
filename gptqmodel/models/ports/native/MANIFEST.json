@@ -920,7 +920,7 @@
   "status": "verbatim"
  },
  "lfm3/configuration_lfm3.py": {
-  "sha256": "f06f3297d206ce9ff9515695b6d57942a4a7c8cbb1f7d2dad82f2f1a6a734447",
+  "sha256": "c5772fd36ffcb4ac9820b4dc8f5eb715a29aff745e187f73a426a1a556a8fe20",
   "status": "patched"
  },
  "lfm3_vl/__init__.py": {
