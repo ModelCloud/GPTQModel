@@ -5,7 +5,7 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
-from .expert_selection import packed_selection
+from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig, packed_selection
 from .model_config import _positive_int, _rope_config, attention_head_dim, mla_config
 
 
@@ -49,19 +49,16 @@ def deepseek_config(config, family):
         "kv_lora_rank": 512,
         "n_routed_experts": 64 if v2 else 256,
         "n_shared_experts": 2 if v2 else 1,
-        "experts_per_token": 6 if v2 else 8,
         "first_k_dense_replace": 0 if v2 else 3,
         "moe_intermediate_size": 1407 if v2 else 2048,
-        "routed_scaling_factor": 1.0 if v2 else 2.5,
-        "norm_topk_prob": not v2,
-        "n_group": None if v2 else 8,
-        "topk_group": None if v2 else 4,
         **config,
     }
+    if "expert_selection" not in settings:
+        # Related architectures can reuse this builder with their own flat routing schema.
+        defaults = (PackedV2ExpertSelectionConfig() if v2 else ExpertSelectionConfig()).to_checkpoint()
+        defaults["experts_per_token"] = defaults.pop("num_experts_per_tok")
+        settings = {**defaults, **settings}
     selection = packed_selection(settings)
-    if "expert_selection" in config:
-        for field in ("n_group", "topk_group", "norm_topk_prob", "routed_scaling_factor", "experts_per_token"):
-            settings.pop(field)
     if (
         "kimi_k2" in (family, config.get("source_model_type"))
         and selection.groups != selection.selected_groups
