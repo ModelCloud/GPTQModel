@@ -197,7 +197,7 @@ executes the same forward behavior as the original source.
 | Quantizer input | The dense module was already present. | Exact source dtype and bits are restored before `process()`. |
 | Native floatx source | Native or decoded path selected by `AutoModuleDecoderConfig`. | Native execution remains; decoded BF16 is eligible for NF12. |
 | FP16 source | Stayed dense. | Stays dense unless the BF16 round trip is bit exact. |
-| Row-major embedding layout | Assumed from compute capability; the first cast attempted a JIT build and could raise `_MissingBuildTools`. | Probed with `gptqmodel_nf12.available()`; an unavailable extension keeps the generic packed layout. |
+| Row-major embedding layout | Assumed from compute capability; the first cast attempted a JIT build and could raise `_MissingBuildTools`. | Probed with `gptqmodel_nfx.nf12.available()`; an unavailable extension keeps the generic packed layout. |
 
 ## Failure and ambiguity path
 

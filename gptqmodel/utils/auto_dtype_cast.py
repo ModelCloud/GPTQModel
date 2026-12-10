@@ -113,7 +113,7 @@ def _rowmajor_ops(device: torch.device):
         return nf12_hip.rowmajor_pack, "nf12_hip"
     if torch.cuda.get_device_capability(device)[0] < 8:
         return None
-    import gptqmodel_nf12 as nf12
+    import gptqmodel_nfx.nf12 as nf12
 
     # A supported compute capability does not prove the row-major extension is
     # usable: a source checkout still has to build it on first use, and a
@@ -242,7 +242,7 @@ class AutoNF12Embedding(nn.Module):
                 output = nf12_hip.embedding(ids, self.nf12_packed, self.nf12_escapes, base)
                 return output if output.dtype == self.output_dtype else output.to(self.output_dtype)
         elif ids.is_cuda:
-            import gptqmodel_nf12 as nf12
+            import gptqmodel_nfx.nf12 as nf12
 
             if nf12.available():
                 try:

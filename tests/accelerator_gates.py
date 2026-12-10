@@ -129,7 +129,7 @@ def swordfish_skip_reason(device: torch.device | None = None) -> str | None:
 
 def nf12_skip_reason() -> str | None:
     """Return why the vendored NF12 native operators cannot be used here."""
-    reason = cuda_only_skip_reason("gptqmodel_nf12")
+    reason = cuda_only_skip_reason("gptqmodel_nfx.nf12")
     if reason is not None:
         return reason
     if not torch.cuda.is_available():
@@ -150,13 +150,13 @@ def nf12_skip_reason() -> str | None:
     # The loader reuses registered operators, packaged libraries and successful
     # JIT builds without compiler tools. Only a real source-build cache miss can
     # report missing tools; binary, compiler and registration errors must fail.
-    import gptqmodel_nf12 as nf12
-    from gptqmodel_nf12._jit import _MissingBuildTools
+    import gptqmodel_nfx.nf12 as nf12
+    from gptqmodel_nfx.nf12._jit import _MissingBuildTools
 
     try:
         nf12.load()
     except _MissingBuildTools as exc:
-        return f"gptqmodel_nf12 source build is unavailable: {exc}"
+        return f"gptqmodel_nfx.nf12 source build is unavailable: {exc}"
     return None
 
 

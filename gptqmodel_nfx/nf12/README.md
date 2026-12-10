@@ -1,6 +1,6 @@
 # GPT-QModel NF12 inference API
 
-`gptqmodel_nf12` is the lightweight NF12 API shipped in the GPT-QModel wheel.
+`gptqmodel_nfx.nf12` is the lightweight NF12 API shipped in the GPT-QModel wheel.
 It imports without initializing the GPT-QModel quantization framework and builds
 the CUDA operators from `gptqmodel_ext/nf12` on first use. It does not need a
 separate installation of the standalone `nf12` package.
@@ -13,7 +13,7 @@ of the weight. Passing a one-dimensional `rows` tensor computes selected output
 rows for shortlists.
 
 ```python
-import gptqmodel_nf12 as nf12
+import gptqmodel_nfx.nf12 as nf12
 
 packed = nf12.encode(bf16_cuda_weight)  # [N, K], N % 16 == 0, K % 64 == 0
 embeddings = nf12.embedding(token_ids, packed)

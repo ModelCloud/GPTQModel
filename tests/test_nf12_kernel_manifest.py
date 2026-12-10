@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from gptqmodel_nf12 import kernels
+from gptqmodel_nfx.nf12 import kernels
 
 
 ROOT = Path(__file__).resolve().parent.parent

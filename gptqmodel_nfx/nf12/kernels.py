@@ -26,7 +26,9 @@ from pathlib import Path
 # operator is added).
 ABI_VERSION = 1
 
-_ROOT = Path(__file__).resolve().parent.parent
+# This package sits at ``<root>/gptqmodel_nfx/nf12``, two levels below the
+# repository root that holds ``gptqmodel_ext``.
+_ROOT = Path(__file__).resolve().parents[2]
 CUDA_SOURCES = ("gptqmodel_ext/nf12/csrc/torch/ops.cpp",)
 HIP_SOURCES = ("gptqmodel_ext/nf12_hip/nf12_torch.cpp",)
 

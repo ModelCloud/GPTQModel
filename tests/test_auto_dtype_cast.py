@@ -220,9 +220,9 @@ def test_cpu_embedding_fallback_masks_out_of_range_ids(monkeypatch):
 def test_cuda_embedding_uses_only_packed_storage(monkeypatch):
     monkeypatch.setattr(auto_dtype_cast, "nf12_supported_device", lambda _device: True)
 
-    import gptqmodel_nf12
+    import gptqmodel_nfx.nf12
 
-    native = gptqmodel_nf12.available()
+    native = gptqmodel_nfx.nf12.available()
     source = nn.Embedding(32, 128, dtype=torch.bfloat16, device="cuda:0")
     with torch.no_grad():
         source.weight.copy_(torch.randn_like(source.weight) * 0.02)
@@ -266,9 +266,9 @@ def test_cuda_embedding_uses_only_packed_storage(monkeypatch):
 )
 def test_cuda_row_major_embedding_dequantizes_to_cpu(monkeypatch):
     """An explicit CPU target must decode on the packed GPU, not on the host (#3885)."""
-    import gptqmodel_nf12
+    import gptqmodel_nfx.nf12
 
-    if not gptqmodel_nf12.available():
+    if not gptqmodel_nfx.nf12.available():
         pytest.skip("native row-major NF12 kernels are unavailable on this host")
 
     monkeypatch.setattr(auto_dtype_cast, "nf12_supported_device", lambda _device: True)
@@ -302,16 +302,16 @@ def test_cuda_row_major_embedding_dequantizes_to_cpu(monkeypatch):
     reason="requires NVIDIA SM80 or newer",
 )
 def test_cuda_embedding_falls_back_when_native_nf12_is_unavailable(monkeypatch):
-    import gptqmodel_nf12
+    import gptqmodel_nfx.nf12
 
-    nf12_library = gptqmodel_nf12._library
+    nf12_library = gptqmodel_nfx.nf12._library
 
     monkeypatch.setattr(auto_dtype_cast, "nf12_supported_device", lambda _device: True)
     monkeypatch.setattr(nf12_library, "_native_available", lambda: False)
     # The layout probe asks for the specific row-major operators, which a
     # previously loaded extension in this session may already have registered.
-    monkeypatch.setattr(gptqmodel_nf12, "available_ops", lambda *names: False)
-    assert not gptqmodel_nf12.available()
+    monkeypatch.setattr(gptqmodel_nfx.nf12, "available_ops", lambda *names: False)
+    assert not gptqmodel_nfx.nf12.available()
 
     source = nn.Embedding(32, 128, dtype=torch.bfloat16, device="cuda:0")
     with torch.no_grad():
@@ -353,9 +353,9 @@ def test_dense_embedding_fallback_masks_out_of_range_ids(monkeypatch):
     monkeypatch.setattr(auto_dtype_cast, "_rowmajor_ops", lambda _device: None)
     # ``AutoNF12Embedding.forward`` gates its CUDA fast path on the extension
     # package, not on the quantizer module, so force the extension off there.
-    import gptqmodel_nf12
+    import gptqmodel_nfx.nf12
 
-    monkeypatch.setattr(gptqmodel_nf12, "available", lambda: False)
+    monkeypatch.setattr(gptqmodel_nfx.nf12, "available", lambda: False)
 
     source = nn.Embedding(32, 128, dtype=torch.bfloat16, device="cuda:0")
     with torch.no_grad():
@@ -402,15 +402,15 @@ def test_dense_embedding_fallback_masks_out_of_range_ids(monkeypatch):
 def test_cuda_embedding_falls_back_for_a_partial_preloaded_namespace(monkeypatch):
     """A legacy namespace without the row-major operators must not be used (#3860).
 
-    ``gptqmodel_nf12.load()`` reuses any already-registered namespace, so
+    ``gptqmodel_nfx.nf12.load()`` reuses any already-registered namespace, so
     ``available()`` is true even when ``rowmajor_pack`` is absent. The layout
     probe must ask for the row-major operators specifically, or the first pack
     raises ``AttributeError`` and aborts the cast.
     """
 
-    import gptqmodel_nf12
+    import gptqmodel_nfx.nf12
 
-    nf12_library = gptqmodel_nf12._library
+    nf12_library = gptqmodel_nfx.nf12._library
 
     monkeypatch.setattr(auto_dtype_cast, "nf12_supported_device", lambda _device: True)
     monkeypatch.setattr(nf12_library, "_loaded", threading.Event())
@@ -423,8 +423,8 @@ def test_cuda_embedding_falls_back_for_a_partial_preloaded_namespace(monkeypatch
     nf12_library.load()
 
     # The namespace is considered usable, but it cannot serve this layout.
-    assert gptqmodel_nf12.available()
-    assert not gptqmodel_nf12.available_ops("rowmajor_pack", "rowmajor_embedding")
+    assert gptqmodel_nfx.nf12.available()
+    assert not gptqmodel_nfx.nf12.available_ops("rowmajor_pack", "rowmajor_embedding")
 
     source = nn.Embedding(16, 64, dtype=torch.bfloat16, device="cuda:0")
     with torch.no_grad():
@@ -539,9 +539,9 @@ def test_rowmajor_fallback_warns_exactly_once_across_failures(monkeypatch):
 
 
 def test_source_build_available_reports_missing_tools(monkeypatch):
-    # Import the submodule the test exercises: `gptqmodel_nf12` loads `_jit`
+    # Import the submodule the test exercises: `gptqmodel_nfx.nf12` loads `_jit`
     # lazily, so the package attribute is absent on a fresh import (#5618).
-    from gptqmodel_nf12 import _jit
+    from gptqmodel_nfx.nf12 import _jit
 
     monkeypatch.setattr(_jit, "_architectures", lambda: [89])
     # Tool probing and the version check are process-level answers; each

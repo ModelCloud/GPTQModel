@@ -14,7 +14,7 @@ call-local decode/GEMM paths. The separate HIP runtime is unchanged.
 
 ```mermaid
 flowchart TD
-    A["gptqmodel_nf12.linear"] --> B["nf12.linear / run_linear"]
+    A["gptqmodel_nfx.nf12.linear"] --> B["nf12.linear / run_linear"]
     B --> C{"Valid CUDA BF16 tensors and NF12 layout?"}
     C -- no --> X["Reject invalid device, dtype, shape or alignment"]
     C -- yes --> D{"nf12_linear_decode_gemm_rows > 0?"}
@@ -49,7 +49,7 @@ the SM80 512-by-5120 special case.
 | --- | --- |
 | `gptqmodel_ext/nf12/csrc/linear/dispatch.cu:203` sizes narrow/small-M/large-M scratch | `linear_workspace_bytes` first checks GEMV/direct/async, returning zero for those paths |
 | `gptqmodel_ext/nf12/csrc/linear/dispatch.cu:236` enters narrow or small-M before large-M | `linear_impl` first tries the three SM103-specific families |
-| `gptqmodel_nf12/api.py:131` exposes ordinary linear only | `linear(..., static_weights=False)` defaults to the same readiness contract and adds an explicit opt-in |
+| `gptqmodel_nfx/nf12/api.py:131` exposes ordinary linear only | `linear(..., static_weights=False)` defaults to the same readiness contract and adds an explicit opt-in |
 | `gptqmodel_ext/nf12/csrc/linear/dispatch.cu:210` prepares staged-B1 small-M scratch | `linear_staged_b1_workspace_bytes` also recognizes zero-scratch single-row GEMV |
 
 ## Staged-B1 arithmetic
@@ -82,7 +82,7 @@ modules retain packed weights, escapes, and metadata only.
 
 ## Validation scope
 
-`tests/test_gptqmodel_nf12_api.py` covers specialized shape bands, escape and
+`tests/test_gptqmodel_nfx_nf12_api.py` covers specialized shape bands, escape and
 signed-zero restoration, BF16T twins, an independent FP64 Torch linear oracle
 (`rtol=atol=2e-3`), repeated calls, graph replay with changed inputs, packed-only
 module storage, and staged-B1 equality with independent single-row calls.

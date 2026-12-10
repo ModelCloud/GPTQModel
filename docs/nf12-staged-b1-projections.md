@@ -44,9 +44,9 @@ flowchart TD
 
 | Before | After |
 | --- | --- |
-| Each physical row called `nf12.linear` and selected `small_m_heuristic(1,n,k)` separately (`gptqmodel_nf12/api.py`, `linear/dispatch.cu`). | `linear_staged_b1` selects the same one-row configuration once and passes all staged rows to `linear_small_m` (`gptqmodel_nf12/api.py`, `linear/dispatch.cu`). |
-| Each FP32 row launched `_linear_fp32` separately (`gptqmodel_nf12/_fp32.py`). | Six rows use `_linear_fp32_six_b1`, decoding a packed tile once while retaining six independent one-row reduction trees. Other staged row counts use one grid with `block_m=1` (`gptqmodel_nf12/_fp32.py`). |
-| FP32 B1 reads the original tiled NF12 layout for every 128/384x5120 router (`gptqmodel_nf12/_fp32.py:_linear_fp32_six_b1`). | `prepare_fp32_gate` keeps a second compressed K-contiguous 12-bit view. `linear_fp32` uses `_linear_fp32_gate_planes` for ordinary M1 and staged M6 when prepared, retaining the tiled path otherwise (`gptqmodel_nf12/_fp32.py`). |
+| Each physical row called `nf12.linear` and selected `small_m_heuristic(1,n,k)` separately (`gptqmodel_nfx/nf12/api.py`, `linear/dispatch.cu`). | `linear_staged_b1` selects the same one-row configuration once and passes all staged rows to `linear_small_m` (`gptqmodel_nfx/nf12/api.py`, `linear/dispatch.cu`). |
+| Each FP32 row launched `_linear_fp32` separately (`gptqmodel_nfx/nf12/_fp32.py`). | Six rows use `_linear_fp32_six_b1`, decoding a packed tile once while retaining six independent one-row reduction trees. Other staged row counts use one grid with `block_m=1` (`gptqmodel_nfx/nf12/_fp32.py`). |
+| FP32 B1 reads the original tiled NF12 layout for every 128/384x5120 router (`gptqmodel_nfx/nf12/_fp32.py:_linear_fp32_six_b1`). | `prepare_fp32_gate` keeps a second compressed K-contiguous 12-bit view. `linear_fp32` uses `_linear_fp32_gate_planes` for ordinary M1 and staged M6 when prepared, retaining the tiled path otherwise (`gptqmodel_nfx/nf12/_fp32.py`). |
 
 The BF16 API rejects more than eight rows and returns an unsupported CUDA
 status when the one-row route or staged configuration is unavailable. The FP32
@@ -85,7 +85,7 @@ flowchart TD
     classDef error fill:#fdd,stroke:#b33
 ```
 
-Before this check, `gptqmodel_nf12/_fp32.py:42` returned from preparation
+Before this check, `gptqmodel_nfx/nf12/_fp32.py:42` returned from preparation
 whenever the object was in the weak map, and `_get_gate_view` at line 71 used
 that entry even after `packed`, `escapes`, or `exp_base` changed. The revision
 check now invalidates replacement and ordinary in-place edits. Inference-mode
@@ -192,7 +192,7 @@ flowchart TD
 
 | Before | After |
 | --- | --- |
-| Every unindexed FP32 prefill decoded BF16, cast the entire matrix to FP32, and called `F.linear` (`gptqmodel_nf12/_fp32.py:linear_fp32`). | On NVIDIA SM80+ with a 384x5120 gate and at least 384 input rows, `linear_fp32` calls `_linear_fp32_prefill_gate`, which decodes only BF16 scratch and runs `_linear_fp32_prefill_gate_tc`. Other shapes and devices keep the existing fallback. |
+| Every unindexed FP32 prefill decoded BF16, cast the entire matrix to FP32, and called `F.linear` (`gptqmodel_nfx/nf12/_fp32.py:linear_fp32`). | On NVIDIA SM80+ with a 384x5120 gate and at least 384 input rows, `linear_fp32` calls `_linear_fp32_prefill_gate`, which decodes only BF16 scratch and runs `_linear_fp32_prefill_gate_tc`. Other shapes and devices keep the existing fallback. |
 | The prefill call briefly owned both BF16 and FP32 decoded matrices. | The new branch owns one 3,932,160-byte BF16 scratch matrix until its Tensor Core launch. Neither branch retains a decoded matrix across calls. |
 
 The kernel loads BF16 weight tiles, converts those exact weight values to FP32,

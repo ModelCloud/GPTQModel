@@ -146,7 +146,7 @@ class NF12Linear(WeightOnlyQuantLinear):
     # ``bool(escaped.any())`` / ``int(index.max())`` host reads. The decode is
     # bit-exact against eager, including checkpoints with escape rows.
     #
-    # CUDA keeps ``EAGER``: the native ``gptqmodel_nf12.linear`` entry point was
+    # CUDA keeps ``EAGER``: the native ``gptqmodel_nfx.nf12.linear`` entry point was
     # not re-measured on this CPU-only host, so it does not raise the base
     # declaration.
     SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
@@ -639,7 +639,7 @@ class NF12Linear(WeightOnlyQuantLinear):
         # Escape indices are read from the checkpoint's packed stream; reject
         # out-of-table values at load instead of decoding arbitrary memory.
         if self.nf12_packed.device.type != "meta":
-            from gptqmodel_nf12.api import validate_escape_indices
+            from gptqmodel_nfx.nf12.api import validate_escape_indices
 
             try:
                 validate_escape_indices(self.nf12_packed, self.nf12_escapes)

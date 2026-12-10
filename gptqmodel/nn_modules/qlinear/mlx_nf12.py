@@ -728,7 +728,7 @@ class MlxNF12Embedding(_NF12Projection):
 
     @classmethod
     def from_weight(cls, weight, *, tied: bool):
-        """Load a canonical ``gptqmodel_nf12.NF12Weight`` for MLX inference.
+        """Load a canonical ``gptqmodel_nfx.nf12.NF12Weight`` for MLX inference.
 
         Pass ``tied=True`` when this table also serves the output projection.
         Untied tables use the row-major gather layout on M5 Ultra.

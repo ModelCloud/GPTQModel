@@ -14,7 +14,7 @@ from pathlib import Path
 
 import torch
 
-import gptqmodel_nf12
+import gptqmodel_nfx.nf12 as _pkg
 
 
 _lock = threading.Lock()
@@ -68,14 +68,14 @@ def require(*names: str) -> None:
     missing = [name for name in names if not callable(getattr(torch.ops.nf12, name, None))]
     if missing:
         raise RuntimeError(
-            "gptqmodel_nf12: native operator(s) unavailable in the loaded NF12 library: "
+            "gptqmodel_nfx.nf12: native operator(s) unavailable in the loaded NF12 library: "
             + ", ".join(missing)
         )
 
 
 def _packaged() -> bool:
     """Return whether both native libraries ship with this checkout/wheel."""
-    for directory in gptqmodel_nf12.__path__:
+    for directory in _pkg.__path__:
         base = Path(directory)
         if all((base / name).is_file() for name in ("libnf12.so", "libnf12_torch.so")):
             return True
@@ -131,7 +131,7 @@ def library_path(name: str | None = None) -> Path:
     """Find a packaged native library, or build and cache it for visible GPUs."""
     if name is None:
         name = DEFAULT_LIBRARY
-    for directory in gptqmodel_nf12.__path__:
+    for directory in _pkg.__path__:
         candidate = Path(directory) / name
         if candidate.is_file():
             if name == "libnf12_torch.so" and not candidate.with_name("libnf12.so").is_file():
@@ -141,7 +141,7 @@ def library_path(name: str | None = None) -> Path:
         from ._jit import library_directory
 
         return library_directory() / name
-    raise ImportError(f"gptqmodel_nf12: native library {name} not found")
+    raise ImportError(f"gptqmodel_nfx.nf12: native library {name} not found")
 
 
 def load() -> None:
@@ -149,7 +149,7 @@ def load() -> None:
     # The vendored native kernels are CUDA/CUTLASS implementations. PyTorch
     # exposes HIP tensors through the same ``cuda`` API, so check the build.
     if torch.version.hip is not None:
-        raise RuntimeError("gptqmodel_nf12: native NF12 kernels support NVIDIA CUDA, not ROCm")
+        raise RuntimeError("gptqmodel_nfx.nf12: native NF12 kernels support NVIDIA CUDA, not ROCm")
     if _loaded.is_set():
         return
     with _lock:

@@ -372,7 +372,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
     nf12_ready = [False]
 
     def nf12_ops() -> bool:
-        import gptqmodel_nf12 as nf12
+        import gptqmodel_nfx.nf12 as nf12
 
         # Build/compile on the main initializer path, then make the 8 workers
         # exercise actual concurrent operators on two visible GPUs.
@@ -548,7 +548,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
     nf12_gate_ready = [False]
 
     def nf12_gate() -> bool:
-        import gptqmodel_nf12 as nf12
+        import gptqmodel_nfx.nf12 as nf12
 
         with nf12_lock:
             if not nf12_gate_ready[0]:
@@ -1163,7 +1163,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
     nf12_prefill_weights = {}
 
     def nf12_prefill_gate() -> bool:
-        import gptqmodel_nf12 as nf12
+        import gptqmodel_nfx.nf12 as nf12
 
         with nf12_lock:
             if not nf12_prefill_ready[0]:
@@ -1245,12 +1245,12 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "torch.cuda.current_device": torch.cuda.current_device,
         "gptqmodel.p2p.allocator_guard": p2p_allocator_guard,
         "torch.cuda.set_device": set_device_isolation,
-        "gptqmodel_nf12.ops": nf12_ops,
+        "gptqmodel_nfx.nf12.ops": nf12_ops,
         "CPTC native ops": cptc_ops,
         "gptqmodel_nf12_hip.embedding": nf12_hip_embedding,
         "MACaQ Triton W4A4": macaq_triton_w4a4,
         "MACaQ compiled flips ROCm": macaq_compiled_flips_rocm,
-        "gptqmodel_nf12.gate": nf12_gate,
+        "gptqmodel_nfx.nf12.gate": nf12_gate,
         "Tensor cache revision metadata": tensor_cache_revision,
         "Tensor.index_select row gather": embedding_row_gather,
         "ADMM-Q eigensolve and rank update": admm_eigensolve_and_rank_update,
@@ -1260,7 +1260,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "GPTQ weight scale floor": gptq_weight_scale_floor,
         "Paro affine fit": paro_affine_fit,
         "VPTQ deterministic segment sum": vptq_segment_sum,
-        "gptqmodel_nf12.prefill_gate": nf12_prefill_gate,
+        "gptqmodel_nfx.nf12.prefill_gate": nf12_prefill_gate,
         "torch.cuda.current_stream": lambda: str(torch.cuda.current_stream()),
         "torch.cuda.Stream": lambda: str(torch.cuda.Stream()),
         "torch.cuda.stream (context manager)": lambda: str(torch.cuda.stream(torch.cuda.Stream())),
@@ -1375,7 +1375,7 @@ _REQUIRES_GPU_PROBES = frozenset({
 
 def _requires_two_gpus(name: str) -> bool:
     return (".comm." in name or "cuda:0 -> cuda:1" in name
-            or name.endswith("can_device_access_peer") or name.startswith("gptqmodel_nf12.")
+            or name.endswith("can_device_access_peer") or name.startswith("gptqmodel_nfx.nf12.")
             or name in (
                 "gptqmodel_nf12_hip.embedding",
                 "CPTC native ops",
@@ -1402,7 +1402,7 @@ def run_child(name: str) -> int:
     if name in _REQUIRES_GPU_PROBES and _gpu_count() < 1:
         print(json.dumps({"status": "SKIP", "detail": "needs >= 1 GPU"}))
         return 0
-    if name.startswith("gptqmodel_nf12.") and torch.version.hip is not None:
+    if name.startswith("gptqmodel_nfx.nf12.") and torch.version.hip is not None:
         print(json.dumps({"status": "SKIP", "detail": "native NF12 operator is NVIDIA-only"}))
         return 0
     if name == "gptqmodel_nf12_hip.embedding" and torch.version.hip is None:

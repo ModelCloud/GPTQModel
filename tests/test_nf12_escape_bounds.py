@@ -31,33 +31,33 @@ def _nf12_packed(escape_index: int, *, escaped: bool = True) -> torch.Tensor:
 
 
 def test_nf12_escape_index_accepts_in_range():
-    from gptqmodel_nf12.api import validate_escape_indices
+    from gptqmodel_nfx.nf12.api import validate_escape_indices
 
     validate_escape_indices(_nf12_packed(3), torch.zeros((4, 8), dtype=torch.int16))
 
 
 def test_nf12_escape_index_rejects_out_of_table():
-    from gptqmodel_nf12.api import validate_escape_indices
+    from gptqmodel_nfx.nf12.api import validate_escape_indices
 
     with pytest.raises(ValueError, match="out of range"):
         validate_escape_indices(_nf12_packed(3), torch.zeros((3, 8), dtype=torch.int16))
 
 
 def test_nf12_escape_index_rejects_escape_with_empty_table():
-    from gptqmodel_nf12.api import validate_escape_indices
+    from gptqmodel_nfx.nf12.api import validate_escape_indices
 
     with pytest.raises(ValueError, match="out of range"):
         validate_escape_indices(_nf12_packed(0), torch.zeros((0, 8), dtype=torch.int16))
 
 
 def test_nf12_escape_index_noop_without_escapes():
-    from gptqmodel_nf12.api import validate_escape_indices
+    from gptqmodel_nfx.nf12.api import validate_escape_indices
 
     validate_escape_indices(_nf12_packed(0, escaped=False), torch.zeros((0, 8), dtype=torch.int16))
 
 
 def test_nf12_weight_from_state_dict_validates_escape_indices():
-    from gptqmodel_nf12.api import NF12Weight
+    from gptqmodel_nfx.nf12.api import NF12Weight
 
     state = {
         "nf12_packed": _nf12_packed(5),

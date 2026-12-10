@@ -12,7 +12,7 @@ from pathlib import Path
 
 import torch
 
-from gptqmodel_nf12.api import ESCAPES_KEY, EXP_BASE_KEY, PACKED_KEY, NF12Weight, validate_escape_indices
+from gptqmodel_nfx.nf12.api import ESCAPES_KEY, EXP_BASE_KEY, PACKED_KEY, NF12Weight, validate_escape_indices
 
 from .nf12_codec import MAX_EXP_BASE, encode, escape_counts_all_bases
 

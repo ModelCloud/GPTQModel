@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The vendored NF12 copy must keep consuming the ABI upstream exposes.
 
-``gptqmodel_nf12/abi.py`` pins that surface (C declarations, struct layouts,
+``gptqmodel_nfx/nf12/abi.py`` pins that surface (C declarations, struct layouts,
 status values, torch schemas, symbol map, public Python names) for one upstream
 commit. These tests fail when the vendored tree drifts from it, and the only
 sanctioned difference is an *addition* listed in :data:`EXTENSIONS`.
@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-import gptqmodel_nf12
-from gptqmodel_nf12 import abi
+import gptqmodel_nfx.nf12
+from gptqmodel_nfx.nf12 import abi
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -43,7 +43,7 @@ def test_vendored_header_matches_upstream_abi():
 
 
 def test_python_surface_matches_upstream():
-    abi.verify_python_surface(gptqmodel_nf12)
+    abi.verify_python_surface(gptqmodel_nfx.nf12)
 
 
 def test_vendored_copy_adds_only_documented_extensions():
@@ -59,7 +59,7 @@ def test_pin_names_a_full_upstream_commit():
 
 def test_package_version_tracks_the_pinned_header():
     major, minor = abi.UPSTREAM_VERSION
-    assert gptqmodel_nf12.__version__.split(".")[:2] == [str(major), str(minor)]
+    assert gptqmodel_nfx.nf12.__version__.split(".")[:2] == [str(major), str(minor)]
 
 
 def test_regenerator_reproduces_the_pin(tmp_path):
@@ -72,4 +72,4 @@ def test_regenerator_reproduces_the_pin(tmp_path):
         check=True,
         capture_output=True,
     )
-    assert output.read_text() == (ROOT / "gptqmodel_nf12" / "abi.py").read_text()
+    assert output.read_text() == (ROOT / "gptqmodel_nfx" / "nf12" / "abi.py").read_text()

@@ -34,7 +34,7 @@ import torch
 triton = pytest.importorskip("triton")
 pytest.importorskip("triton.backends.nvidia")
 
-from gptqmodel_nf12 import _fp32  # noqa: E402
+from gptqmodel_nfx.nf12 import _fp32  # noqa: E402
 
 
 if _fp32.gate_rows_error() is not None:  # pragma: no cover - Triton without Gluon
@@ -284,7 +284,7 @@ def test_launcher_validates_geometry_and_requires_prepared_view():
 def _nf12_native_ready() -> bool:
     """Whether the native NF12 kernels can run on this host.
 
-    ``gptqmodel_nf12`` is NVIDIA-CUDA only. ROCm exposes HIP through the same
+    ``gptqmodel_nfx.nf12`` is NVIDIA-CUDA only. ROCm exposes HIP through the same
     ``torch.cuda`` API, so a plain device check runs this test on ROCm and the
     first ``encode`` raises "native NF12 kernels support NVIDIA CUDA, not ROCm"
     (#5428). A host without a usable build (no cached library and no toolkit)
@@ -294,9 +294,9 @@ def _nf12_native_ready() -> bool:
     if not torch.cuda.is_available() or torch.version.hip is not None:
         return False
     try:
-        import gptqmodel_nf12
+        import gptqmodel_nfx.nf12
 
-        return bool(gptqmodel_nf12.available())
+        return bool(gptqmodel_nfx.nf12.available())
     except Exception:  # noqa: BLE001 - an unloadable optional accelerator is a skip
         return False
 
@@ -316,7 +316,7 @@ def test_native_ready_guard_rejects_hip_and_a_missing_build(monkeypatch):
 @pytest.mark.skipif(not _nf12_native_ready(), reason="needs the native NVIDIA-CUDA NF12 kernels")
 @pytest.mark.parametrize("m", [1, 6, 7, 12, 13, 18, 24])
 def test_cuda_rows_kernel_matches_b1_launches_bitwise(m):
-    import gptqmodel_nf12 as nf12
+    import gptqmodel_nfx.nf12 as nf12
 
     dense = _synthetic_gate().cuda()
     weight = nf12.encode(dense)

@@ -11,7 +11,7 @@ import torch
 
 
 def test_shared_library_names_match_build_and_loader():
-    from gptqmodel_nf12 import _jit, _library
+    from gptqmodel_nfx.nf12 import _jit, _library
 
     assert _jit._LIBRARIES == ("libnf12.so", "libnf12_torch.so")
     # Upstream spells the default as None and resolves it, so the resolved name
@@ -26,7 +26,7 @@ def test_shared_library_names_match_build_and_loader():
 
 @pytest.mark.parametrize("static_weights", [False, True])
 def test_linear_weight_readiness_is_explicit(monkeypatch, static_weights):
-    from gptqmodel_nf12 import api
+    from gptqmodel_nfx.nf12 import api
 
     calls = []
     result = object()
@@ -47,7 +47,7 @@ def test_linear_weight_readiness_is_explicit(monkeypatch, static_weights):
 
 @pytest.mark.parametrize("filename", ["gemv.cu", "small_m_direct.cu", "small_m_async.cu"])
 def test_jit_fingerprint_covers_new_cuda_families(tmp_path, filename):
-    from gptqmodel_nf12 import _jit
+    from gptqmodel_nfx.nf12 import _jit
 
     source = Path(__file__).resolve().parents[1] / "gptqmodel_ext/nf12"
     kernels = tmp_path / "csrc/linear"
@@ -63,7 +63,7 @@ def test_jit_fingerprint_covers_new_cuda_families(tmp_path, filename):
 
 @pytest.mark.parametrize("static_weights", [False, True])
 def test_linear_fake_accepts_weight_readiness(monkeypatch, static_weights):
-    from gptqmodel_nf12 import _library
+    from gptqmodel_nfx.nf12 import _library
 
     fakes = {}
 
@@ -99,7 +99,7 @@ def test_legacy_runtime_loads_vendored_package(monkeypatch, nf12):
 
     calls = []
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(nf12.gptqmodel_nf12, "load", lambda: calls.append("load"))
+    monkeypatch.setattr(nf12.gptqmodel_nfx.nf12, "load", lambda: calls.append("load"))
     assert nf12.load()
     assert calls == ["load"]
     assert nf12.last_error() is None
@@ -112,7 +112,7 @@ def test_legacy_runtime_reports_vendored_load_error(monkeypatch, nf12):
     def fail():
         raise RuntimeError("vendored build failed")
 
-    monkeypatch.setattr(nf12.gptqmodel_nf12, "load", fail)
+    monkeypatch.setattr(nf12.gptqmodel_nfx.nf12, "load", fail)
     assert not nf12.load()
     assert "vendored build failed" in nf12.last_error()
     with pytest.raises(RuntimeError, match="vendored build failed"):

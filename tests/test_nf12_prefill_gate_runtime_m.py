@@ -36,7 +36,7 @@ import torch
 triton = pytest.importorskip("triton")
 tl = pytest.importorskip("triton.language")
 
-from gptqmodel_nf12 import _fp32  # noqa: E402
+from gptqmodel_nfx.nf12 import _fp32  # noqa: E402
 
 
 @triton.jit

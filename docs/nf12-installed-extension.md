@@ -3,14 +3,14 @@
 
 # NF12 vendored runtime
 
-GPT-QModel ships the lightweight `gptqmodel_nf12` Python API and the vendored
+GPT-QModel ships the lightweight `gptqmodel_nfx.nf12` Python API and the vendored
 CUDA sources in one wheel. Inference callers can encode a BF16 matrix once and
 keep only packed NF12 storage. The legacy `gptqmodel.utils.nf12` entry points
 delegate to the same package; callers no longer need an installed `nf12` wheel.
 
 ```mermaid
 flowchart TD
-    A["gptqmodel_nf12.encode or linear"] --> B["_library.load"]
+    A["gptqmodel_nfx.nf12.encode or linear"] --> B["_library.load"]
     B --> C{"Complete nf12 Torch ops registered?"}
     C -- yes --> D["Reuse registered operators"]
     C -- no --> E["_jit.library_directory"]
@@ -25,7 +25,7 @@ flowchart TD
     class J,K failure;
 ```
 
-`gptqmodel_nf12.linear_fp32` selects a separate Triton kernel for FP32
+`gptqmodel_nfx.nf12.linear_fp32` selects a separate Triton kernel for FP32
 activations. It decodes bounded weight fragments in registers. Selected output
 rows use a short-K tiled kernel; small full projections use the general packed
 projection. Large input batches use a call-local decode and cuBLAS projection;
@@ -41,7 +41,7 @@ input tile. The decoded buffer is released when the call returns.
 
 ```mermaid
 flowchart LR
-    A["BF16 checkpoint matrix"] --> B["gptqmodel_nf12.encode"]
+    A["BF16 checkpoint matrix"] --> B["gptqmodel_nfx.nf12.encode"]
     B --> C["NF12Weight packed plus escapes"]
     C --> D{"Activation and operation"}
     D -- "BF16 linear" --> E["Native nf12.linear"]
@@ -59,9 +59,9 @@ flowchart LR
 
 | Previous mechanism | Current mechanism |
 | --- | --- |
-| `gptqmodel/utils/nf12.py` tried `_load_installed` before `_build_and_load` | `gptqmodel/utils/nf12.py:25` delegates to `gptqmodel_nf12.load` |
-| An external `nf12` wheel could own the operator registration | `gptqmodel_nf12/_library.py:39` loads GPT-QModel's vendored CUDA source build, or reuses a complete registered operator set |
-| Legacy CUDA runtime exposed BF16 `linear` | `gptqmodel_nf12/api.py:131` provides BF16 linear and `:142` adds `linear_fp32` for FP32 routing and score projections |
+| `gptqmodel/utils/nf12.py` tried `_load_installed` before `_build_and_load` | `gptqmodel/utils/nf12.py:25` delegates to `gptqmodel_nfx.nf12.load` |
+| An external `nf12` wheel could own the operator registration | `gptqmodel_nfx/nf12/_library.py:39` loads GPT-QModel's vendored CUDA source build, or reuses a complete registered operator set |
+| Legacy CUDA runtime exposed BF16 `linear` | `gptqmodel_nfx/nf12/api.py:131` provides BF16 linear and `:142` adds `linear_fp32` for FP32 routing and score projections |
 
 The native CUDA API supports NVIDIA SM80 or newer. GPT-QModel's separate HIP
 runtime and CPU codec remain the fallbacks for the existing quantizer and

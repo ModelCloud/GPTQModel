@@ -143,7 +143,9 @@ PYTHON_SIGNATURES: dict[str, str] = {
 
 ABI_DIGEST = '768f1d20f90bd7d7'
 
-_ROOT = Path(__file__).resolve().parent.parent
+# This package sits at ``<root>/gptqmodel_nfx/nf12``, two levels below the
+# repository root that holds ``gptqmodel_ext``.
+_ROOT = Path(__file__).resolve().parents[2]
 HEADER = "gptqmodel_ext/nf12/include/nf12/nf12.h"
 TORCH_OPS_SOURCE = "gptqmodel_ext/nf12/csrc/torch/ops.cpp"
 EXPORT_MAP_SOURCE = "gptqmodel_ext/nf12/csrc/nf12.map"

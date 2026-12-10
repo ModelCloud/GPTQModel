@@ -3,7 +3,7 @@
 
 """The portable NF12 path must import and probe without ``fcntl`` (#5382).
 
-``gptqmodel_nf12._jit`` imported ``fcntl`` at module scope, so on Windows both
+``gptqmodel_nfx.nf12._jit`` imported ``fcntl`` at module scope, so on Windows both
 ``import gptqmodel.utils.nf12`` and the ``available()`` capability probe raised
 ``ModuleNotFoundError`` instead of reporting the native kernels as unavailable.
 The JIT builder is only reachable on hosts that can build it, so its platform
@@ -34,14 +34,14 @@ torch.cuda.is_available = lambda: False
 # Importing the portable shim (and, transitively, the whole gptqmodel package)
 # must not pull in the CUDA JIT builder.
 import gptqmodel.utils.nf12 as shim
-assert "gptqmodel_nf12._jit" not in sys.modules, "the shim imported the JIT builder eagerly"
+assert "gptqmodel_nfx.nf12._jit" not in sys.modules, "the shim imported the JIT builder eagerly"
 
 # The capability probe reports "unavailable" instead of raising.
 assert shim.available() is False, shim.last_error()
 assert "CUDA" in (shim.last_error() or "")
 
 # The builder module itself is importable without fcntl.
-import gptqmodel_nf12._jit as jit
+import gptqmodel_nfx.nf12._jit as jit
 assert jit.fcntl is None, jit.fcntl
 
 # ... and it refuses to start a native build on Windows, where it could only
@@ -51,8 +51,8 @@ sys.platform = "win32"
 assert jit.source_build_available() is False
 sys.platform = posix_platform
 
-import gptqmodel_nf12
-assert isinstance(gptqmodel_nf12.available(), bool)
+import gptqmodel_nfx.nf12
+assert isinstance(gptqmodel_nfx.nf12.available(), bool)
 
 print("ok")
 """
