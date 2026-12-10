@@ -9,6 +9,7 @@ from .deepseek import _RoutedMLP
 from .hybrid_config import kimi_linear_config
 from .kda import KimiDeltaAttention, _KDADecoder, _KDALayer
 from .kimi_k3_checkpoint import native_k3_quantization, normalize_k3_index
+from .kimi_k3_media import K3MediaPrefill, K3Projector, MoonViTV2, continue_k3_media_mask, expand_k3_media, validate_moonvit_v2
 from .kimi_linear import _KimiLatentAttention
 from .llama import _MLP, _RMSNorm, packed_linear
 from .llama_layers import gate_up_product
@@ -156,7 +157,7 @@ class StandaloneKimiK3(nn.Module):
     tied_head_key = "language_model.lm_head.weight"
     auxiliary_tensor_prefixes = ("vision_tower.", "mm_projector.")
 
-    def __init__(self, config):
+    def __init__(self, config, *, media=False):
         super().__init__()
         if config.get("architectures") != ["KimiK3ForConditionalGeneration"]:
             raise ValueError("Standalone Kimi K3 requires a KimiK3ForConditionalGeneration checkpoint")
@@ -174,7 +175,27 @@ class StandaloneKimiK3(nn.Module):
             _positive_float(text["activation_situ_linear_beta"], "activation_situ_linear_beta")
         self.language_model = _K3Text(text, self.has_native_packed_weights)
         self.keep_in_fp32 = {"language_model." + name if "." in name else name for name in self.language_model.keep_in_fp32}
+        self.media = media
+        if media:
+            vision = config["vision_config"]
+            validate_moonvit_v2(vision, text["hidden_size"])
+            self.image_token_id = config["media_placeholder_token_id"]
+            self.pad_token_id = config.get("pad_token_id", text.get("pad_token_id"))
+            if type(self.image_token_id) is not int or not 0 <= self.image_token_id < text["vocab_size"]:
+                raise ValueError("MoonViT-V2 requires a valid media placeholder token ID")
+            if type(self.pad_token_id) is not int or not 0 <= self.pad_token_id < text["vocab_size"]:
+                raise ValueError("MoonViT-V2 requires a valid padding token ID")
+            self.vision_tower = MoonViTV2(vision)
+            self.mm_projector = K3Projector(vision, text["hidden_size"])
+            self.auxiliary_tensor_prefixes = ()
         self.eval()
+
+    @classmethod
+    def from_packed_index(cls, config, index):
+        media = "mm_projector.post_norm.weight" in index.refs
+        return cls(config, media=media)
+
+    from_dense_index = from_packed_index
 
     @property
     def device(self):
@@ -184,16 +205,56 @@ class StandaloneKimiK3(nn.Module):
     def dtype(self):
         return self.language_model.dtype
 
+    @property
+    def processor_options(self):
+        return frozenset({"pixel_values", "grid_thws"}) if self.media else frozenset()
+
     def normalize_checkpoint_index(self, index):
         config = self.language_model.config
         return normalize_k3_index(index, self.has_native_packed_weights, config["linear_attn_config"]["num_heads"],
                                   config["routed_expert_hidden_size"], config["moe_intermediate_size"])
 
-    def forward(self, input_ids, position_ids=None, attention_mask=None, cache=None, use_cache=False):
-        return self.language_model(input_ids, position_ids, attention_mask, cache, use_cache)
+    def prepare_media_inputs(self, input_ids, attention_mask, *, pixel_values=None, grid_thws=None):
+        if pixel_values is None and grid_thws is None:
+            return None, attention_mask
+        if not self.media or pixel_values is None or grid_thws is None:
+            raise ValueError("Kimi K3 media require a MoonViT-V2 checkpoint and prepared pixels with grid_thws")
+        if input_ids is None or input_ids.ndim != 2 or not input_ids.numel():
+            raise ValueError("Kimi K3 prepared media require batched nonempty prompt token IDs")
+        features, sizes = self.vision_tower(pixel_values, grid_thws)
+        embeddings = self.language_model.embed(input_ids)
+        return expand_k3_media(
+            input_ids, embeddings, attention_mask, self.mm_projector(features), sizes, self.image_token_id, self.pad_token_id,
+        )
+
+    def forward(self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=False, *,
+                inputs_embeds=None, pixel_values=None, grid_thws=None):
+        prompt_mask = None
+        cached_media = getattr(cache, "media_attention_mask", None)
+        if cached_media is not None:
+            query = input_ids if inputs_embeds is None else inputs_embeds
+            attention_mask, prompt_mask = continue_k3_media_mask(cache, attention_mask, query.size(1))
+        elif pixel_values is not None or grid_thws is not None:
+            if inputs_embeds is not None:
+                raise ValueError("Kimi K3 prepared media require the original prompt token IDs")
+            prompt_mask = torch.ones_like(input_ids) if attention_mask is None else attention_mask
+            inputs_embeds, attention_mask = self.prepare_media_inputs(
+                input_ids, prompt_mask, pixel_values=pixel_values, grid_thws=grid_thws,
+            )
+            input_ids = None
+        result = self.language_model(input_ids, position_ids, attention_mask, cache, use_cache, inputs_embeds=inputs_embeds)
+        if prompt_mask is not None and result.cache is not None:
+            result.cache.media_prompt_mask = prompt_mask.clone()
+            result.cache.media_attention_mask = attention_mask.clone()
+        return result
 
     def continuous_dispatch(self, **kwargs):
-        return self.language_model.continuous_dispatch(**kwargs)
+        dispatcher = self.language_model.continuous_dispatch(**kwargs)
+        if self.media:
+            dispatcher.conditional = K3MediaPrefill(self)
+        return dispatcher
 
     def continuous_batcher(self, **kwargs):
-        return self.language_model.continuous_batcher(**kwargs)
+        from .dispatch import ContinuousBatcher
+
+        return ContinuousBatcher(self.continuous_dispatch(**kwargs))
