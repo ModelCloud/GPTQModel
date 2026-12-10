@@ -63,8 +63,8 @@ flowchart TD
 
 | Operation | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Read model metadata for dispatch and trust checks | The framework read every config. | GPT-QModel reads standard local and Hub config JSON with its checkpoint path policy, including version-selected files from the same snapshot. GGUF uses the framework reader. |
-| Construct a typed config from standard JSON | The framework resolved and read the file through `PreTrainedConfig.from_pretrained`. | GPT-QModel reads the selected metadata and passes it to the family's `from_dict`. The framework config base remains for model-construction compatibility, while GGUF and compatibility-only files retain the framework fallback. |
+| Read model metadata for dispatch and trust checks | The framework read every config. | GPT-QModel reads standard local and Hub config JSON with its checkpoint path policy, including version-selected files from the same snapshot. GGUF metadata for Llama, Qwen2 and Phi3 uses GPT-QModel's lightweight GGUF reader; other GGUF architectures retain the framework fallback. |
+| Construct a typed config from standard JSON | The framework resolved and read the file through `PreTrainedConfig.from_pretrained`. | GPT-QModel reads the selected metadata and passes it to the family's `from_dict`. The framework config base remains for model-construction compatibility, while compatibility-only files retain the framework fallback. |
 | Look up a task class | `_registry` described generated families only. | `_local_registry` combines generated entries and independent model classes; each task has its own table. |
 | Load a decision checkpoint with a backbone model type | `load_model_config` selected the backbone's definition. | For supported backbone types it checks the selected revision and subfolder for a decision sidecar before selecting the definition. |
 | Load packed query, key and value projections from disk | Equal-sized chunks could assign the wrong rows to grouped-query attention projections. | `CheckpointTranslator` reads each destination shape; `_SizedSplit` uses the cumulative widths to select the correct rows. |

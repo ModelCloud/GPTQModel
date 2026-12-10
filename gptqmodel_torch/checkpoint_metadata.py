@@ -23,6 +23,26 @@ _SPECIAL_FLOATS = {
     "NaN": float("nan"),
 }
 
+_GGUF_COMMON_FIELDS = {
+    "context_length": "max_position_embeddings",
+    "block_count": "num_hidden_layers",
+    "feed_forward_length": "intermediate_size",
+    "embedding_length": "hidden_size",
+    "attention.head_count": "num_attention_heads",
+    "attention.head_count_kv": "num_key_value_heads",
+    "attention.layer_norm_rms_epsilon": "rms_norm_eps",
+    "vocab_size": "vocab_size",
+}
+
+_GGUF_CONFIG_FIELDS = {
+    "llama": _GGUF_COMMON_FIELDS | {
+        "rope.dimension_count": "head_dim",
+        "rope.freq_base": "rope_theta",
+    },
+    "qwen2": _GGUF_COMMON_FIELDS | {"rope.freq_base": "rope_theta"},
+    "phi3": _GGUF_COMMON_FIELDS | {"rope.freq_base": "rope_theta"},
+}
+
 
 def _decode_special_floats(value):
     if isinstance(value, dict):
@@ -100,17 +120,68 @@ def _versioned_config_filename(filenames, config_format_version):
     return selected
 
 
+def read_gguf_config(path):
+    """Translate supported GGUF architecture metadata into config fields."""
+    from .gguf_metadata import read_gguf_metadata
+
+    wanted_fields = {
+        "general.architecture",
+        "tokenizer.ggml.bos_token_id",
+        "tokenizer.ggml.eos_token_id",
+        "tokenizer.ggml.padding_token_id",
+        "tokenizer.ggml.unknown_token_id",
+    }
+    for architecture, mapping in _GGUF_CONFIG_FIELDS.items():
+        wanted_fields.update(f"{architecture}.{source}" for source in mapping)
+    metadata, tensors = read_gguf_metadata(path, wanted_fields=wanted_fields)
+    architecture = metadata.get("general.architecture")
+    if architecture is None:
+        return None
+    fields = _GGUF_CONFIG_FIELDS.get(architecture)
+    if fields is None:
+        return None
+
+    payload = {"model_type": architecture}
+    for source, target in fields.items():
+        key = f"{architecture}.{source}"
+        if key in metadata:
+            payload[target] = metadata[key]
+    for source, target in {
+        "tokenizer.ggml.bos_token_id": "bos_token_id",
+        "tokenizer.ggml.eos_token_id": "eos_token_id",
+        "tokenizer.ggml.padding_token_id": "pad_token_id",
+        "tokenizer.ggml.unknown_token_id": "unk_token_id",
+    }.items():
+        if source in metadata:
+            payload[target] = metadata[source]
+
+    if "vocab_size" not in payload and "token_embd.weight" in tensors:
+        payload["vocab_size"] = max(tensors["token_embd.weight"])
+    payload["tie_word_embeddings"] = "output.weight" not in tensors
+    return payload
+
+
 def read_model_config_metadata(model_id_or_path, *, gguf_file=None, config_format_version="5.26.0", **kwargs):
     """Read standard directory or Hub config data before selecting a config class."""
     if (
         model_id_or_path is None
-        or gguf_file is not None
         or "_configuration_file" in kwargs
         or "model_type" in kwargs
     ):
         return None
     selection = get_config_selection_kwargs(kwargs)
     local = os.path.isdir(model_id_or_path)
+    if gguf_file is not None:
+        if local:
+            root = resolve_checkpoint_subfolder(model_id_or_path, selection.get("subfolder"))
+            path = source_file(root, gguf_file)
+        elif os.path.isfile(model_id_or_path):
+            return None
+        else:
+            path = _hub_config_path(os.fspath(model_id_or_path), gguf_file, selection)
+            if path is None:
+                return None
+        return read_gguf_config(path)
     if local:
         root = resolve_checkpoint_subfolder(model_id_or_path, selection.get("subfolder"))
     elif os.path.isfile(model_id_or_path):
