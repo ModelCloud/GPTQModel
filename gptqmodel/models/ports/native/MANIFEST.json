@@ -520,7 +520,7 @@
   "status": "verbatim"
  },
  "glm4_moe_lite/configuration_glm4_moe_lite.py": {
-  "sha256": "24884efbf3e484d599e408befc8e6074b55d7d8725de71e92565ba779873c5bb",
+  "sha256": "2c11eb8e60d1cdf6eff374e8597c884914f8b6e5ea18e0a83fe8ceb97ecdd7da",
   "status": "patched"
  },
  "glm4v/__init__.py": {
@@ -584,7 +584,7 @@
   "status": "verbatim"
  },
  "glm_moe_dsa/configuration_glm_moe_dsa.py": {
-  "sha256": "b9b249f10e4a45234a545ec5fd91e30e37b1bef144b9933096c557a44ffcfa92",
+  "sha256": "e31433a7732ce67fcc14ca14ac2628ead7316634425ee03cfc6272f51b358a3a",
   "status": "patched"
  },
  "glm_ocr/__init__.py": {
@@ -988,7 +988,7 @@
   "status": "verbatim"
  },
  "longcat_flash/configuration_longcat_flash.py": {
-  "sha256": "ee8d3c4b779af18b3f0f9b23ad09e320cf9a6116cbe646d5e63708c581d3c429",
+  "sha256": "660d786fe77cfbe3eb295b0f85b8d72c22c06203048e0a6c986db6721191b466",
   "status": "patched"
  },
  "mimo_v2_flash/__init__.py": {
@@ -1004,7 +1004,7 @@
   "status": "verbatim"
  },
  "minicpm3/configuration_minicpm3.py": {
-  "sha256": "731bd87252b038318a07f444948d431745c488cd96830c3897a0a519ecfd3ab3",
+  "sha256": "b79ddaab6e55c2ead793d2a5f6722cc48bfa725921e941ebec080dff03ccfd5a",
   "status": "patched"
  },
  "minicpmv4_6/__init__.py": {

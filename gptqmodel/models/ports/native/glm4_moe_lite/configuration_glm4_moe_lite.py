@@ -20,12 +20,15 @@ from huggingface_hub.dataclasses import strict
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.mla_config import LatentProjectionConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 
 
 @auto_docstring(checkpoint="zai-org/GLM-4.5")
 @strict
-class Glm4MoeLiteConfig(ModelingConfig):
+class Glm4MoeLiteConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 1):
         Number of groups for routed experts.
@@ -46,6 +49,8 @@ class Glm4MoeLiteConfig(ModelingConfig):
     >>> configuration = model.config
     ```"""
 
+    config_groups = {"latent_projection": LatentProjectionConfig}
+    LatentProjectionConfig = LatentProjectionConfig
     model_type = "glm4_moe_lite"
     base_model_tp_plan = {
         "layers.*.self_attn.q_b_proj": "colwise",
