@@ -553,6 +553,19 @@ class _QwenOmniPlan(_RoutedGatedPlan):
         return add_deepstack(hidden, layer.self_attn.index, visual_pos_masks, deepstack_visual_embeds)
 
 
+class _AgnesPlan(_Qwen35MediaPlan):
+    def layer_groups(self, layer):
+        if layer.linear:
+            attention = (("delta_attn.in_proj_qkv", "delta_attn.in_proj_z"), ("delta_attn.out_proj",))
+        else:
+            attention = tuple(tuple(name.replace("self_attn", "global_attn") for name in group) for group in _GROUPS[:2])
+        mlp_inputs, output = _GROUPS[2:]
+        if layer.mlp.parallel_ffn is None:
+            return (*attention, mlp_inputs, output)
+        inputs = (*mlp_inputs, "mlp.parallel_ffn.gate_proj", "mlp.parallel_ffn.up_proj")
+        return (*attention, inputs, output, ("mlp.parallel_ffn.down_proj",))
+
+
 class _LfmPlan(_HybridPlan):
     def layer_groups(self, layer):
         if hasattr(layer, "conv"):
@@ -687,6 +700,9 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_5", "qwen3_5_moe"), _Qwen35Media
 )))
 _CALIBRATION_PLANS["zdtaichu5_0"] = _Qwen35MediaPlan(
     layers="model.language_model.layers", extra_embeddings=("vision_model", "mlp1"), prepared_media=True,
+)
+_CALIBRATION_PLANS["agnes"] = _AgnesPlan(
+    layers="model.language_model.layers", extra_embeddings=("model.visual",), prepared_media=True,
 )
 _CALIBRATION_PLANS["minicpmv4_6"] = replace(
     _QWEN_HYBRID, layers="model.language_model.layers",

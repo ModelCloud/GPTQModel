@@ -874,6 +874,33 @@ flowchart TD
 
 Raw media preprocessing remains in the integrated processor. MiniCPM-V 4.6 has its own checkpoint and media layout.
 
+## Agnes 3.0 Flash Preview
+
+The `agnes` route converts the published BF16 safetensors to INT4 AWQ GEMM or GPTQ v2. The weight index includes the publisher’s `model-parallel-ffn.safetensors` shard. Conversion packs both SwiGLU branches in each layer and keeps the vision tower, recurrent controls, language head, and MTP weights floating point. Sequential GPTQ accepts unpadded text tokens and unpadded prepared image or video requests.
+
+Pass prepared pixels, `image_grid_thw` or `video_grid_thw`, and `mm_token_type_ids` through `processor_inputs` for continuous dispatch. Global attention uses paged KV. Each active request owns its delta-rule and causal-convolution state. Text prompts can reuse radix prefixes. Visual prompts use request-private state and the visual rotary coordinates continue across cached text or new visual chunks. The integrated path handles raw media preparation. The standalone decoder generates tokens without the optional MTP head.
+
+| Operation | Integrated path | Standalone path |
+| --- | --- | --- |
+| Checkpoint loading | `AgnesQModel` loads the indexed checkpoint | `quantize_checkpoint` reads the same shard index and retains the auxiliary MTP tensors |
+| Prefill | `AgnesForConditionalGeneration` embeds patches and creates an `AgnesDynamicCache` | `StandaloneAgnes` reuses the Qwen3.5 vision tower, spatial rotary positions, and request cache |
+| Delta and global layers | `AgnesDecoderLayer` passes state through Transformers caches | The shared hybrid layer maintains the recurrent state and global KV through the native dispatcher |
+
+```mermaid
+flowchart LR
+    A[Published safetensors and index] --> B[quantize_checkpoint]
+    B --> C[Packed Agnes decoder]
+    D[Prepared image or video] --> E[Qwen3VisionTower]
+    E --> F[StandaloneAgnes]
+    G[Text tokens] --> F
+    F --> C
+    C --> H[GatedDeltaNet and recurrent state]
+    C --> I[Global attention and paged KV]
+    C --> J[Main and parallel SwiGLU]
+```
+
+The release contains 1,521 BF16 tensors across 20 indexed files. The runtime owns 1,506 tensors, including 666 packable projections and all 216 parallel FFN weights. The other 15 entries belong to MTP. The checkpoint name, dtype, and shape SHA-256 is `e0317574de4a4fa57b6e3ef6f98b62bf3729b5e4dbce696b4c08183f7d26f0a6`. [Pinned Agnes-AI release](https://huggingface.co/Agnes-AI/Agnes-3.0-Flash/tree/891ce4f9ffb89b22888aa7fcc2bb2f3618867684)
+
 ## Molmo3
 
 The `molmo3` route converts Ai2’s Molmo3-4B and Molmo3-8B safetensors to INT4 AWQ GEMM or GPTQ v2. The converter separates the released fused Q/K/V and up/gate rows and joins the two embedding tables in vocabulary order. The vision tower, media projector, language head, and grounding tensors remain floating point. GPTQ calibration accepts unpadded token IDs.
