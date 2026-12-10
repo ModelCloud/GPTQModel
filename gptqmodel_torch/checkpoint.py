@@ -562,7 +562,7 @@ def _quantize_checkpoint(
     source_quant = config.get("quantization_config")
     if (
         config.get("model_type") in (
-            "axk2", "bailing_hybrid", "deepseek_v3", "dots3_note", "dots3_note_text", "glm_moe_dsa", "kimi_k2",
+            "axk2", "bailing_hybrid", "deepseek_v3", "dots3_note", "dots3_note_text", "glm5_next", "glm_moe_dsa", "kimi_k2",
             "kolibri1", "kolibri1_1", "longcat_flash",
             "mimo_v2", "mimo_v2_flash", "minimax_m2",
         )

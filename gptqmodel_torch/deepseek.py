@@ -22,6 +22,7 @@ class _LatentAttention(nn.Module):
     output_projection_name = "o_proj"
     query_expansion_name = "q_b_proj"
     fused_query_gate = False
+    pack_latent_adapters = True
     norm_class = _RMSNorm
     indexed_attention = False
     query_lora_scale = kv_lora_scale = 1.0
@@ -38,17 +39,18 @@ class _LatentAttention(nn.Module):
         query_width = heads * (self.key_width + self.rope_width)
         bias = config["attention_bias"]
         rank = config["q_lora_rank"]
+        adapter_group = group if self.pack_latent_adapters else None
         self.direct_query = rank is None
         if self.direct_query:
             self.q_proj = packed_linear(config, width, query_width, group, False)
         else:
-            self.q_a_proj = packed_linear(config, width, rank, group, bias)
+            self.q_a_proj = packed_linear(config, width, rank, adapter_group, bias)
             self.q_a_layernorm = self.norm_class(rank, config["projection_norm_eps"])
             if self.fused_query_gate:
                 rank *= 2
                 query_width += heads * self.value_width
             self.add_module(self.query_expansion_name, packed_linear(config, rank, query_width, group, False))
-        self.kv_a_proj_with_mqa = packed_linear(config, width, self.latent_width + self.rope_width, group, bias)
+        self.kv_a_proj_with_mqa = packed_linear(config, width, self.latent_width + self.rope_width, adapter_group, bias)
         self.kv_a_layernorm = self.norm_class(self.latent_width, config["projection_norm_eps"])
         self.kv_b_proj = packed_linear(
             config, self.latent_width, heads * (self.key_width + self.value_width), group, False

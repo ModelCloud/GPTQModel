@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from .checkpoint import rename_checkpoint_prefixes
 from .llama import StandaloneQwen2, _RMSNorm
+from .llama_layers import gate_up_product
 from .llava import _activation, _ImageTokenDecoder, _ModalPrefill
 from .nn import apply_rotary_prefix, select_multimodal_rotary
 from .qwen3_vl_ops import merge_deepstack
@@ -191,9 +192,10 @@ class _Attention(nn.Module):
 
 
 class _VisionMLP(nn.Module):
-    def __init__(self, config, width, windowed, *, bias=True):
+    def __init__(self, config, width, windowed, *, bias=True, post_activation_limit=None):
         super().__init__()
         self.gated = windowed
+        self.limit = post_activation_limit
         self.act = _activation(config["hidden_act"])
         inner = config["intermediate_size"]
         if windowed:
@@ -205,15 +207,16 @@ class _VisionMLP(nn.Module):
             self.fc2 = nn.Linear(inner, width, bias=bias)
 
     def forward(self, x):
-        if self.gated:
-            return self.down_proj(self.act(self.gate_proj(x)) * self.up_proj(x))
-        return self.fc2(self.act(self.fc1(x)))
+        if not self.gated:
+            return self.fc2(self.act(self.fc1(x)))
+        gate, up = self.act(self.gate_proj(x)), self.up_proj(x)
+        return self.down_proj(gate_up_product(gate, up, post_activation_limit=self.limit))
 
 
 class _Block(nn.Module):
     def __init__(
         self, config, width, gated, kv_heads=None, *, norm_eps=1e-6, qk_norm=False,
-        attention_bias=True, mlp_bias=True, split_qkv=False, rotary_fp32=True,
+        attention_bias=True, mlp_bias=True, split_qkv=False, rotary_fp32=True, post_activation_limit=None,
     ):
         super().__init__()
         norm = _RMSNorm if gated else nn.LayerNorm
@@ -223,7 +226,7 @@ class _Block(nn.Module):
             width, config["num_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None,
             bias=attention_bias, split_qkv=split_qkv, rotary_fp32=rotary_fp32,
         )
-        self.mlp = _VisionMLP(config, width, gated, bias=mlp_bias)
+        self.mlp = _VisionMLP(config, width, gated, bias=mlp_bias, post_activation_limit=post_activation_limit)
 
     def forward(self, x, tables, lengths):
         x = x + self.attn(self.norm1(x), tables, lengths)

@@ -869,6 +869,7 @@ _DECODERS = {
     "glm4_moe_lite": (".glm_mla", "StandaloneGlm4MoeLite"),
     "glm4_moe": (".glm4_moe", "StandaloneGlm4Moe"),
     "glm_moe_dsa": (".glm_moe_dsa", "StandaloneGlmMoeDsa"),
+    "glm5_next": (".glm5_next", "StandaloneGlm5Next"),
     "glm4": (".glm", "StandaloneGlm4"),
     "glm4v": (".glm_vision", "StandaloneGlm4V"),
     "got_ocr2": (".got_ocr2", "StandaloneGotOcr2"),
