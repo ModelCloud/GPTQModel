@@ -19,13 +19,16 @@ from huggingface_hub.dataclasses import strict
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.expert_selection import V2ExpertSelectionConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..mlp_schedule import DensePrefixMLPConfig
 
 
 @auto_docstring(checkpoint="deepseek-ai/DeepSeek-V2-Lite")
 @strict
-class DeepseekV2Config(DensePrefixMLPConfig, ModelingConfig):
+class DeepseekV2Config(GroupedConfigMixin, DensePrefixMLPConfig, ModelingConfig):
     r"""
     first_k_dense_replace (`int`, *optional*, defaults to 0):
         Number of dense layers in the shallow layers before switching to MoE layers.
@@ -46,6 +49,8 @@ class DeepseekV2Config(DensePrefixMLPConfig, ModelingConfig):
     ```
     """
 
+    config_groups = {"expert_selection": V2ExpertSelectionConfig}
+    ExpertSelectionConfig = V2ExpertSelectionConfig
     model_type = "deepseek_v2"
 
     base_model_tp_plan = {

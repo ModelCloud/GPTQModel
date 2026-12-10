@@ -22,13 +22,16 @@ from huggingface_hub.dataclasses import strict
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.expert_selection import ExpertSelectionConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..mlp_schedule import DensePrefixMLPConfig
 
 
 @auto_docstring(checkpoint="bzantium/tiny-deepseek-v3")
 @strict
-class DeepseekV3Config(DensePrefixMLPConfig, ModelingConfig):
+class DeepseekV3Config(GroupedConfigMixin, DensePrefixMLPConfig, ModelingConfig):
     r"""
     n_group (`int`, *optional*, defaults to 8):
         Number of groups for routed experts.
@@ -54,6 +57,8 @@ class DeepseekV3Config(DensePrefixMLPConfig, ModelingConfig):
     >>> configuration = model.config
     ```"""
 
+    config_groups = {"expert_selection": ExpertSelectionConfig}
+    ExpertSelectionConfig = ExpertSelectionConfig
     model_type = "deepseek_v3"
     base_model_tp_plan = {
         "layers.*.self_attn.q_proj": "colwise",

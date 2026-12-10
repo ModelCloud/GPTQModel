@@ -7,6 +7,7 @@ from .deepseek_v41.candidate_config import CandidateSelectionConfig
 from .deepseek_v41.dspark_config import DSparkConfig
 from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
+from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig
 from .gemma3n_altup_config import AltUpConfig
 from .gemma3n_conformer_config import ConformerAttentionConfig
 from .gemma_ple_config import GemmaPleConfig
@@ -181,6 +182,13 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
                 source = source.copy()
                 _move(source, name, wire)
         _INKLING_SLIDING[family].translate(result, "sliding_attention", checkpoint=checkpoint, source=source)
+    if family in {"deepseek_v2", "deepseek_v3", "kimi_k2"}:
+        selection = PackedV2ExpertSelectionConfig if family == "deepseek_v2" else ExpertSelectionConfig
+        _move(result, "experts_per_token", "num_experts_per_tok")
+        if source is not None and "experts_per_token" in source:
+            source = source.copy()
+            _move(source, "experts_per_token", "num_experts_per_tok")
+        selection.translate(result, "expert_selection", checkpoint=checkpoint, source=source)
     layer_field = layer_field or _LAYER_FIELD.get(family, "num_hidden_layers")
     vocab_field = "padded_vocab_size" if family == "chatglm" else "vocab_size"
     if checkpoint:

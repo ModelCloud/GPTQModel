@@ -50,7 +50,7 @@ class DeepseekV2TopkRouter(NativeDeepseekV2TopkRouter):
     def __init__(self, config):
         super().__init__(config)
         self.weight = nn.Parameter(self.weight.to(dtype=torch.get_default_dtype()))
-        self.norm_topk_prob = config.norm_topk_prob
+        self.norm_topk_prob = self.selection.normalize_weights
 
 
 class DeepseekV2RotaryEmbedding(NativeDeepseekV2RotaryEmbedding):
