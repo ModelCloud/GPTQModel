@@ -22,8 +22,13 @@ Four-partition checkpoints retain the native Transformers implementation.
 
 import torch
 from torch import nn
+from transformers.conversion_mapping import (
+    get_checkpoint_conversion_mapping,
+    register_checkpoint_conversion_mapping,
+)
 from transformers.modeling_layers import GradientCheckpointingLayer
 
+from ..inkling2_loop.conversion import CheckpointRename
 from ..native.codegen.modeling_codegen import (
     CodeGenAttention as NativeCodeGenAttention,
 )
@@ -44,6 +49,19 @@ from ..native.codegen.modeling_codegen import (
     CodeGenPreTrainedModel as NativeCodeGenPreTrainedModel,
 )
 from .configuration_codegen import CodeGenConfig
+
+
+_CHECKPOINT_CONVERSION_MAPPING = [
+    CheckpointRename(source_patterns=r"\.attn\.qkv_proj\.", target_patterns=r".attn.qkv."),
+    CheckpointRename(source_patterns=r"\.attn\.out_proj\.", target_patterns=r".attn.out."),
+    CheckpointRename(source_patterns=r"\.mlp\.fc_in\.", target_patterns=r".mlp.up."),
+    CheckpointRename(source_patterns=r"\.mlp\.fc_out\.", target_patterns=r".mlp.down."),
+    CheckpointRename(source_patterns=r"\.ln_1\.", target_patterns=r".input_layernorm."),
+    CheckpointRename(source_patterns=r"\.wte\.", target_patterns=r".token_embedding."),
+    CheckpointRename(source_patterns=r"\.ln_f\.", target_patterns=r".final_layernorm."),
+]
+if get_checkpoint_conversion_mapping("codegen") is None:
+    register_checkpoint_conversion_mapping("codegen", _CHECKPOINT_CONVERSION_MAPPING)
 
 
 class CodeGen2Attention(NativeCodeGenAttention):

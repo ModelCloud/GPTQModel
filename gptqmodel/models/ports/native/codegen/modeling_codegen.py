@@ -85,13 +85,13 @@ class CodeGenAttention(nn.Module):
 class CodeGenMLP(nn.Module):
     def __init__(self, intermediate_size, config):
         super().__init__()
-        self.fc_in = nn.Linear(config.n_embd, intermediate_size)
-        self.fc_out = nn.Linear(intermediate_size, config.n_embd)
+        self.up = nn.Linear(config.n_embd, intermediate_size)
+        self.down = nn.Linear(intermediate_size, config.n_embd)
         self.act = ACT2FN[config.activation_function]
         self.dropout = nn.Dropout(config.resid_pdrop)
 
     def forward(self, hidden_states):
-        return self.dropout(self.fc_out(self.act(self.fc_in(hidden_states))))
+        return self.dropout(self.down(self.act(self.up(hidden_states))))
 
 
 class CodeGenBlock(GradientCheckpointingLayer):
