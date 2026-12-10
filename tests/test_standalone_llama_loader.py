@@ -65,7 +65,13 @@ def test_legacy_attention_tensor_names_load_into_registered_slots(tied_checkpoin
     save_file(legacy, path)
     model = load_llama_checkpoint(folder)
     assert set(model.state_dict()) == set(tensors)
-    assert model.get_submodule(prefix + "q") is model.model.layers[0].self_attn.q
+    projection = model.get_submodule(prefix + "q")
+    assert projection is model.model.layers[0].self_attn.q
+    assert projection.node_name == "q"
+    assert projection.node_path == ".text.layer.0.attention.q"
+    assert model.node_path == "." and model.model.node_path == ".text"
+    paths = [module.node_path for module in model.modules()]
+    assert len(paths) == len(set(paths))
 
     legacy[prefix + "q.qweight"] = tensors[prefix + "q.qweight"].clone()
     save_file(legacy, path)

@@ -10,6 +10,8 @@ import torch
 import transformers
 from torch import nn
 
+from gptqmodel_torch.model_nodes import inherit_module_node
+
 from ..quantization.rotation.hadamard_utils import apply_online_hadamard
 from ..utils.device_telemetry import emit_device_telemetry
 from ..utils.logger import setup_logger
@@ -421,7 +423,7 @@ class HookedLinear(torch.nn.Linear):
         )
         return copy_hooked_linear_runtime(
             linear,
-            custom_linear,
+            inherit_module_node(linear, custom_linear),
             copy_registered_hooks=False,
         )
 
@@ -473,7 +475,7 @@ def restore_linear_from_hooked(module: "HookedLinear") -> torch.nn.Linear:
     restored.out_features = module.out_features
     restored.weight = module.weight
     restored.bias = module.bias
-    return restored
+    return inherit_module_node(module, restored)
 
 
 def unwrap_hooked_linears(module: torch.nn.Module) -> int:

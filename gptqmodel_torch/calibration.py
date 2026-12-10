@@ -12,6 +12,7 @@ from functools import cache
 import torch
 from torch import nn
 
+from .model_nodes import inherit_module_node
 from .awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes
 from .checkpoint import checkpoint_float_dtype
 from .gemma_ple_config import GemmaPleConfig
@@ -1112,7 +1113,7 @@ class _LayerwiseCalibration:
                             projection.in_features, projection.out_features,
                             bias=projection.bias is not None, device="meta",
                         )
-                    layer.set_submodule(path, source)
+                    layer.set_submodule(path, inherit_module_node(projection, source))
         self.load(layer, prefix)
         return phases
 
@@ -1149,7 +1150,7 @@ class _LayerwiseCalibration:
                         else:
                             setattr(packed, name, value)
                     packed.bias = dense.bias
-                    layer.set_submodule(path, packed)
+                    layer.set_submodule(path, inherit_module_node(dense, packed))
                     del values, packed, dense
                 del fit
 

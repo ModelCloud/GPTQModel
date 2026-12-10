@@ -9,6 +9,7 @@ from torch.nn import functional as F
 from .attention_keys import FUSED_PROJECTION_ALIASES
 from .llama import _MLP, _CanonicalAttention, _Layer, _rotary, _StandaloneDecoder
 from .model_config import _partial_rotary_width, _positive_int
+from .model_nodes import describe_text_model
 from .nn import apply_rotary_prefix
 
 
@@ -83,6 +84,7 @@ class StandaloneSpark(_StandaloneDecoder):
             raise ValueError("Spark requires unscaled per-layer rotary settings")
         settings["rope_parameters"] = rope
         super().__init__(settings)
+        describe_text_model(self)
         self.rotary_widths = {
             window: _partial_rotary_width({"rope_parameters": settings["rope_parameters"][kind]}, self.head_dim, 1.0)
             for window, kind in zip(self.layer_windows, settings["layer_types"], strict=True)

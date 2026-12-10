@@ -20,6 +20,7 @@ from .model_config import _positive_float as _positive_float
 from .model_config import _positive_int, normalize_decoder_config
 from .model_config import _rope_config as _rope_config
 from .model_config import packed_group_size as packed_group_size
+from .model_nodes import describe_text_model
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, longrope_tables, rotary_cos_sin
 from .nn import apply_rotary as _rotate
 from .outputs import BackboneOutput, DecoderOutput
@@ -703,6 +704,10 @@ class StandaloneLlama(_LlamaBackbone):
 
     layer_class = _LlamaLayer
     checkpoint_attention_aliases = SPLIT_PROJECTION_ALIASES
+
+    def __init__(self, config):
+        super().__init__(config)
+        describe_text_model(self)
 
 
 class StandaloneMistral(_StandaloneDecoder):

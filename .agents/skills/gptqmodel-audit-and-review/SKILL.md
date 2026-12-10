@@ -59,7 +59,8 @@ and link any corresponding repository issues.
   operations against the [modeling vocabulary](../../../MODELING_VOCABULARY.md).
   Require the existing term or an amendment with a defined meaning in the
   same PR. Check that projections are registered and exported with canonical
-  names and that legacy tensor paths resolve at load time.
+  names and that legacy tensor paths resolve at load time. Verify that
+  replacement modules retain the node name and path of their slot.
 
 - Trace the violated invariant back to the code that owns it. Search for
   callers, sibling implementations, and shared helpers outside the diff before

@@ -77,6 +77,10 @@ def test_mixed_windows_prefill_append_and_continuous_dispatch(spark_checkpoint, 
     path, oracle = spark_checkpoint
     oracle.to(device)
     model = load_checkpoint(path, device=device, dtype=torch.float32)
+    for decoder in (model, oracle):
+        projection = decoder.model.layers[0].self_attn.qkv
+        assert projection.node_name == "qkv"
+        assert projection.node_path == ".text.layer.0.attention.qkv"
     assert model.lm_head.weight is model.model.embedding.weight
     first, second = list(range(4, 15)), list(range(4, 18))
     expected = {}
