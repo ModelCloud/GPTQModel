@@ -710,6 +710,28 @@ For an exact registry-key gate, add `--require-all`. The command writes the enti
 
 The report gives the published repository and revision when a pinned checkpoint uses a different model type. Marin-32B Base declares `qwen3` and uses the Qwen3 standalone decoder and calibrated GPTQ plan. The exact-key gate still lists `marin` because the loader rejects that spelling in checkpoint metadata. [Pinned Marin-32B Base config](https://huggingface.co/marin-community/marin-32b-base/blob/f19b346615212ff9a6d92c10861a9cdb100cbf97/config.json)
 
+## OpenVLA-7B action prediction
+
+The standalone `openvla` route converts the release's Llama-2 language projections to weight-only INT4 AWQ GEMM or GPTQ v2. The DINOv2 and SigLIP vision towers and the projector keep their floating-point weights. The model reads the penultimate patch tokens from each tower, concatenates the features, and inserts the 256 projected patches after the first language token.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| OpenVLA-7B | Checkpoint inspection | Weight-only conversion and packed reload |
+| Action prediction | Integrated model | Greedy action tokens, continuous dispatch, and dataset-specific action decoding |
+
+```mermaid
+flowchart LR
+    A[Prepared six-channel pixels] --> V[DINOv2 and SigLIP patch features]
+    V --> P[Project and insert the 256 image tokens]
+    T[Prompt token IDs] --> P
+    P --> L[Packed Llama decoder with paged KV]
+    L --> B[Action bin centers and dataset quantiles]
+```
+
+Supply the processor's six normalized image channels in `pixel_values` with shape `[batch, 6, 224, 224]`. Use `predict_action_tokens` for greedy action IDs or `predict_action` for a CPU float64 tensor. Both use the released empty-token convention and the selected `unnorm_key`. For continuous dispatch, call `prepare_action_prompt`, submit the resulting IDs and mask with the image and `max_new_tokens=model.get_action_dim(unnorm_key)`, and pass the collected IDs to `decode_action_tokens`. The model exposes `action_eos_token_ids` for callers that want the same early termination rule. Image prompts use private expanded KV pages. Text requests can reuse radix pages.
+
+The published BF16 checkpoint stores 982 tensors and 7,541,237,184 parameters. The runtime owns 969 tensors and quantizes 224 language projections. Conversion preserves the 13 unused SigLIP pooling tensors and the released tokenizer and processor assets. The canonical runtime name and shape SHA-256 is `a9461f82dd815bb09219ffa26610fefa2aa0c459c35a6b5b10f768d9cd2443be`. Raw image resizing, other Prismatic or OpenVLA variants, and activation-calibrated conversion have separate execution requirements. [Pinned OpenVLA-7B release](https://huggingface.co/openvla/openvla-7b/tree/47a0ec7fc4ec123775a391911046cf33cf9ed83f)
+
 ## What the audit measures
 
 | Evidence per registry key | Interpretation |
