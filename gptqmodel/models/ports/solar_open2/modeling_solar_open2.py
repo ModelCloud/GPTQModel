@@ -150,10 +150,11 @@ class SolarOpen2LinearAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
-        self.conv_size = config.linear_attn_config["short_conv_kernel_size"]
-        self.head_dim = config.linear_attn_config["head_dim"]
-        self.num_heads = config.linear_attention_heads
-        self.num_kv_heads = config.linear_key_value_heads
+        linear = config.linear_attn_config
+        self.conv_size = linear.conv_kernel
+        self.head_dim = linear.head_dim
+        self.num_heads = linear.attention_heads
+        self.num_kv_heads = linear.key_value_heads
         self.n_rep = self.num_heads // self.num_kv_heads
         self.use_full_proj = config.kda_use_full_proj
         self.gate_lower_bound = config.kda_gate_lower_bound

@@ -15,11 +15,13 @@
 from huggingface_hub.dataclasses import strict
 from transformers.modeling_rope_utils import RopeParameters
 
-from ..configuration import ModelingConfig, checkpoint_fields
+from gptqmodel_torch.kda_config import KimiDeltaConfigMixin
+
+from ..configuration import ModelingConfig
 
 
 @strict
-class SolarOpen2Config(ModelingConfig):
+class SolarOpen2Config(KimiDeltaConfigMixin, ModelingConfig):
     r"""
     This is the configuration class to store the configuration of a [`SolarOpen2Model`]. It is used to instantiate a
     SolarOpen2 model according to the specified arguments, defining the model architecture.
@@ -171,9 +173,6 @@ class SolarOpen2Config(ModelingConfig):
 
         super().__post_init__(**kwargs)
         self.layer_types = list(self.layer_types)
-        self.linear_attn_config = checkpoint_fields(
-            self.linear_attn_config, attention_heads="num_heads", key_value_heads="num_kv_heads",
-        )
         if len(self.layer_types) != self.num_hidden_layers or any(
             kind not in ("full_attention", "linear_attention") for kind in self.layer_types
         ):
@@ -194,11 +193,11 @@ class SolarOpen2Config(ModelingConfig):
 
     @property
     def linear_attention_heads(self):
-        return self.linear_attn_config["num_heads"]
+        return self.linear_attn_config.attention_heads
 
     @property
     def linear_key_value_heads(self):
-        return self.linear_attn_config.get("num_kv_heads") or self.linear_attention_heads
+        return self.linear_attn_config.key_value_heads
 
 
 __all__ = ["SolarOpen2Config"]

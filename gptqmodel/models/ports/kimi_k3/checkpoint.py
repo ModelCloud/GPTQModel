@@ -43,7 +43,7 @@ class KimiCheckpointMixin:
     def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
         weight_mapping = list(load_config.weight_mapping or [])
         heads = model.config.get_text_config().linear_attn_config
-        heads = heads["num_heads"] if heads is not None else None
+        heads = heads.attention_heads if heads is not None else None
         if heads is not None:
             validator = ActiveKDAHeads(heads)
             if (

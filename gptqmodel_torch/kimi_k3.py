@@ -5,12 +5,19 @@
 import torch
 from torch import nn
 
-from .dimensions import StandaloneConfigBoundary
 from .deepseek import _RoutedMLP
+from .dimensions import StandaloneConfigBoundary
 from .hybrid_config import kimi_linear_config
 from .kda import KimiDeltaAttention, _KDADecoder, _KDALayer
 from .kimi_k3_checkpoint import native_k3_quantization, normalize_k3_index
-from .kimi_k3_media import K3MediaPrefill, K3Projector, MoonViTV2, continue_k3_media_mask, expand_k3_media, validate_moonvit_v2
+from .kimi_k3_media import (
+    K3MediaPrefill,
+    K3Projector,
+    MoonViTV2,
+    continue_k3_media_mask,
+    expand_k3_media,
+    validate_moonvit_v2,
+)
 from .kimi_linear import _KimiLatentAttention
 from .llama import _MLP, _RMSNorm, packed_linear
 from .llama_layers import gate_up_product
@@ -122,16 +129,13 @@ class _K3Text(_KDADecoder):
     def __init__(self, config, native):
         settings = dict(config)
         self.block_size = _positive_int(settings.pop("attn_res_block_size"), "attn_res_block_size")
-        linear = config["linear_attn_config"]
         self.dense_projections = native
         settings.update(
             hidden_act="silu",  # Use the base shape validation with K3's explicit SiTU modules.
             native_mxfp4=native, kimi_release_layout=True,
-            kda_use_full_proj=linear.get("use_full_rank_gate", False), kda_use_full_forget_proj=False,
-            kda_gate_lower_bound=linear.get("gate_lower_bound"), kda_safe_gate=True,
             norm_topk_prob=config.get("moe_renormalize", True) and config["experts_per_token"] > 1,
         )
-        super().__init__(kimi_linear_config(settings))
+        super().__init__(kimi_linear_config(settings, k3=True))
         _add_residual_attention(self.model, "output_attn_res", settings)
         self.eval()
 
@@ -216,7 +220,7 @@ class StandaloneKimiK3(nn.Module, metaclass=StandaloneConfigBoundary):
 
     def normalize_checkpoint_index(self, index):
         config = self.language_model.config
-        return normalize_k3_index(index, self.has_native_packed_weights, config["linear_attn_config"]["attention_heads"],
+        return normalize_k3_index(index, self.has_native_packed_weights, config["linear_attn_config"].attention_heads,
                                   config["routed_expert_hidden_size"], config["moe_intermediate_size"])
 
     def prepare_media_inputs(self, input_ids, attention_mask, *, pixel_values=None, grid_thws=None):
