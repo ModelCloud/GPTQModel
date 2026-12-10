@@ -130,6 +130,14 @@ class StandaloneNemotronH(HybridDecoder):
     def rotary_embeddings(self, position_ids, dtype):
         return None
 
+    def _dispatch_settings(self, **kwargs):
+        settings = super()._dispatch_settings(**kwargs)
+        settings["exact_text_prefill"] = (
+            self.family == "nemotron_h" and self.device.type == "cuda" and torch.version.hip is None
+            and self.dtype == torch.bfloat16
+        )
+        return settings
+
     def normalize_checkpoint_index(self, index):
         index = rename_checkpoint_prefixes(index, (("backbone.", "model."),), "Nemotron-H")
         c = self.config

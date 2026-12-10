@@ -130,6 +130,40 @@ def test_zero_recurrent_budget_keeps_dense_pages_under_page_limit():
     assert not page.indexed and len(prefix) == 1 and prefix.state_bytes == 0
 
 
+def test_exact_text_prefill_reuses_logits_and_recurrent_state_with_an_independent_tail():
+    calls = []
+
+    def forward(*, input_ids, attention_mask, cache, use_cache):
+        assert input_ids.size(0) == 1
+        calls.append(input_ids[0].tolist())
+        state = cache.get_recurrent_state(0)
+        scores = input_ids.float().cumsum(-1)
+        if state is not None:
+            scores = scores + state
+        cache.update_recurrent_state(scores[:, -1:], 0)
+        values = input_ids[:, None, :, None].float()
+        _, history = cache.update(values, values, 0)
+        torch.testing.assert_close(history.sum((1, 2, 3)), scores[:, -1])
+        return SimpleNamespace(logits=torch.nn.functional.one_hot(scores.long().remainder(10), 10).float())
+
+    dispatch = ContinuousDispatch(
+        forward, device="cpu", dtype=torch.float32, layer_count=1, model_masks=True,
+        exact_text_prefill=True, page_size=2, max_batch_size=3, max_prefix_pages=4, max_prefix_state_bytes=52,
+    )
+    for label, prompt in (("first", [1, 2, 3]), ("same", [1, 2, 3]), ("different", [4, 5, 6])):
+        dispatch.submit(label, prompt, max_new_tokens=2)
+    assert dispatch.step() == [("first", 6, False), ("same", 6, False), ("different", 5, False)]
+    assert calls == [[1, 2, 3], [4, 5, 6]]
+    assert list(dispatch._exact_prefix.entries) == [(4, 5, 6)]
+    assert dispatch.step() == [("first", 2, True), ("same", 2, True), ("different", 0, True)]
+
+    dispatch.submit("warm", [4, 5, 6], max_new_tokens=3)
+    assert dispatch.step() == [("warm", 5, False)]
+    assert calls == [[1, 2, 3], [4, 5, 6], [6], [6], [5]]
+    assert dispatch.step() == [("warm", 0, False)]
+    assert dispatch.step() == [("warm", 0, True)]
+
+
 def test_worker_recovers_from_failed_forward_and_closes():
     with ContinuousBatcher(engine(RecordingDecoder())) as batcher:
         with pytest.raises(ValueError, match="negative"):
