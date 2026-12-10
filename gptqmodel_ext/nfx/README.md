@@ -31,8 +31,8 @@ Small batches decode groups inside the dot product. On x86 CPUs with the require
 
 GPU layers accept `fast=False` to force the fused path or `fast_min_rows` to change the default prefill threshold of 64 rows. The prefill implementation depends on the GPU, shape and dtype.
 
-- On the RTX 4090 (sm_89), NF28 can overlap FP32 weight-panel decoding and GEMM. For NF57, `fp64_mode="auto"` enables cuBLAS dynamic fixed-point emulation on CUDA 13.4+ at K=N=4096 for M≥256 or M=64 with bias. Use `fp64_mode="native"` to compare native FP64 arithmetic. Fixed-point accumulation can give a different rounded result from the native GEMM.
-- On the R9700 (gfx1201), `fp64_mode="auto"` enables an INT8 digit decomposition for NF57 at M=256 or M=1024 and K=N=4096 when Triton is available. The fast path accepts zero or magnitudes from 2⁻²⁸ inclusive to 16 exclusive. Out-of-range operands use native FP64. Select `fp64_mode="native"` for native double precision or `fp64_mode="dd"` for the two-limb FP32 approximation.
+- NF28 on the RTX 4090 can overlap FP32 weight-panel decoding and GEMM. On Ada (sm_89), CUDA 13.4+ can select cuBLAS dynamic fixed-point emulation when K and N are each 4096 or 8192, and M≥256 or M=64 with bias. Large NF57 projections decode successive output panels and write directly into the output. Use `fp64_mode="native"` for native FP64 arithmetic.
+- On the R9700 (gfx1201), the guarded INT8 digit path covers K=N=4096 with M=64, 256, 512 or 1024, and K=N=8192 with M=512. It uses Triton and a zero-workspace hipBLASLt integer product. Unsupported ranges and unavailable emulation use the fused packed FP64 kernel for eligible 64-row projections or bounded native FP64 panels for larger batches. The digit path accepts zero or magnitudes from 2⁻²⁸ inclusive to 16 exclusive. `fp64_mode="native"` selects native FP64 and `fp64_mode="dd"` selects two-limb FP32 arithmetic.
 - GPU NF28 defaults to `fp32_mode="auto"`. On Ada and RDNA4, the layer starts with the canonical packed layout. For layers whose input and output widths are each 4096 or 8192, its first eligible eager prefill (16 through 1024 rows by default) prepares the compensated layout. A single-token warmup leaves this choice open. Starting graph capture before prefill keeps the native layout so replay can reuse its buffer addresses. After preparation all batch sizes share the same compressed weight until checkpoint reload. Use `fp32_mode="native"` for native arithmetic or `"compensated"` to request the tiled layout explicitly. Both decode the original FP32 bits. Compensated prefill uses three FP16 products with FP32 accumulation and can round differently. Preparation is a one-time cost at the first eligible prefill in auto mode.
 
 ## Byte layout for NF28 and NF57
@@ -63,47 +63,86 @@ PYTHONPATH=. taskset -c 32,34,37,43,44,45,47,48,50,52,53,54,56,57,58,59 \
 
 Each dense or default NFX projection runs in a fresh process with matching weights, bias and input (seed 7639). The Linux runs used PyTorch 2.16.0.dev20261130, CUDA 13.4 or ROCm 10.2, and 16 physical cores for CPU inference. Each cell shows **dense / NFX** in MiB (1 MiB = 2²⁰ bytes). NF28 uses dense FP32 as its baseline and NF57 uses dense FP64. Load covers construction from a CPU weight. The first forward includes any layout conversion and lazy library initialization. The warm forward reuses the layer after two additional calls. Both forward peaks include the output.
 
-GPU columns use PyTorch's peak allocated bytes, which include live tensors and workspaces visible to its allocator. The final column reports peak reserved memory, including cached blocks. Driver context and allocations outside PyTorch's allocator are excluded. CPU columns use Linux process RSS, including Python, native libraries and retained allocator arenas. These are single-layer measurements.
+GPU columns use PyTorch's peak allocated bytes, which include live tensors and workspaces visible to its allocator. The final column reports peak reserved memory, including cached blocks. Driver context and allocations outside PyTorch's allocator are excluded. CPU columns use Linux process RSS, including Python, native libraries and retained allocator arenas. The CPU extension cache was populated before the reported fresh-process RSS runs. Compiling the extension for the first time can require additional compiler memory. These are single-layer measurements.
 
 ### AMD EPYC CPU
 
 | Format | M | K | N | Layer + bias | Load peak | First forward peak | Warm forward peak |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| NF28 | 1 | 4096 | 4096 | 64.0 / 56.1 | 636.5 / 703.2 | 638.7 / 725.3 | 638.7 / 725.3 |
-| NF28 | 512 | 4096 | 4096 | 64.0 / 56.1 | 644.3 / 715.8 | 658.8 / 744.7 | 666.8 / 744.7 |
-| NF28 | 1 | 8192 | 8192 | 256.0 / 224.2 | 828.4 / 1067.6 | 830.7 / 895.7 | 830.7 / 895.7 |
-| NF28 | 512 | 8192 | 8192 | 256.0 / 224.2 | 844.5 / 1078.3 | 868.0 / 876.9 | 884.0 / 892.9 |
-| NF57 | 1 | 4096 | 4096 | 128.0 / 114.1 | 700.6 / 853.1 | 702.6 / 784.2 | 702.6 / 784.2 |
-| NF57 | 512 | 4096 | 4096 | 128.0 / 114.1 | 716.5 / 865.3 | 737.9 / 819.9 | 753.9 / 819.9 |
-| NF57 | 1 | 8192 | 8192 | 512.1 / 456.5 | 1084.6 / 1574.8 | 1086.7 / 1128.7 | 1086.7 / 1128.7 |
-| NF57 | 512 | 8192 | 8192 | 512.1 / 456.5 | 1116.4 / 1614.3 | 1143.5 / 1164.5 | 1143.5 / 1164.5 |
+| NF28 | 1 | 4096 | 4096 | 64.0 / 56.1 | 637.4 / 703.8 | 639.6 / 640.4 | 639.6 / 640.4 |
+| NF28 | 512 | 4096 | 4096 | 64.0 / 56.1 | 645.4 / 712.0 | 659.7 / 651.7 | 667.7 / 656.6 |
+| NF28 | 1 | 8192 | 8192 | 256.0 / 224.2 | 828.6 / 1063.8 | 830.9 / 810.0 | 830.9 / 810.0 |
+| NF28 | 512 | 8192 | 8192 | 256.0 / 224.2 | 845.5 / 1079.9 | 869.0 / 830.4 | 884.8 / 843.6 |
+| NF57 | 1 | 4096 | 4096 | 128.0 / 114.1 | 700.9 / 824.3 | 702.9 / 696.1 | 702.9 / 696.1 |
+| NF57 | 512 | 4096 | 4096 | 128.0 / 114.1 | 716.9 / 844.8 | 738.3 / 717.9 | 754.2 / 733.8 |
+| NF57 | 1 | 8192 | 8192 | 512.1 / 456.5 | 1084.8 / 1551.9 | 1086.9 / 1042.3 | 1086.9 / 1042.3 |
+| NF57 | 512 | 8192 | 8192 | 512.1 / 456.5 | 1116.5 / 1586.8 | 1143.6 / 1084.9 | 1143.6 / 1084.9 |
 
 ### NVIDIA GeForce RTX 4090
 
 | Format | M | K | N | Layer + bias | Load peak | First forward peak | Warm forward peak | Warm reserved peak |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| NF28 | 1 | 4096 | 4096 | 64.0 / 56.1 | 64.0 / 62.3 | 65.0 / 56.1 | 65.0 / 56.1 | 66.0 / 78.0 |
-| NF28 | 512 | 4096 | 4096 | 64.0 / 56.5 | 72.0 / 70.3 | 81.0 / 273.2 | 81.0 / 72.5 | 86.0 / 316.0 |
-| NF28 | 64 | 8192 | 4096 | 128.0 / 112.9 | 130.0 / 120.4 | 132.0 / 532.8 | 132.0 / 119.9 | 152.0 / 594.0 |
-| NF28 | 1 | 8192 | 8192 | 256.0 / 224.2 | 256.1 / 230.5 | 257.1 / 224.3 | 257.1 / 224.3 | 258.0 / 246.0 |
-| NF28 | 512 | 8192 | 8192 | 256.0 / 225.8 | 272.0 / 246.5 | 289.0 / 770.5 | 289.0 / 258.0 | 290.0 / 960.0 |
-| NF28 | 1024 | 8192 | 8192 | 256.0 / 225.8 | 288.0 / 262.5 | 321.0 / 786.5 | 321.0 / 322.0 | 322.0 / 976.0 |
-| NF57 | 1 | 4096 | 4096 | 128.0 / 114.1 | 128.1 / 120.4 | 129.1 / 114.2 | 129.1 / 114.2 | 130.0 / 136.0 |
-| NF57 | 512 | 4096 | 4096 | 128.0 / 114.1 | 144.0 / 136.4 | 161.0 / 274.1 | 161.0 / 274.1 | 162.0 / 280.0 |
-| NF57 | 1 | 8192 | 8192 | 512.1 / 456.5 | 512.1 / 462.8 | 513.2 / 456.6 | 513.2 / 456.6 | 514.0 / 478.0 |
-| NF57 | 512 | 8192 | 8192 | 512.1 / 456.5 | 544.1 / 494.7 | 577.1 / 1033.5 | 577.1 / 1033.5 | 578.0 / 1054.0 |
+| NF28 | 1 | 4096 | 4096 | 64.0 / 56.1 | 64.0 / 56.6 | 65.0 / 56.1 | 65.0 / 56.1 | 66.0 / 58.0 |
+| NF28 | 512 | 4096 | 4096 | 64.0 / 56.5 | 72.0 / 64.6 | 81.0 / 120.6 | 81.0 / 72.5 | 86.0 / 126.0 |
+| NF28 | 64 | 8192 | 4096 | 128.0 / 112.9 | 130.0 / 114.6 | 132.0 / 227.1 | 132.0 / 119.9 | 152.0 / 232.0 |
+| NF28 | 1 | 8192 | 8192 | 256.0 / 224.2 | 256.1 / 224.8 | 257.1 / 224.3 | 257.1 / 224.3 | 258.0 / 226.0 |
+| NF28 | 512 | 8192 | 8192 | 256.0 / 225.8 | 272.0 / 240.8 | 289.0 / 466.2 | 289.0 / 257.8 | 290.0 / 486.0 |
+| NF28 | 1024 | 8192 | 8192 | 256.0 / 225.8 | 288.0 / 256.8 | 321.0 / 482.2 | 321.0 / 321.8 | 322.0 / 502.0 |
+| NF57 | 1 | 4096 | 4096 | 128.0 / 114.1 | 128.1 / 114.7 | 129.1 / 114.2 | 129.1 / 114.2 | 130.0 / 116.0 |
+| NF57 | 256 | 4096 | 4096 | 128.0 / 114.1 | 136.0 / 122.7 | 145.0 / 162.1 | 145.0 / 162.1 | 150.0 / 168.0 |
+| NF57 | 512 | 4096 | 4096 | 128.0 / 114.1 | 144.0 / 130.7 | 161.0 / 160.1 | 161.0 / 160.1 | 162.0 / 162.0 |
+| NF57 | 1 | 8192 | 8192 | 512.1 / 456.5 | 512.1 / 457.1 | 513.2 / 456.6 | 513.2 / 456.6 | 514.0 / 458.0 |
+| NF57 | 64 | 8192 | 8192 | 512.1 / 456.5 | 516.1 / 461.0 | 521.1 / 592.5 | 521.1 / 592.5 | 534.0 / 606.0 |
+| NF57 | 512 | 8192 | 8192 | 512.1 / 456.5 | 544.1 / 489.0 | 577.1 / 576.5 | 577.1 / 576.5 | 578.0 / 578.0 |
 
 ### AMD Radeon AI PRO R9700
 
 | Format | M | K | N | Layer + bias | Load peak | First forward peak | Warm forward peak | Warm reserved peak |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| NF28 | 1 | 4096 | 4096 | 64.0 / 56.1 | 64.0 / 62.3 | 144.0 / 56.1 | 144.0 / 56.1 | 146.0 / 78.0 |
-| NF28 | 512 | 4096 | 4096 | 64.0 / 56.0 | 72.0 / 70.3 | 160.0 / 273.2 | 160.0 / 80.0 | 166.0 / 312.0 |
-| NF28 | 512 | 8192 | 4096 | 128.0 / 112.9 | 144.0 / 134.4 | 232.0 / 546.3 | 232.0 / 152.9 | 246.0 / 610.0 |
-| NF28 | 1 | 8192 | 8192 | 256.0 / 224.2 | 256.1 / 230.5 | 336.1 / 224.3 | 336.1 / 224.3 | 338.0 / 246.0 |
-| NF57 | 1 | 4096 | 4096 | 128.0 / 114.1 | 128.1 / 120.4 | 160.1 / 114.2 | 160.1 / 114.2 | 162.0 / 136.0 |
-| NF57 | 512 | 4096 | 4096 | 128.0 / 114.1 | 144.0 / 136.4 | 192.0 / 306.1 | 192.0 / 306.1 | 194.0 / 312.0 |
-| NF57 | 1 | 8192 | 8192 | 512.1 / 456.5 | 512.1 / 462.8 | 544.2 / 456.6 | 544.2 / 456.6 | 546.0 / 478.0 |
+| NF28 | 1 | 4096 | 4096 | 64.0 / 56.1 | 64.0 / 56.6 | 144.0 / 56.1 | 144.0 / 56.1 | 146.0 / 58.0 |
+| NF28 | 512 | 4096 | 4096 | 64.0 / 56.0 | 72.0 / 64.6 | 160.0 / 122.0 | 160.0 / 80.0 | 166.0 / 128.0 |
+| NF28 | 512 | 8192 | 4096 | 128.0 / 112.9 | 144.0 / 128.6 | 232.0 / 241.1 | 232.0 / 152.9 | 246.0 / 242.0 |
+| NF28 | 1 | 8192 | 8192 | 256.0 / 224.2 | 256.1 / 224.8 | 336.1 / 224.3 | 336.1 / 224.3 | 338.0 / 226.0 |
+| NF28 | 512 | 8192 | 8192 | 256.0 / 224.1 | 272.0 / 240.8 | 368.0 / 467.3 | 368.0 / 272.1 | 370.0 / 468.0 |
+| NF57 | 1 | 4096 | 4096 | 128.0 / 114.1 | 128.1 / 114.7 | 160.1 / 114.2 | 160.1 / 114.2 | 162.0 / 116.0 |
+| NF57 | 64 | 4096 | 4096 | 128.0 / 114.1 | 130.0 / 116.7 | 164.0 / 143.1 | 164.0 / 143.1 | 182.0 / 156.0 |
+| NF57 | 256 | 4096 | 4096 | 128.0 / 114.1 | 136.0 / 122.7 | 176.0 / 166.1 | 176.0 / 166.1 | 182.0 / 186.0 |
+| NF57 | 512 | 4096 | 4096 | 128.0 / 114.1 | 144.0 / 130.7 | 192.0 / 182.1 | 192.0 / 182.1 | 194.0 / 198.0 |
+| NF57 | 1024 | 4096 | 4096 | 128.0 / 114.1 | 160.0 / 146.7 | 224.0 / 214.1 | 224.0 / 214.1 | 226.0 / 230.0 |
+| NF57 | 1 | 8192 | 8192 | 512.1 / 456.5 | 512.1 / 457.1 | 544.2 / 456.6 | 544.2 / 456.6 | 546.0 / 458.0 |
+| NF57 | 512 | 8192 | 8192 | 512.1 / 456.5 | 544.1 / 489.0 | 608.1 / 574.5 | 608.1 / 574.5 | 610.0 / 578.0 |
+
+### Memory and throughput on the same shapes
+
+The before run used commit `f9b8b4ae2`. Each revision used a separate JIT cache. Timings are medians of eleven alternating steady-state samples on the same hardware and inputs as the corresponding before run. Lower forward latency is faster. GPU memory uses PyTorch allocated bytes and CPU memory uses process RSS.
+
+
+#### AMD EPYC CPU before and after
+
+| Format | M × K × N | NFX load peak (MiB), before → after | NFX first peak (MiB), before → after | NFX warm peak (MiB), before → after | NFX warm µs, before → after | Dense warm µs, after | NFX / dense speed, after | Relative L2 vs CPU FP64, after |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| NF28 | 512 × 8192 × 8192 | 1078.5 → 1079.9 | 876.3 → 830.4 | 891.8 → 843.6 | 32,330.2 → 28,028.6 | 62,061.3 | 2.214× | 3.07e-07 |
+| NF57 | 512 × 8192 × 8192 | 1617.1 → 1586.8 | 1126.2 → 1084.9 | 1126.2 → 1084.9 | 64,719.7 → 65,448.1 | 95,494.8 | 1.459× | 3.11e-15 |
+
+#### NVIDIA GeForce RTX 4090 before and after
+
+| Format | M × K × N | NFX load peak (MiB), before → after | NFX first peak (MiB), before → after | NFX warm peak (MiB), before → after | NFX warm µs, before → after | Dense warm µs, after | NFX / dense speed, after | Relative L2 vs CPU FP64, after |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| NF28 | 1024 × 8192 × 8192 | 262.5 → 256.8 | 786.5 → 482.2 | 322.0 → 321.8 | 2,752.9 → 2,758.9 | 3,597.6 | 1.304× | 3.15e-07 |
+| NF57 | 512 × 4096 × 4096 | 136.4 → 130.7 | 274.1 → 160.1 | 274.1 → 160.1 | 4,702.9 → 8,623.7 | 16,720.0 | 1.939× | 2.14e-15 |
+| NF57 | 512 × 8192 × 8192 | 494.7 → 489.0 | 1033.5 → 576.5 | 1033.5 → 576.5 | 68,554.0 → 27,077.8 | 66,745.3 | 2.465× | 3.02e-15 |
+
+#### AMD Radeon AI PRO R9700 before and after
+
+| Format | M × K × N | NFX load peak (MiB), before → after | NFX first peak (MiB), before → after | NFX warm peak (MiB), before → after | NFX warm µs, before → after | Dense warm µs, after | NFX / dense speed, after | Relative L2 vs CPU FP64, after |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| NF28 | 512 × 8192 × 4096 | 134.4 → 128.6 | 546.3 → 241.1 | 152.9 → 152.9 | 1,509.7 → 1,293.0 | 1,415.0 | 1.094× | 4.40e-07 |
+| NF57 | 512 × 4096 × 4096 | 136.4 → 130.7 | 306.1 → 182.1 | 306.1 → 182.1 | 22,952.3 → 12,627.4 | 23,425.4 | 1.855× | 2.14e-15 |
+| NF57 | 512 × 8192 × 8192 | 494.7 → 489.0 | 1064.5 → 574.5 | 1064.5 → 574.5 | 87,059.1 → 52,969.3 | 85,975.9 | 1.623× | 3.02e-15 |
+
+For NF28 M1024, K=N=8192 on Ada, the canonical packed weight and escape table occupy 224.2 MiB and the prepared planes plus bias occupy 225.8 MiB. They coexist during layout conversion. The input, output and temporary buffers also contribute to the first-forward peak. CPU construction here starts with a dense source weight. At NF57 K=N=8192, the 512 MiB FP64 source overlaps the 456.5 MiB packed destination, bias and escape table before the source is released.
+
+On Ada, small-batch NF57 uses a wider output panel for GEMM throughput. At M64 and K=N=8192, its warm peak was 592.5 MiB versus 521.1 MiB for dense FP64, and measured throughput was 0.958× dense.
 
 Apple silicon uses a shared memory pool. The MLX benchmark reports allocator peaks for dense Metal FP32 and NF28, plus CPU FP64 and the CPU, emulated Metal and fast Metal NF57 paths. Apple hardware was unavailable for this run.
 
