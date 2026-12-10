@@ -559,6 +559,10 @@ def _quantize_checkpoint(
         from .kimi_k25_checkpoint import publisher_quantization
 
         publisher_int4 = publisher_quantization(config, group_size, checkpoint_format, calibration_data)
+    elif config.get("model_type") == "kimi_k3":
+        from .kimi_k3_checkpoint import k3_requantization_config
+
+        config = k3_requantization_config(config)
     fp8_block = None
     fp8_channel = False
     fp8_static_tensor = False

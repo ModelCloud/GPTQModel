@@ -31,6 +31,7 @@ class KimiDeltaAttention(nn.Module):
         self.skip_padding = kimi and config.get("kimi_release_layout", False)
         self.fp32_beta = self.skip_padding or ling
         self.full_gate_projection = config.get("kda_use_full_proj", False)
+        self.full_forget_projection = config.get("kda_use_full_forget_proj", self.full_gate_projection)
         self.lower_bound = config.get("kda_gate_lower_bound")
         self.safe_gate = config.get("kda_safe_gate", False)
         self.beta_scale = 2 if config.get("kda_allow_neg_eigval", False) else 1
@@ -44,12 +45,12 @@ class KimiDeltaAttention(nn.Module):
         self.b_proj = packed_linear(config, hidden, self.heads, group if kimi else None, False)
         for name, channels in (("q_conv1d", width), ("k_conv1d", kv_width), ("v_conv1d", kv_width)):
             self.add_module(name, nn.Conv1d(channels, channels, self.kernel, groups=channels, bias=False))
-        if self.full_gate_projection:
-            self.f_proj = packed_linear(config, hidden, width, group if ling else None, False)
-            self.g_proj = packed_linear(config, hidden, width, group, False)
-        else:
-            gate_group = group if kimi else None
-            for gate in ("f", "g"):
+        gate_group = group if kimi else None
+        for gate, full, full_group in (("f", self.full_forget_projection, group if ling else None),
+                                       ("g", self.full_gate_projection, group)):
+            if full:
+                self.add_module(f"{gate}_proj", packed_linear(config, hidden, width, full_group, False))
+            else:
                 self.add_module(f"{gate}_a_proj", packed_linear(config, hidden, self.dim, gate_group, False))
                 self.add_module(f"{gate}_b_proj", packed_linear(config, self.dim, width, gate_group, False))
         decay_shape = (self.heads,) if ling else (1, 1, self.heads, 1)
@@ -96,10 +97,8 @@ class KimiDeltaAttention(nn.Module):
             repeat = self.heads // self.kv_heads
             k, v = (t.repeat_interleave(repeat, dim=2) for t in (k, v))
 
-        if self.full_gate_projection:
-            decay, output_gate = self.f_proj(x), self.g_proj(x)
-        else:
-            decay, output_gate = self.f_b_proj(self.f_a_proj(x)), self.g_b_proj(self.g_a_proj(x))
+        decay = self.f_proj(x) if self.full_forget_projection else self.f_b_proj(self.f_a_proj(x))
+        output_gate = self.g_proj(x) if self.full_gate_projection else self.g_b_proj(self.g_a_proj(x))
         rate = self.b_proj(x)
         if self.fp32_qk_norm:
             q, k = q.float(), k.float()
@@ -136,9 +135,11 @@ class KimiDeltaAttention(nn.Module):
 
 
 class _KDALayer(_DeepseekLayer):
+    delta_class = KimiDeltaAttention
+
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         linear = config["layer_types"][index] == "linear_attention"
-        attention = KimiDeltaAttention(config, index, group) if linear else None
+        attention = self.delta_class(config, index, group) if linear else None
         super().__init__(config, index, heads, kv_heads, head_dim, group, attention=attention)
         self.linear = linear
 

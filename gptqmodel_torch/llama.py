@@ -808,6 +808,7 @@ _DECODERS = {
     "kimi_k2": (".deepseek", "StandaloneKimiK2"),
     "kimi_k25": (".kimi_k25", "StandaloneKimiK25"),
     "kimi_linear": (".kimi_linear", "StandaloneKimiLinear"),
+    "kimi_k3": (".kimi_k3", "StandaloneKimiK3"),
     "laguna": (".laguna", "StandaloneLaguna"),
     "codegen": (".classic_gpt", "StandaloneCodeGen"),
     "ctrl": (".classic_gpt", "StandaloneCTRL"),
