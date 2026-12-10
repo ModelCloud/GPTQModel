@@ -2,23 +2,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """Benchmark NF28/NF57 MLX Metal kernels against native MLX GEMM.
 
-Run with TF32 disabled so the native fp32 GEMM is a fair, accurate baseline:
+Run once per TF32 setting (the flag is read when MLX initialises):
 
     MLX_ENABLE_TF32=0 python scripts/bench_nfx_mlx.py
+    MLX_ENABLE_TF32=1 python scripts/bench_nfx_mlx.py
 
-TFLOPS are ``2 * M * N * K / seconds``.  NF57 ``exact`` is the
-double-double GEMV; ``fast`` is the six-limb fp32 GEMM path (fp32-level
-accuracy, not fp64).
+TFLOPS are ``2 * M * N * K / seconds``.  Accuracy is measured against an
+exact CPU fp64 reference; for NF28 the native Metal fp32 result is also
+compared to that reference.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
 
 import mlx.core as mx
+import numpy as np
 import torch
 
 
@@ -50,42 +53,98 @@ def tflops(m: int, n: int, k: int, seconds: float) -> float:
     return 2.0 * m * n * k / seconds / 1e12
 
 
+def errors(actual: np.ndarray, reference: np.ndarray) -> tuple[float, float]:
+    diff = np.abs(actual - reference)
+    scale = np.maximum(np.abs(reference), 1e-30)
+    return float(diff.max()), float((diff / scale).max())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--warmup", type=int, default=2)
-    parser.add_argument("--iters", type=int, default=5)
+    parser.add_argument("--iters", type=int, default=3)
     parser.add_argument("--shapes", default="")
     args = parser.parse_args()
     shapes = DEFAULT_SHAPES
     if args.shapes:
         shapes = tuple(tuple(int(v) for v in item.split(",")) for item in args.shapes.split(";"))
 
-    print(f"{'M':>5} {'K':>6} {'N':>6} {'NF28':>10} {'fp32':>10} {'NF57ex':>10} {'NF57fast':>10} {'fp32':>10} {'fp64cpu':>10}")
+    tf32 = os.environ.get("MLX_ENABLE_TF32", "unset")
+    print(f"# MLX_ENABLE_TF32={tf32}  device={mx.default_device()}")
+
+    nf28_rows = []
+    nf57_rows = []
     for m, k, n in shapes:
         torch.manual_seed(0)
-        w28 = torch.randn(n, k, dtype=torch.float32)
-        x28 = torch.randn(m, k, dtype=torch.float32)
-        l28 = MlxNF28Linear.from_torch(w28)
-        a28 = mx.array(x28.numpy())
-        b28 = mx.array(w28.numpy())
-        t28 = bench(lambda: l28(a28), args.warmup, args.iters)
-        t32 = bench(lambda: a28 @ b28.T, args.warmup, args.iters)
+        w32 = torch.randn(n, k, dtype=torch.float32)
+        x32 = torch.randn(m, k, dtype=torch.float32)
+        b32 = torch.randn(n, dtype=torch.float32)
+        ref32 = (x32.double() @ w32.double().T + b32.double()).numpy()
 
-        w57 = w28.double()
-        x57 = x28.double()
-        l57 = MlxNF57Linear.from_torch(w57)
-        a57 = mx.array(x57.numpy(), dtype=mx.float64)
-        b57 = mx.array(w57.numpy(), dtype=mx.float64)
+        l28 = MlxNF28Linear.from_torch(w32, b32)
+        a28 = mx.array(x32.numpy())
+        b28 = mx.array(w32.numpy())
+        t28 = bench(lambda: l28(a28), args.warmup, args.iters)
+        t_metal32 = bench(lambda: a28 @ b28.T + b32.numpy(), args.warmup, args.iters)
+        y28 = np.array(l28(a28))
+        y_metal32 = np.array(a28 @ b28.T + b32.numpy())
+        nf28_rows.append(
+            (
+                m, k, n,
+                tflops(m, n, k, t28), tflops(m, n, k, t_metal32),
+                *errors(y28, ref32), *errors(y_metal32, ref32),
+            )
+        )
+
+        w64 = w32.double()
+        x64 = x32.double()
+        b64 = b32.double()
+        l57 = MlxNF57Linear.from_torch(w64, b64)
+        a57 = mx.array(x64.numpy(), dtype=mx.float64)
+        b57 = mx.array(w64.numpy(), dtype=mx.float64)
         t57e = bench(lambda: l57(a57), args.warmup, max(1, args.iters // 2))
         t57f = bench(lambda: l57(a57, fast=True), args.warmup, args.iters)
         with mx.stream(mx.cpu):
-            t64 = bench(lambda: a57 @ b57.T, args.warmup, max(1, args.iters // 2))
+            t64 = bench(lambda: a57 @ b57.T + b64.numpy(), args.warmup, max(1, args.iters // 2))
+            y64 = np.array(a57 @ b57.T + b64.numpy())
+        y57e = np.array(l57(a57))
+        y57f = np.array(l57(a57, fast=True))
+        nf57_rows.append(
+            (
+                m, k, n,
+                tflops(m, n, k, t57e), tflops(m, n, k, t57f), tflops(m, n, k, t64),
+                *errors(y57e, y64), *errors(y57f, y64),
+            )
+        )
 
+    print("\n## NF28 (FP32)")
+    print(
+        f"{'M':>5} {'K':>6} {'N':>6} {'NF28':>9} {'Metal fp32':>11} "
+        f"{'NF28 abs':>10} {'NF28 rel':>10} {'fp32 abs':>10} {'fp32 rel':>10}"
+    )
+    print(
+        f"{'':>5} {'':>6} {'':>6} {'TFLOPS':>9} {'TFLOPS':>11} "
+        f"{'err':>10} {'err':>10} {'err':>10} {'err':>10}"
+    )
+    for r in nf28_rows:
         print(
-            f"{m:>5} {k:>6} {n:>6} "
-            f"{tflops(m, n, k, t28):>10.3f} {tflops(m, n, k, t32):>10.3f} "
-            f"{tflops(m, n, k, t57e):>10.3f} {tflops(m, n, k, t57f):>10.3f} "
-            f"{tflops(m, n, k, t32):>10.3f} {tflops(m, n, k, t64):>10.3f}"
+            f"{r[0]:>5} {r[1]:>6} {r[2]:>6} {r[3]:>9.3f} {r[4]:>11.3f} "
+            f"{r[5]:>10.2e} {r[6]:>10.2e} {r[7]:>10.2e} {r[8]:>10.2e}"
+        )
+
+    print("\n## NF57 (FP64)")
+    print(
+        f"{'M':>5} {'K':>6} {'N':>6} {'exact':>9} {'fast':>9} {'CPU fp64':>10} "
+        f"{'exact abs':>10} {'exact rel':>10} {'fast abs':>9} {'fast rel':>9}"
+    )
+    print(
+        f"{'':>5} {'':>6} {'':>6} {'TFLOPS':>9} {'TFLOPS':>9} {'TFLOPS':>10} "
+        f"{'err':>10} {'err':>10} {'err':>9} {'err':>9}"
+    )
+    for r in nf57_rows:
+        print(
+            f"{r[0]:>5} {r[1]:>6} {r[2]:>6} {r[3]:>9.3f} {r[4]:>9.3f} {r[5]:>10.3f} "
+            f"{r[6]:>10.2e} {r[7]:>10.2e} {r[8]:>9.2e} {r[9]:>9.2e}"
         )
 
 
