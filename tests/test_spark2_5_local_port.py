@@ -407,6 +407,8 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
         for name in ["self_attn.qkv", "self_attn.out_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"]
     }
     assert linears == expected
+    assert loaded.model.model.layers[0].self_attn.qkv.node_name == "qkv"
+    assert loaded.model.model.layers[0].self_attn.qkv.node_path == ".text.layer.0.attention.qkv"
     # No placeholder dense .weight is installed on packed linears by a hook.
     for name in linears:
         assert not hasattr(loaded.model.get_submodule(name), "weight")
@@ -438,6 +440,9 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
             name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)
         } == expected
         actual_state = loaded.model.state_dict()
+        projection = loaded.model.model.layers[0].self_attn.qkv
+        assert projection.node_name == "qkv"
+        assert projection.node_path == ".text.layer.0.attention.qkv"
         assert set(actual_state) == set(state)
         for key, value in state.items():
             torch.testing.assert_close(actual_state[key], value, rtol=0, atol=0)

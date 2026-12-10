@@ -37,6 +37,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.attention_keys import FUSED_PROJECTION_ALIASES
+from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
@@ -454,18 +455,19 @@ class Spark2_5ForCausalLM(Spark2_5PreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
+        describe_text_model(self)
 
     def get_input_embeddings(self):
         return self.model.embedding
 
     def set_input_embeddings(self, value):
-        self.model.embedding = value
+        self.model.embedding = inherit_module_node(self.model.embedding, value)
 
     def get_output_embeddings(self):
         return self.lm_head
 
     def set_output_embeddings(self, new_embeddings):
-        self.lm_head = new_embeddings
+        self.lm_head = inherit_module_node(self.lm_head, new_embeddings)
 
     def set_decoder(self, decoder):
         self.model = decoder

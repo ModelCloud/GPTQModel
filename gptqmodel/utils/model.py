@@ -37,6 +37,8 @@ from transformers import PretrainedConfig
 from transformers.pytorch_utils import id_tensor_storage
 from transformers.utils.hub import cached_file
 
+from gptqmodel_torch.model_nodes import inherit_module_node
+
 from ..adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
 from ..exllamav3.trellis import EXL3_CODEBOOK_MARKERS
 from ..looper.named_module import NamedModule
@@ -702,6 +704,9 @@ def get_module_parent(root: nn.Module, path: str) -> Tuple[nn.Module, str]:
 def set_module(root: nn.Module, path: str, value: Any) -> None:
     """Bind ``value`` (a module, parameter or tensor) at dotted ``path`` below ``root``."""
     parent, leaf = get_module_parent(root, path)
+    current = parent._modules.get(leaf)
+    if current is not None and isinstance(value, nn.Module):
+        inherit_module_node(current, value)
     setattr(parent, leaf, value)
 
 

@@ -29,6 +29,21 @@ for alternate key names and optional attribute presence in the config or
 checkpoint boundary. An explicit disabled value in a normalized config
 represents a valid feature state.
 
+## Module identity
+
+Give each module a `node_name` and a root-relative `node_path` when assembling
+the model tree. The name is the registered leaf, such as `q` or `qkv`.
+The path starts with a dot. Use `.` for the model root and `.text` for its text
+tower. Use `layer` followed by the zero-based physical index for the layer
+stack. For example, the first text layer's query projection has
+`node_name="q"` and `node_path=".text.layer.0.attention.q"`.
+
+Keep the identity on the module. Build it once from the assembled tree and
+retain it during replacement at the same slot, including when packing
+replaces a linear. Treat the identity as runtime metadata. Tensor keys still
+follow the registered module hierarchy, e.g.
+`model.layers.0.self_attn.q.weight`.
+
 ## Common dimensions
 
 | Identifier | Meaning |

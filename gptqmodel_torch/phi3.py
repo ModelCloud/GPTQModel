@@ -8,6 +8,7 @@ from .attention_keys import FUSED_PROJECTION_ALIASES
 from .checkpoint import split_gate_up_index
 from .llama import _MLP, _Attention, _CanonicalAttention, _Layer, _rotary, _StandaloneDecoder, packed_linear
 from .llama_layers import FusedSwiGLU
+from .model_nodes import describe_text_model
 from .nn import apply_rotary_prefix, longrope_tables
 from .phi_config import phi3_config
 
@@ -75,6 +76,10 @@ class _Phi3Backbone(_StandaloneDecoder):
 class StandalonePhi3(_Phi3Backbone):
     attention_class = _CanonicalPhi3Attention
     checkpoint_attention_aliases = FUSED_PROJECTION_ALIASES
+
+    def __init__(self, config, *, fused_layers=()):
+        super().__init__(config, fused_layers=fused_layers)
+        describe_text_model(self)
 
 
 def fused_gate_up_layers(config, index, prefix="model.layers"):
