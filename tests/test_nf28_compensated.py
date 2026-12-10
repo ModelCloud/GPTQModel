@@ -13,11 +13,12 @@ def layer_cls():
         pytest.skip("requires an Ada or RDNA4 GPU")
     pytest.importorskip("triton")
     if torch.version.hip:
-        if torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] in ("gfx1200", "gfx1201"):
-            return NfxHipLinear
-    elif torch.cuda.get_device_capability(0) == (8, 9):
-        return NfxCudaLinear
-    pytest.skip("requires an Ada or RDNA4 GPU")
+        if torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] not in ("gfx1200", "gfx1201"):
+            pytest.skip("requires an Ada or RDNA4 GPU")
+        return NfxHipLinear
+    if torch.cuda.get_device_capability(0) != (8, 9):
+        pytest.skip("requires an Ada or RDNA4 GPU")
+    return NfxCudaLinear
 
 
 def test_compensated_forward_and_canonical_checkpoint(layer_cls):
