@@ -167,7 +167,7 @@ def normalize_qwen4_text_config(config):
     config["output_gate_type"] = config.get("output_gate_type") or config["hidden_act"]
     for name, default in (("head_dim", 256), ("hc_count", 4), ("hc_lowrank", 320)):
         _positive_int(config.setdefault(name, default), name)
-    indexer.validate()
+    indexer.validate_group()
     for name in (
         "vocab",
         "hidden_size",
