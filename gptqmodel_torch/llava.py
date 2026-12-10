@@ -69,7 +69,7 @@ class _VisionEmbeddings(nn.Module):
 class _VisionAttention(nn.Module):
     output_projection_name = "out_proj"
 
-    def __init__(self, config, *, qkv_bias=True, fused_qkv=False):
+    def __init__(self, config, *, qkv_bias=True, fused_qkv=False, out_bias=True):
         super().__init__()
         width = config["hidden_size"]
         self.heads = config["num_attention_heads"]
@@ -80,7 +80,7 @@ class _VisionAttention(nn.Module):
             self.k_proj = nn.Linear(width, width, bias=qkv_bias)
             self.v_proj = nn.Linear(width, width, bias=qkv_bias)
             self.q_proj = nn.Linear(width, width, bias=qkv_bias)
-        self.add_module(self.output_projection_name, nn.Linear(width, width))
+        self.add_module(self.output_projection_name, nn.Linear(width, width, bias=out_bias))
 
     def project_qkv(self, tokens):
         if self.qkv is not None:

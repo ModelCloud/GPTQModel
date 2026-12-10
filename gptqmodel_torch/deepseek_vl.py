@@ -36,7 +36,7 @@ class _SiglipEncoder(nn.Module):
             self.head.layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
             self.head.mlp = _VisionMLP(config)
 
-    def forward(self, pixels, *, feature_indices=None):
+    def forward(self, pixels, *, feature_indices=None, feature_layer=None):
         patch = self.embeddings.patch_embedding
         if pixels.ndim != 4 or pixels.size(1) != patch.in_channels or tuple(pixels.shape[-2:]) != self.size:
             raise ValueError(
@@ -44,7 +44,7 @@ class _SiglipEncoder(nn.Module):
             )
         tokens = patch(pixels.to(dtype=patch.weight.dtype)).flatten(2).transpose(1, 2)
         tokens = tokens + self.embeddings.position_embedding.weight
-        return self.encode_tokens(tokens, feature_indices=feature_indices)
+        return self.encode_tokens(tokens, feature_indices=feature_indices, feature_layer=feature_layer)
 
     def encode_tokens(self, tokens, attention_mask=None, *, feature_layer=None, feature_indices=None):
         layers = self.encoder.layers

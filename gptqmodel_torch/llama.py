@@ -931,6 +931,8 @@ _DECODERS = {
     "flex_olmo": (".olmo2", "StandaloneFlexOlmo"),
     "openai-gpt": (".classic_gpt", "StandaloneOpenAIGPT"),
     "opt": (".opt", "StandaloneOPT"),
+    "ovis": (".ovis_legacy", "StandaloneLegacyOvis"),
+    "ovis2": (".ovis_legacy", "StandaloneLegacyOvis"),
     "ovis2_5": (".ovis_navit", "StandaloneOvisNaViT"),
     "ovis2_6_moe": (".ovis_navit", "StandaloneOvisNaViT"),
     "ovis2_6_next": (".ovis_navit", "StandaloneOvisNaViT"),
