@@ -107,7 +107,7 @@ class PixtralVisionModel(PixtralPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.patch_conv = nn.Conv2d(
-            config.num_channels, config.hidden_size, config.patch_size, stride=config.patch_size, bias=False
+            config.channels, config.hidden_size, config.patch_size, stride=config.patch_size, bias=False
         )
         self.ln_pre = LlamaRMSNorm(config.hidden_size, eps=1e-5)
         self.transformer = PixtralTransformer(config)

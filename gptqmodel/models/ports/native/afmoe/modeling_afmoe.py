@@ -44,13 +44,13 @@ class AfmoeAttention(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.attention_dropout = config.attention_dropout
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
         self.is_causal = True
-        query_width = config.num_attention_heads * self.head_dim
-        kv_width = config.num_key_value_heads * self.head_dim
+        query_width = config.attention_heads * self.head_dim
+        kv_width = config.key_value_heads * self.head_dim
         self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
@@ -93,10 +93,10 @@ class AfmoeAttention(nn.Module):
 class AfmoeTokenChoiceRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.num_experts
-        self.top_k = config.num_experts_per_tok
+        self.num_experts = config.experts
+        self.top_k = config.experts_per_token
         self.route_scale = config.route_scale
-        self.gate = nn.Linear(config.hidden_size, config.num_experts, bias=False)
+        self.gate = nn.Linear(config.hidden_size, config.experts, bias=False)
 
     def forward(self, hidden_states, expert_bias):
         logits = self.gate(hidden_states.flatten(0, 1))
@@ -109,9 +109,9 @@ class AfmoeTokenChoiceRouter(nn.Module):
 class AfmoeSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.expert_bias = nn.Parameter(torch.zeros(config.num_experts), requires_grad=False)
+        self.expert_bias = nn.Parameter(torch.zeros(config.experts), requires_grad=False)
         self.router = AfmoeTokenChoiceRouter(config)
-        self.shared_experts = AfmoeMLP(config, config.num_shared_experts * config.moe_intermediate_size)
+        self.shared_experts = AfmoeMLP(config, config.shared_experts * config.moe_intermediate_size)
         self.experts = AfmoeExperts(config)
 
     def forward(self, hidden_states):
@@ -128,7 +128,7 @@ class AfmoeDecoderLayer(mistral.GradientCheckpointingLayer):
         self.post_attention_layernorm = AfmoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.pre_mlp_layernorm = AfmoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_mlp_layernorm = AfmoeRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.mlp = AfmoeMLP(config) if index < config.num_dense_layers else AfmoeSparseMoeBlock(config)
+        self.mlp = AfmoeMLP(config) if index < config.dense_layers else AfmoeSparseMoeBlock(config)
 
     def forward(
         self, hidden_states, attention_mask=None, position_ids=None, cache=None, position_embeddings=None, **kwargs

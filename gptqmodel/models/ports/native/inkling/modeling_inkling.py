@@ -78,8 +78,8 @@ class InklingAttention(nn.Module):
         self.layer_idx = layer_idx
         self.is_sliding = config.layer_types[layer_idx] == "hybrid_sliding"
         self.head_dim = config.swa_head_dim if self.is_sliding else config.head_dim
-        self.num_heads = config.swa_num_attention_heads if self.is_sliding else config.num_attention_heads
-        self.num_key_value_heads = config.swa_num_key_value_heads if self.is_sliding else config.num_key_value_heads
+        self.num_heads = config.swa_num_attention_heads if self.is_sliding else config.attention_heads
+        self.num_key_value_heads = config.swa_num_key_value_heads if self.is_sliding else config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.sliding_window = config.sliding_window_size if self.is_sliding else None
         self.rel_extent = min(config.rel_extent, self.sliding_window) if self.is_sliding else config.rel_extent
@@ -152,7 +152,7 @@ class InklingTopkRouter(InklingRouter):
     def __init__(self, config):
         super().__init__(
             config.hidden_size, config.n_routed_experts, config.n_shared_experts if config.shared_expert_sink else 0,
-            config.num_experts_per_tok, config.route_scale,
+            config.experts_per_token, config.route_scale,
         )
 
 
@@ -318,7 +318,7 @@ class InklingVisionModel(InklingPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.encoder_layers = inkling_image_layers(
-            config.text_hidden_size, config.num_channels, config.temporal_patch_size, config.patch_size, config.layers_hidden,
+            config.text_hidden_size, config.channels, config.temporal_patch_size, config.patch_size, config.layers_hidden,
         )
         self.final_norm = InklingRMSNorm(config.text_hidden_size, config.rms_norm_eps)
         self.post_init()

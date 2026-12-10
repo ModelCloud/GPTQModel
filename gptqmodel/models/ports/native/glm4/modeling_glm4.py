@@ -126,7 +126,7 @@ class Glm4ForCausalLM(IndexedCausalLMForward, Glm4PreTrainedModel, GenerationMix
 class Glm4ForSequenceClassification(GenericForSequenceClassification, Glm4PreTrainedModel):
     def __init__(self, config):
         Glm4PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Glm4Model(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
@@ -135,7 +135,7 @@ class Glm4ForSequenceClassification(GenericForSequenceClassification, Glm4PreTra
 class Glm4ForTokenClassification(GenericForTokenClassification, Glm4PreTrainedModel):
     def __init__(self, config):
         Glm4PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Glm4Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
         self.score = nn.Linear(

@@ -4,7 +4,7 @@ from typing import Optional
 
 from transformers.configuration_utils import PreTrainedConfig
 
-from ..configuration import ModelingConfig
+from ..configuration import ModelingConfig, checkpoint_fields
 
 
 class KimiLinearConfig(ModelingConfig):
@@ -114,6 +114,7 @@ class KimiLinearConfig(ModelingConfig):
         self.topk_method = topk_method
 
         if linear_attn_config is not None:
+            linear_attn_config = checkpoint_fields(linear_attn_config, attention_heads="num_heads")
             assert linear_attn_config["kda_layers"] is not None
             assert linear_attn_config["full_attn_layers"] is not None
         self.linear_attn_config = linear_attn_config
@@ -154,6 +155,10 @@ class KimiLinearConfig(ModelingConfig):
 
     def is_kda_layer(self, layer_idx: int):
         return self.linear_attn_config is not None and (layer_idx + 1) in self.linear_attn_config["kda_layers"]
+
+    @property
+    def linear_attention_heads(self):
+        return self.linear_attn_config["num_heads"]
 
 
 class KimiK3VisionConfig(ModelingConfig):

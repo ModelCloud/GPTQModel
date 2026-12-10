@@ -67,7 +67,7 @@ class GPTNeoXAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         width = config.hidden_size
-        self.head_size = width // config.num_attention_heads
+        self.head_size = width // config.attention_heads
         self.scaling = self.head_size ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
@@ -255,9 +255,9 @@ class GPTNeoXForSequenceClassification(GenericForSequenceClassification, GPTNeoX
 
     def __init__(self, config):
         GPTNeoXPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.gpt_neox = GPTNeoXModel(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
@@ -266,13 +266,13 @@ class GPTNeoXForTokenClassification(GenericForTokenClassification, GPTNeoXPreTra
 
     def __init__(self, config):
         GPTNeoXPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.gpt_neox = GPTNeoXModel(config)
         probability = config.classifier_dropout
         if probability is None:
             probability = config.hidden_dropout
         self.dropout = nn.Dropout(probability)
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
 
@@ -286,7 +286,7 @@ class GPTNeoXForQuestionAnswering(GenericForQuestionAnswering, GPTNeoXPreTrained
 
     def __init__(self, config):
         GPTNeoXPreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.gpt_neox = GPTNeoXModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()

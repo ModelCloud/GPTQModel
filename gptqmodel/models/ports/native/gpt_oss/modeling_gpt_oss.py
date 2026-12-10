@@ -31,7 +31,7 @@ class GptOssExperts(nn.Module):
         super().__init__()
         self.hidden_size = h = config.hidden_size
         self.intermediate_size = d = config.intermediate_size
-        self.num_experts = n = config.num_local_experts
+        self.num_experts = n = config.local_experts
         self.alpha = config.swiglu_alpha
         self.limit = config.swiglu_limit
         self.gate_up_proj = nn.Parameter(torch.empty(n, h, 2 * d))
@@ -59,8 +59,8 @@ class GptOssExperts(nn.Module):
 class GptOssTopKRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.top_k = config.num_experts_per_tok
-        self.num_experts = config.num_local_experts
+        self.top_k = config.experts_per_token
+        self.num_experts = config.local_experts
         self.hidden_dim = config.hidden_size
         self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim))
         self.bias = nn.Parameter(torch.zeros(self.num_experts))
@@ -116,7 +116,7 @@ class GptOssAttention(LlamaAttention):
         super().__init__(config, layer_idx)
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
-        self.sinks = nn.Parameter(torch.empty(config.num_attention_heads))
+        self.sinks = nn.Parameter(torch.empty(config.attention_heads))
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         shape = (*hidden_states.shape[:-1], -1, self.head_dim)

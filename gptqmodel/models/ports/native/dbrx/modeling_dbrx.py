@@ -27,7 +27,7 @@ from .configuration_dbrx import DbrxConfig
 class DbrxRotaryEmbedding(MistralRotaryEmbedding):
     @staticmethod
     def compute_default_rope_parameters(config, device=None, **kwargs):
-        dim = config.d_model // config.n_heads
+        dim = config.d_model // config.attention_heads
         exponent = torch.arange(0, dim, 2, device=device, dtype=torch.float32) / dim
         return 1 / config.rope_parameters["rope_theta"] ** exponent, 1.0
 
@@ -37,9 +37,9 @@ class DbrxAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = config.d_model // config.n_heads
+        self.head_dim = config.d_model // config.attention_heads
         self.kv_width = self.head_dim * config.attn_config.kv_n_heads
-        self.num_key_value_groups = config.n_heads // config.attn_config.kv_n_heads
+        self.num_key_value_groups = config.attention_heads // config.attn_config.kv_n_heads
         self.scaling = self.head_dim ** -0.5
         self.is_causal = True
         self.Wqkv = nn.Linear(config.d_model, config.d_model + 2 * self.kv_width, bias=False)

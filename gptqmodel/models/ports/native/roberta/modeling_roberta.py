@@ -66,7 +66,7 @@ class _ProjectedAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_attention_heads = config.num_attention_heads
+        self.num_attention_heads = config.attention_heads
         self.head_dim = config.hidden_size // self.num_attention_heads
         self.is_causal = is_causal
         self.scaling = self.head_dim**-0.5
@@ -456,7 +456,7 @@ class RobertaClassificationHead(nn.Module):
         self.dropout = nn.Dropout(
             config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
         )
-        self.out_proj = nn.Linear(config.hidden_size, config.num_labels)
+        self.out_proj = nn.Linear(config.hidden_size, config.labels)
 
     def forward(self, x):
         x = self.dense(self.dropout(x[:, 0])).tanh()
@@ -466,7 +466,7 @@ class RobertaClassificationHead(nn.Module):
 class RobertaForSequenceClassification(RobertaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.roberta = RobertaModel(config, add_pooling_layer=False)
         self.classifier = RobertaClassificationHead(config)
         self.post_init()
@@ -502,12 +502,12 @@ class RobertaForSequenceClassification(RobertaPreTrainedModel):
 class RobertaForTokenClassification(RobertaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.roberta = RobertaModel(config, add_pooling_layer=False)
         self.dropout = nn.Dropout(
             config.hidden_dropout_prob if config.classifier_dropout is None else config.classifier_dropout
         )
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
     @can_return_tuple
@@ -540,7 +540,7 @@ class RobertaForQuestionAnswering(RobertaPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.roberta = RobertaModel(config, add_pooling_layer=False)
-        self.qa_outputs = nn.Linear(config.hidden_size, config.num_labels)
+        self.qa_outputs = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
     @can_return_tuple

@@ -22,7 +22,7 @@ from .configuration_glmasr import GlmAsrConfig, GlmAsrEncoderConfig
 class GlmAsrRotaryEmbedding(LlamaRotaryEmbedding):
     @staticmethod
     def compute_default_rope_parameters(config, **kwargs):
-        width = int((config.hidden_size // config.num_attention_heads) * config.rope_parameters["partial_rotary_factor"])
+        width = int((config.hidden_size // config.attention_heads) * config.rope_parameters["partial_rotary_factor"])
         powers = torch.arange(0, width, 2, device=kwargs.get("device")).float() / width
         return (config.rope_parameters["rope_theta"] ** powers).reciprocal(), 1.0
 
@@ -32,9 +32,9 @@ class GlmAsrAttention(nn.Module):
         super().__init__()
         width = config.hidden_size
         self.config = config
-        self.head_dim = width // config.num_attention_heads
-        kv_width = config.num_key_value_heads * self.head_dim
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.head_dim = width // config.attention_heads
+        kv_width = config.key_value_heads * self.head_dim
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.is_causal = False
         self.q_proj = nn.Linear(width, width)
@@ -96,7 +96,7 @@ class GlmAsrEncoder(GlmAsrPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.conv1 = nn.Conv1d(config.num_mel_bins, config.hidden_size, 3, padding=1)
+        self.conv1 = nn.Conv1d(config.mel_bins, config.hidden_size, 3, padding=1)
         self.conv2 = nn.Conv1d(config.hidden_size, config.hidden_size, 3, stride=2, padding=1)
         self.layers = nn.ModuleList(GlmAsrEncoderLayer(config) for _ in range(config.layers_hidden))
         self.norm = nn.LayerNorm(config.hidden_size)

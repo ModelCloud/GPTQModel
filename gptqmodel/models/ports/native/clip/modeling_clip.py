@@ -64,7 +64,7 @@ class CLIPVisionEmbeddings(nn.Module):
         self.num_positions = 1 + self.num_patches
         self.class_embedding = nn.Parameter(torch.randn(self.embed_dim))
         self.patch_embedding = nn.Conv2d(
-            config.num_channels, self.embed_dim, self.patch_size, stride=self.patch_size, bias=False
+            config.channels, self.embed_dim, self.patch_size, stride=self.patch_size, bias=False
         )
         self.position_embedding = nn.Embedding(self.num_positions, self.embed_dim)
         self.register_buffer("position_ids", torch.arange(self.num_positions)[None], persistent=False)
@@ -124,7 +124,7 @@ class CLIPAttention(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = self.embed_dim // self.num_heads
         if self.head_dim * self.num_heads != self.embed_dim:
             raise ValueError("CLIP hidden_size must be divisible by num_attention_heads.")
@@ -391,7 +391,7 @@ class CLIPForImageClassification(CLIPPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.vision_model = CLIPVisionModel(config.vision_config)
         self.classifier = (
             nn.Linear(config.vision_config.hidden_size, self.num_labels) if self.num_labels > 0 else nn.Identity()

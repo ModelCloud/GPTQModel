@@ -14,6 +14,7 @@ import torch
 
 _QWEN4_ALIASES = {"qwen4_dense": "qwen4", "qwen4dense": "qwen4", "qwen4moe": "qwen4_moe"}
 _QWEN4_ROUTED = {"qwen4_moe", "qwen4_exp", "qwen4moe"}
+_ROUTED = _QWEN4_ROUTED | {"qwen3_5_moe"}
 _GLM_TIMESTAMPED = {"glm4v", "glm4v_moe"}
 _GLM_VISION = {"glm_ocr"} | _GLM_TIMESTAMPED
 
@@ -862,13 +863,22 @@ def _compare_packed(tmp_path, device, *, calibrate=False):
         torch.testing.assert_close(got["decode2"], got["decode4"], atol=0.0015, rtol=0.004)
     if family in _GLM_VISION:
         assert not torch.allclose(got["prefill0"], got["prefill2"], atol=1e-3, rtol=1e-3)
+    routed_cuda = family in _ROUTED and device == "cuda"
     for k in got:
-        if family in _QWEN4_ROUTED and device == "cuda" and k.startswith("prefill"):
+        if routed_cuda and k.startswith("prefill"):
             # A near-tie at an intermediate sparse routing boundary can select
             # another expert or index group with fp16 fused attention.
             assert (got[k] - want[k]).square().mean().sqrt() < 0.0004
             torch.testing.assert_close(got[k], want[k], atol=0.004, rtol=0.004)
             torch.testing.assert_close(got[k][:, -1], want[k][:, -1], atol=0.0015, rtol=0.004)
+            continue
+        if routed_cuda and k.startswith("decode"):
+            # A decode step has a single position, so one expert flip moves
+            # every logit in the tensor at once. Keep the argmax exact and
+            # allow the near-tie spread.
+            assert (got[k] - want[k]).square().mean().sqrt() < 0.0025
+            torch.testing.assert_close(got[k], want[k], atol=0.008, rtol=0.004)
+            torch.testing.assert_close(got[k].argmax(-1), want[k].argmax(-1))
             continue
         torch.testing.assert_close(
             got[k], want[k], atol=0 if k == "tokens" else 0.0015, rtol=0 if k == "tokens" else 0.004

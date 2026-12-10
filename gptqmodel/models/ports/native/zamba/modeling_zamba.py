@@ -90,15 +90,15 @@ class ZambaAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.head_dim = config.attention_head_dim
         self.scaling = (self.head_dim / 2) ** -0.5
         self.is_causal = True
         size = config.attention_hidden_size
-        self.q_proj = nn.Linear(size, config.num_attention_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(size, config.num_key_value_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(size, config.num_key_value_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(config.num_attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q_proj = nn.Linear(size, config.attention_heads * self.head_dim, bias=False)
+        self.k_proj = nn.Linear(size, config.key_value_heads * self.head_dim, bias=False)
+        self.v_proj = nn.Linear(size, config.key_value_heads * self.head_dim, bias=False)
+        self.o_proj = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, layer_idx, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
         batch, length = hidden_states.shape[:2]
@@ -210,7 +210,7 @@ class ZambaModel(ZambaPreTrainedModel):
         self.final_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         if config.use_mem_rope:
             self.rotary_emb = self.rotary_class(config)
-        count = config.num_mem_blocks
+        count = config.mem_blocks
         self._tied_weights_keys = {
             f"layers.{i}.{self.shared_name}": f"layers.{hybrid[n % count]}.{self.shared_name}"
             for n, i in enumerate(hybrid)

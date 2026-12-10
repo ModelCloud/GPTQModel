@@ -45,7 +45,7 @@ class RadioPatchEmbeddings(nn.Module):
         self.config = config
         d = config.hidden_size
         self.position_embedding = nn.Parameter(torch.zeros(1, (config.max_img_size // config.patch_size) ** 2, d))
-        self.cls_register_token = nn.Parameter(torch.zeros(config.num_summary_tokens, d))
+        self.cls_register_token = nn.Parameter(torch.zeros(config.summary_tokens, d))
         self.patch_projection = nn.Linear(config.patch_dim, d, bias=False)
         if config.video_patch_dim:
             self.video_patch_projection = nn.Linear(config.video_patch_dim, d, bias=False)
@@ -80,7 +80,7 @@ class RadioPatchEmbeddings(nn.Module):
         return self._dense(pixel_values, self.video_patch_projection)
 
     def forward(self, pixel_values, image_grid_hw=None):
-        if image_grid_hw is None and pixel_values.shape[1] != self.config.num_channels:
+        if image_grid_hw is None and pixel_values.shape[1] != self.config.channels:
             return self.embed_video(pixel_values)
         return self.embed_image(pixel_values, image_grid_hw)
 
@@ -124,7 +124,7 @@ class RadioAttention(nn.Module):
         super().__init__()
         self.config = config
         d = config.hidden_size
-        self.head_dim = d // config.num_attention_heads
+        self.head_dim = d // config.attention_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.num_key_value_groups = 1
@@ -253,7 +253,7 @@ class RadioModel(RadioPreTrainedModel):
 
     @can_return_tuple
     def forward(self, pixel_values, image_grid_hw=None, **kwargs):
-        prefix = self.config.num_summary_tokens
+        prefix = self.config.summary_tokens
         if image_grid_hw is None:
             tokens = self.embeddings(self.input_conditioner(pixel_values))
             outputs = self.encoder(tokens, **kwargs)
@@ -262,7 +262,7 @@ class RadioModel(RadioPreTrainedModel):
             features = last[:, prefix:]
         else:
             p = self.patch_size
-            patches = self.input_conditioner(pixel_values.view(-1, self.config.num_channels, p, p)).reshape_as(
+            patches = self.input_conditioner(pixel_values.view(-1, self.config.channels, p, p)).reshape_as(
                 pixel_values
             )
             tokens = self.embeddings(patches, image_grid_hw)

@@ -22,7 +22,7 @@ class Qwen2_5OmniVisionAttention(VisionAttention):
         nn.Module.__init__(self)
         width = config.hidden_size
         self.config = config
-        self.num_heads = config.num_heads
+        self.num_heads = config.attention_heads
         self.num_key_value_groups = 1
         self.is_causal = False
         self.scaling = (width // self.num_heads) ** -0.5

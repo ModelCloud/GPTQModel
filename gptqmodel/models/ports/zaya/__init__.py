@@ -67,9 +67,9 @@ class ZayaCCAProjection(nn.Module):
         super().__init__()
         self.layer_idx = idx
         self.dim = config.head_dim
-        self.groups = config.num_attention_heads // config.num_key_value_heads
-        qwidth = self.dim * config.num_attention_heads
-        kwidth = self.dim * config.num_key_value_heads
+        self.groups = config.attention_heads // config.key_value_heads
+        qwidth = self.dim * config.attention_heads
+        kwidth = self.dim * config.key_value_heads
         self.q_proj = nn.Linear(config.hidden_size, qwidth, bias=config.attention_bias)
         self.k_proj = nn.Linear(config.hidden_size, kwidth, bias=config.attention_bias)
         self.v_proj_current = nn.Linear(config.hidden_size, kwidth // 2, bias=config.attention_bias)
@@ -110,7 +110,7 @@ class ZayaCCAProjection(nn.Module):
 class ZayaQKNorm(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.temp = nn.Parameter(torch.zeros(config.num_key_value_heads))
+        self.temp = nn.Parameter(torch.zeros(config.key_value_heads))
         self.scale = config.head_dim**0.5
 
     def forward(self, q, k):
@@ -125,8 +125,8 @@ class ZayaAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = idx
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
-        self.o_proj = nn.Linear(config.num_attention_heads * config.head_dim, config.hidden_size, bias=config.attention_bias)
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.o_proj = nn.Linear(config.attention_heads * config.head_dim, config.hidden_size, bias=config.attention_bias)
         self.qkv_proj = ZayaCCAProjection(config, idx)
         self.qk_norm = ZayaQKNorm(config)
         self.scaling = config.head_dim**-0.5
@@ -157,7 +157,7 @@ class ZayaRouterMLP(nn.Module):
         self.norm = LlamaRMSNorm(width, config.rms_norm_eps)
         self.fc1 = nn.Linear(width, width)
         self.fc2 = nn.Linear(width, width)
-        self.out_proj = nn.Linear(width, config.num_experts + 1, bias=False)
+        self.out_proj = nn.Linear(width, config.experts + 1, bias=False)
 
     def forward(self, state):
         x = F.gelu(self.fc1(self.norm(state)))
@@ -171,8 +171,8 @@ class ZayaRouter(nn.Module):
         self.router_mlp = ZayaRouterMLP(config)
         if idx:
             self.router_states_scale = nn.Parameter(torch.ones(config.router_hidden_size))
-        self.balancing_biases = nn.Buffer(torch.zeros(config.num_experts + 1))
-        self.num_experts = config.num_experts
+        self.balancing_biases = nn.Buffer(torch.zeros(config.experts + 1))
+        self.num_experts = config.experts
 
     def forward(self, x, previous):
         state = self.down_proj(x)
@@ -286,7 +286,7 @@ class ZayaForCausalLM(Qwen3MoeForCausalLM, MellumPreTrainedModel):
         self.model = ZayaModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=config.lm_head_bias)
         self.vocab_size = config.vocab
-        self.num_experts = config.num_experts
+        self.num_experts = config.experts
         self.num_experts_per_tok = 1
         self.router_aux_loss_coef = 0.0
         self.post_init()

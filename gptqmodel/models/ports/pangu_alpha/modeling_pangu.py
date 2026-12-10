@@ -31,7 +31,7 @@ class GPTPanguAttention(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         width = config.hidden_size
-        self.num_heads = config.num_heads
+        self.num_heads = config.attention_heads
         self.head_dim = width // self.num_heads
         self.layer_idx = layer_idx
         self.scale_attn_weights = config.scale_attn_weights
@@ -222,7 +222,7 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
             additive_mask = (
                 attention_mask.ndim == 4
                 and attention_mask.shape[0] in (1, batch)
-                and attention_mask.shape[1] in (1, self.config.num_heads)
+                and attention_mask.shape[1] in (1, self.config.attention_heads)
                 and attention_mask.shape[-2] in (1, length)
                 and attention_mask.shape[-1] == total
                 and attention_mask.is_floating_point()
@@ -230,9 +230,9 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
             if not (keep_mask or additive_mask):
                 raise ValueError("attention_mask must be a full 2D keep mask or broadcastable 4D additive mask")
         if head_mask is not None:
-            if head_mask.shape == (self.config.num_heads,):
+            if head_mask.shape == (self.config.attention_heads,):
                 head_mask = head_mask[None, None, :, None, None].expand(len(self.h), -1, -1, -1, -1)
-            elif head_mask.shape == (len(self.h), self.config.num_heads):
+            elif head_mask.shape == (len(self.h), self.config.attention_heads):
                 head_mask = head_mask[:, None, :, None, None]
             else:
                 raise ValueError("head_mask must have shape [heads] or [layers, heads]")

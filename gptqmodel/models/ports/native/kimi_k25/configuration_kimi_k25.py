@@ -63,6 +63,7 @@ class Kimi_K25Config(ModelingConfig):
     """
 
     model_type = "kimi_k25"
+    _subconfig_type_aliases = {"text_config": {"kimi_k2": "deepseek_v3"}}
     sub_configs_defaults = {
         "text_config": SubConfigSpec(config_class=AutoConfig, model_type="deepseek_v3"),
         "vision_config": Kimi_K25VisionConfig,
@@ -78,11 +79,6 @@ class Kimi_K25Config(ModelingConfig):
     vision_end_token_id: int = 163604
     tie_word_embeddings: bool = True
 
-    def __post_init__(self, **kwargs):
-        # BC: load from remote config on the hub where the model-type points to remote config
-        if isinstance(self.text_config, dict) and self.text_config.get("model_type", "deepseek_v3") == "kimi_k2":
-            self.text_config["model_type"] = "deepseek_v3"
-        super().__post_init__(**kwargs)
 
 
 __all__ = ["Kimi_K25Config", "Kimi_K25VisionConfig"]

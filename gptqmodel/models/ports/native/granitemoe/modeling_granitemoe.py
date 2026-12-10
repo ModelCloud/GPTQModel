@@ -25,8 +25,8 @@ from .configuration_granitemoe import GraniteMoeConfig
 class GraniteMoeTopKRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.num_local_experts
-        self.top_k = config.num_experts_per_tok
+        self.num_experts = config.local_experts
+        self.top_k = config.experts_per_token
         self.weight = nn.Parameter(torch.empty(self.num_experts, config.hidden_size))
 
     def forward(self, hidden_states):
@@ -39,7 +39,7 @@ class GraniteMoeTopKRouter(nn.Module):
 class GraniteMoeExperts(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.num_local_experts
+        self.num_experts = config.local_experts
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
@@ -162,8 +162,8 @@ class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.num_experts = config.num_local_experts
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts = config.local_experts
+        self.num_experts_per_tok = config.experts_per_token
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.logits_scaling = config.logits_scaling
 

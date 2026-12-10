@@ -23,10 +23,10 @@ from .configuration_lfm2_moe import Lfm2MoeConfig
 class Lfm2MoeExperts(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.gate_up_proj = nn.Parameter(torch.empty(c.num_experts, 2 * c.moe_intermediate_size, c.hidden_size))
-        self.down_proj = nn.Parameter(torch.empty(c.num_experts, c.hidden_size, c.moe_intermediate_size))
+        self.gate_up_proj = nn.Parameter(torch.empty(c.experts, 2 * c.moe_intermediate_size, c.hidden_size))
+        self.down_proj = nn.Parameter(torch.empty(c.experts, c.hidden_size, c.moe_intermediate_size))
         self.act_fn = F.silu
-        self.num_experts = c.num_experts
+        self.num_experts = c.experts
         self.weight_on_input = False
 
     def forward(self, x, indices, weights):
@@ -44,8 +44,8 @@ class Lfm2MoeExperts(nn.Module):
 class Lfm2MoeTopKRouter(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.weight = nn.Parameter(torch.empty(c.num_experts, c.hidden_size))
-        self.top_k = c.num_experts_per_tok
+        self.weight = nn.Parameter(torch.empty(c.experts, c.hidden_size))
+        self.top_k = c.experts_per_token
         self.normalize = c.norm_topk_prob
         self.factor = c.routed_scaling_factor
 
@@ -63,7 +63,7 @@ class Lfm2MoeTopKRouter(nn.Module):
 class Lfm2MoeSparseMoeBlock(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.register_buffer("expert_bias", torch.zeros(c.num_experts) if c.use_expert_bias else None)
+        self.register_buffer("expert_bias", torch.zeros(c.experts) if c.use_expert_bias else None)
         self.experts = Lfm2MoeExperts(c)
         self.gate = Lfm2MoeTopKRouter(c)
 
@@ -75,7 +75,7 @@ class Lfm2MoeSparseMoeBlock(nn.Module):
 
 class Lfm2MoeDecoderLayer(Lfm2DecoderLayer):
     def make_ffn(self, c, index):
-        return Lfm2MLP(c) if index < c.num_dense_layers else Lfm2MoeSparseMoeBlock(c)
+        return Lfm2MLP(c) if index < c.dense_layers else Lfm2MoeSparseMoeBlock(c)
 
 
 class Lfm2MoePreTrainedModel(Lfm2PreTrainedModel):

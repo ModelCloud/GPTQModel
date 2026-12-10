@@ -63,11 +63,11 @@ class Qwen3VLTextAttention(Qwen3Attention):
         self.scaling = self.head_dim**-0.5
         self.layer_type = "full_attention"
         self.sliding_window = None
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        query_width = self.head_dim * config.num_attention_heads
-        key_width = self.head_dim * config.num_key_value_heads
+        query_width = self.head_dim * config.attention_heads
+        key_width = self.head_dim * config.key_value_heads
         self.q_proj = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
         self.k_proj = nn.Linear(config.hidden_size, key_width, bias=config.attention_bias)
         self.v_proj = nn.Linear(config.hidden_size, key_width, bias=config.attention_bias)
@@ -130,7 +130,7 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         super().__init__(config)
         self.spatial_merge_size = config.spatial_merge_size
         self.patch_embed = self.patch_class(config)
-        self.pos_embed = nn.Embedding(config.num_position_embeddings, config.hidden_size)
+        self.pos_embed = nn.Embedding(config.position_embeddings, config.hidden_size)
         self.rotary_emb = self.rotary_class(config)
         self.blocks = nn.ModuleList(self.block_class(config) for _ in range(config.layers_hidden))
         self.merger = self.merger_class(config)

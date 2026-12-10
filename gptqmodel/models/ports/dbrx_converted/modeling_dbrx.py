@@ -44,7 +44,7 @@ class DbrxRotaryEmbedding(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        self.dim = config.d_model // config.n_heads
+        self.dim = config.d_model // config.attention_heads
         self.base = config.attn_config.rope_theta
         self.register_buffer("inv_freq", self.compute_inv_freq(), persistent=False)
 
@@ -63,8 +63,8 @@ class DbrxAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.n_heads
-        self.head_dim = config.d_model // config.n_heads
+        self.num_heads = config.attention_heads
+        self.head_dim = config.d_model // config.attention_heads
         self.num_key_value_heads = config.attn_config.kv_n_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.scaling = self.head_dim**-0.5

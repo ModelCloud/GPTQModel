@@ -102,7 +102,7 @@ class Lfm3VlVisionRotaryEmbedding(nn.Module):
     def compute_axial_rope_parameters(config: Lfm3VlVisionConfig, **kwargs) -> tuple[torch.Tensor, float]:
         """Inverse frequencies of the axial RoPE over half the head dimension per axis, with an attention scaling of 1."""
         base = config.rope_parameters["rope_theta"]
-        spatial_dim = config.hidden_size // config.num_attention_heads // 2
+        spatial_dim = config.hidden_size // config.attention_heads // 2
         inv_freq = 1.0 / (base ** (torch.arange(0, spatial_dim, 2, dtype=torch.float) / spatial_dim))
         return inv_freq, 1.0
 
@@ -135,10 +135,10 @@ class Lfm3VlVisionAttention(nn.Module):
     def __init__(self, config: Lfm3VlVisionConfig):
         super().__init__()
         self.config = config
-        self.num_heads = config.num_attention_heads
-        self.num_key_value_heads = config.num_key_value_heads
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
-        self.head_dim = config.hidden_size // config.num_attention_heads
+        self.num_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.head_dim = config.hidden_size // config.attention_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = 0.0
         self.is_causal = False

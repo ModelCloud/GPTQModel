@@ -60,7 +60,7 @@ class Gemma4UnifiedTextAttention(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.num_key_value_groups = layer.num_attention_heads // layer.num_key_value_heads
         self.use_alternative_attention = config.attention_k_eq_v and not self.is_sliding
-        first_shared = config.layers_hidden - config.num_kv_shared_layers
+        first_shared = config.layers_hidden - config.kv_shared_layers
         self.is_kv_shared_layer = layer_idx >= first_shared
         self.store_full_length_kv = (
             not self.is_kv_shared_layer and self.layer_type not in config.layer_types[layer_idx + 1 : first_shared]
@@ -127,7 +127,7 @@ class Gemma4UnifiedTextDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.self_attn = Gemma4UnifiedTextAttention(config, layer_idx)
         width = config.per_layer_config[layer_idx].intermediate_size
-        if config.use_double_wide_mlp and layer_idx >= config.layers_hidden - config.num_kv_shared_layers:
+        if config.use_double_wide_mlp and layer_idx >= config.layers_hidden - config.kv_shared_layers:
             width *= 2
         self.mlp = Gemma4UnifiedTextMLP(config, width)
         for name in (
@@ -248,7 +248,7 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedPreTrainedModel):
             and not kwargs.get("output_hidden_states", self.config.output_hidden_states)
             and not kwargs.get("output_router_logits", self.config.output_router_logits)
         )
-        first_shared = len(self.layers) - self.config.num_kv_shared_layers
+        first_shared = len(self.layers) - self.config.kv_shared_layers
         for i, (layer, kind) in enumerate(zip(self.layers, self.config.layer_types)):
             if keep_last and i == first_shared:
                 states = states[:, -1:]

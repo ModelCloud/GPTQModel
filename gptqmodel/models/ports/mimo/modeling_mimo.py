@@ -79,7 +79,7 @@ class MiMoModel(Qwen2Model):
 
     def __init__(self, config: MiMoConfig):
         super().__init__(config)
-        self.mtp_layers = nn.ModuleList([MiMoMTPLayers(config) for _ in range(config.num_nextn_predict_layers)])
+        self.mtp_layers = nn.ModuleList([MiMoMTPLayers(config) for _ in range(config.nextn_predict_layers)])
         self.post_init()
 
 

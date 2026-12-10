@@ -44,7 +44,7 @@ class GPTBigCodeAttention(nn.Module):
         self.layer_idx = layer_idx
         self.is_cross_attention = is_cross_attention
         self.embed_dim = config.hidden_size
-        self.num_heads = config.n_head
+        self.num_heads = config.attention_heads
         self.head_dim = self.embed_dim // self.num_heads
         self.split_size = self.embed_dim
         self.is_causal = True
@@ -232,9 +232,9 @@ class GPTBigCodeForSequenceClassification(GenericForSequenceClassification, GPTB
 
     def __init__(self, config):
         GPTBigCodePreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = GPTBigCodeModel(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
@@ -243,10 +243,10 @@ class GPTBigCodeForTokenClassification(GenericForTokenClassification, GPTBigCode
 
     def __init__(self, config):
         GPTBigCodePreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.transformer = GPTBigCodeModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.classifier = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
     @property

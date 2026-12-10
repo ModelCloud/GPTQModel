@@ -145,8 +145,8 @@ class ExaoneSelfAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.num_attention_heads
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
@@ -276,7 +276,7 @@ class ExaoneModel(ExaonePreTrainedModel):
             elif attention_mask.ndim == 4:
                 key_length = cache.get_mask_sizes(length, 0)[0] if cache is not None else key_length
                 valid = (attention_mask.shape[0] in (1, batch)
-                         and attention_mask.shape[1] in (1, self.config.num_attention_heads)
+                         and attention_mask.shape[1] in (1, self.config.attention_heads)
                          and attention_mask.shape[-2:] == (length, key_length))
             else:
                 valid = False

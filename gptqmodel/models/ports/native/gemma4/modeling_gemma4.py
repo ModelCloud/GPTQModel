@@ -114,9 +114,9 @@ class Gemma4TextRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.scale = nn.Parameter(torch.ones(config.hidden_size))
-        self.per_expert_scale = nn.Parameter(torch.ones(config.num_experts))
+        self.per_expert_scale = nn.Parameter(torch.ones(config.experts))
         self.norm = Gemma3nRMSNorm(config.hidden_size, config.rms_norm_eps, False)
-        self.proj = nn.Linear(config.hidden_size, config.num_experts, bias=False)
+        self.proj = nn.Linear(config.hidden_size, config.experts, bias=False)
         self.scalar_root_size = config.hidden_size**-0.5
         self.top_k = config.top_k_experts
 
@@ -132,7 +132,7 @@ class Gemma4TextRouter(nn.Module):
 class Gemma4TextExperts(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.num_experts
+        self.num_experts = config.experts
         width = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * width, config.hidden_size))
         self.down_proj = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, width))

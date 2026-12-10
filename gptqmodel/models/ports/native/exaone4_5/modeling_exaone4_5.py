@@ -58,8 +58,8 @@ class Exaone4_5_VisionAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_heads = config.num_heads
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.head_dim = config.hidden_size // self.num_heads
         self.scaling = self.head_dim**-0.5

@@ -77,6 +77,6 @@ class MellumForCausalLM(Qwen3MoeForCausalLM, MellumPreTrainedModel):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab_size = config.vocab
         self.router_aux_loss_coef = config.router_aux_loss_coef
-        self.num_experts = config.num_local_experts
-        self.num_experts_per_tok = config.num_experts_per_tok
+        self.num_experts = config.local_experts
+        self.num_experts_per_tok = config.experts_per_token
         self.post_init()

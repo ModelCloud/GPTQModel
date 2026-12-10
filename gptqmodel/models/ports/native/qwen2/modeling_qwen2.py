@@ -44,13 +44,13 @@ class Qwen2Attention(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.attention_dropout = config.attention_dropout
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
         self.is_causal = True
-        query_width = config.num_attention_heads * self.head_dim
-        kv_width = config.num_key_value_heads * self.head_dim
+        query_width = config.attention_heads * self.head_dim
+        kv_width = config.key_value_heads * self.head_dim
         self.q_proj = nn.Linear(config.hidden_size, query_width, bias=True)
         self.k_proj = nn.Linear(config.hidden_size, kv_width, bias=True)
         self.v_proj = nn.Linear(config.hidden_size, kv_width, bias=True)
@@ -168,19 +168,19 @@ class Qwen2ForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
 class Qwen2ForSequenceClassification(GenericForSequenceClassification, Qwen2PreTrainedModel):
     def __init__(self, config):
         Qwen2PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Qwen2Model(config)
-        self.score = nn.Linear(config.hidden_size, config.num_labels, bias=False)
+        self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
 class Qwen2ForTokenClassification(GenericForTokenClassification, Qwen2PreTrainedModel):
     def __init__(self, config):
         Qwen2PreTrainedModel.__init__(self, config)
-        self.num_labels = config.num_labels
+        self.num_labels = config.labels
         self.model = Qwen2Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
-        self.score = nn.Linear(config.hidden_size, config.num_labels)
+        self.score = nn.Linear(config.hidden_size, config.labels)
         self.post_init()
 
 

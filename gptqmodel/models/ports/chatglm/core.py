@@ -34,7 +34,7 @@ class PrefixEncoder(torch.nn.Module):
         self.prefix_projection = config.prefix_projection
         if self.prefix_projection:
             # Use a two-layer MLP to encode the prefix
-            kv_size = config.layers_hidden * config.kv_channels * config.num_key_value_heads * 2
+            kv_size = config.layers_hidden * config.kv_channels * config.key_value_heads * 2
             self.embedding = torch.nn.Embedding(config.pre_seq_len, kv_size)
             self.trans = torch.nn.Sequential(
                 torch.nn.Linear(kv_size, config.hidden_size),
@@ -43,7 +43,7 @@ class PrefixEncoder(torch.nn.Module):
             )
         else:
             self.embedding = torch.nn.Embedding(config.pre_seq_len,
-                                                config.layers_hidden * config.kv_channels * config.num_key_value_heads * 2)
+                                                config.layers_hidden * config.kv_channels * config.key_value_heads * 2)
 
     def forward(self, prefix: torch.Tensor):
         if self.prefix_projection:
@@ -157,12 +157,12 @@ class CoreAttention(torch.nn.Module):
             self.attention_softmax_in_fp32 = True
         self.layer_number = max(1, layer_number)
 
-        projection_size = config.kv_channels * config.num_attention_heads
+        projection_size = config.kv_channels * config.attention_heads
 
         # Per attention head and per partition values.
         self.hidden_size_per_partition = projection_size
-        self.hidden_size_per_attention_head = projection_size // config.num_attention_heads
-        self.num_attention_heads_per_partition = config.num_attention_heads
+        self.hidden_size_per_attention_head = projection_size // config.attention_heads
+        self.num_attention_heads_per_partition = config.attention_heads
 
         coeff = None
         self.norm_factor = math.sqrt(self.hidden_size_per_attention_head)
@@ -199,11 +199,11 @@ class SelfAttention(torch.nn.Module):
         self.layer_number = max(1, layer_number)
         self.layer_idx = self.layer_number - 1
 
-        self.projection_size = config.kv_channels * config.num_attention_heads
+        self.projection_size = config.kv_channels * config.attention_heads
 
         # Per attention head and per partition values.
-        self.hidden_size_per_attention_head = self.projection_size // config.num_attention_heads
-        self.num_attention_heads_per_partition = config.num_attention_heads
+        self.hidden_size_per_attention_head = self.projection_size // config.attention_heads
+        self.num_attention_heads_per_partition = config.attention_heads
 
         self.multi_query_attention = config.multi_query_attention
         self.qkv_hidden_size = 3 * self.projection_size

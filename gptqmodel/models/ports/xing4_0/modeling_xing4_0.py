@@ -100,7 +100,7 @@ class Xing4_0RotaryEmbedding(nn.Module):
             post-processing scaling factor applied to the computed cos/sin (unused in this type of RoPE).
         """
         base = config.rope_parameters["rope_theta"]
-        dim = config.head_dim or config.hidden_size // config.num_attention_heads
+        dim = config.head_dim or config.hidden_size // config.attention_heads
 
         attention_factor = 1.0  # Unused in this type of RoPE
 
@@ -241,9 +241,9 @@ class Xing4_0Attention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
+        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.attention_dropout = config.attention_dropout
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
 
         self.q_lora_rank = config.q_lora_rank
         self.qk_rope_head_dim = config.qk_rope_head_dim

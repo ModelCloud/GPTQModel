@@ -82,7 +82,7 @@ class Kimi_K25VisionRotaryEmbedding(nn.Module):
         return self.frequencies(kwargs.get("device")), 1.0
 
     def frequencies(self, device=None):
-        dim = self.config.hidden_size // self.config.num_attention_heads // 2
+        dim = self.config.hidden_size // self.config.attention_heads // 2
         return 1 / (
             self.config.rope_parameters["rope_theta"] ** (torch.arange(0, dim, 2, device=device).float() / dim)
         )
@@ -108,7 +108,7 @@ class Kimi_K25VisionAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.head_dim = config.hidden_size // config.num_attention_heads
+        self.head_dim = config.hidden_size // config.attention_heads
         self.is_causal = False
         self.num_key_value_groups = 1
         self.proj = nn.Linear(config.hidden_size, config.hidden_size)

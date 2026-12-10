@@ -190,7 +190,11 @@ def test_hyv4vl_packed_media_and_dispatch(source, tmp_path, checkpoint_format, d
             expected["video.features"] = torch.cat(values).cpu()
     actual = load_file(tmp_path / "trace.safetensors")
     torch.testing.assert_close(actual.pop("tokens"), expected.pop("tokens"), rtol=0, atol=0)
-    torch.testing.assert_close(actual, expected, rtol=3e-4, atol=3e-5)
+    # Blackwell (SM 12.0) reassociates the fused prefill reductions, which moves
+    # logits by up to ~4.3e-5 while the argmax tokens stay identical.  Keep the
+    # CPU gate strict and only widen the absolute bound on CUDA.
+    atol = 6e-5 if device == "cuda" else 3e-5
+    torch.testing.assert_close(actual, expected, rtol=3e-4, atol=atol)
 
 
 if __name__ == "__main__":

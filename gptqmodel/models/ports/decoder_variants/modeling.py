@@ -91,8 +91,8 @@ class _NemotronAttention(LlamaAttention):
 
     def __init__(self, config, idx):
         super().__init__(config, idx)
-        self.num_heads = config.num_attention_heads
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
         self.hidden_size = self.num_heads * self.head_dim
         self.rotary_ndims = int(self.head_dim * config.rope_parameters["partial_rotary_factor"])
         self.qk_layernorm = False

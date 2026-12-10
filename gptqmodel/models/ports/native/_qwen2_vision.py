@@ -58,7 +58,7 @@ class VisionAttention(nn.Module):
     def __init__(self, config, width):
         super().__init__()
         self.config = config
-        self.num_heads = config.num_heads
+        self.num_heads = config.attention_heads
         self.num_key_value_groups = 1
         self.is_causal = False
         self.scaling = (width // self.num_heads) ** -0.5

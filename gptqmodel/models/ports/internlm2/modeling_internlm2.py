@@ -59,7 +59,7 @@ class InternLM2RotaryEmbedding(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        self.dim = config.hidden_size // config.num_attention_heads
+        self.dim = config.hidden_size // config.attention_heads
         self.max_position_embeddings = config.max_position_embeddings
         params = config.rope_parameters
         self.base = params["rope_theta"]
@@ -108,8 +108,8 @@ class InternLM2Attention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.num_attention_heads
-        self.num_key_value_heads = config.num_key_value_heads
+        self.num_heads = config.attention_heads
+        self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.head_dim = config.hidden_size // self.num_heads
         self.scaling = self.head_dim**-0.5

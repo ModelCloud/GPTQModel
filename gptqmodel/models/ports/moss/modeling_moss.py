@@ -55,7 +55,7 @@ class MossAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_attention_heads, self.head_dim = config.n_head, config.head_dim
+        self.num_attention_heads, self.head_dim = config.attention_heads, config.head_dim
         self.qkv_proj = nn.Linear(config.n_embd, 3 * config.n_embd, bias=False)
         self.out_proj = nn.Linear(config.n_embd, config.n_embd, bias=False)
         # This is a real checkpoint-owned buffer in all three released indices.
@@ -199,7 +199,7 @@ class MossModel(MossPreTrainedModel):
         if head_mask is not None:
             if head_mask.ndim == 1:
                 head_mask = head_mask[None].expand(self.config.layers_hidden, -1)
-            if head_mask.shape != (self.config.layers_hidden, self.config.n_head):
+            if head_mask.shape != (self.config.layers_hidden, self.config.attention_heads):
                 raise ValueError("MOSS head_mask must have one value per head or per layer/head")
             head_mask = head_mask[:, None, :, None, None].to(hidden.dtype)
         hidden = self.drop(hidden)

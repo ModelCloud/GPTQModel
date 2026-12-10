@@ -58,7 +58,7 @@ class AXK2Attention(indexed.DeepseekV32Attention):
         nn.Module.__init__(self)
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.num_key_value_groups = 1
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
@@ -119,7 +119,7 @@ class AXK2TopkRouter(mla.DeepseekV3TopkRouter):
             return super().forward(hidden_states)
         logits = F.linear(hidden_states.flatten(0, 1).float(), self.weight.float())
         scores = logits.sigmoid()
-        indices = (scores + self.e_score_correction_bias).topk(self.config.num_experts_per_tok, sorted=False).indices
+        indices = (scores + self.e_score_correction_bias).topk(self.config.experts_per_token, sorted=False).indices
         weights = scores.gather(-1, indices)
         if self.config.norm_topk_prob:
             weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)

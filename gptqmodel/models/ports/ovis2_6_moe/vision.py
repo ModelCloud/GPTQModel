@@ -54,14 +54,14 @@ class Siglip2VisionEmbeddings(nn.Module):
         self.embed_dim = config.hidden_size
         self.patch_size = config.patch_size
         self.image_size = config.image_size
-        self.num_patches = config.num_patches
+        self.num_patches = config.patches
         self.preserve_original_pe = config.preserve_original_pe
         self.hidden_stride = config.hidden_stride
 
         # siglip2 naflex
         if self.num_patches > 0:
             self.patch_embedding = nn.Linear(
-                in_features=config.num_channels * self.patch_size * self.patch_size,
+                in_features=config.channels * self.patch_size * self.patch_size,
                 out_features=self.embed_dim,
             )
             if self.preserve_original_pe:
@@ -70,7 +70,7 @@ class Siglip2VisionEmbeddings(nn.Module):
 
         else:
             self.patch_embedding = nn.Conv2d(
-                in_channels=config.num_channels,
+                in_channels=config.channels,
                 out_channels=self.embed_dim,
                 kernel_size=self.patch_size,
                 stride=self.patch_size,
@@ -153,7 +153,7 @@ class Siglip2VisionEmbeddings(nn.Module):
             patch_embeds = self.patch_embedding(pixel_values.to(dtype=target_dtype))
         elif isinstance(self.patch_embedding, nn.Conv2d):
             pixel_values = pixel_values.view(
-                -1, self.config.num_channels * self.config.temporal_patch_size, self.patch_size, self.patch_size
+                -1, self.config.channels * self.config.temporal_patch_size, self.patch_size, self.patch_size
             )
             patch_embeds = self.patch_embedding(pixel_values.to(dtype=target_dtype))
             patch_embeds = patch_embeds.reshape(-1, self.embed_dim)
@@ -191,7 +191,7 @@ class Siglip2Attention(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.num_attention_heads
+        self.num_heads = config.attention_heads
         self.head_dim = self.embed_dim // self.num_heads
         self.scale = self.head_dim**-0.5
         self.dropout = config.attention_dropout
@@ -256,7 +256,7 @@ class Siglip2Encoder(nn.Module):
         self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for _ in range(config.layers_hidden)])
         self.gradient_checkpointing = False
 
-        self.rotary_pos_emb = VisionRotaryEmbedding(config.hidden_size // config.num_attention_heads // 2)
+        self.rotary_pos_emb = VisionRotaryEmbedding(config.hidden_size // config.attention_heads // 2)
         self.patch_size = config.patch_size
         self.hidden_stride = config.hidden_stride
         self.window_size = config.window_size

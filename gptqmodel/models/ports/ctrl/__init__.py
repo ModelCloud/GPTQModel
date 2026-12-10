@@ -35,7 +35,7 @@ class CTRLAttention(nn.Module):
     def __init__(self, config, index):
         super().__init__()
         self.config = config
-        self.head_dim = config.n_embd // config.n_head
+        self.head_dim = config.n_embd // config.attention_heads
         self.num_key_value_groups = 1
         self.is_causal = True
         self.index = index

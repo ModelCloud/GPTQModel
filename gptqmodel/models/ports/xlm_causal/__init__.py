@@ -72,7 +72,7 @@ class _Attention(nn.Module):
     def __init__(self, config, index):
         super().__init__()
         self.index = index
-        self.heads = config.n_heads
+        self.heads = config.attention_heads
         self.width = config.emb_dim // self.heads
         self.q_lin = nn.Linear(config.emb_dim, config.emb_dim)
         self.k_lin = nn.Linear(config.emb_dim, config.emb_dim)
