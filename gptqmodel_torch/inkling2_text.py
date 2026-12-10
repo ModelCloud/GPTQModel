@@ -76,12 +76,6 @@ def _settings(source, *, looped):
         _positive_float(config[name], name)
     if config["head_dim"] is None:
         config["head_dim"] = width // _positive_int(config["attention_heads"], "attention_heads")
-    for name in ("head_dim", "attention_heads", "key_value_heads"):
-        if config.get("swa_" + name) is None:
-            config["swa_" + name] = config[name]
-        _positive_int(config["swa_" + name], "swa_" + name)
-    if config["swa_attention_heads"] % config["swa_key_value_heads"]:
-        raise ValueError("Inkling 2 sliding attention heads must divide into KV groups")
     if config["scoring_func"] != "sigmoid" or any(config.get(name) for name in (
         "tie_word_embeddings", "q_bias", "o_bias", "n_shared_experts", "attention_bias", "mlp_bias",
     )):

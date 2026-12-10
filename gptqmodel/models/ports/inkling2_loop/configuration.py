@@ -17,6 +17,7 @@ import json
 import os
 from typing import Optional
 
+from gptqmodel_torch.inkling_sliding import Inkling2LoopSlidingAttentionConfig
 from gptqmodel_torch.inkling_vocabulary import Inkling2VocabularyConfig
 
 from ..configuration import ModelingConfig
@@ -83,7 +84,8 @@ class Inkling2LoopTextConfig(GroupedConfigMixin, ModelingConfig):
     """
 
     VocabularyConfig = Inkling2VocabularyConfig
-    config_groups = {"vocabulary": VocabularyConfig}
+    SlidingAttentionConfig = Inkling2LoopSlidingAttentionConfig
+    config_groups = {"vocabulary": VocabularyConfig, "sliding_attention": SlidingAttentionConfig}
 
     model_type = "inkling2_loop_text"
 

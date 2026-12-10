@@ -466,9 +466,9 @@ class _Inkling2LoopAttention(nn.Module):
         self.layer_idx = layer_idx
         self.is_sliding = config.is_sliding_layer(layer_idx)
         if self.is_sliding:
-            self.head_dim = config.swa_head_dim
-            self.num_heads = config.swa_attention_heads
-            self.num_key_value_heads = config.swa_key_value_heads
+            self.head_dim = config.sliding_attention.head_dim
+            self.num_heads = config.sliding_attention.attention_heads
+            self.num_key_value_heads = config.sliding_attention.key_value_heads
             self.sliding_window = config.sliding_window_size
             self.rel_extent = config.sliding_window_size
         else:
