@@ -20,12 +20,13 @@ from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from ..configuration_omni_geometry import OmniSpatialConfig, OmniThinkerSpatialConfig
+from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniVisionEncoderConfig(PreTrainedConfig):
+class Qwen2_5OmniVisionEncoderConfig(AxialVisionConfig, PreTrainedConfig):
     r"""
     window_size (`int`, *optional*, defaults to 11):
         Size of windows.
