@@ -81,9 +81,10 @@ def test_radix_admission_owns_an_evicted_recurrent_snapshot(device):
     class AddingDecoder(RecurrentDecoder):
         states_per_layer = 1
 
-        def __init__(self):
+        def __init__(self, config):
             super().__init__()
-            self.embedding = torch.nn.Embedding.from_pretrained(torch.arange(10, dtype=torch.float32)[:, None])
+            values = torch.arange(config["vocab"], dtype=torch.float32)[:, None]
+            self.embedding = torch.nn.Embedding.from_pretrained(values)
 
         def get_input_embeddings(self):
             return self.embedding
@@ -102,7 +103,7 @@ def test_radix_admission_owns_an_evicted_recurrent_snapshot(device):
         def project_logits(hidden):
             return torch.nn.functional.one_hot(hidden.squeeze(-1).long().remainder(10), 10)
 
-    model = AddingDecoder().to(device).eval()
+    model = AddingDecoder({"vocab_size": 10}).to(device).eval()
     dispatch = model.continuous_dispatch(page_size=2, max_prefix_pages=4, max_prefix_state_bytes=4)
     dispatch.submit("first", [1, 2, 3], max_new_tokens=1)
     assert dispatch.step() == dispatch.step() == []
