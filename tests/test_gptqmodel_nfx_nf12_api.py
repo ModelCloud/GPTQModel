@@ -17,7 +17,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-import gptqmodel_nfx.nf12 as nf12
+from gptqmodel_nfx import nf12
 from tests.accelerator_gates import nf12_skip_reason, requires_nvidia_cuda
 from tests.nf12_embedding_cases import (
     OBSERVED_LITE_PREFILL_CASES,
