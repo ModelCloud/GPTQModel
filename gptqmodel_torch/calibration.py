@@ -917,6 +917,10 @@ def calibration_plan(model_type, *, config=None):
                 extra_embeddings=("backbone.model.visual",),
             )
         return replace(_QWEN_HYBRID, layers="backbone.model.layers")
+    if family == "kimi_k3":
+        from .kimi_k3_calibration import KIMI_K3_CALIBRATION
+
+        return KIMI_K3_CALIBRATION
     if family == "sensenova_loop":
         from .sensenova_loop_calibration import SENSENOVA_LOOP_PLAN
 

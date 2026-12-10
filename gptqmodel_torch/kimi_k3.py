@@ -198,6 +198,10 @@ class StandaloneKimiK3(nn.Module):
     from_dense_index = from_packed_index
 
     @property
+    def calibration_decoder(self):
+        return self.language_model
+
+    @property
     def device(self):
         return self.language_model.device
 
