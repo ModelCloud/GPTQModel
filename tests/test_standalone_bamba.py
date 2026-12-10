@@ -59,3 +59,35 @@ def test_bamba_hybrid_checkpoint(packed, device, tmp_path):
 
     result = load_file(tmp_path / "standalone.safetensors")
     torch.testing.assert_close(result["streamed"], result["logits"], atol=1e-3, rtol=3e-3)
+
+
+@pytest.mark.parametrize("family", ["bamba", "granitemoehybrid"])
+def test_mixer_wire_schema_and_family_head_dimensions(family, tmp_path):
+    from gptqmodel.models.ports.bamba import BambaConfig
+    from gptqmodel.models.ports.native.granitemoehybrid.configuration_granitemoehybrid import GraniteMoeHybridConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+    from gptqmodel_torch.hybrid_config import bamba_config, granite_moe_hybrid_config
+
+    cls = BambaConfig if family == "bamba" else GraniteMoeHybridConfig
+    hidden_size = 256 if family == "bamba" else 512
+    source = {"model_type": family, "hidden_size": hidden_size, "num_hidden_layers": 2, "mamba_n_heads": 8,
+              "mamba_n_groups": 2, "mamba_d_state": 12, "intermediate_size": 768}
+    cfg = cls.from_dict(source)
+    assert cfg.mixer.state_channels == 24
+    cfg.mamba_n_groups = 3
+    cfg.mamba_n_heads = 12
+    assert cfg.mixer.heads == 12 and cfg.mixer.groups == 3
+    cfg = cls.from_dict(source, mixer={"state_size": 16})
+    cfg.save_pretrained(tmp_path)
+    restored = cls.from_pretrained(tmp_path)
+    assert restored.mixer.state_size == 16 and restored.to_dict()["mamba_d_state"] == 16
+    normalized = model_dimensions(source)
+    assert checkpoint_dimensions(normalized, source=source) == source
+    if family == "bamba":
+        settings = bamba_config(normalized)
+    else:
+        settings = granite_moe_hybrid_config(normalized)
+    assert settings["intermediate_size"] == 768
+    assert settings["mamba_settings"]["intermediate_size"] == 2 * hidden_size
+    assert settings["mamba_settings"]["head_dim"] == (64 if family == "bamba" else 128)
+    assert "layers_hidden" not in settings["mamba_settings"]

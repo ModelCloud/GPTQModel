@@ -6,7 +6,10 @@ from transformers import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
 
+from gptqmodel_torch.ssd_config import BambaMixerConfig
+
 from ...dispatch import is_dispatch_cache
+from ..configuration_group import GroupedConfigMixin
 from ..native.granitemoehybrid.modeling_granitemoehybrid import (
     GraniteMoeHybridMambaLayer,
     GraniteMoeHybridModel,
@@ -17,7 +20,9 @@ from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaMLP, LlamaPreTr
 from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
 
 
-class BambaConfig(LlamaConfig):
+class BambaConfig(GroupedConfigMixin, LlamaConfig):
+    MixerConfig = BambaMixerConfig
+    config_groups = {"mixer": MixerConfig}
     model_type = "bamba"
     vocab_size: int = 128000
     intermediate_size: int = 14336

@@ -46,6 +46,21 @@ def jamba_config(config):
     return cfg
 
 
+def _hybrid_ssd_settings(config, default_head_dim):
+    mixer = config["mixer"]
+    width = config["hidden_size"] * config.get("mamba_expand", 2)
+    heads = _positive_int(mixer.heads, "mamba_n_heads")
+    head_dim = config.get("mamba_d_head", default_head_dim)
+    return {
+        **mixer.projection_options(), "hidden_size": config["hidden_size"], "intermediate_size": width,
+        "model_type": config.get("model_type"), "quantization_config": config.get("quantization_config"),
+        "out_proj_bias": config.get("out_proj_bias", mixer.projection_bias),
+        "head_dim": width // heads if head_dim == "auto" else head_dim,
+        "time_step_limit": config.get("time_step_limit") or (0.0, math.inf),
+        "layer_norm_epsilon": config["rms_norm_eps"],
+    }
+
+
 def bamba_config(config):
     config = {"rms_norm_eps": 1e-5, "key_value_heads": 8, **config}
     indices = config.get("attn_layer_indices") or []
@@ -62,6 +77,8 @@ def bamba_config(config):
         or config.get("qk_layernorm")
     ):
         raise ValueError("Unsupported Bamba layer configuration")
+    if "linear_attention" in schedule:
+        config["mamba_settings"] = _hybrid_ssd_settings(config, 64)
     return {**config, "attn_layer_indices": indices}
 
 
@@ -97,7 +114,10 @@ def granite_moe_hybrid_config(config):
         raise ValueError("Granite hybrid routing selects more experts than available")
     if c.get("position_embedding_type") not in (None, "nope", "rope") or c.get("mlp_bias"):
         raise ValueError("Unsupported Granite hybrid decoder configuration")
-    return {**c, "layers_block_type": [types[kind] for kind in schedule]}
+    c["layers_block_type"] = [types[kind] for kind in schedule]
+    if "linear_attention" in c["layers_block_type"]:
+        c["mamba_settings"] = _hybrid_ssd_settings(c, "auto")
+    return c
 
 
 def nemotron_h_config(config):

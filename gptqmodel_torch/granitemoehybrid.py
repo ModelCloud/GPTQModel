@@ -23,7 +23,7 @@ class _Layer(nn.Module):
             self.self_attn = _Attention(c, index, heads, kv_heads, head_dim, group)
             self.self_attn.scale = c["attention_multiplier"]
         else:
-            self.mamba = _Mixer.from_hybrid_config(c, index, group)
+            self.mamba = _Mixer(c["mamba_settings"], index, group)
         self.block_sparse_moe = _GraniteExperts(c, group, stable_routing=False) if c["local_experts"] else None
         self.shared_mlp = _SharedMLP(c, group) if c["shared_intermediate_size"] else None
 

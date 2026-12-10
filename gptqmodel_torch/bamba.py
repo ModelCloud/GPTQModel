@@ -18,7 +18,7 @@ class _BambaLayer(SequentialHybridLayer):
         if index in config["attn_layer_indices"]:
             self.self_attn = _PartialRotaryAttention(config, index, heads, kv_heads, head_dim, group)
         else:
-            self.mamba = _Mixer.from_hybrid_config(config, index, group, default_head_dim=64)
+            self.mamba = _Mixer(config["mamba_settings"], index, group)
 
 
 class StandaloneBamba(HybridDecoder):
