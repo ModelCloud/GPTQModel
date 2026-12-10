@@ -19,6 +19,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..configuration_omni_geometry import OmniSpatialConfig
 from ..decoder_geometry import DecoderGeometryOverrides, InferredHeadDim
 
 
@@ -188,7 +189,7 @@ class Qwen3OmniMoeTextConfig(DecoderGeometryOverrides, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeThinkerConfig(PreTrainedConfig):
+class Qwen3OmniMoeThinkerConfig(OmniSpatialConfig, PreTrainedConfig):
     r"""
     position_id_per_seconds (`int`, *optional*, defaults to 25):
         The increment of position id per second.
@@ -528,7 +529,7 @@ class Qwen3OmniMoeCode2WavConfig(InferredHeadDim, PreTrainedConfig):
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeConfig(PreTrainedConfig):
+class Qwen3OmniMoeConfig(OmniSpatialConfig, PreTrainedConfig):
     r"""
     thinker_config (`dict`, *optional*):
         Configuration of the underlying thinker sub-model.
@@ -590,7 +591,6 @@ class Qwen3OmniMoeConfig(PreTrainedConfig):
     thinker_config: dict | PreTrainedConfig | None = None
     talker_config: dict | PreTrainedConfig | None = None
     code2wav_config: dict | PreTrainedConfig | None = None
-    spatial_merge_size: int = 2
     enable_audio_output: bool = True
     im_start_token_id: int = 151644
     im_end_token_id: int = 151645

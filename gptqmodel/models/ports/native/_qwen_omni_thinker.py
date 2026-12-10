@@ -7,6 +7,7 @@ from transformers.generation import GenerationMixin
 from transformers.utils.generic import can_return_tuple
 
 from ._qwen2_multimodal import CompositeModel, ConditionalGeneration
+from .configuration_omni_geometry import generation_spatial_merge_size
 from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel
 
 
@@ -20,15 +21,12 @@ class OmniVisionRotaryAlias:
 
 
 class OmniRotaryPositions:
-    def __init__(self, config):
-        super().__init__(config)
-        self.spatial_merge_size = self.merge_size_from_config(config)
-
-    @staticmethod
-    def merge_size_from_config(config):
-        return config.spatial_merge_size
-
     newer = False
+
+    def __init__(self, config):
+        size = generation_spatial_merge_size(config)
+        super().__init__(config)
+        self.spatial_merge_size = size
 
     def get_llm_pos_ids_for_vision(self, start_idx, vision_idx, spatial_merge_size, t_index, grid_hs, grid_ws):
         ticks = torch.as_tensor(t_index)
@@ -237,10 +235,6 @@ class OmniThinkerModel(OmniRotaryPositions, CompositeModel):
 
 
 class OmniThinkerHead(ConditionalGeneration):
-    @staticmethod
-    def merge_size_from_config(config):
-        return config.vision_config.spatial_merge_size
-
     input_modalities = OmniThinkerModel.input_modalities
 
     def _prepare_position_ids_for_generation(self, inputs_tensor, model_kwargs):
