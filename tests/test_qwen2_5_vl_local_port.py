@@ -628,3 +628,18 @@ def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
     reloaded.save(str(resaved))
     resaved_payload = json.loads((resaved / "config.json").read_text())["quantization_config"]
     assert resaved_payload.get("modules_to_not_convert") == declared
+
+
+def test_axial_rotary_width_preserves_legacy_override_and_config_edits(tmp_path):
+    from gptqmodel.models.ports.native._qwen2_vision import AxialRotaryEmbedding
+    from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLVisionConfig
+
+    config = Qwen2_5_VLVisionConfig(hidden_size=96, num_heads=4)
+    assert config.axial_rotary_dim == 12
+    config.embed_dim = 64
+    config.save_pretrained(tmp_path)
+    restored = Qwen2_5_VLVisionConfig.from_pretrained(tmp_path)
+    assert restored.axial_rotary_dim == 8
+    assert AxialRotaryEmbedding(restored).inv_freq.numel() == 4
+    restored.num_heads = 2
+    assert AxialRotaryEmbedding(restored).inv_freq.numel() == 8
