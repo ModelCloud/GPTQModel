@@ -130,8 +130,8 @@ def _patch_coordinates(height, width, merge, device):
 
 def _merged_coordinates(ticks, height, width, merge):
     return torch.stack(torch.meshgrid(
-        ticks, torch.arange(height // merge, device=ticks.device),
-        torch.arange(width // merge, device=ticks.device), indexing="ij",
+        ticks, torch.arange(height // merge, device=ticks.device, dtype=ticks.dtype),
+        torch.arange(width // merge, device=ticks.device, dtype=ticks.dtype), indexing="ij",
     )).flatten(1)
 
 

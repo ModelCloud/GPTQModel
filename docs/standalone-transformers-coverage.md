@@ -705,6 +705,29 @@ Pass the same media fields as `processor_inputs` to `continuous_dispatch().submi
 
 The three 3B shard headers contain 1,442 Thinker tensors and 252 packable decoder projections. The five 7B shard headers contain 1,346 Thinker tensors and 196 packable decoder projections. Their canonical Thinker name-and-shape SHA-256 digests are `d38ebea7aed9374ab5649fbb516d15b1ee9824c8c6d89eb38407f2aa99151601` and `4986021785b686ad90705907f52889a31fa8a5db5a17d7025ab5afe7b957080d`. [Pinned 3B checkpoint](https://huggingface.co/Qwen/Qwen2.5-Omni-3B/tree/f75b40e3da2003cdd6e1829b1f420ca70797c34e) · [Pinned 7B checkpoint](https://huggingface.co/Qwen/Qwen2.5-Omni-7B/tree/ae9e1690543ffd5c0221dc27f79834d0294cba00)
 
+## Decode Qwen3-Omni Thinker text from prepared media
+
+The `qwen3_omni_moe` route converts Qwen3-Omni Thinker decoder projections to AWQ GEMM or GPTQ and generates text on CPU and CUDA. It takes token IDs, flattened image and video patches with grids, and padded log-Mel audio with a frame mask or frame lengths. Use release-compatible wrapper tokens and set `video_second_per_grid` to preserve fractional temporal positions. For a video with synchronized audio, pass `use_audio_in_video=True` and supply the interleaved placeholders inside the nested vision and audio markers.
+
+Use the same inputs as `processor_inputs` in continuous dispatch. The dispatcher keeps media embeddings, rotary offsets, and KV private to the request. Text-only requests can share radix prefix pages. The integrated entry point provides raw media preprocessing and waveform generation. Instruct conversion preserves the dense Talker and Code2Wav tensors for that entry point. The publisher describes Captioner as a single-audio, single-turn captioning checkpoint. [Pinned Instruct](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct/tree/26291f793822fb6be9555850f06dfe95f2d7e695) · [Pinned Thinking](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/tree/2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b) · [Pinned Captioner](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Captioner/tree/a2bd106cbf527db5676e79662674da22b0545ec0)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Packed Thinker decoding | Integrated Thinker | Dense media towers and packed Qwen3 MoE with paged KV |
+| Sequential GPTQ | Integrated Thinker | Text or unpadded prepared media rows with three-axis positions and DeepStack replay |
+
+```mermaid
+flowchart LR
+    A[Prepared patches and audio] --> B["StandaloneQwen3OmniMoe._prepare_media"]
+    C[Wrapped prompt token IDs] --> B
+    B --> D[Embeddings, rotary coordinates and DeepStack rows]
+    D --> E[Packed Thinker prefill and continuous dispatch]
+    D --> F["calibrated_decoder_tensors"]
+    F --> G[Projection replay with intermediate DeepStack injection]
+```
+
+The three release inventories each have 19,743 Thinker tensors and 18,624 packable projection matrices. Their canonical name-and-shape SHA-256 digest is `d7864d3ae82a296313c40e5c9942e35a77a13ffcee990aaf73c49fc41b55c1b1`. The Thinker’s vision and audio weights stay in their source precision during conversion. Sequential GPTQ releases the media towers after preparing embeddings and retains only the inputs needed by language-layer replay.
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
@@ -2150,7 +2173,9 @@ The `inkling2_loop` and `inkling2` routes convert the published ModelOpt expert 
 
 Mini visits its 12 core blocks three times and maintains 48 logical layers of KV and convolution state for its 24 stored layers. Small makes one pass over its 48 stored layers. Both support cached text and image-conditioned decoding. Supply expanded token IDs alongside prepared channels-last pixel blocks and `image_grid_thw`. Continuous dispatch retains paged KV and convolution state per request and supports radix prefix reuse for text prompts.
 
-Published headers match all 10,284 canonical tensors for Mini and all 56,714 for Small, including the padded vocabulary matrices. Activation-calibrated quantization and raw image preparation are outside the standalone routes. [Pinned Inkling 2 Mini release](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/fcd43a4241eb71e9f56f5f4d4bb125438cc613d9) · [Pinned Inkling 2 Small release](https://huggingface.co/thinkingmachines/Inkling-2-Small/tree/885d78bfca61a7e9a498e33cfa7ad35850533b8c)
+For GPTQ calibration, supply unpadded token IDs. The multimodal routes also accept calibration samples with prepared `pixel_values` and `image_grid_thw`. Small advances calibration states through the packed layers in order. Mini observes all visits to the core from a packed prefix, fits each physical projection from the pooled activation rows, then runs the packed core again before calibrating the suffix. The shared core uses fixed inter-layer capture states while each projection group is fitted.
+
+Published headers match all 10,284 canonical tensors for Mini and all 56,714 for Small, including the padded vocabulary matrices. Image preparation takes place before calling the standalone routes. [Pinned Inkling 2 Mini release](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/fcd43a4241eb71e9f56f5f4d4bb125438cc613d9) · [Pinned Inkling 2 Small release](https://huggingface.co/thinkingmachines/Inkling-2-Small/tree/885d78bfca61a7e9a498e33cfa7ad35850533b8c)
 
 ## HRM-Text
 

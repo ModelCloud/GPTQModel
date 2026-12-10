@@ -142,8 +142,7 @@ class HybridPreTrainedModel(Qwen3MoePreTrainedModel):
             init.zeros_(module.weight)
         if isinstance(module, GatedDeltaNet):
             init.ones_(module.dt_bias)
-            with torch.no_grad():
-                init.copy_(module.A_log, torch.empty_like(module.A_log).uniform_(0, 16).log())
+            init.copy_(module.A_log, module.sample_log_decay(module.A_log))
 
     @classmethod
     def _can_set_experts_implementation(cls):

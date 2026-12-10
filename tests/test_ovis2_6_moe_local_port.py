@@ -144,6 +144,15 @@ def test_released_generation_policy_is_pinned_for_both_variants():
     assert [released[name] for name in ("top_k", "top_p", "temperature", "repetition_penalty")] == [20, .95, .6, 1.05]
 
 
+def test_ovis26_next_bfloat16_initializes_finite_log_decay():
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(380)
+        model = Ovis2_6_NextQModel.loader.from_config(tiny_config(Ovis2_6_Next_Config), dtype=torch.bfloat16)
+    decay = model.llm.model.layers[0].linear_attn.A_log
+    assert decay.dtype == torch.bfloat16
+    assert torch.isfinite(decay).all()
+
+
 class ForceToken(LogitsProcessor):
     def __init__(self, token):
         self.token = token

@@ -163,7 +163,7 @@ class GatedDeltaNet(nn.Module):
     def _init_layers(self, config, linear):
         self.conv1d = self._new_convolution()
         self.dt_bias = nn.Parameter(torch.ones(self.num_v_heads))
-        self.A_log = nn.Parameter(torch.empty(self.num_v_heads).uniform_(0, 16).log())
+        self.A_log = nn.Parameter(self.sample_log_decay(self.dt_bias))
 
         if self.combined_projections:
             self.in_proj_qkvz = linear("in_proj_qkvz", self.hidden_size, self.conv_dim + self.value_dim)
@@ -175,6 +175,13 @@ class GatedDeltaNet(nn.Module):
             self.in_proj_z = linear("in_proj_z", self.hidden_size, self.value_dim)
             self.in_proj_b = linear("in_proj_b", self.hidden_size, self.num_v_heads)
             self.in_proj_a = linear("in_proj_a", self.hidden_size, self.num_v_heads)
+
+    @staticmethod
+    def sample_log_decay(reference):
+        rates = torch.empty_like(reference, dtype=torch.float32)
+        # Sample in FP32 and exclude zero before taking the logarithm.
+        rates.uniform_(torch.finfo(rates.dtype).eps, 16).log_()
+        return rates.to(reference.dtype)
 
     def _project(self, x):
         shape = x.shape[:2]

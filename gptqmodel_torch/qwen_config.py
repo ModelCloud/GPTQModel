@@ -151,6 +151,15 @@ def qwen_vision_config(config, **defaults):
     return vision
 
 
+def qwen3_vision_config(config, **defaults):
+    return {
+        "depth": 27, "hidden_size": 1152, "hidden_act": "gelu_pytorch_tanh", "intermediate_size": 4304,
+        "num_heads": 16, "in_channels": 3, "patch_size": 16, "spatial_merge_size": 2, "temporal_patch_size": 2,
+        "out_hidden_size": 3584, "num_position_embeddings": 2304, "deepstack_visual_indexes": [8, 16, 24],
+        **defaults, **config,
+    }
+
+
 def qwen2_vl_text_config(config, family):
     text = {
         "hidden_size": 8192,
@@ -227,6 +236,21 @@ def _omni_audio_config(config, text_width):
     return settings
 
 
+def _omni_marker_config(thinker, vocab_size):
+    thinker = dict(thinker)
+    markers = []
+    for modality, default in (("audio", 151646), ("image", 151655), ("video", 151656)):
+        alias = thinker.pop(f"{modality}_token_index", default)
+        markers.append(thinker.setdefault(f"{modality}_token_id", alias))
+    for key, default in (("audio_start_token_id", 151647), ("audio_end_token_id", 151648),
+                         ("vision_start_token_id", 151652), ("vision_end_token_id", 151653)):
+        markers.append(thinker.setdefault(key, default))
+    if any(type(token) is not int or not 0 <= token < vocab_size for token in markers) or len(set(markers)) != len(markers):
+        raise ValueError("Qwen Omni marker IDs must be distinct tokens in the text vocabulary")
+    thinker["position_id_per_seconds"] = _positive_float(thinker.get("position_id_per_seconds", 25), "position_id_per_seconds")
+    return thinker
+
+
 def qwen25_omni_config(config):
     if config.get("model_type") != "qwen2_5_omni" or config.get("architectures") not in (
         None, [], ["Qwen2_5OmniModel"], ["Qwen2_5OmniForConditionalGeneration"],
@@ -239,22 +263,56 @@ def qwen25_omni_config(config):
                         "qwen2_5_omni")
     text["rms_norm_eps"] = raw_text.get("rms_norm_eps", 1e-6)
     text.setdefault("tie_word_embeddings", False)
-    thinker = dict(thinker)
-    markers = []
-    for modality, default in (("audio", 151646), ("image", 151655), ("video", 151656)):
-        alias = thinker.pop(f"{modality}_token_index", default)
-        markers.append(thinker.setdefault(f"{modality}_token_id", alias))
-    for key, default in (("audio_start_token_id", 151647), ("audio_end_token_id", 151648),
-                         ("vision_start_token_id", 151652), ("vision_end_token_id", 151653)):
-        markers.append(thinker.setdefault(key, default))
-    if any(type(token) is not int or not 0 <= token < text["vocab_size"] for token in markers) or len(set(markers)) != len(markers):
-        raise ValueError("Qwen2.5-Omni marker IDs must be distinct tokens in the text vocabulary")
-    thinker["position_id_per_seconds"] = _positive_float(thinker.get("position_id_per_seconds", 25), "position_id_per_seconds")
+    thinker = _omni_marker_config(thinker, text["vocab_size"])
     width = text["hidden_size"]
     vision = qwen_vision_config(raw_vision, out_hidden_size=width)
     if vision["out_hidden_size"] != width or vision.get("model_type") not in (None, "qwen2_5_omni_vision_encoder"):
         raise ValueError("Qwen2.5-Omni requires its windowed vision encoder and the text output width")
     thinker.update(text_config=text, vision_config=vision, audio_config=_omni_audio_config(thinker["audio_config"], width))
+    return {**config, "thinker_config": thinker}
+
+
+def qwen3_omni_config(config):
+    if config.get("model_type") != "qwen3_omni_moe" or config.get("architectures") not in (
+        None, [], ["Qwen3OmniMoeForConditionalGeneration"],
+    ):
+        raise ValueError("Expected a Qwen3-Omni checkpoint")
+    thinker = config["thinker_config"]
+    if thinker.get("model_type") not in (None, "qwen3_omni_moe_thinker"):
+        raise ValueError("Expected a Qwen3-Omni thinker configuration")
+    text = {
+        "hidden_size": 2048, "intermediate_size": 768, "num_hidden_layers": 48, "num_attention_heads": 32,
+        "num_key_value_heads": 4, "vocab_size": 152064, "head_dim": 128, "norm_topk_prob": True,
+        **thinker["text_config"],
+    }
+    if text.get("model_type") not in (None, "qwen3_omni_moe_text"):
+        raise ValueError("Expected a Qwen3-Omni thinker text decoder")
+    rope = dict(rotary_parameters(text))
+    if rope.pop("interleaved", True) is not True or rope.get("mrope_interleaved", True) is not True:
+        raise ValueError("Qwen3-Omni requires interleaved multimodal rotary positions")
+    rope.setdefault("rope_theta", text.get("rope_theta", 1000000.0))
+    text.update(model_type="qwen3_moe", architectures=None, rope_parameters=rope,
+                quantization_config=config.get("quantization_config"))
+    text.setdefault("tie_word_embeddings", thinker.get("tie_word_embeddings", False))
+    thinker = _omni_marker_config(thinker, text["vocab_size"])
+    width = text["hidden_size"]
+    vision = qwen3_vision_config(thinker["vision_config"], out_hidden_size=width)
+    audio = {
+        **_QWEN_AUDIO_DEFAULTS, "downsample_hidden_size": 480, "output_dim": width,
+        "n_window": 50, "n_window_infer": 800, "conv_chunksize": 500,
+        **thinker["audio_config"],
+    }
+    if vision["out_hidden_size"] != width or vision.get("model_type") not in (None, "qwen3_omni_moe_vision_encoder"):
+        raise ValueError("Qwen3-Omni vision output must match the thinker width")
+    if audio["output_dim"] != width or audio.get("model_type") not in (None, "qwen3_omni_moe_audio_encoder"):
+        raise ValueError("Qwen3-Omni audio output must match the thinker width")
+    for key in ("d_model", "num_mel_bins", "n_window", "n_window_infer", "conv_chunksize", "max_source_positions",
+                "downsample_hidden_size", "encoder_layers", "encoder_attention_heads", "encoder_ffn_dim"):
+        _positive_int(audio[key], f"audio {key}")
+    if (audio["d_model"] < 4 or audio["d_model"] % 2 or audio["n_window_infer"] < 2 * audio["n_window"]
+            or audio["max_source_positions"] < (2 * audio["n_window"] + 7) // 8):
+        raise ValueError("Invalid Qwen3-Omni audio position or attention window dimensions")
+    thinker.update(text_config=text, vision_config=vision, audio_config=audio)
     return {**config, "thinker_config": thinker}
 
 
