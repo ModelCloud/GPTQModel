@@ -62,3 +62,19 @@ def test_gemma4_raw_image_processor_matches_reference(tmp_path, decision, budget
         processor(_PROMPT, images=images[:1])
     with pytest.raises(ValueError, match="max_soft_tokens"):
         processor(_PROMPT, images=images, max_soft_tokens=1)
+
+
+
+def test_patches_config_round_trip(tmp_path):
+    from gptqmodel.models.ports.native.gemma4.configuration_gemma4 import Gemma4VisionConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    group = Gemma4VisionConfig.VisionPatchConfig(edge=8, pooling_kernel=1, positions=5120)
+    typed = Gemma4VisionConfig(patches=group)
+    typed.save_pretrained(tmp_path)
+    assert Gemma4VisionConfig.from_pretrained(tmp_path).patches == group
+    for vision in (group.to_checkpoint(), {"patches": group}):
+        source = {"model_type": "gemma4", "vision_config": vision}
+        runtime = model_dimensions(source)
+        assert runtime["vision_config"]["patches"] == group
+        assert checkpoint_dimensions(runtime, source=source)["vision_config"] == group.to_checkpoint()

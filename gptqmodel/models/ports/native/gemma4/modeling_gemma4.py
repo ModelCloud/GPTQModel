@@ -341,7 +341,7 @@ class Gemma4Model(Gemma4UnifiedModel, Gemma4PreTrainedModel):
     def get_image_features(self, pixel_values, image_position_ids=None, **kwargs):
         out = self.vision_tower(pixel_values, image_position_ids, return_dict=True, **kwargs)
         projected = self.embed_vision(out.last_hidden_state)
-        kernel = self.config.vision_config.pooling_kernel_size
+        kernel = self.config.vision_config.patches.pooling_kernel
         cells = image_position_ids.clamp_min(0) // kernel
         sizes = [row.unique(dim=0).size(0) for row in cells]
         out.pooler_output = projected.split(sizes)
