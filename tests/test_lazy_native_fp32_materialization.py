@@ -29,7 +29,7 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
     with torch.no_grad():
         # Checkpoint truth must not depend on a shell constructor's default dtype.
         source.model.layers[1].mlp.expert_bias = bias.clone()
-        source.model.layers[1].mlp.gate.weight.normal_(std=0.5)
+        source.model.layers[1].mlp.router.weight.normal_(std=0.5)
     native = tmp_path / "native"
     source.save_pretrained(native, safe_serialization=True)
     torch.testing.assert_close(load_file(native / "model.safetensors")[bias_name], bias, rtol=0, atol=0)

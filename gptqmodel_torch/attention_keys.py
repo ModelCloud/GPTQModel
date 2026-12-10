@@ -89,8 +89,11 @@ _DEFAULT_CHECKPOINT_PROJECTIONS = {
     "qk": "query_key",
     "kv": "key_value",
     "out": "o_proj",
-    "q_norm": "q_layernorm",
-    "k_norm": "k_layernorm",
+    # `q_norm`/`k_norm` are both the canonical runtime names and the published
+    # spelling of every checkpoint that uses them (Qwen3, Klear, ...). Families
+    # that serialize `q_layernorm` declare it through their conversion map.
+    "q_norm": "q_norm",
+    "k_norm": "k_norm",
 }
 
 

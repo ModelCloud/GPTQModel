@@ -37,14 +37,26 @@ EXPECTED_PLAN = {
     "layers": ["model.layers"],
     "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.q_norm:!", "self_attn.k_norm:!"],
-        ["self_attn.o_proj"], ["post_attention_layernorm:!"], ["mlp:?"], ["mlp.gate:!"],
-        ["mlp.experts.{expert_index}.gate_proj", "mlp.experts.{expert_index}.up_proj"],
-        ["mlp.experts.{expert_index}.down_proj"], ["mlp.coefficient:!"],
-        ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"], ["mlp.shared_experts.down_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"], ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
+        ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp:?"], ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"], ["mlp.coefficient:!"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"], ["mlp.shared_experts.down"],
+        ["mlp.gate", "mlp.up"], ["mlp.down"],
     ],
 }
+
+
+def _checkpoint_key(name):
+    """Map a canonical runtime tensor name to the released checkpoint spelling."""
+
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf, moe_router_checkpoint_candidates
+
+    routed = moe_router_checkpoint_candidates(name)
+    if routed:
+        return default_checkpoint_attention_key(routed[0])
+    return default_checkpoint_leaf(default_checkpoint_attention_key(name))
 
 
 def _wrapper(model):
@@ -89,7 +101,7 @@ def test_real_state_owners_and_consumers(device, layout, kv, bias):
             assert hooks.get_shared_experts_module(layer.mlp, KlearQModel) is layer.mlp.shared_experts
             assert plan.find("mlp").capture_only  # Owns the persistent expert_bias tensor.
             for i in range(config.num_experts):
-                path = f"mlp.experts.{i}.gate_proj"
+                path = f"mlp.experts.{i}.gate"
                 assert looper._extract_moe_group_key(path) == f"mlp.experts.{i}"
                 assert weight_only._extract_moe_group_key(path) == f"mlp.experts.{i}"
     for path in ["mlp.coefficient_extra", "self_attn.q_norm.child", "mlp.experts.1.undeclared"]:
@@ -114,35 +126,38 @@ def test_awq_folds_are_neutral_on_dense_and_moe_layers(layout, kv, bias):
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(KlearQModel, model, layer, forward)
         groups = {(source, tuple(targets)): consumers for source, targets, consumers in checked}
-        assert groups[("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"))] == []
+        assert groups[("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v"))] == []
         if hasattr(layer.mlp, "experts"):
             experts = range(config.num_experts)
-            targets = [f"mlp.experts.{i}.{p}" for i in experts for p in ("gate_proj", "up_proj")]
-            targets += ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"]
+            targets = [f"mlp.experts.{i}.{p}" for i in experts for p in ("gate", "up")]
+            targets += ["mlp.shared_experts.gate", "mlp.shared_experts.up"]
             # The fp32 sigmoid router and the shared/routed mixer both read the
             # normed input, so both absorb the inverse scale. expert_bias is
             # added after the sigmoid and is scale-free.
-            assert groups[("post_attention_layernorm", tuple(targets))] == ["mlp.gate", "mlp.coefficient"]
+            assert groups[("post_attention_layernorm", tuple(targets))] == ["mlp.router", "mlp.coefficient"]
             for index in experts:
-                assert (f"mlp.experts.{index}.up_proj", (f"mlp.experts.{index}.down_proj",)) in groups
+                assert (f"mlp.experts.{index}.up", (f"mlp.experts.{index}.down",)) in groups
             shared = config.n_shared_experts > 0
-            assert (("mlp.shared_experts.up_proj", ("mlp.shared_experts.down_proj",)) in groups) == shared
+            assert (("mlp.shared_experts.up", ("mlp.shared_experts.down",)) in groups) == shared
         else:
-            assert groups[("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj"))] == []
-            assert ("mlp.up_proj", ("mlp.down_proj",)) in groups
+            assert groups[("post_attention_layernorm", ("mlp.gate", "mlp.up"))] == []
+            assert ("mlp.up", ("mlp.down",)) in groups
 
 
 def test_checkpoint_key_patterns_and_exact_plan():
     model = KlearMoeForCausalLM(tiny_config())
-    patterns = {re.sub(r"(layers|experts)\.\d+\.", r"\1.#.", name) for name in model.state_dict()}
+    patterns = {
+        re.sub(r"(layers|experts)\.\d+\.", r"\1.#.", _checkpoint_key(name))
+        for name in model.state_dict()
+    }
     assert patterns == CHECKPOINT_PATTERNS
     assert len(model.state_dict()) == 3 + 2 * (15 + 3 * 3)
     assert KlearQModel.extract_layers_node() == EXPECTED_PLAN["layers"]
     assert KlearQModel.build_layer_modules(KlearQModel.module_tree, include_capture_only=True) == EXPECTED_PLAN["blocks"]
     plan = ModulePlan.from_tree(KlearQModel.module_tree)
-    for path, role in [("self_attn.q_proj", "q"), ("self_attn.k_proj", "k"),
-                       ("self_attn.v_proj", "v"), ("self_attn.o_proj", "o"),
-                       ("mlp.experts.0.gate_proj", "gate"), ("mlp.shared_experts.up_proj", "up")]:
+    for path, role in [("self_attn.q", "q"), ("self_attn.k", "k"),
+                       ("self_attn.v", "v"), ("self_attn.out", "o"),
+                       ("mlp.experts.0.gate", "gate"), ("mlp.shared_experts.up", "up")]:
         assert role in plan.find(path).roles
 
 
@@ -176,11 +191,12 @@ def test_pinned_base_and_instruct_checkpoint_full_meta_inventory():
                 checkpoint_names.add(name)
     actual = model.state_dict()
     assert len(checkpoint_names) == 25059
-    assert set(actual) == checkpoint_names
+    actual_checkpoint = {_checkpoint_key(name): value for name, value in actual.items()}
+    assert set(actual_checkpoint) == checkpoint_names
     assert all(tensor.is_meta for tensor in actual.values())
     shapes, projections = _source_shapes(packed)
     assert shapes == {name: tuple(value.shape) for name, value in actual.items()}
     assert len(projections) == 24_800
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == (
-        "7bcc1f7651081092f38538a9059a783e833730139417560e5ddc957e5dc75b51"
+        "696d9eca63344feb8ac9f3264574bba6fc7dad8bad042d4258b1df24aad3d7a1"
     )
