@@ -11,6 +11,7 @@ from a dense BLAS projection.
 from __future__ import annotations
 
 import importlib.util
+import threading
 
 import torch
 
@@ -19,6 +20,7 @@ from .core import encode_matrix
 
 
 _DEFAULT_MTILE = 8
+_AUTO_LAYOUT_LOCK = threading.Lock()
 
 
 def available() -> bool:
@@ -90,17 +92,17 @@ class NfxDeviceLinear(NativeLinear):
     FP16 partial products and FP32 accumulation. The runtime planes decode
     bit-exactly and state_dict exports the standard NF28 checkpoint. Shapes
     outside the fused kernels reconstruct the weight for that call. The
-    default "native" mode uses native FP32 arithmetic.
+    default "auto" mode chooses a layout for the first inference batch.
     """
 
     load_kernel = staticmethod(_ext.load)
 
     def __init__(
-        self, *args, fast: bool = True, fast_min_rows: int | None = None, fp32_mode: str = "native", **kwargs,
+        self, *args, fast: bool = True, fast_min_rows: int | None = None, fp32_mode: str = "auto", **kwargs,
     ):
         super().__init__(*args, **kwargs)
-        if fp32_mode not in ("native", "compensated"):
-            raise ValueError("fp32_mode must be 'native' or 'compensated'")
+        if fp32_mode not in ("auto", "native", "compensated"):
+            raise ValueError("fp32_mode must be 'auto', 'native' or 'compensated'")
         if fp32_mode == "compensated" and self.dtype != torch.float32:
             raise ValueError("compensated arithmetic requires NF28 weights")
         self.fp32_mode = fp32_mode
@@ -120,8 +122,13 @@ class NfxDeviceLinear(NativeLinear):
 
     def _prepare_weight(self):
         self._validate_escape_indices()
+        self._auto_pending = (self.fp32_mode == "auto" and self.dtype == torch.float32 and self.fast
+                              and self.in_features == self.out_features == 4096)
         if self.fp32_mode != "compensated" or not self.fast:
             return
+        self._prepare_planes()
+
+    def _prepare_planes(self):
         device = self.packed.device
         if (device.type != "cuda" or self.in_features % 64 or self.out_features % 64
                 or importlib.util.find_spec("triton") is None):
@@ -135,6 +142,8 @@ class NfxDeviceLinear(NativeLinear):
 
         planes = prepare_nf28_planes(self.packed, self.escapes, self.exp_base, self.out_features, self.in_features)
         if planes is not None and planes.wmma_safe:
+            if self._auto_pending:
+                torch.cuda.current_stream(device).synchronize()
             for name in ("high", "mid", "tail", "outliers"):
                 setattr(self, "_plane_" + name, getattr(planes, name))
             self._plane_tag = planes.tag
@@ -240,6 +249,16 @@ class NfxDeviceLinear(NativeLinear):
             torch.get_float32_matmul_precision() == "highest"
             and not torch.is_autocast_enabled(x.device.type)
         )
+        if self._auto_pending and full_precision and x.shape[0] and x.is_cuda:
+            # Choose once so mixed batches never trigger repeated repacking or keep two copies.
+            with torch.cuda.device(x.device):
+                if not torch.compiler.is_compiling() and not torch.cuda.is_current_stream_capturing():
+                    rows = x.shape[0]
+                    with _AUTO_LAYOUT_LOCK:
+                        if self._auto_pending:
+                            if self.fast_min_rows <= rows < 1024:
+                                self._prepare_planes()
+                            self._auto_pending = False
         packed, escapes = self.packed, self.escapes
         if packed is None:
             planes = self._planes()

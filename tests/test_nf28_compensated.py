@@ -99,3 +99,18 @@ def test_compensated_grad_autocast_and_extreme_activations(layer_cls):
     x[2, 2] = float("inf")
     x[3, 3] = float("nan")
     torch.testing.assert_close(layer(x), x @ w.T, rtol=1e-5, atol=6e-6, equal_nan=True)
+
+
+def test_default_layout_follows_first_batch(layer_cls):
+    # A single exact in-window exponent keeps this real dispatch fixture inexpensive to encode.
+    weight = torch.ones(4096, 4096)
+    layer = layer_cls.from_weight(weight)
+    assert layer.fp32_mode == "auto"
+    checkpoint = layer.state_dict()
+    x = torch.ones(64, 4096, device="cuda")
+    torch.testing.assert_close(layer(x), x * 4096)
+    assert layer.packed is None
+    torch.testing.assert_close(layer(x[:1]), x[:1] * 4096)
+    layer.load_state_dict(checkpoint)
+    torch.testing.assert_close(layer(x[:1]), x[:1] * 4096)
+    assert layer.packed is not None

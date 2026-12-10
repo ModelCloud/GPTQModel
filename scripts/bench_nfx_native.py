@@ -101,6 +101,7 @@ def benchmark(args, device, dtype):
         if dtype == torch.float64:
             native = make_layer(fp64_mode="native")
         else:
+            native = make_layer(fp32_mode="native")
             compensated = make_layer(fp32_mode="compensated")
     print(f"\n### NF{28 if dtype == torch.float32 else 57} ({len(escapes)} escape groups)\n")
     print("| M | K | N | Path | TFLOPS | Effective GB/s | Speedup | Max abs vs CPU FP64 | Relative L2 vs CPU FP64 |")
@@ -111,7 +112,11 @@ def benchmark(args, device, dtype):
         x = xc.to(device)
         reference = F.linear(xc.double(), w.double(), bias.double())
         packed_bytes = packed.nbytes + escapes.nbytes
-        paths = [("dense", partial(F.linear, x, dense, b), dense.nbytes), ("default", partial(layer, x), packed_bytes)]
+        if args.backend != "cpu" and dtype == torch.float32:
+            layer = make_layer()
+            layer(x)  # Select the default layout for this workload before timing.
+        default_bytes = sum(t.nbytes for name, t in layer.named_buffers(recurse=False) if name != "bias")
+        paths = [("dense", partial(F.linear, x, dense, b), dense.nbytes), ("default", partial(layer, x), default_bytes)]
         if args.variants:
             if compensated is not None:
                 buffers = compensated.named_buffers(recurse=False)
@@ -127,7 +132,7 @@ def benchmark(args, device, dtype):
             if dd is not None:
                 paths.append(("double-double", partial(dd, x), packed_bytes))
             if native is not None:
-                paths.append(("native FP64", partial(native, x), packed_bytes))
+                paths.append((f"native FP{64 if dtype == torch.float64 else 32}", partial(native, x), packed_bytes))
         if args.decimal_samples:
             indices, exact = sampled_reference(xc, w, bias, args.decimal_samples)
             decimal_rows.append((m, "CPU FP64", len(exact), ((reference[indices] - exact).norm() / exact.norm()).item()))
