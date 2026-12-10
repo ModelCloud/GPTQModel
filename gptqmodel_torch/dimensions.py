@@ -11,6 +11,7 @@ from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConf
 from .gemma3n_altup_config import AltUpConfig
 from .gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
 from .gemma4_patch_config import VisionPatchConfig
+from .gemma4_unified_patch_config import PatchEmbeddingConfig
 from .gemma4_window_config import AudioWindowConfig
 from .gemma_ple_config import GemmaPleConfig
 from .hunyuan_patch_grid import PatchGridConfig
@@ -258,6 +259,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         window = SpatialAudioWindowConfig if family == "qwen3_omni_moe_audio_encoder" else OmniAudioWindowConfig
         if "audio_window" in result or window.wire_fields.keys() & result.keys():
             window.translate(result, "audio_window", checkpoint=checkpoint, source=source)
+    if family == "gemma4_unified_vision":
+        PatchEmbeddingConfig.translate(result, "patch_embedding", checkpoint=checkpoint, source=source)
     if family == "gemma4_vision":
         VisionPatchConfig.translate(result, "patches", checkpoint=checkpoint, source=source)
     if family == "gemma4_audio":
@@ -333,8 +336,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
                 child_family = result[key].get("model_type", "qwen3_5_text")
             elif key == "audio_config":
                 child_family = _AUDIO_ENCODERS.get(family)
-            elif key == "vision_config" and family == "gemma4":
-                child_family = "gemma4_vision"
+            elif key == "vision_config" and family in ("gemma4", "gemma4_unified"):
+                child_family = family + "_vision"
             elif key == "vision_config" and family in _DEPTH_VISION:
                 child_layer_field = "depth"
             elif key == "vision_config" and family in ("kimi_k25", "kimi_k3"):

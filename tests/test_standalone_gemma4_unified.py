@@ -340,3 +340,19 @@ def test_audio_window_checkpoint_round_trip(tmp_path):
         normalized = model_dimensions(source)
         assert normalized["audio_config"]["attention_window"] == window
         assert checkpoint_dimensions(normalized, source=source)["audio_config"] == window.to_checkpoint()
+
+
+
+def test_patch_embedding_config_round_trip(tmp_path):
+    from gptqmodel.models.ports.native.gemma4_unified.configuration_gemma4_unified import Gemma4UnifiedVisionConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    group = Gemma4UnifiedVisionConfig.PatchEmbeddingConfig(embedding_dim=1920, positions=560)
+    typed = Gemma4UnifiedVisionConfig(patch_embedding=group)
+    typed.save_pretrained(tmp_path)
+    assert Gemma4UnifiedVisionConfig.from_pretrained(tmp_path).patch_embedding == group
+    for vision in (group.to_checkpoint(), {"patch_embedding": group}):
+        source = {"model_type": "gemma4_unified", "vision_config": vision}
+        runtime = model_dimensions(source)
+        assert runtime["vision_config"]["patch_embedding"] == group
+        assert checkpoint_dimensions(runtime, source=source)["vision_config"] == group.to_checkpoint()

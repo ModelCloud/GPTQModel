@@ -22,7 +22,10 @@ from transformers.utils import (
     logging,
 )
 
+from gptqmodel_torch.gemma4_unified_patch_config import PatchEmbeddingConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 
 
 logger = logging.get_logger(__name__)
@@ -232,7 +235,7 @@ class Gemma4UnifiedTextConfig(ModelingConfig):
 
 @auto_docstring(checkpoint="google/gemma-4-12B-it")
 @strict
-class Gemma4UnifiedVisionConfig(ModelingConfig):
+class Gemma4UnifiedVisionConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     patch_size (`int`, defaults to 16):
         Size of the image patches in pixels. Images are first patchified at this resolution.
@@ -249,6 +252,8 @@ class Gemma4UnifiedVisionConfig(ModelingConfig):
         This is set by the composite config's text_config.hidden_size at runtime.
     """
 
+    PatchEmbeddingConfig = PatchEmbeddingConfig
+    config_groups = {"patch_embedding": PatchEmbeddingConfig}
     model_type = "gemma4_unified_vision"
 
     patch_size: int = 16

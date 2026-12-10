@@ -1,6 +1,6 @@
 --- a/gemma4_unified/configuration_gemma4_unified.py
 +++ b/gemma4_unified/configuration_gemma4_unified.py
-@@ -16,20 +16,21 @@
+@@ -16,20 +16,24 @@
  from typing import Any, Literal
  
  from huggingface_hub.dataclasses import strict
@@ -12,7 +12,10 @@
      logging,
  )
  
++from gptqmodel_torch.gemma4_unified_patch_config import PatchEmbeddingConfig
++
 +from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
 +
  
  logger = logging.get_logger(__name__)
@@ -25,7 +28,7 @@
      r"""
      audio_embed_dim (`int`, defaults to 640):
          Dimension of audio features input to the multimodal embedder. Each audio soft
-@@ -81,7 +82,7 @@
+@@ -81,7 +85,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-12B-it")
  @strict
@@ -34,7 +37,7 @@
      r"""
      use_bidirectional_attention (`str`, *optional*):
          Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
-@@ -121,6 +122,7 @@
+@@ -121,6 +125,7 @@
      intermediate_size: int = 9216
      num_hidden_layers: int = 30
      num_attention_heads: int = 8
@@ -42,16 +45,25 @@
      num_key_value_heads: int = 4
      head_dim: int = 256
      hidden_activation: str = "gelu_pytorch_tanh"
-@@ -230,7 +232,7 @@
+@@ -230,7 +235,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-12B-it")
  @strict
 -class Gemma4UnifiedVisionConfig(PreTrainedConfig):
-+class Gemma4UnifiedVisionConfig(ModelingConfig):
++class Gemma4UnifiedVisionConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      patch_size (`int`, defaults to 16):
          Size of the image patches in pixels. Images are first patchified at this resolution.
-@@ -275,7 +277,7 @@
+@@ -247,6 +252,8 @@
+         This is set by the composite config's text_config.hidden_size at runtime.
+     """
+ 
++    PatchEmbeddingConfig = PatchEmbeddingConfig
++    config_groups = {"patch_embedding": PatchEmbeddingConfig}
+     model_type = "gemma4_unified_vision"
+ 
+     patch_size: int = 16
+@@ -275,7 +282,7 @@
  
  @auto_docstring(checkpoint="google/gemma-4-12B-it")
  @strict
