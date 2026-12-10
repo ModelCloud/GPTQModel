@@ -13,6 +13,7 @@ from .llava import _ImageTokenDecoder, _ModalPrefill
 from .mimo_v2 import _MiMoV2FusedDecoder
 from .nn import apply_rotary
 from .qwen2_vl import _vision_grid
+from .vision_patches import SpatiotemporalPatchEmbedding
 
 
 _VISION_QUERY_TILE = 256
@@ -101,9 +102,7 @@ class _VisionTower(nn.Module):
         patch = _positive_int(config["patch_size"], "patch_size")
         temporal = _positive_int(config["temporal_patch_size"], "temporal_patch_size")
         channels = _positive_int(config.get("in_channels", config.get("in_chans", 3)), "in_chans")
-        kernel = (temporal, patch, patch)
-        self.patch_embed = nn.Module()
-        self.patch_embed.proj = nn.Conv3d(channels, width, kernel, stride=kernel, bias=False)
+        self.patch_embed = SpatiotemporalPatchEmbedding(channels, width, temporal, patch, bias=False)
         window = _positive_int(config["visual_token_window_size"], "visual_token_window_size")
         self.blocks = nn.ModuleList(_VisionBlock(config, None if index in full else window) for index in range(depth))
         self.merger = nn.Module()
@@ -134,7 +133,7 @@ class _VisionTower(nn.Module):
         restore = columns.argsort(stable=True)
         row_rotary = phase.cos(), phase.sin()
         col_rotary = tuple(table.index_select(0, columns) for table in row_rotary)
-        hidden = project(pixels.to(project.weight).reshape(-1, project.in_channels, *project.kernel_size)).flatten(1)
+        hidden = self.patch_embed(pixels.to(project.weight))
         in_columns = False
         for columns_next, block in zip(self.column_blocks, self.blocks, strict=True):
             if columns_next != in_columns:

@@ -12,20 +12,15 @@ from transformers.utils.output_capturing import capture_outputs
 from transformers.vision_utils import get_vision_attention_seqlens, get_vision_position_ids, get_vision_window_index
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.vision_patches import SpatiotemporalPatchEmbedding
 
 from .configuration_vision_geometry import axial_rope_parameters
 from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, Qwen2RMSNorm, eager_attention_forward, rotate_half
 
 
-class PatchEmbedding(nn.Module):
+class PatchEmbedding(SpatiotemporalPatchEmbedding):
     def __init__(self, config, width, bias=False):
-        super().__init__()
-        kernel = (config.temporal_patch_size, config.patch_size, config.patch_size)
-        self.proj = nn.Conv3d(config.in_channels, width, kernel, stride=kernel, bias=bias)
-
-    def forward(self, pixels):
-        shape = (-1, self.proj.in_channels, *self.proj.kernel_size)
-        return self.proj(pixels.reshape(shape).to(self.proj.weight.dtype)).flatten(1)
+        super().__init__(config.in_channels, width, config.temporal_patch_size, config.patch_size, bias=bias)
 
 
 class AxialRotaryEmbedding(nn.Module):
