@@ -11,6 +11,7 @@ from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConf
 from .gemma3n_altup_config import AltUpConfig
 from .gemma3n_conformer_config import ConformerAttentionConfig
 from .gemma_ple_config import GemmaPleConfig
+from .hybrid_mamba_config import ZambaMixerConfig
 from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
 from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
 from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
@@ -19,7 +20,6 @@ from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
 from .reformer_config import REFORMER_CONFIG_GROUPS
-from .zamba_mixer_config import ZambaMixerConfig
 
 
 _INKLING_SLIDING = {

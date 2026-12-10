@@ -17,7 +17,7 @@
 +from transformers.utils import auto_docstring
  
 -from huggingface_hub.dataclasses import strict
-+from gptqmodel_torch.zamba_mixer_config import ZambaMixerConfig
++from gptqmodel_torch.hybrid_mamba_config import ZambaMixerConfig
  
 -from transformers.configuration_utils import PreTrainedConfig, remap_legacy_layer_types
 -from transformers.utils import auto_docstring
