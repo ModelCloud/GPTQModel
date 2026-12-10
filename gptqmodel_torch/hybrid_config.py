@@ -19,12 +19,6 @@ def jamba_config(config):
         "experts_per_token": 2,
         "key_value_heads": 8,
         "rms_norm_eps": 1e-6,
-        "mamba_expand": 2,
-        "mamba_d_state": 16,
-        "mamba_d_conv": 4,
-        "mamba_dt_rank": "auto",
-        "mamba_proj_bias": False,
-        "mamba_conv_bias": True,
         **config,
     }
     for name in ("attn", "expert"):
@@ -32,16 +26,7 @@ def jamba_config(config):
         offset = cfg[name + "_layer_offset"]
         if type(offset) is not int or not 0 <= offset < period:
             raise ValueError(f"Invalid {name} layer offset")
-    if cfg["mamba_dt_rank"] == "auto":
-        cfg["mamba_dt_rank"] = (cfg["hidden_size"] + 15) // 16
-    for key in (
-        "mamba_expand",
-        "mamba_d_state",
-        "mamba_d_conv",
-        "mamba_dt_rank",
-        "experts",
-        "experts_per_token",
-    ):
+    for key in ("experts", "experts_per_token"):
         _positive_int(cfg[key], key)
     cfg["local_experts"] = cfg["experts"]
     if cfg["experts_per_token"] > cfg["experts"] or cfg.get("sliding_window") is not None:
@@ -51,6 +36,13 @@ def jamba_config(config):
     heads = _positive_int(cfg["attention_heads"], "attention_heads")
     if cfg.get("head_dim") not in (None, cfg["hidden_size"] // heads):
         raise ValueError("Jamba uses hidden_size // num_attention_heads for its attention head width")
+    mixer = cfg["mixer"]
+    cfg.pop("mamba_settings", None)
+    cfg["mamba_settings"] = dict(
+        cfg, intermediate_size=cfg["hidden_size"] * mixer.expand, time_step_rank=mixer.time_step_rank,
+        state_size=mixer.state_size, conv_kernel=mixer.conv_kernel, use_bias=mixer.projection_bias,
+        use_conv_bias=mixer.conv_bias,
+    )
     return cfg
 
 

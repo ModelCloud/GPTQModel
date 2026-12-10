@@ -15,18 +15,19 @@
 # limitations under the License.
 """Jamba model configuration"""
 
-import math
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.hybrid_mamba_config import JambaMixerConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 
 
 @auto_docstring(checkpoint="ai21labs/Jamba-v0.1")
 @strict
-class JambaConfig(ModelingConfig):
+class JambaConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     expert_layer_period (`int`, *optional*, defaults to 2):
         Once in this many layers, we will have an expert layer
@@ -50,6 +51,9 @@ class JambaConfig(ModelingConfig):
         requires torch >= 2.9.0. Both paths are tested to produce numerically identical results (see
         `test_associative_scan_matches_sequential`). Set to `False` to fall back to the sequential loop.
     """
+
+    MixerConfig = JambaMixerConfig
+    config_groups = {"mixer": MixerConfig}
 
     model_type = "jamba"
     base_model_tp_plan = {
@@ -105,7 +109,6 @@ class JambaConfig(ModelingConfig):
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
 
-        self.mamba_dt_rank = math.ceil(self.hidden_size / 16) if self.mamba_dt_rank == "auto" else self.mamba_dt_rank
         super().__post_init__(**kwargs)
 
     @property

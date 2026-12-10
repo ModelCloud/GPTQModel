@@ -368,3 +368,28 @@ def test_tiny_jamba_gptq_quantization_smoke(tmp_path: Path):
     cached = quantized.generate(input_ids=input_ids, max_new_tokens=6, do_sample=False, use_cache=True)
     uncached = quantized.generate(input_ids=input_ids, max_new_tokens=6, do_sample=False, use_cache=False)
     assert torch.equal(cached, uncached)
+
+
+def test_recurrent_geometry_preserves_ffn_width_and_rank_checkpoint(tmp_path):
+    from gptqmodel.models.ports.native.jamba.configuration_jamba import JambaConfig as LocalConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+    from gptqmodel_torch.hybrid_config import jamba_config
+
+    source = {
+        "model_type": "jamba", "hidden_size": 48, "num_attention_heads": 4,
+        "intermediate_size": 192, "mamba_expand": 3, "mamba_dt_rank": "auto",
+    }
+    cfg = LocalConfig(**source)
+    assert cfg.mixer.time_step_rank == 3 and cfg.intermediate_size == 192
+    cfg.mamba_expand = 4
+    cfg.mamba_d_state = 12
+    cfg.save_pretrained(tmp_path)
+    restored = LocalConfig.from_pretrained(tmp_path, mixer={"conv_kernel": 7})
+    assert restored.mixer.expand == 4 and restored.mixer.state_size == 12 and restored.mixer.conv_kernel == 7
+    assert restored.to_dict()["mamba_d_conv"] == 7 and "mixer" not in restored.to_dict()
+    runtime = model_dimensions(source)
+    assert checkpoint_dimensions(runtime, source=source) == source
+    settings = jamba_config(runtime)
+    assert settings["intermediate_size"] == 192
+    assert settings["mamba_settings"]["intermediate_size"] == 144
+    assert "n_mamba_heads" not in cfg.mixer.to_checkpoint()

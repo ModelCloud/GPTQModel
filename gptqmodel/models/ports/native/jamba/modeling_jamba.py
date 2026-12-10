@@ -6,16 +6,17 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.masking_utils import create_causal_mask, create_recurrent_attention_mask
-from transformers.modeling_layers import GradientCheckpointingLayer, GenericForSequenceClassification
+from transformers.modeling_layers import GenericForSequenceClassification, GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
-from ...dbrx_ops import eager_attention_forward, repeat_kv, rotate_half
+from gptqmodel_torch.activations import ACT2FN
+
+from ...dbrx_ops import eager_attention_forward
 from ..mistral import modeling_mistral as mistral
 from ..mixtral import modeling_mixtral as mixtral
 from .configuration_jamba import JambaConfig
@@ -61,23 +62,24 @@ class JambaMambaMixer(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
-        self.intermediate_size = inner = config.hidden_size * config.mamba_expand
-        self.ssm_state_size = state = config.mamba_d_state
-        self.time_step_rank = rank = config.mamba_dt_rank
+        mixer = config.mixer
+        self.intermediate_size = inner = config.hidden_size * mixer.expand
+        self.ssm_state_size = state = mixer.state_size
+        self.time_step_rank = rank = mixer.time_step_rank
         self.activation = config.hidden_act
         self.conv1d = nn.Conv1d(
             inner,
             inner,
-            config.mamba_d_conv,
+            mixer.conv_kernel,
             groups=inner,
-            padding=config.mamba_d_conv - 1,
-            bias=config.mamba_conv_bias,
+            padding=mixer.conv_kernel - 1,
+            bias=mixer.conv_bias,
         )
         self.act = ACT2FN[self.activation]
-        self.in_proj = nn.Linear(config.hidden_size, 2 * inner, bias=config.mamba_proj_bias)
+        self.in_proj = nn.Linear(config.hidden_size, 2 * inner, bias=mixer.projection_bias)
         self.x_proj = nn.Linear(inner, rank + 2 * state, bias=False)
         self.dt_proj = nn.Linear(rank, inner)
-        self.out_proj = nn.Linear(inner, config.hidden_size, bias=config.mamba_proj_bias)
+        self.out_proj = nn.Linear(inner, config.hidden_size, bias=mixer.projection_bias)
         self.A_log = nn.Parameter(torch.arange(1, state + 1, dtype=torch.float32).log().expand(inner, -1).clone())
         self.D = nn.Parameter(torch.ones(inner))
         self.dt_layernorm = JambaRMSNorm(rank, config.rms_norm_eps)
