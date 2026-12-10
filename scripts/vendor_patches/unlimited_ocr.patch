@@ -1,6 +1,6 @@
 --- a/unlimited_ocr/configuration_unlimited_ocr.py
 +++ b/unlimited_ocr/configuration_unlimited_ocr.py
-@@ -19,10 +19,12 @@
+@@ -19,10 +19,15 @@
  from transformers.modeling_rope_utils import RopeParameters
  from transformers.utils import auto_docstring
  
@@ -8,6 +8,9 @@
 -@auto_docstring(checkpoint="baidu/Unlimited-OCR")
 -@strict
 -class UnlimitedOcrSamVisionConfig(PreTrainedConfig):
++from gptqmodel_torch.expert_selection import OcrExpertSelectionConfig
++
++from ...configuration_group import GroupedConfigMixin
 +from ...configuration import ModelingConfig
 +
 +
@@ -17,7 +20,7 @@
      r"""
      output_channels (`int`, *optional*, defaults to 256):
          Dimensionality of the output channels in the Patch Encoder.
-@@ -67,7 +69,7 @@
+@@ -67,7 +72,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
@@ -26,7 +29,7 @@
      r"""
      Example:
  
-@@ -105,7 +107,7 @@
+@@ -105,7 +110,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
@@ -35,16 +38,24 @@
      r"""
      sam_config (`dict` or `UnlimitedOcrSamVisionConfig`, *optional*):
          Configuration for the SAM vision encoder. Defaults to `UnlimitedOcrSamVisionConfig()`.
-@@ -134,7 +136,7 @@
+@@ -134,7 +139,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
 -class UnlimitedOcrTextConfig(PreTrainedConfig):
-+class UnlimitedOcrTextConfig(ModelingConfig):
++class UnlimitedOcrTextConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      n_group (`int`, *optional*):
          Number of groups for grouped top-k expert routing.
-@@ -251,7 +253,7 @@
+@@ -158,6 +163,7 @@
+     >>> configuration = model.config
+     ```"""
+ 
++    config_groups = {"expert_selection": OcrExpertSelectionConfig}
+     model_type = "unlimited_ocr_text"
+ 
+     # Override DeepseekV2's MLA TP plan with standard MHA projections
+@@ -251,7 +257,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
