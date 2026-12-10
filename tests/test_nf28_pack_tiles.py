@@ -40,3 +40,20 @@ def test_pack_rejects_invalid_escape_before_final_allocation():
     packed[-1, -nf28.GROUP_BYTES + 5:-nf28.GROUP_BYTES + 9] = 255
     with pytest.raises(ValueError, match="escape index out of range"):
         prepare_tiles(packed, escapes, 57, 64, 64)
+
+
+def test_pack_host_slabs_preserve_global_correction_indices():
+    pytest.importorskip("triton")
+    from gptqmodel_nfx._nf28_pack_tiles import prepare_tiles, prepare_tiles_host
+
+    # Cross the 64-tile staging boundary and leave the middle slab without corrections.
+    weight = torch.ones((192, 64 * 43), dtype=torch.float32, device="cuda")
+    weight[0, 0] = weight[-1, -1] = -(2. ** -24)
+    packed, escapes, base = nf28.encode(weight, 57)
+    args = packed, escapes, base, *weight.shape
+    direct = prepare_tiles(*args)
+    staged = prepare_tiles_host(*args)
+    for name in ("high", "mid", "tail", "outliers"):
+        result = getattr(staged, name)
+        assert result.device.type == "cpu" and torch.equal(result, getattr(direct, name).cpu())
+    assert torch.equal(staged.decode().view(torch.int32), weight.cpu().view(torch.int32))

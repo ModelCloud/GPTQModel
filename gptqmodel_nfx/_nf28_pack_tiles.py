@@ -64,10 +64,9 @@ def _microtiles(correction):
 
 
 @triton.jit
-def _tile(P, E, N: tl.constexpr, BASE, ENTRIES,
+def _tile(P, E, tile, N: tl.constexpr, BASE, ENTRIES,
           ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
           ALIGNED: tl.constexpr, HIP: tl.constexpr):
-    tile = tl.program_id(0)
     lane = tl.arange(0, 64)
     k = (tile // (N // 64)) * 64 + lane[:, None]
     n = (tile % (N // 64)) * 64 + lane[None, :]
@@ -83,7 +82,7 @@ def _scan(P, E, Counts, Status, N: tl.constexpr, BASE, ENTRIES,
           ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
           ALIGNED: tl.constexpr, HIP: tl.constexpr, TILES: tl.constexpr):
     tile = tl.program_id(0)
-    bits, _, _, flagged, invalid = _tile(P, E, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
+    bits, _, _, flagged, invalid = _tile(P, E, tile, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
     magnitude = bits & 0x7fffffff
     tl.store(Counts + tile, tl.sum(flagged, axis=0))
     nonzero = magnitude != 0
@@ -95,28 +94,29 @@ def _scan(P, E, Counts, Status, N: tl.constexpr, BASE, ENTRIES,
 
 
 @triton.jit
-def _write(P, E, Prefix, High, Mid, Tail, Ids, Corrections,
+def _write(P, E, Prefix, High, Mid, Tail, Ids, Corrections, first_tile, first_id,
            N: tl.constexpr, BASE, ENTRIES,
            ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
           ALIGNED: tl.constexpr, HIP: tl.constexpr):
-    tile = tl.program_id(0)
+    local_tile = tl.program_id(0)
+    tile = local_tile + first_tile
     lane = tl.arange(0, 64)
-    bits, delta, correction, flagged, _ = _tile(P, E, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
-    offset = tile * 4096 + lane[:, None] * 64 + lane[None, :]
+    bits, delta, correction, flagged, _ = _tile(P, E, tile, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
+    offset = local_tile * 4096 + lane[:, None] * 64 + lane[None, :]
     upper = ((bits >> 16) & 32768) | ((delta & 15) << 11) | ((bits >> 12) & 2047)
     tl.store(High + offset, upper)
     tl.store(Mid + offset, (bits >> 4) & 255)
     even, odd = tl.split(tl.reshape(bits & 15, (64, 32, 2)))
-    tl.store(Tail + tile * 2048 + lane[:, None] * 32 + tl.arange(0, 32)[None, :], even | (odd << 4))
+    tl.store(Tail + local_tile * 2048 + lane[:, None] * 32 + tl.arange(0, 32)[None, :], even | (odd << 4))
 
     prior = tl.load(Prefix + tile - 1, mask=tile != 0, other=0)
     ids = prior + tl.cumsum(flagged, axis=0)
-    tl.store(Ids + tile * 32 + tl.arange(0, 32), tl.where(flagged != 0, ids, 0))
-    tl.store(Corrections + ids[:, None] * 128 + tl.arange(0, 128)[None, :], correction,
+    tl.store(Ids + local_tile * 32 + tl.arange(0, 32), tl.where(flagged != 0, ids, 0))
+    tl.store(Corrections + (ids[:, None] - first_id) * 128 + tl.arange(0, 128)[None, :], correction,
              mask=flagged[:, None] != 0)
 
 
-def prepare_tiles(packed, escapes, exp_base, n, k):
+def prepare_tiles(packed, escapes, exp_base, n, k, *, stage_on_cpu=False):
     """Build 64-by-64 tiles with bounded scratch, or return None for the tagged layout."""
     if (not packed.is_cuda or min(n, k) <= 0 or n % 64 or k % 64 or k * n >= 2**31
             or packed.is_neg() or escapes.is_neg()):
@@ -143,13 +143,41 @@ def prepare_tiles(packed, escapes, exp_base, n, k):
         if count > 32767 or total_bytes >= n * k // 2 or (torch.version.hip and not safe):
             return None
 
-        high = torch.empty((k, n), dtype=torch.uint16, device=device)
-        mid = torch.empty((k, n), dtype=torch.uint8, device=device)
-        tail = torch.empty((k, n // 2), dtype=torch.uint8, device=device)
-        data = torch.empty(total_bytes, dtype=torch.uint8, device=device)
+        if stage_on_cpu and not safe:
+            return None
+        output_device = "cpu" if stage_on_cpu else device
+        high = torch.empty((k, n), dtype=torch.uint16, device=output_device)
+        mid = torch.empty((k, n), dtype=torch.uint8, device=output_device)
+        tail = torch.empty((k, n // 2), dtype=torch.uint8, device=output_device)
+        data = torch.empty(total_bytes, dtype=torch.uint8, device=output_device)
         ids = data[:ids_bytes].view(torch.int16)
         corrections = data[ids_bytes:].view(torch.int8)
         corrections[:128].zero_()
-        _write[(tiles,)](packed, escapes, prefix, high, mid, tail, ids, corrections,
-                         *args, num_warps=4, enable_fp_fusion=False)
+        if stage_on_cpu:
+            # Stage one MiB of tiled data at a time, preserving global correction indices.
+            slab = 64
+            ends = prefix[slab - 1::slab].tolist()
+            if tiles % slab:
+                ends.append(count)
+            previous = 0
+            for start, last in zip(range(0, tiles, slab), ends):
+                stop = min(start + slab, tiles)
+                destinations = [tensor.flatten()[start * width:stop * width] for tensor, width in
+                                ((high, 4096), (mid, 4096), (tail, 2048), (ids, 32))]
+                destinations.append(corrections[(previous + 1) * 128:(last + 1) * 128])
+                buffers = [torch.empty_like(part, device=device) for part in destinations]
+                _write[(stop - start,)](packed, escapes, prefix, *buffers, start, previous + 1,
+                                        *args, num_warps=4, enable_fp_fusion=False)
+                for part, buffer in zip(destinations, buffers):
+                    part.copy_(buffer)
+                del buffers, buffer
+                previous = last
+        else:
+            _write[(tiles,)](packed, escapes, prefix, high, mid, tail, ids, corrections, 0, 0,
+                             *args, num_warps=4, enable_fp_fusion=False)
         return NF28Planes(high, mid, tail, data.view(torch.int32), -2, exp_base, safe, 4096 if not unsafe else 8192)
+
+
+def prepare_tiles_host(packed, escapes, exp_base, n, k):
+    """Stage immutable canonical GPU weights into compact tiled CPU buffers."""
+    return prepare_tiles(packed, escapes, exp_base, n, k, stage_on_cpu=True)
