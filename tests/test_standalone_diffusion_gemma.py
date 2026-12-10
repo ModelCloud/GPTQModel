@@ -7,7 +7,8 @@ from safetensors.torch import load_file
 
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
-from gptqmodel_torch.diffusion_dispatch import BlockDiffusionCache, _GemmaFullPromptIndex
+from gptqmodel_torch.diffusion_dispatch import BlockDiffusionCache
+from gptqmodel_torch.dispatch import _ExactPrefillIndex
 from tests.test_diffusion_gemma_support import _tiny_config
 from tests.test_standalone_beam import unpack_weights
 from tests.test_torch_diffusion_dispatch import _drain
@@ -240,8 +241,8 @@ def test_exact_prompt_cache_preserves_bulk_prefill_across_cohorts(release_layout
     hot = model.continuous_dispatch(page_size=2, max_prefix_pages=16, generation_kwargs=options)
     cold = model.continuous_dispatch(page_size=2, max_prefix_pages=0, generation_kwargs=options)
     if device == "cpu":
-        hot._prefix = _GemmaFullPromptIndex(16)
-    assert isinstance(hot._prefix, _GemmaFullPromptIndex)
+        hot._prefix = _ExactPrefillIndex(16)
+    assert isinstance(hot._prefix, _ExactPrefillIndex)
     passes = []
     encode = model.encode
 

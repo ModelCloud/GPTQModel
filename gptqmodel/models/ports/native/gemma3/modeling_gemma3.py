@@ -23,7 +23,6 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
-from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.attention import softcapped_eager_attention as eager_attention_forward
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
@@ -31,6 +30,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 
 from ..auto import AutoModel, NativePreTrainedModel
+from ..dense_mlp import ActivatedGatedMLP
 from ..gemma2.modeling_gemma2 import Gemma2DecoderLayer, Gemma2ForCausalLM
 from .configuration_gemma3 import Gemma3Config, Gemma3TextConfig
 
@@ -129,19 +129,10 @@ class Gemma3Attention(nn.Module):
         return self.o_proj(context.reshape(batch, length, -1)), weights
 
 
-class Gemma3MLP(nn.Module):
+class Gemma3MLP(ActivatedGatedMLP):
     def __init__(self, config):
-        super().__init__()
+        super().__init__(config.hidden_size, config.intermediate_size, config.hidden_activation, bias=False)
         self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
-        self.act_fn = ACT2FN[config.hidden_activation]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
 class Gemma3DecoderLayer(GradientCheckpointingLayer):

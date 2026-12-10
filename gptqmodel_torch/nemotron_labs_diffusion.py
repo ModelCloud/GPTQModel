@@ -172,10 +172,23 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
     def _thinking_rows(generated, end_token):
         return ~(generated == end_token).any(-1)
 
+    def _prefill(self, prompt, history, causal_context, diffusion, prefix_index, prompt_key):
+        key = causal_context, prompt_key
+        if prefix_index is not None:
+            matched, seed_logits = prefix_index.restore(key, history)
+            if matched:
+                return seed_logits
+        logits = self(prompt, cache=history, use_cache=True, diffusion_lm=diffusion and not causal_context).logits
+        seed_logits = logits[:, -1] if causal_context else None
+        if prefix_index is not None:
+            prefix_index.publish(key, history, seed_logits)
+        return seed_logits
+
     def _generate_blocks(
         self, prompt_ids=None, max_new_tokens=128, block_length=32, threshold=None, causal_context=True,
         temperature=0.0, eos_token_id=None, max_thinking_tokens=None, end_think_token_id=None,
         *, input_ids=None, inputs=None, attention_mask=None, page_size=16, eos_token_ids=None,
+        prefix_index=None, prompt_key=None,
     ):
         supplied = [item for item in (prompt_ids, input_ids, inputs) if item is not None]
         if len(supplied) != 1:
@@ -190,8 +203,9 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
             raise ValueError("Diffusion generation requires unpadded prompts")
         history = self._new_cache(prompt.size(0), page_size)
         diffuse = causal_context or self.default_diffusion
-        logits = self(prompt, cache=history, use_cache=True, diffusion_lm=diffuse and not causal_context).logits
-        seed = _next_id(logits[:, -1], temperature) if causal_context else None
+        seed_logits = self._prefill(prompt, history, causal_context, diffuse, prefix_index, prompt_key)
+        seed = _next_id(seed_logits, temperature) if causal_context else None
+        del seed_logits
         output = prompt.new_empty(prompt.size(0), max_new_tokens)
         nfe = 0
         yield None
@@ -265,10 +279,13 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
                 break
         return torch.cat((prompt_ids, result[:, : step + 1]), -1), step + 1
 
-    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, generation_kwargs=None):
+    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, generation_kwargs=None):
         if self.training or self.device.type not in {"cpu", "cuda"}:
             raise ValueError("Nemotron-Labs Diffusion dispatch requires an evaluation-mode CPU or CUDA model")
-        return DiffusionDispatch(self, page_size=page_size, max_batch_size=max_batch_size, generation_kwargs=generation_kwargs)
+        return DiffusionDispatch(
+            self, page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
+            generation_kwargs=generation_kwargs,
+        )
 
     def continuous_batcher(self, **kwargs):
         return ContinuousBatcher(self.continuous_dispatch(**kwargs))

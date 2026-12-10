@@ -14,24 +14,31 @@ def _qqq_group_kernel():
         input_names=["weights", "hinv", "scales", "zeros"],
         output_names=["quantized", "errors"],
         source="""
-            uint row = thread_position_in_grid.x;
-            float values[G];
-            for (int k = 0; k < G; ++k) {
-                values[k] = weights[row * G + k];
-            }
+            // One threadgroup per row, lane j owning column j in a register.
+            // The serial version kept all G values in one thread's registers
+            // and walked the O(G^2) update alone; here the update is spread
+            // across the lanes and only the quantize step is serial.
+            threadgroup float shared_error[2];
+            uint row = threadgroup_position_in_grid.x;
+            uint lane = thread_position_in_threadgroup.x;
+            float value = weights[row * G + lane];
             float scale = scales[row];
             float zero = zeros[row];
-            for (int k = 0; k < G; ++k) {
-                float value = values[k];
-                float code = metal::clamp(metal::rint(value / scale) + zero,
-                                          SIGNED ? -7.0f : 0.0f,
-                                          SIGNED ? 7.0f : 15.0f);
-                float q = scale * (code - zero);
-                float error = (value - q) / hinv[k * G + k];
-                quantized[row * G + k] = q;
-                errors[row * G + k] = error;
-                for (int j = k + 1; j < G; ++j) {
-                    values[j] -= error * hinv[k * G + j];
+            for (uint k = 0; k < G; ++k) {
+                if (lane == k) {
+                    float code = metal::clamp(metal::rint(value / scale) + zero,
+                                              SIGNED ? -7.0f : 0.0f,
+                                              SIGNED ? 7.0f : 15.0f);
+                    float q = scale * (code - zero);
+                    float error = (value - q) / hinv[k * G + k];
+                    quantized[row * G + k] = q;
+                    errors[row * G + k] = error;
+                    shared_error[k & 1u] = error;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                float error = shared_error[k & 1u];
+                if (lane > k) {
+                    value -= error * hinv[k * G + lane];
                 }
             }
         """,
@@ -47,40 +54,160 @@ def _qqq_dynamic_group_kernel():
         input_names=["weights", "hinv"],
         output_names=["quantized", "errors", "scales", "zeros"],
         source="""
-            uint row = thread_position_in_grid.x;
-            float values[G];
-            float minimum = 0.0f;
-            float maximum = 0.0f;
-            for (int k = 0; k < G; ++k) {
-                values[k] = weights[row * G + k];
-                minimum = metal::min(minimum, values[k]);
-                maximum = metal::max(maximum, values[k]);
+            // One threadgroup per row, lane j owning column j in a register.
+            threadgroup float shared_error[2];
+            threadgroup float shared_scale[1];
+            threadgroup float shared_zero[1];
+            threadgroup float shared_min[G];
+            threadgroup float shared_max[G];
+            uint row = threadgroup_position_in_grid.x;
+            uint lane = thread_position_in_threadgroup.x;
+            float value = weights[row * G + lane];
+            shared_min[lane] = value;
+            shared_max[lane] = value;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (lane == 0u) {
+                // The range starts at zero, so a group that never goes
+                // negative still gets a zero-centered grid. Min/max are exact,
+                // so the scan order does not affect the result.
+                float minimum = 0.0f;
+                float maximum = 0.0f;
+                for (uint i = 0; i < G; ++i) {
+                    minimum = metal::min(minimum, shared_min[i]);
+                    maximum = metal::max(maximum, shared_max[i]);
+                }
+                // The stored zero point is fixed at 8, so the range is
+                // zero-centered even when the group never goes negative.
+                maximum = metal::max(metal::abs(minimum), maximum);
+                minimum = -maximum;
+                if (minimum == 0.0f && maximum == 0.0f) {
+                    minimum = -1.0f;
+                    maximum = 1.0f;
+                }
+                shared_scale[0] = (maximum - minimum) / 15.0f;
+                shared_zero[0] = 8.0f;
+                scales[row] = shared_scale[0];
+                zeros[row] = shared_zero[0];
             }
-            // The stored zero point is fixed at 8, so the range is
-            // zero-centered even when the group never goes negative.
-            maximum = metal::max(metal::abs(minimum), maximum);
-            minimum = -maximum;
-            if (minimum == 0.0f && maximum == 0.0f) {
-                minimum = -1.0f;
-                maximum = 1.0f;
-            }
-            float scale = (maximum - minimum) / 15.0f;
-            float zero = 8.0f;
-            scales[row] = scale;
-            zeros[row] = zero;
-            for (int k = 0; k < G; ++k) {
-                float value = values[k];
-                float code = metal::clamp(
-                    metal::rint(value / scale) + zero, 0.0f, 15.0f);
-                float q = scale * (code - zero);
-                float error = (value - q) / hinv[k * G + k];
-                quantized[row * G + k] = q;
-                errors[row * G + k] = error;
-                for (int j = k + 1; j < G; ++j) {
-                    values[j] -= error * hinv[k * G + j];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            float scale = shared_scale[0];
+            float zero = shared_zero[0];
+            for (uint k = 0; k < G; ++k) {
+                if (lane == k) {
+                    float code = metal::clamp(
+                        metal::rint(value / scale) + zero, 0.0f, 15.0f);
+                    float q = scale * (code - zero);
+                    float error = (value - q) / hinv[k * G + k];
+                    quantized[row * G + k] = q;
+                    errors[row * G + k] = error;
+                    shared_error[k & 1u] = error;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                float error = shared_error[k & 1u];
+                if (lane > k) {
+                    value -= error * hinv[k * G + lane];
                 }
             }
         """,
+    )
+
+
+_WARP_BODY = """
+    // Barrier-free variant: four contiguous columns per lane keep a 128-wide
+    // group inside one warp, so the per-column error broadcast is a register
+    // shuffle instead of a threadgroup round trip.
+    uint row = threadgroup_position_in_grid.x;
+    uint lane = thread_position_in_threadgroup.x;
+    uint col0 = lane * 4u;
+    float4 wv = *(const device float4*)&weights[row * G + col0];
+    float w0 = wv.x;
+    float w1 = wv.y;
+    float w2 = wv.z;
+    float w3 = wv.w;
+%(setup)s
+    for (uint k = 0; k < G; ++k) {
+        float error = 0.0f;
+        if (lane == (k >> 2)) {
+            uint slot = k & 3u;
+            float value = slot == 0u ? w0 : (slot == 1u ? w1 : (slot == 2u ? w2 : w3));
+            float code = metal::clamp(metal::rint(value / scale) + zero,
+                                      %(low)s, %(high)s);
+            float q = scale * (code - zero);
+            error = (value - q) / hinv[k * G + k];
+            quantized[row * G + k] = q;
+            errors[row * G + k] = error;
+        }
+        error = simd_shuffle(error, k >> 2);
+        if (col0 + 3u >= k) {
+            float4 hv = *(const device float4*)&hinv[k * G + col0];
+            if (col0 + 0u >= k) w0 -= error * hv.x;
+            if (col0 + 1u >= k) w1 -= error * hv.y;
+            if (col0 + 2u >= k) w2 -= error * hv.z;
+            if (col0 + 3u >= k) w3 -= error * hv.w;
+        }
+    }
+"""
+
+_WARP_FIXED_SETUP = """
+    float scale = scales[row];
+    float zero = zeros[row];
+"""
+
+_WARP_DYNAMIC_SETUP = """
+    float minimum = metal::min(metal::min(w0, w1), metal::min(w2, w3));
+    float maximum = metal::max(metal::max(w0, w1), metal::max(w2, w3));
+    for (uint offset = 16u; offset > 0u; offset >>= 1u) {
+        minimum = metal::min(minimum, simd_shuffle_xor(minimum, offset));
+        maximum = metal::max(maximum, simd_shuffle_xor(maximum, offset));
+    }
+    // The stored zero point is fixed at 8, so the range is zero-centered even
+    // when the group never goes negative.
+    minimum = metal::min(minimum, 0.0f);
+    maximum = metal::max(maximum, 0.0f);
+    maximum = metal::max(metal::abs(minimum), maximum);
+    minimum = -maximum;
+    if (minimum == 0.0f && maximum == 0.0f) {
+        minimum = -1.0f;
+        maximum = 1.0f;
+    }
+    float scale = (maximum - minimum) / 15.0f;
+    float zero = 8.0f;
+    if (lane == 0u) {
+        scales[row] = scale;
+        zeros[row] = zero;
+    }
+"""
+
+
+@lru_cache(maxsize=1)
+def _qqq_warp_group_kernel():
+    import mlx.core as mx
+
+    return mx.fast.metal_kernel(
+        name="gptqmodel_qqq_group_update_warp",
+        input_names=["weights", "hinv", "scales", "zeros"],
+        output_names=["quantized", "errors"],
+        source=_WARP_BODY % {
+            "setup": _WARP_FIXED_SETUP,
+            "low": "SIGNED ? -7.0f : 0.0f",
+            "high": "SIGNED ? 7.0f : 15.0f",
+        },
+    )
+
+
+@lru_cache(maxsize=1)
+def _qqq_warp_dynamic_group_kernel():
+    import mlx.core as mx
+
+    return mx.fast.metal_kernel(
+        name="gptqmodel_qqq_dynamic_group_update_warp",
+        input_names=["weights", "hinv"],
+        output_names=["quantized", "errors", "scales", "zeros"],
+        source=_WARP_BODY % {
+            "setup": _WARP_DYNAMIC_SETUP,
+            "low": "0.0f",
+            "high": "15.0f",
+        },
     )
 
 
@@ -139,27 +266,36 @@ def _qqq_quantize_weight_mlx(
     kernel = (
         _qqq_group_kernel() if group_size == -1 else _qqq_dynamic_group_kernel()
     )
+    warp_kernel = (
+        _qqq_warp_group_kernel()
+        if group_size == -1
+        else _qqq_warp_dynamic_group_kernel()
+    )
     block = 128 if group_size == -1 else group_size
     for start in range(0, columns, block):
         end = min(start + block, columns)
         width = end - start
         group = mx.contiguous(remaining[:, :width])
         factor = mx.contiguous(inverse_hessian[start:end, start:end])
+        # The warp variant needs a full 128-wide group so that its 32 lanes
+        # cover it exactly; a shorter trailing block keeps the threadgroup
+        # kernel.
+        warp = width == 128
         if group_size == -1:
-            q, error = kernel(
+            q, error = (warp_kernel if warp else kernel)(
                 inputs=[group, factor, fixed_scale, fixed_zero],
                 template=[("G", width), ("SIGNED", True)],
-                grid=(rows, 1, 1),
-                threadgroup=(min(rows, 64), 1, 1),
+                grid=(rows * (32 if warp else width), 1, 1),
+                threadgroup=(32 if warp else width, 1, 1),
                 output_shapes=[(rows, width), (rows, width)],
                 output_dtypes=[mx.float32, mx.float32],
             )
         else:
-            q, error, scale, zero = kernel(
+            q, error, scale, zero = (warp_kernel if warp else kernel)(
                 inputs=[group, factor],
                 template=[("G", width)],
-                grid=(rows, 1, 1),
-                threadgroup=(min(rows, 64), 1, 1),
+                grid=(rows * (32 if warp else width), 1, 1),
+                threadgroup=(32 if warp else width, 1, 1),
                 output_shapes=[(rows, width), (rows, width), (rows, 1), (rows, 1)],
                 output_dtypes=[mx.float32] * 4,
             )

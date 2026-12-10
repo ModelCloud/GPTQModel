@@ -1,6 +1,7 @@
 # Adapted upstream regressions for this fork's integrated target+MTP loader.
 from types import SimpleNamespace
 
+import pytest
 import torch
 from defuser.model_registry import MODEL_CONFIG
 from torch import nn
@@ -55,6 +56,22 @@ def _tiny_text_config():
         bos_token_id=1,
         eos_token_id=2,
     )
+
+
+def test_glm5_next_schedule_normalizes_checkpoint_prefix_before_modeling(tmp_path):
+    config_class = _vendored_glm5_next().Glm5NextTextConfig
+    config = config_class(num_hidden_layers=4, first_k_dense_replace=1)
+    assert config.mlp_layer_types == ["dense", "sparse", "sparse", "sparse"]
+    config.save_pretrained(tmp_path)
+    assert config_class.from_pretrained(tmp_path).mlp_layer_types == config.mlp_layer_types
+    schedule = ["sparse", "dense", "sparse", "dense"]
+    assert config_class(num_hidden_layers=4, first_k_dense_replace=1, mlp_layer_types=schedule).mlp_layer_types == schedule
+
+
+@pytest.mark.parametrize("schedule", [["dense"], ["dense", "hybrid"]])
+def test_glm5_next_rejects_invalid_schedule_before_modeling(schedule):
+    with pytest.raises(ValueError, match="GLM-5.3 MLP layer schedule is invalid"):
+        _vendored_glm5_next().Glm5NextTextConfig(num_hidden_layers=2, mlp_layer_types=schedule)
 
 
 def test_glm5_next_model_type_selects_definition(tmp_path):

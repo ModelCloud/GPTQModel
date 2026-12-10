@@ -30,6 +30,25 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Recurrent radix cache memory
+
+Continuous dispatch retains up to 1 GiB of recurrent and compression state in the radix prefix index by default. The existing page-count limit also applies. The shared causal decoder accepts `model.continuous_dispatch(max_prefix_state_bytes=...)` to change the byte limit. Set it to zero to reuse only prefixes with no saved state. This limit applies to snapshots held for future prefix reuse. Active requests keep their own state and KV pages for the duration of decoding.
+
+| Prefix index operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Publish a completed prefix page | Enforce the page-count limit | Enforce both page count and retained state bytes |
+| Extend an indexed prefix | Retain every ancestor | Check whether the complete lineage fits before evicting unrelated leaves |
+| Evict a leaf | Release index-owned references | Also subtract the leaf's retained state bytes |
+
+```mermaid
+flowchart LR
+    A[Completed prefix page] --> B[Measure saved state storage]
+    B --> C{Does the full lineage fit?}
+    C -->|Yes| D[Evict least recently used unrelated leaves as needed]
+    D --> E[Publish snapshot]
+    C -->|No| F[Keep page private to the active request]
+```
+
 ## DiffusionGemma
 
 The standalone `diffusion_gemma` route converts the tied BF16 DiffusionGemma checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. Use group size 64 with the published 26B-A4B checkpoint. Its 704-wide expert projections do not align to group size 128. Conversion keeps the tied token embedding, routers and vision tower in floating point. The released index contains 1,047 physical tensors and expands to 11,728 packable projections after splitting the expert banks. [Pinned DiffusionGemma release](https://huggingface.co/google/diffusiongemma-26B-A4B-it/tree/cd40195554d3cfcb56f34b9adfb66efc790ed5b6)
@@ -66,7 +85,9 @@ flowchart LR
     D --> B
 ```
 
-Each draft reads the request's paged prefix cache and supplies temporary KV for its current block. Only finalized tokens extend the cache. Cross-request radix reuse, the optional self-speculation adapter, and the Pixtral vision-language checkpoint remain outside this text route.
+Each draft reads the request's paged prefix cache and supplies temporary KV for its current block. Only finalized tokens extend the cache. Continuous dispatch reuses prompt KV when the ordered batch of complete prompts and the attention mode match. The generation budget can change between runs. Partial prompt or batch matches run a full prefill, since bidirectional context depends on every prompt token and different prefill shapes can alter reduced-precision results. Each request receives its own writable tail page. Set `max_prefix_pages=0` to disable cross-request reuse.
+
+The optional self-speculation adapter and the Pixtral vision-language checkpoint remain outside this text route.
 
 ## Dream v0
 
@@ -830,6 +851,36 @@ python -c 'import json; r=json.load(open("/tmp/gptqmodel-standalone.json"))["mix
 For an exact registry-key gate, add `--require-all`. The command writes the entire report, prints every missing or unimportable registration, and exits with status 1 if any remain. This gate measures **selection and import coverage**. It runs before checkpoint loading or model construction.
 
 The report gives the published repository and revision when a pinned checkpoint uses a different model type. Marin-32B Base declares `qwen3` and uses the Qwen3 standalone decoder and calibrated GPTQ plan. The exact-key gate still lists `marin` because the loader rejects that spelling in checkpoint metadata. [Pinned Marin-32B Base config](https://huggingface.co/marin-community/marin-32b-base/blob/f19b346615212ff9a6d92c10861a9cdb100cbf97/config.json)
+
+## JEV and D3 option scoring
+
+The `jev` route converts the text JEV-9B release and the multimodal D3 release to INT4 AWQ GEMM or GPTQ. Sequential GPTQ accepts unpadded token IDs and takes prepared image and video inputs for D3. The JEV-9B converter folds the published adapter into selected decoder weights before packing. Both decision heads stay in FP32, along with JEV-9B's decay and gated normalization parameters. The scorer exposes the decision head and omits the vocabulary projection.
+
+Call the loaded model with `input_ids`, `marks`, `num_options`, and `question_type_ids`. Each mark is the one-based position of the token whose hidden state the head reads. Question types 0, 1, and 2 correspond to `noul`, `choice`, and `score`. Provide equally shaped mark, count, and type tensors. The output returns flat `logits` and `probabilities` in row and question order. Split either tensor by the flattened option counts. The model applies each question's temperature once when computing its probabilities.
+
+D3 accepts `pixel_values` with `image_grid_thw`, `pixel_values_videos` with `video_grid_thw`, and matching `mm_token_type_ids`. It evaluates global attention over the complete unmasked input while its recurrent layers remain causal. Prompts and pixels must already be prepared. This scorer evaluates each batch in one forward pass. Generation and its continuous dispatcher apply to autoregressive decoders. The Gemma-backed GEV release and integrated `JevConfig` exports still use the integrated path.
+
+| Operation | Integrated path | Standalone path |
+| --- | --- | --- |
+| Resolve published assets | `JevConfig` reads the legacy judge or readout sidecar | `read_config` validates and records the option ranges, temperatures, and attention mode |
+| Convert checkpoint | `JevQModel` loads the backbone and separate decision head | `quantize_checkpoint` merges linear LoRA when declared, packs decoder projections, and retains the FP32 head |
+| Score the complete input | `JevForDecision` gathers hidden states from the integrated backbone | `StandaloneJev` reuses the native Qwen3.5 backbone and returns option logits and calibrated probabilities |
+
+```mermaid
+flowchart LR
+    A[Backbone and decision assets] --> B[read_config]
+    B --> C{Valid head metadata}
+    C -->|No| D[ValueError]
+    C -->|Yes| E[quantize_checkpoint]
+    E --> F[Fold declared LoRA and pack decoder projections]
+    F --> G[load_checkpoint]
+    G --> H[StandaloneJev]
+    I[Prepared tokens, marks, options and media] --> H
+    H --> J[Native Qwen3.5 hidden states]
+    J --> K[FP32 readout and per-question softmax]
+```
+
+JEV-9B publishes 427 backbone tensors across five indexed shards, two FP32 decision-head tensors, and 400 FP32 adapter factors for its 200 packed projections. Its name, dtype, and shape SHA-256 across those assets is `7f9c32468d67d0ec64892144ae13b0ecc3c952d428b68b669a3badc3edae9b4c`. D3 publishes 1,183 BF16 tensors across 11 indexed shards and one FP32 readout, with 400 packed projections. Its corresponding SHA-256 is `5c3a7c053c5188f1f41cd329ce0c7809e23ae2f6673881a4b853c9fda97519ce`. [Pinned JEV-9B release](https://huggingface.co/autotrust/AutoTrust-Decider-Mini-9B/tree/7ac669b8fb476ba926491e3d1c39f9330d68dbed) · [Pinned D3 release](https://huggingface.co/vllm-sr/d3/tree/62f07e54c6c3a5ff5f695107377edc43e1a86ea8)
 
 ## OpenVLA-7B action prediction
 

@@ -30,6 +30,7 @@ from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balanci
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
+from ..dense_mlp import ActivatedGatedMLP
 from ..expert_forward import GatedExpertsForward
 from ..qwen2.modeling_qwen2 import Qwen2Attention
 from .configuration_qwen2_moe import Qwen2MoeConfig
@@ -63,19 +64,11 @@ class Qwen2MoeAttention(Qwen2Attention):
     pass
 
 
-class Qwen2MoeMLP(nn.Module):
+class Qwen2MoeMLP(ActivatedGatedMLP):
     def __init__(self, config, intermediate_size=None):
-        super().__init__()
+        width = config.intermediate_size if intermediate_size is None else intermediate_size
+        super().__init__(config.hidden_size, width, config.hidden_act, bias=False)
         self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size if intermediate_size is None else intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
 class Qwen2MoeRMSNorm(LlamaRMSNorm):
