@@ -19,6 +19,7 @@ from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
 from .reformer_config import REFORMER_CONFIG_GROUPS
+from .zamba_mixer_config import ZambaMixerConfig
 
 
 _INKLING_SLIDING = {
@@ -164,6 +165,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         if isinstance(result.get("indexer"), Qwen4IndexerConfig):
             indexer_type = type(result["indexer"])
         indexer_type.translate(result, "indexer", checkpoint=checkpoint, source=source)
+    if family == "zamba":
+        ZambaMixerConfig.translate(result, "mixer", checkpoint=checkpoint, source=source)
     delta_family = QWEN4_TEXT_TYPES.get(family, family) if "text_config" not in result else family
     if delta_family in _DELTA_NET_FAMILIES:
         _DELTA_NET_FAMILIES[delta_family].translate(result, "delta_net", checkpoint=checkpoint, source=source)

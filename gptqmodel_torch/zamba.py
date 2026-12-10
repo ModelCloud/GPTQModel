@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from .attention import repeat_kv, split_heads
 from .hybrid_config import zamba_config
 from .hybrid_decoder import HybridDecoder
-from .llama import _MLP, _positive_int, _RMSNorm, packed_linear
+from .llama import _MLP, _RMSNorm, packed_linear
 from .mamba import _convolve, selective_scan
 from .nn import apply_rotary
 
@@ -19,19 +19,18 @@ class _Mixer(nn.Module):
         super().__init__()
         self.index = index
         size = cfg["hidden_size"]
-        inner = size * cfg["mamba_expand"]
-        self.heads = _positive_int(cfg["n_mamba_heads"], "n_mamba_heads")
-        if inner % self.heads:
-            raise ValueError("Zamba Mamba heads must divide the expanded width")
+        mixer = cfg["mixer"]
+        inner = size * mixer.expand
+        self.heads = mixer.heads
         dim = inner // self.heads
-        self.rank = cfg["mamba_dt_rank"]
-        self.states = cfg["mamba_d_state"]
-        kernel = cfg["mamba_d_conv"]
-        bias = cfg["mamba_proj_bias"]
+        self.rank = mixer.time_step_rank
+        self.states = mixer.state_size
+        kernel = mixer.conv_kernel
+        bias = mixer.projection_bias
         self.in_proj = packed_linear(cfg, size, inner * 2, group, bias)
         self.out_proj = packed_linear(cfg, inner, size, group, bias)
         self.conv1d = nn.Conv1d(
-            inner, inner, kernel, groups=inner, padding=kernel - 1, bias=cfg["mamba_conv_bias"]
+            inner, inner, kernel, groups=inner, padding=kernel - 1, bias=mixer.conv_bias
         )
         self.x_proj_weight = nn.Parameter(torch.empty(self.heads, self.rank + 2 * self.states, dim))
         self.dt_proj_weight = nn.Parameter(torch.empty(self.heads, dim, self.rank))

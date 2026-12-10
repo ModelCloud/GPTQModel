@@ -7,26 +7,32 @@
  # Copyright 2024 Zyphra Technologies and the HuggingFace Inc. team. All rights reserved.
  #
  # Licensed under the Apache License, Version 2.0 (the "License");
-@@ -18,14 +19,15 @@
- import math
+@@ -15,17 +16,19 @@
+ # limitations under the License.
+ """Zamba model configuration"""
  
- from huggingface_hub.dataclasses import strict
+-import math
++from huggingface_hub.dataclasses import strict
 +from transformers.configuration_utils import remap_legacy_layer_types
 +from transformers.utils import auto_docstring
+ 
+-from huggingface_hub.dataclasses import strict
++from gptqmodel_torch.zamba_mixer_config import ZambaMixerConfig
  
 -from transformers.configuration_utils import PreTrainedConfig, remap_legacy_layer_types
 -from transformers.utils import auto_docstring
 +from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
  
  
  @auto_docstring(checkpoint="Zyphra/Zamba-7B-v1")
  @strict
 -class ZambaConfig(PreTrainedConfig):
-+class ZambaConfig(ModelingConfig):
++class ZambaConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      attention_hidden_size (`int`, *optional*):
          Dimension of the hidden representations of the inputs to the Attention layer.
-@@ -35,12 +37,6 @@
+@@ -35,12 +38,6 @@
          Number of mamba heads for each mamba layer.
      hidden_mamba_act (`str` or `function`, *optional*, defaults to `"silu"`):
          The non-linear activation function (function or string) in the mamba layer.
@@ -39,7 +45,17 @@
      attn_layer_period (`int`, *optional*, defaults to 6):
          Once in this many layers, we will have a shared attention layer
      attn_layer_offset (`int`, *optional*, defaults to 4):
-@@ -72,10 +68,11 @@
+@@ -57,6 +54,9 @@
+         Alias for `layer_types` which is kept for BC purposes.
+     """
+ 
++    MixerConfig = ZambaMixerConfig
++    config_groups = {"mixer": MixerConfig}
++
+     model_type = "zamba"
+     attribute_map = {"layer_types": "layers_block_type", "head_dim": "attention_head_dim"}
+ 
+@@ -72,10 +72,11 @@
      n_mamba_heads: int = 2
      hidden_act: str = "gelu"
      hidden_mamba_act: str = "silu"
@@ -52,3 +68,11 @@
      pad_token_id: int | None = 0
      bos_token_id: int | None = 1
      eos_token_id: int | list[int] | None = 2
+@@ -99,7 +100,6 @@
+     def __post_init__(self, **kwargs):
+         self.attention_hidden_size = self.attention_hidden_size or 2 * self.hidden_size
+         self.attention_head_dim = self.attention_head_dim or 2 * self.hidden_size // self.num_attention_heads
+-        self.mamba_dt_rank = math.ceil(self.hidden_size / 16) if self.mamba_dt_rank == "auto" else self.mamba_dt_rank
+ 
+         if self.layers_block_type is None:
+             self.layers_block_type = [
