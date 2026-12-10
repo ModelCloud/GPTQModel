@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Prepared image and video generation for Nemotron 3 Nano Omni."""
+"""Prepared image, video and mel audio generation for Nemotron 3 Nano Omni."""
 
 import math
 
@@ -13,6 +13,7 @@ from .dimensions import model_dimensions
 from .llama import _positive_int, _RMSNorm
 from .llava import _ExpandedPromptPrefill, _ImageTokenDecoder, _Projector
 from .nemotron_h import StandaloneNemotronH
+from .parakeet import ParakeetEncoder
 from .radio_config import c_radio_config
 from .tile_encoder import _TileBlock, tile_checkpoint_name
 from .vision_patches import compute_retention_mask, patch_windows
@@ -20,6 +21,9 @@ from .vision_patches import compute_retention_mask, patch_windows
 
 _RADIO_ROOT = "vision_model.radio_model.model."
 _BLOCKS = "vision_model.blocks."
+_AUDIO_SOURCE = "sound_encoder.encoder."
+_AUDIO_TOWER = "audio_tower."
+_AUDIO_FRONTEND = _AUDIO_TOWER + "feature_extractor."
 _ALIASES = (
     (_RADIO_ROOT + "patch_generator.embedder.", "vision_model.patch_projection."),
     (_RADIO_ROOT + "patch_generator.video_embedder.", "vision_model.video_projection."),
@@ -29,6 +33,10 @@ _ALIASES = (
     ("mlp1.0.", "projector.layer_norm."),
     ("mlp1.1.", "projector.linear_1."),
     ("mlp1.3.", "projector.linear_2."),
+    (_AUDIO_SOURCE, _AUDIO_TOWER),
+    ("sound_projection.norm.", "audio_projector.layer_norm."),
+    ("sound_projection.linear1.", "audio_projector.linear_1."),
+    ("sound_projection.linear2.", "audio_projector.linear_2."),
 )
 _EXPORT_ALIASES = tuple((new, old) for old, new in _ALIASES) + (
     ("language_model.model.", "language_model.backbone."),
@@ -100,7 +108,7 @@ class _RadioEncoder(nn.Module):
         return self._encode(patches, grid, self.video_projection)
 
 
-class _RadioProjector(_Projector):
+class _MediaProjector(_Projector):
     def __init__(self, width, intermediate, output):
         super().__init__(width, intermediate, False, "relu2", out_features=output)
         self.layer_norm = _RMSNorm(width, 1e-5)
@@ -117,17 +125,29 @@ class _NemotronOmniPrefill(_ExpandedPromptPrefill):
 
 class StandaloneNemotronOmni(_ImageTokenDecoder):
     family = "nemotronh_nano_omni_reasoning_v3"
-    vision_options = frozenset({"image_grid_hw", "pixel_values_videos"})
+    vision_options = frozenset({
+        "image_grid_hw", "pixel_values_videos", "input_features", "input_features_mask",
+    })
     prefill_class = _NemotronOmniPrefill
     tied_embedding_key = "language_model.model.embeddings.weight"
     tied_head_key = "language_model.lm_head.weight"
     activation_dtype_key = tied_embedding_key
     keep_in_fp32 = StandaloneNemotronH.keep_in_fp32
-    auxiliary_tensor_prefixes = (
-        "sound_encoder.", "sound_projection.", "vision_model.radio_model.input_conditioner.",
-    )
+    auxiliary_tensor_prefixes = (_AUDIO_FRONTEND, "vision_model.radio_model.input_conditioner.")
 
-    def __init__(self, config):
+    @classmethod
+    def from_packed_index(cls, config, index):
+        # Earlier standalone checkpoints could omit the optional audio tower.
+        has_audio = any(
+            name.startswith((_AUDIO_SOURCE, _AUDIO_TOWER))
+            and not name.startswith((_AUDIO_SOURCE + "feature_extractor.", _AUDIO_FRONTEND))
+            for name in index.keys()
+        )
+        return cls(config, use_audio=has_audio)
+
+    from_dense_index = from_packed_index
+
+    def __init__(self, config, *, use_audio=True):
         super().__init__()
         if config.get("architectures") not in (None, [], ["NemotronH_Nano_Omni_Reasoning_V3"]):
             raise ValueError("Unsupported standalone Nemotron Omni architecture")
@@ -165,7 +185,27 @@ class StandaloneNemotronOmni(_ImageTokenDecoder):
         if type(self.pruning) not in (int, float) or not 0 <= self.pruning <= 1:
             raise ValueError("Nemotron Omni video_pruning_rate must lie between zero and one")
         width = vision["hidden_size"] * self.merge**2
-        self.projector = _RadioProjector(width, _positive_int(config.get("projector_hidden_size"), "projector_hidden_size"), text["hidden_size"])
+        self.projector = _MediaProjector(width, _positive_int(config.get("projector_hidden_size"), "projector_hidden_size"), text["hidden_size"])
+
+        audio = config.get("audio_config")
+        if audio is None:
+            audio = config.get("sound_config")
+        self.audio_tower = self.audio_projector = None
+        if not use_audio or audio is None:
+            self.auxiliary_tensor_prefixes += (_AUDIO_TOWER, "audio_projector.", "sound_encoder.", "sound_projection.")
+        else:
+            if not isinstance(audio, dict) or audio.get("model_type") not in (None, "parakeet", "parakeet_encoder"):
+                raise ValueError("Nemotron Omni requires a Parakeet audio encoder")
+            self.audio_token_id = config.get("audio_token_id", config.get("sound_context_token_id"))
+            if (type(self.audio_token_id) is not int or not 0 <= self.audio_token_id < text["vocab"]
+                    or self.audio_token_id == self.image_token_id):
+                raise ValueError("Nemotron Omni requires a distinct audio placeholder in the text vocabulary")
+            self.audio_tower = ParakeetEncoder(audio)
+            self.audio_projector = _MediaProjector(
+                self.audio_tower.subsampling.linear.out_features,
+                _positive_int(audio.get("projection_hidden_size", 4096), "audio projection_hidden_size"),
+                text["hidden_size"],
+            )
         self.eval()
 
     def get_input_embeddings(self):
@@ -229,35 +269,75 @@ class StandaloneNemotronOmni(_ImageTokenDecoder):
         retention[slots] = keep
         return features[keep], retention[0]
 
-    def _prepare_media(self, input_ids, *, pixel_values=None, image_grid_hw=None, pixel_values_videos=None):
+    def _audio(self, features, mask, slots):
+        patch = self.audio_tower.subsampling
+        if (features.ndim != 3 or not features.size(0) or not features.size(1)
+                or features.size(2) != patch.mel_bins or not features.is_floating_point()):
+            raise ValueError("Audio input_features must have shape [clips, frames, mel_bins]")
+        lengths = None
+        if mask is not None:
+            if mask.shape != features.shape[:2] or not ((mask == 0) | (mask == 1)).all():
+                raise ValueError("Audio input_features_mask must be a binary mask covering the mel frames")
+            mask = mask.to(device=patch.linear.weight.device, dtype=torch.bool)
+            lengths = mask.sum(-1)
+            if not lengths.all() or (mask[:, 1:] & ~mask[:, :-1]).any():
+                raise ValueError("Audio clips require nonempty, right-padded frame masks")
+        size = (features.size(1) + patch.factor - 1) // patch.factor
+        if lengths is None:
+            counts = [size] * features.size(0)
+        else:
+            # The Omni processor budgets a terminal frame before subsampling.
+            counts = (lengths // patch.factor + 1).clamp_max(size).tolist()
+        self.validate_media_groups(slots, counts, "Audio placeholder counts must match each text row")
+        projected = self.audio_projector(self.audio_tower(features, lengths))
+        if lengths is None:
+            return projected.flatten(0, 1)
+        return torch.cat([clip[:count] for clip, count in zip(projected, counts, strict=True)])
+
+    def _prepare_media(
+        self, input_ids, *, pixel_values=None, image_grid_hw=None, pixel_values_videos=None,
+        input_features=None, input_features_mask=None,
+    ):
         if pixel_values is not None and pixel_values_videos is not None:
             raise ValueError("Image and video placeholders must be supplied in separate calls")
         if image_grid_hw is not None and pixel_values is None:
             raise ValueError("image_grid_hw requires packed image patches")
-        if pixel_values is None and pixel_values_videos is None:
+        if input_features_mask is not None and input_features is None:
+            raise ValueError("input_features_mask requires prepared log-mel frames")
+        if pixel_values is None and pixel_values_videos is None and input_features is None:
             return None, None
         if input_ids is None or input_ids.ndim != 2:
             raise ValueError("Nemotron Omni media requires input_ids with shape [batch, sequence]")
         slots = input_ids == self.image_token_id
-        retention = None
+        features = retention = None
         if pixel_values is not None:
             features = self._images(pixel_values, image_grid_hw, slots)
-        else:
+        elif pixel_values_videos is not None:
             features, retention = self._video(pixel_values_videos, slots)
         if retention is not None:
             input_ids, slots = input_ids[:, retention], slots[:, retention]
         embeds = self.get_input_embeddings()(input_ids)
-        return self.merge_features(embeds, slots, features), retention
+        if features is not None:
+            embeds = self.merge_features(embeds, slots, features)
+        if input_features is not None:
+            if self.audio_tower is None:
+                raise ValueError("This Nemotron Omni checkpoint has no Parakeet audio encoder")
+            slots = input_ids == self.audio_token_id
+            embeds = self.merge_features(embeds, slots, self._audio(input_features, input_features_mask, slots),
+                                         modality="audio")
+        return embeds, retention
 
     def forward(
         self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=False, *,
         inputs_embeds=None, pixel_values=None, image_grid_hw=None, pixel_values_videos=None,
+        input_features=None, input_features_mask=None,
     ):
-        if pixel_values is not None or pixel_values_videos is not None:
+        if pixel_values is not None or pixel_values_videos is not None or input_features is not None:
             if inputs_embeds is not None or (cache is not None and cache.get_seq_length()):
                 raise ValueError("Prepared media requires an initial prefill from input_ids")
         embeds, retention = self._prepare_media(
             input_ids, pixel_values=pixel_values, image_grid_hw=image_grid_hw, pixel_values_videos=pixel_values_videos,
+            input_features=input_features, input_features_mask=input_features_mask,
         )
         if embeds is not None:
             input_ids, inputs_embeds = None, embeds
