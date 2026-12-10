@@ -2,11 +2,47 @@
 # SPDX-License-Identifier: Apache-2.0
 """Canonical geometry shared by typed model ports and their checkpoint adapters."""
 
+import logging
 from functools import wraps
 from inspect import getattr_static, signature
 from typing import ClassVar
 
 from transformers.configuration_utils import PreTrainedConfig
+
+
+log = logging.getLogger(__name__)
+
+_CONFIG_READER_KWARGS = frozenset({
+    "_configuration_file",
+    "_from_auto",
+    "_from_pipeline",
+    "cache_dir",
+    "force_download",
+    "local_files_only",
+    "proxies",
+    "resume_download",
+    "revision",
+    "subfolder",
+    "token",
+    "trust_remote_code",
+    "use_auth_token",
+})
+
+
+def read_pretrained_config_dict(model_id_or_path, **kwargs):
+    """Read config data without invoking the framework's file resolver when possible."""
+    from transformers import __version__ as framework_version
+
+    from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
+
+    config_dict = read_model_config_metadata(
+        model_id_or_path,
+        config_format_version=framework_version,
+        **kwargs,
+    )
+    if config_dict is None:
+        return PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
+    return config_dict, {key: value for key, value in kwargs.items() if key not in _CONFIG_READER_KWARGS}
 
 
 _MODEL_FIELDS = {
@@ -155,6 +191,25 @@ class ModelingConfig(PreTrainedConfig):
         # Framework encoder/decoder views remove a checkpoint field before renaming it.
         target = self.attribute_map.get(key, key)
         super().__delattr__(target if target in self._checkpoint_fields else key)
+
+    @classmethod
+    def from_pretrained(cls, model_id_or_path, **kwargs):
+        """Construct from GPT-QModel's validated checkpoint metadata reader."""
+        config_dict, remaining = read_pretrained_config_dict(model_id_or_path, **kwargs)
+        if cls.base_config_key and cls.base_config_key in config_dict:
+            config_dict = config_dict[cls.base_config_key]
+        if "model_type" in config_dict and config_dict["model_type"] != cls.model_type:
+            for value in config_dict.values():
+                if isinstance(value, dict) and value.get("model_type") == cls.model_type:
+                    config_dict = value
+                    break
+            if config_dict["model_type"] != cls.model_type:
+                log.warning(
+                    "Loading model type %r as %s; verify that the checkpoint is compatible.",
+                    config_dict["model_type"],
+                    cls.__name__,
+                )
+        return cls.from_dict(config_dict, **remaining)
 
     @classmethod
     def from_framework_config(cls, config):

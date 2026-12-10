@@ -17,6 +17,23 @@ from .checkpoint_paths import (
 )
 
 
+_SPECIAL_FLOATS = {
+    "-Infinity": float("-inf"),
+    "Infinity": float("inf"),
+    "NaN": float("nan"),
+}
+
+
+def _decode_special_floats(value):
+    if isinstance(value, dict):
+        if set(value) == {"__float__"} and isinstance(value["__float__"], str):
+            return _SPECIAL_FLOATS.get(value["__float__"], value)
+        return {key: _decode_special_floats(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_decode_special_floats(item) for item in value]
+    return value
+
+
 def source_file(directory, name):
     path = resolve_checkpoint_path(directory, name, follow_symlinks=False)
     assert_source_read_allowed(os.fspath(directory), path)
@@ -41,7 +58,7 @@ def checkpoint_config(directory, filename="config.json", *, optional=False):
         if optional and not path.is_symlink():
             return None
         raise
-    config = json.loads(text, object_pairs_hook=unique_object)
+    config = _decode_special_floats(json.loads(text, object_pairs_hook=unique_object))
     if not isinstance(config, dict):
         raise ValueError(f"Expected {filename} to contain an object")
     return config
@@ -52,6 +69,19 @@ def _read_config(root, filename, *, optional=False):
         return checkpoint_config(root, filename, optional=optional)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise OSError(f"Config file at {os.path.join(root, filename)!r} is not valid JSON.") from exc
+
+
+def _read_config_file(path):
+    try:
+        text = path.read_text(encoding="utf-8")
+        config = _decode_special_floats(json.loads(text, object_pairs_hook=unique_object))
+    except FileNotFoundError:
+        raise
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise OSError(f"Config file at {os.fspath(path)!r} is not valid JSON.") from exc
+    if not isinstance(config, dict):
+        raise ValueError(f"Expected {path.name!r} to contain an object")
+    return config
 
 
 def _versioned_config_filename(filenames, config_format_version):
@@ -83,8 +113,19 @@ def read_model_config_metadata(model_id_or_path, *, gguf_file=None, config_forma
     local = os.path.isdir(model_id_or_path)
     if local:
         root = resolve_checkpoint_subfolder(model_id_or_path, selection.get("subfolder"))
+    elif os.path.isfile(model_id_or_path):
+        config_path = Path(model_id_or_path)
+        root = config_path.parent
+        assert_source_read_allowed(os.fspath(root), os.fspath(config_path))
+        payload = _read_config_file(config_path)
+        if "configuration_files" in payload:
+            filename = _versioned_config_filename(payload["configuration_files"], config_format_version)
+            if filename != config_path.name:
+                payload = _read_config(root, filename)
+        if "model_type" not in payload and "pretrained_cfg" in payload:
+            return None
+        return payload
     elif os.path.exists(model_id_or_path):
-        # Explicit local config filenames use the compatibility reader.
         return None
     else:
         path = _hub_config_path(os.fspath(model_id_or_path), "config.json", selection)

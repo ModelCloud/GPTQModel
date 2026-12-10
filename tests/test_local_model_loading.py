@@ -330,6 +330,60 @@ def test_version_selected_hub_config_stays_in_first_snapshot(tmp_path, monkeypat
     assert ref.read_text() == second
 
 
+@pytest.mark.parametrize("source_kind", ["directory", "file"])
+def test_typed_config_construction_uses_package_reader(tmp_path, monkeypatch, source_kind):
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    config_file = checkpoint / "config.json"
+    config_file.write_text(json.dumps({
+        "model_type": "llama",
+        "hidden_size": 16,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "intermediate_size": 32,
+    }))
+
+    def reject_framework_config_read(*_args, **_kwargs):
+        raise AssertionError("typed config construction must use the package metadata reader")
+
+    monkeypatch.setattr(PreTrainedConfig, "get_config_dict", classmethod(reject_framework_config_read))
+    source = checkpoint if source_kind == "directory" else config_file
+    config, unused = LlamaConfig.from_pretrained(
+        source,
+        hidden_size=64,
+        local_files_only=True,
+        revision="main",
+        return_unused_kwargs=True,
+        unrelated_argument=17,
+    )
+
+    assert config.hidden_size == 64
+    assert config.num_key_value_heads == 1
+    assert unused == {"unrelated_argument": 17}
+    assert load_model_config(source).hidden_size == 16
+
+
+@pytest.mark.parametrize("source_kind", ["directory", "file"])
+def test_package_config_reader_decodes_special_floats(tmp_path, source_kind):
+    from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
+
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    config_file = checkpoint / "config.json"
+    config_file.write_text(json.dumps({
+        "model_type": "llama",
+        "time_step_limit": [0.0, {"__float__": "Infinity"}],
+    }))
+    source = checkpoint if source_kind == "directory" else config_file
+
+    payload = read_model_config_metadata(source)
+
+    assert payload["time_step_limit"][0] == 0.0
+    assert payload["time_step_limit"][1] == float("inf")
+
+
 def _gguf_config(path, architecture="llama"):
     """Tiny metadata-only GGUF, parsed by Transformers' actual reader."""
     def string(value):
