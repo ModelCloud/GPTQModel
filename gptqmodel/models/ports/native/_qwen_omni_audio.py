@@ -11,7 +11,7 @@ from transformers.utils.generic import is_flash_attention_requested, merge_with_
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.log_mel_encoder import log_mel_frames
+from gptqmodel_torch.log_mel_encoder import log_mel_frames, spatial_audio_attention_lengths
 
 from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, eager_attention_forward
 from .whisper.modeling_whisper import sinusoids
@@ -149,8 +149,10 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_features=None, feature_lens=None, aftercnn_lens=None, **kwargs):
-        recordings = input_features.transpose(0, 1).split(feature_lens.tolist())
-        chunks = [chunk for segment in recordings for chunk in segment.split(2 * self.n_window)]
+        frame_lengths = feature_lens.tolist()
+        chunk_frames = 2 * self.n_window
+        recordings = input_features.transpose(0, 1).split(frame_lengths)
+        chunks = [chunk for segment in recordings for chunk in segment.split(chunk_frames)]
         padded = nn.utils.rnn.pad_sequence(chunks, batch_first=True).transpose(1, 2)
         chunk_lengths = [chunk.size(0) for chunk in chunks]
         hidden = self._encode_chunks(padded, chunk_lengths)
@@ -159,13 +161,7 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
         hidden = hidden + self.positional_embedding(hidden.size(1)).to(hidden)
         hidden = torch.cat([chunk[:n] for chunk, n in zip(hidden, lengths)])
         if self.spatial_conv:
-            grouped = []
-            for segment in recordings:
-                size = sum((part.size(0) + 7) // 8 for part in segment.split(2 * self.n_window))
-                window = (self.config.n_window_infer // self.n_window) * ((2 * self.n_window + 7) // 8)
-                grouped.extend([window] * (size // window))
-                if size % window:
-                    grouped.append(size % window)
+            grouped = spatial_audio_attention_lengths(frame_lengths, chunk_frames, self.config.n_window_infer)
         else:
             grouped = lengths
         offsets = torch.tensor([0, *grouped], device=hidden.device).cumsum(0, dtype=torch.int32)
