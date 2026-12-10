@@ -586,6 +586,7 @@ class Qwen2_5OmniConfig(PreTrainedConfig):
     thinker_config: dict | PreTrainedConfig | None = None
     talker_config: dict | PreTrainedConfig | None = None
     token2wav_config: dict | PreTrainedConfig | None = None
+    spatial_merge_size: int = 2
     enable_audio_output: bool = True
 
     def get_text_config(self, *args, **kwargs):

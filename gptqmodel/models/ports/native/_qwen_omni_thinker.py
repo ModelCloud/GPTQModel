@@ -20,6 +20,14 @@ class OmniVisionRotaryAlias:
 
 
 class OmniRotaryPositions:
+    def __init__(self, config):
+        super().__init__(config)
+        self.spatial_merge_size = self.merge_size_from_config(config)
+
+    @staticmethod
+    def merge_size_from_config(config):
+        return config.spatial_merge_size
+
     newer = False
 
     def get_llm_pos_ids_for_vision(self, start_idx, vision_idx, spatial_merge_size, t_index, grid_hs, grid_ws):
@@ -229,6 +237,10 @@ class OmniThinkerModel(OmniRotaryPositions, CompositeModel):
 
 
 class OmniThinkerHead(ConditionalGeneration):
+    @staticmethod
+    def merge_size_from_config(config):
+        return config.vision_config.spatial_merge_size
+
     input_modalities = OmniThinkerModel.input_modalities
 
     def _prepare_position_ids_for_generation(self, inputs_tensor, model_kwargs):

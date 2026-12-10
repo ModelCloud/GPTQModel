@@ -590,6 +590,7 @@ class Qwen3OmniMoeConfig(PreTrainedConfig):
     thinker_config: dict | PreTrainedConfig | None = None
     talker_config: dict | PreTrainedConfig | None = None
     code2wav_config: dict | PreTrainedConfig | None = None
+    spatial_merge_size: int = 2
     enable_audio_output: bool = True
     im_start_token_id: int = 151644
     im_end_token_id: int = 151645
