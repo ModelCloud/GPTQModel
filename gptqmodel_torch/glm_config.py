@@ -35,7 +35,7 @@ def glm_vision_config(config, family, architecture):
     vision_defaults = {**_VISION_DEFAULTS, "attention_bias": False, "tokens_per_second": None}
     if ocr:
         image, video = 59280, 59281
-        vision_defaults.update(hidden_size=1024, out_hidden_size=1536, intermediate_size=4096, num_heads=16)
+        vision_defaults.update(hidden_size=1024, out_hidden_size=1536, intermediate_size=4096, attention_heads=16)
         if text.get("sliding_window"):
             raise ValueError("GLM-OCR requires full text attention")
         draft = text.get("nextn_predict_layers", 0)

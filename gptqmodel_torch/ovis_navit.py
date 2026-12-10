@@ -35,7 +35,7 @@ _BOUNDARIES = ("image_start_token_id", "image_end_token_id", "video_start_token_
 _MODALITIES = ("image", "video")
 _VISION_DEFAULTS = {
     "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27, "attention_heads": 16,
-    "patch_size": 16, "image_size": 512, "window_size": 112, "channels": 3, "num_patches": -1,
+    "patch_size": 16, "image_size": 512, "window_size": 112, "channels": 3, "patches": -1,
     "hidden_stride": 2, "hidden_act": "gelu_pytorch_tanh", "layer_norm_eps": 1e-6,
     "preserve_original_pe": True, "use_rope": True, "temporal_patch_size": 1,
 }
@@ -63,7 +63,7 @@ class _NaViTEmbeddings(nn.Module):
         channels = _positive_int(config["channels"], "vision num_channels")
         self.patch = patch
         self.channels = channels
-        count = config["num_patches"]
+        count = config["patches"]
         self.patch_embedding = (
             nn.Linear(channels * patch**2, width) if count > 0 else nn.Conv2d(channels, width, patch, stride=patch)
         )

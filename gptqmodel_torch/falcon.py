@@ -35,7 +35,7 @@ class _Attention(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         self.index = index
-        self.kv_heads = config["kv_heads"]
+        self.kv_heads = config["key_value_heads"]
         self.head_dim = width // config["attention_heads"]
         self.group_size = config["attention_heads"] // self.kv_heads
         self.alibi = config["alibi"]

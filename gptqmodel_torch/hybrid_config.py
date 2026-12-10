@@ -305,7 +305,7 @@ def zamba2_config(config):
     cfg["layers_block_type"] = schedule
     cfg.pop("mamba_settings", None)
     cfg["mamba_settings"] = dict(
-        cfg, intermediate_size=inner, num_heads=mamba_heads, head_dim=inner // mamba_heads,
+        cfg, intermediate_size=inner, heads=mamba_heads, head_dim=inner // mamba_heads,
         state_size=_positive_int(cfg.get("mamba_d_state", 64), "mamba_d_state"),
         conv_kernel=_positive_int(cfg.get("mamba_d_conv", 4), "mamba_d_conv"),
         n_groups=cfg.get("mamba_ngroups", 1), chunk_size=cfg.get("chunk_size", 256),
@@ -483,7 +483,7 @@ def falcon_h1_config(config):
         "model_type": config["model_type"],
         "quantization_config": config.get("quantization_config"),
         "intermediate_size": width,
-        "attention_heads": heads,
+        "heads": heads,
         "head_dim": width // heads if head_dim == "auto" else head_dim,
         "n_groups": config.get("mamba_n_groups", 1),
         "state_size": config.get("mamba_d_state", 256),

@@ -40,7 +40,6 @@ def _vision_config(config):
     ):
         _positive_int(options[key], f"vision_config.{key}")
     _positive_float(options["layer_norm_eps"], "vision_config.layer_norm_eps")
-    options["attention_heads"] = options["attention_heads"]
     rope = options.get("rope_parameters") or {}
     if (
         not isinstance(rope, dict) or rope.get("rope_type", "axial") != "axial"

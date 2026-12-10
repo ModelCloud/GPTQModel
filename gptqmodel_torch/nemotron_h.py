@@ -85,7 +85,7 @@ class _Block(nn.Module):
                 dict(
                     c,
                     intermediate_size=c["mamba_num_heads"] * c["mamba_head_dim"],
-                    num_heads=c["mamba_num_heads"],
+                    heads=c["mamba_num_heads"],
                     head_dim=c["mamba_head_dim"],
                     state_size=c["ssm_state_size"],
                     use_bias=c.get("mamba_proj_bias", False),

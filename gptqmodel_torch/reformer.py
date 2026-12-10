@@ -170,7 +170,7 @@ class StandaloneReformer(nn.Module, metaclass=StandaloneConfigBoundary):
             raise ValueError("Reformer attention_mask must cover the new tokens or the full sequence")
         if num_hashes is not None:
             _positive_int(num_hashes, "hashes")
-        if seen and cache.num_hashes != (num_hashes or self._settings.num_hashes):
+        if seen and cache.num_hashes != (num_hashes or self._settings.hashes):
             raise ValueError("Cannot change num_hashes while continuing a Reformer cache")
         if cache is None and use_cache:
             cache = ReformerCache()
@@ -178,7 +178,7 @@ class StandaloneReformer(nn.Module, metaclass=StandaloneConfigBoundary):
             self._settings, input_ids, attention_mask, position_ids, inputs_embeds, cache, use_cache, num_hashes,
         )
         if cache is not None:
-            cache.num_hashes = num_hashes or self._settings.num_hashes
+            cache.num_hashes = num_hashes or self._settings.hashes
         return DecoderOutput(self.lm_head.decoder(hidden), cache)
 
     def continuous_dispatch(self, **kwargs):

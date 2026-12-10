@@ -58,7 +58,7 @@ class StandaloneXLSTM(RecurrentDecoder):
         if mode not in {"single", "fused"} or any(dim < heads or dim % heads for dim in dims):
             raise ValueError("xLSTM requires a single/fused projection layout with integral per-head widths")
         sizes = SimpleNamespace(
-            **attrs, embedding_dim=width, num_heads=heads, ffn_round_up_to_multiple_of=multiple, weight_mode=mode
+            **attrs, embedding_dim=width, heads=heads, ffn_round_up_to_multiple_of=multiple, weight_mode=mode
         )
         group = packed_group_size(config)
 

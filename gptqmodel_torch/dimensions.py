@@ -5,6 +5,8 @@
 # These fields describe model geometry. Quantizer, tokenizer and generation
 # metadata use separate schemas and do not pass through this translation.
 _MODEL_COUNTS = {
+    "swa_num_attention_heads": "swa_attention_heads",
+    "swa_num_key_value_heads": "swa_key_value_heads",
     "num_attention_heads": "attention_heads",
     "num_attention_heads_per_layer": "attention_heads_per_layer",
     "num_buckets": "buckets",
@@ -44,6 +46,7 @@ _MODEL_COUNTS = {
     "num_mtp_layers": "mtp_layers",
     "num_nextn_predict_layers": "nextn_predict_layers",
     "num_physical_layers": "physical_layers",
+    "num_patches": "patches",
     "num_pooling_positions": "pooling_positions",
     "num_position_embeddings": "position_embeddings",
     "num_query_groups_list": "query_groups_list",
@@ -113,8 +116,13 @@ def _model_counts(result, family, section, source, checkpoint):
         fields["num_heads"] = "attention_heads"
     if section == "linear_attn_config":
         fields["num_kv_heads"] = "key_value_heads"
-    if family == "kimi_linear":
+    if isinstance(family, str) and family.lower() in ("falcon", "refinedweb", "refinedwebmodel"):
+        fields["num_kv_heads"] = "configured_key_value_heads"
+    if family in ("kimi_k3", "kimi_linear"):
         fields["num_experts_per_token"] = "experts_per_token"
+    if family != "prophetnet":
+        fields.pop("num_decoder_layers")
+        fields.pop("num_decoder_attention_heads")
     if checkpoint:
         spellings = {value: key for key, value in fields.items()}
         if source is not None:
@@ -172,6 +180,18 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         _move(result, vocab_field, "vocab")
         _move(result, "vocab_size", "vocab")
     _model_counts(result, family, section_name, source, checkpoint)
+    if isinstance(result.get("per_layer_config"), dict):
+        declarations = {}
+        for layer, overrides in result["per_layer_config"].items():
+            values = overrides.copy()
+            _model_counts(values, family, section_name, None, checkpoint)
+            declarations[layer] = values
+        result["per_layer_config"] = declarations
+    if family == "openvla" and "vision_backbone_kwargs" in result:
+        result["vision_backbone_kwargs"] = [
+            _dimensions(tower, checkpoint, section_name="vision_config")
+            for tower in result["vision_backbone_kwargs"]
+        ]
     submodels = _SUBMODELS
     if family == "blt":
         submodels = submodels | {"decoder_config", "global_config", "patcher_config"}

@@ -210,7 +210,7 @@ def falcon_config(config):
     cfg = config.copy()
     aliases = {"n_embed": "hidden_size"}
     if legacy:
-        aliases.update(n_head="attention_heads", n_head_kv="key_value_heads", n_layer="layers_hidden")
+        aliases.update(n_head="attention_heads", n_head_kv="configured_key_value_heads", n_layer="layers_hidden")
     for old, new in aliases.items():
         if old in cfg:
             if new in cfg and cfg[old] != cfg[new]:
@@ -248,13 +248,13 @@ def falcon_config(config):
         if type(cfg[name]) is not bool:
             raise ValueError(f"{name} must be boolean")
     width, heads = cfg["hidden_size"], cfg["attention_heads"]
-    kv = cfg.get("key_value_heads")
+    kv = cfg.get("configured_key_value_heads", cfg.get("key_value_heads"))
     kv = heads if kv is None else _positive_int(kv, "key_value_heads")
     if width % heads or heads % kv:
         raise ValueError("Falcon hidden and KV widths must divide the attention geometry")
     if legacy and not grouped and kv not in ({heads, 1} if cfg["multi_query"] else {heads}):
         raise ValueError("RefinedWebModel requires MHA or MQA")
-    cfg["kv_heads"] = kv if cfg["new_decoder_architecture"] else (1 if cfg["multi_query"] else heads)
+    cfg["key_value_heads"] = kv if cfg["new_decoder_architecture"] else (1 if cfg["multi_query"] else heads)
     norms = cfg.get("ln_in_parallel_attn")
     if norms is not None and (type(norms) is not int or norms not in (1, 2)):
         raise ValueError("Invalid Falcon parallel norm count")

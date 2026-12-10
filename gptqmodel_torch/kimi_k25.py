@@ -35,7 +35,7 @@ def _moonvit_config(vision):
         ("pos_emb_height", "init_pos_emb_height", 64), ("pos_emb_width", "init_pos_emb_width", 64),
         ("pos_emb_time", "init_pos_emb_time", 4), ("patch_size", "patch_size", 14),
     ):
-        value = config.get("attention_heads") if native == "attention_heads" else config.get(native)
+        value = config.get(native)
         fallback = config.get(publisher, value if value is not None else default)
         if value is not None and value != fallback:
             raise ValueError(f"Conflicting Kimi K2.5 vision dimensions for {native}")

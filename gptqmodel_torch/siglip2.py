@@ -14,7 +14,7 @@ class Siglip2VisionEmbeddings(nn.Module):
         self.config = config
         self.embed_dim = config.hidden_size
         self.patch_size = config.patch_size
-        self.num_patches = config.num_patches
+        self.num_patches = config.patches
         self.position_embedding_size = math.isqrt(self.num_patches)
         self.patch_embedding = nn.Linear(config.channels * self.patch_size**2, self.embed_dim)
         self.position_embedding = nn.Embedding(self.num_patches, self.embed_dim)

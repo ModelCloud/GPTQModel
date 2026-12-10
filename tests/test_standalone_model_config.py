@@ -20,7 +20,8 @@ def test_lfm2_legacy_config_reconstructs_same_layers_and_logits():
 
     first = DenseLfm2(legacy)
     assert first.config["layers_hidden"] == 2 and first.config["vocab"] == 32
-    assert {"num_hidden_layers", "vocab_size"}.isdisjoint(first.config)
+    assert {"num_hidden_layers", "vocab_size", "num_attention_heads", "num_key_value_heads"}.isdisjoint(first.config)
+    assert first.config["attention_heads"] == 2 and first.config["key_value_heads"] == 1
     second = DenseLfm2(first.config)
     assert "intermediate_size" not in legacy
     assert first.config == second.config
@@ -134,7 +135,7 @@ def test_exaone45_normalizes_nested_checkpoint_without_mutation():
     normalized = exaone45_config(checkpoint)
     assert normalized["text_config"]["model_type"] == "exaone4"
     assert normalized["text_config"]["tie_word_embeddings"] is False
-    assert normalized["vision_config"]["num_key_value_heads"] == 8
+    assert normalized["vision_config"]["key_value_heads"] == 8
     assert normalized["vision_config"]["rope_parameters"]["rope_theta"] == 8192
     assert exaone45_config(normalized) == normalized
     assert text["tie_word_embeddings"] is True
