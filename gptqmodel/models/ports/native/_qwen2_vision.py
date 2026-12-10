@@ -13,6 +13,7 @@ from transformers.vision_utils import get_vision_attention_seqlens, get_vision_p
 
 from gptqmodel_torch.activations import ACT2FN
 
+from .configuration_vision_geometry import axial_rope_parameters
 from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, Qwen2RMSNorm, eager_attention_forward, rotate_half
 
 
@@ -36,16 +37,7 @@ class AxialRotaryEmbedding(nn.Module):
         self.register_buffer("inv_freq", inverse, persistent=False)
         self.register_buffer("original_inv_freq", inverse.clone(), persistent=False)
 
-    @staticmethod
-    def rotary_hidden_size(config):
-        return config.hidden_size
-
-    @classmethod
-    def compute_axial_rope_parameters(cls, config, **kwargs):
-        hidden = cls.rotary_hidden_size(config)
-        width = hidden // config.num_heads // 2
-        exponents = torch.arange(0, width, 2, dtype=torch.float32) / width
-        return 1 / config.rope_parameters["rope_theta"] ** exponents, 1.0
+    compute_axial_rope_parameters = staticmethod(axial_rope_parameters)
 
     def forward(self, x, position_ids):
         phase = (position_ids.float().unsqueeze(-1) * self.inv_freq.float()).flatten(1)
@@ -152,7 +144,6 @@ class SpatialMerger(nn.Module):
 class PackedVisionModel(Qwen2PreTrainedModel):
     input_modalities = ("image", "video")
     windowed = True
-    rotary_class = AxialRotaryEmbedding
     _can_record_outputs = {"hidden_states": VisionBlock, "attentions": VisionAttention}
     _no_split_modules = ["VisionBlock"]
 
@@ -161,7 +152,7 @@ class PackedVisionModel(Qwen2PreTrainedModel):
         width = config.hidden_size if self.windowed else config.embed_dim
         self.spatial_merge_size = config.spatial_merge_size
         self.patch_embed = PatchEmbedding(config, width)
-        self.rotary_emb = self.rotary_class(config)
+        self.rotary_emb = AxialRotaryEmbedding(config)
         self.blocks = nn.ModuleList(VisionBlock(config, width, self.windowed) for _ in range(config.depth))
         self.merger = SpatialMerger(config, width, self.windowed)
         self.post_init()
