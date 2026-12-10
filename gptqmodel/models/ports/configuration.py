@@ -129,8 +129,8 @@ class ModelingConfig(PreTrainedConfig):
         for field, spec in (cls.sub_configs_defaults or {}).items():
             part = options.get(field)
             if isinstance(part, PreTrainedConfig) and not isinstance(part, ModelingConfig):
-                options[field] = part.to_dict()
-            elif isinstance(part, dict):
+                part = options[field] = part.to_dict()
+            if isinstance(part, dict):
                 model_type = part.get("model_type")
                 aliases = cls._subconfig_type_aliases.get(field, {})
                 if model_type in aliases:

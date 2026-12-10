@@ -154,3 +154,19 @@ def test_shared_and_independent_model_counts():
     assert len(moe.id2label) == moe.labels == 3
     with pytest.raises(ValueError, match="Conflicting"):
         Qwen3MoeConfig(local_experts=4, experts=8)
+
+
+def test_nested_count_override_resolves_legacy_model_type_first():
+    from gptqmodel.models.ports.native.exaone4_5.configuration_exaone4_5 import Exaone4_5_Config
+    from gptqmodel.models.ports.native.kimi_k25.configuration_kimi_k25 import Kimi_K25Config
+
+    for cls, released, current in (
+        (Exaone4_5_Config, "exaone4_5_text", "exaone4"),
+        (Kimi_K25Config, "kimi_k2", "deepseek_v3"),
+    ):
+        text = {"model_type": released, "attention_heads": 8, "key_value_heads": 4}
+        config = cls(text_config=text)
+        assert text["model_type"] == released
+        assert config.text_config.model_type == current
+        assert config.text_config.key_value_heads == 4
+        assert config.to_dict()["text_config"]["num_attention_heads"] == 8
