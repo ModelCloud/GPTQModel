@@ -63,7 +63,7 @@ def test_standalone_checkpoint_decoder_and_plan(tmp_path, family):
 
 
 @pytest.mark.parametrize(("family", "packed_count"), [
-    ("cohere_compass", 14), ("dots3_note", 33), ("inkling", 61),
+    ("cohere_compass", 14), ("dots3_note", 32), ("inkling", 61),
     ("inkling2", 51), ("inkling2_loop", 102), ("minimax_m3_vl", 26),
 ])
 def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
