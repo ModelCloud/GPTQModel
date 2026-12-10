@@ -87,7 +87,13 @@ flowchart LR
 
 Each draft reads the request's paged prefix cache and supplies temporary KV for its current block. Only finalized tokens extend the cache. Continuous dispatch reuses prompt KV when the ordered batch of complete prompts and the attention mode match. The generation budget can change between runs. Partial prompt or batch matches run a full prefill, since bidirectional context depends on every prompt token and different prefill shapes can alter reduced-precision results. Each request receives its own writable tail page. Set `max_prefix_pages=0` to disable cross-request reuse.
 
-The optional self-speculation adapter and the Pixtral vision-language checkpoint remain outside this text route.
+The optional self-speculation adapter remains outside this route.
+
+### Nemotron-Labs Diffusion VLM
+
+The standalone `nemotron_labs_diffusion_vlm` route converts the released 8B decoder to weight-only INT4 AWQ GEMM or GPTQ v2 and keeps the Pixtral vision tower and projector in floating point. Pass normalized `pixel_values`, integer `image_sizes` in height-width order, and token IDs with the expanded image placeholders (ID 19). The number of placeholder tokens per image is the product of its height and width in merged 28-pixel patches. The runtime consumes prepared tensors. The publisher documents image resizing, pixel normalization and prompt construction. [Pinned VLM release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-VLM-8B/tree/adca93d16471c1e07d594ae444d23e1876f6b365)
+
+Use `model.generate(ids, max_new_tokens=32, steps=32, block_length=8, shift_logits=False, pixel_values=pixels, image_sizes=sizes)` for direct diffusion generation. Continuous dispatch accepts `pixel_values` and `image_sizes` as tensors in each request's `processor_inputs`. The vision tower runs once during prefill. Drafts and finalized blocks read that request's own paged KV. Text-only requests on the same checkpoint can reuse exact text prefills.
 
 ## Dream v0
 

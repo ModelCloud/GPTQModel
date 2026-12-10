@@ -104,7 +104,7 @@ def _rope_config(config):
         "hunyuan_v1_dense", "hunyuan_v1_moe", "brumby",
     ) and kind in ("linear", "dynamic")
     longrope = kind == "longrope" and config["model_type"] == "llama"
-    ministral = config["model_type"] in ("ministral3", "nemotron_labs_diffusion")
+    ministral = config["model_type"] in ("ministral3", "nemotron_labs_diffusion", "nemotron_labs_diffusion_vlm")
     if kind not in ("default", "llama3") and not (scaled_rotary or linear or longrope) and not (
         kind == "yarn" and (mla or ministral or config["model_type"] in (
             "dream", "qwen2", "qwen3", "qwen3_moe", "mellum", "olmo3", "exaone", "exaone4", "solar_open",
@@ -251,6 +251,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "diffllama": "DiffLlama",
         "nemotron_h": "NemotronH",
         "nemotron_labs_diffusion": "NemotronLabsDiffusion",
+        "nemotron_labs_diffusion_vlm": "NemotronLabsDiffusionVLM",
         "nemotron_h_puzzle": "NemotronHPuzzle",
         "falcon_h1": "FalconH1",
         "flex_olmo": "FlexOlmo",
@@ -322,13 +323,16 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     uses_qwen_windows = family in ("brumby", "mimo", "qwen2", "qwen2_moe", "qwen3")
     if not isinstance(config, dict) or config.get("model_type") != family:
         raise ValueError(f"Standalone{title} requires model_type='{family}'")
-    architecture = {"dream": "DreamModel", "nemotron_labs_diffusion": "NemotronLabsDiffusionModel"}.get(
-        family, title + "ForCausalLM",
-    )
+    architecture = {
+        "dream": "DreamModel",
+        "nemotron_labs_diffusion": "NemotronLabsDiffusionModel",
+        "nemotron_labs_diffusion_vlm": "NemotronLabsDiffusionVLMModel",
+    }.get(family, title + "ForCausalLM")
     if config.get("architectures") and config["architectures"] != [architecture]:
         raise ValueError(f"Standalone{title} requires a {architecture} checkpoint")
     if family not in (
-        "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "nemotron_labs_diffusion", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
+        "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "nemotron_labs_diffusion", "nemotron_labs_diffusion_vlm",
+        "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
         "recurrent_gemma", "ergo", "spark2_5", "inkling_text",
     ) and config.get("hidden_act", "silu") != "silu":

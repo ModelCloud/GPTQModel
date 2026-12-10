@@ -16,6 +16,9 @@ from .jev_metadata import BACKBONES, published_decision_config
 
 
 _FAMILIES = {key.casefold(): (key, source) for source, keys in CONFIG_FAMILIES.items() for key in keys}
+# The VLM variant uses the Nemotron-Labs decoder configuration and retains its
+# nested Pixtral settings at the standalone boundary.
+_FAMILIES["nemotron_labs_diffusion_vlm"] = ("nemotron_labs_diffusion_vlm", _FAMILIES["nemotron_labs_diffusion"][1])
 
 
 @dataclass(frozen=True)
