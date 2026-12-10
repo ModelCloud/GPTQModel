@@ -76,14 +76,14 @@ def rotary_cos_sin(position_ids, inv_freq, dtype, scaling=1.0, *, interleaved=Fa
     return cos.to(dtype), sin.to(dtype)
 
 
-def longrope_tables(position_ids, last_position, width, theta, factors, original, scale, dtype):
+def longrope_tables(position_ids, last_position, width, config, dtype):
     """Apply the short or long wavelength factors for each request."""
     device = position_ids.device
-    short, long = torch.tensor(factors, device=device, dtype=torch.float32)
-    wavelength = torch.where(last_position >= original, long, short).unsqueeze(-2)
+    short, long = torch.tensor(config.factors, device=device, dtype=torch.float32)
+    wavelength = torch.where(last_position >= config.original_length, long, short).unsqueeze(-2)
     powers = torch.arange(0, width, 2, device=device, dtype=torch.float32) / width
-    inverse = (wavelength * theta ** powers).reciprocal()
-    cos, sin = rotary_cos_sin(position_ids, inverse, dtype, scale)
+    inverse = (wavelength * config.theta ** powers).reciprocal()
+    cos, sin = rotary_cos_sin(position_ids, inverse, dtype, config.scale)
     return cos.unsqueeze(1), sin.unsqueeze(1)
 
 

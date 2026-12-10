@@ -302,3 +302,23 @@ def test_nested_head_schemas_preserve_effective_and_configured_counts():
                                           "configured_key_value_heads": 8, "key_value_heads": 1}
     assert normalized["vision_config"] == {"attention_heads": 4}
     assert checkpoint_dimensions(normalized) == source
+
+
+def test_llama_and_phi3_longrope_tables_cross_context_per_request():
+    from gptqmodel_torch.model_config import _rope_config
+    from gptqmodel_torch.nn import longrope_tables
+    from gptqmodel_torch.phi_config import phi3_config
+
+    options = {
+        "hidden_size": 4, "attention_heads": 1, "max_position_embeddings": 16,
+        "rope_parameters": {"rope_type": "longrope", "original_max_position_embeddings": 8,
+                            "short_factor": [1, 1], "long_factor": [2, 4], "attention_factor": 1.25},
+    }
+    llama = _rope_config({"model_type": "llama", **options})["longrope"]
+    _, phi, width = phi3_config({"model_type": "phi3", **options})
+    assert llama == phi
+    ids = torch.tensor([[7], [8]])
+    cos, sin = longrope_tables(ids, ids, width, llama, torch.float32)
+    phases = torch.tensor([[7., 0.07], [4., 0.02]]).repeat(1, 2)[:, None, None, :]
+    torch.testing.assert_close(cos, phases.cos() * 1.25)
+    torch.testing.assert_close(sin, phases.sin() * 1.25)

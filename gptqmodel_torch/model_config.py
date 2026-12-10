@@ -4,6 +4,7 @@
 
 
 import math
+from dataclasses import dataclass
 
 from .dimensions import embedding_rows, model_dimensions
 
@@ -75,6 +76,19 @@ def _positive_float(value, name):
     if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be a positive finite number")
     return float(value)
+
+
+@dataclass(frozen=True)
+class LongRoPEConfig:
+    theta: float
+    original_length: int
+    scale: float
+    factors: tuple[tuple[float, ...], tuple[float, ...]]
+
+    @classmethod
+    def from_parameters(cls, parameters, width, theta, original_length, scale):
+        factors = tuple(frequency_factors(parameters, name, width) for name in ("short_factor", "long_factor"))
+        return cls(theta, original_length, _positive_float(scale, "attention_factor"), factors)
 
 
 def frequency_factors(params, name, head_dim):
@@ -169,8 +183,7 @@ def _rope_config(config):
         if scale is None:
             scale = math.sqrt(1 + math.log(max(1, factor)) / math.log(original))
         width = attention_head_dim(config.get("head_dim"), config["hidden_size"], config["attention_heads"])
-        rope.update(original=original, attention_factor=_positive_float(scale, "attention_factor"),
-                    factors=tuple(frequency_factors(scaling, name, width) for name in ("short_factor", "long_factor")))
+        rope["longrope"] = LongRoPEConfig.from_parameters(scaling, width, rope["theta"], original, scale)
     if kind == "yarn":
         maximum = config.get("max_position_embeddings", 32768)
         original = _positive_int(

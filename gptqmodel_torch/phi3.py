@@ -51,8 +51,7 @@ class StandalonePhi3(_StandaloneDecoder):
         if not self.dispatch_full_prefill:
             return _rotary(position_ids, self.rotary_width, self.rope, dtype)
         return longrope_tables(position_ids, self.last_rotary_position(position_ids, cache), self.rotary_width,
-                               self.rope["theta"], self.longrope.factors, self.longrope.original_length,
-                               self.longrope.scale, dtype)
+                               self.longrope, dtype)
 
     def last_rotary_position(self, position_ids, cache):
         if getattr(cache, "is_paged_dispatch_cache", False):
