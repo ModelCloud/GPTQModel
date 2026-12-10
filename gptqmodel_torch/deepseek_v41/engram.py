@@ -38,16 +38,17 @@ def _compressed_vocabulary(tokenizer):
 
 
 def engram_layers(config):
-    ids = tuple(config.engram_layer_ids)
-    rows = tuple(config.engram_num_embeddings)
+    engram = config.engram
+    ids = tuple(engram.layer_ids)
+    rows = tuple(engram.table_rows)
     if len(ids) != len(rows) or len(set(ids)) != len(ids) or any(
         not 0 <= layer < config.layers_hidden or size <= 0 for layer, size in zip(ids, rows)
     ):
         raise ValueError("Invalid DeepSeek V4.1 Engram layer or table sizes")
     if ids and (
-        config.engram_max_ngram_size < 2 or config.engram_vocab_size < 2
-        or config.engram_n_heads < 1 or config.engram_head_dim <= 0 or config.engram_head_dim % 32
-        or config.engram_compressed_vocab_size < 1
+        engram.max_ngram_size < 2 or engram.vocab < 2
+        or engram.heads < 1 or engram.head_dim <= 0 or engram.head_dim % 32
+        or engram.compressed_vocab < 1
     ):
         raise ValueError("Invalid DeepSeek V4.1 Engram geometry")
     return dict(zip(ids, rows))
@@ -58,22 +59,23 @@ class V41EngramHash(nn.Module):
 
     def __init__(self, config, tokenizer):
         super().__init__()
-        ids, rows = tuple(config.engram_layer_ids), tuple(config.engram_num_embeddings)
+        engram = config.engram
+        ids, rows = tuple(engram.layer_ids), tuple(engram.table_rows)
         token_map, count = _compressed_vocabulary(tokenizer)
-        if count != config.engram_compressed_vocab_size:
-            raise ValueError(f"DeepSeek V4.1 Engram expected {config.engram_compressed_vocab_size} compressed tokens, got {count}")
-        if not 0 <= config.engram_pad_token_id < len(token_map):
+        if count != engram.compressed_vocab:
+            raise ValueError(f"DeepSeek V4.1 Engram expected {engram.compressed_vocab} compressed tokens, got {count}")
+        if not 0 <= engram.pad_token_id < len(token_map):
             raise ValueError("DeepSeek V4.1 Engram padding token is outside the tokenizer vocabulary")
-        self.history_size = config.engram_max_ngram_size - 1
-        self.pad_id = token_map[config.engram_pad_token_id]
+        self.history_size = engram.max_ngram_size - 1
+        self.pad_id = token_map[engram.pad_token_id]
         self.layer_indices = {index: slot for slot, index in enumerate(ids)}
         # Every head starts at the same lower bound. Consuming primes in
         # checkpoint order makes the next free prime monotonically increase.
-        prime = config.engram_vocab_size - 1
+        prime = engram.vocab - 1
         moduli = []
         for size in rows:
             buckets = []
-            for _ in range(self.history_size * config.engram_n_heads):
+            for _ in range(self.history_size * engram.heads):
                 prime = int(nextprime(prime))
                 buckets.append(prime)
             if sum(buckets) != size:
@@ -88,7 +90,7 @@ class V41EngramHash(nn.Module):
         self.register_buffer("token_map", torch.tensor(token_map, dtype=torch.int64), persistent=False)
         self.register_buffer("multipliers", torch.tensor(multipliers, dtype=torch.int64), persistent=False)
         self.register_buffer("offsets", moduli.cumsum(-1) - moduli, persistent=False)
-        self.register_buffer("moduli", moduli.unflatten(-1, (self.history_size, config.engram_n_heads)), persistent=False)
+        self.register_buffer("moduli", moduli.unflatten(-1, (self.history_size, engram.heads)), persistent=False)
 
     def prepare(self, input_ids, tail, image_mask):
         tokens = self.token_map.index_select(0, input_ids.reshape(-1)).view_as(input_ids)
@@ -153,12 +155,13 @@ class V41Engram(nn.Module):
         super().__init__()
         width, streams = config.hidden_size, config.hc_mult
         self.eps = config.rms_norm_eps
-        self.embed = V41EngramEmbedding(rows, config.engram_head_dim)
-        columns = (config.engram_max_ngram_size - 1) * config.engram_n_heads
-        self.wkv = V41PackedLinear(columns * config.engram_head_dim, (streams + 1) * width)
+        engram = config.engram
+        self.embed = V41EngramEmbedding(rows, engram.head_dim)
+        columns = (engram.max_ngram_size - 1) * engram.heads
+        self.wkv = V41PackedLinear(columns * engram.head_dim, (streams + 1) * width)
         self.q_weight = nn.Parameter(torch.empty(streams, width, dtype=dtype))
         self.k_weight = nn.Parameter(torch.empty(streams, width, dtype=dtype))
-        self.chunk_size = max(1, (1 << 22) // max(columns * config.engram_head_dim, (streams + 1) * width))
+        self.chunk_size = max(1, (1 << 22) // max(columns * engram.head_dim, (streams + 1) * width))
 
     def forward(self, hidden, ids, image_mask):
         tokens = hidden.flatten(0, 1)

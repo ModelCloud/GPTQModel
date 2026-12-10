@@ -962,3 +962,32 @@ def test_v41_absent_checkpoint_metadata_round_trip(tmp_path, metadata):
     restored = DeepSeekV41FlashConfig.from_pretrained(tmp_path)
     assert restored.checkpoint_quantization == {}
     assert restored.gptqmodel_v41_projections == {}
+
+
+def test_engram_config_group_preserves_checkpoint_schema(tmp_path):
+    from gptqmodel.models.ports.deepseek_v41_flash.configuration import DeepSeekV41TextConfig
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    feature = DeepSeekV41TextConfig.EngramConfig(
+        layer_ids=[0, 1], table_rows=[48, 102], max_ngram_size=3, vocab=7,
+        heads=2, head_dim=32, pad_token_id=2, compressed_vocab=32,
+    )
+    assert DeepSeekV41TextConfig().to_dict()["engram_layer_ids"] == []
+    assert DeepSeekV41TextConfig(engram_layer_ids=(2,)).to_dict()["engram_layer_ids"] == [2]
+    legacy = feature.to_checkpoint()
+    grouped = DeepSeekV41TextConfig(engram=feature)
+    assert grouped.engram == DeepSeekV41TextConfig(**legacy).engram == feature
+    assert legacy.keys().isdisjoint(vars(grouped))
+    grouped.save_pretrained(tmp_path)
+    saved = json.loads((tmp_path / "config.json").read_text())
+    assert "engram" not in saved
+    assert {key: saved[key] for key in legacy} == legacy
+    assert DeepSeekV41TextConfig.from_pretrained(tmp_path).engram == feature
+
+    with pytest.raises(ValueError, match="engram_n_heads"):
+        DeepSeekV41TextConfig(engram={"heads": 2}, engram_n_heads=1)
+    for text in ({}, {"engram_n_heads": 2}, {"engram": {"heads": 2}}):
+        source = {"model_type": "deepseek_v41", "text_config": text}
+        normalized = model_dimensions(source)
+        assert normalized["text_config"]["engram"].heads == (2 if text else 0)
+        assert checkpoint_dimensions(normalized, source=source)["text_config"] == ({"engram_n_heads": 2} if text else {})

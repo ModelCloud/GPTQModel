@@ -151,7 +151,8 @@ class GroupedConfigMixin:
         for name in self.config_groups:
             if name in data:
                 data.update({
-                    wire: value for wire, value in data.pop(name).to_checkpoint().items()
+                    wire: list(value) if isinstance(value, tuple) else value
+                    for wire, value in data.pop(name).to_checkpoint().items()
                     if wire not in omitted or value != omitted[wire]
                 })
         return data
