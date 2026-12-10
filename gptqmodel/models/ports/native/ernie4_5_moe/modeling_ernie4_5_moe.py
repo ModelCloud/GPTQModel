@@ -23,6 +23,7 @@ from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balanci
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
+from ..dense_mlp import ActivatedGatedMLP
 from ..ernie4_5.modeling_ernie4_5 import Ernie4_5Attention
 from ..expert_forward import GatedExpertsForward
 from .configuration_ernie4_5_moe import Ernie4_5_MoeConfig
@@ -58,19 +59,11 @@ class Ernie4_5_MoeAttention(Ernie4_5Attention):
         return config.hidden_size // config.num_attention_heads
 
 
-class Ernie4_5_MoeMLP(nn.Module):
+class Ernie4_5_MoeMLP(ActivatedGatedMLP):
     def __init__(self, config, intermediate_size=None):
-        super().__init__()
+        width = config.intermediate_size if intermediate_size is None else intermediate_size
+        super().__init__(config.hidden_size, width, config.hidden_act, bias=config.use_bias)
         self.config = config
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = config.intermediate_size if intermediate_size is None else intermediate_size
-        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.use_bias)
-        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=config.use_bias)
-        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=config.use_bias)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
 class Ernie4_5_MoeRMSNorm(LlamaRMSNorm):
