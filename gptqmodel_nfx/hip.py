@@ -20,18 +20,15 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
-import threading
 from pathlib import Path
 
 import torch
 
-from ._ext import hip_source_root
+from ._ext import _ExtensionLoader, hip_source_root
 from .device import NfxDeviceLinear
 
 
-_lock = threading.Lock()
-_module = None
-_error: str | None = None
+_loader = _ExtensionLoader()
 
 # RDNA4 has native fp64 at 1:16 rate; measured on the R9700 it is ~3x faster
 # than the fp32-limb double-double path for every shape we benchmarked, so
@@ -82,28 +79,16 @@ def available() -> bool:
 
 
 def last_error() -> str | None:
-    return _error
+    return _loader.error
+
+
+def _build_module():
+    return build_variant("gptqmodel_nfx_hip", _WAVE)
 
 
 def load():
-    """Build (once per process) and return the compiled HIP extension module."""
-
-    global _module, _error
-    if _module is not None:
-        return _module
-    with _lock:
-        if _module is not None:
-            return _module
-        reason = _toolchain_reason()
-        if reason is not None:
-            _error = reason
-            raise RuntimeError(f"gptqmodel_nfx.hip: HIP kernels unavailable: {reason}")
-        try:
-            _module = build_variant("gptqmodel_nfx_hip", _WAVE)
-        except Exception as exc:  # noqa: BLE001 - surface the compiler message
-            _error = str(exc)
-            raise
-        return _module
+    """Build once and return the compiled extension module."""
+    return _loader.load(_toolchain_reason, _build_module, "gptqmodel_nfx.hip: HIP kernels unavailable")
 
 
 def build_variant(name: str, wave: int):

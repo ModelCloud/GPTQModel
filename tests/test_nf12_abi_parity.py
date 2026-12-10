@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-import gptqmodel_nfx.nf12
+from gptqmodel_nfx import nf12
 from gptqmodel_nfx.nf12 import abi
 
 
@@ -43,7 +43,7 @@ def test_vendored_header_matches_upstream_abi():
 
 
 def test_python_surface_matches_upstream():
-    abi.verify_python_surface(gptqmodel_nfx.nf12)
+    abi.verify_python_surface(nf12)
 
 
 def test_vendored_copy_adds_only_documented_extensions():
@@ -59,7 +59,7 @@ def test_pin_names_a_full_upstream_commit():
 
 def test_package_version_tracks_the_pinned_header():
     major, minor = abi.UPSTREAM_VERSION
-    assert gptqmodel_nfx.nf12.__version__.split(".")[:2] == [str(major), str(minor)]
+    assert nf12.__version__.split(".")[:2] == [str(major), str(minor)]
 
 
 def test_regenerator_reproduces_the_pin(tmp_path):

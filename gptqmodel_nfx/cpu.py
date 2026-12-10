@@ -15,18 +15,16 @@ from __future__ import annotations
 
 import os
 import shutil
-import threading
 from pathlib import Path
 
 import torch
 
+from ._ext import _ExtensionLoader
 from .device import NativeLinear, pack_native_weight
 
 
 _DEFAULT_MTILE = 16
-_lock = threading.Lock()
-_module = None
-_error: str | None = None
+_loader = _ExtensionLoader()
 
 
 def source_root() -> Path:
@@ -58,7 +56,7 @@ def available() -> bool:
 
 
 def last_error() -> str | None:
-    return _error
+    return _loader.error
 
 
 def _build(name: str, openmp: bool):
@@ -80,29 +78,17 @@ def _build(name: str, openmp: bool):
     )
 
 
-def load():
-    """Build (once per process) and return the compiled extension module."""
+def _build_module():
+    try:
+        return _build("gptqmodel_nfx_cpu", openmp=True)
+    except Exception:
+        # A toolchain without libgomp still gets the serial path.
+        return _build("gptqmodel_nfx_cpu_noomp", openmp=False)
 
-    global _module, _error
-    if _module is not None:
-        return _module
-    with _lock:
-        if _module is not None:
-            return _module
-        reason = _toolchain_reason()
-        if reason is not None:
-            _error = reason
-            raise RuntimeError(f"gptqmodel_nfx: CPU kernels unavailable: {reason}")
-        try:
-            _module = _build("gptqmodel_nfx_cpu", openmp=True)
-        except Exception:
-            # A toolchain without libgomp still gets the serial path.
-            try:
-                _module = _build("gptqmodel_nfx_cpu_noomp", openmp=False)
-            except Exception as exc:  # noqa: BLE001 - surface the compiler message
-                _error = str(exc)
-                raise
-        return _module
+
+def load():
+    """Build once and return the compiled extension module."""
+    return _loader.load(_toolchain_reason, _build_module, "gptqmodel_nfx: CPU kernels unavailable")
 
 
 class NfxCpuLinear(NativeLinear):

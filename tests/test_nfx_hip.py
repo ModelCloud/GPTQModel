@@ -253,8 +253,8 @@ def test_hip_facade():
 
 def test_load_raises_clear_error_without_hip(monkeypatch):
     # Simulate a CUDA-only build: the loader must refuse with a clear message.
-    monkeypatch.setattr(nfx_hip, "_module", None)
-    monkeypatch.setattr(nfx_hip, "_error", None)
+    monkeypatch.setattr(nfx_hip._loader, "module", None)
+    monkeypatch.setattr(nfx_hip._loader, "error", None)
     monkeypatch.setattr(torch.version, "hip", None)
     with pytest.raises(RuntimeError, match="torch.version.hip is None"):
         nfx_hip.load()

@@ -33,9 +33,23 @@ def test_hipify_isolated_from_installed_sources(backend, filename, monkeypatch, 
     stages = []
     for version in ("old", "new"):
         header.write_text(version)
-        monkeypatch.setattr(backend, "_module", None)
+        monkeypatch.setattr(backend._loader, "module", None)
         stage = backend.load()
         assert (stage / filename).read_bytes() == (installed / filename).read_bytes()
         stages.append(stage)
     assert [stage.joinpath(header.name).read_text() for stage in stages] == ["old", "new"]
     assert sorted(path.name for path in installed.iterdir()) == sorted([filename, header.name])
+
+
+def test_loader_preserves_compiler_diagnostic_until_retry_succeeds():
+    loader = _ext._ExtensionLoader()
+
+    def fail():
+        raise RuntimeError("compiler failed")
+
+    with pytest.raises(RuntimeError, match="compiler failed"):
+        loader.load(lambda: None, fail, "unavailable")
+    assert loader.error == "compiler failed"
+    module = loader.load(lambda: None, object, "unavailable")
+    assert loader.error is None
+    assert loader.load(lambda: None, fail, "unavailable") is module

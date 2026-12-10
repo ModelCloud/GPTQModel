@@ -20,9 +20,34 @@ import threading
 from pathlib import Path
 
 
-_lock = threading.Lock()
-_module = None
-_error: str | None = None
+class _ExtensionLoader:
+    """Cache successful builds and retain diagnostics until a retry succeeds."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.module = None
+        self.error: str | None = None
+
+    def load(self, check, build, unavailable):
+        if self.module is not None:
+            return self.module
+        with self.lock:
+            if self.module is None:
+                reason = check()
+                if reason is not None:
+                    self.error = reason
+                    raise RuntimeError(f"{unavailable}: {reason}")
+                try:
+                    module = build()
+                except Exception as exc:
+                    self.error = str(exc)
+                    raise
+                self.error = None
+                self.module = module
+            return self.module
+
+
+_loader = _ExtensionLoader()
 
 
 def source_root() -> Path:
@@ -63,7 +88,7 @@ def available() -> bool:
 
 
 def last_error() -> str | None:
-    return _error
+    return _loader.error
 
 
 def hip_source_root(name: str, source: Path) -> Path:
@@ -87,36 +112,24 @@ def hip_source_root(name: str, source: Path) -> Path:
     return stage
 
 
+def _build_module():
+    from torch.utils.cpp_extension import load as build
+
+    root = source_root()
+    if is_rocm():
+        root = hip_source_root("gptqmodel_nfx_device", root / "nfx_device.cu")
+    return build(
+        name="gptqmodel_nfx_device",
+        sources=[str(root / "nfx_device.cu")],
+        extra_include_paths=[str(root)],
+        extra_cuda_cflags=["-O3"],
+        verbose=False,
+    )
+
+
 def load():
-    """Build (once per process) and return the compiled extension module."""
-
-    global _module, _error
-    if _module is not None:
-        return _module
-    with _lock:
-        if _module is not None:
-            return _module
-        reason = _toolchain_reason()
-        if reason is not None:
-            _error = reason
-            raise RuntimeError(f"gptqmodel_nfx: device kernels unavailable: {reason}")
-        from torch.utils.cpp_extension import load as _load
-
-        root = source_root()
-        try:
-            if is_rocm():
-                root = hip_source_root("gptqmodel_nfx_device", root / "nfx_device.cu")
-            _module = _load(
-                name="gptqmodel_nfx_device",
-                sources=[str(root / "nfx_device.cu")],
-                extra_include_paths=[str(root)],
-                extra_cuda_cflags=["-O3"],
-                verbose=False,
-            )
-        except Exception as exc:  # noqa: BLE001 - surface the compiler message
-            _error = str(exc)
-            raise
-        return _module
+    """Build once and return the compiled extension module."""
+    return _loader.load(_toolchain_reason, _build_module, "gptqmodel_nfx: device kernels unavailable")
 
 
 def is_rocm() -> bool:

@@ -294,9 +294,9 @@ def _nf12_native_ready() -> bool:
     if not torch.cuda.is_available() or torch.version.hip is not None:
         return False
     try:
-        import gptqmodel_nfx.nf12
+        from gptqmodel_nfx import nf12
 
-        return bool(gptqmodel_nfx.nf12.available())
+        return bool(nf12.available())
     except Exception:  # noqa: BLE001 - an unloadable optional accelerator is a skip
         return False
 
@@ -316,7 +316,7 @@ def test_native_ready_guard_rejects_hip_and_a_missing_build(monkeypatch):
 @pytest.mark.skipif(not _nf12_native_ready(), reason="needs the native NVIDIA-CUDA NF12 kernels")
 @pytest.mark.parametrize("m", [1, 6, 7, 12, 13, 18, 24])
 def test_cuda_rows_kernel_matches_b1_launches_bitwise(m):
-    import gptqmodel_nfx.nf12 as nf12
+    from gptqmodel_nfx import nf12
 
     dense = _synthetic_gate().cuda()
     weight = nf12.encode(dense)
