@@ -23,7 +23,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
-from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.nn import inverse_rms
 
 from ...dispatch import is_dispatch_cache
 from .configuration_xverse import XverseConfig
@@ -37,7 +37,7 @@ class XverseRMSNorm(nn.Module):
         self.moe = bool(config.num_experts)
 
     def forward(self, x):
-        normalized = rms_norm(x.float(), self.variance_epsilon)
+        normalized = x.float() * inverse_rms(x.float(), self.variance_epsilon)
         if self.moe:
             return self.weight * normalized.to(x.dtype)
         return (self.weight * normalized).to(x.dtype)
