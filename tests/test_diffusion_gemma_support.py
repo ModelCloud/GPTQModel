@@ -111,6 +111,26 @@ def test_diffusion_gemma_self_conditioning_width_preserves_release_and_legacy_la
         assert DiffusionGemmaSelfConditioning(loaded).down_proj.weight.shape == (16, width)
 
 
+def test_self_conditioning_width_is_normalized_before_model_construction(tmp_path):
+    from safetensors.torch import save_file
+
+    from gptqmodel.models.ports.native.diffusion_gemma.configuration_diffusion_gemma import (
+        DiffusionGemmaConfig as NativeConfig,
+    )
+
+    config = _tiny_config()
+    assert NativeConfig.from_dict(config.to_dict()).self_conditioning_intermediate_size == 24
+
+    config.save_pretrained(tmp_path)
+    save_file({"model.decoder.self_conditioning.gate_proj.weight": torch.zeros(3)}, tmp_path / "model.safetensors")
+    with pytest.raises(ValueError, match="gate matrix"):
+        NativeConfig.from_pretrained(tmp_path)
+    loaded = NativeConfig.from_pretrained(tmp_path, self_conditioning_intermediate_size=12)
+    assert loaded.self_conditioning_intermediate_size == 12
+    loaded.save_pretrained(tmp_path)
+    assert NativeConfig.from_pretrained(tmp_path).self_conditioning_intermediate_size == 12
+
+
 def test_diffusion_gemma_module_tree_covers_dense_and_packed_experts():
     config = _tiny_config()
     layer_modules = DiffusionGemmaQModel.simple_layer_modules(
