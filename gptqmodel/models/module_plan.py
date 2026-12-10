@@ -40,6 +40,16 @@ PROJECTION_ROLE_FLAGS = {
 }
 
 PROJECTION_ROLE_NAMES = {
+    # Canonical runtime names (see MODELING_VOCABULARY.md).
+    "q": ("q",),
+    "k": ("k",),
+    "v": ("v",),
+    "out": ("o",),
+    "gate": ("gate",),
+    "up": ("up",),
+    "down": ("down",),
+    # Checkpoint spellings that still appear in module trees whose runtime
+    # modules keep a released name.
     "q_proj": ("q",),
     "k_proj": ("k",),
     "v_proj": ("v",),
