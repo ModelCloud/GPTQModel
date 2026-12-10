@@ -18,6 +18,8 @@ from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.utils import auto_docstring
 
+from ..configuration_vision_geometry import AxialVisionConfig
+
 
 @auto_docstring(checkpoint="zai-org/GLM-5.3-Flash")
 @strict
@@ -224,7 +226,7 @@ class Glm5NextTextConfig(PreTrainedConfig):
 
 @auto_docstring(checkpoint="zai-org/GLM-5.3-Flash")
 @strict
-class Glm5NextVisionConfig(PreTrainedConfig):
+class Glm5NextVisionConfig(AxialVisionConfig, PreTrainedConfig):
     r"""
     out_hidden_size (`int`, *optional*, defaults to 1536):
         The output hidden size of the vision model.

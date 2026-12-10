@@ -13,6 +13,7 @@ from transformers.vision_utils import get_vision_attention_seqlens, get_vision_p
 
 from gptqmodel_torch.activations import ACT2FN
 
+from .configuration_vision_geometry import axial_rope_parameters
 from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, Qwen2RMSNorm, eager_attention_forward, rotate_half
 
 
@@ -36,12 +37,7 @@ class AxialRotaryEmbedding(nn.Module):
         self.register_buffer("inv_freq", inverse, persistent=False)
         self.register_buffer("original_inv_freq", inverse.clone(), persistent=False)
 
-    @staticmethod
-    def compute_axial_rope_parameters(config, **kwargs):
-        hidden = getattr(config, "embed_dim", config.hidden_size)
-        width = hidden // config.num_heads // 2
-        exponents = torch.arange(0, width, 2, dtype=torch.float32) / width
-        return 1 / config.rope_parameters["rope_theta"] ** exponents, 1.0
+    compute_axial_rope_parameters = staticmethod(axial_rope_parameters)
 
     def forward(self, x, position_ids):
         phase = (position_ids.float().unsqueeze(-1) * self.inv_freq.float()).flatten(1)

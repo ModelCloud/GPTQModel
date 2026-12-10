@@ -13,8 +13,3 @@ class Qwen2_5OmniPreTrainedModel(Qwen2PreTrainedModel):
 
 class Qwen2_5OmniPreTrainedModelForConditionalGeneration(OmniRotaryPositions, Qwen2_5OmniPreTrainedModel):
     newer = False
-
-    def __init__(self, config):
-        super().__init__(config)
-        vision = getattr(config, "vision_config", config)
-        self.spatial_merge_size = getattr(vision, "spatial_merge_size", 2)

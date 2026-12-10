@@ -22,13 +22,13 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import InferredHeadDim
 
 
 @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
 @strict
-class Qwen2VLVisionConfig(PreTrainedConfig):
-    tokens_per_second = None
+class Qwen2VLVisionConfig(AxialVisionConfig, PreTrainedConfig):
     model_type = "qwen2_vl_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"

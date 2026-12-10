@@ -56,12 +56,26 @@ def expanded_eager_attention(module, query, key, value, attention_mask, scaling,
     return eager_attention(module, query, key, value, attention_mask, scaling, dropout)
 
 
+def sliced_mask_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    if attention_mask is not None:
+        attention_mask = attention_mask[:, :, :, :key.size(-2)]
+    return expanded_eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+
+
 def eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     scores = (query @ key.transpose(-2, -1)) * scaling
     if attention_mask is not None:
         scores = scores + attention_mask
     weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
     weights = F.dropout(weights, dropout, training=module.training)
+    return (weights @ value).transpose(1, 2).contiguous(), weights
+
+
+def encoder_eager_attention(module, query, key, value, attention_mask=None, scaling=None, dropout=0.0, **kwargs):
+    scores = (query @ key.transpose(-1, -2)) * scaling
+    if attention_mask is not None:
+        scores = scores + attention_mask
+    weights = F.dropout(scores.softmax(-1), dropout, module.training)
     return (weights @ value).transpose(1, 2).contiguous(), weights
 
 
@@ -155,6 +169,10 @@ def eager_gqa(
         share = (evidence - sinks.view(1, -1, 1, 1)).sigmoid().to(result.dtype)
         result = torch.where(evidence.isneginf(), 0, result * share)
     return result.transpose(1, 2).contiguous(), weights
+
+
+def eager_gqa_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
 _ATTENTION_SCORE_ELEMENTS = 4 * 1024**2

@@ -38,7 +38,8 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
-from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
+from gptqmodel_torch.nn import apply_midpoint_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
 from ..native.decoder_rotary import BatchedRotaryForward
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
@@ -60,15 +61,6 @@ def mimo_mask_config(config):
         config = copy(config)
         config._attn_implementation = "eager"
     return config
-
-
-def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
-    """Applies rotary position embedding to query and key tensors."""
-    cos = cos.unsqueeze(unsqueeze_dim)
-    sin = sin.unsqueeze(unsqueeze_dim)
-    q_embed = (q * cos) + (rotate_half(q) * sin)
-    k_embed = (k * cos) + (rotate_half(k) * sin)
-    return q_embed, k_embed
 
 
 def eager_attention_forward(

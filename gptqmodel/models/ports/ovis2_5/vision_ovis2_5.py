@@ -18,7 +18,8 @@ from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
+from gptqmodel_torch.nn import apply_vision_midpoint_rotary as apply_rotary_pos_emb_vision
+from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 from gptqmodel_torch.visual_tokens import OVIS2_INDICATOR_IDS as INDICATOR_IDS
 from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID  # noqa: F401
 
@@ -125,20 +126,6 @@ class Siglip2VisionEmbeddings(nn.Module):
             patch_embeds = patch_embeds + pos_embed_new
 
         return patch_embeds
-
-
-def apply_rotary_pos_emb_vision(
-    q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor]:
-    orig_q_dtype = q.dtype
-    orig_k_dtype = k.dtype
-    q, k = q.float(), k.float()
-    cos, sin = cos.unsqueeze(-2).float(), sin.unsqueeze(-2).float()
-    q_embed = (q * cos) + (rotate_half(q) * sin)
-    k_embed = (k * cos) + (rotate_half(k) * sin)
-    q_embed = q_embed.to(orig_q_dtype)
-    k_embed = k_embed.to(orig_k_dtype)
-    return q_embed, k_embed
 
 
 class Siglip2Attention(nn.Module):

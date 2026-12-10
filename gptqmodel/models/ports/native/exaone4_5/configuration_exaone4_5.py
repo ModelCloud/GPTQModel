@@ -22,11 +22,12 @@ from ..auto import (
     AutoConfig,
     SubConfigSpec,  # package-local registry
 )
+from ..configuration_vision_geometry import AxialVisionConfig
 
 
 @auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.5-33B")
 @strict
-class Exaone4_5_VisionConfig(PreTrainedConfig):
+class Exaone4_5_VisionConfig(AxialVisionConfig, PreTrainedConfig):
     r"""
     window_size (`int`, *optional*, defaults to 11):
         Size of windows.
@@ -36,7 +37,6 @@ class Exaone4_5_VisionConfig(PreTrainedConfig):
         Indices of layers with full attention
     """
 
-    tokens_per_second = None
     model_type = "exaone4_5_vision"
     base_config_key = "vision_config"
     default_rope_type = "axial"

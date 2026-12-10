@@ -5,8 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.nn import positions_from_nonpadding_ids
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
@@ -26,6 +24,10 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import encoder_eager_attention as eager_attention_forward
+from gptqmodel_torch.nn import positions_from_nonpadding_ids
 
 from ..auto import NativePreTrainedModel
 from .configuration_roberta import RobertaConfig
@@ -57,14 +59,6 @@ class RobertaEmbeddings(nn.Module):
             token_type_ids = torch.zeros_like(position_ids)
         hidden = inputs_embeds + self.token_type_embeddings(token_type_ids)
         return self.dropout(self.LayerNorm(hidden + self.position_embeddings(position_ids)))
-
-
-def eager_attention_forward(module, query, key, value, attention_mask=None, scaling=None, dropout=0.0, **kwargs):
-    scores = (query @ key.transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = F.dropout(scores.softmax(-1), dropout, module.training)
-    return (weights @ value).transpose(1, 2).contiguous(), weights
 
 
 class _ProjectedAttention(nn.Module):
