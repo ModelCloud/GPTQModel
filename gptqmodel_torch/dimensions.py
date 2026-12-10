@@ -135,7 +135,9 @@ def _model_counts(result, family, section, parent, source, checkpoint):
 def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, section_name=None, parent=None):
     result = config.copy()
     family = family or config.get("model_type")
-    if "latent_projection" in result and family in LATENT_PROJECTION_FAMILIES:
+    if "latent_projection" in result and (
+        family in LATENT_PROJECTION_FAMILIES or isinstance(result["latent_projection"], LatentProjectionConfig)
+    ):
         expand_groups(result, {"latent_projection": LatentProjectionConfig})
     if family in QWEN4_TEXT_FAMILIES or family in QWEN4_TEXT_TYPES and "text_config" not in config:
         result = checkpoint_qwen4_ple(config, source=source) if checkpoint else normalize_qwen4_ple(config)
