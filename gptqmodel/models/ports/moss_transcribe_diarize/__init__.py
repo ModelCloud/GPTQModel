@@ -21,7 +21,7 @@ from ..native.whisper.modeling_whisper import WhisperEncoder
 
 class MossTranscribeDiarizeAudioConfig(WhisperConfig):
     model_type = "moss_transcribe_diarize_audio"
-    attribute_map = {**WhisperConfig.attribute_map, "intermediate_size": "encoder_ffn_dim", "initializer_range": "init_std"}
+    attribute_map = {**WhisperConfig._checkpoint_aliases, "intermediate_size": "encoder_ffn_dim", "initializer_range": "init_std"}
     d_model: int = 1024
     encoder_layers: int = 24
     encoder_attention_heads: int = 16

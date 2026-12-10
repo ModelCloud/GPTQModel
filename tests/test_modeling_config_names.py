@@ -6,6 +6,7 @@ import json
 import pytest
 from huggingface_hub.errors import StrictDataclassFieldValidationError
 
+from gptqmodel.models.ports.moss_transcribe_diarize import MossTranscribeDiarizeAudioConfig
 from gptqmodel.models.ports.native.bart.configuration_bart import BartConfig
 from gptqmodel.models.ports.native.gpt2.configuration_gpt2 import GPT2Config
 from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
@@ -76,3 +77,6 @@ def test_flat_encoder_decoder_config_projects_its_own_layer_count():
     assert config.layers_hidden == config.get_text_config(encoder=True).layers_hidden == 3
     assert config.get_text_config(decoder=True).layers_hidden == 2
     assert config.to_dict()["encoder_layers"] == 3 and config.to_dict()["decoder_layers"] == 2
+    extended = MossTranscribeDiarizeAudioConfig(layers_hidden=2)
+    assert extended.to_dict()["encoder_layers"] == 2
+    assert "layers_hidden" not in extended.to_dict()

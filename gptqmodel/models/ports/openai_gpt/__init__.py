@@ -19,7 +19,7 @@ class OpenAIGPTConfig(GPT2Config):
     afn: str = "gelu"
     bos_token_id: int | None = None
     eos_token_id: int | None = None
-    attribute_map = {**GPT2Config.attribute_map, "activation_function": "afn"}
+    attribute_map = {**GPT2Config._checkpoint_aliases, "activation_function": "afn"}
 
 
 class OpenAIGPTBlock(GradientCheckpointingLayer):
