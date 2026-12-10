@@ -41,7 +41,8 @@ from transformers.utils.generic import (
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from transformers.vision_utils import get_max_seqlen, get_vision_attention_seqlens, get_vision_position_ids
 
-from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
+from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
 from gptqmodel_torch.nn import apply_vision_midpoint_rotary as apply_rotary_pos_emb_vision
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
@@ -128,31 +129,6 @@ class Lfm3VlVisionRotaryEmbedding(nn.Module):
         freq_h, freq_w = freq[:, 0], freq[:, 1]
         freq_hw = torch.cat([freq_h, freq_w], dim=-1)
         return torch.cat([freq_hw, freq_hw], dim=-1)
-
-
-def eager_attention_forward(
-    module: nn.Module,
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: torch.Tensor,
-    attention_mask: torch.Tensor | None,
-    scaling: float,
-    dropout: float = 0.0,
-    **kwargs: Unpack[TransformersKwargs],
-):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
-
-    attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
-    if attention_mask is not None:
-        attn_weights = attn_weights + attention_mask
-
-    attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    attn_weights = nn.functional.dropout(attn_weights, p=dropout, training=module.training)
-    attn_output = torch.matmul(attn_weights, value_states)
-    attn_output = attn_output.transpose(1, 2).contiguous()
-
-    return attn_output, attn_weights
 
 
 class Lfm3VlVisionAttention(nn.Module):

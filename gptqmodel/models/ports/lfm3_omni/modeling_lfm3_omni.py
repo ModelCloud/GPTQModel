@@ -57,7 +57,7 @@ from transformers.utils.import_utils import is_tracing
 from gptqmodel_torch.activations import ACT2FN
 
 from ..native.lfm2.modeling_lfm2 import Lfm2Model
-from .configuration_lfm3_omni import Lfm3OmniConfig, Lfm3OmniEncoderConfig
+from .configuration_lfm3_omni import Lfm3OmniConfig, Lfm3OmniEncoderConfig, normalize_speech_generation
 from .modeling_lfm3 import Lfm3Model
 from .modeling_lfm3_vl import Lfm3VlVisionModel
 
@@ -778,52 +778,6 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
     _tied_weights_keys = {"lm_head.weight": "model.language_model.embed_tokens.weight"}
     _checkpoint_conversion_mapping = {}
 
-    # `GenerationConfig` fields the text/speech mode machine does not implement, with their inert values
-    _generation_fields_unsupported = {
-        "min_length": 0,
-        "min_new_tokens": None,
-        "max_time": None,
-        "stop_strings": None,
-        "early_stopping": False,
-        "penalty_alpha": None,
-        "dola_layers": None,
-        "use_cache": True,
-        "cache_implementation": None,
-        "cache_config": None,
-        "prefill_chunk_size": None,
-        "typical_p": 1.0,
-        "epsilon_cutoff": 0.0,
-        "eta_cutoff": 0.0,
-        "diversity_penalty": 0.0,
-        "length_penalty": 1.0,
-        "no_repeat_ngram_size": 0,
-        "bad_words_ids": None,
-        "force_words_ids": None,
-        "renormalize_logits": False,
-        "remove_invalid_values": False,
-        "top_h": None,
-        "encoder_repetition_penalty": 1.0,
-        "use_mtp": None,
-        "constraints": None,
-        "forced_bos_token_id": None,
-        "forced_eos_token_id": None,
-        "exponential_decay_length_penalty": None,
-        "suppress_tokens": None,
-        "begin_suppress_tokens": None,
-        "sequence_bias": None,
-        "token_healing": False,
-        "guidance_scale": None,
-        "watermarking_config": None,
-        "output_attentions": False,
-        "output_hidden_states": False,
-        "output_scores": False,
-        "output_logits": None,
-        "encoder_no_repeat_ngram_size": 0,
-        "prompt_lookup_num_tokens": None,
-        "assistant_early_exit": None,
-        "compile_config": None,
-    }
-
     def __init__(self, config: Lfm3OmniConfig):
         super().__init__(config)
         self.model = Lfm3OmniModel(config)
@@ -1509,28 +1463,12 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
             and self.generation_config.max_length is None
         )
         generation_config, model_kwargs = self._prepare_generation_config(generation_config, **kwargs)
-        unsupported = sorted(
-            name
-            for name, inert in self._generation_fields_unsupported.items()
-            if getattr(generation_config, name, inert) not in (inert, None)
+        normalize_speech_generation(
+            generation_config, type(self).__name__,
+            audio_temperature=audio_temperature, audio_top_k=audio_top_k,
+            audio_repetition_penalty=audio_repetition_penalty, audio_repetition_window=audio_repetition_window,
+            text_repetition_window=text_repetition_window,
         )
-        if unsupported:
-            raise ValueError(
-                f"{type(self).__name__}.generate does not implement {unsupported}; see its docstring for the "
-                "supported fields"
-            )
-
-        def speech_setting(name, value, default=None):
-            # the call, then the generation configuration, like the text sampling fields
-            if value is None:
-                value = getattr(generation_config, name, None)
-            return default if value is None else value
-
-        audio_temperature = speech_setting("audio_temperature", audio_temperature)
-        audio_top_k = speech_setting("audio_top_k", audio_top_k)
-        audio_repetition_penalty = speech_setting("audio_repetition_penalty", audio_repetition_penalty)
-        audio_repetition_window = speech_setting("audio_repetition_window", audio_repetition_window, 64)
-        text_repetition_window = speech_setting("text_repetition_window", text_repetition_window, 32)
         attention_mask = model_kwargs.pop("attention_mask", None)
         # only a caller that keeps the cache pays the decode step of the last sampled slot
         caller_cache = past_key_values is not None
@@ -1566,7 +1504,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
             position_ids = attention_mask.long().cumsum(-1).sub(1).clamp_min(0)[:, -input_ids.shape[1] :]
         if position_ids.shape not in ((1, input_ids.shape[1]), input_ids.shape):
             raise ValueError("position_ids must cover the uncached input_ids, with one row or one row per prompt")
-        if audio_repetition_window < 0 or text_repetition_window < 0:
+        if generation_config.audio_repetition_window < 0 or generation_config.text_repetition_window < 0:
             raise ValueError("Repetition windows must be nonnegative")
         text_temperature = generation_config.temperature if generation_config.do_sample else None
         text_top_k = generation_config.top_k if generation_config.do_sample else None
@@ -1659,8 +1597,8 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
         # the warper constructors validate the sampling values: build them before the prefill mutates a passed
         # cache
         text_warpers = self._build_warpers(text_temperature, text_top_k, text_top_p, text_min_p)
-        audio_warpers = self._build_warpers(audio_temperature, audio_top_k)
-        for penalty in (generation_config.repetition_penalty, audio_repetition_penalty):
+        audio_warpers = self._build_warpers(generation_config.audio_temperature, generation_config.audio_top_k)
+        for penalty in (generation_config.repetition_penalty, generation_config.audio_repetition_penalty):
             if penalty is not None and penalty != 1.0:
                 RepetitionPenaltyLogitsProcessor(float(penalty))
         outputs = self.model(
@@ -1691,8 +1629,8 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
                 stream.put(input_ids[row : row + 1])
         text_out = [[] for _ in range(batch_size)]
         frames = [[] for _ in range(batch_size)]
-        text_history = [deque(maxlen=text_repetition_window) for _ in range(batch_size)]
-        audio_history = [deque(maxlen=audio_repetition_window) for _ in range(batch_size)]
+        text_history = [deque(maxlen=generation_config.text_repetition_window) for _ in range(batch_size)]
+        audio_history = [deque(maxlen=generation_config.audio_repetition_window) for _ in range(batch_size)]
         slots_left = [config.interleaved_n_text] * batch_size
         speaking, text_done, finished = [False] * batch_size, [False] * batch_size, [False] * batch_size
         for step in range(max_new_tokens):
@@ -1711,18 +1649,18 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin)
                 if len(audio_rows) == 1:
                     sampled = self.sample_audio_frame(
                         hidden[audio_rows[0]],
-                        audio_temperature,
-                        audio_top_k,
-                        audio_repetition_penalty,
+                        generation_config.audio_temperature,
+                        generation_config.audio_top_k,
+                        generation_config.audio_repetition_penalty,
                         histories[0],
                         audio_warpers,
                     )[None]
                 else:
                     sampled = self.sample_audio_frame(
                         hidden[audio_rows],
-                        audio_temperature,
-                        audio_top_k,
-                        audio_repetition_penalty,
+                        generation_config.audio_temperature,
+                        generation_config.audio_top_k,
+                        generation_config.audio_repetition_penalty,
                         histories,
                         audio_warpers,
                     )

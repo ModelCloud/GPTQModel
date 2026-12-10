@@ -30,7 +30,8 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
-from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
+from gptqmodel_torch.nn import apply_midpoint_rotary_pos_emb as apply_rotary_pos_emb
+from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
 from ...dispatch import is_dispatch_cache
 from .configuration_nanbeige import NanbeigeConfig
@@ -238,14 +239,6 @@ def _get_double_loop_split_layer_order_with_mhc_loop_indices(
         + [(idx, repeat_idx) for repeat_idx in range(middle_repeats) for idx in range(middle_start, middle_end)]
         + [(idx, None) for idx in range(middle_end, num_hidden_layers)]
     )
-
-
-def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
-    cos = cos.unsqueeze(unsqueeze_dim)
-    sin = sin.unsqueeze(unsqueeze_dim)
-    q_embed = q * cos + rotate_half(q) * sin
-    k_embed = k * cos + rotate_half(k) * sin
-    return (q_embed, k_embed)
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):

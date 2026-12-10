@@ -104,6 +104,11 @@ def rotate_half(x):
     return torch.cat((-right, left), dim=-1)
 
 
+def apply_midpoint_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
+    cos, sin = cos.unsqueeze(unsqueeze_dim), sin.unsqueeze(unsqueeze_dim)
+    return q * cos + rotate_at_midpoint(q) * sin, k * cos + rotate_at_midpoint(k) * sin
+
+
 def apply_vision_midpoint_rotary(q, k, cos, sin):
     cos, sin = cos.unsqueeze(-2).float(), sin.unsqueeze(-2).float()
     q32, k32 = q.float(), k.float()
