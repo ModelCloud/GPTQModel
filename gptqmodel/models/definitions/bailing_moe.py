@@ -58,7 +58,7 @@ class BailingMoeQModel(BaseQModel):
             if layer.is_mtp:
                 if ids is None:
                     raise ValueError("Ling MTP calibration requires captured input_ids")
-                offset = layer.layer_idx - self.model.config.num_hidden_layers + 1
+                offset = layer.layer_idx - self.model.config.layers_hidden + 1
                 shifted = ids.roll(-offset, dims=-1).clone()
                 shifted[:, -offset:] = 0
                 embedding = self.shell_module_materialize(
