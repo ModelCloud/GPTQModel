@@ -844,7 +844,7 @@
   "status": "verbatim"
  },
  "jamba/configuration_jamba.py": {
-  "sha256": "fa4c8fd2530e579e71b21691dd06c034d48591f9295bf6bc9f31fe42672a5709",
+  "sha256": "61e2cb92e2fd24a87daf829cc127e00b080f528b2dcea6e307f39a582c048b7f",
   "status": "patched"
  },
  "kimi_k25/__init__.py": {

@@ -37,19 +37,7 @@ class _Layer(SequentialHybridLayer):
         if index % config["attn_layer_period"] == config["attn_layer_offset"]:
             self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
         else:
-            self.mamba = _JambaMixer(
-                {
-                    **config,
-                    "intermediate_size": size * config["mamba_expand"],
-                    "time_step_rank": config["mamba_dt_rank"],
-                    "state_size": config["mamba_d_state"],
-                    "conv_kernel": config["mamba_d_conv"],
-                    "use_bias": config["mamba_proj_bias"],
-                    "use_conv_bias": config["mamba_conv_bias"],
-                },
-                index,
-                group,
-            )
+            self.mamba = _JambaMixer(config["mamba_settings"], index, group)
         if config["local_experts"] > 1 and index % config["expert_layer_period"] == config["expert_layer_offset"]:
             self.feed_forward = _Experts(config, group, renormalize=False, stable_routing=False)
         else:
