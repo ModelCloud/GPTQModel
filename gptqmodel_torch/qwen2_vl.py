@@ -449,6 +449,22 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
                     deepstack[modality] = (mask, levels)
         return x, deepstack
 
+    def calibration_media(
+        self, input_ids, *, pixel_values=None, image_grid_thw=None, pixel_values_videos=None, video_grid_thw=None,
+        mm_token_type_ids=None, second_per_grid_ts=None,
+    ):
+        image = pixel_values, image_grid_thw
+        video = pixel_values_videos, video_grid_thw
+        if any((pixels is None) != (grid is None) for pixels, grid in (image, video)):
+            raise ValueError(f"{self.family} calibration requires pixels and grid metadata together for each modality")
+        positions = None
+        if image_grid_thw is not None or video_grid_thw is not None:
+            positions, _ = self._positions(
+                input_ids, mm_token_type_ids, None, image_grid_thw, video_grid_thw, second_per_grid_ts,
+            )
+        hidden, _ = self._visual_embeddings(input_ids, mm_token_type_ids, image, video)
+        return hidden, positions
+
     def forward(
         self,
         input_ids,
