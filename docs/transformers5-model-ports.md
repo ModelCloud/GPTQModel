@@ -40,7 +40,10 @@ flowchart TD
     A["GPTQModel.load"] --> M{"Standard local or Hub config.json?"}
     M -- yes --> N["checkpoint_config reads the selected directory or Hub snapshot"]
     M -- no --> O["Framework config metadata reader"]
-    N --> B["load_model_config inspects metadata"]
+    N --> P{"Checkpoint declares configuration_files?"}
+    P -- yes --> Q["Select the compatible config file in the same directory or Hub snapshot"]
+    P -- no --> B["load_model_config inspects metadata"]
+    Q --> B
     O --> B
     B --> C{"Backbone eligible for a JEV sidecar?"}
     C -- yes --> D{"legacy_config finds decision metadata?"}
@@ -60,7 +63,7 @@ flowchart TD
 
 | Operation | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Read model metadata for dispatch and trust checks | The framework read every config. | GPT-QModel reads standard local and Hub config JSON with its checkpoint path policy. GGUF and version-selected configs use the framework reader. |
+| Read model metadata for dispatch and trust checks | The framework read every config. | GPT-QModel reads standard local and Hub config JSON with its checkpoint path policy, including version-selected files from the same snapshot. GGUF uses the framework reader. |
 | Look up a task class | `_registry` described generated families only. | `_local_registry` combines generated entries and independent model classes; each task has its own table. |
 | Load a decision checkpoint with a backbone model type | `load_model_config` selected the backbone's definition. | For supported backbone types it checks the selected revision and subfolder for a decision sidecar before selecting the definition. |
 | Load packed query, key and value projections from disk | Equal-sized chunks could assign the wrong rows to grouped-query attention projections. | `CheckpointTranslator` reads each destination shape; `_SizedSplit` uses the cumulative widths to select the correct rows. |
