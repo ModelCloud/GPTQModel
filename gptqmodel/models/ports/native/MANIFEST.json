@@ -164,7 +164,7 @@
   "status": "verbatim"
  },
  "deepseek_ocr2/configuration_deepseek_ocr2.py": {
-  "sha256": "47c10e94733d86d3b687a967eff6c7d8c9d43ca57a8fc2f13255782ea7300147",
+  "sha256": "ba0493252a4f674e76c0f2c2d0964c64f4f5b0b46eb39d65599cecaaca5adde4",
   "status": "patched"
  },
  "deepseek_ocr2/image_processing_deepseek_ocr2.py": {
@@ -184,7 +184,7 @@
   "status": "verbatim"
  },
  "deepseek_v2/configuration_deepseek_v2.py": {
-  "sha256": "8be70aadc8ae7c4a790ea525cdb4089f2ba474a11b5b3cc8d4ad7abfca4ff3dc",
+  "sha256": "cb8630a7372395914480607f18bc0f23d5d952b6fe888a5ddc7a1cfa15cf1242",
   "status": "patched"
  },
  "deepseek_v3/__init__.py": {
@@ -192,7 +192,7 @@
   "status": "verbatim"
  },
  "deepseek_v3/configuration_deepseek_v3.py": {
-  "sha256": "6bbbe83cf9e5aec4f6e1d639e3418b67d59cb99d63a2c064e23c6cc18f3d2ae7",
+  "sha256": "26a359ec1a7022641be3af2855d5d736cdff36cc058d11f619734ae5864805db",
   "status": "patched"
  },
  "deepseek_v32/__init__.py": {

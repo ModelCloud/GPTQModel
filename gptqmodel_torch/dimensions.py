@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translate checkpoint geometry at standalone decoder boundaries."""
 
-from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig
 from .config_group import expand_groups
 from .deepseek_v41.candidate_config import CandidateSelectionConfig
 from .deepseek_v41.dspark_config import DSparkConfig
 from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
+from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig
 from .gemma3n_altup_config import AltUpConfig
 from .gemma3n_conformer_config import ConformerAttentionConfig
 from .gemma_ple_config import GemmaPleConfig

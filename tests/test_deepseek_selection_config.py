@@ -10,8 +10,8 @@ from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
 
 @pytest.mark.parametrize("config_class", [DeepseekV2Config, DeepseekV3Config])
 def test_typed_and_packed_routing(config_class):
-    wire = dict(n_group=2, topk_group=1, num_experts_per_tok=2, norm_topk_prob=False, routed_scaling_factor=1.25)
-    group = dict(groups=2, selected_groups=1, experts_per_token=2, normalize_weights=False, scale=1.25)
+    wire = {"n_group": 2, "topk_group": 1, "num_experts_per_tok": 2, "norm_topk_prob": False, "routed_scaling_factor": 1.25}
+    group = {"groups": 2, "selected_groups": 1, "experts_per_token": 2, "normalize_weights": False, "scale": 1.25}
     original = config_class(**wire)
     modern = config_class(expert_selection=group)
     assert modern.expert_selection == original.expert_selection
