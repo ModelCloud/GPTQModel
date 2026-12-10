@@ -20,6 +20,8 @@ include gptqmodel_ext/nf12/CMakeLists.txt
 include gptqmodel_ext/nf12/reference.py
 include gptqmodel_ext/nf12/docs/SPEC.md
 include gptqmodel_nfx/nf12/README.md
+# NF28/NF57 CPU, CUDA and ROCm JIT sources.
+recursive-include gptqmodel_ext/nfx *.h *.cu *.cpp README.md
 # NF12 HIP port (RDNA4). Sources only; the extension is always JIT-built.
 recursive-include gptqmodel_ext/nf12_hip *.cuh *.hip *.cpp README.md
 recursive-include gptqmodel_ext/nf12_tenstorrent *.h *.cpp

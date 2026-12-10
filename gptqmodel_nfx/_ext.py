@@ -13,6 +13,7 @@ without attempting one.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import threading
@@ -65,6 +66,27 @@ def last_error() -> str | None:
     return _error
 
 
+def hip_source_root(name: str, source: Path) -> Path:
+    """Stage the translation unit and its headers in the writable HIP build cache."""
+
+    from filelock import FileLock
+    from torch.utils.cpp_extension import _get_build_directory
+
+    inputs = {path.name: path.read_bytes() for path in (source, *sorted(source.parent.glob("*.h")))}
+    digest = hashlib.sha256(b"".join(hashlib.sha256(data).digest() for data in inputs.values())).hexdigest()
+    build = Path(_get_build_directory(name, verbose=False))
+    stage = build / "sources" / digest
+    with FileLock(str(build / "stage.lock")):
+        stage.mkdir(parents=True, exist_ok=True)
+        for filename, data in inputs.items():
+            target = stage / filename
+            # Recover a copy interrupted by a previous build without touching
+            # complete files that another process may already be compiling.
+            if not target.exists() or target.read_bytes() != data:
+                target.write_bytes(data)
+    return stage
+
+
 def load():
     """Build (once per process) and return the compiled extension module."""
 
@@ -82,6 +104,8 @@ def load():
 
         root = source_root()
         try:
+            if is_rocm():
+                root = hip_source_root("gptqmodel_nfx_device", root / "nfx_device.cu")
             _module = _load(
                 name="gptqmodel_nfx_device",
                 sources=[str(root / "nfx_device.cu")],
