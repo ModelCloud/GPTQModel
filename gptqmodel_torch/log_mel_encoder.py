@@ -36,6 +36,26 @@ def log_mel_frames(input_features, conv1, conv2, *, frame_lengths=None):
     return F.gelu(conv2(frames)).transpose(1, 2)
 
 
+def spatial_audio_token_count(frames, chunk_frames):
+    """Count tokens when the spatial audio convolutions restart at each chunk."""
+    chunks, tail = divmod(frames, chunk_frames)
+    return chunks * ((chunk_frames + 7) // 8) + (tail + 7) // 8
+
+
+def spatial_audio_attention_lengths(frame_lengths, chunk_frames, window_frames):
+    """Size the independent attention blocks in each convolution-encoded recording."""
+    longest_chunk = min(chunk_frames, max(frame_lengths))
+    # An attention block accommodates at least one convolution chunk.
+    window = max(1, window_frames // chunk_frames) * spatial_audio_token_count(longest_chunk, chunk_frames)
+    lengths = []
+    for frames in frame_lengths:
+        blocks, tail = divmod(spatial_audio_token_count(frames, chunk_frames), window)
+        lengths.extend([window] * blocks)
+        if tail:
+            lengths.append(tail)
+    return lengths
+
+
 def log_mel_embeddings(input_features, conv1, conv2, positions):
     expected = positions.num_embeddings * conv1.stride[0] * conv2.stride[0]
     if input_features.ndim != 3 or input_features.shape[1:] != (conv1.in_channels, expected):

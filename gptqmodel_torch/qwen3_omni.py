@@ -8,7 +8,7 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from .activations import ACT2FN
-from .log_mel_encoder import _AudioLayer, audio_sinusoids
+from .log_mel_encoder import _AudioLayer, audio_sinusoids, spatial_audio_attention_lengths, spatial_audio_token_count
 from .mixtral import normalize_expert_index
 from .qwen2_5_omni import _audio_chunks, _OmniThinker
 from .qwen3_vl import Qwen3VisionTower, _MoeText
@@ -24,7 +24,7 @@ class _SpatialAudioEncoder(nn.Module):
         width, channels = config["d_model"], config["downsample_hidden_size"]
         self.num_mel_bins = config["num_mel_bins"]
         self.window = config["n_window"]
-        self.attention_chunks = config["n_window_infer"] // (2 * self.window)
+        self.attention_frames = config["n_window_infer"]
         self.conv_chunksize = config["conv_chunksize"]
         self.conv2d1 = nn.Conv2d(1, channels, 3, stride=2, padding=1)
         self.conv2d2 = nn.Conv2d(channels, channels, 3, stride=2, padding=1)
@@ -40,9 +40,7 @@ class _SpatialAudioEncoder(nn.Module):
         self.proj2 = nn.Linear(width, text_width)
 
     def token_counts(self, lengths):
-        frames = 2 * self.window
-        return [(length // frames) * ((frames + 7) // 8) + (length % frames + 7) // 8
-                for length in lengths]
+        return [spatial_audio_token_count(length, 2 * self.window) for length in lengths]
 
     def forward(self, recordings):
         padded, lengths = _audio_chunks(recordings, self.window)
@@ -56,13 +54,8 @@ class _SpatialAudioEncoder(nn.Module):
         x = x + audio_sinusoids(x.size(1), x.size(-1), x.device).to(x)
         lengths = [(length + 7) // 8 for length in lengths]
         packed = torch.cat([chunk[:length] for chunk, length in zip(x, lengths, strict=True)])
-        window = self.attention_chunks * max(lengths)
-        groups = []
-        for length in self.token_counts([recording.size(0) for recording in recordings]):
-            count, tail = divmod(length, window)
-            groups.extend([window] * count)
-            if tail:
-                groups.append(tail)
+        frame_lengths = [recording.size(0) for recording in recordings]
+        groups = spatial_audio_attention_lengths(frame_lengths, 2 * self.window, self.attention_frames)
         x = pad_sequence(packed.split(groups), batch_first=True)
         valid = torch.arange(x.size(1), device=x.device)[None] < x.new_tensor(groups, dtype=torch.long)[:, None]
         for layer in self.layers:
