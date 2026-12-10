@@ -19,6 +19,14 @@ _AUDIO_ENCODERS = {
     "qwen3_omni_moe_thinker": "qwen3_omni_moe_audio_encoder",
     "voxtral": "voxtral_encoder",
 }
+# Single-stack vision towers whose checkpoint calls its transformer layer count depth.
+_DEPTH_VISION = frozenset({
+    "agnes", "cohere_compass", "ernie4_5_moe_vl", "ernie4_5_vl_moe", "exaone4_5",
+    "glm4v", "glm4v_moe", "glm5_next", "glm_ocr", "intern_s2_preview", "llava_onevision1_5",
+    "mimo_v2", "qwen2_vl", "qwen2_5_vl", "qwen2_5_omni", "qwen2_5_omni_thinker",
+    "qwen3_vl", "qwen3_vl_moe", "qwen3_5", "qwen3_5_moe", "qwen3_omni_moe",
+    "qwen3_omni_moe_thinker", "qwen4", "qwen4_dense", "qwen4dense", "qwen4_exp", "qwen4_moe", "qwen4moe",
+})
 _SUBMODELS = frozenset({
     "audio_config", "audio_encoder_config", "backbone_config", "codebook_config",
     "decoder", "depth_config", "encoder", "encoder_config", "language_config",
@@ -36,10 +44,10 @@ def _move(config, source, target):
         config[target] = value
 
 
-def _dimensions(config, checkpoint, source=None, family=None):
+def _dimensions(config, checkpoint, source=None, family=None, layer_field=None):
     result = config.copy()
     family = family or config.get("model_type")
-    layer_field = _LAYER_FIELD.get(family, "num_hidden_layers")
+    layer_field = layer_field or _LAYER_FIELD.get(family, "num_hidden_layers")
     vocab_field = "padded_vocab_size" if family == "chatglm" else "vocab_size"
     if checkpoint:
         if family == "longcat_flash" and "layers_hidden" in result:
@@ -85,12 +93,20 @@ def _dimensions(config, checkpoint, source=None, family=None):
     for key in submodels.intersection(result):
         if isinstance(result[key], dict):
             section = source.get(key) if source is not None else None
-            child_family = None
+            child_family = child_layer_field = None
             if key == "audio_config":
                 child_family = _AUDIO_ENCODERS.get(family)
+            elif key == "vision_config" and family in _DEPTH_VISION:
+                child_layer_field = "depth"
+            elif key == "vision_config" and family == "inkling_mm_model":
+                child_layer_field = "n_layers"
+            elif key == "legacy_vision_config" and family in ("minicpmv", "minicpm_v"):
+                child_layer_field = "depth"
             elif key == "thinker_config":
                 child_family = result[key].get("model_type", family)
-            result[key] = _dimensions(result[key], checkpoint, section if isinstance(section, dict) else None, child_family)
+            result[key] = _dimensions(
+                result[key], checkpoint, section if isinstance(section, dict) else None, child_family, child_layer_field,
+            )
     return result
 
 

@@ -54,7 +54,7 @@ def _original_vision(config):
         "image_size": _positive_int(options.get("img_size", 384), "vision img_size"),
         "width": _positive_int(options.get("embed_dim", 1152), "vision embed_dim"),
         "heads": _positive_int(options.get("num_heads", 16), "vision num_heads"),
-        "layers": _positive_int(options.get("depth", 27), "vision depth") - int(
+        "layers": _positive_int(options.get("layers_hidden", 27), "vision depth") - int(
             config.get("drop_vision_last_layer", True)
         ),
         "patch_size": 14,

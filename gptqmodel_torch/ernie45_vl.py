@@ -105,7 +105,7 @@ class _Vision(nn.Module):
         self.theta = (config.get("rope_parameters") or {}).get("rope_theta", 10000.0)
         self.patch_embed = nn.Module()
         self.patch_embed.proj = nn.Linear(config["in_channels"] * config["patch_size"] ** 2, width, bias=False)
-        self.blocks = nn.ModuleList(_Block(config, width, False) for _ in range(config["depth"]))
+        self.blocks = nn.ModuleList(_Block(config, width, False) for _ in range(config["layers_hidden"]))
         self.ln = nn.LayerNorm(width, eps=config["rms_norm_eps"])
 
     def forward(self, pixels, grid):

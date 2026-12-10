@@ -41,7 +41,7 @@ _TEXT_DEFAULTS = {
     **_LINEAR_DEFAULTS,
 }
 _VISION_DEFAULTS = {
-    "depth": 24, "hidden_size": 1024, "hidden_act": "silu", "attention_bias": True,
+    "layers_hidden": 24, "hidden_size": 1024, "hidden_act": "silu", "attention_bias": True,
     "num_heads": 16, "patch_size": 14, "in_channels": 3, "temporal_patch_size": 2,
     "spatial_merge_size": 2, "rms_norm_eps": 1e-5, "intermediate_size": 4096,
     "projection_intermediate_size": 10240, "swiglu_limit": 10.0,

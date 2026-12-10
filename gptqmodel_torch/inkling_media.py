@@ -79,7 +79,7 @@ class StandaloneInklingMedia(_ImageTokenDecoder):
             ("num_channels", vision.get("num_channels", vision.get("n_channels", 3))),
             ("temporal_patch_size", vision.get("temporal_patch_size", 2)),
             ("patch_size", vision.get("patch_size", 40)),
-            ("n_layers", vision.get("n_layers", vision.get("layers_hidden", 4))),
+            ("layers_hidden", vision.get("layers_hidden", 4)),
         ))
         self.model.vision_tower = InklingVisionEncoder(width, channels, time, patch, depth, vision.get("rms_norm_eps", 1e-6))
         self.model.audio_tower = _AudioEncoder(config.get("audio_config") or {}, width)

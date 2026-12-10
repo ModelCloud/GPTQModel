@@ -258,3 +258,19 @@ def test_xlstm_explicit_block_count_overrides_the_checkpoint_default():
     normalized = {"model_type": "xlstm", "layers_hidden": 3}
     assert model_dimensions(source) == normalized
     assert checkpoint_dimensions(normalized, source=source) == source
+
+def test_multimodal_stack_depths_keep_their_published_schema():
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    source = {
+        "model_type": "qwen2_5_omni",
+        "thinker_config": {
+            "text_config": {"num_hidden_layers": 3},
+            "audio_config": {"encoder_layers": 4},
+            "vision_config": {"depth": 5, "spatial_merge_size": 2},
+        },
+    }
+    normalized = model_dimensions(source)
+    thinker = normalized["thinker_config"]
+    assert [thinker[k]["layers_hidden"] for k in ("text_config", "audio_config", "vision_config")] == [3, 4, 5]
+    assert checkpoint_dimensions(normalized) == source

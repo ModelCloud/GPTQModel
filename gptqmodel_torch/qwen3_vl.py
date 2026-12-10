@@ -66,7 +66,7 @@ class Qwen3VisionTower(nn.Module):
         self.side = isqrt(config.num_position_embeddings)
         if self.side**2 != config.num_position_embeddings:
             raise ValueError("Expected a square Qwen3-VL position table")
-        self.blocks = nn.ModuleList(_Block(config) for _ in range(config.depth))
+        self.blocks = nn.ModuleList(_Block(config) for _ in range(config.layers_hidden))
         self.merger = self.merger_class(config)
         self.deepstack_visual_indexes = tuple(config.deepstack_visual_indexes)
         mergers = nn.ModuleList(self.merger_class(config, True) for _ in self.deepstack_visual_indexes)

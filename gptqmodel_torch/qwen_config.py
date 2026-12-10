@@ -136,7 +136,7 @@ _WINDOWED_VISION_DEFAULTS = {
     "out_hidden_size": 3584,
     "intermediate_size": 3420,
     "num_heads": 16,
-    "depth": 32,
+    "layers_hidden": 32,
     "patch_size": 14,
     "temporal_patch_size": 2,
     "spatial_merge_size": 2,
@@ -155,7 +155,7 @@ def qwen_vision_config(config, **defaults):
 
 def qwen3_vision_config(config, **defaults):
     return {
-        "depth": 27, "hidden_size": 1152, "hidden_act": "gelu_pytorch_tanh", "intermediate_size": 4304,
+        "layers_hidden": 27, "hidden_size": 1152, "hidden_act": "gelu_pytorch_tanh", "intermediate_size": 4304,
         "num_heads": 16, "in_channels": 3, "patch_size": 16, "spatial_merge_size": 2, "temporal_patch_size": 2,
         "out_hidden_size": 3584, "num_position_embeddings": 2304, "deepstack_visual_indexes": [8, 16, 24],
         **defaults, **config,

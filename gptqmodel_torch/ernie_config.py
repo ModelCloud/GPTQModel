@@ -125,10 +125,10 @@ def ernie45_vl_config(config):
         tie_word_embeddings=config.get("tie_word_embeddings", text.get("tie_word_embeddings", True)),
     )
     vision = {
-        "depth": 32, "num_heads": 16, "patch_size": 14, "in_channels": 3, "rms_norm_eps": 1e-6,
+        "layers_hidden": 32, "num_heads": 16, "patch_size": 14, "in_channels": 3, "rms_norm_eps": 1e-6,
         "hidden_act": "quick_gelu", **ernie_vl_vision_geometry(config),
     }
-    for key in ("hidden_size", "intermediate_size", "num_heads", "patch_size", "in_channels", "depth",
+    for key in ("hidden_size", "intermediate_size", "num_heads", "patch_size", "in_channels", "layers_hidden",
                 "spatial_merge_size", "temporal_merge_size"):
         _positive_int(vision[key], f"vision_config.{key}")
     return ernie45_config(text), vision

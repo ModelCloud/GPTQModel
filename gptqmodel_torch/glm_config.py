@@ -15,7 +15,7 @@ _GLM4_MOE_DEFAULTS = {
 
 
 _VISION_DEFAULTS = {
-    "depth": 24, "num_heads": 12, "hidden_size": 1536, "out_hidden_size": 4096,
+    "layers_hidden": 24, "num_heads": 12, "hidden_size": 1536, "out_hidden_size": 4096,
     "intermediate_size": 13696, "patch_size": 14, "temporal_patch_size": 2, "spatial_merge_size": 2,
     "in_channels": 3, "hidden_act": "silu", "rms_norm_eps": 1e-5, "image_size": 336,
 }
