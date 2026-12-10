@@ -39,6 +39,7 @@ class ModelingConfig(PreTrainedConfig):
 
     _count_names: ClassVar[dict[str, str]] = _COUNT_NAMES
     _setter_fields: ClassVar[dict[str, str]] = {}
+    _subconfig_type_aliases: ClassVar[dict[str, dict[str, str]]] = {}
     _field_groups: ClassVar[dict[str, set[str]]] = {}
     _checkpoint_fields: ClassVar[dict[str, str]] = {}
     _constructor_fields: ClassVar[dict[str, str]] = {}
@@ -130,6 +131,10 @@ class ModelingConfig(PreTrainedConfig):
             if isinstance(part, PreTrainedConfig) and not isinstance(part, ModelingConfig):
                 options[field] = part.to_dict()
             elif isinstance(part, dict):
+                model_type = part.get("model_type")
+                aliases = cls._subconfig_type_aliases.get(field, {})
+                if model_type in aliases:
+                    part = options[field] = {**part, "model_type": aliases[model_type]}
                 child = spec.config_class
                 if not issubclass(child, PreTrainedConfig):
                     child = spec.get_config_class(part.get("model_type", spec.model_type))

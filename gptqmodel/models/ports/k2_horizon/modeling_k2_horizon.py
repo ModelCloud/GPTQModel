@@ -703,7 +703,6 @@ class K2HorizonRotaryEmbedding(nn.Module):
             post-processing scaling factor applied to the computed cos/sin (unused in this type of RoPE).
         """
         base = config.rope_parameters["rope_theta"]
-        # dim = config.head_dim or config.hidden_size // config.num_attention_heads
         dim = (
             config.rope_head_dim
             if config.rope_head_dim is not None
