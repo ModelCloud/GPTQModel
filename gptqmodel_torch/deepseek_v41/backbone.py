@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from ..paged_stream import append_stream, read_stream
 from .attention import DeepSeekV41FlashCache, V41Attention, V41AttentionState, V41DraftAttention
+from .dspark_config import draft_config as _draft_config
 from .engram import V41Engram, V41EngramHash, engram_layers
 from .layers import V41HyperConnection, V41MoE, V41PackedLinear, V41RMSNorm, collapse_streams, expand_streams
 from .schedule import attention_schedule
@@ -82,7 +83,7 @@ class V41Backbone:
         self.engram_hash = None
         self.mtp = nn.ModuleList()
         if text.nextn_predict_layers:
-            draft = text.dspark.draft_config(text)
+            draft = _draft_config(text)
             self.mtp.extend(
                 V41DraftLayer(draft, dtype, stage, vision=vision) for stage in range(text.nextn_predict_layers)
             )

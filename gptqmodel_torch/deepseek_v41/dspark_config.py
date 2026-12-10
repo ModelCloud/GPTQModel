@@ -26,20 +26,22 @@ class DSparkConfig(FlatConfigGroup):
         "dspark_num_experts_per_tok": "experts_per_token",
     }
 
-    def draft_config(self, text):
-        """Resolve draft-only expert counts without changing the source decoder."""
-        targets = self.target_layer_ids
-        depth = text.nextn_predict_layers
-        if (
-            depth < 0 or not targets or len(set(targets)) != len(targets)
-            or any(not 0 <= target < text.layers_hidden for target in targets)
-            or self.block_size < 1 or not 0 <= self.noise_token_id < text.vocab
-            or self.markov_rank < 1 or any(text.compress_ratios[text.layers_hidden:text.layers_hidden + depth])
-        ):
-            raise ValueError("Invalid DeepSeek V4.1 dSpark configuration")
-        config = copy(text)
-        config.n_routed_experts = self.routed_experts or text.n_routed_experts
-        config.experts_per_token = self.experts_per_token or text.experts_per_token
-        if not 0 < config.experts_per_token <= config.n_routed_experts:
-            raise ValueError("Invalid DeepSeek V4.1 dSpark expert counts")
-        return config
+
+def draft_config(text):
+    """Resolve draft-only expert counts without changing the source decoder."""
+    dspark = text.dspark
+    targets = dspark.target_layer_ids
+    depth = text.nextn_predict_layers
+    if (
+        depth < 0 or not targets or len(set(targets)) != len(targets)
+        or any(not 0 <= target < text.layers_hidden for target in targets)
+        or dspark.block_size < 1 or not 0 <= dspark.noise_token_id < text.vocab
+        or dspark.markov_rank < 1 or any(text.compress_ratios[text.layers_hidden:text.layers_hidden + depth])
+    ):
+        raise ValueError("Invalid DeepSeek V4.1 dSpark configuration")
+    config = copy(text)
+    config.n_routed_experts = dspark.routed_experts or text.n_routed_experts
+    config.experts_per_token = dspark.experts_per_token or text.experts_per_token
+    if not 0 < config.experts_per_token <= config.n_routed_experts:
+        raise ValueError("Invalid DeepSeek V4.1 dSpark expert counts")
+    return config

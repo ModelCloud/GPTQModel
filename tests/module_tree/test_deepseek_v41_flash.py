@@ -1016,6 +1016,7 @@ def test_candidate_selection_config_boundaries(source_layer, expected, tmp_path)
 
 def test_dspark_config_resolves_draft_overrides_and_round_trips(tmp_path):
     from gptqmodel.models.ports.deepseek_v41_flash.configuration import DeepSeekV41TextConfig
+    from gptqmodel_torch.deepseek_v41.dspark_config import draft_config
     from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
 
     settings = DeepSeekV41TextConfig.DSparkConfig(
@@ -1028,9 +1029,9 @@ def test_dspark_config_resolves_draft_overrides_and_round_trips(tmp_path):
     )
     assert wire.keys().isdisjoint(vars(config))
     assert config.dspark == DeepSeekV41TextConfig(**wire).dspark == settings
-    assert config.dspark.draft_config(config).experts_per_token == 2
+    assert draft_config(config).experts_per_token == 2
     config.dspark_n_routed_experts, config.dspark_num_experts_per_tok = 2, 1
-    draft = config.dspark.draft_config(config)
+    draft = draft_config(config)
     assert (draft.n_routed_experts, draft.experts_per_token) == (2, 1)
     assert (config.n_routed_experts, config.experts_per_token) == (4, 2)
     config.save_pretrained(tmp_path)
