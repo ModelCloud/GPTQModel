@@ -56,15 +56,15 @@ def release_names(config):
     paths = {}
     for i in range(config.layers_hidden):
         for block, leaves in [
-            ("attentions", ("q_lin", "k_lin", "v_lin", "out_lin")),
-            ("ffns", ("lin1", "lin2")),
-            ("input_layernorm", ("",)),
-            ("post_attention_layernorm", ("",)),
+            ("attentions", (("q", "q_lin"), ("k", "k_lin"), ("v", "v_lin"), ("out", "out_lin"))),
+            ("ffns", (("up", "lin1"), ("down", "lin2"))),
+            ("input_layernorm", (("", "layer_norm1"),)),
+            ("post_attention_layernorm", (("", "layer_norm2"),)),
         ]:
-            for leaf in leaves:
+            for leaf, released in leaves:
                 for attr in ("weight", "bias"):
                     suffix = f"{leaf}.{attr}" if leaf else attr
-                    paths[f"transformer.layers.{i}.{block}.{suffix}"] = f"transformer.{block}.{i}.{suffix}"
+                    paths[f"transformer.layers.{i}.{block}.{suffix}"] = f"transformer.{released}.{i}.{attr}"
     return paths
 
 
@@ -74,22 +74,22 @@ class _Attention(nn.Module):
         self.index = index
         self.heads = config.attention_heads
         self.width = config.emb_dim // self.heads
-        self.q_lin = nn.Linear(config.emb_dim, config.emb_dim)
-        self.k_lin = nn.Linear(config.emb_dim, config.emb_dim)
-        self.v_lin = nn.Linear(config.emb_dim, config.emb_dim)
-        self.out_lin = nn.Linear(config.emb_dim, config.emb_dim)
+        self.q = nn.Linear(config.emb_dim, config.emb_dim)
+        self.k = nn.Linear(config.emb_dim, config.emb_dim)
+        self.v = nn.Linear(config.emb_dim, config.emb_dim)
+        self.out = nn.Linear(config.emb_dim, config.emb_dim)
         self.dropout = nn.Dropout(config.attention_dropout)
 
     def forward(self, hidden, allowed, cache):
         shape = (*hidden.shape[:2], self.heads, self.width)
-        q = self.q_lin(hidden).reshape(shape).transpose(1, 2)
-        k = self.k_lin(hidden).reshape(shape).transpose(1, 2)
-        v = self.v_lin(hidden).reshape(shape).transpose(1, 2)
+        q = self.q(hidden).reshape(shape).transpose(1, 2)
+        k = self.k(hidden).reshape(shape).transpose(1, 2)
+        v = self.v(hidden).reshape(shape).transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
         scores = (q * self.width**-0.5) @ k.transpose(-1, -2)
         probs = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min).float().softmax(-1).to(q.dtype)
-        return self.out_lin((self.dropout(probs) @ v).transpose(1, 2).reshape_as(hidden)), probs
+        return self.out((self.dropout(probs) @ v).transpose(1, 2).reshape_as(hidden)), probs
 
 
 class _Layer(GradientCheckpointingLayer):
@@ -98,8 +98,8 @@ class _Layer(GradientCheckpointingLayer):
         self.attentions = _Attention(config, index)
         self.input_layernorm = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
         self.ffns = nn.Module()
-        self.ffns.lin1 = nn.Linear(config.emb_dim, 4 * config.emb_dim)
-        self.ffns.lin2 = nn.Linear(4 * config.emb_dim, config.emb_dim)
+        self.ffns.up = nn.Linear(config.emb_dim, 4 * config.emb_dim)
+        self.ffns.down = nn.Linear(4 * config.emb_dim, config.emb_dim)
         self.post_attention_layernorm = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
         self.activation = nn.GELU() if config.gelu_activation else nn.ReLU()
         self.dropout = nn.Dropout(config.dropout)
@@ -107,7 +107,7 @@ class _Layer(GradientCheckpointingLayer):
     def forward(self, hidden_states, *, allowed, valid, cache=None, output_attentions=False, **kwargs):
         delta, weights = self.attentions(hidden_states, allowed, cache)
         hidden = self.input_layernorm(hidden_states + self.dropout(delta))
-        ffn = self.ffns.lin2(self.activation(self.ffns.lin1(hidden)))
+        ffn = self.ffns.down(self.activation(self.ffns.up(hidden)))
         hidden = self.post_attention_layernorm(hidden + self.dropout(ffn)) * valid
         return (hidden, weights) if output_attentions else hidden
 

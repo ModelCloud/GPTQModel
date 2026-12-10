@@ -18,7 +18,20 @@ from .llama import _AppendCache, _positive_float, _positive_int, _StandaloneDeco
 from .outputs import DecoderOutput
 
 
-_RELEASE_LAYER = re.compile(r"^transformer\.(attentions|ffns|input_layernorm|post_attention_layernorm)\.(\d+)\.")
+_RELEASE_LAYER = re.compile(r"^transformer\.(attentions|ffns|layer_norm1|layer_norm2)\.(\d+)\.")
+_LAYER_TARGET = {
+    "attentions": "attentions",
+    "ffns": "ffns",
+    "layer_norm1": "input_layernorm",
+    "layer_norm2": "post_attention_layernorm",
+}
+
+
+def _release_layer(name):
+    match = _RELEASE_LAYER.match(name)
+    if match is None:
+        return name
+    return f"transformer.layers.{match.group(2)}.{_LAYER_TARGET[match.group(1)]}." + name[match.end():]
 
 
 class _Attention(_SplitAttention):
@@ -131,7 +144,7 @@ class StandaloneXlm(_StandaloneDecoder):
 
     def normalize_checkpoint_index(self, checkpoint):
         return rename_checkpoint_keys(
-            checkpoint, lambda name: _RELEASE_LAYER.sub(r"transformer.layers.\2.\1.", name), "XLM",
+            checkpoint, _release_layer, "XLM",
         )
 
     def forward(

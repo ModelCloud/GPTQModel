@@ -16,13 +16,13 @@ class XLMDecoderQModel(BaseQModel):
         "layers",
         "#",
         {
-            "attentions": ("q_lin:0:in=x", "k_lin:0:in=x", "v_lin:0:in=x", "out_lin:1"),
+            "attentions": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "input_layernorm": ("input_layernorm:!:nosrc",),
-            "ffns": ("lin1:0:nosrc", "lin2:1"),
+            "ffns": ("up:0:nosrc", "down:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
         },
     ]
-    awq_folds = (AWQFoldDeclaration("attentions.v_lin", "attentions.out_lin"),)
+    awq_folds = (AWQFoldDeclaration("attentions.v", "attentions.out"),)
 
     @classmethod
     def resolve_hf_conversion_map_reversed(cls, target_model=None):

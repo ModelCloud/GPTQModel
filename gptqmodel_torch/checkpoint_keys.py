@@ -20,10 +20,13 @@ FFN_PROJECTION_ALIASES = {
     "gate_up_proj": "gate_up",
     "dense_h_to_4h": "up",
     "dense_4h_to_h": "down",
+    "lin1": "up",
+    "lin2": "down",
 }
 
 NORM_PROJECTION_ALIASES = {
     "ln_1": "input_layernorm",
+    "ln_2": "post_attention_layernorm",
     "norm1": "input_layernorm",
     "layer_norm1": "input_layernorm",
     "post_layernorm": "post_attention_layernorm",
@@ -65,6 +68,7 @@ _FFN_CONTAINERS = {
     "experts",
     "feed_forward",
     "ffn",
+    "ffns",
     "mlp",
     "shared_experts",
 }

@@ -71,6 +71,7 @@ ATTENTION_PROJECTION_ALIASES = {
 
 _ATTENTION_CONTAINERS = {
     "attention",
+    "attentions",
     "attn",
     "cross_attn",
     "crossattention",
