@@ -61,6 +61,60 @@ class _PrefixPageIndex(OrderedDict):
             parent.children += 1
 
 
+def _clone_page(source):
+    page = _Page()
+    page.layers = {key: tensor.clone() for key, tensor in source.layers.items()}
+    return page
+
+
+def _clone_prompt_tail(pages, windows, length, page_size):
+    pages = list(pages)
+    windows = {layer: entries.copy() for layer, entries in windows.items()}
+    if length % page_size:
+        # The last physical page will grow when the first block is committed.
+        tail = length // page_size
+        pages[tail] = _clone_page(pages[tail])
+        for entries in windows.values():
+            if tail in entries:
+                entries[tail] = _clone_page(entries[tail])
+    return pages, windows
+
+
+class _ExactPrefillIndex:
+    """Bound exact prefill snapshots by their number of physical pages."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.page_count = 0
+        self.entries = OrderedDict()
+
+    def restore(self, key, cache):
+        match = self.entries.get(key)
+        if match is None:
+            return False, None
+        self.entries.move_to_end(key)
+        _, length, layouts, seed_logits = match
+        for row, (pages, windows) in zip(cache.requests, layouts, strict=True):
+            row.position = length
+            row.pages, row.window_pages = _clone_prompt_tail(pages, windows, length, cache.page_size)
+        return True, seed_logits
+
+    def publish(self, key, cache, seed_logits=None):
+        count = sum(len(row.pages) for row in cache.requests)
+        if count > self.limit or key in self.entries:
+            return
+        while self.page_count + count > self.limit:
+            _, (removed, _, _, _) = self.entries.popitem(last=False)
+            self.page_count -= removed
+        length = cache.get_seq_length()
+        layouts = tuple(
+            _clone_prompt_tail(row.pages, row.window_pages, length, cache.page_size) for row in cache.requests
+        )
+        state = seed_logits.clone() if seed_logits is not None else None
+        self.entries[key] = count, length, layouts, state
+        self.page_count += count
+
+
 def _trim_window_pages(req, windows, page_size):
     for layer, pages in req.window_pages.items():
         first = max(0, req.position - windows[layer] + 1) // page_size
