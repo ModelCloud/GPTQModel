@@ -25,9 +25,15 @@ assert torch.equal(layer.decode().view(torch.int64), weight.view(torch.int64))
 
 Use `gptqmodel_nfx.cpu.NfxCpuLinear` for x86 CPUs and `gptqmodel_nfx.hip.NfxHipLinear` for RDNA4 with a ROCm build of Torch. The latter also uses Torch's `cuda` device spelling. The weight has shape `[N, K]` with positive dimensions and K divisible by eight. The projection accepts `[..., K]` inputs in the original weight dtype and returns `[..., N]`. Native FP64 arithmetic is available on all three backends. The optional HIP double-double mode approximates FP64 with FP32 limbs and has a narrower exponent range.
 
-The first native call uses the local C++ compiler, nvcc or hipcc to build the corresponding extension in PyTorch's JIT cache. Only the packed weight, escape table, exponent base and optional bias are needed between calls.
+The first native call uses the local C++ compiler, nvcc or hipcc to build the corresponding extension in PyTorch's JIT cache. Projection layers retain compressed weights and an optional bias between calls.
 
-Small batches decode groups inside the dot product. At larger M, exact weight decoding into a temporary tensor lets the backend use its dense GEMM. The default crossover is 64 input rows on GPU and 256 on CPU. GPU layers accept `fast=False` to force the fused path or `fast_min_rows` to tune the crossover. The HIP `fp64_mode="dd"` path always uses compensated FP32 arithmetic. CPU layers accept `force_scalar=True` to exercise scalar decoding and projection.
+Small batches decode groups inside the dot product. On x86 CPUs with the required AVX-512 extensions, batches of at least 64 rows use fused block decoding and matrix multiplication. Other CPU prefill paths can decode into a temporary dense matrix. `force_scalar=True` exercises scalar decoding and projection.
+
+GPU layers accept `fast=False` to force the fused path or `fast_min_rows` to change the default prefill threshold of 64 rows. The prefill implementation depends on the GPU, shape and dtype.
+
+- On the RTX 4090 (sm_89), NF28 can overlap FP32 weight-panel decoding and GEMM. For NF57, `fp64_mode="auto"` enables cuBLAS dynamic fixed-point emulation on CUDA 13.4+ at K=N=4096 for M≥256 or M=64 with bias. Use `fp64_mode="native"` to compare native FP64 arithmetic. Fixed-point accumulation can give a different rounded result from the native GEMM.
+- On the R9700 (gfx1201), `fp64_mode="auto"` enables an INT8 digit decomposition for NF57 at M=256 and K=N=4096 when Triton is available. The fast path accepts zero or magnitudes from 2⁻²⁸ inclusive to 16 exclusive. Out-of-range operands use native FP64. Select `fp64_mode="native"` for native double precision or `fp64_mode="dd"` for the two-limb FP32 approximation.
+- On supported Ada and RDNA4 GPUs, `fp32_mode="compensated"` opts NF28 into an alternative arithmetic mode. The layer can repack the canonical checkpoint into lossless runtime planes and compute three FP16 products with FP32 accumulation. Dot products can round differently from native FP32. Shape, operand range and runtime capability determine eligibility. The default NF28 mode uses native FP32 arithmetic.
 
 ## Byte layout for NF28 and NF57
 
@@ -35,4 +41,20 @@ Each group stores eight five-bit sign/exponent fields in five bytes, followed by
 
 ## Measuring throughput
 
-From the checkout, run `PYTHONPATH=. python scripts/bench_nfx_native.py cuda --k 4096 --n 4096 --rows 1 64 256 --variants --decimal-samples 16`. Select `cpu` or `hip` for the other backends. The script compares the packed forward and dense projection using the same inputs and bias. Effective GB/s estimates logical tensor bytes divided by time. Cache reuse and repeated loads can make this differ from measured DRAM traffic.
+Run the benchmark from the checkout with a matching PyTorch build. It measures the public layer forward against `torch.nn.functional.linear` with identical inputs and bias, after packing and JIT compilation. Each table reports TFLOPS, speedup over dense, effective GB/s and error against CPU FP64. The optional decimal check compares both CPU FP64 and the measured paths against selected 90-digit dot products. Effective GB/s counts the resident weight representation, input, bias and output once. Cache reuse, transient decode buffers and secondary reads affect physical bus traffic.
+
+```sh
+PYTHONPATH=. python scripts/bench_nfx_native.py cuda --rows 1 64 256 1024 --variants --decimal-samples 16
+PYTHONPATH=. python scripts/bench_nfx_native.py hip --rows 1 64 256 1024 --variants --decimal-samples 16
+PYTHONPATH=. python scripts/bench_nfx_native.py cuda --k 8192 --n 8192 --rows 1
+```
+
+The 16-core CPU measurements on the AMD EPYC host used one hardware thread per selected physical core, four warmup rounds, and the median of sixteen alternating dense and NFX forwards. Substitute physical-core IDs available on your host. Set thread placement before launching Python so the OpenMP runtime inherits it.
+
+```sh
+OMP_NUM_THREADS=16 OMP_PROC_BIND=true \
+OMP_PLACES='{32},{34},{37},{43},{44},{45},{47},{48},{50},{52},{53},{54},{56},{57},{58},{59}' \
+PYTHONPATH=. python scripts/bench_nfx_native.py cpu --threads 16 \
+  --cpu-list 32 34 37 43 44 45 47 48 50 52 53 54 56 57 58 59 \
+  --rows 1 64 256 1024 --warmup 4 --samples 16 --iters 1 --interleave
+```

@@ -1,0 +1,190 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Opt-in, compensated FP16 matrix products on losslessly packed NF28 planes."""
+
+from __future__ import annotations
+
+import torch
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def _weight(High, Mid, Tail, Outliers, offset, BASE: tl.constexpr, TAG: tl.constexpr):
+    high = tl.load(High + offset).to(tl.uint32)
+    mid = tl.load(Mid + offset).to(tl.uint32)
+    pair = tl.load(Tail + offset // 2).to(tl.uint32)
+    low = (mid << 4) | ((pair >> (4 * (offset % 2))) & 15)
+    exponent = ((high >> 11) & 15) + 2 * BASE
+    bits = ((high & 32768) << 16) | (exponent << 23) | ((high & 2047) << 12) | low
+    if TAG >= 0:
+        escaped = high == TAG
+        raw = tl.load(Outliers + low, mask=escaped, other=0).to(tl.uint32)
+        bits = tl.where(escaped, raw, bits)
+    return bits.to(tl.float32, bitcast=True)
+
+
+@triton.jit
+def _load_planes(High, Mid, Tail, Outliers, kk, nn, K: tl.constexpr, N: tl.constexpr,
+                 BASE: tl.constexpr, TAG: tl.constexpr):
+    if TAG == -2:
+        tile = (kk // 64) * (N // 64) + nn // 64
+        local = kk % 64 * 64 + nn % 64
+        offset = tile * 4096 + local
+        group = tile * 32 + (kk % 64 // 8) * 4 + nn % 64 // 16
+        ids = Outliers.to(tl.pointer_type(tl.int16))
+        adjustments = Outliers.to(tl.pointer_type(tl.int8)) + K * N // 64
+        index = tl.load(ids + group).to(tl.int32)
+        corr = tl.load(adjustments + index * 128 + (kk % 8) * 16 + nn % 16).to(tl.int32)
+        h = tl.load(High + offset).to(tl.uint32)
+        mid = tl.load(Mid + offset).to(tl.uint32)
+        pair = tl.load(Tail + offset // 2).to(tl.uint32)
+        exp = ((h >> 11) & 15) + BASE * 2 + (corr << 4)
+        bits = ((h & 32768) << 16) | (exp << 23) | ((h & 2047) << 12)
+        bits |= (mid << 4) | ((pair >> (4 * (nn % 2))) & 15)
+        return bits.to(tl.float32, bitcast=True)
+    else:
+        return _weight(High, Mid, Tail, Outliers, kk * N + nn, BASE, TAG)
+
+
+@triton.jit
+def _linear(
+    X, High, Mid, Tail, Outliers, Bias, Y,
+    M: tl.constexpr, N: tl.constexpr, K: tl.constexpr, BASE: tl.constexpr, TAG: tl.constexpr,
+    BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, HAS_BIAS: tl.constexpr,
+):
+    m = tl.program_id(0) * BM + tl.arange(0, BM)
+    n = tl.program_id(1) * BN + tl.arange(0, BN)
+    k = tl.arange(0, BK)
+    acc = tl.full((BM, BN), 0, tl.float32)
+    unsafe = tl.full((BM, BK), False, tl.int1)
+    for block in range(K // BK):
+        kk = block * BK + k
+        w = _load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG)
+        x = tl.load(X + m[:, None] * K + kk[None, :], mask=m[:, None] < M, other=0.)
+        # Unsigned bit comparisons also catch infinity and all NaN payloads.
+        mag = x.to(tl.uint32, bitcast=True) & 0x7FFFFFFF
+        unsafe |= (mag > 0x43000000) | ((mag != 0) & (mag < 0x2F800000))
+        x = x * 256.
+        w = w * 256.
+        xh = x.to(tl.float16)
+        wh = w.to(tl.float16)
+        xl = ((x - xh.to(tl.float32)) * 2048.).to(tl.float16)
+        wl = ((w - wh.to(tl.float32)) * 2048.).to(tl.float16)
+        cross = tl.dot(xh, wl)
+        cross = tl.dot(xl, wh, cross)
+        # Finish each tile in FP32 to avoid long tensor-core accumulations.
+        partial = tl.dot(xh, wh) + cross * (1. / 2048.)
+        acc += partial
+    acc *= 1. / 65536.
+    if tl.max(tl.max(unsafe.to(tl.int32), 1), 0):
+        # Compute the whole tile in FP32 if a narrowed operand could overflow,
+        # underflow, or propagate an invalid value into the residual.
+        acc = tl.full((BM, BN), 0, tl.float32)
+        for kk in range(K):
+            x = tl.load(X + m * K + kk, mask=m < M, other=0.)
+            w = _load_planes(High, Mid, Tail, Outliers, kk, n, K, N, BASE, TAG)
+            acc = tl.fma(x[:, None], w[None, :], acc)
+    if HAS_BIAS:
+        acc += tl.load(Bias + n)[None, :]
+    tl.store(Y + m[:, None] * N + n[None, :], acc, mask=m[:, None] < M)
+
+
+@triton.jit
+def _gemv_partial(
+    X, High, Mid, Tail, Outliers, Y, M: tl.constexpr, N: tl.constexpr, K: tl.constexpr,
+    BASE: tl.constexpr, TAG: tl.constexpr, SPLIT: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
+):
+    n = tl.program_id(0) * BN + tl.arange(0, BN)
+    m = tl.program_id(1)
+    part = tl.program_id(2)
+    k = part * (K // SPLIT) + tl.arange(0, BK)
+    acc = tl.full((BN,), 0, tl.float32)
+    for block in range(K // SPLIT // BK):
+        kk = k + block * BK
+        w = _load_planes(High, Mid, Tail, Outliers, kk[:, None], n[None, :], K, N, BASE, TAG)
+        x = tl.load(X + m * K + kk)
+        acc += tl.sum(x[:, None] * w, axis=0)
+    tl.store(Y + (part * M + m) * N + n, acc)
+
+
+def _gemv(x, planes, bias):
+    from ._nf28_splitk import _finish
+
+    m, k = x.shape
+    n = planes.high.shape[1]
+    split = next(s for s in (64, 32, 16, 8, 4, 2, 1) if k % (s * 64) == 0)
+    with torch.cuda.device(x.device):
+        partials = x.new_empty(split, m, n)
+        y = x.new_empty(m, n)
+        _gemv_partial[(n // 64, m, split)](
+            x.contiguous(), planes.high, planes.mid, planes.tail, planes.outliers, partials,
+            m, n, k, planes.exp_base, planes.tag, split, 64, 64,
+            num_warps=4, enable_fp_fusion=False,
+        )
+        _finish[(triton.cdiv(y.numel(), 256),)](
+            partials, bias.contiguous() if bias is not None else y, y,
+            y.numel(), n, split, bias is not None, 256,
+        )
+    return y
+
+
+def try_linear(x, planes, bias=None):
+    """Return an inference-only FP32 projection or None for native fallback."""
+    if (
+        x.ndim != 2 or x.dtype != torch.float32 or not x.is_cuda
+        or x.device != planes.high.device or x.shape[1] != planes.high.shape[0]
+        or x.shape[0] < 1 or torch.is_autocast_enabled(x.device.type)
+        or torch.get_float32_matmul_precision() != "highest"
+        or (torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad)))
+    ):
+        return None
+    m, k = x.shape
+    n = planes.high.shape[1]
+    if n % 64 or k % 64 or max(k * n, triton.cdiv(m, 128) * 128 * max(k, n), (64 if m <= 4 else 8) * m * n) >= (1 << 31):
+        return None
+    if bias is not None and (bias.dtype != x.dtype or bias.device != x.device or bias.shape != (n,)):
+        return None
+    if torch.version.hip:
+        arch = torch.cuda.get_device_properties(x.device).gcnArchName.split(":")[0]
+        if arch not in ("gfx1200", "gfx1201"):
+            return None
+    elif torch.cuda.get_device_capability(x.device) != (8, 9):
+        return None
+    if m <= 4:
+        return _gemv(x, planes, bias)
+    if not planes.wmma_safe:
+        return None
+    if torch.version.hip or m < 128:
+        from ._nf28_splitk import linear
+
+        return linear(x, planes, bias)
+    bm, bn, bk = (64, 64, 64)
+    with torch.cuda.device(x.device):
+        y = torch.empty((m, n), dtype=x.dtype, device=x.device)
+        _linear[(triton.cdiv(m, bm), n // bn)](
+            x.contiguous(), planes.high, planes.mid, planes.tail, planes.outliers,
+            bias.contiguous() if bias is not None else y, y,
+            m, n, k, planes.exp_base, planes.tag, bm, bn, bk, bias is not None,
+            num_warps=4, num_stages=1, enable_fp_fusion=False,
+        )
+    return y
+
+
+@triton.jit
+def _decode(High, Mid, Tail, Outliers, W, K: tl.constexpr, N: tl.constexpr, BASE: tl.constexpr, TAG: tl.constexpr):
+    k = tl.program_id(0) * 32 + tl.arange(0, 32)
+    n = tl.program_id(1) * 32 + tl.arange(0, 32)
+    w = _load_planes(High, Mid, Tail, Outliers, k[:, None], n[None, :], K, N, BASE, TAG)
+    tl.store(W + n[:, None] * K + k[None, :], tl.trans(w))
+
+
+def decode_planes(planes):
+    """Decode a 64-aligned runtime layout directly to contiguous canonical FP32 rows."""
+    k, n = planes.high.shape
+    with torch.cuda.device(planes.high.device):
+        result = torch.empty((n, k), device=planes.high.device, dtype=torch.float32)
+        _decode[(k // 32, n // 32)](
+            planes.high, planes.mid, planes.tail, planes.outliers, result, k, n, planes.exp_base, planes.tag,
+        )
+    return result

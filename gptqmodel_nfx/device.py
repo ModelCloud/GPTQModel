@@ -10,6 +10,8 @@ from a dense BLAS projection.
 
 from __future__ import annotations
 
+import importlib.util
+
 import torch
 
 from . import _ext, format_for
@@ -82,22 +84,93 @@ class NativeLinear(torch.nn.Module):
 
 
 class NfxDeviceLinear(NativeLinear):
-    """Linear layer backed by an NF28 or NF57 packed weight on a GPU."""
+    """Linear layer backed by an NF28 or NF57 packed weight on a GPU.
+
+    With fp32_mode="compensated", supported Ada and RDNA4 projections use
+    FP16 partial products and FP32 accumulation. The runtime planes decode
+    bit-exactly and state_dict exports the standard NF28 checkpoint. Shapes
+    outside the fused kernels reconstruct the weight for that call. The
+    default "native" mode uses native FP32 arithmetic.
+    """
 
     load_kernel = staticmethod(_ext.load)
 
-    def __init__(self, *args, fast: bool = True, fast_min_rows: int | None = None, **kwargs):
+    def __init__(
+        self, *args, fast: bool = True, fast_min_rows: int | None = None, fp32_mode: str = "native", **kwargs,
+    ):
         super().__init__(*args, **kwargs)
+        if fp32_mode not in ("native", "compensated"):
+            raise ValueError("fp32_mode must be 'native' or 'compensated'")
+        if fp32_mode == "compensated" and self.dtype != torch.float32:
+            raise ValueError("compensated arithmetic requires NF28 weights")
+        self.fp32_mode = fp32_mode
         self.fast = bool(fast)
         self.fast_min_rows = 64 if fast_min_rows is None else int(fast_min_rows)
+        self._plane_min_rows = 1 if fast_min_rows is None else self.fast_min_rows
         if self.fast_min_rows < 1:
             raise ValueError("fast_min_rows must be positive")
         self._linear57_options = ()
-        self._validate_escape_indices()
+        for name in ("high", "mid", "tail", "outliers"):
+            self.register_buffer("_plane_" + name, None, persistent=False)
+        self._prepare_weight()
         self.register_load_state_dict_post_hook(self._check_loaded_weight)
 
     def _check_loaded_weight(self, module, incompatible_keys):
+        self._prepare_weight()
+
+    def _prepare_weight(self):
         self._validate_escape_indices()
+        if self.fp32_mode != "compensated" or not self.fast:
+            return
+        device = self.packed.device
+        if (device.type != "cuda" or self.in_features % 64 or self.out_features % 64
+                or importlib.util.find_spec("triton") is None):
+            return
+        if torch.version.hip:
+            if torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] not in ("gfx1200", "gfx1201"):
+                return
+        elif torch.cuda.get_device_capability(device) != (8, 9):
+            return
+        from ._nf28_planes import prepare_nf28_planes
+
+        planes = prepare_nf28_planes(self.packed, self.escapes, self.exp_base, self.out_features, self.in_features)
+        if planes is not None and planes.wmma_safe:
+            for name in ("high", "mid", "tail", "outliers"):
+                setattr(self, "_plane_" + name, getattr(planes, name))
+            self._plane_tag = planes.tag
+            self.packed = self.escapes = None
+
+    def _apply(self, fn, recurse=True):
+        original_device = self.packed.device if self.packed is not None else self._plane_high.device
+        super()._apply(fn, recurse)
+        if (self.packed is not None and self.packed.device != original_device
+                and self.packed.is_cuda and self.fp32_mode == "compensated" and self.fast):
+            self._prepare_weight()
+        return self
+
+    def _planes(self):
+        from ._nf28_planes import NF28Planes
+
+        return NF28Planes(
+            self._plane_high, self._plane_mid, self._plane_tail, self._plane_outliers,
+            self._plane_tag, self.exp_base, True,
+        )
+
+    def _save_to_state_dict(self, destination, prefix, keep_vars):
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+        if self.packed is None:
+            destination[prefix + "packed"], destination[prefix + "escapes"], _ = self._planes().canonical()
+
+    def _load_from_state_dict(self, state_dict, prefix, *args):
+        if self.packed is None:
+            self.packed, self.escapes, _ = self._planes().canonical()
+            for name in ("high", "mid", "tail", "outliers"):
+                setattr(self, "_plane_" + name, None)
+        escapes = state_dict.get(prefix + "escapes")
+        if (isinstance(escapes, torch.Tensor) and escapes.ndim == 2 and escapes.shape[1] == 8
+                and escapes.shape != self.escapes.shape):
+            self.escapes = self.escapes.new_empty(escapes.shape)
+        super()._load_from_state_dict(state_dict, prefix, *args)
 
     def _validate_escape_indices(self):
         """Reject corrupt checkpoints once, before asynchronous inference."""
@@ -142,6 +215,8 @@ class NfxDeviceLinear(NativeLinear):
     def decode(self) -> torch.Tensor:
         """Reconstruct the exact dense weight on the device."""
 
+        if self.packed is None:
+            return self._planes().decode()
         mod = self.load_kernel()
         if self.dtype == torch.float32:
             return mod.decode28(self.packed, self.escapes, self.exp_base, self.out_features, self.in_features)
@@ -154,10 +229,10 @@ class NfxDeviceLinear(NativeLinear):
         return torch.nn.functional.linear(x, self.decode(), self.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        mod = self.load_kernel()
         if x.dtype != self.dtype:
             raise TypeError(f"expected {self.dtype} activations, got {x.dtype}")
-        if x.ndim < 1 or x.shape[-1] != self.in_features or x.device != self.packed.device:
+        device = self._plane_high.device if self.packed is None else self.packed.device
+        if x.ndim < 1 or x.shape[-1] != self.in_features or x.device != device:
             raise ValueError("expected activations with final dimension K on the packed weight device")
         shape = (*x.shape[:-1], self.out_features)
         x = x.reshape(-1, self.in_features)
@@ -165,7 +240,20 @@ class NfxDeviceLinear(NativeLinear):
             torch.get_float32_matmul_precision() == "highest"
             and not torch.is_autocast_enabled(x.device.type)
         )
-        if self.fast and x.shape[0] >= self.fast_min_rows and full_precision:
+        packed, escapes = self.packed, self.escapes
+        if packed is None:
+            planes = self._planes()
+            if self.fast and full_precision and (0 < x.shape[0] <= 4 or x.shape[0] >= self._plane_min_rows):
+                from ._nf28_triton import try_linear
+
+                bias = self.bias.resolve_neg() if self.bias is not None else None
+                result = try_linear(x.resolve_neg(), planes, bias)
+                if result is not None:
+                    return result.reshape(shape)
+            if full_precision:
+                return torch.nn.functional.linear(x, planes.decode(), self.bias).reshape(shape)
+            packed, escapes, _ = planes.canonical()
+        elif self.fast and x.shape[0] >= self.fast_min_rows and full_precision:
             return self._prefill(x).reshape(shape)
         x = x.contiguous()
         if x.data_ptr() % 16:
@@ -174,8 +262,9 @@ class NfxDeviceLinear(NativeLinear):
         bias = self.bias
         if bias is None:
             bias = torch.zeros(self.out_features, dtype=self.dtype, device=x.device)
+        mod = self.load_kernel()
         if self.dtype == torch.float32:
-            out = mod.linear28(x, self.packed, self.escapes, self.exp_base, bias, self.mtile)
+            out = mod.linear28(x, packed, escapes, self.exp_base, bias, self.mtile)
         else:
             out = mod.linear57(x, self.packed, self.escapes, self.exp_base, bias, self.mtile, *self._linear57_options)
         return out.reshape(shape)

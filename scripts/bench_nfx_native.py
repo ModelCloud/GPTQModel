@@ -51,6 +51,22 @@ def elapsed(fn, device, warmup, samples, iters):
     return statistics.median(times) / iters
 
 
+def interleaved_cpu_times(paths, warmup, samples, iters):
+    """Rotate which path runs first to distribute thermal and scheduling effects."""
+    times = [[] for _ in paths]
+    for round_index in range(warmup + samples):
+        for offset in range(len(paths)):
+            index = (round_index + offset) % len(paths)
+            fn = paths[index][1]
+            start = time.perf_counter()
+            for _ in range(iters):
+                fn()
+            duration = (time.perf_counter() - start) / iters
+            if round_index >= warmup:
+                times[index].append(duration)
+    return [statistics.median(measurements) for measurements in times]
+
+
 def sampled_reference(x, w, bias, count):
     # Repeatable positions for a separate, higher-precision check of CPU FP64 itself.
     positions = list(dict.fromkeys((17 * i % len(x), (503 * i + 5) % len(w)) for i in range(count)))
@@ -79,7 +95,13 @@ def benchmark(args, device, dtype):
     layer = make_layer()
     fused = make_layer(fast=False) if args.variants and args.backend != "cpu" else None
     dd = make_layer(fp64_mode="dd") if args.variants and args.backend == "hip" and dtype == torch.float64 else None
-    native = make_layer(fp64_mode="native") if args.variants and args.backend == "cuda" and dtype == torch.float64 else None
+    native = None
+    compensated = None
+    if args.variants and args.backend != "cpu":
+        if dtype == torch.float64:
+            native = make_layer(fp64_mode="native")
+        else:
+            compensated = make_layer(fp32_mode="compensated")
     print(f"\n### NF{28 if dtype == torch.float32 else 57} ({len(escapes)} escape groups)\n")
     print("| M | K | N | Path | TFLOPS | Effective GB/s | Speedup | Max abs vs CPU FP64 | Relative L2 vs CPU FP64 |")
     print("|---:|---:|---:|---|---:|---:|---:|---:|---:|")
@@ -91,6 +113,10 @@ def benchmark(args, device, dtype):
         packed_bytes = packed.nbytes + escapes.nbytes
         paths = [("dense", partial(F.linear, x, dense, b), dense.nbytes), ("default", partial(layer, x), packed_bytes)]
         if args.variants:
+            if compensated is not None:
+                buffers = compensated.named_buffers(recurse=False)
+                weight_bytes = sum(tensor.nbytes for key, tensor in buffers if key != "bias")
+                paths.append(("compensated", partial(compensated, x), weight_bytes))
             if fused is not None:
                 paths.append(("fused", partial(fused, x), packed_bytes))
 
@@ -105,9 +131,10 @@ def benchmark(args, device, dtype):
         if args.decimal_samples:
             indices, exact = sampled_reference(xc, w, bias, args.decimal_samples)
             decimal_rows.append((m, "CPU FP64", len(exact), ((reference[indices] - exact).norm() / exact.norm()).item()))
-        for name, fn, weight_bytes in paths:
+        cpu_times = interleaved_cpu_times(paths, args.warmup, args.samples, args.iters) if args.interleave else None
+        for index, (name, fn, weight_bytes) in enumerate(paths):
             result = fn().cpu().double()
-            seconds = elapsed(fn, device, args.warmup, args.samples, args.iters)
+            seconds = cpu_times[index] if cpu_times else elapsed(fn, device, args.warmup, args.samples, args.iters)
             if name == "dense":
                 dense_time = seconds
             traffic = weight_bytes + x.nbytes + b.nbytes + m * n * x.element_size()
@@ -137,9 +164,12 @@ def main():
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--iters", type=int, help="calls per sample (CPU 3, GPU 8)")
     parser.add_argument("--seed", type=int, default=7639)
-    parser.add_argument("--variants", action="store_true", help="also run transient decode + GEMM and HIP NF57 DD")
+    parser.add_argument("--interleave", action="store_true", help="rotate measured paths between CPU samples")
+    parser.add_argument("--variants", action="store_true", help="compare all compatible inference modes")
     parser.add_argument("--decimal-samples", type=int, default=0, help="check selected dot products at 90 digits")
     args = parser.parse_args()
+    if args.interleave and args.backend != "cpu":
+        parser.error("--interleave requires the CPU backend")
     if args.iters is None:
         args.iters = 3 if args.backend == "cpu" else 8
     if min(args.k, args.n, *args.rows, args.samples, args.iters, args.threads) < 1 or args.k % 8:

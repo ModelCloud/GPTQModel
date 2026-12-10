@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+import pytest
+import torch
+
+from gptqmodel_nfx.cuda import NfxCudaLinear
+from gptqmodel_nfx.hip import NfxHipLinear
+
+
+@pytest.fixture
+def layer_cls():
+    if not torch.cuda.is_available():
+        pytest.skip("requires an Ada or RDNA4 GPU")
+    pytest.importorskip("triton")
+    if torch.version.hip:
+        if torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] in ("gfx1200", "gfx1201"):
+            return NfxHipLinear
+    elif torch.cuda.get_device_capability(0) == (8, 9):
+        return NfxCudaLinear
+    pytest.skip("requires an Ada or RDNA4 GPU")
+
+
+def test_compensated_forward_and_canonical_checkpoint(layer_cls):
+    g = torch.Generator().manual_seed(7639)
+    weight = torch.randn(128, 256, generator=g)
+    weight[0, 0] = 2.0 ** -25
+    bias = torch.randn(128, generator=g)
+    x = torch.randn(2, 64, 256, generator=g).cuda()
+    layer = layer_cls.from_weight(weight, bias, fp32_mode="compensated")
+    assert layer.packed is None and layer.escapes is None
+    assert torch.equal(layer.decode().view(torch.int32).cpu(), weight.view(torch.int32))
+    native = layer_cls.from_weight(weight, bias)
+    state = layer.state_dict()
+    assert state.keys() == native.state_dict().keys()
+    for key, tensor in native.state_dict().items():
+        assert torch.equal(tensor, state[key])
+    reference = torch.nn.functional.linear(x.double(), weight.cuda().double(), bias.cuda().double())
+    with torch.no_grad():
+        prediction = layer(x)
+    assert prediction.dtype == torch.float32
+    assert ((prediction - reference).norm() / reference.norm()).item() < 2e-6
+
+    unsafe = weight * 256
+    unsafe[1, 0] = float("inf")
+    with torch.no_grad():
+        unsafe_layer = layer_cls.from_weight(unsafe, bias)
+    layer.load_state_dict(unsafe_layer.state_dict())
+    assert layer.packed is not None and layer._plane_high is None
+    assert torch.equal(layer.decode().view(torch.int32).cpu(), unsafe.view(torch.int32))
+    layer.load_state_dict(state)
+    assert layer.packed is None
+    assert torch.equal(layer.decode().view(torch.int32).cpu(), weight.view(torch.int32))
+
+
+def test_compensated_mode_fused_override(layer_cls):
+    weight = torch.ones(64, 64)
+    layer = layer_cls.from_weight(weight, fp32_mode="compensated", fast=False)
+    assert layer.packed is not None and layer._plane_high is None
+    x = torch.ones(1, 64, device="cuda")
+    torch.testing.assert_close(layer(x), 64 * x)
+    with pytest.raises(ValueError, match="requires NF28"):
+        layer_cls.from_weight(weight.double(), fp32_mode="compensated")
+
+
+def test_planes_move_between_devices_and_export_cpu_checkpoint(layer_cls):
+    import io
+
+    weight = torch.randn(64, 128, generator=torch.Generator().manual_seed(34))
+    layer = layer_cls.from_weight(weight, fp32_mode="compensated").cpu()
+    assert layer._plane_high.device.type == "cpu"
+    assert torch.equal(layer.decode().view(torch.int32), weight.view(torch.int32))
+    stream = io.BytesIO()
+    torch.save(layer.state_dict(), stream)
+    stream.seek(0)
+    restored = torch.load(stream, map_location="cpu", weights_only=True)
+    ordinal = 1 if torch.cuda.device_count() > 1 else 0
+    layer.load_state_dict(restored)
+    assert layer.packed is not None
+    layer.to(f"cuda:{ordinal}")
+    assert torch.equal(layer.decode().cpu().view(torch.int32), weight.view(torch.int32))
+    x = torch.ones(1, 128, device=f"cuda:{ordinal}")
+    torch.testing.assert_close(layer(x).cpu(), weight.sum(dim=1, keepdim=True).T, rtol=1e-5, atol=1e-5)
