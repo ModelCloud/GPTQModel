@@ -15,7 +15,7 @@
 +
 +from gptqmodel.utils.dependency import require_timm_version
 +from gptqmodel_torch.gemma3n_altup_config import AltUpConfig
-+from gptqmodel_torch.gemma3n_conformer_config import ConformerAttentionConfig
++from gptqmodel_torch.gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
 +from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
 +
 +from ...configuration import ModelingConfig
@@ -48,16 +48,17 @@
      r"""
      vocab_offset (`int`, *optional*, defaults to 262272):
          Offset between the tokenizer vocab index for the token ids embedded by `Gemma3nMultimodalEmbedder` and the
-@@ -298,6 +303,8 @@
+@@ -298,6 +303,9 @@
      ```
      """
  
 +    ConformerAttentionConfig = ConformerAttentionConfig
-+    config_groups = {"conformer_attention": ConformerAttentionConfig}
++    SubsamplingConvConfig = SubsamplingConvConfig
++    config_groups = {"conformer_attention": ConformerAttentionConfig, "subsampling_conv": SubsamplingConvConfig}
      model_type = "gemma3n_audio"
  
      vocab_size: int = 128
-@@ -329,7 +336,7 @@
+@@ -329,7 +337,7 @@
  
  @auto_docstring(checkpoint="google/gemma-3n-E4B")
  @strict
@@ -66,7 +67,7 @@
      r"""
      architecture (`str`, *optional*, defaults to `"resnet50"`):
          The timm architecture to load.
-@@ -378,7 +385,9 @@
+@@ -378,7 +386,9 @@
  
          # if no labels added to config, use imagenet labeller in timm
          if label_names is None and not is_custom_model:
@@ -77,7 +78,7 @@
              imagenet_subset = infer_imagenet_subset(config_dict)
              if imagenet_subset:
                  dataset_info = ImageNetInfo(imagenet_subset)
-@@ -422,7 +431,7 @@
+@@ -422,7 +432,7 @@
  
  @auto_docstring(checkpoint="google/gemma-3n-E4B")
  @strict

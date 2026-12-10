@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from .gemma3n import StandaloneGemma3nText
-from .gemma3n_conformer_config import ConformerAttentionConfig
+from .gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
 from .gemma3n_media import (
     AudioTower,
     Gemma3nAudioAttention,
@@ -106,10 +106,7 @@ class StandaloneGemma3n(_ImageTokenDecoder):
                 "conf_conv_kernel_size": 5,
                 "conf_reduction_factor": 4,
                 "conf_residual_weight": 0.5,
-                "sscp_conv_channel_size": [128, 32],
-                "sscp_conv_group_norm_eps": 1e-3,
-                "sscp_conv_kernel_size": [[3, 3], [3, 3]],
-                "sscp_conv_stride_size": [[2, 2], [2, 2]],
+                "subsampling_conv": SubsamplingConvConfig(),
                 **config.get("audio_config", {}),
             }
         )

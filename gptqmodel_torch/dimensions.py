@@ -9,7 +9,7 @@ from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
 from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig
 from .gemma3n_altup_config import AltUpConfig
-from .gemma3n_conformer_config import ConformerAttentionConfig
+from .gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
 from .gemma4_window_config import AudioWindowConfig
 from .gemma_ple_config import GemmaPleConfig
 from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
@@ -237,11 +237,18 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         AudioWindowConfig.translate(result, "attention_window", checkpoint=checkpoint, source=source)
     if family == "gemma3n_audio":
         ConformerAttentionConfig.translate(result, "conformer_attention", checkpoint=checkpoint, source=source)
+        SubsamplingConvConfig.translate(result, "subsampling_conv", checkpoint=checkpoint, source=source)
     if family == "gemma3n_text":
         AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
     if family == "nanbeige":
         NgramEmbeddingConfig.translate(result, "ngram_embedding", checkpoint=checkpoint, source=source)
     if family == "reformer":
+        for name in ("buckets", "hashes"):
+            _move(result, name, "num_" + name)
+        if source is not None and ("buckets" in source or "hashes" in source):
+            source = source.copy()
+            for name in ("buckets", "hashes"):
+                _move(source, name, "num_" + name)
         for name, group in REFORMER_CONFIG_GROUPS.items():
             group.translate(result, name, checkpoint=checkpoint, source=source)
     if family == "deepseek_v41_text":

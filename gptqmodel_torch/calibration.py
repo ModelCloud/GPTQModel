@@ -666,7 +666,7 @@ class _ReformerPlan(CalibrationPlan):
         length = hidden.size(1)
         padded = length + model.reformer.padding_length(length)
         active = torch.arange(padded, device=hidden.device) < length
-        seed = model.config["hash_seed"]
+        seed = model.config["lsh_hash"].seed
         return layer(hidden, active.expand(hidden.size(0), -1), hash_seed=0 if seed is None else seed)
 
 
