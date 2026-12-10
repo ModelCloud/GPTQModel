@@ -476,13 +476,13 @@ def test_plain_only_variant_still_quantizes_and_packs(tiny_llama, tmp_path):
     expected = {
         f"model.layers.0.{name}"
         for name in (
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
         )
     }
     linears = {

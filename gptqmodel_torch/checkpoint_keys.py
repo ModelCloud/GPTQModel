@@ -129,6 +129,36 @@ def canonicalize_moe_router(name):
     return name
 
 
+def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
+    """Exact source -> runtime key renames for a direct Transformers load.
+
+    The lazy loader validates every rename against the runtime names; the
+    direct ``from_pretrained`` path needs the same decision up front because
+    Transformers only accepts an explicit ``key_mapping``. Try the full
+    canonical chain first, then the leaf-only and attention-only renames, and
+    adopt the first candidate that resolves on the model. A dense FFN
+    ``mlp.gate_proj`` therefore maps to ``mlp.gate`` when the model has no
+    ``mlp.router``, and to ``mlp.router`` when it does.
+    """
+
+    from .attention_keys import canonicalize_attention_key
+
+    runtime = set(runtime_names)
+    mapping = {}
+    for key in checkpoint_keys:
+        attention = canonicalize_attention_key(key)
+        candidates = (
+            canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
+            canonicalize_checkpoint_leaf(attention),
+            attention,
+        )
+        for candidate in candidates:
+            if candidate != key and candidate in runtime:
+                mapping[key] = candidate
+                break
+    return mapping
+
+
 def is_canonical_checkpoint_leaf_module(name, model):
     """Return whether a canonical leaf names a structurally valid runtime module."""
     located = _leaf_location(name)
