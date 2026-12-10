@@ -26,11 +26,11 @@ class GptNeoQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "attn": {
-                "attention": ("q:0", "k:0", "v:0", "out_proj:1")
+                "attention": ("q:0", "k:0", "v:0", "out:1")
             },
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # GELU between the two projections is not positively homogeneous.
-            "mlp": ("c_fc:0:nosrc", "c_proj:1"),
+            "mlp": ("up:0:nosrc", "down:1"),
         }
     ]
     # `out_proj` carries no o role.

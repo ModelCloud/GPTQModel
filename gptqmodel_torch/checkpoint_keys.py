@@ -22,6 +22,10 @@ FFN_PROJECTION_ALIASES = {
     "dense_4h_to_h": "down",
     "lin1": "up",
     "lin2": "down",
+    "c_fc": "up",
+    "c_proj": "down",
+    "layer_1": "up",
+    "layer_2": "down",
 }
 
 NORM_PROJECTION_ALIASES = {
@@ -53,7 +57,7 @@ DEFAULT_CHECKPOINT_LEAVES = {
 }
 
 _ALIAS_TO_CANONICAL = {
-    **{alias: "token_embedding" for alias in TOKEN_EMBEDDING_ALIASES},
+    **dict.fromkeys(TOKEN_EMBEDDING_ALIASES, "token_embedding"),
     **FFN_PROJECTION_ALIASES,
     **NORM_PROJECTION_ALIASES,
 }
@@ -67,6 +71,7 @@ _FFN_CONTAINERS = {
     "block_sparse_moe",
     "experts",
     "feed_forward",
+    "ff",
     "ffn",
     "ffns",
     "mlp",

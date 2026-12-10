@@ -19,12 +19,12 @@ from tempfile import TemporaryDirectory
 import torch
 from datashoal import SafeTensors
 
-from .dimensions import checkpoint_dimensions, model_dimensions
 from .awq_quantize import quantize_awq_weight
 from .checkpoint_metadata import checkpoint_config as checkpoint_config
 from .checkpoint_metadata import source_file as _source_file
 from .checkpoint_metadata import unique_object as _unique_object
 from .datashoal_limits import CheckpointIndex
+from .dimensions import checkpoint_dimensions, model_dimensions
 
 
 _SHARD_BYTES = 256 * 1024**2
@@ -344,9 +344,20 @@ def checkpoint_tensors(directory, *, model=None):
 def checkpoint_tied_keys(model):
     """Return the checkpoint names of a shared embedding and LM head."""
     tied = getattr(model, "tied_weights", model.config.get("tie_word_embeddings", False))
-    if tied:
-        return getattr(model, "tied_embedding_key", _EMBEDDING), getattr(model, "tied_head_key", _HEAD)
-    return None
+    if not tied:
+        return None
+    embedding = getattr(model, "tied_embedding_key", None)
+    head = getattr(model, "tied_head_key", None)
+    if embedding is None or head is None:
+        names = dict(model.named_parameters())
+        if embedding is None:
+            embedding = next(
+                (name for name in names if name.endswith("token_embedding.weight") or name.endswith("embed_tokens.weight")),
+                _EMBEDDING,
+            )
+        if head is None:
+            head = next((name for name in names if name == _HEAD or name.endswith(".lm_head.weight")), _HEAD)
+    return embedding, head
 
 
 def checkpoint_float_dtype(key, dtype, keep_in_fp32):

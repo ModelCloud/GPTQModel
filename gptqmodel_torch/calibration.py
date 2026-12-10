@@ -12,12 +12,12 @@ from functools import cache
 import torch
 from torch import nn
 
-from .model_nodes import inherit_module_node
 from .awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes
 from .checkpoint import checkpoint_float_dtype
 from .gemma_ple_config import GemmaPleConfig
 from .gptq import GPTQLinear, _pack_last, quantize_gptq_weight
 from .llama import _window_mask
+from .model_nodes import inherit_module_node
 from .qwen3_vl_ops import add_deepstack
 from .visual_tokens import OVIS2_PROMPT_SENTINELS
 
@@ -734,8 +734,9 @@ _NESTED_ATTENTION = (
     ("attn.attention.out",),
 )
 _GPTJ_MLP = (("mlp.fc_in",), ("mlp.fc_out",))
+_GPT2_MLP = (("mlp.up",), ("mlp.down",))
 _GPT2 = CalibrationPlan(
-    (("attn.c_attn",), ("attn.c_proj",), ("mlp.c_fc",), ("mlp.c_proj",)),
+    (("attn.qkv",), ("attn.out",), *_GPT2_MLP),
     "transformer.h", ("transformer.wpe",),
 )
 _FALCON = CalibrationPlan((*_FUSED_ATTENTION, *_FUSED_MLP), "transformer.h")
@@ -897,16 +898,17 @@ _CALIBRATION_PLANS.update({
         "transformer.h",
     ),
     "ctrl": CalibrationPlan((
-        ("multi_head_attention.Wq", "multi_head_attention.Wk", "multi_head_attention.Wv"),
-        ("multi_head_attention.dense",), ("ffn.0",), ("ffn.2",),
+        ("multi_head_attention.q", "multi_head_attention.k", "multi_head_attention.v"),
+        ("multi_head_attention.out",), ("ffn.0",), ("ffn.2",),
     ), "transformer.h"),
     "exaone": CalibrationPlan(
         (*_NESTED_ATTENTION, ("mlp.c_fc_0", "mlp.c_fc_1"), ("mlp.c_proj",)),
         "transformer.h",
     ),
-    "gpt_neo": CalibrationPlan((*_NESTED_ATTENTION, *_GPT2.groups[2:]), _GPT2.layers, _GPT2.extra_embeddings),
+    "gpt_neo": CalibrationPlan((*_NESTED_ATTENTION, *_GPT2_MLP), _GPT2.layers, _GPT2.extra_embeddings),
     "gpt_pangu": _PanguPlan(
-        (("attn.q", "attn.k", "attn.v"), *_GPT2.groups[1:]), _GPT2.layers, _GPT2.extra_embeddings,
+        (("attn.q", "attn.k", "attn.v"), ("attn.c_proj",), ("mlp.c_fc",), ("mlp.c_proj",)),
+        _GPT2.layers, _GPT2.extra_embeddings,
     ),
     "gpt_neox": _NEOX,
     "gpt_neox_japanese": CalibrationPlan(_NEOX.groups, "gpt_neox_japanese.layers"),

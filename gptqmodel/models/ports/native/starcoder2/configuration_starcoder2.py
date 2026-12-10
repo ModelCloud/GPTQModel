@@ -52,8 +52,8 @@ class Starcoder2Config(InferredHeadDim, TokenClassificationConfig):
         "layers.*.self_attn.k": "colwise",
         "layers.*.self_attn.v": "colwise",
         "layers.*.self_attn.out": "rowwise",
-        "layers.*.mlp.c_fc": "colwise",
-        "layers.*.mlp.c_proj": "rowwise",
+        "layers.*.mlp.up": "colwise",
+        "layers.*.mlp.down": "rowwise",
     }
     base_model_pp_plan = {
         "token_embedding": (["input_ids"], ["inputs_embeds"]),

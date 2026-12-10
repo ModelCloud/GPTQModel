@@ -57,10 +57,10 @@ class GPTBigCodeAttention(nn.Module):
         self.attention_softmax_in_fp32 = config.attention_softmax_in_fp32
         self.scale_attention_softmax_in_fp32 = config.scale_attention_softmax_in_fp32
         self.attn_pdrop = self.attn_dropout = config.attn_pdrop
-        self.c_attn = nn.Linear(self.embed_dim, 2 * self.kv_dim + (0 if is_cross_attention else self.embed_dim))
+        self.qkv = nn.Linear(self.embed_dim, 2 * self.kv_dim + (0 if is_cross_attention else self.embed_dim))
         if is_cross_attention:
-            self.q_attn = nn.Linear(self.embed_dim, self.embed_dim)
-        self.c_proj = nn.Linear(self.embed_dim, self.embed_dim)
+            self.q = nn.Linear(self.embed_dim, self.embed_dim)
+        self.out = nn.Linear(self.embed_dim, self.embed_dim)
         self.resid_dropout = nn.Dropout(config.resid_pdrop)
 
     def forward(self, hidden_states, layer_past=None, attention_mask=None, encoder_hidden_states=None,
@@ -71,18 +71,18 @@ class GPTBigCodeAttention(nn.Module):
         cache = layer_past
         cross = encoder_hidden_states is not None
         if cross:
-            query = heads(self.q_attn(hidden_states))
+            query = heads(self.q(hidden_states))
             attention_mask = encoder_attention_mask
             store = cache.cross_attention_cache if hasattr(cache, "cross_attention_cache") else None
             if store is not None and cache.is_updated.get(self.layer_idx, False):
                 key, value = store.layers[self.layer_idx].keys, store.layers[self.layer_idx].values
             else:
-                key, value = map(heads, self.c_attn(encoder_hidden_states).chunk(2, dim=-1))
+                key, value = map(heads, self.qkv(encoder_hidden_states).chunk(2, dim=-1))
                 if store is not None:
                     key, value = store.update(key, value, self.layer_idx)
                     cache.is_updated[self.layer_idx] = True
         else:
-            packed = self.c_attn(hidden_states)
+            packed = self.qkv(hidden_states)
             if self.multi_query:
                 query, key, value = map(heads, packed.split([self.embed_dim, self.kv_dim, self.kv_dim], dim=-1))
             else:
@@ -95,19 +95,19 @@ class GPTBigCodeAttention(nn.Module):
                                    dropout=self.config.attn_pdrop if self.training else 0.0,
                                    is_causal=self.is_causal and not cross, **kwargs)
         context = context.reshape(*hidden_states.shape)
-        return self.resid_dropout(self.c_proj(context)), weights
+        return self.resid_dropout(self.out(context)), weights
 
 
 class GPTBigCodeMLP(nn.Module):
     def __init__(self, intermediate_size, config):
         super().__init__()
-        self.c_fc = nn.Linear(config.hidden_size, intermediate_size)
-        self.c_proj = nn.Linear(intermediate_size, config.hidden_size)
+        self.up = nn.Linear(config.hidden_size, intermediate_size)
+        self.down = nn.Linear(intermediate_size, config.hidden_size)
         self.act = ACT2FN[config.activation_function]
         self.dropout = nn.Dropout(config.resid_pdrop)
 
     def forward(self, hidden_states):
-        return self.dropout(self.c_proj(self.act(self.c_fc(hidden_states))))
+        return self.dropout(self.down(self.act(self.up(hidden_states))))
 
 
 class GPTBigCodeBlock(GradientCheckpointingLayer):
@@ -143,7 +143,7 @@ class GPTBigCodePreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, (GPTBigCodeAttention, GPTBigCodeMLP)):
-            nn.init.normal_(module.c_proj.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
+            nn.init.normal_(module.down.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
         if isinstance(module, GPTBigCodeModel):
             module.bias.copy_(torch.ones_like(module.bias).tril())
 

@@ -19,12 +19,12 @@ class _Attention(nn.Module):
         if config.get("scale_attn_by_inverse_layer_idx", False):
             self.scale /= index + 1
         self.upcast = config.get("reorder_and_upcast_attn", False)
-        self.c_attn = packed_linear(config, width, 3 * width, group, True)
-        self.c_proj = packed_linear(config, width, width, group, True)
+        self.qkv = packed_linear(config, width, 3 * width, group, True)
+        self.out = packed_linear(config, width, width, group, True)
 
     def forward(self, x, mask, cache):
         shape = (*x.shape[:2], -1, self.head_dim)
-        q, k, v = (part.reshape(shape).transpose(1, 2) for part in self.c_attn(x).chunk(3, -1))
+        q, k, v = (part.reshape(shape).transpose(1, 2) for part in self.qkv(x).chunk(3, -1))
         if cache is not None:
             k, v = cache.update(k, v, self.index)
         if self.upcast:
@@ -34,12 +34,12 @@ class _Attention(nn.Module):
         attention = F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=mask is None and x.shape[1] > 1, scale=self.scale
         )
-        return self.c_proj(attention.transpose(1, 2).reshape_as(x).to(x.dtype))
+        return self.out(attention.transpose(1, 2).reshape_as(x).to(x.dtype))
 
 
 class _MLP(nn.Module):
-    input_projection_name = "c_fc"
-    output_projection_name = "c_proj"
+    input_projection_name = "up"
+    output_projection_name = "down"
 
     def __init__(self, config, group, activation):
         super().__init__()

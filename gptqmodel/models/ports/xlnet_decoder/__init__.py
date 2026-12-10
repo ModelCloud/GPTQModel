@@ -96,14 +96,14 @@ class _RelativeAttention(nn.Module):
 class _FeedForward(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.layer_1 = nn.Linear(config.d_model, config.d_inner)
-        self.layer_2 = nn.Linear(config.d_inner, config.d_model)
+        self.up = nn.Linear(config.d_model, config.d_inner)
+        self.down = nn.Linear(config.d_inner, config.d_model)
         self.layer_norm = nn.LayerNorm(config.d_model, eps=config.layer_norm_eps)
         self.activation = ACT2FN[config.ff_activation]
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, hidden):
-        delta = self.layer_2(self.dropout(self.activation(self.layer_1(hidden))))
+        delta = self.down(self.dropout(self.activation(self.up(hidden))))
         return self.layer_norm(hidden + self.dropout(delta))
 
 

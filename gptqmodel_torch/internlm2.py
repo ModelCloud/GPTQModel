@@ -131,7 +131,7 @@ class StandaloneInternLM(_StandaloneDecoder):
 
 
 class _InternAttention(_Attention):
-    output_projection_name = "out"
+    output_projection_name = "wo"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)

@@ -125,8 +125,8 @@ def test_xlnet_packed_two_streams_and_dispatch(xlnet_checkpoints, device):
 
 
 @pytest.mark.parametrize("width,layers,heads,digest", [
-    (768, 12, 12, "e9112ee98036202933f749eaed606583c9ecdeecfc2142905a812ca07f423693"),
-    (1024, 24, 16, "0fea0881c7fd0f61055da9fbb4fdbd8223517dd8397b04fafa29a7fe40b9cf6d"),
+    (768, 12, 12, "1c0d2241f4635ad90c5fa785e4f21c978c67df9041d4f9337d46e0a7ed32213b"),
+    (1024, 24, 16, "a5ac093c0b099ca79169a19d224e464e204549c91bb2a500069a9e0a433c2998"),
 ], ids=["base", "large"])
 def test_xlnet_pinned_release_geometry(width, layers, heads, digest):
     from gptqmodel_torch.checkpoint import _source_shapes

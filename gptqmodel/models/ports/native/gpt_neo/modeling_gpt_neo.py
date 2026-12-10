@@ -4,13 +4,12 @@
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import (
-    GenericForSequenceClassification,
     GenericForQuestionAnswering,
+    GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
@@ -19,6 +18,8 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import NativePreTrainedModel
 from .configuration_gpt_neo import GPTNeoConfig
@@ -104,13 +105,13 @@ class GPTNeoAttention(nn.Module):
 class GPTNeoMLP(nn.Module):
     def __init__(self, intermediate_size, config):
         super().__init__()
-        self.c_fc = nn.Linear(config.hidden_size, intermediate_size)
-        self.c_proj = nn.Linear(intermediate_size, config.hidden_size)
+        self.up = nn.Linear(config.hidden_size, intermediate_size)
+        self.down = nn.Linear(intermediate_size, config.hidden_size)
         self.act = ACT2FN[config.activation_function]
         self.dropout = nn.Dropout(config.resid_dropout)
 
     def forward(self, hidden_states):
-        return self.dropout(self.c_proj(self.act(self.c_fc(hidden_states))))
+        return self.dropout(self.down(self.act(self.up(hidden_states))))
 
 
 class GPTNeoBlock(GradientCheckpointingLayer):

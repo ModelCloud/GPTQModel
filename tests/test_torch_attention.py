@@ -57,7 +57,7 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
     attention = llama.LlamaAttention(config, layer_idx=1)
     attention.attention_dropout = 0.25
     events = []
-    for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+    for name in ("q", "k", "v", "out"):
         getattr(attention, name).register_forward_hook(lambda *args, name=name: events.append(name))
 
     class Cache:
@@ -83,7 +83,7 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
     monkeypatch.setattr(llama.ALL_ATTENTION_FUNCTIONS, "get_interface", select_interface)
     rotations = torch.ones(1, 3, 8), torch.zeros(1, 3, 8)
     context, weights = attention(torch.randn(1, 3, 32), rotations, mask, Cache(), test_argument=7)
-    assert events == ["q_proj", "k_proj", "v_proj", "cache", "attention", "o_proj"]
+    assert events == ["q", "k", "v", "cache", "attention", "out"]
     assert context.shape == (1, 3, 32) and weights.shape == (1, 4, 3, 6)
 
 
@@ -101,12 +101,12 @@ def test_standalone_projection_modules_register_canonical_slots():
     expected = tuple(module(hidden) for module in (split.q, split.k, split.v))
     for actual, projected in zip(split.project_qkv(hidden), expected, strict=True):
         torch.testing.assert_close(actual, projected)
-    assert list(split.state_dict()) == ["q.weight", "k.weight", "v.weight", "o_proj.weight"]
+    assert list(split.state_dict()) == ["q.weight", "k.weight", "v.weight", "out.weight"]
 
     fused = FusedAttention(config, 0, 2, 1, 8, None)
     fused.qkv = torch.nn.Linear(16, 32, bias=False)
     torch.testing.assert_close(torch.cat(fused.project_qkv(hidden), dim=-1), fused.qkv(hidden))
-    assert list(fused.state_dict()) == ["qkv.weight", "o_proj.weight"]
+    assert list(fused.state_dict()) == ["qkv.weight", "out.weight"]
 
 
 if __name__ == "__main__":

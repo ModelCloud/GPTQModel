@@ -10,9 +10,9 @@ class OpenAIGPTQModel(BaseQModel):
         model_class="gptqmodel.models.ports.openai_gpt.OpenAIGPTLMHeadModel",
     )
     module_tree = ["transformer", "h", "#", {
-        "attn": ("c_attn:0", "c_proj:1"),
+        "attn": ("qkv:0", "out:1"),
         "input_layernorm": ("input_layernorm:!:norm",),
-        "mlp": ("c_fc:0", "c_proj:1"),
+        "mlp": ("up:0", "down:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
     }]
 

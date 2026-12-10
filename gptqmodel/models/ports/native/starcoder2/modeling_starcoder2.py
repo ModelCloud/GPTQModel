@@ -98,13 +98,13 @@ class Starcoder2Attention(nn.Module):
 class Starcoder2MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.c_fc = nn.Linear(config.hidden_size, config.intermediate_size, config.use_bias)
-        self.c_proj = nn.Linear(config.intermediate_size, config.hidden_size, config.use_bias)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, config.use_bias)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, config.use_bias)
         self.act = ACT2FN[config.hidden_act]
         self.residual_dropout = config.residual_dropout
 
     def forward(self, hidden_states):
-        output = self.c_proj(self.act(self.c_fc(hidden_states)))
+        output = self.down(self.act(self.up(hidden_states)))
         return F.dropout(output, self.residual_dropout, self.training)
 
 

@@ -14,12 +14,12 @@ class _Starcoder2MLP(nn.Module):
         super().__init__()
         width, inner = config["hidden_size"], config["intermediate_size"]
         bias = config["use_bias"]
-        self.c_fc = packed_linear(config, width, inner, group, bias)
-        self.c_proj = packed_linear(config, inner, width, group, bias)
+        self.up = packed_linear(config, width, inner, group, bias)
+        self.down = packed_linear(config, inner, width, group, bias)
         self.act = ACT2FN[config["hidden_act"]]
 
     def forward(self, x):
-        return self.c_proj(self.act(self.c_fc(x)))
+        return self.down(self.act(self.up(x)))
 
 
 class _Starcoder2Layer(_Layer):

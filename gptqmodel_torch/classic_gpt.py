@@ -73,17 +73,17 @@ class _BigCodeAttention(nn.Module):
         self.multi_query = config.get("multi_query", True)
         kv_width = self.head_dim if self.multi_query else width
         self.scale = self.head_dim**-0.5 if config.get("scale_attn_weights", True) else 1.0
-        self.c_attn = packed_linear(config, width, width + 2 * kv_width, group, True)
-        self.c_proj = packed_linear(config, width, width, group, True)
+        self.qkv = packed_linear(config, width, width + 2 * kv_width, group, True)
+        self.out = packed_linear(config, width, width, group, True)
 
     def forward(self, x, mask, cache):
-        packed = self.c_attn(x)
+        packed = self.qkv(x)
         if self.multi_query:
             parts = packed.split((x.size(-1), self.head_dim, self.head_dim), dim=-1)
             q, k, v = (p.unflatten(-1, (-1, self.head_dim)).transpose(1, 2) for p in parts)
         else:
             q, k, v = packed.unflatten(-1, (-1, 3 * self.head_dim)).transpose(1, 2).chunk(3, dim=-1)
-        return self.c_proj(_attend(q, k, v, self.index, mask, cache, self.scale))
+        return self.out(_attend(q, k, v, self.index, mask, cache, self.scale))
 
 
 class _CodeGenAttention(nn.Module):
@@ -224,13 +224,13 @@ class _CTRLAttention(nn.Module):
         self.index = index
         width = config["hidden_size"]
         self.head_dim = width // config["attention_heads"]
-        for name in ("Wq", "Wk", "Wv", "dense"):
+        for name in ("q", "k", "v", "out"):
             self.add_module(name, packed_linear(config, width, width, group, True))
 
     def forward(self, hidden, mask, cache):
         query, key, value = (
             projection(hidden).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-            for projection in (self.Wq, self.Wk, self.Wv)
+            for projection in (self.q, self.k, self.v)
         )
         return self.out(_attend(query, key, value, self.index, mask, cache))
 

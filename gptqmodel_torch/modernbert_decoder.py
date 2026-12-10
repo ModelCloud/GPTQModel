@@ -13,7 +13,7 @@ def _norm(config):
 
 
 class _ModernAttention(_Attention):
-    output_projection_name = "out"
+    output_projection_name = "Wo"
 
     def __init__(self, config, index, heads, head_dim, group):
         super().__init__(config, index, heads, heads, head_dim, group)
