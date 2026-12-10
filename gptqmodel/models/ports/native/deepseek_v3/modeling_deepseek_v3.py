@@ -5,6 +5,8 @@
 import math
 
 import torch
+
+from gptqmodel_torch.expert_selection import typed_selection
 from torch import nn
 from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
@@ -185,8 +187,7 @@ class DeepseekV3TopkRouter(nn.Module):
         tokens = hidden_states.reshape(-1, cfg.hidden_size)
         logits = nn.functional.linear(tokens.float(), self.weight.float())
         weights, indices = deepseek_v3_topk(
-            logits, self.e_score_correction_bias, cfg.n_group, cfg.topk_group,
-            cfg.experts_per_token, cfg.norm_topk_prob, cfg.routed_scaling_factor,
+            logits, self.e_score_correction_bias, *typed_selection(cfg).routing_args(),
             inactive_score=self.inactive_router_score,
         )
         return logits, weights, indices

@@ -40,23 +40,22 @@ class DeepseekV2Attention(mla.DeepseekV3Attention):
 
 
 class DeepseekV2TopkRouter(mla.DeepseekV3TopkRouter):
+    norm_topk_prob = False
+
     def __init__(self, config):
         nn.Module.__init__(self)
         self.num_experts = config.n_routed_experts
         self.hidden_dim = config.hidden_size
-        self.top_k = config.experts_per_token
+        self.selection = config.expert_selection
         self.topk_method = config.topk_method
-        self.num_group = config.n_group
-        self.topk_group = config.topk_group
-        self.routed_scaling_factor = config.routed_scaling_factor
         self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, dtype=torch.float32))
 
     def forward(self, hidden_states):
         tokens = hidden_states.reshape(-1, self.hidden_dim)
         logits = nn.functional.linear(tokens.float(), self.weight.float())
         weights, indices = deepseek_v2_topk(
-            logits, self.topk_method, self.num_group, self.topk_group,
-            self.top_k, getattr(self, "norm_topk_prob", False), self.routed_scaling_factor,
+            logits, self.topk_method, self.selection.groups, self.selection.selected_groups,
+            self.selection.experts_per_token, self.norm_topk_prob, self.selection.scale,
         )
         return logits, weights, indices
 

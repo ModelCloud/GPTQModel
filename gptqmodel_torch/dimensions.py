@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translate checkpoint geometry at standalone decoder boundaries."""
 
+from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig
 from .config_group import expand_groups
 from .deepseek_v41.candidate_config import CandidateSelectionConfig
 from .deepseek_v41.dspark_config import DSparkConfig
@@ -159,6 +160,13 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             source = source.copy()
             _move(source, "vocab", "vocab_size")
         INKLING_VOCABULARIES[family].translate(result, "vocabulary", checkpoint=checkpoint, source=source)
+    if family in {"deepseek_v2", "deepseek_v3", "kimi_k2"}:
+        selection = PackedV2ExpertSelectionConfig if family == "deepseek_v2" else ExpertSelectionConfig
+        _move(result, "experts_per_token", "num_experts_per_tok")
+        if source is not None and "experts_per_token" in source:
+            source = source.copy()
+            _move(source, "experts_per_token", "num_experts_per_tok")
+        selection.translate(result, "expert_selection", checkpoint=checkpoint, source=source)
     layer_field = layer_field or _LAYER_FIELD.get(family, "num_hidden_layers")
     vocab_field = "padded_vocab_size" if family == "chatglm" else "vocab_size"
     if checkpoint:

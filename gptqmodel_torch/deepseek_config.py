@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Normalize dense and expert schedules for DeepSeek-style decoder layers."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
+from .expert_selection import packed_selection
 from .model_config import _positive_int, _rope_config, attention_head_dim, mla_config
 
 
@@ -21,12 +23,13 @@ def _validate_groups(settings, v2=False):
     count = settings["n_routed_experts"]
     if count is not None:
         _positive_int(count, "n_routed_experts")
-        top_k = _positive_int(settings["experts_per_token"], "experts_per_token")
+        selection = packed_selection(settings)
+        top_k = _positive_int(selection.experts_per_token, "experts_per_token")
         if top_k > count:
             raise ValueError("num_experts_per_tok exceeds n_routed_experts")
         if not v2 or settings.get("topk_method") == "group_limited_greedy":
-            groups = _positive_int(settings["n_group"], "n_group")
-            keep = _positive_int(settings["topk_group"], "topk_group")
+            groups = _positive_int(selection.groups, "n_group")
+            keep = _positive_int(selection.selected_groups, "topk_group")
             if (
                 count % groups
                 or keep > groups
@@ -55,9 +58,13 @@ def deepseek_config(config, family):
         "topk_group": None if v2 else 4,
         **config,
     }
+    selection = packed_selection(settings)
+    if "expert_selection" in config:
+        for field in ("n_group", "topk_group", "norm_topk_prob", "routed_scaling_factor", "experts_per_token"):
+            settings.pop(field)
     if (
         "kimi_k2" in (family, config.get("source_model_type"))
-        and settings["n_group"] != settings["topk_group"]
+        and selection.groups != selection.selected_groups
     ):
         raise ValueError("Kimi-K2 requires n_group == topk_group")
     if config.get("sliding_window") is not None:
@@ -76,8 +83,11 @@ def deepseek_config(config, family):
             raise ValueError("Unsupported DeepSeek V2 expert routing")
         _positive_int(settings.get("moe_layer_freq", 1), "moe_layer_freq")
     _validate_groups(settings, v2 and not corrected)
-    if corrected and settings["experts_per_token"] == 1:
-        settings["norm_topk_prob"] = False
+    if corrected and selection.experts_per_token == 1:
+        if "expert_selection" in settings:
+            settings["expert_selection"] = replace(selection, normalize_weights=False)
+        else:
+            settings["norm_topk_prob"] = False
     if v2 and not settings.get("use_mla", True):
         width = _positive_int(settings.get("hidden_size"), "hidden_size")
         heads = _positive_int(settings.get("attention_heads"), "attention_heads")

@@ -12,6 +12,7 @@ from .attention import eager_gqa, split_heads
 from .checkpoint import CheckpointIndexView
 from .deepseek_config import _validate_groups as _validate_groups
 from .deepseek_config import deepseek_config, sarvam_mla_config, youtu_config
+from .expert_selection import packed_selection
 from .llama import _MLP, _Attention, _Layer, _RMSNorm, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v2_topk, deepseek_v3_topk, expand_mla_key_value, rotate_complex_pairs
@@ -128,6 +129,7 @@ class _RoutedMLP(nn.Module):
     def __init__(self, config, group):
         super().__init__()
         self.config = config
+        self.selection = packed_selection(config)
         count = config["n_routed_experts"]
         self.v2 = self.softmax_routing or (
             config["model_type"] == "deepseek_v2" and config.get("topk_method") != "noaux_tc"
@@ -149,14 +151,7 @@ class _RoutedMLP(nn.Module):
 
     def route(self, logits, *, corrected_weights=False):
         config = self.config
-        top_k = config["experts_per_token"]
-        routing = (
-            config["n_group"],
-            config["topk_group"],
-            top_k,
-            config["norm_topk_prob"] and (not corrected_weights or top_k > 1),
-            config["routed_scaling_factor"],
-        )
+        routing = self.selection.routing_args(corrected_weights=corrected_weights)
         if self.v2:
             return deepseek_v2_topk(logits, config.get("topk_method", "greedy"), *routing)
         return deepseek_v3_topk(

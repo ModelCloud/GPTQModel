@@ -19,6 +19,9 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.expert_selection import OcrExpertSelectionConfig
+
+from ...configuration_group import GroupedConfigMixin
 from ...configuration import ModelingConfig
 from ..decoder_geometry import InferredHeadDim
 
@@ -167,7 +170,7 @@ class DeepseekOcr2VisionConfig(ModelingConfig):
 
 @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
 @strict
-class DeepseekOcr2TextConfig(DensePrefixMLPConfig, ModelingConfig):
+class DeepseekOcr2TextConfig(GroupedConfigMixin, DensePrefixMLPConfig, ModelingConfig):
     r"""
     n_group (`int`, *optional*):
         Number of groups for grouped top-k expert routing.
@@ -177,6 +180,7 @@ class DeepseekOcr2TextConfig(DensePrefixMLPConfig, ModelingConfig):
         MLP type (`"dense"` or `"sparse"`) for each decoder layer, e.g. `["dense", "sparse", "sparse", ...]`.
     """
 
+    config_groups = {"expert_selection": OcrExpertSelectionConfig}
     model_type = "deepseek_ocr2_text"
 
     # Override DeepseekV2's MLA TP plan with standard MHA projections
