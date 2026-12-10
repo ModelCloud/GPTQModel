@@ -211,8 +211,8 @@ class NemotronOmniQModel(NemotronHQModel):
                     node.pop("_awq_search_layers", None)
                     node.pop("_awq_allow_outside_fold", None)
                     consumers = list(node.get("_scale_consumers") or [])
-                    if "mixer.gate" not in consumers:
-                        consumers.append("mixer.gate")
+                    if "mixer.router" not in consumers:
+                        consumers.append("mixer.router")
                     node["_scale_consumers"] = consumers
                 elif any(id(layer) in routed for layer in layers):
                     # The nested `mixer.experts` root is not captured, so the

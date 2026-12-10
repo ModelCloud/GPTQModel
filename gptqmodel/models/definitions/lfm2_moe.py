@@ -60,7 +60,7 @@ class LFM2MoeQModel(BaseQModel):
             "operator_norm": ("operator_norm:!",),
             # `out_proj` consumes the convolution output built from `in_proj`.
             "conv": ("in_proj:0", "out_proj:1"),
-            "self_attn": ("q:0", "k:0", "v:0", "out_proj:1"),
+            "self_attn": ("q:0", "k:0", "v:0", "out:1"),
             "ffn_norm": ("ffn_norm:!",),
             "feed_forward:moe": {
                 "router": ("router:!",),

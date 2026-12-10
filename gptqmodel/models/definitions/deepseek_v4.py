@@ -56,7 +56,7 @@ def patch_deepseek_v4_router_precision(model) -> int:
 
     patched = 0
     for name, module in model.named_modules():
-        if not name.endswith(".mlp.gate"):
+        if not name.endswith(".mlp.router"):
             continue
         if getattr(module, "_gptqmodel_v4_fp32_router", False):
             patched += 1

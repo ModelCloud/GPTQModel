@@ -188,21 +188,10 @@ class AudioAttention(native.Phi4MultimodalAudioAttention):
         for name in ("config", "head_dim", "scaling", "attention_dropout"):
             setattr(self, name, getattr(source, name))
         self.is_causal = False
-        for name in ("q", "k", "v"):
-            setattr(self, "linear_" + name, getattr(source, name + "_proj"))
-        self.linear_out = source.out
-
-    @property
-    def q(self):
-        return self.linear_q
-
-    @property
-    def k(self):
-        return self.linear_k
-
-    @property
-    def v(self):
-        return self.linear_v
+        self.q = source.q
+        self.k = source.k
+        self.v = source.v
+        self.out = source.out
 
     @property
     def out(self):

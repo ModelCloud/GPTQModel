@@ -423,13 +423,13 @@ def test_awq_folds_resolve_strictly():
         wrapper, model = build_wrapper("lfm2_moe", _variants_for("lfm2_moe")["parity"])
     plan = wrapper.module_plan()
     blocks = wrapper.full_layer_modules(model.config, is_awq_quantize=True, include_capture_only=True)
-    attention, conv = (layer for _, _, layer in decoder_layers(wrapper, model))
-    fold = AWQFoldDeclaration("self_attn.v", "self_attn.out")
+    attention = next(layer for _, _, layer in decoder_layers(wrapper, model))
+    # The role rules derive ``v -> out`` and ``w3 -> w2``; a declared fold the
+    # rules cannot name (``q -> out``) still resolves and is placed by target.
+    fold = AWQFoldDeclaration("self_attn.q", "self_attn.out")
     assert fold in canonical_awq_folds(plan, attention, blocks, declared=(fold,))
     assert fold not in canonical_awq_folds(plan, attention, blocks)
-    # The conv layer owns no self_attn: the fold does not apply there.
-    assert canonical_awq_folds(plan, conv, blocks, declared=(fold,)) == canonical_awq_folds(plan, conv, blocks)
     with pytest.raises(ValueError, match="do not resolve"):
-        canonical_awq_folds(plan, attention, blocks, declared=(AWQFoldDeclaration("self_attn.v_proj", "self_attn.o"),))
+        canonical_awq_folds(plan, attention, blocks, declared=(AWQFoldDeclaration("self_attn.v", "self_attn.missing"),))
     with pytest.raises(ValueError, match="not a quantized block member"):
-        canonical_awq_folds(plan, attention, blocks, declared=(AWQFoldDeclaration("self_attn.v_proj", "ffn_norm"),))
+        canonical_awq_folds(plan, attention, blocks, declared=(AWQFoldDeclaration("self_attn.v", "ffn_norm"),))

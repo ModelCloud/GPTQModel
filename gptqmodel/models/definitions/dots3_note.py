@@ -63,7 +63,7 @@ class Dots3NoteQModel(BaseQModel):
         expected = sum(kind == "sparse" for kind in model.config.mlp_layer_types)
         routers = 0
         for name, module in model.named_modules():
-            if name.endswith(".mlp.gate") and hasattr(module, "e_score_correction_bias"):
+            if name.endswith(".mlp.router") and hasattr(module, "e_score_correction_bias"):
                 bind_sigmoid_grouped_router_recovery(module)
                 routers += 1
         if routers != expected:
