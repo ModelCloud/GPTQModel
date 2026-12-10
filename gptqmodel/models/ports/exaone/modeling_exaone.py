@@ -11,7 +11,6 @@ from functools import wraps
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from transformers import GenerationMixin, PreTrainedModel
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer, StaticLayer
 from transformers.masking_utils import create_causal_mask
@@ -26,6 +25,7 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as expand_grouped_kv
+from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
@@ -93,17 +93,6 @@ def apply_rotary_pos_emb(q, k, cos, sin):
 
 def repeat_kv(hidden_states, repeats):
     return expand_grouped_kv(hidden_states, repeats)
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
-    weights = torch.matmul(query, key.transpose(2, 3)) * scaling
-    if attention_mask is not None:
-        weights = weights + attention_mask
-    weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = F.dropout(weights, p=dropout, training=module.training)
-    return torch.matmul(weights, value).transpose(1, 2).contiguous(), weights
 
 
 class ExaoneRotaryEmbedding(nn.Module):

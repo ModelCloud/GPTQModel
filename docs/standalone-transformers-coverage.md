@@ -680,6 +680,23 @@ AWQ GEMM and GPTQ v2 pack the text projections. The audio tower, projector,
 token embedding, and language head stay dense. The full 300M LLM safetensors
 inventory contains 533 FP32 tensors. [Pinned OmniASR LLM checkpoint](https://huggingface.co/hf-audio/omniasr-llm-300m-v2/tree/5f8ae505a4872fdea051017b8d15ba35adefe353)
 
+## Generate ZDTaichu-5.0 text from prepared tiles
+
+`quantize_checkpoint` converts the `zdtaichu5_0` language projections to INT4 AWQ GEMM or GPTQ v2 while preserving the published checkpoint names. Sequential GPTQ accepts token IDs and prepared media. The C-RADIO vision tower and two-stage projector retain their checkpoint precision. [Pinned ZDTaichu-5.0-9B release](https://huggingface.co/TaichuAI/ZDTaichu5.0-9B/tree/bc125a9819a421755f4dcebe498eb81c139b65a3)
+
+Supply normalized square image tiles as `pixel_values` and normalized video-frame tiles as `pixel_values_videos`. Both use `[tiles, 3, force_image_size, force_image_size]`. Include `mm_token_type_ids` with value 1 for image tokens, 2 for video tokens, and 0 for text. `image_grid_thw` describes the image tile rows and columns. `video_grid_thw` records the number of frame tiles. Image thumbnails and separators between video frames preserve the publisher's three-axis positions.
+
+```mermaid
+flowchart LR
+    A[Prepared tiles and grids] --> B[C-RADIO and media projector]
+    B --> C[Qwen3.5 prompt with three-axis positions]
+    C --> D[Packed decoder]
+    D --> E[Private paged KV and recurrent state for media]
+    D --> F[Radix prefix reuse for text]
+```
+
+Raw media preparation uses the existing integrated processor.
+
 ## Decode Qwen2.5-Omni Thinker text from prepared media
 
 The `qwen2_5_omni` route converts the official 3B and 7B checkpoints to AWQ GEMM or GPTQ v2 and generates text on CPU or CUDA. Supply token IDs with the released media wrappers and expanded placeholders. Image and video inputs are flattened patches with their corresponding `image_grid_thw` or `video_grid_thw`. Video timing uses `video_second_per_grid`, with one second per temporal patch by default. Audio inputs are padded log-Mel tensors with either a frame mask or true frame lengths. A combined video and audio segment uses nested vision and audio markers and the processor’s interleaved placeholders.
@@ -704,6 +721,29 @@ flowchart LR
 Pass the same media fields as `processor_inputs` to `continuous_dispatch().submit`. The dispatcher takes a snapshot of the media payload. Quantization retains the speech-generation tensors in safetensors. Talker inference, waveform synthesis, raw media preprocessing, and activation-calibrated GPTQ remain on the integrated route.
 
 The three 3B shard headers contain 1,442 Thinker tensors and 252 packable decoder projections. The five 7B shard headers contain 1,346 Thinker tensors and 196 packable decoder projections. Their canonical Thinker name-and-shape SHA-256 digests are `d38ebea7aed9374ab5649fbb516d15b1ee9824c8c6d89eb38407f2aa99151601` and `4986021785b686ad90705907f52889a31fa8a5db5a17d7025ab5afe7b957080d`. [Pinned 3B checkpoint](https://huggingface.co/Qwen/Qwen2.5-Omni-3B/tree/f75b40e3da2003cdd6e1829b1f420ca70797c34e) · [Pinned 7B checkpoint](https://huggingface.co/Qwen/Qwen2.5-Omni-7B/tree/ae9e1690543ffd5c0221dc27f79834d0294cba00)
+
+## Decode Qwen3-Omni Thinker text from prepared media
+
+The `qwen3_omni_moe` route converts Qwen3-Omni Thinker decoder projections to AWQ GEMM or GPTQ and generates text on CPU and CUDA. It takes token IDs, flattened image and video patches with grids, and padded log-Mel audio with a frame mask or frame lengths. Use release-compatible wrapper tokens and set `video_second_per_grid` to preserve fractional temporal positions. For a video with synchronized audio, pass `use_audio_in_video=True` and supply the interleaved placeholders inside the nested vision and audio markers.
+
+Use the same inputs as `processor_inputs` in continuous dispatch. The dispatcher keeps media embeddings, rotary offsets, and KV private to the request. Text-only requests can share radix prefix pages. The integrated entry point provides raw media preprocessing and waveform generation. Instruct conversion preserves the dense Talker and Code2Wav tensors for that entry point. The publisher describes Captioner as a single-audio, single-turn captioning checkpoint. [Pinned Instruct](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Instruct/tree/26291f793822fb6be9555850f06dfe95f2d7e695) · [Pinned Thinking](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking/tree/2f443cfc4c54b14a815c0e2bb9a9d6cbcd9a748b) · [Pinned Captioner](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Captioner/tree/a2bd106cbf527db5676e79662674da22b0545ec0)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Packed Thinker decoding | Integrated Thinker | Dense media towers and packed Qwen3 MoE with paged KV |
+| Sequential GPTQ | Integrated Thinker | Text or unpadded prepared media rows with three-axis positions and DeepStack replay |
+
+```mermaid
+flowchart LR
+    A[Prepared patches and audio] --> B["StandaloneQwen3OmniMoe._prepare_media"]
+    C[Wrapped prompt token IDs] --> B
+    B --> D[Embeddings, rotary coordinates and DeepStack rows]
+    D --> E[Packed Thinker prefill and continuous dispatch]
+    D --> F["calibrated_decoder_tensors"]
+    F --> G[Projection replay with intermediate DeepStack injection]
+```
+
+The three release inventories each have 19,743 Thinker tensors and 18,624 packable projection matrices. Their canonical name-and-shape SHA-256 digest is `d7864d3ae82a296313c40e5c9942e35a77a13ffcee990aaf73c49fc41b55c1b1`. The Thinker’s vision and audio weights stay in their source precision during conversion. Sequential GPTQ releases the media towers after preparing embeddings and retains only the inputs needed by language-layer replay.
 
 ## Inspect checkpoint configs and packed tensors
 
@@ -2198,6 +2238,37 @@ flowchart LR
 ```
 
 The publisher specifies one dense layer, 20 sparse layers, 64 routed experts, and two shared experts. The public derived checkpoint inventories resolve to 4,113 tensor names and shapes with 3,987 packable projections. The official Safetensors index and shards require publisher access. [BharatGen release](https://huggingface.co/bharatgenai/Param2-17B-A2.4B-Thinking/tree/a49618234cc317129db8c77778973d3b2bb0d6d1) · [Derived Safetensors index](https://huggingface.co/neuralnets/Param2-17B-A2.4B-Thinking-4bit/tree/8fbb7dd68ad90124cd09867ad82c338c963542b6) · [F16 GGUF derivative](https://huggingface.co/arunmcops/Param2-17B-A2.4B-Thinking-GGUF/tree/2245b8460a7956d2153815b7495880a804c1ae5a)
+
+## Ovis 1.x and Ovis 2 prepared media
+
+The standalone `ovis` route supports the original CLIP releases, the Ovis1.5 and Ovis1.6 SigLIP releases, and the publisher AIMv2 Ovis2 releases. The `ovis2` route supports the community AIMv2 layout and its positive media token IDs. Both routes accept local floating-point safetensors and pack the Llama, Qwen2, or Gemma2 language projections.
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Checkpoint conversion | Integrated Ovis quantizer | Weight-only INT4 AWQ GEMM and GPTQ v2 with floating-point visual towers and vocabulary tables |
+| Post-quantization generation | Integrated Ovis decoder | CPU and CUDA text, prepared image, and ordered frame crops through continuous dispatch |
+| Variable-length prompts | Integrated media expansion and cache | Physical patch slots in paged KV with text-only radix reuse |
+
+```mermaid
+flowchart LR
+    A[Token IDs and prepared crops] --> B{Ovis media token protocol}
+    B -->|Publisher crop markers| C[StandaloneLegacyOvis.expand_crops]
+    B -->|Community expanded slots| D[Use positive media token IDs]
+    C --> E[Ovis visual vocabulary and embedding table]
+    D --> E
+    C --> X[Reject unmatched crops]
+    D --> X
+    E --> F[Packed Llama, Qwen2, or Gemma2]
+    F --> G[ContinuousDispatch]
+    G --> H[Page physical media positions within the request]
+    G --> I[Reuse text prefixes through the radix index]
+    classDef error fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X error
+```
+
+For publisher checkpoints, submit one `[crops, channels, height, width]` tensor per prompt row through `pixel_values`. Each `-200` marker represents a crop in Ovis1.0 and Ovis1.5. Ovis1.6 and publisher Ovis2 use `-300` per crop and the configured publisher boundary and partition protocol `-301` through `-305`. The Ovis1.5 S2 path accepts 15-channel prepared crops. For community Ovis2, use a single flattened crop tensor and expand each crop to the configured positive image token count. The publisher’s Ovis2 frame-ordered video prompts use the same crop interface. Pass the prepared tensors as `processor_inputs` to continuous dispatch. [Publisher video input and model geometries](https://huggingface.co/ATH-MaaS/Ovis2-1B/tree/642d0807bf09b89ed52ea97230ceab26c9a6ed2d) · [Community layout](https://huggingface.co/thisisiron/Ovis2-1B-hf/tree/9d91fce00dd32ac9bc5b53bc93c5d4ef804e0c8b)
+
+The three original CLIP releases and Ovis1.5-Llama3-8B publish PyTorch archives. Convert those archives to a local tensor-only safetensors export before running `quantize_checkpoint`. The pinned Ovis1.5-Gemma2-9B archive stores different input and output weight tables despite its nested tie setting. The exact source shard map preserves both tensors and writes untied metadata. Raw-media preprocessing and activation-based AWQ scaling remain on the integrated path. [Ovis1.5-Gemma2-9B release](https://huggingface.co/ATH-MaaS/Ovis1.5-Gemma2-9B/tree/f46106687c865757e9f62b86729f03ee9b34e5fd)
 
 ## Ovis 2.5 and 2.6 prepared images and video
 

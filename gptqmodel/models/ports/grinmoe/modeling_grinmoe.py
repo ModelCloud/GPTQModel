@@ -17,7 +17,6 @@
 
 
 import torch
-import torch.nn.functional as F
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
@@ -30,7 +29,8 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
+from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 
@@ -289,17 +289,6 @@ class GRINMoERotaryEmbedding(nn.Module):
         freqs = position_ids.to(device=x.device, dtype=torch.float32)[..., None] * inverse
         emb = torch.cat((freqs, freqs), dim=-1)
         return emb.cos().to(x.dtype).unsqueeze(1), emb.sin().to(x.dtype).unsqueeze(1)
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
-    weights = torch.matmul(query, key.transpose(2, 3)) * scaling
-    if attention_mask is not None:
-        weights = weights + attention_mask
-    weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
-    weights = F.dropout(weights, p=dropout, training=module.training)
-    return torch.matmul(weights, value).transpose(1, 2).contiguous(), weights
 
 
 class GRINMoEAttention(nn.Module):

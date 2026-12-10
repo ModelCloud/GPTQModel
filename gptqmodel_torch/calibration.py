@@ -16,6 +16,7 @@ from .awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes
 from .checkpoint import checkpoint_float_dtype
 from .gptq import GPTQLinear, _pack_last, quantize_gptq_weight
 from .llama import _window_mask
+from .qwen3_vl_ops import add_deepstack
 from .visual_tokens import OVIS2_PROMPT_SENTINELS
 
 
@@ -88,6 +89,7 @@ def _quantize_projection(weight, factor, order, dead, group_size, checkpoint_for
 def _hidden_batches(data, decoder, embedding, plan, *, media_options=None, encode_media=None):
     batches = []
     positions = []
+    media_inputs = []
     for sample in data:
         media, mask = {}, None
         if isinstance(sample, Mapping):
@@ -118,14 +120,15 @@ def _hidden_batches(data, decoder, embedding, plan, *, media_options=None, encod
             if mask.shape != ids.shape or not (mask == 1).all():
                 raise ValueError("Prepared calibration rows must be unpadded and attention_mask must match input_ids")
         ids = ids.long()
-        hidden, position_ids = encode_media(ids, media) if media else (None, None)
+        hidden, position_ids, layer_inputs = encode_media(ids, media) if media else (None, None, {})
         if position_ids is None:
             position_ids = torch.arange(ids.size(1), device=ids.device)[None]
         batches.append(plan.prepare_embeddings(decoder, ids, hidden, position_ids))
         positions.append(position_ids)
+        media_inputs.append(layer_inputs)
     if not batches:
         raise ValueError("At least one calibration sample is required")
-    return batches, positions
+    return batches, positions, media_inputs
 
 
 _GRAM_BUDGET = 128 << 20
@@ -235,7 +238,7 @@ class CalibrationPlan:
 
     def prepare_media(self, model, ids, media):
         pixels = media.pop("pixel_values", None)
-        return model.media_embeddings(ids, pixels, **media), None
+        return model.media_embeddings(ids, pixels, **media), None, {}
 
     def prepare_embeddings(self, decoder, ids, hidden, positions):
         if hidden is None:
@@ -246,11 +249,15 @@ class CalibrationPlan:
         return self.extra_embeddings
 
     def prepare_batches(self, data, model, decoder, embedding, encode_media):
-        hidden, positions = _hidden_batches(
+        hidden, positions, media_inputs = _hidden_batches(
             data, decoder, embedding, self,
             media_options=model.processor_options if self.prepared_media else None, encode_media=encode_media,
         )
-        return hidden, positions, [self.initial_layer_inputs(model, sample) for sample in hidden]
+        layer_inputs = [
+            self.initial_layer_inputs(model, sample) | media
+            for sample, media in zip(hidden, media_inputs, strict=True)
+        ]
+        return hidden, positions, layer_inputs
 
     def initial_layer_inputs(self, model, hidden):
         return getattr(model, "initial_layer_inputs", dict)()
@@ -529,7 +536,21 @@ class _QwenHybridPlan(_GatedDeltaPlan):
 
 class _Qwen35MediaPlan(_QwenHybridPlan):
     def prepare_media(self, model, ids, media):
-        return model.calibration_media(ids, **media)
+        hidden, positions = model.calibration_media(ids, **media)
+        return hidden, positions, {}
+
+
+class _QwenOmniPlan(_RoutedGatedPlan):
+    def prepare_media(self, model, ids, media):
+        hidden, positions, _, layer_inputs = model._prepare_media(ids, None, **media)
+        return hidden, positions, layer_inputs
+
+    def replay(self, model, layer, hidden, positions, mask, **layer_inputs):
+        return super().replay(model, layer, hidden, positions, mask)
+
+    def advance(self, model, layer, hidden, positions, mask, *, visual_pos_masks=None, deepstack_visual_embeds=()):
+        hidden = self.replay(model, layer, hidden, positions, mask)
+        return add_deepstack(hidden, layer.self_attn.index, visual_pos_masks, deepstack_visual_embeds)
 
 
 class _LfmPlan(_HybridPlan):
@@ -626,6 +647,9 @@ _CALIBRATION_PLANS["interns1"] = replace(
     _ROUTED_GATED, layers="model.language_model.layers",
     extra_embeddings=("model.vision_tower", "model.multi_modal_projector"), prepared_media=True,
 )
+_CALIBRATION_PLANS["qwen3_omni_moe"] = _QwenOmniPlan(
+    layers="model.language_model.layers", extra_embeddings=("model.visual", "model.audio_tower"), prepared_media=True,
+)
 _CALIBRATION_PLANS["minimax"] = _MiniMax01Plan(shared_path="shared_mlp")
 _CALIBRATION_PLANS["minimax_m3_vl"] = _MiniMaxM3Plan(
     layers="model.language_model.layers", shared_path="mlp.shared_experts", prepared_media=True,
@@ -661,6 +685,9 @@ _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_5", "qwen3_5_moe"), _Qwen35Media
     shared_path="mlp.shared_expert", layers="model.language_model.layers",
     extra_embeddings=("model.visual",), prepared_media=True,
 )))
+_CALIBRATION_PLANS["zdtaichu5_0"] = _Qwen35MediaPlan(
+    layers="model.language_model.layers", extra_embeddings=("vision_model", "mlp1"), prepared_media=True,
+)
 _CALIBRATION_PLANS["minicpmv4_6"] = replace(
     _QWEN_HYBRID, layers="model.language_model.layers",
     extra_embeddings=("model.vision_tower", "model.merger"), prepared_media=True,

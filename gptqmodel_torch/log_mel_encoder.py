@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared convolutions and attention for log-Mel acoustic encoders."""
 
+import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -13,6 +15,15 @@ from .nn import apply_rotary_prefix
 
 def log_mel_convolutions(mel_bins, width):
     return nn.Conv1d(mel_bins, width, 3, padding=1), nn.Conv1d(width, width, 3, stride=2, padding=1)
+
+
+def audio_sinusoids(length, width, device=None):
+    if width < 4 or width % 2:
+        raise ValueError("Sinusoidal audio positions need an even width of at least four")
+    half = width // 2
+    inverse = (-math.log(10000.0) / (half - 1) * torch.arange(half, device=device)).exp()
+    phase = torch.arange(length, device=device)[:, None] * inverse
+    return torch.cat((phase.sin(), phase.cos()), dim=-1)
 
 
 def log_mel_frames(input_features, conv1, conv2, *, frame_lengths=None):
@@ -58,11 +69,11 @@ class _AudioAttention(nn.Module):
 
 
 class _AudioLayer(nn.Module):
-    def __init__(self, config, activation, *, clamp_overflow_only=True):
+    def __init__(self, config, activation, *, clamp_overflow_only=True, key_bias=False):
         super().__init__()
         width = config["d_model"]
         inner = config["encoder_ffn_dim"]
-        self.self_attn = _AudioAttention(width, config["encoder_attention_heads"])
+        self.self_attn = _AudioAttention(width, config["encoder_attention_heads"], key_bias=key_bias)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         self.final_layer_norm = nn.LayerNorm(width)
         self.fc1 = nn.Linear(width, inner)
