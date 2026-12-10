@@ -46,7 +46,9 @@ class _GroupAttribute:
             for key in self.group.wire_fields.keys() & spec.per_layer_attributes:
                 # Preserve the framework's error for an ambiguous global field.
                 getattr(obj, key)
-        return state[self.name]
+        group = state[self.name]
+        group.validate()
+        return group
 
     def __set__(self, obj, value):
         # Validate individual wire types before evaluating constraints across the complete group.
