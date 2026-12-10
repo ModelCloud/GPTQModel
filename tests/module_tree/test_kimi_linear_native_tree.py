@@ -74,8 +74,7 @@ def test_kimi_linear_dispatch_uses_config_fields(monkeypatch, tmp_path, config, 
 
 
 def test_native_kimi_linear_tree_resolves_every_declared_spec():
-    pytest.importorskip("defuser")
-    from defuser.modeling.update_module import update_module
+    from gptqmodel_torch.defusing.modeling.update_module import update_module
 
     model = _tiny_native_kimi_linear()
     # Native Kimi-Linear has no Defuser registry entry; the loader uses the

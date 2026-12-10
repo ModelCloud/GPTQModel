@@ -1,6 +1,6 @@
 # Integrate flash target and mtp recovery and export
 
-Carry the existing GLM-5 Next and GLM MoE DSA model bindings, original token-ID capture, bounded replay frontiers, transformed mask/position handling, native expert conversion, and target/MTP route recovery. Keep upstream target-layer module_tree semantics, including role metadata and dense low-rank/shared-expert policy, and declare the checkpoint-only MTP envelope explicitly. The native expert container and activation hook stay owned by Transformers/Defuser. The fork-only converter and expert forward implementation are removed; coverage validation uses the existing after_defuser_conversion hook.
+Carry the existing GLM-5 Next and GLM MoE DSA model bindings, original token-ID capture, bounded replay frontiers, transformed mask/position handling, native expert conversion, and target/MTP route recovery. Keep upstream target-layer module_tree semantics, including role metadata and dense low-rank/shared-expert policy, and declare the checkpoint-only MTP envelope explicitly. The vendored expert container and the in-tree defusing path retain their activation hooks. The fork-only converter and expert forward implementation are removed; coverage validation uses the existing after_defuser_conversion hook.
 
 This page describes the shipped API and conditional calls carried from the working fork. It is a structural call map, with no invented execution ordering between public entry points. Solid edges name calls present in the source; dashed edges expose class entry points. Rejected states and propagated failures are marked separately.
 
@@ -8,8 +8,8 @@ This page describes the shipped API and conditional calls carried from the worki
 flowchart TD
     L["Glm5NextQuantizationLoader.from_config / from_pretrained"] --> A["_attach_glm5_next_mtp"]
     A --> M["Glm5NextMTPDecoderLayer: checkpoint-only layer 45"]
-    M --> C["_convert_model_with_defuser: existing upstream flow"]
-    C --> D["defuser.convert_model: native Glm5NextTextExperts"]
+    M --> C["_convert_model_with_defuser: integrated loader"]
+    C --> D["gptqmodel_torch.defusing.convert_model: native Glm5NextTextExperts"]
     D --> V["Glm5NextQModel.after_defuser_conversion"]
     V --> Q{"Target / MTP expert coverage valid?"}
     Q -->|"yes"| N["Native experts, activation and upstream module_tree retained"]
@@ -28,7 +28,7 @@ The previous stack layer supplies dependencies. Standalone store/policy APIs are
 
 Validation for this extraction is limited to Python parsing, dependency inspection and whitespace checks. Existing regression/oracle tests are carried with the feature; no new model quantization, accelerator work, hardware benchmark or broad runtime revalidation was performed. The author reports successful prior use in the fork. This draft seeks initial feedback on value and scope before further refactoring or validation.
 
-This is an extension of existing GLM support. The upstream target-layer module tree, role metadata, dense shared experts, processor-loading policy and Defuser dispatch remain authoritative; the checkpoint-only MTP envelope is declared on top of them. The added loader exposes MTP layer 45; the added post-conversion hook checks that ordinary Defuser conversion covered both target and MTP experts.
+This is an extension of existing GLM support. The upstream target-layer module tree, role metadata, dense shared experts, processor-loading policy and the in-tree defusing dispatch remain authoritative; the checkpoint-only MTP envelope is declared on top of them. The added loader exposes MTP layer 45; the added post-conversion hook checks that ordinary defusing covered both target and MTP experts.
 
 Two tiny CPU integration checks passed in 6.47 seconds: native expert object/forward preservation and lazy source materialization. No model quantization was run. The previous custom converter/container is deliberately retained only in the fork remainder.
 

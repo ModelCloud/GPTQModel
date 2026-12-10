@@ -12,8 +12,6 @@ from typing import Callable, Dict, List, Optional
 
 import pytest
 import torch
-from defuser import convert_model
-from defuser.modeling.unfused_moe.qwen2_moe import LinearQwen2MoeSparseMoeBlock
 from module_tree.looper_doubles import ModelDouble, NoAutoDtypeCastForward, no_auto_dtype_cast_forward
 from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
 from transformers.models.phi3.modeling_phi3 import Phi3Config, Phi3ForCausalLM
@@ -24,6 +22,8 @@ from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeSparseMoeBl
 
 from gptqmodel.models import BaseQModel
 from gptqmodel.models._const import EXPERT_INDEX_PLACEHOLDER
+from gptqmodel_torch.defusing import convert_model
+from gptqmodel_torch.defusing.modeling.unfused_moe.qwen2_moe import LinearQwen2MoeSparseMoeBlock
 
 
 repo_root = Path(__file__).resolve().parents[2]

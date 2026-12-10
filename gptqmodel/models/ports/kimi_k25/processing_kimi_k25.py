@@ -48,7 +48,7 @@ class Kimi_K25Processor(NativeKimiProcessor):
         image_processor = kwargs.pop("image_processor", None)
         video_processor = kwargs.pop("video_processor", None)
         if tokenizer is None:
-            from tokenicer import Tokenicer
+            from gptqmodel_torch.tokenization import Tokenicer
 
             from .native import Kimi_K25Config
             from .tokenization_kimi import TikTokenTokenizer

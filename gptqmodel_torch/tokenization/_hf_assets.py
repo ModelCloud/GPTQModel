@@ -1,0 +1,119 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Feed native vocabulary readers into optional Transformers tokenizer providers."""
+
+import logging
+from functools import lru_cache
+from pathlib import Path
+
+from tokenizers import AddedToken
+from transformers.convert_slow_tokenizer import (
+    SLOW_TO_FAST_CONVERTERS,
+    SentencePieceExtractor,
+    SpmConverter,
+    TikTokenConverter,
+)
+from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+from .engines.sentencepiece_model_pb2 import ModelProto
+
+
+class _SentencePieceAsset(SentencePieceExtractor):
+    def __init__(self, filename):
+        self.proto = ModelProto.FromString(Path(filename).read_bytes())
+
+
+def _configure_sentencepiece_backend(extractor, options):
+    vocab = options.pop("vocab", None)
+    options.pop("merges", None)
+    added = options.get("added_tokens_decoder") or {}
+    if isinstance(vocab, dict) and added:
+        names = {int(index): str(token) for index, token in added.items()}
+        kept = {token for token, index in vocab.items() if index not in names}
+        vocab = {(names[i] if i in names and names[i] not in kept else token): i for token, i in vocab.items()}
+    user_pieces = {piece.piece for piece in extractor.proto.pieces if piece.type == 4}
+    if user_pieces and options.get("additional_special_tokens"):
+        options["additional_special_tokens"] = [
+            token for token in options["additional_special_tokens"] if str(token) not in user_pieces
+        ]
+    if extractor.proto.normalizer_spec.add_dummy_prefix and added:
+        options["added_tokens_decoder"] = {
+            i: AddedToken(**{**token.__getstate__(), "normalized": False}) if isinstance(token, AddedToken) else token
+            for i, token in added.items()
+        }
+    backend = SpmConverter.build_tokenizer_from_spm_proto(
+        proto=extractor.proto, vocab=vocab, legacy=options.get("legacy", True),
+    )
+    if backend is not None:
+        options["tokenizer_object"] = backend
+        trainer = extractor.proto.trainer_spec
+        for role, default in (("bos", "<s>"), ("eos", "</s>"), ("unk", "<unk>")):
+            if getattr(trainer, f"{role}_id") >= 0:
+                options.setdefault(f"{role}_token", getattr(trainer, f"{role}_piece") or default)
+    return options
+
+
+def _sentencepiece(cls, filename, options):
+    extractor = _SentencePieceAsset(filename)
+    options = extractor.extract(cls.model, **options)
+    converter = SLOW_TO_FAST_CONVERTERS.get(cls.__name__)
+    try:
+        if converter is not None and hasattr(converter, "convert_from_spm"):
+            options = converter.convert_from_spm(**options)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Could not reorder the SentencePiece vocabulary for %s: %s", cls.__name__, exc)
+    if hasattr(cls, "convert_from_spm_model"):
+        options = cls.convert_from_spm_model(**options)
+    if "tokenizer_object" not in options and "__init__" not in cls.__dict__:
+        return _configure_sentencepiece_backend(extractor, options)
+    return options
+
+
+def _rank_file(cls, filename, options):
+    from .engines.tiktoken import load_tiktoken_bpe
+
+    ranks = load_tiktoken_bpe(filename)
+
+    class _RankConverter(TikTokenConverter):
+        @staticmethod
+        def load_tiktoken_bpe(_):
+            return ranks
+
+    added = {int(i): token["content"] if isinstance(token, dict) else str(token)
+             for i, token in (options.get("added_tokens_decoder") or {}).items()}
+    extra = list(options.get("extra_special_tokens") or ())
+    last = max(added, default=0)
+    if last >= len(ranks):
+        positional = [added.get(i, f"<|reserved_token_{i}|>") for i in range(len(ranks), last + 1)]
+        present = set(positional)
+        extra = positional + [token for token in extra if token not in present]
+    options["tokenizer_object"] = _RankConverter(vocab_file=filename, extra_special_tokens=extra).converted()
+    return options
+
+
+@lru_cache(maxsize=128)
+def _native_provider(provider):
+    if not issubclass(provider, TokenizersBackend):
+        return provider
+
+    def construct(cls, *args, **kwargs):
+        return provider(*args, **kwargs)
+
+    overrides = {"__module__": provider.__module__, "__new__": construct}
+    # The framework uses the presence of a class-local initializer to decide
+    # whether to rebuild a tokenizer backend from its model vocabulary.
+    if provider is not TokenizersBackend and "__init__" in provider.__dict__:
+        overrides["__init__"] = provider.__init__
+    for name, loader in (("_convert_from_sentencepiece", _sentencepiece), ("_convert_from_tiktoken", _rank_file)):
+        inherited = getattr(provider, name)
+        if getattr(inherited, "__func__", None) is getattr(TokenizersBackend, name).__func__:
+            overrides[name] = classmethod(loader)
+    return type(provider.__name__, (provider,), overrides)
+
+
+def load_provider(provider, path, *inputs, **kwargs):
+    """Load a provider with native vocabulary conversion and preserve its returned type."""
+    vocab = kwargs.get("vocab_file", getattr(provider, "vocab_files_names", {}).get("vocab_file"))
+    if isinstance(provider, type) and isinstance(vocab, (str, Path)) and str(vocab).endswith(".model"):
+        provider = _native_provider(provider)
+    return provider.from_pretrained(path, *inputs, **kwargs)

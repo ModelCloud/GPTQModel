@@ -115,7 +115,7 @@ def save_tiny_checkpoint(path, architecture="Qwen3ForCausalLM", **kwargs):
     assets = tokenizer_asset_dir(architecture)
     metadata = json.loads((assets / "tokenizer_config.json").read_text())
     if (assets / "tokenizer.model").exists():
-        from gptqmodel._tokenicer_import import SentencePieceProcessor
+        from gptqmodel_torch.tokenization import SentencePieceProcessor
 
         vocab_size = SentencePieceProcessor(model_file=str(assets / "tokenizer.model")).get_piece_size()
     else:
@@ -182,17 +182,17 @@ def test_source_fast_sentencepiece_whitespace_and_serialized_pipeline(architectu
     assert restored(text)["input_ids"] == expected
 
 
-@pytest.mark.parametrize("architecture", SOURCE_FAST_REFERENCE)
-def test_historical_sentencepiece_profile_explicit_caller_optout(architecture, tmp_path):
-    from transformers import LlamaTokenizer
-
+# Captured with Transformers 5.26.0 LlamaTokenizer and protobuf on the pinned assets.
+@pytest.mark.parametrize(("architecture", "native_ids"), [
+    ("LlamaForCausalLM", [141, 59575, 18616, 144, 14202, 59260, 59568, 545, 464, 449, 446, 59568, 78, 79, 80]),
+    ("Phi3ForCausalLM", [1, 259, 22854, 13, 30275, 30333, 274, 28059, 29871, 243, 162, 147, 144, 29871, 29896, 29906, 29941]),
+])
+def test_historical_sentencepiece_profile_explicit_caller_optout(architecture, native_ids, tmp_path):
     from gptqmodel.utils.hf import load_hf_tokenizer
 
     assets = tokenizer_asset_dir(architecture)
     config = InternVLChatConfig.from_pretrained(assets)
     text = "  spaces\n中文 café 🐍 123"
-    native = LlamaTokenizer.from_pretrained(str(assets), local_files_only=True)
-    native_ids = native(text)["input_ids"]
     historical_ids = SOURCE_FAST_REFERENCE[architecture]["source_fast_ids"][text]
     assert native_ids != historical_ids
     opted_out = load_hf_tokenizer(str(assets), model_config=config, local_files_only=True, normalize_sentencepiece=False)
@@ -224,9 +224,9 @@ def test_historical_profile_leaves_internlm_and_native_qwen_unchanged(architectu
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_real_tokenizer_public_security_and_model_image_reload(architecture, trust, bypass, tmp_path, monkeypatch):
     from PIL import Image
-    from tokenicer import Tokenicer
 
     from gptqmodel import GPTQModel
+    from gptqmodel_torch.tokenization import Tokenicer
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)

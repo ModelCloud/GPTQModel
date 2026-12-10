@@ -1,0 +1,12 @@
+The GPT-QModel tokenization runtime includes source adapted from ModelCloud/Tokenicer 0.0.30.
+
+Source: https://github.com/ModelCloud/Tokenicer/tree/v0.0.30
+Release: https://pypi.org/project/Tokenicer/0.0.30/
+Source distribution SHA-256: 3a6d598cf3057d54b407d109f49d0a3cbf0e3c356a59238aa06f9c85fbc0333a
+
+Copyright 2025–2026 ModelCloud.ai and the Tokenicer contributors.
+Tokenicer is distributed under the Apache License, Version 2.0, in LICENSE.
+
+The byte-pair encoding engine follows OpenAI's tiktoken behavior and retains
+the upstream MIT notice in LICENSE-tiktoken. The SentencePiece implementation
+follows the published SentencePiece model format and algorithms.

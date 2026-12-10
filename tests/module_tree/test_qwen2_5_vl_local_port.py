@@ -43,7 +43,7 @@ BLOCKS = [
     (False, 1, "cpu"), (False, 4, "meta"), (True, 2, "cpu"), (True, 4, "meta"),
 ])
 def test_actual_native_weight_owners_and_layout_isolation(text_only, kv_heads, device):
-    import defuser
+    from gptqmodel_torch import defusing as defuser
 
     config = text_config(kv_heads) if text_only else composite_config()
     if not text_only:

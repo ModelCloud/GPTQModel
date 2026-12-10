@@ -193,8 +193,9 @@ def prepare_mlp_override_view(checkpoint: Path, view: Path,
 
 def verify_tokenizer(native: Path, checkpoint: Path, reference: Path) -> None:
     """Check the dense and two quantized lanes render identical input IDs."""
-    from tokenicer import Tokenicer
     from transformers import AutoTokenizer
+
+    from gptqmodel_torch.tokenization import Tokenicer
 
     paths = (native, checkpoint, reference)
     prompts = (

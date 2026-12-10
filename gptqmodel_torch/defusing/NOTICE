@@ -1,0 +1,12 @@
+This package incorporates and modifies Defuser 0.0.35 from ModelCloud.
+https://github.com/ModelCloud/Defuser
+
+Copyright 2026 ModelCloud.ai and qubitium@modelcloud.ai.
+Licensed under the Apache License, Version 2.0, included in LICENSE.
+
+Defuser incorporates material adapted from Intel AutoRound. The source
+files retain their original provenance and attribution.
+
+GPT-QModel binds runtime transformations to the receiving model, provides
+checkpoint conversion mappings without global registration, and owns the
+PyTorch conversion code and its dependency lifecycle.

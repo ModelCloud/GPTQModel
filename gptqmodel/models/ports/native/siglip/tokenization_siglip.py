@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from transformers.tokenization_utils_base import AddedToken
 
-from gptqmodel._tokenicer_import import SentencePieceBackend, SentencePieceProcessor
+from gptqmodel_torch.tokenization import SentencePieceBackend, SentencePieceProcessor
 
 
 if TYPE_CHECKING:

@@ -1,0 +1,241 @@
+# Copyright 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Original Marian and PLBART assets backed by Tokenicer's SentencePiece engine."""
+
+import json
+from contextvars import ContextVar
+from pathlib import Path
+
+import pcre
+from transformers.tokenization_python import PythonBackend
+
+from .engines import SentencePieceProcessor
+from .legacy_bpe import copy_assets
+
+
+_LANG = pcre.compile(r"^>>[^<>]+<<")
+
+
+class _TranslationTokenizer(PythonBackend):
+    model_input_names = ["input_ids", "attention_mask"]
+
+    def _switch_to_input_mode(self):
+        self._target.set(False)
+
+    def _switch_to_target_mode(self):
+        self._target.set(True)
+
+    def save_vocabulary(self, save_directory, filename_prefix=None):
+        return copy_assets(self.files, save_directory, filename_prefix)
+
+
+class MarianTokenizer(_TranslationTokenizer):
+    vocab_files_names = {
+        "source_spm": "source.spm",
+        "target_spm": "target.spm",
+        "vocab": "vocab.json",
+        "target_vocab_file": "target_vocab.json",
+    }
+
+    def __init__(
+        self,
+        source_spm,
+        target_spm,
+        vocab,
+        target_vocab_file=None,
+        separate_vocabs=False,
+        unk_token="<unk>",
+        eos_token="</s>",
+        pad_token="<pad>",
+        sp_model_kwargs=None,
+        **kwargs,
+    ):
+        self.files = {
+            "source.spm": source_spm,
+            "target.spm": target_spm,
+            "vocab.json": vocab,
+            "target_vocab.json": target_vocab_file if separate_vocabs else None,
+        }
+        self.spms = tuple(
+            SentencePieceProcessor(file, **(sp_model_kwargs or {}))
+            for file in (source_spm, target_spm)
+        )
+        self.source_vocab = json.loads(Path(vocab).read_text(encoding="utf-8"))
+        self.target_vocab = (
+            json.loads(Path(target_vocab_file).read_text(encoding="utf-8"))
+            if separate_vocabs
+            else self.source_vocab
+        )
+        self.by_id = {index: token for token, index in self.target_vocab.items()}
+        self._target = ContextVar("marian_target", default=False)
+        super().__init__(
+            unk_token=unk_token,
+            eos_token=eos_token,
+            pad_token=pad_token,
+            separate_vocabs=separate_vocabs,
+            sp_model_kwargs=sp_model_kwargs or {},
+            **kwargs,
+        )
+
+    @property
+    def vocab_size(self):
+        return len(self.source_vocab)
+
+    def get_vocab(self):
+        return self.source_vocab | self.added_tokens_encoder
+
+    def _tokenize(self, text, **kwargs):
+        lang = _LANG.match(text)
+        head = [] if lang is None else [lang.group()]
+        return head + self.spms[int(self._target.get())].encode(
+            text[lang.end() :] if lang else text, out_type=str
+        )
+
+    def _convert_token_to_id(self, token):
+        vocab = self.target_vocab if self._target.get() else self.source_vocab
+        return vocab.get(token, vocab[self.unk_token])
+
+    def _convert_id_to_token(self, index):
+        return self.by_id.get(index, self.unk_token)
+
+    def build_inputs_with_special_tokens(self, token_ids_0, token_ids_1=None):
+        return [*token_ids_0, *(token_ids_1 or []), self.eos_token_id]
+
+    def get_special_tokens_mask(
+        self, token_ids_0, token_ids_1=None, already_has_special_tokens=False
+    ):
+        if already_has_special_tokens:
+            return [
+                int(token in self.all_special_ids and token != self.unk_token_id)
+                for token in token_ids_0
+            ]
+        return [0] * (len(token_ids_0) + len(token_ids_1 or [])) + [1]
+
+    def convert_tokens_to_string(self, tokens):
+        output, ordinary = [], []
+        for token in tokens:
+            if token in self.all_special_tokens:
+                output.extend(
+                    ("".join(ordinary).replace("▁", " ").lstrip(), token, " ")
+                )
+                ordinary.clear()
+            else:
+                ordinary.append(token)
+        output.append("".join(ordinary).replace("▁", " ").lstrip())
+        return "".join(output).strip()
+
+
+class PLBartTokenizer(_TranslationTokenizer):
+    vocab_files_names = {"vocab_file": "sentencepiece.bpe.model"}
+    _supported = {
+        "base": ("java", "python", "en_XX"),
+        "multi": ("java", "python", "en_XX", "javascript", "php", "ruby", "go"),
+    }
+
+    def __init__(
+        self,
+        vocab_file,
+        src_lang=None,
+        tgt_lang=None,
+        language_codes="base",
+        sp_model_kwargs=None,
+        bos_token="<s>",
+        eos_token="</s>",
+        unk_token="<unk>",
+        pad_token="<pad>",
+        mask_token="<mask>",
+        **kwargs,
+    ):
+        self.files = {"sentencepiece.bpe.model": vocab_file}
+        self.processor = SentencePieceProcessor(vocab_file, **(sp_model_kwargs or {}))
+        if src_lang is None and language_codes == "multi":
+            src_lang = "en_XX"
+        self.src_lang = self._language_code(src_lang)
+        self.tgt_lang = self._language_code(tgt_lang)
+        self._target = ContextVar("plbart_target", default=False)
+        self.prefix_tokens = []
+        self.special_ids = {
+            str(bos_token): 0,
+            str(pad_token): 1,
+            str(eos_token): 2,
+            str(unk_token): 3,
+        }
+        self.lang_tokens = [
+            "__" + lang + "__" for lang in self._supported[language_codes]
+        ]
+        self.lang_code_to_id = {
+            tok: i
+            for i, tok in enumerate(self.lang_tokens, self.processor.GetPieceSize() + 1)
+        }
+        self.id_to_lang_code = {
+            index: code for code, index in self.lang_code_to_id.items()
+        }
+        self.special_ids.update(self.lang_code_to_id)
+        if language_codes == "base":
+            self.special_ids[str(mask_token)] = (
+                self.processor.GetPieceSize() + 1 + len(self.lang_tokens)
+            )
+        self.by_id = {index: token for token, index in self.special_ids.items()}
+        kwargs.setdefault("additional_special_tokens", self.lang_tokens)
+        kwargs.setdefault("clean_up_tokenization_spaces", True)
+        kwargs.setdefault("cls_token", bos_token)
+        kwargs.setdefault("sep_token", eos_token)
+        kwargs.setdefault("special_tokens_pattern", "prefix_suffix")
+        kwargs.setdefault("token_type_ids_pattern", "all_zeros")
+        super().__init__(
+            src_lang=src_lang,
+            tgt_lang=tgt_lang,
+            language_codes=language_codes,
+            bos_token=bos_token,
+            eos_token=eos_token,
+            unk_token=unk_token,
+            pad_token=pad_token,
+            mask_token=mask_token,
+            sp_model_kwargs=sp_model_kwargs or {},
+            **kwargs,
+        )
+
+        if language_codes == "multi":
+            # This release recognizes the mask spelling but maps it to its unknown id.
+            mask_id = self._added_tokens_encoder.pop(str(mask_token), None)
+            if mask_id is not None:
+                self._added_tokens_decoder.pop(mask_id, None)
+                self._update_total_vocab_size()
+
+    @staticmethod
+    def _language_code(lang):
+        return lang if not lang or lang.startswith("__") else "__" + lang + "__"
+
+    @property
+    def suffix_tokens(self):
+        lang = self.tgt_lang if self._target.get() else self.src_lang
+        if not lang:
+            return [self.eos_token_id]
+        code = self._language_code(lang)
+        return [self.eos_token_id, self.special_ids[code]]
+
+    @property
+    def vocab_size(self):
+        return max(self.special_ids.values()) + 1
+
+    def get_vocab(self):
+        return {
+            self._convert_id_to_token(i): i for i in range(self.vocab_size)
+        } | self.added_tokens_encoder
+
+    def _tokenize(self, text, **kwargs):
+        return self.processor.encode(text, out_type=str)
+
+    def _convert_token_to_id(self, token):
+        if token in self.special_ids:
+            return self.special_ids[token]
+        index = self.processor.PieceToId(token)
+        return index + 1 if index else 3
+
+    def _convert_id_to_token(self, index):
+        if index in self.by_id:
+            return self.by_id[index]
+        return self.processor.IdToPiece(index - 1)
+
+    def convert_tokens_to_string(self, tokens):
+        return "".join(tokens).replace("▁", " ").strip()

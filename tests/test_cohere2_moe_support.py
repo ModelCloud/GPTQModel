@@ -41,8 +41,8 @@ def test_cohere2_moe_module_tree_expands_dense_and_sparse_moe_paths():
 def test_cohere2_moe_consumes_defuser_for_fused_expert_conversion():
     modeling_cohere2_moe = pytest.importorskip("transformers.models.cohere2_moe.modeling_cohere2_moe")
 
-    from defuser import convert_model
-    from defuser.model_registry import MODEL_CONFIG
+    from gptqmodel_torch.defusing import convert_model
+    from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG
 
     assert "cohere2_moe" in MODEL_CONFIG
 

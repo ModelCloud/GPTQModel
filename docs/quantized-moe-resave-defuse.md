@@ -5,7 +5,7 @@
 
 Re-saving a loaded quantized checkpoint rebuilds the model from `config.json`
 instead of copying the source tensors. For a fused-expert MoE (OLMoE, PhiMoE,
-and every other `Defuser` registry model), Transformers 5 builds the experts as
+and other models in the in-tree defusing registry), the model shell holds the experts as
 one 3-D `gate_up_proj` / `down_proj` parameter, while the checkpoint stores one
 quantized tensor set per expert. The export shell must be defused before
 `make_quant` runs, exactly like the quantized-load path.
@@ -39,7 +39,7 @@ flowchart TD
     A[GPTQModel.load quantized MoE] --> B[model.save]
     B --> C[get_model_with_quantize]
     C --> D[from_config keeps fused 3-D experts]
-    D --> E["_defuse_export_shell<br/>fused projections -> meta, Defuser split,<br/>empty host storage"]
+    D --> E["_defuse_export_shell<br/>fused projections -> meta, split experts,<br/>empty host storage"]
     E --> S["_select_export_shell_modules<br/>declared leaves, embeddings, lm_head"]
     S --> H[make_quant replaces per-expert nn.Linear]
     H --> I[load_checkpoint_in_model fills packed weights]
@@ -51,9 +51,8 @@ flowchart TD
 
 `from_quantized` and `get_model_with_quantize` call the same two helpers in
 `gptqmodel/models/loader.py`, so the load and re-save shells cannot drift.
-`_defuse_export_shell` parks the fused tensors on `meta` so Defuser does not
-copy them to the host, splits them into per-expert linears, then gives those
-shells empty host storage. `_select_export_shell_modules` picks the modules
+`_defuse_export_shell` moves the fused tensor shells to `meta`, splits them
+into per-expert linears, then gives those shells empty host storage. `_select_export_shell_modules` picks the modules
 `make_quant` replaces: declared layer leaves of the effective module tree
 (after `dynamic` `-:` rules and Optimum inclusions), plus checkpoint-quantized
 embedding endpoints and `lm_head` when `qcfg.lm_head` is set. The loader passes

@@ -30,7 +30,7 @@ against the architecture; do not blindly refresh snapshots from `ModulePlan`.
 Cover each model-type alias, layout variant, and quantization-method override.
 
 For model-specific coverage, build the real model class with a tiny config on
-CPU or meta, run the normal Defuser conversion where required, and obtain the
+CPU or meta, run the package-owned expert defusing where required, and obtain the
 plan through `model.module_plan()` when testing a loaded wrapper. Verify:
 
 - Declared quantizable paths resolve on the real decoder layers, including

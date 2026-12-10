@@ -11,7 +11,6 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 import torch
-from tokenicer import Tokenicer
 from tokenizers import Tokenizer, decoders, pre_tokenizers, trainers
 from tokenizers.models import BPE, WordLevel
 from transformers import (
@@ -31,6 +30,7 @@ from gptqmodel.models.ports.internlm.configuration_internlm import InternLMConfi
 from gptqmodel.models.ports.internlm.modeling_internlm import InternLMForCausalLM
 from gptqmodel.utils.hf import load_hf_tokenizer
 from gptqmodel.utils.security import BYPASS_ENV
+from gptqmodel_torch.tokenization import Tokenicer
 
 
 VOCAB = {"<pad>": 0, "<s>": 1, "</s>": 2, "hello": 3, "science": 4, "<unk>": 5, "<other>": 6}
@@ -522,8 +522,8 @@ def test_checkpoint_tokenizer_rejects_hidden_command_instruction(tmp_path, owned
 def test_siglip_uses_tokenicer_after_save_reload_and_pickle(tmp_path):
     import pickle
 
-    from gptqmodel._tokenicer_import import SentencePieceProcessor
     from gptqmodel.models.ports.native.siglip.tokenization_siglip import SiglipTokenizer
+    from gptqmodel_torch.tokenization import SentencePieceProcessor
 
     vocab = Path(__file__).parent / "fixtures/tokenizer_engines/interns1.model"
     tokenizer = SiglipTokenizer(str(vocab), do_lower_case=False)

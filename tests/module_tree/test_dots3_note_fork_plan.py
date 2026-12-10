@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 import torch
 from torch import nn
 
@@ -53,7 +52,6 @@ def test_dots3_note_routed_experts_split_into_declared_linears():
     (``layer_modules_strict = False``), the experts stay unquantized and the
     checkpoint-backed shell leaves META tensors under ``mlp.experts``.
     """
-    pytest.importorskip("defuser")
     from gptqmodel.models.loader import _call_before_model_load, _convert_model_with_defuser
     from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 

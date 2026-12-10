@@ -51,7 +51,7 @@ def _checkpoint_and_row(source, family):
                "input_features_mask": torch.ones(1, 24, dtype=torch.long)}
         return ref, row, "model.audio_tower", 14
 
-    from tokenicer.emu3 import Emu3Tokenizer
+    from gptqmodel_torch.tokenization.emu3 import Emu3Tokenizer
 
     text.update(vocab_size=184622, num_key_value_heads=2, bos_token_id=151849, eos_token_id=151850, pad_token_id=151643)
     ref = transformers.Emu3ForCausalLM(transformers.Emu3TextConfig(**text))

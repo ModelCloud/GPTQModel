@@ -44,7 +44,7 @@ class Telechat2Tokenizer(PythonBackend):
     def __init__(self, vocab_file, unk_token="<unk>", bos_token="<_start>", eos_token="<_end>",
                  pad_token="<_pad>", sp_model_kwargs=None, add_bos_token=True, add_eos_token=False,
                  clean_up_tokenization_spaces=False, telechat_tokenizer_policy=None, **kwargs):
-        from gptqmodel._tokenicer_import import SentencePieceProcessor
+        from gptqmodel_torch.tokenization import SentencePieceProcessor
 
         self.sp_model_kwargs = dict(sp_model_kwargs or {})
         try:

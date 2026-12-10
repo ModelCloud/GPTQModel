@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from defuser import convert_model
 from safetensors.torch import save_file
 from transformers.masking_utils import create_compression_mask
 from transformers.models.glm_moe_dsa.configuration_glm_moe_dsa import GlmMoeDsaConfig
@@ -17,6 +16,7 @@ from gptqmodel.models.definitions.glm_moe_dsa import GlmMoeDsaQModel
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.utils.exl3_router_candidates import learned_router_ranked_choices
 from gptqmodel.weight_loader.source import CheckpointSource, materialize_submodule_from_source
+from gptqmodel_torch.defusing import convert_model
 
 
 _UPSTREAM_GLM5_MODELING_SIGNATURE = {

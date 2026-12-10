@@ -158,7 +158,7 @@ def _install_routed_loop_reference(model):
     reference loop and compare the two runs on this host.
     """
 
-    from defuser.modeling.unfused_moe.common import run_routed_experts
+    from gptqmodel_torch.defusing.modeling.unfused_moe.common import run_routed_experts
 
     def reference_forward(self, hidden_states, top_k_index, top_k_weights):
         experts = nn.ModuleList(

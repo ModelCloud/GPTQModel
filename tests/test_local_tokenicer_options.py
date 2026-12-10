@@ -5,10 +5,10 @@
 from dataclasses import replace
 
 import pytest
-from tokenicer import Tokenicer
 
 from gptqmodel.models.definitions.internlm import InternLMQModel
 from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel_torch.tokenization import Tokenicer
 from tests.test_local_tokenizer_loading import (
     _ban_auto,
     _config,

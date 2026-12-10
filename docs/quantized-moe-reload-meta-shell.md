@@ -4,13 +4,13 @@
 # Quantized MoE reload: the meta fused-expert shell
 
 Some MoE checkpoints store each expert group as one fused 3-D projection
-(`gate_up_proj`, `gate_proj`, `up_proj`, `down_proj`). `Defuser` splits those
+(`gate_up_proj`, `gate_proj`, `up_proj`, `down_proj`). The in-tree defusing implementation splits those
 tensors into per-expert `nn.Linear` modules. On the **quantized** load path the
 split linears are replaced by quantized kernels and filled straight from the
 checkpoint, so materializing dense bf16 copies first only inflates host memory:
 an OLMoE-1B-7B 4-bit checkpoint (3.66 GiB) peaked at 12.17 GiB `RssAnon`.
 
-GPT-QModel parks the fused projections on `meta` before `Defuser` runs, so the
+GPT-QModel parks the fused projections on `meta` before defusing, so the
 split linears are created on `meta` too, then allocates their uninitialized
 storage with `to_empty` and lets the loader fill the packed weights.
 
@@ -20,9 +20,9 @@ storage with `to_empty` and lets the loader fill the packed weights.
 flowchart TD
     A[GPTQModel.load quantized checkpoint] --> B[from_config CPU shell under suspend_hf_weight_init]
     B --> C{quantized-load path?}
-    C -- no --> D[Defuser materializes real bf16 experts<br/>quantization needs the fused values]
+    C -- no --> D[Defusing materializes real bf16 experts<br/>quantization needs the fused values]
     C -- yes --> E[_meta_fused_expert_params<br/>3-D gate_up_proj/gate_proj/up_proj/down_proj + bias -> meta]
-    E --> F[Defuser splits fused projections]
+    E --> F[Split fused projections]
     F --> G{fused tensor already on meta?}
     G -- yes --> H[split nn.Linear built on meta<br/>no host copy]
     G -- no --> I[dense bf16 per-expert Linear on host<br/>legacy path, kept as fallback]

@@ -1,5 +1,4 @@
 common:
-  - tokenicer
   - transformers
   - swig # for models/tests
 

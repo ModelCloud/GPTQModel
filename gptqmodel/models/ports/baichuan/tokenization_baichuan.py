@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from transformers import AddedToken, PreTrainedTokenizer
 from transformers.utils import logging
 
-from gptqmodel._tokenicer_import import SentencePieceProcessor
+from gptqmodel_torch.tokenization import SentencePieceProcessor
 
 
 logger = logging.get_logger(__name__)

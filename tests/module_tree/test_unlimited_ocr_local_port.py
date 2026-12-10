@@ -8,12 +8,12 @@ import re
 import pytest
 import torch
 from awq_neutrality import assert_awq_folds_neutral
-from defuser.modeling.update_module import update_module
 from transformers import UnlimitedOcrConfig, UnlimitedOcrForConditionalGeneration
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.unlimited_ocr import UnlimitedOCRQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel_torch.defusing.modeling.update_module import update_module
 from tests.test_unlimited_ocr_local_port import asset, legacy_key, tiny_config
 
 

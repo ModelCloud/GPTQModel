@@ -596,8 +596,8 @@ raised `AttributeError: 'tuple' object has no attribute 'sigmoid'`.
 
 Defuser 0.0.31 owns the fix: `route_tokens_to_experts` unwraps the tuple to the
 raw logits and keeps its own grouped top-k selection, so the routing math is
-byte-identical to the tensor path. GPT-QModel now requires `defuser>=0.0.31` and
-no longer installs a local compatibility shim.
+byte-identical to the tensor path. GPT-QModel consumed Defuser 0.0.31 when
+that fix shipped. The in-tree defusing implementation carries that behavior.
 
 ```mermaid
 flowchart TD
@@ -612,7 +612,7 @@ flowchart TD
 | --- | --- | --- |
 | router input | 5.22 tuple reaches `.sigmoid()` | Defuser 0.0.31 unwraps `[0]` |
 | routing math | crashes before selection | Defuser's grouped top-k unchanged |
-| GPT-QModel | local `defuser_compat` shim | `defuser>=0.0.31` floor, no shim |
+| GPT-QModel | local `defuser_compat` shim | Defuser 0.0.31 tuple handling, now in tree |
 
 ## Text-only Mllama
 
@@ -645,7 +645,7 @@ flowchart TD
     B -->|"yes"| C["KimiLinearQModel"]
     C --> D["quantize() fails closed"]
     B -->|"no"| E["KimiLinearNativeQModel"]
-    E --> F["generic Defuser experts pass"]
+    E --> F["Generic in-tree expert defusing"]
     F --> G["ordinary GPTQ looper"]
 ```
 
@@ -653,8 +653,7 @@ The native definition declares the linear-attention projections
 (`q/k/v/o_proj`, `b_proj`, `g_a/g_b_proj`, `forget_gate.f_a/f_b_proj`), the MLA
 projections (`q_a/q_b_proj`, `kv_a_proj_with_mqa`, `kv_b_proj`), and both MLP
 branches. `KimiLinearNativeQModel.defuser_generic_experts` makes the loader call
-Defuser's generic `update_module` pass, because Defuser has no registry entry for
-this model type.
+the in-tree generic `update_module` pass for this model type.
 
 ## HRM-Text recurrent calibration
 

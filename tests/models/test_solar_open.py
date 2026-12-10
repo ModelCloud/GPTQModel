@@ -122,7 +122,7 @@ def test_solar_open_module_tree_covers_gqa_and_moe_paths():
 
 
 def test_solar_open_defuser_expands_routed_experts_without_changing_forward():
-    from defuser.model_registry import MODEL_CONFIG
+    from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG
 
     assert "solar_open" in MODEL_CONFIG
 

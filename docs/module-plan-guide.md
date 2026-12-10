@@ -334,7 +334,7 @@ expert projection, so quantization "succeeds" with the experts unquantized.
    branch types: full/linear attention, dense/MoE layers, modalities, optional
    ranks, and auxiliary inference modules.
 2. **Build the real model shell.** Use the real implementation with a tiny CPU
-   or meta config. Run normal Defuser conversion where required. Confirm
+   or meta config. Run the normal in-tree defusing path where required. Confirm
    decoder prefixes, direct parameter owners, aliases, and expert counts. A
    fake model generated from the tree cannot independently validate that tree.
 3. **Add the definition.** Put a `BaseQModel` subclass in

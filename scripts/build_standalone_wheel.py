@@ -38,6 +38,11 @@ def build_wheel(destination):
         notices.mkdir(parents=True)
         for name in ("LICENSE", "NOTICE"):
             shutil.copyfile(_ROOT / "gptqmodel/models/ports/openvla" / name, notices / name)
+        for name in ("tokenization", "defusing"):
+            notices = stage / "third_party" / name
+            notices.mkdir()
+            for license_file in (package / name).glob("LICENSE*"):
+                shutil.copyfile(license_file, notices / license_file.name)
         shutil.copyfile(_ROOT / "scripts" / "standalone-wheel.toml", stage / "pyproject.toml")
         (stage / "VERSION").write_text(version + "\n", encoding="utf-8")
         subprocess.run(

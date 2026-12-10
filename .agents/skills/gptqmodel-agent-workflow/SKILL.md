@@ -41,10 +41,10 @@ integration bug.
 | --- | --- |
 | Quantization, packing, checkpoint key mappings, weight placement, kernel dispatch, or other GPT-QModel policy | [ModelCloud/GPTQModel](https://github.com/ModelCloud/GPTQModel) |
 | Dataset loading and streaming, SafeTensors validation and serialization, and reusable model-weight indexing, range reads, or shard I/O | [ModelCloud/DataShoal](https://github.com/ModelCloud/DataShoal) |
-| Tokenizer loading, normalization, or template compatibility | [ModelCloud/Tokenicer](https://github.com/ModelCloud/Tokenicer). Follow the [tokenizer skill](../gptqmodel-tokenizer-normalization/SKILL.md). |
+| Tokenizer loading, normalization, or template compatibility | GPT-QModel's `gptqmodel_torch.tokenization`. Follow the [tokenizer skill](../gptqmodel-tokenizer-normalization/SKILL.md). |
 | PCRE pattern compilation, matching, or Python binding behavior | [ModelCloud/PyPcre](https://github.com/ModelCloud/PyPcre) |
 | Evaluation task execution, scoring, or metric aggregation implemented by Evalution | [ModelCloud/Evalution](https://github.com/ModelCloud/Evalution) |
-| Defusing model structures for use by the quantization pipeline | [ModelCloud/Defuser](https://github.com/ModelCloud/Defuser) |
+| Defusing model structures for use by the quantization pipeline | GPT-QModel's `gptqmodel_torch.defusing` |
 | Logger or progress API behavior | [ModelCloud/LogBar](https://github.com/ModelCloud/LogBar) |
 | Device discovery, properties, or SMI queries | [ModelCloud/Device-SMI](https://github.com/ModelCloud/Device-SMI) |
 

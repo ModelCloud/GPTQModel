@@ -210,7 +210,6 @@ def test_invalid_onevision_calibration_rows_never_publish(tmp_path):
 @pytest.mark.parametrize("legacy", [True, False])
 @torch.inference_mode()
 def test_onevision_raw_media_processor_drives_pack_reload_and_dispatch(tmp_path, legacy):
-    pytest.importorskip("tokenicer_serialized")
     from tokenizers import AddedToken, Tokenizer, models, pre_tokenizers
     from transformers import PreTrainedTokenizerFast
 

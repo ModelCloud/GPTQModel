@@ -2,14 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # GPU=-1
 
-"""Regression for #6359: ``import gptqmodel`` must not move the HF cache.
-
-``tokenicer>=0.0.21`` ``os.environ.setdefault``s ``HF_HOME``,
-``HF_HUB_CACHE``, ``TRANSFORMERS_CACHE`` and ``HF_MODULES_CACHE`` to
-``/tmp/tokenicer_hf_home`` when its package is imported, and
-``gptqmodel/models/base.py`` imports it. ``datasets`` then prepares datasets
-under ``/tmp`` (failing with ``HF_HUB_OFFLINE=1``), and every child process
-inherits the redirected hub cache and token path.
+"""Regression for #6359: importing and loading a tokenizer preserves the HF cache.
 
 Every case runs in a fresh interpreter because the mutation is process-global.
 ``HOME`` is redirected to a temporary directory and the inherited HF variables
@@ -73,7 +66,7 @@ import gptqmodel  # noqa: F401 - the import under test
 after = snapshot()
 from gptqmodel.models.ports.native.llama.tokenization_llama import LlamaTokenizer
 from gptqmodel.utils.hf import load_hf_tokenizer
-from tokenicer.equivalence import transformers_class_name
+from gptqmodel_torch.tokenization.equivalence import transformers_class_name
 
 tokenizer = LlamaTokenizer(vocab={"<unk>": 0, "<s>": 1, "</s>": 2, "x": 3}, merges=[], add_prefix_space=False)
 loaded = load_hf_tokenizer(tokenizer)
@@ -111,41 +104,6 @@ Path(sys.argv[1]).write_text(json.dumps({
     "child_stderr": child.stderr[-2000:],
 }))
 """
-
-# A tokenicer that reproduces 0.0.21's import-time mutation and then fails. The
-# restore must run in ``finally``; otherwise the redirect leaks even though the
-# import itself failed.
-_FAILING_TOKENICER = r"""
-import os
-
-os.environ.setdefault("HF_HOME", "/tmp/tokenicer_hf_home")
-os.environ.setdefault("HF_HUB_CACHE", "/tmp/tokenicer_hf_home/hub")
-os.environ.setdefault("TRANSFORMERS_CACHE", "/tmp/tokenicer_hf_home/hub")
-os.environ.setdefault("HF_MODULES_CACHE", "/tmp/tokenicer_hf_home/modules")
-raise ImportError("simulated tokenicer import failure")
-"""
-
-_FAILING_IMPORT_PROBE = r"""
-import json
-import os
-import sys
-from pathlib import Path
-
-VARS = ("HF_HOME", "HF_HUB_CACHE", "TRANSFORMERS_CACHE", "HF_MODULES_CACHE")
-
-try:
-    import gptqmodel  # noqa: F401
-except ImportError as exc:
-    error = str(exc)
-else:
-    error = None
-
-Path(sys.argv[1]).write_text(json.dumps({
-    "error": error,
-    "after": {name: os.environ.get(name) for name in VARS},
-}))
-"""
-
 
 def _probe_env(home: Path, **overrides: str) -> dict[str, str]:
     env = {name: value for name, value in os.environ.items() if name not in SCRUBBED_ENV_VARS}
@@ -238,14 +196,13 @@ def test_datasets_cache_is_not_redirected_into_tmp(tmp_path):
     _assert_not_tokenicer_tmp(datasets_cache)
 
 
-def test_failed_tokenicer_import_does_not_leak_the_redirect(tmp_path):
-    fake_package = tmp_path / "fake" / "tokenicer"
-    fake_package.mkdir(parents=True)
-    (fake_package / "__init__.py").write_text(_FAILING_TOKENICER)
-
+def test_tokenizer_load_skips_external_tokenicer(tmp_path):
+    fake_packages = tmp_path / "fake"
+    fake_packages.mkdir()
+    for package in ("tokenicer", "tokenicer_serialized"):
+        (fake_packages / f"{package}.py").write_text('raise AssertionError("External tokenizer imported")\n')
     env = _probe_env(tmp_path / "home")
-    env["PYTHONPATH"] = str(fake_package.parent) + os.pathsep + env["PYTHONPATH"]
-    payload = _run_probe(tmp_path, _FAILING_IMPORT_PROBE, env, "failed-import")
+    env["PYTHONPATH"] = str(fake_packages) + os.pathsep + env["PYTHONPATH"]
+    payload = _run_probe(tmp_path, _PROBE, env, "owned-tokenizer")
 
-    assert payload["error"] == "simulated tokenicer import failure"
-    assert payload["after"] == dict.fromkeys(HF_CACHE_ENV_VARS)
+    assert payload["after_tokenizer"] == payload["before"] == dict.fromkeys(HF_CACHE_ENV_VARS)

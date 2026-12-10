@@ -61,3 +61,5 @@ prune gptqmodel_ext/ttbfp/tools
 prune tests/
 prune format/
 include gptqmodel/utils/_xxh3_blocks.cpp
+include scripts/build_standalone_wheel.py
+include scripts/standalone-wheel.toml

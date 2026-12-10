@@ -167,7 +167,6 @@ def test_audio_prefill_accepts_zero_and_one_audio_slots(tmp_path):
 
 
 def test_qwen2_audio_raw_pcm_matches_reference_after_conversion(tmp_path):
-    pytest.importorskip("tokenicer_serialized")
     from transformers import Qwen2AudioProcessor as ReferenceProcessor
 
     from gptqmodel_torch.checkpoint import quantize_checkpoint

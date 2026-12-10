@@ -11,7 +11,7 @@ from transformers import PreTrainedTokenizer
 from transformers.tokenization_utils_base import BatchEncoding, EncodedInput
 from transformers.utils import PaddingStrategy
 
-from gptqmodel._tokenicer_import import Encoding
+from gptqmodel_torch.tokenization import Encoding
 
 
 class ChatGLM4Tokenizer(PreTrainedTokenizer):

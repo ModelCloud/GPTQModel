@@ -70,10 +70,10 @@ def _write(directory, model_type, tokenizer_config, *, byte_level=False):
 
 
 def _assert_matches_oracle(path):
-    from tokenicer import Tokenicer
     from transformers import AutoTokenizer
 
     from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel_torch.tokenization import Tokenicer
 
     config = load_model_config(path)
     tokenizer = load_hf_tokenizer(path, model_config=config)
@@ -144,7 +144,7 @@ def test_legacy_decoder_uses_tokenicer_without_checkpoint_code(tmp_path):
     (tmp_path / "config.json").write_text('{"model_type": "prophetnet"}')
     (tmp_path / "prophetnet.tokenizer").write_text("[PAD]\n[SEP]\n[UNK]\n[MASK]\n[X_SEP]\nhi\n!\n")
     tokenizer = _load_package_tokenizer(str(tmp_path), ProphetNetConfig(), local_files_only=True)
-    assert type(tokenizer).__module__.startswith("tokenicer.")
+    assert type(tokenizer).__module__.startswith("gptqmodel_torch.tokenization.")
     assert tokenizer("Hi", "!")["input_ids"] == [5, 1, 6, 1]
 
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({

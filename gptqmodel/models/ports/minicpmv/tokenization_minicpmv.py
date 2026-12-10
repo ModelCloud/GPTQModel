@@ -14,6 +14,8 @@ from pathlib import Path
 from transformers import TokenizersBackend
 from transformers.utils import cached_file
 
+from gptqmodel_torch.tokenization import Tokenicer
+
 from ..native.llama.tokenization_llama import LlamaTokenizer
 from .configuration_minicpm import MiniCPMVConfig
 
@@ -36,7 +38,7 @@ class MiniCPMVTokenizer:
         if config.version < 2.5 and asset is None:
             # The original LlamaTokenizerWrapper adds only marker properties.
             # Native LlamaTokenizer owns the exact SentencePiece implementation.
-            return LlamaTokenizer.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            return Tokenicer.load_provider(LlamaTokenizer, pretrained_model_name_or_path, **kwargs)
         # All four modern wrappers have an authoritative serialized backend;
         # bind it directly so no checkpoint class or native-family fallback can
         # replace its pre-tokenizer/model/post-processor.

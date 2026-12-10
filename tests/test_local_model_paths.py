@@ -919,7 +919,6 @@ def test_model_loader_from_pretrained_forwards_dtype_kwarg(monkeypatch):
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: FakeConfig())
     monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(loader.defuser, "replace_fused_blocks", lambda *_args, **_kwargs: None)
 
     instance = DummyQModel.from_pretrained(
         "/tmp/fake-model",
@@ -1007,7 +1006,6 @@ def test_model_loader_from_pretrained_normalizes_direct_gguf_path(monkeypatch):
         lambda *_args, **kwargs: tokenizer_calls.append(kwargs) or object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(loader.defuser, "replace_fused_blocks", lambda *_args, **_kwargs: None)
 
     DummyQModel.from_pretrained(
         "/tmp/fake-model/bonsai.gguf",
@@ -1105,7 +1103,6 @@ def test_model_loader_from_pretrained_native_bonsai_fast_profiles_use_dense_path
         lambda *_args, **kwargs: tokenizer_calls.append(kwargs) or object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(loader.defuser, "replace_fused_blocks", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         loader,
         "_resolve_native_quantized_gguf_checkpoint",
@@ -1215,7 +1212,6 @@ def test_model_loader_from_pretrained_native_bonsai_fast_auto_enables_fa2_on_cud
         lambda *_args, **_kwargs: object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(loader.defuser, "replace_fused_blocks", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         loader,
         "_resolve_native_quantized_gguf_checkpoint",
@@ -1317,7 +1313,6 @@ def test_model_loader_from_pretrained_native_bonsai_fast_keeps_explicit_attn_imp
         lambda *_args, **_kwargs: object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(loader.defuser, "replace_fused_blocks", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         loader,
         "_resolve_native_quantized_gguf_checkpoint",
@@ -1403,7 +1398,6 @@ def test_model_loader_from_pretrained_native_bonsai_low_memory_redirects_with_ba
         lambda *_args, **kwargs: tokenizer_calls.append(kwargs) or object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(loader.defuser, "replace_fused_blocks", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         loader,
         "_resolve_native_quantized_gguf_checkpoint",

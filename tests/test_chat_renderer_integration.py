@@ -7,8 +7,8 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel._tokenicer_import import Tokenicer, render_chat
 from gptqmodel.utils.calibration import _message_template, _render_chat_row
+from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
 
 _SOURCE = "{% for m in messages %}{{ m.role }}: {{ m.content }} {% endfor %}"

@@ -9,7 +9,7 @@ from tokenizers import AddedToken
 from transformers.convert_slow_tokenizer import bytes_to_unicode
 from transformers.tokenization_python import PythonBackend
 
-from gptqmodel._tokenicer_import import Encoding, load_tiktoken_bpe
+from gptqmodel_torch.tokenization import Encoding, load_tiktoken_bpe
 
 from .encoding_k3 import build_chat_segments, is_batched_conversation
 

@@ -32,7 +32,6 @@ import transformers  # noqa: E402
 pytest.importorskip("peft")
 
 from peft import AdaLoraConfig, get_peft_model  # noqa: E402
-from tokenicer import Tokenicer  # noqa: E402
 from transformers import (  # noqa: E402
     AutoModelForCausalLM,
     GPTQConfig,
@@ -44,6 +43,7 @@ from transformers import (  # noqa: E402
 
 from gptqmodel import BACKEND  # noqa: E402
 from gptqmodel.utils.dataset_loader import load_dataset  # noqa: E402
+from gptqmodel_torch.tokenization import Tokenicer  # noqa: E402
 
 
 DEVICE = torch.device("cuda:0")

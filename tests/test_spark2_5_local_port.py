@@ -541,7 +541,7 @@ def test_generation_eos_sampling_overrides_and_policy_immutability(tmp_path):
 
 @pytest.mark.parametrize("case", range(6))
 def test_pinned_real_tokenizer_source_ids_decode_chat_and_roundtrip(tmp_path, case):
-    from tokenicer import Tokenicer
+    from gptqmodel_torch.tokenization import Tokenicer
 
     write_tokenizer(tmp_path, real=True)
     expected = json.loads(read_port_asset(FIXTURES / "tokenizer_cases.json"))[case]

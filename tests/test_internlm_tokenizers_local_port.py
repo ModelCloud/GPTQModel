@@ -105,7 +105,7 @@ def release(request, tmp_path):
 
 def test_tokenicer_parses_released_sentencepiece_vocabularies():
     """Released InternLM vocabularies include a literal NUL piece."""
-    from gptqmodel._tokenicer_import import SentencePieceProcessor
+    from gptqmodel_torch.tokenization import SentencePieceProcessor
 
     for family, repo, revision in RELEASES:
         vocabulary = release_assets(family, repo, revision)["tokenizer.model"]

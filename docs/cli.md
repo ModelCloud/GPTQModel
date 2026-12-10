@@ -11,7 +11,6 @@ torch      cuda build                 OK      CUDA 13.2
 torch      safety advisories          OK      none
 gpu        cuda:0                     OK      NVIDIA GeForce RTX 5090 Laptop GPU sm_120, 22.6/23.9 GiB free
 deps       transformers               OK      5.26.0
-deps       tokenicer                  OK      0.0.21
 deps       torch                      OK      2.15.0+cu132
 extension  native kernels             OK      1 JIT artifact(s) in the torch extension cache (allspark_spike)
 env        PYTORCH_ALLOC_CONF         INFO    expandable_segments:True

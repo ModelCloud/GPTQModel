@@ -327,10 +327,8 @@ def _defuser_split_gate_up_class_names() -> frozenset:
     the defused layout instead of a model list in the writer.
     """
 
-    try:
-        from defuser.modeling.model_patches import _STANDARD_SPLIT_GATE_UP_CLASSES
-    except Exception:
-        return frozenset()
+    from gptqmodel_torch.defusing.modeling.model_patches import _STANDARD_SPLIT_GATE_UP_CLASSES
+
     return frozenset(path.rsplit(".", 1)[-1] for path in _STANDARD_SPLIT_GATE_UP_CLASSES)
 
 

@@ -717,9 +717,8 @@ def test_defuser_leaves_a_packed_checkpoint_payload_untouched():
     is planned, and ``refuse()`` re-fuses the layers the plan skipped.
     """
 
-    import defuser
-
     from gptqmodel.models.ports.inkling2_loop.configuration import Inkling2LoopConfig
+    from gptqmodel_torch import defusing as defuser
 
     config = Inkling2LoopConfig(
         text_config={

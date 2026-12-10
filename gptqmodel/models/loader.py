@@ -56,10 +56,11 @@ except ImportError:  # pragma: no cover - huggingface_hub < 2 has no such check
     class IncompleteSnapshotError(Exception):
         """Placeholder for a Hub version that never raises this error."""
 
-import defuser
 from packaging.version import InvalidVersion, Version
 from transformers import PretrainedConfig
 from transformers.utils import is_flash_attn_2_available
+
+from gptqmodel_torch import defusing as defuser
 
 from ..adapter.adapter import Adapter, normalize_adapter
 from ..adapter.remote import configure_explicit_remote_adapter, resolve_checkpoint_adapter_path
@@ -1553,53 +1554,13 @@ def _maybe_print_module_tree(model) -> None:
         print_module_tree(model=model)
 
 
-# Defuser 0.0.34 registers the routed decoder families for expert conversion. It includes the
-# Afmoe/Flint/GraniteMoeSWA fused-expert conversion, the GLM-4.x router tuple
-# fix and the device-scoped accelerator cache flush from 0.0.32 (#5105).
-DEFUSER_MIN_VERSION = "0.0.34"
-_defuser_version_warning_emitted = False
-
-
-def defuser_version_too_old(installed: Optional[str] = None) -> Optional[str]:
-    """Return the installed `defuser` version when it predates the supported floor."""
-
-    if installed is None:
-        try:
-            installed = version("defuser")
-        except PackageNotFoundError:
-            return None
-    try:
-        outdated = Version(installed) < Version(DEFUSER_MIN_VERSION)
-    except InvalidVersion:
-        return installed
-    return installed if outdated else None
-
-
-def _check_defuser_version() -> None:
-    """Report an unsupported `defuser` before its conversion silently no-ops."""
-
-    global _defuser_version_warning_emitted
-    if _defuser_version_warning_emitted:
-        return
-    _defuser_version_warning_emitted = True
-    outdated = defuser_version_too_old()
-    if outdated is None:
-        return
-    log.error(
-        "Loader: defuser %s is installed but >= %s is required. Fused 3-D expert "
-        "tensors (afmoe, flint, granitemoe_swa, ...) will not be split and the "
-        "GLM-4.x defused MoE blocks cannot run on Transformers 5.22; upgrade defuser.",
-        outdated,
-        DEFUSER_MIN_VERSION,
-    )
-
-
-# Vendored Transformers 5.23 families live at
+# Vendored Transformers families live at
 # ``gptqmodel.models.ports.native.<family>.<module>.<Class>``; Defuser keys its
 # runtime patches, expert specs and construction-time replacements by the
 # matching ``transformers.models.<family>.<module>.<Class>`` path.
 _VENDORED_CLASS_PREFIX = "gptqmodel.models.ports.native."
 _DEFUSER_CLASS_PREFIX = "transformers.models."
+_DEFUSING_MODULE_PREFIX = f"{defuser.__name__}."
 
 
 def _defuser_module_path(module_class) -> Optional[str]:
@@ -1615,6 +1576,7 @@ def _new_defuser_alias(original):
     alias = type(original.__name__, (original,), {
         "__module__": _defuser_module_path(original),
         "__qualname__": original.__qualname__,
+        "_gptqmodel_defusing_alias": True,
     })
     # GradientCheckpointingLayer wraps forward on every subclass. Inherit the
     # vendored forward until Defuser decides whether to replace it.
@@ -1629,24 +1591,27 @@ def _defuser_bound_forwards(module, state):
         for name in ("forward", "_old_forward")
         if isinstance(method := state.get(name), MethodType)
         and method.__self__ is module
-        and (method.__func__.__module__.startswith("defuser.") or method.__func__ is _routed_experts_forward)
+        and (method.__func__.__module__.startswith(_DEFUSING_MODULE_PREFIX) or method.__func__ is _routed_experts_forward)
     }
 
 
 # Defuser's construction-time replacement blocks whose expert loop is
-# ``defuser.modeling.unfused_moe.common.run_routed_experts`` (or the identical
+# ``run_routed_experts`` (or the identical
 # Glm4MoeLite loop). GPT-QModel builds the vendored block and converts its
 # experts afterwards, so the converted experts get ``_routed_experts_forward``,
 # which feeds every expert the same token rows in the same order as that loop.
-_ROUTED_EXPERTS_REPLACEMENTS = frozenset({
-    "defuser.modeling.unfused_moe.mixtral.LinearMixtralSparseMoeBlock",
-    "defuser.modeling.unfused_moe.qwen2_moe.LinearQwen2MoeSparseMoeBlock",
-    "defuser.modeling.unfused_moe.qwen3_moe.LinearQwen3MoeSparseMoeBlock",
-    "defuser.modeling.unfused_moe.qwen3_next.LinearQwen3NextSparseMoeBlock",
-    "defuser.modeling.unfused_moe.qwen3_omni_moe.LinearQwen3OmniMoeThinkerTextSparseMoeBlock",
-    "defuser.modeling.unfused_moe.qwen3_omni_moe.LinearQwen3OmniMoeTalkerTextSparseMoeBlock",
-    "defuser.modeling.unfused_moe.glm4_moe_lite.LinearGlm4MoeLiteMoE",
-})
+_ROUTED_EXPERTS_REPLACEMENTS = frozenset(
+    f"{_DEFUSING_MODULE_PREFIX}modeling.unfused_moe.{name}"
+    for name in (
+        "mixtral.LinearMixtralSparseMoeBlock",
+        "qwen2_moe.LinearQwen2MoeSparseMoeBlock",
+        "qwen3_moe.LinearQwen3MoeSparseMoeBlock",
+        "qwen3_next.LinearQwen3NextSparseMoeBlock",
+        "qwen3_omni_moe.LinearQwen3OmniMoeThinkerTextSparseMoeBlock",
+        "qwen3_omni_moe.LinearQwen3OmniMoeTalkerTextSparseMoeBlock",
+        "glm4_moe_lite.LinearGlm4MoeLiteMoE",
+    )
+)
 
 
 def _routed_experts_forward(self, hidden_states, top_k_index, top_k_weights):
@@ -1688,33 +1653,15 @@ def _routed_experts_forward(self, hidden_states, top_k_index, top_k_weights):
     return final_hidden_states.reshape(shape)
 
 
-def _bind_converted_experts_forwards(model, routed_blocks) -> None:
-    """Make every Defuser-converted experts module carry its own forward.
+def _bind_converted_experts_forwards(routed_blocks) -> None:
+    """Select the routed slot order for blocks using the generic expert forward."""
 
-    Defuser unfuses ``@use_experts_implementation`` experts in place and sets
-    ``config._experts_implementation = "linear_loop"``; the class forward then
-    resolves that name in Transformers' ``ALL_EXPERTS_FUNCTIONS`` on every call,
-    which only holds the entry in the process that ran the conversion. Binding
-    the implementation on the instance (as Defuser itself does for its
-    declarative ``experts_defuse`` specs) keeps the converted model
-    self-contained: pickled models load and run in a fresh process, and the
-    instance forward pickles by reference through ``_reduce_defused_module``.
-    """
+    from gptqmodel_torch.defusing.modeling.moe_experts_interface import linear_loop_experts_forward
 
-    from defuser.modeling.moe_experts_interface import LINEAR_LOOP_IMPL, linear_loop_experts_forward
-
-    if not callable(getattr(model, "modules", None)):
-        return
-    routed_experts = {id(getattr(block, "experts", None)) for block in routed_blocks}
-    for module in model.modules():
-        if "forward" in vars(module) or "0" not in module._modules:
-            continue
-        if not hasattr(type(module).forward, "__wrapped__"):
-            continue
-        if getattr(getattr(module, "config", None), "_experts_implementation", None) != LINEAR_LOOP_IMPL:
-            continue
-        forward = _routed_experts_forward if id(module) in routed_experts else linear_loop_experts_forward
-        module.forward = MethodType(forward, module)
+    for block in routed_blocks:
+        experts = getattr(block, "experts", None)
+        if experts is not None and getattr(experts.forward, "__func__", None) is linear_loop_experts_forward:
+            experts.forward = MethodType(_routed_experts_forward, experts)
 
 
 def _reduce_defused_module(module, protocol):
@@ -1743,11 +1690,11 @@ def _restored_defuser_alias(original, compact_experts, omni):
     alias = _new_defuser_alias(original)
     module = object.__new__(alias)
     if compact_experts:
-        from defuser.modeling.moe_experts_interface import _install_compact_expert_repr
+        from gptqmodel_torch.defusing.modeling.moe_experts_interface import _install_compact_expert_repr
 
         _install_compact_expert_repr(module)
     if omni:
-        from defuser.modeling.model_patches import patch_qwen3_omni_text_runtime
+        from gptqmodel_torch.defusing.modeling.model_patches import patch_qwen3_omni_text_runtime
 
         patch_qwen3_omni_text_runtime(module)
     alias.__module__ = original.__module__
@@ -1824,18 +1771,15 @@ class _DefuserClassPathAliases:
 
 
 def _convert_model_with_defuser(cls, model, cleanup_original: bool) -> bool:
-    _check_defuser_version()
-    # Defuser >= 0.0.32 flushes only the devices this model occupies, so a
-    # CPU/meta conversion never claims cuda:0 (#5105).
     with _DefuserClassPathAliases(model):
         converted = _run_defuser_conversion(cls, model, cleanup_original)
         routed_blocks = _apply_vendored_construction_replacements(model)
-        _bind_converted_experts_forwards(model, routed_blocks)
+        _bind_converted_experts_forwards(routed_blocks)
 
     after_conversion = getattr(cls, "after_defuser_conversion", None)
     # Model-specific finalizers may also normalize metadata that Defuser does
-    # not own. Run them after the conversion attempt even when the installed
-    # Defuser has no matching registration and reports no structural change.
+    # not own. Run them after the conversion attempt, including models with
+    # no matching registration.
     if callable(after_conversion):
         after_conversion(model)
 
@@ -1845,12 +1789,9 @@ def _convert_model_with_defuser(cls, model, cleanup_original: bool) -> bool:
 def _apply_vendored_construction_replacements(model) -> list:
     """Give vendored classes Defuser's construction-time block replacements.
 
-    ``defuser.replace_fused_blocks()`` swaps ``transformers.models`` classes
-    (and Transformers' checkpoint conversion mapping) before construction.
-    GPT-QModel never patches Transformers and vendored models are never built
-    from those modules, so the swap is applied here, after construction, under
-    the same class keys (this runs inside ``_DefuserClassPathAliases``). Fused
-    MoE blocks are already split per expert by Defuser's generic experts pass
+    Apply the registry's class-keyed replacements to vendored instances after
+    construction, inside ``_DefuserClassPathAliases``. The generic expert pass
+    already splits fused MoE blocks per expert
     with the replacement block's parameter names; a dense replacement (for
     example ``Glm4vTextMLP`` -> ``LinearGlm4vTextMLP``) splits ``gate_up_proj``
     with Defuser's own runtime split, which has the replacement's forward.
@@ -1858,13 +1799,12 @@ def _apply_vendored_construction_replacements(model) -> list:
     their converted experts can keep that loop's token order.
     """
 
-    from defuser.model_registry import MODEL_CONFIG, PATCH
-    from defuser.modeling.runtime_defusion import patch_split_gate_up_mlp
+    from gptqmodel_torch.defusing.model_registry import MODEL_CONFIG, PATCH
+    from gptqmodel_torch.defusing.modeling.runtime_defusion import patch_split_gate_up_mlp
 
     model_type = getattr(getattr(model, "config", None), "model_type", None)
     if not callable(getattr(model, "modules", None)):
         return []
-    # Defuser 0.0.31's replace_fused_blocks consumes pairs of dotted class paths.
     replaced = {}
     for original, replacement in MODEL_CONFIG.get(model_type, {}).get(PATCH.REPLACE_MODULE, ()):
         if not isinstance(original, str) or not isinstance(replacement, str):
@@ -1897,7 +1837,7 @@ def _run_defuser_conversion(cls, model, cleanup_original: bool) -> bool:
     # so run Defuser's generic replacement pass explicitly instead of leaving
     # the fused 3-D expert parameters unquantized.
     if not converted and getattr(cls, "defuser_generic_experts", False):
-        from defuser.modeling.update_module import update_module
+        from gptqmodel_torch.defusing.modeling.update_module import update_module
 
         update_module(model, cleanup_original=cleanup_original)
         converted = True
@@ -1916,7 +1856,7 @@ def _run_defuser_conversion(cls, model, cleanup_original: bool) -> bool:
 
 # Fused expert projections that Defuser splits from one 3-D tensor into a
 # per-expert ``nn.Linear``. These names match
-# ``defuser.modeling.moe_experts_interface.KNOWN_PROJECTION_PATTERNS``.
+# ``gptqmodel_torch.defusing.modeling.moe_experts_interface.KNOWN_PROJECTION_PATTERNS``.
 _FUSED_EXPERT_PROJECTION_NAMES = ("gate_up_proj", "gate_proj", "up_proj", "down_proj")
 
 

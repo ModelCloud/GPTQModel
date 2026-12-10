@@ -10,14 +10,35 @@ dynamic = ["version"]
 description = "Standalone PyTorch quantization and inference for supported GPT-QModel checkpoints"
 requires-python = ">=3.11"
 license = "Apache-2.0 AND MIT AND LicenseRef-Apple-FastVLM"
-license-files = ["LICENSE", "third_party/fastvlm/*", "third_party/llada2/NOTICE", "third_party/openvla/*"]
-dependencies = ["torch>=2.15.0", "datashoal==0.1.5"]
+license-files = [
+    "LICENSE",
+    "third_party/fastvlm/*",
+    "third_party/llada2/NOTICE",
+    "third_party/openvla/*",
+    "third_party/tokenization/*",
+    "third_party/defusing/*",
+]
+dependencies = [
+    "torch>=2.15.0",
+    "datashoal==0.1.5",
+    "packaging>=26.3",
+    "pypcre>=0.6.6",
+    "logbar>=0.4.16",
+    "tqdm>=4.60",
+    "Cython>=3.3.2,<4",
+    "setuptools>=84.2.1,<85",
+    "Jinja2>=3.1.6",
+    "tokenizers>=0.23.1,<0.24",
+]
 
 [project.optional-dependencies]
-engram = ["tokenizers>=0.20"]
+# Retain the install spelling now that Tokenizers is a base dependency.
+engram = []
 fastvlm = ["timm>=1.0.22"]
 # The Gemma 3n composite builds its released MobileNetV5 image tower with timm.
 gemma3n = ["timm>=1.0.22"]
+moses = ["sacremoses>=0.2"]
+roformer = ["rjieba"]
 
 [project.urls]
 Homepage = "https://github.com/ModelCloud/GPTQModel"

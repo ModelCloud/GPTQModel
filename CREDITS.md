@@ -1,6 +1,8 @@
 # Credits
 
 * [Qubitium](https://x.com/Qubitium) and [ModelCloud](https://x.com/ModelCloudAI) team for maintaining and improving GPT-QModel
+* The ModelCloud authors and contributors of Tokenicer for tokenizer loading, normalization, and local tokenizer engines used in `gptqmodel_torch.tokenization`. [Tokenicer](https://github.com/ModelCloud/Tokenicer)
+* The ModelCloud authors and contributors of Defuser for fused- and stacked-expert conversion used in `gptqmodel_torch.defusing`. [Defuser](https://github.com/ModelCloud/Defuser)
 * [AlpinDale](https://x.com/AlpinDale) for creating the [Swordfish GPTQ/AWQ](https://blog.alpindale.net/posts/swordfish/) Blackwell (>= sm100/sm110) w4a16/w8a16 GEMM kernel family.
 * The [vLLM project](https://github.com/vllm-project/humming) and the Humming authors for [Humming](https://github.com/vllm-project/humming), the Apache-2.0 W1-W8 weight-only CUDA GEMM library consumed here as the optional `humming-kernels` package behind `BACKEND.HUMMING`.
 * [AlpinDale](https://x.com/AlpinDale) for the [NF12](https://github.com/dphnAI/nf12) lossless 12-bit BF16 codec and CUDA decode/GEMM kernels, vendored as the `nf12` method and format (internal symbols keep the `nf12` suffix) with the original Apache-2.0 attribution headers. The AMD RDNA4 port in `gptqmodel_ext/nf12_hip/` is a GPT-QModel contribution by ModelCloud.ai that reimplements the same NF12 byte stream for gfx1200/gfx1201/gfx1250, derived from AlpinDale's CUDA tiling and decode expressions.

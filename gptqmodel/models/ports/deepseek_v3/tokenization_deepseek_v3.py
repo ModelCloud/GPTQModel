@@ -9,6 +9,8 @@ from pathlib import Path
 from transformers import PreTrainedConfig, TokenizersBackend
 from transformers.utils.hub import cached_file
 
+from gptqmodel_torch.tokenization import Tokenicer
+
 from ..native.auto import _registry
 from .configuration_deepseek_v3 import DeepseekV3Config
 
@@ -91,4 +93,4 @@ class DeepseekV3Tokenizer:
                 "Unqualified native DeepSeek tokenizer metadata: checkpoint AutoTokenizer code is disabled; "
                 "only the native serialized ByteLevel BPE layout is qualified with tokenizer auto_map."
             )
-        return tokenizer_class.from_pretrained(model_id_or_path, **kwargs)
+        return Tokenicer.load_provider(tokenizer_class, model_id_or_path, **kwargs)

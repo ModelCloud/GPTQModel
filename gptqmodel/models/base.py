@@ -33,9 +33,10 @@ from transformers import (  # Auto*: unsupported-model fallback only (see BaseQM
     ProcessorMixin,
 )
 
+from gptqmodel_torch.tokenization import Tokenicer, render_chat
+
 from .. import DEVICE_THREAD_POOL
 from .._accelerate_isolation import isolate as _isolate_from_accelerate
-from .._tokenicer_import import Tokenicer, render_chat
 from ..adapter.adapter import Adapter
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear

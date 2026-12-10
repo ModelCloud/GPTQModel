@@ -42,7 +42,7 @@ flowchart TD
     S -->|"accepted"| L["Tokenizer or processor loading"]
     L --> M["_message_template for calibration"]
     M -->|"model formatter available"| N["apply_template"]
-    M -->|"provider chat template available"| T["Tokenicer render_chat"]
+    M -->|"provider chat template available"| T["Shared tokenizer chat rendering"]
     T -->|"eligible simple text"| D["DataShoal Template"]
     T -->|"other requests"| H["Provider apply_chat_template"]
     D -->|"unsupported source or data"| H

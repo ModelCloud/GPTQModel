@@ -10,7 +10,7 @@ consistent.
 
 GPT-QModel never patches, monkeypatches or registers into Transformers, the
 HF ecosystem (Optimum, OpenVINO, safetensors, `huggingface_hub`) or other
-libraries (Accelerate, Defuser, torch, Triton), not even temporarily or
+libraries (Accelerate, torch, Triton), not even temporarily or
 scoped. The sole exception is the pass-through model-global-state construction
 guard (#5304, #5421), which wraps Transformers' construction entry points so
 concurrent builds cannot observe another thread's process-global
@@ -384,7 +384,7 @@ keeps its shape-blind `bool(candidates)` contract when no width is supplied.
 
 | Test | Invariant |
 | --- | --- |
-| `tests/test_transformers_unpatched.py` | Import, native load, port build, disk offload and `GPTQModel.load` leave Transformers, the HF ecosystem, Accelerate, Defuser, torch.nn, Triton and every loaded model class unpatched |
+| `tests/test_transformers_unpatched.py` | Import, native load, port build, disk offload and `GPTQModel.load` leave Transformers, the HF ecosystem, Accelerate, torch.nn, Triton and every loaded model class unpatched |
 | `tests/test_checkpoint_compat.py::test_hf_compat_warning_for_defused_moe_checkpoint` | Per-expert saves warn |
 | `tests/test_checkpoint_compat.py::test_hf_compat_warning_for_dynamic_awq` | `dynamic` AWQ saves warn |
 | `tests/test_checkpoint_compat.py::test_hf_compat_warning_for_every_gptqmodel_only_method` | Save-time warnings name every table entry |

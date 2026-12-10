@@ -1,6 +1,5 @@
 from types import SimpleNamespace
 
-import defuser
 import torch
 from transformers import AutoModelForCausalLM
 from transformers.models.deepseek_v32.configuration_deepseek_v32 import (
@@ -10,6 +9,7 @@ from transformers.models.deepseek_v32.configuration_deepseek_v32 import (
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.deepseek_v32 import DeepSeekV32QModel
 from gptqmodel.utils.model import find_modules
+from gptqmodel_torch import defusing as defuser
 
 
 def _tiny_config() -> DeepseekV32Config:

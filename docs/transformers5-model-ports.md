@@ -80,7 +80,7 @@ flowchart TD
   once at config-parse time.
 - **No global changes.** GPT-QModel never patches, monkeypatches or registers
   into Transformers, the HF ecosystem (Optimum, OpenVINO, safetensors,
-  `huggingface_hub`) or other libraries (Accelerate, Defuser, torch, Triton),
+  `huggingface_hub`) or other libraries (Accelerate, torch, Triton),
   not even temporarily or scoped; this includes `AutoConfig`/`AutoModel`,
   quantizer registries and assigning onto (vendored) model classes at load
   time. The sole exception is the model-global-state construction guard
@@ -109,9 +109,9 @@ flowchart TD
   port. Checkpoint-declared class names (tokenizer, processor and
   sub-processor types, `architectures`) select only vendored or framework
   classes; `tests/test_no_transformers_family_imports.py` checks at runtime
-  that supported loads import no `transformers.models.<family>` module. Defuser sees vendored classes under their `transformers.models` class
-  path during conversion, so they get exactly Defuser's native treatment
-  without GPT-QModel patching Transformers. The porting procedure is in the
+  that supported loads import no `transformers.models.<family>` module. The
+  in-tree defusing registry matches vendored models using their original
+  Transformers class paths. The porting procedure is in the
   [model-porting skill](../.agents/skills/gptqmodel-model-porting/SKILL.md).
 
 Independent ports record their behavioral references in `NOTICE` files.
@@ -161,24 +161,24 @@ SGLang 0.5.10.post1 pins `timm==1.0.16`; an environment that also installs
 SGLang cannot satisfy the media floor until SGLang relaxes that pin, so use a
 separate environment for these vision ports.
 
-## Defuser-converted models in Python
+## Defused models in Python
 
-Defuser identifies vendored classes by their original Transformers class paths
+`gptqmodel_torch.defusing` identifies vendored classes by their original Transformers class paths
 during conversion. GPT-QModel presents those paths on private subclasses.
 Unmodified modules return to their vendored class after conversion. Modules
-with Defuser behavior keep a private subclass and its serialization recipe.
+with a defused runtime keep a private subclass and its serialization recipe.
 
 | Boundary | Before | After |
 | --- | --- | --- |
-| Serialize a retained subclass | Pickle tried to look up the generated subclass as a global vendored class | The recipe records the original vendored class and the Defuser runtime behavior |
-| Restore bound forwards | Pickle resolved methods by a name the module did not expose | Importable Defuser functions are rebound after restoring module state |
+| Serialize a retained subclass | Pickle tried to look up the generated subclass as a global vendored class | The recipe records the original vendored class and the defused runtime behavior |
+| Restore bound forwards | Pickle resolved methods by a name the module did not expose | Importable in-tree defusing functions are rebound after restoring module state |
 
 ```mermaid
 flowchart TD
-    A["Defuser finishes conversion on a private subclass"] --> B{"Defuser behavior added?"}
+    A["Finish conversion on a private subclass"] --> B{"Defused behavior added?"}
     B -- no --> C["Restore vendored class"]
     B -- yes --> D["Keep subclass and attach serialization recipe"]
-    D --> E["Serialize vendored class, module state and Defuser functions"]
+    D --> E["Serialize vendored class, module state and defusing functions"]
     E --> F["Rebuild subclass and rebind forwards on reload"]
 ```
 
@@ -217,7 +217,7 @@ Published checkpoints continue to use safetensors.
 | `CodeGenQModel` / `codegen` | CodeGen/CodeGen2 partition and checkpoint provenance; native four partitions, package-owned eight partitions | No trained multi-GB/GPU accuracy, packed quantized reload or multi-GPU concurrency qualification; ambiguous legacy metadata requires explicit `qkv_layout` |
 | `DbrxConvertedQModel` / `dbrx_converted` | Converted DBRX sources, Databricks license and cache/mask lifecycle | Cache failure requires reset and full-prefix refill; arbitrary 4D masks unsupported for router loss; eager only, no GPU, trained 132B quality, compilation, SDPA/FlashAttention or fusion qualification |
 | `Ernie4_5_MoeQModel` / `ernie4_5_moe` | Native Transformers 5.23 selection and checkpoint ownership | Native MTP remains excluded; no GPU, trained 21B, non-dynamic cache or fusion qualification |
-| `Ernie4_5_VLMoeQModel` / `ernie4_5_moe_vl`, `ernie4_5_vl_moe` | Native ERNIE VL, legacy metadata, processor and font provenance | Requires Tokenicer 0.0.17 changes; no trained 28B, GPU, long-context or legacy-alias fusion qualification |
+| `Ernie4_5_VLMoeQModel` / `ernie4_5_moe_vl`, `ernie4_5_vl_moe` | Native ERNIE VL, legacy metadata, processor and font provenance | Uses the bundled tokenizer compatibility path; no trained 28B, GPU, long-context or legacy-alias fusion qualification |
 | `ExaOneQModel` / `exaone` | EXAONE 3.0/3.5 source and rollback flow, validation | No trained-checkpoint quality, GPU, FlashAttention or fusion qualification; unsupported cache layers/offloading rejected |
 | `GrinMoeQModel` / `grinmoe` | Pinned Microsoft GRIN-MoE source and SparseMixer flow, validation | Native dynamic cache only; eager and SDPA retain distinct source window semantics; no GPU, trained-checkpoint quality or fusion qualification |
 | `InstellaQModel` / `instella` | Clean-room Apache-2.0 implementation from a behavioral spec, golden fixtures, selection and qualification | Code is Apache-2.0 (weights keep AMD's RAIL-MS license); failed cache needs reset; cached dynamic-NTK crossing differs from full recomputation; no trained 3B, GPU, FlashAttention or fusion qualification |
@@ -245,7 +245,7 @@ Published checkpoints continue to use safetensors.
 | `LlavaQwen2QModel` / `llava_qwen2` | Pinned Apple/S2 sources, licenses and acknowledgements | No video, trained weights, GPU, concurrent execution or fusion qualification; 103 port-wide static diagnostics remain documented |
 | `LocateAnythingQModel` / `locateanything` | Clean-room Apache-2.0 implementation compatible with the released checkpoint format (see the port NOTICE); native Qwen2/Qwen3 decoders | No trained weights, GPU/Magi/FlashAttention, compiler, concurrent execution or fusion qualification; decoded PIL frames only, no container/live video qualification |
 | `MageVLQModel` / `mage_vl` | Pinned Microsoft source, Apache/MIT licenses and notices | Neural DCVC rejected; traditional codec lifecycle fixture only; optional StreamMind gate unqualified; no trained weights, GPU, concurrent execution or fusion qualification |
-| `MiniCPMGPTQ` / `minicpm` | Original MiniCPM scaled dense/8x2B MoE port, Apache-2.0 | Tokenicer candidate required for legacy serialized-BPE normalization; no trained weights, actual 128k execution, GPU or fusion qualification |
+| `MiniCPMGPTQ` / `minicpm` | Original MiniCPM scaled dense/8x2B MoE port, Apache-2.0 | Uses the bundled legacy serialized-BPE normalization; no trained weights, actual 128k execution, GPU or fusion qualification |
 | `MiniCPMVQModel` / `minicpmv` | Six legacy MiniCPM-V vision/resampler/decoder layouts, Apache-2.0 | Native MiniCPM-V 4.6 remains separate; no trained weights, GPU, foreign-cache or fusion qualification |
 | `MiniMaxQModel`, `MiniMaxM2GPTQ` | Owned Text-01 hybrid attention/cache and exact native M2, MIT/Apache notices | No trained weights, GPU, long-context RoPE or fusion qualification |
 | `MimoV2QModel` / `mimo_v2` | Source-matched XiaomiMiMo hybrid decoder, pinned provenance and MIT notices | Separate from original MiMo and native MiMo-V2-Flash; no trained weights, GPU or fusion qualification |

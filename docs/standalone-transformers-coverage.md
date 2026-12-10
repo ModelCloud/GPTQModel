@@ -15,7 +15,7 @@ python -m venv .venv-standalone
 .venv-standalone/bin/python -I -c 'from gptqmodel_torch import supported_model_types; print(supported_model_types())'
 ```
 
-Use a dedicated environment because the full GPT-QModel distribution ships the same Python package. The standalone distribution depends on PyTorch and DataShoal. DataShoal pulls in LogBar. Install a PyTorch build appropriate for the target hardware before installing the wheel if needed.
+Use a dedicated environment because the full GPT-QModel distribution ships the same Python package. The standalone distribution includes the shared tokenizer and defusing implementations. It installs PyTorch, DataShoal, and the dependencies that support serialized tokenizers, chat templates, and native tokenizer compilation. Install a PyTorch build appropriate for the target hardware before installing the wheel if needed.
 
 From the GPT-QModel development environment, check a built wheel against the current model registry.
 
@@ -25,7 +25,7 @@ python scripts/audit_standalone_models.py --require-all --wheel dist/gptqmodel_t
 
 The audit resolves each registry key from the wheel in two fresh processes, in forward and reverse order. Both processes block imports of GPT-QModel, Transformers, tiktoken and SentencePiece. The report also counts activation-calibrated GPTQ plans. Checkpoint conversion and inference parity are covered by the model-specific tests and release checks below.
 
-For DeepSeek V4.1 checkpoints with Engram vocabulary tables, install the wheel with its `engram` extra. This adds Tokenizers for reading the local vocabulary. The V4.1 runtime uses BF16 activations and accepts the original block-32 mixed FP8 and FP4 checkpoint or its standalone INT4 GPTQ v2 conversion. Conversion keeps the Engram tables, media tower, and draft head in their source layouts.
+The standalone installation includes Tokenizers for reading DeepSeek V4.1 Engram vocabulary tables. The V4.1 runtime uses BF16 activations and accepts the original block-32 mixed FP8 and FP4 checkpoint or its standalone INT4 GPTQ v2 conversion. Conversion keeps the Engram tables, media tower, and draft head in their source layouts.
 
 For a local packed checkpoint from a supported architecture, pass token IDs directly to the loaded model.
 
@@ -61,7 +61,7 @@ flowchart LR
 
 The standalone `diffusion_gemma` route converts the tied BF16 DiffusionGemma checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. Use group size 64 with the published 26B-A4B checkpoint. Its 704-wide expert projections do not align to group size 128. Conversion keeps the tied token embedding, routers and vision tower in floating point. The released index contains 1,047 physical tensors and expands to 11,728 packable projections after splitting the expert banks. [Pinned DiffusionGemma release](https://huggingface.co/google/diffusiongemma-26B-A4B-it/tree/cd40195554d3cfcb56f34b9adfb66efc790ed5b6)
 
-Pass token IDs to `model.generate(input_ids, max_new_tokens=256)`. It returns the prompt and completed canvases, rounding the requested budget up to a whole canvas as the publisher's sampler does. Supply prepared `pixel_values`, `image_position_ids` and `mm_token_type_ids` for image prompts. The converter copies the tokenizer and generation assets. Read the released `tokenizer.json` with standalone `load_tokenizer` after installing the compiled Tokenicer asset loader.
+Pass token IDs to `model.generate(input_ids, max_new_tokens=256)`. It returns the prompt and completed canvases, rounding the requested budget up to a whole canvas as the publisher's sampler does. Supply prepared `pixel_values`, `image_position_ids` and `mm_token_type_ids` for image prompts. The converter copies the tokenizer and generation assets. Read the released `tokenizer.json` with `gptqmodel_torch.load_tokenizer`.
 
 Continuous dispatch uses `model.continuous_dispatch()`. Submit token IDs and a budget, plus per-request `processor_inputs` for an image prompt. The scheduler advances one encoder or denoiser pass per live cohort on each step and caps emitted tokens at the requested budget. The encoder stores committed KV in pages. Full-attention layers retain the sequence and sliding layers retain a bounded tail. Complete text prompt pages can be reused through the dispatcher's bounded radix index, including across requests with different generation budgets. With FP16 or BF16 on CUDA, cached prefill is reused only for the same ordered group of complete text prompts. A new group runs one bulk encoder pass so each prompt sees the same projection shape it would see without caching. Image-conditioned encoder pages stay private to the request. Each canvas reads the committed pages and builds temporary keys until finalization.
 
@@ -150,7 +150,7 @@ The optional self-speculation adapter remains outside this route.
 
 The standalone `nemotron_labs_diffusion_vlm` route converts the released 8B decoder to weight-only INT4 AWQ GEMM or GPTQ v2 and keeps the Pixtral vision tower and projector in floating point. Pass normalized `pixel_values`, integer `image_sizes` in height-width order, and token IDs with the expanded image placeholders (ID 19). The number of placeholder tokens per image is the product of its height and width in merged 28-pixel patches. The runtime consumes prepared tensors. The publisher documents image resizing, pixel normalization and prompt construction. [Pinned VLM release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-VLM-8B/tree/adca93d16471c1e07d594ae444d23e1876f6b365)
 
-Use `NemotronLabsDiffusionVLMProcessor.from_checkpoint(path)` from `gptqmodel_torch.nemotron_labs_diffusion_processor` to prepare images with the local Tokenicer wheel. Pass Pillow images or RGB uint8 CHW tensors in the rendered prompt's `<|image_start|>` order. Use `processor.process_messages(messages, images=images, add_generation_prompt=True)` to render the local chat template in the same call. The processor returns CPU tensors and preserves each image's own height and width when batching different sizes.
+Use `NemotronLabsDiffusionVLMProcessor.from_checkpoint(path)` from `gptqmodel_torch.nemotron_labs_diffusion_processor` to prepare images with the in-tree tokenizer. Pass Pillow images or RGB uint8 CHW tensors in the rendered prompt's `<|image_start|>` order. Use `processor.process_messages(messages, images=images, add_generation_prompt=True)` to render the local chat template in the same call. The processor returns CPU tensors and preserves each image's own height and width when batching different sizes.
 
 Use `model.generate(ids, max_new_tokens=32, steps=32, block_length=8, shift_logits=False, pixel_values=pixels, image_sizes=sizes)` for direct diffusion generation. Continuous dispatch accepts `pixel_values` and `image_sizes` as tensors in each request's `processor_inputs`. The vision tower runs once during prefill. Drafts and finalized blocks read that request's own paged KV. Text-only requests on the same checkpoint can reuse exact text prefills.
 
@@ -249,7 +249,7 @@ Global layers omit rotary position transforms. Local layers rotate Q and K in FP
 
 ## Tokenize text from local checkpoint assets
 
-Build `tokenicer-serialized` from the Tokenicer source and install the resulting wheel in the standalone environment. Install the wheel with its `native` extra for binary SentencePiece models or tiktoken-compatible rank files. [Tokenicer standalone wheel instructions](https://github.com/ModelCloud/Tokenicer/blob/492421262c0a92166e4f236257aed5e17694a1e2/docs/tokenizer-engines.md#standalone-wheel)
+Use `gptqmodel_torch.load_tokenizer` with local checkpoint assets. The wheel includes loaders for serialized tokenizer graphs, binary SentencePiece models, and tiktoken-format rank files. The first native asset load compiles the Cython engine on supported CPython installations with a C compiler and Python headers. For local chat templates, use `gptqmodel_torch.tokenization.load_chat_template`. The wheel's `moses` and `roformer` extras supply the legacy text processing required by the corresponding checkpoints.
 
 ```python
 from pathlib import Path
@@ -261,7 +261,7 @@ tokenizer = load_tokenizer(packed / "tokenizer.json")
 input_ids = tokenizer.encode("Hello", add_special_tokens=True)
 ```
 
-| Asset | `asset_format` | Options passed to Tokenicer |
+| Asset | `asset_format` | Loader options |
 | --- | --- | --- |
 | `tokenizer.json` | `serialized` (default) | The graph supplies normalization, vocabulary, post-processing and decoding. |
 | Binary SentencePiece model | `sentencepiece` | Pass `add_bos` or `add_eos` to select special-token insertion. |
@@ -274,7 +274,7 @@ Standalone conversion now copies `spiece.model`, `sentencepiece.bpe.model`, `sou
 flowchart LR
     A[quantize_checkpoint] --> B[Packed checkpoint assets]
     B --> C[load_tokenizer with asset format]
-    C --> D[Tokenicer local factory]
+    C --> D[In-tree asset loader]
     D --> E[Token IDs for calibration or decoding]
 ```
 
@@ -393,7 +393,7 @@ The decoder attends to the entire prompt and the most recent 128 generated posit
 
 ## Prepare Qwen-VL images in the standalone runtime
 
-`QwenVLImageProcessor` reads checkpoint image settings and uses Tokenicer to expand image markers in one rendered prompt. It accepts Pillow images or uint8 RGB tensors in CHW format. Use one `<|image_pad|>` marker and preserve the checkpoint's vision delimiters for each image, in prompt order.
+`QwenVLImageProcessor` reads checkpoint image settings and uses the in-tree tokenizer to expand image markers in one rendered prompt. It accepts Pillow images or uint8 RGB tensors in CHW format. Use one `<|image_pad|>` marker and preserve the checkpoint's vision delimiters for each image, in prompt order.
 
 ```python
 from gptqmodel_torch.qwen_image import QwenVLImageProcessor
@@ -536,7 +536,7 @@ Weight-only INT4 AWQ GEMM and GPTQ v2 cover 5,572 language projections in each r
 
 Standalone `gemma4` consumes flattened RGB patches with two-axis positions for images and video. Its audio inputs use batched mel spectrograms and time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch.
 
-`Gemma4ImageProcessor` prepares raw still images for regular Gemma 4 checkpoints and GEV-26B-Decide. It reads the local image processor and tokenizer assets before resizing Pillow images or uint8 RGB CHW tensors. It expands each `<|image|>` marker in a rendered prompt and uses Tokenicer for tokenization.
+`Gemma4ImageProcessor` prepares raw still images for regular Gemma 4 checkpoints and GEV-26B-Decide. It reads the local image processor and tokenizer assets before resizing Pillow images or uint8 RGB CHW tensors. It expands each `<|image|>` marker in a rendered prompt and encodes the expanded prompt with the in-tree tokenizer.
 
 ```python
 from gptqmodel_torch.gemma4_image import Gemma4ImageProcessor
@@ -554,7 +554,7 @@ flowchart LR
     B --> C[Padded RGB patches and positions]
     D[Rendered prompt with image markers] --> B
     B --> E[Expanded prompt]
-    E --> F[Tokenicer]
+    E --> F[Shared tokenizer]
     F --> G[Token IDs and media types]
     C --> H[Standalone conditional prefill]
     G --> H
@@ -1764,7 +1764,7 @@ The `spark2_5` route uses the released fused QKV names and tied embeddings. AWQ 
 | Dense checkpoint conversion | Unsupported | AWQ GEMM and GPTQ v2 with optional GPTQ calibration |
 | Cached and continuous decoding | Unsupported | Full and sliding attention share the package dispatcher with per-layer rotary widths |
 
-The decoder keeps the residual stream in FP32 and applies rotary positions from physical cache slots. Sliding layers release pages outside their window while full attention layers keep the entire sequence. Dense checkpoint inputs can use the local Tokenicer wheel with the release's serialized tokenizer. [Spark X2.5 1.7B](https://huggingface.co/XHToken/Spark-X2.5-1.7B/tree/7552f08b85980cb9fe68c29213554293cb79bc07) · [Spark X2.5 4B](https://huggingface.co/XHToken/Spark-X2.5-4B/tree/607bb1f124c3fa3377fdb01a636ef1b76acf7e00) · [Spark X2.6 1.7B](https://huggingface.co/XHToken/Spark-X2.6-1.7B/tree/68502687140ab16c523253f667bc9c74265da7e0) · [Spark X2.6 4B](https://huggingface.co/XHToken/Spark-X2.6-4B/tree/17e5f5b18c36bf32f2a91032070746dc94a7aaf0)
+The decoder keeps the residual stream in FP32 and applies rotary positions from physical cache slots. Sliding layers release pages outside their window while full attention layers keep the entire sequence. Dense checkpoint inputs can use `gptqmodel_torch.load_tokenizer` with the release's serialized tokenizer. [Spark X2.5 1.7B](https://huggingface.co/XHToken/Spark-X2.5-1.7B/tree/7552f08b85980cb9fe68c29213554293cb79bc07) · [Spark X2.5 4B](https://huggingface.co/XHToken/Spark-X2.5-4B/tree/607bb1f124c3fa3377fdb01a636ef1b76acf7e00) · [Spark X2.6 1.7B](https://huggingface.co/XHToken/Spark-X2.6-1.7B/tree/68502687140ab16c523253f667bc9c74265da7e0) · [Spark X2.6 4B](https://huggingface.co/XHToken/Spark-X2.6-4B/tree/17e5f5b18c36bf32f2a91032070746dc94a7aaf0)
 
 ## Ouro recurrent text generation
 
@@ -1932,7 +1932,7 @@ flowchart LR
 
 The paged KV cache stores latent content, rotary keys and each full indexer's keys. Shared-indexer layers reuse selections from the preceding full indexer for the current forward. The scheduler can share committed prompt pages across requests. When the index limit binds, attention expands selected latent rows only.
 
-The release has 2,006 physical tensors across 131 shards. After excluding the draft predictor and splitting the stacked expert tensors, the causal graph matches 60,961 tensors and 59,880 packable projections. Its canonical name and shape SHA-256 is `411cde844dca69ffed438350acf299927195257d3290a828861fb1836f48ad34`. Tokenicer can read the released `tokenizer.json` through the standalone tokenizer API. The speculative predictor and `hy_v4_vl` image and video routes have separate execution requirements. [Pinned Hy4-preview release](https://huggingface.co/tencent/Hy4-preview/tree/705d81ee51566a186d645b74c974d642ef2828fe)
+The release has 2,006 physical tensors across 131 shards. After excluding the draft predictor and splitting the stacked expert tensors, the causal graph matches 60,961 tensors and 59,880 packable projections. Its canonical name and shape SHA-256 is `411cde844dca69ffed438350acf299927195257d3290a828861fb1836f48ad34`. Use `gptqmodel_torch.load_tokenizer` to read the released `tokenizer.json`. The speculative predictor and `hy_v4_vl` image and video routes have separate execution requirements. [Pinned Hy4-preview release](https://huggingface.co/tencent/Hy4-preview/tree/705d81ee51566a186d645b74c974d642ef2828fe)
 
 ## Hy4 image and video generation
 
@@ -2567,7 +2567,7 @@ flowchart LR
 
 The seven ChatGLM3-6B shard headers contain 200 tensors, including 112 packable projections and the optional rotary buffer. Their canonical name and shape SHA-256 is `0b81d47b5f7b80f3ac32f626c8303a332256cc1f47ef9d0e47e67efdf3037c02`. The ten GLM-4-9B-Chat headers contain 284 tensors, including 160 packable projections, with SHA-256 `17339871026cb8916ed08759bed3981fee273366aad4d22c88645d58947d8e95`. ChatGLM2-6B's official index names match ChatGLM3's layout. Its released payload is legacy PyTorch binary. Original ChatGLM1 uses a different tensor layout and two-axis positions. [ChatGLM3-6B](https://huggingface.co/zai-org/chatglm3-6b/tree/e9e0406d062cdb887444fe5bd546833920abd4ac) · [GLM-4-9B-Chat](https://huggingface.co/zai-org/glm-4-9b-chat/tree/bd8234fe5e0c09c48637a92abb0c797cb5fa0e73) · [ChatGLM2-6B](https://huggingface.co/zai-org/chatglm2-6b/tree/d2e2d91789248536a747d9ce60642a336444186c) · [ChatGLM-6B](https://huggingface.co/zai-org/chatglm-6b/tree/bf0f5cfb575eebebf9b655c5861177acfee03f16)
 
-The optional Tokenicer serialized wheel can read ChatGLM3's `tokenizer.model` with `load_tokenizer(path, asset_format="sentencepiece")`. For text GLM-4, use `asset_format="tiktoken"` with the checkpoint's regex pattern and an explicit special-token map. Tokenicer's `native` extra provides compiled CPython tokenization. Apply the checkpoint's prompt formatting and prefix before calling the decoder.
+Read ChatGLM3's `tokenizer.model` with `load_tokenizer(path, asset_format="sentencepiece")`. For text GLM-4, use `asset_format="tiktoken"` with the checkpoint's regex pattern and an explicit special-token map. Apply the checkpoint's prompt formatting and prefix before calling the decoder.
 
 The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
 
@@ -2839,7 +2839,7 @@ flowchart LR
     D --> F[Paged KV and continuous dispatch]
 ```
 
-`OneVision15Processor.from_checkpoint(path)` reads the local processor sidecars and the serialized Tokenicer asset. It accepts one rendered prompt with a `<|image_pad|>` or `<|video_pad|>` marker per media item. Pass RGB images as uint8 CHW tensors or Pillow images. Pass each decoded video as a uint8 `[frames, 3, height, width]` tensor. It resizes and normalizes the media, expands each marker, and returns CPU tensors. Render the chat template and select video frames before calling the processor.
+`OneVision15Processor.from_checkpoint(path)` reads the local processor sidecars and the local serialized tokenizer asset. It accepts one rendered prompt with a `<|image_pad|>` or `<|video_pad|>` marker per media item. Pass RGB images as uint8 CHW tensors or Pillow images. Pass each decoded video as a uint8 `[frames, 3, height, width]` tensor. It resizes and normalizes the media, expands each marker, and returns CPU tensors. Render the chat template and select video frames before calling the processor.
 
 ```python
 from gptqmodel_torch import load_checkpoint
@@ -3027,7 +3027,7 @@ dispatch.submit("video", prepared["input_ids"][0].tolist(), max_new_tokens=32,
 | --- | --- | --- |
 | Sample, resize and pack decoded clips | Transformers video processor | Native frame sampling, Torch resize, and temporal patch packing |
 | Format Qwen2-VL and Qwen2.5-VL timing | Transformers multimodal processor | One video token span per clip, with `second_per_grid_ts` for Qwen2.5-VL |
-| Format Qwen3-VL, Qwen3.5 and SenseNova timing | Transformers multimodal processor | Timestamped video groups encoded by Tokenicer |
+| Format Qwen3-VL, Qwen3.5 and SenseNova timing | Transformers multimodal processor | Timestamped video groups encoded by the in-tree tokenizer |
 | Submit prepared video | Native dispatch with caller-supplied patches | Native dispatch with the same prepared tensor contract |
 
 ```mermaid
@@ -3037,7 +3037,7 @@ flowchart LR
     B --> D[Family-specific frame sampling and resize]
     D --> E[Shared spatial and temporal patch packing]
     D --> F[Contiguous video span or timestamped groups]
-    F --> G[Tokenicer prompt IDs]
+    F --> G[Prompt token IDs]
     E --> H[Prepared media dispatch]
     G --> H
 ```

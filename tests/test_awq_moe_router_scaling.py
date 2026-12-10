@@ -16,7 +16,6 @@ copy of the layer, plus the closed-form ``w * s`` weight ratio.
 import copy
 from types import SimpleNamespace
 
-import defuser
 import pytest
 import torch
 from torch import nn
@@ -34,6 +33,7 @@ from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel_torch import defusing as defuser
 
 
 def _relative_error(actual: torch.Tensor, expected: torch.Tensor) -> float:
