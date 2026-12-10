@@ -599,7 +599,6 @@ def prepare_model_for_moe_quantization(
     if implementation not in {LINEAR_LOOP_IMPL, BATCHED_INPUT_IMPL}:
         raise ValueError(f"Unsupported experts forward implementation: {implementation}")
     unfused_modules = []
-    decorated_unfused = False
     experts_defuse_specs = _model_experts_defuse_specs(model)
     module_name_filter = compile_module_name_filter(filter_rules)
     for name, module in model.named_modules():
@@ -619,7 +618,6 @@ def prepare_model_for_moe_quantization(
         if _unfuse_experts_weights_inplace(module):
             unfused_modules.append(name)
             _install_instance_forward(module, implementation)
-            decorated_unfused = True
             if DEBUG_ON: logger.debug(f"[MoE Prep] Unfused '{name}'")
 
     # Only set config if we actually unfused something
@@ -629,12 +627,5 @@ def prepare_model_for_moe_quantization(
         if DEBUG_ON: logger.info(f"[MoE Prep] Unfused {len(unfused_modules)} MOE experts modules")
         # Only flush devices this model occupies; a CPU/meta model touches no accelerator.
         clear_memory(device_list=model_accelerator_devices(model))
-
-        # Preserve the conversion marker read by the integrated loader and writer.
-        if decorated_unfused and hasattr(model, "config"):
-            saved_impl = getattr(model.config, "experts_implementation", None)
-            impl_to_set = saved_impl if saved_impl else implementation
-            model.config._experts_implementation = impl_to_set
-            if DEBUG_ON: logger.debug(f"Set model.config._experts_implementation = '{impl_to_set}'")
 
     return unfused_modules
