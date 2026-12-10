@@ -147,3 +147,18 @@ def test_minicpmo_prepared_media_quantizes_and_dispatches(tmp_path, version, for
         if decoded == tokens:
             break
     assert decoded == tokens
+
+
+@torch.inference_mode()
+def test_minicpmo_acoustic_encoder_accepts_base_forward_signature():
+    from gptqmodel_torch.minicpmo import _AcousticEncoder
+
+    encoder = _AcousticEncoder({
+        "d_model": 16, "encoder_ffn_dim": 32, "encoder_attention_heads": 2,
+        "encoder_layers": 1, "max_source_positions": 16, "num_mel_bins": 8,
+        "activation_function": "gelu",
+    }).eval()
+    features = torch.randn(2, 8, 17)
+    lengths = torch.full((2,), 17)
+    torch.testing.assert_close(encoder(input_features=features), encoder(features, lengths))
+    torch.testing.assert_close(encoder(features, chunk_frames=4), encoder(features, lengths, 4))

@@ -35,15 +35,18 @@ class _MiniCPMOQwen3(_ScaledText, StandaloneQwen3):
 
 
 class _AcousticEncoder(LogMelEncoder):
-    def forward(self, features, lengths, chunk_frames):
-        hidden = log_mel_frames(features.to(self.conv1.weight), self.conv1, self.conv2)
+    def forward(self, input_features, lengths=None, chunk_frames=0):
+        hidden = log_mel_frames(input_features.to(self.conv1.weight), self.conv1, self.conv2)
         positions = torch.arange(hidden.size(1), device=hidden.device)
         hidden = hidden + self.embed_positions.weight[:hidden.size(1)]
-        # The published processor passes original Mel lengths to the encoded key mask.
-        mask = positions[None, None, None] < lengths[:, None, None, None]
+        mask = None
         if chunk_frames > 0:
             chunks = positions // chunk_frames
-            mask = mask & (chunks[None, :] <= chunks[:, None])
+            mask = chunks[None, :] <= chunks[:, None]
+        if lengths is not None:
+            # The published processor passes original Mel lengths to the encoded key mask.
+            keys = positions[None, None, None] < lengths[:, None, None, None]
+            mask = keys if mask is None else keys & mask
         return self.layer_norm(self.encode_hidden(hidden, mask))
 
 
