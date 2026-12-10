@@ -36,6 +36,7 @@ from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ...dispatch import is_dispatch_cache
@@ -124,11 +125,7 @@ class Spark2_5RMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states):
-        input_dtype = hidden_states.dtype
-        hidden_states = hidden_states.to(torch.float32)
-        variance = hidden_states.pow(2).mean(-1, keepdim=True)
-        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
-        return (self.weight.float() * hidden_states).to(input_dtype)
+        return rms_norm_with_float32_gain(hidden_states, self.weight.float(), self.variance_epsilon)
 
     def extra_repr(self):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
