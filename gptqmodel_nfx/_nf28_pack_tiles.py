@@ -34,7 +34,7 @@ def _reverse(x, HIP: tl.constexpr):
 
 
 @triton.jit
-def _canonical(P, E, k, n, BASE: tl.constexpr, ENTRIES: tl.constexpr, ROW: tl.constexpr,
+def _canonical(P, E, k, n, BASE, ENTRIES, ROW: tl.constexpr,
                BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr, ALIGNED: tl.constexpr,
                HIP: tl.constexpr):
     lane = k % 8
@@ -64,7 +64,7 @@ def _microtiles(correction):
 
 
 @triton.jit
-def _tile(P, E, N: tl.constexpr, BASE: tl.constexpr, ENTRIES: tl.constexpr,
+def _tile(P, E, N: tl.constexpr, BASE, ENTRIES,
           ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
           ALIGNED: tl.constexpr, HIP: tl.constexpr):
     tile = tl.program_id(0)
@@ -79,7 +79,7 @@ def _tile(P, E, N: tl.constexpr, BASE: tl.constexpr, ENTRIES: tl.constexpr,
 
 
 @triton.jit
-def _scan(P, E, Counts, Status, N: tl.constexpr, BASE: tl.constexpr, ENTRIES: tl.constexpr,
+def _scan(P, E, Counts, Status, N: tl.constexpr, BASE, ENTRIES,
           ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
           ALIGNED: tl.constexpr, HIP: tl.constexpr, TILES: tl.constexpr):
     tile = tl.program_id(0)
@@ -96,7 +96,7 @@ def _scan(P, E, Counts, Status, N: tl.constexpr, BASE: tl.constexpr, ENTRIES: tl
 
 @triton.jit
 def _write(P, E, Prefix, High, Mid, Tail, Ids, Corrections,
-           N: tl.constexpr, BASE: tl.constexpr, ENTRIES: tl.constexpr,
+           N: tl.constexpr, BASE, ENTRIES,
            ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
           ALIGNED: tl.constexpr, HIP: tl.constexpr):
     tile = tl.program_id(0)
