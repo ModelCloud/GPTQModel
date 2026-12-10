@@ -734,9 +734,11 @@ def distinguishable_gemma3_pair(tmp_path):
 
 
 def test_checkpoint_selection_exposes_two_views_and_redacts_credentials(tmp_path):
-    from gptqmodel.utils.hf import CheckpointSelection
+    from gptqmodel.utils.hf import CONFIG_SELECTION_KWARGS, CheckpointSelection
+    from gptqmodel_torch.checkpoint_paths import CONFIG_SELECTION_KWARGS as SHARED_CONFIG_SELECTION_KWARGS
     from gptqmodel_torch.checkpoint_paths import CheckpointSelection as SharedCheckpointSelection
 
+    assert CONFIG_SELECTION_KWARGS is SHARED_CONFIG_SELECTION_KWARGS
     assert CheckpointSelection is SharedCheckpointSelection
     child = tmp_path / "nested"
     child.mkdir()

@@ -28,7 +28,7 @@ from ..utils.logger import setup_logger
 from ..utils.security import RemoteCodeSecurityError, require_remote_code_permission, safety_checks_bypassed
 from ..weight_loader import init_empty_weights
 from .artifact_security import validate_chat_template, validate_template_files
-from .checkpoint_paths import CONFIG_SELECTION_KWARGS as CONFIG_SELECTION_KWARGS
+from .checkpoint_paths import CONFIG_SELECTION_KWARGS as _CONFIG_SELECTION_KWARGS
 from .checkpoint_paths import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     CheckpointSelection,
@@ -67,6 +67,7 @@ __all__ = [
 log = setup_logger()
 _TRUST_REMOTE_CODE_OVERRIDE_WARNED: set[tuple[str, str, str]] = set()
 _MISSING = object()
+CONFIG_SELECTION_KWARGS = _CONFIG_SELECTION_KWARGS
 INTERNAL_HF_GGUF_FILE_KWARG = "_gptqmodel_hf_gguf_file"
 _DENSE_MODEL_FILE_EXTENSIONS = (".safetensors", ".bin", ".pt", ".pth", ".ckpt")
 
