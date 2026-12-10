@@ -53,5 +53,7 @@ def test_dense_qwen_preserves_absent_checkpoint_fields():
     config = Qwen4TextConfig()
     assert not config.ple.layer_ids
     assert config.ple.wire_fields.keys().isdisjoint(config.to_dict())
+    config.ple.layer_ids.append(2)
+    assert config.to_dict()["ple_layer_ids"] == [2]
     config.engram_bits = None
     assert config.to_dict()["engram_bits"] is None

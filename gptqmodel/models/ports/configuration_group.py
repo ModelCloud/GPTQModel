@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Expose model-owned feature groups while retaining each family's checkpoint schema."""
 
-from copy import copy
+from copy import copy, deepcopy
 from dataclasses import replace
 from functools import wraps
 from typing import ClassVar
@@ -84,7 +84,9 @@ class _WireField:
             return
         state[self.name] = replace(state[self.name], **{self.member: value})
         if self.wire in state.get("_omitted_group_fields", ()):
-            state["_omitted_group_fields"] = state["_omitted_group_fields"] - {self.wire}
+            omitted = state["_omitted_group_fields"].copy()
+            del omitted[self.wire]
+            state["_omitted_group_fields"] = omitted
 
 
 _MISSING = object()
@@ -115,7 +117,10 @@ class GroupedConfigMixin:
                 value = group.from_config(state, name)
                 missing = group.wire_fields.keys() - state.keys()
                 if missing:
-                    state["_omitted_group_fields"] = state.get("_omitted_group_fields", frozenset()) | missing
+                    defaults = value.to_checkpoint()
+                    state["_omitted_group_fields"] = state.get("_omitted_group_fields", {}) | {
+                        wire: deepcopy(defaults[wire]) for wire in missing
+                    }
                 for wire in group.wire_fields:
                     state.pop(wire, None)
                 state[name] = value
@@ -142,8 +147,11 @@ class GroupedConfigMixin:
 
     def to_dict(self):
         data = super().to_dict()
-        omitted = data.pop("_omitted_group_fields", ())
+        omitted = data.pop("_omitted_group_fields", {})
         for name in self.config_groups:
             if name in data:
-                data.update({wire: value for wire, value in data.pop(name).to_checkpoint().items() if wire not in omitted})
+                data.update({
+                    wire: value for wire, value in data.pop(name).to_checkpoint().items()
+                    if wire not in omitted or value != omitted[wire]
+                })
         return data
