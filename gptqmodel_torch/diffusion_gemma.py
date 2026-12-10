@@ -141,7 +141,11 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         width = self_conditioning_width(
             config.get("self_conditioning_intermediate_size"), config.get("text_config", {}).get("intermediate_size"), index,
         )
-        return cls({**config, "self_conditioning_intermediate_size": width})
+        config = {**config, "self_conditioning_intermediate_size": width}
+        if config["quantization_config"].get("true_sequential"):
+            # The causal encoder does not use this decoder-only projection.
+            config["keep_self_conditioning_dense"] = True
+        return cls(config)
 
     def __init__(self, config):
         nn.Module.__init__(self)
@@ -175,6 +179,9 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         group = packed_group_size(config)
         packed = {**settings, "quantization_config": config.get("quantization_config")}
         layers, self.rotary_widths = gemma4_layer_configs(settings)
+        self.layer_windows = tuple(
+            settings["sliding_window"] if kind == "sliding_attention" else None for kind in settings["layer_types"]
+        )
         self.model = nn.Module()
         self.model.decoder = nn.Module()
         self.model.encoder = nn.Module()
@@ -193,7 +200,8 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
             self_conditioning_width(config.get("self_conditioning_intermediate_size"), settings["intermediate_size"]),
             "self_conditioning_intermediate_size",
         )
-        decoder.self_conditioning = _SelfConditioning(packed, group, intermediate)
+        conditioning_group = None if config.get("keep_self_conditioning_dense") else group
+        decoder.self_conditioning = _SelfConditioning(packed, conditioning_group, intermediate)
         self.lm_head = nn.Linear(width, settings["vocab_size"], bias=False)
         vision = config.get("vision_config")
         if vision is not None:
@@ -236,10 +244,13 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
             raise ValueError("Image inputs require a configured DiffusionGemma vision tower")
         return encoder.embed_vision(tower.features(pixel_values, image_position_ids))
 
+    def rotary_embeddings(self, position, dtype):
+        return gemma4_rotary_embeddings(position, self.rotary_widths, self.text_config["rope_parameters"], dtype)
+
     def _run(self, x, position, masks, cache, *, encode):
         config = self.text_config
         decoder = self.text_backbone
-        rotations = gemma4_rotary_embeddings(position, self.rotary_widths, config["rope_parameters"], x.dtype)
+        rotations = self.rotary_embeddings(position, x.dtype)
         scalars = self.model.encoder.language_model.layers if encode else decoder.layers
         for layer, kind, scale in zip(decoder.layers, config["layer_types"], scalars, strict=True):
             x = layer(x, rotations[kind], masks[kind], cache, scale.layer_scalar)

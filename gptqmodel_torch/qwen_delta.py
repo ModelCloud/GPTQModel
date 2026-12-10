@@ -210,6 +210,10 @@ class GatedDeltaNet(nn.Module):
     def _quantized_history(self, cache, attention_mask, kwargs):
         return False
 
+    @staticmethod
+    def _prepare_delta_inputs(q, k):
+        return q, k, True
+
     def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
         if cache is None:
             cache = kwargs.pop("cache_params", None)
@@ -247,6 +251,7 @@ class GatedDeltaNet(nn.Module):
             values = packed.prefill(normal_q, l2norm(k.float()), v, g.exp(), beta).to(q.dtype)
         else:
             kernel = torch_recurrent_gated_delta_rule if history and length == 1 else torch_chunk_gated_delta_rule
+            q, k, normalize = self._prepare_delta_inputs(q, k)
             values, next_state = kernel(
                 q,
                 k,
@@ -254,7 +259,7 @@ class GatedDeltaNet(nn.Module):
                 g=g,
                 beta=beta,
                 initial_state=state,
-                use_qk_l2norm_in_kernel=True,
+                use_qk_l2norm_in_kernel=normalize,
                 output_final_state=cache is not None,
             )
             if cache is not None:

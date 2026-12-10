@@ -15,7 +15,7 @@ from ...writer import _parse_max_shard_size, _torch_dtype_from_safetensors_name
 
 
 def _checkpoint_sources(model):
-    replaced = model.config.gptqmodel_v41_projections or {}
+    replaced = model.config.gptqmodel_v41_projections
     payload = {}
     headers = {}
     for name, shard in model.source_weight_map.items():

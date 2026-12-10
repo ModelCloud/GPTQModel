@@ -103,6 +103,10 @@ def packed_gated_delta(config, index, group, *, delta=GatedDeltaNet):
 
 
 class _Layer(nn.Module):
+    recurrent_attention_name = "linear_attn"
+    global_attention_name = "self_attn"
+    delta_class = None
+
     def __init__(self, config, index, group):
         super().__init__()
         width, eps = config["hidden_size"], config["rms_norm_eps"]
@@ -110,10 +114,14 @@ class _Layer(nn.Module):
         self.post_attention_layernorm = OffsetRMSNorm(width, eps)
         self.linear = config["layer_types"][index] == "linear_attention"
         if self.linear:
-            delta = _CombinedDelta if config["model_type"] == "qwen3_next" else GatedDeltaNet
-            self.linear_attn = packed_gated_delta(config, index, group, delta=delta)
+            delta = self.delta_class or (_CombinedDelta if config["model_type"] == "qwen3_next" else GatedDeltaNet)
+            self.add_module(self.recurrent_attention_name, packed_gated_delta(config, index, group, delta=delta))
         else:
-            self.self_attn = _Attention(config, index, group)
+            self.add_module(self.global_attention_name, _Attention(config, index, group))
+        self.mlp = self.create_mlp(config, index, group)
+
+    @staticmethod
+    def create_mlp(config, index, group):
         if (
             config["num_experts"]
             and index not in config["mlp_only_layers"]
@@ -122,23 +130,27 @@ class _Layer(nn.Module):
             expert = dict(
                 config, intermediate_size=config["moe_intermediate_size"], num_local_experts=config["num_experts"]
             )
-            self.mlp = _SharedExpertMLP(
+            return _SharedExpertMLP(
                 expert,
                 group,
                 renormalize=config["norm_topk_prob"],
                 stable_routing=config["model_type"] != "qwen3_5_moe_text",
             )
-        else:
-            self.mlp = _MLP(config, group)
+        return _MLP(config, group)
+
+    def feed_forward(self, x):
+        return self.mlp(x)
 
     def forward(self, x, rotary, mask, recurrent_mask, cache):
         normalized = self.input_layernorm(x)
         if self.linear:
-            update = self.linear_attn(normalized, cache=cache, attention_mask=recurrent_mask)
+            attn = getattr(self, self.recurrent_attention_name)
+            update = attn(normalized, cache=cache, attention_mask=recurrent_mask)
         else:
-            update = self.self_attn(normalized, rotary, mask, cache)
+            attn = getattr(self, self.global_attention_name)
+            update = attn(normalized, rotary, mask, cache)
         x = x + update
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.feed_forward(self.post_attention_layernorm(x))
 
 
 class _QwenHybridDecoder(RecurrentDecoder):
@@ -158,6 +170,7 @@ class _QwenHybridDecoder(RecurrentDecoder):
 
 
 class StandaloneQwenHybrid(_QwenHybridDecoder):
+    layer_class = _Layer
     architectures = {
         "qwen3_next": "Qwen3NextForCausalLM",
         "qwen3_5_text": "Qwen3_5ForCausalLM",
@@ -171,7 +184,7 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
         group = packed_group_size(config)
         self.model = nn.Module()
         self.model.embed_tokens = nn.Embedding(config["vocab_size"], config["hidden_size"])
-        self.model.layers = nn.ModuleList(_Layer(config, i, group) for i in range(config["num_hidden_layers"]))
+        self.model.layers = nn.ModuleList(self.layer_class(config, i, group) for i in range(config["num_hidden_layers"]))
         self.layer_windows = (None,) * len(self.model.layers)
         self.model.norm = OffsetRMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.lm_head = nn.Linear(config["hidden_size"], config["vocab_size"], bias=False)
@@ -202,6 +215,10 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
             self.config["moe_intermediate_size"],
             self.config["model_type"],
         )
+
+    @staticmethod
+    def _recurrent_padding_mask(attention_mask, length, past):
+        return attention_mask if not past else None
 
     def forward(
         self,
@@ -238,8 +255,7 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
             if attention_mask.shape != (batch, end):
                 raise ValueError("Padding mask must cover the entire cached prefix and current tokens")
             mask = mask & attention_mask[:, None, None, :].bool()
-            if not past:
-                recurrent_mask = attention_mask
+            recurrent_mask = self._recurrent_padding_mask(attention_mask, length, past)
         for layer in self.model.layers:
             x = layer(x, rotary, mask, recurrent_mask, cache)
         if isinstance(cache, _HybridCache):

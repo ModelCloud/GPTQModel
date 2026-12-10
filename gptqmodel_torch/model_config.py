@@ -397,7 +397,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         and not mixed_schedule
         and family not in (
             "lfm2", "lfm2_moe", "lfm3", "minimax", "minimax_m3_vl_text", "solar_open2", "kimi_linear", "olmo_hybrid", "zaya",
-            "dots3_note_text", "inkling_text", "kolibri1", "kolibri1_1", "lara_mini",
+            "dots3_note_text", "inkling_text", "kolibri1", "kolibri1_1", "lara_mini", "glm5_next_text",
         )
         and config.get("layer_types") is not None
         and config["layer_types"]

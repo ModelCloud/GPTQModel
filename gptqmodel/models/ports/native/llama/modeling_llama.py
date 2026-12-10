@@ -14,11 +14,9 @@ from transformers.modeling_layers import (
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
-from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.attention import split_heads
-from gptqmodel_torch.llama_layers import GatedMLP
 from gptqmodel_torch.llama_layers import LlamaRMSNorm as TorchLlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotary_cos_sin
@@ -27,6 +25,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
+from ..dense_mlp import ActivatedGatedMLP
 from .configuration_llama import LlamaConfig
 
 
@@ -34,17 +33,10 @@ class LlamaRMSNorm(TorchLlamaRMSNorm):
     pass
 
 
-class LlamaMLP(GatedMLP):
+class LlamaMLP(ActivatedGatedMLP):
     def __init__(self, config):
-        super().__init__(
-            config.hidden_size, config.intermediate_size, bias=config.mlp_bias,
-            linear=nn.Linear,
-        )
+        super().__init__(config.hidden_size, config.intermediate_size, config.hidden_act, bias=config.mlp_bias)
         self.config = config
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
 class LlamaRotaryEmbedding(nn.Module):

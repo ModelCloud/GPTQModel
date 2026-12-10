@@ -18,6 +18,8 @@ from transformers.generation import LogitsProcessor, LogitsProcessorList
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 
+from gptqmodel_torch.nn import rms_norm
+
 from ...dispatch import is_dispatch_cache
 from .configuration_qwen import QWenConfig
 
@@ -65,10 +67,7 @@ class RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, hidden_states):
-        wide = hidden_states.float()
-        return (wide * torch.rsqrt(wide.square().mean(-1, keepdim=True) + self.eps)).to(
-            hidden_states.dtype
-        ) * self.weight
+        return rms_norm(hidden_states, self.eps) * self.weight
 
 
 def apply_rotary_pos_emb(tensor, positions, alpha, config):

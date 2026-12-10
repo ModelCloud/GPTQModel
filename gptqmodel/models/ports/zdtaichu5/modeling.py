@@ -15,6 +15,8 @@ from transformers.generation import GenerationMixin
 from transformers.utils import logging
 from transformers.utils.deprecation import deprecate_kwarg
 
+from gptqmodel_torch.nn import rms_norm_with_float32_gain
+
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 from .configuration import ZDTaichu5_0_Config
 
@@ -35,8 +37,7 @@ class RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x):
-        y = x.float()
-        return (y * torch.rsqrt(y.square().mean(-1, keepdim=True) + self.eps) * self.weight.float()).to(x.dtype)
+        return rms_norm_with_float32_gain(x, self.weight.float(), self.eps)
 
 
 class ZDTaichu5_0_ForConditionalGeneration(PreTrainedModel, GenerationMixin):

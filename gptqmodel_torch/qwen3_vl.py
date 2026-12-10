@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
+from .checkpoint import rename_checkpoint_prefixes
 from .llama import _MLP, StandaloneQwen3
 from .mixtral import SparseExpertMLP, normalize_expert_index
 from .model_config import rotary_parameters
@@ -295,6 +296,29 @@ class StandaloneQwen35VL(StandaloneQwen3VL):
             )
         hidden, _ = self._visual_embeddings(input_ids, mm_token_type_ids, image, video)
         return hidden, positions
+
+
+class StandaloneQwenDrive(StandaloneQwen35VL):
+    """Qwen3.5 VLM stored under the publisher's Qwen-Drive root."""
+
+    def __init__(self, config):
+        if config.get("model_type") != "qwen_drive" or config.get("architectures") not in (
+            None, [], ["QwenDriveForPlanning"], ["QwenDriveForConditionalGeneration"],
+        ):
+            raise ValueError("Expected the Qwen-Drive VLM checkpoint")
+        vlm = config.get("vlm_config")
+        if not isinstance(vlm, dict) or vlm.get("model_type", "qwen3_5") != "qwen3_5":
+            raise ValueError("Qwen-Drive requires its nested Qwen3.5 VLM configuration")
+        super().__init__(dict(vlm, model_type="qwen3_5", quantization_config=config.get("quantization_config")))
+        self.config = dict(config)
+
+    def normalize_checkpoint_index(self, index):
+        vlm = rename_checkpoint_prefixes(index, (("vlm.", ""),), "Qwen-Drive")
+        return super().normalize_checkpoint_index(vlm)
+
+    @staticmethod
+    def checkpoint_export_key(key):
+        return "vlm." + key
 
 
 class StandaloneQwen35VLMoe(StandaloneQwen35VL):

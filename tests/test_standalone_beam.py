@@ -37,6 +37,8 @@ def unpack_weights(tensors, kind, group_size, dtype):
             codes = ((packed[:, None] >> gptq_order[None, :, None]) & 15).flatten(0, 1)
             zeros = ((zeros.unsqueeze(-1) >> gptq_order) & 15).flatten(-2)
             groups = tensors[owner + ".g_idx"].long()
+            if kind == "gptq":
+                zeros = (zeros + 1) % 16
         dense[owner + ".weight"] = ((codes - zeros[groups]) * scales[groups]).T.to(dtype).contiguous()
     return dense
 

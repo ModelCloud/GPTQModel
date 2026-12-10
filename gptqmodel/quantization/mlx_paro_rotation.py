@@ -25,8 +25,10 @@ def _rotation_kernel(group_size: int, columns: int, groups: int, krot: int):
         ],
         output_names=["rotated"],
         source="""
-            threadgroup float current[GROUP_SIZE];
-            threadgroup float next_values[GROUP_SIZE];
+            // Ping-pong buffers: each stage reads one buffer and writes the
+            // other, so a stage costs one barrier instead of the two the
+            // read-back-into-``current`` version spent.
+            threadgroup float buffers[2][GROUP_SIZE];
 
             uint lane = thread_position_in_threadgroup.x;
             uint row_group = threadgroup_position_in_grid.x;
@@ -35,12 +37,11 @@ def _rotation_kernel(group_size: int, columns: int, groups: int, krot: int):
             uint column = group * GROUP_SIZE + lane;
             uint output_index = row * COLUMNS + column;
 
-            current[lane] = weight[output_index];
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-
-            if (!INVERSE && HAS_SCALES) {
-                current[lane] *= scales[column];
-            }
+            // Each lane writes only its own slot before the first barrier, so
+            // the scale multiply needs no barrier of its own.
+            float initial = weight[output_index];
+            if (!INVERSE && HAS_SCALES) initial *= scales[column];
+            buffers[0][lane] = initial;
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
             for (uint iteration = 0; iteration < KROT; ++iteration) {
@@ -57,18 +58,18 @@ def _rotation_kernel(group_size: int, columns: int, groups: int, krot: int):
                 float cosine = metal::cos(angle);
                 float sine = metal::sin(angle)
                     * sine_signs[metadata_index];
-                float left = current[lane];
-                float right = current[partner];
-                next_values[lane] = left * cosine + right * sine;
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                current[lane] = next_values[lane];
+                uint source = iteration & 1u;
+                float left = buffers[source][lane];
+                float right = buffers[source][partner];
+                buffers[source ^ 1u][lane] = left * cosine + right * sine;
                 threadgroup_barrier(mem_flags::mem_threadgroup);
             }
 
+            float result = buffers[KROT & 1u][lane];
             if (INVERSE && HAS_SCALES) {
-                current[lane] /= scales[column];
+                result /= scales[column];
             }
-            rotated[output_index] = current[lane];
+            rotated[output_index] = result;
         """,
     )
 

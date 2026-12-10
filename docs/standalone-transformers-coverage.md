@@ -48,7 +48,7 @@ flowchart LR
     E -->|More tokens requested| B
 ```
 
-This route still needs standalone raw-image preprocessing and activation-calibrated packing. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
+For sequential GPTQ, pass unpadded token-ID rows as `calibration_data` to `quantize_checkpoint` with `checkpoint_format="gptq_v2"`. Calibration replays the causal encoder with its mixed attention windows and observed expert routes. The decoder shares those packed projections, and its self-conditioning MLP stays in floating point. Prepared-image calibration, activation-based AWQ scaling, and raw-image preprocessing remain open. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
 
 ## Nemotron-Labs Diffusion text
 
@@ -783,6 +783,19 @@ flowchart LR
 
 The three release inventories each have 19,743 Thinker tensors and 18,624 packable projection matrices. Their canonical name-and-shape SHA-256 digest is `d7864d3ae82a296313c40e5c9942e35a77a13ffcee990aaf73c49fc41b55c1b1`. The Thinker’s vision and audio weights stay in their source precision during conversion. Sequential GPTQ releases the media towers after preparing embeddings and retains only the inputs needed by language-layer replay.
 
+## Generate Qwen-Drive VLM answers from prepared media
+
+`quantize_checkpoint` accepts the published root `qwen_drive` checkpoint with its nested `vlm_config` and `vlm.*` tensor names. The existing Qwen3.5 vision-language decoder serves text, images, and video through paged continuous dispatch. Complete text prompt pages can be reused through the radix index, and media-conditioned requests retain private KV and recurrent state. Weight-only AWQ GEMM and GPTQ v2 are supported, along with sequential GPTQ using text IDs or prepared media. The published tied input and output embedding remains shared after reload. [Pinned Qwen-Drive release](https://huggingface.co/Qwen/Qwen-Drive-1.0-4B/tree/28484089a7cc8c335cf5089fb0745cf7c49b6eaa)
+
+```mermaid
+flowchart LR
+    A[Qwen-Drive root config and vlm weights] --> B[Shared Qwen3.5 standalone VLM]
+    C[Prepared tokens and media tensors] --> B
+    B --> D[Packed generation with paged cache]
+```
+
+The planner and perception modules ship separately from the VLM root checkpoint. Raw media preparation is provided by the integrated tooling.
+
 ## Inspect checkpoint configs and packed tensors
 
 The standalone wheel can resolve a local config for every model type registered in GPT-QModel. Pass one or more checkpoint directories to inspect them in bulk. Each directory produces one JSON record. A failed inspection sets a nonzero exit status after the remaining directories have been inspected.
@@ -918,6 +931,30 @@ Continuous dispatch uses the shared paged Qwen3.5 attention and recurrent caches
 
 The physical checkpoint inventory matched all 779 released tensor names and shapes, with 150 packable text projections. The numerical comparison used exact released widths and weights, two language layers, three vision layers, and a reduced vocabulary. Independently unpacked CPU references matched both merger modes bit for bit at the visual feature boundary and within `4.3e-5` at the logits.
 
+## Decode MiniCPM-o 2.6 and 4.5 from prepared media
+
+The standalone `minicpmo` route converts the dense releases to AWQ GEMM or GPTQ and runs checkpoint-backed Qwen text generation on CPU and CUDA. GPTQ calibration accepts prepared media. The published MiniCPM-o 2.6 GPTQ and int4 layouts use legacy GPTQ v1 with group sizes 128 and -1, respectively. [Pinned MiniCPM-o 2.6](https://huggingface.co/openbmb/MiniCPM-o-2_6/tree/cf0b69a6118cd3b2c90bb37f3f4366e2fba802ab) · [Pinned MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5/tree/fb09628e98b1f55d8d5b863e0eccfcdd11bff499) · [Pinned 2.6 GPTQ](https://huggingface.co/openbmb/MiniCPM-o-2_6-GPTQ/tree/ba795d708ba49abccab280c398adb9b81384608c) · [Pinned 2.6 int4](https://huggingface.co/openbmb/MiniCPM-o-2_6-int4/tree/0dac4ba024fef378b225a964d15a5a62d3394c47)
+
+Pass normalized image tiles or sampled video frames to `prepare_tiles`. It returns `pixel_values` and `tgt_sizes`. Supply `image_bound` with one list of half-open prompt spans per row. For audio, pass padded log-Mel `audio_features` with shape `[recordings, mel_bins, frames]`, original frame counts grouped by prompt in `audio_feature_lens`, and the token spans in `audio_bounds`. Use these inputs for direct decoding, GPTQ calibration, or `continuous_dispatch`. Text requests can reuse radix prefixes, while media requests use private prompt pages. Raw media preparation, speech output, and live duplex streaming use the integrated route. Conversion preserves the speech tensors at their source precision.
+
+| Operation | Previous standalone path | MiniCPM-o standalone path |
+| --- | --- | --- |
+| Image and sampled video to text | Integrated MiniCPM-o | Shared MiniCPM-V vision tower and resampler with a packed Qwen decoder |
+| Audio to text | Integrated MiniCPM-o | Whisper encoder layers with variable lengths, chunk attention, and version-specific pooling |
+| Calibration and continuous dispatch | Integrated MiniCPM-o | Shared media embedding path for projection replay and paged generation |
+
+```mermaid
+flowchart LR
+    P[Prepared image tiles and video frames] --> V[SigLIP and resampler]
+    A[Prepared log-Mel audio and frame lengths] --> W[Whisper encoder and audio pooling]
+    V --> S[Replace embeddings at prompt spans]
+    W --> S
+    S --> G[Packed Qwen generation and paged KV]
+    S --> Q[Layerwise GPTQ calibration]
+```
+
+The dense releases have 1,160 and 1,220 text and media tensors, with 196 and 252 packable language projections. Their name-and-shape SHA-256 fingerprints are `b08a3f7eed2b165ef26223aa3bfaaf5e9c2249f20de2ff21e1ac8c8a9d4e7588` and `6f98c076478ad098efda6e51c6f2ae19e00f6cacb7648c47909bd5c0921f71a4`. The two published packed checkpoints each have 1,748 text and media tensors at the expected shapes.
+
 ## Decode legacy MiniCPM-V from prepared media
 
 The standalone `minicpmv` route accepts the original MiniCPM-V and versions 2, 2.5, 2.6, 4.0, and 4.5. It preserves the released `llm`, `vpm`, and `resampler` tensor names. Weight-only AWQ GEMM and GPTQ conversion pack the seven language projections in each layer. Activation-calibrated GPTQ also accepts prepared media rows, so the image or video embeddings participate in language projection calibration. [Pinned MiniCPM-V release](https://huggingface.co/openbmb/MiniCPM-V/tree/7cf70e2964c456f423666e2c183bcd4c87f4fd4b) · [Pinned MiniCPM-V 2 release](https://huggingface.co/openbmb/MiniCPM-V-2/tree/b9a02dbfcc87e471b13f8d1c6963747db31427db) · [Pinned MiniCPM-V 4 release](https://huggingface.co/openbmb/MiniCPM-V-4/tree/c0d840f2874630f618bb5e6b23c697de4d76f055)
@@ -939,6 +976,33 @@ flowchart TD
 ```
 
 Raw media preprocessing remains in the integrated processor. MiniCPM-V 4.6 has its own checkpoint and media layout.
+
+## Agnes 3.0 Flash Preview
+
+The `agnes` route converts the published BF16 safetensors to INT4 AWQ GEMM or GPTQ v2. The weight index includes the publisher’s `model-parallel-ffn.safetensors` shard. Conversion packs both SwiGLU branches in each layer and keeps the vision tower, recurrent controls, language head, and MTP weights floating point. Sequential GPTQ accepts unpadded text tokens and unpadded prepared image or video requests.
+
+Pass prepared pixels, `image_grid_thw` or `video_grid_thw`, and `mm_token_type_ids` through `processor_inputs` for continuous dispatch. Global attention uses paged KV. Each active request owns its delta-rule and causal-convolution state. Text prompts can reuse radix prefixes. Visual prompts use request-private state and the visual rotary coordinates continue across cached text or new visual chunks. The integrated path handles raw media preparation. The standalone decoder generates tokens without the optional MTP head.
+
+| Operation | Integrated path | Standalone path |
+| --- | --- | --- |
+| Checkpoint loading | `AgnesQModel` loads the indexed checkpoint | `quantize_checkpoint` reads the same shard index and retains the auxiliary MTP tensors |
+| Prefill | `AgnesForConditionalGeneration` embeds patches and creates an `AgnesDynamicCache` | `StandaloneAgnes` reuses the Qwen3.5 vision tower, spatial rotary positions, and request cache |
+| Delta and global layers | `AgnesDecoderLayer` passes state through Transformers caches | The shared hybrid layer maintains the recurrent state and global KV through the native dispatcher |
+
+```mermaid
+flowchart LR
+    A[Published safetensors and index] --> B[quantize_checkpoint]
+    B --> C[Packed Agnes decoder]
+    D[Prepared image or video] --> E[Qwen3VisionTower]
+    E --> F[StandaloneAgnes]
+    G[Text tokens] --> F
+    F --> C
+    C --> H[GatedDeltaNet and recurrent state]
+    C --> I[Global attention and paged KV]
+    C --> J[Main and parallel SwiGLU]
+```
+
+The release contains 1,521 BF16 tensors across 20 indexed files. The runtime owns 1,506 tensors, including 666 packable projections and all 216 parallel FFN weights. The other 15 entries belong to MTP. The checkpoint name, dtype, and shape SHA-256 is `e0317574de4a4fa57b6e3ef6f98b62bf3729b5e4dbce696b4c08183f7d26f0a6`. [Pinned Agnes-AI release](https://huggingface.co/Agnes-AI/Agnes-3.0-Flash/tree/891ce4f9ffb89b22888aa7fcc2bb2f3618867684)
 
 ## Molmo3
 
@@ -2562,3 +2626,30 @@ Pass `calibration_data` with `checkpoint_format="gptq_v2"` to measure activation
 `load_checkpoint` accepts codebook IDs or embeddings for direct scoring. `continuous_dispatch` and `continuous_batcher` accept codebook IDs with shape `[num_codebooks, prompt_length]` and optional `encoder_hidden_states` and `encoder_attention_mask`. Greedy generation returns `[1, num_codebooks, frames]`. Classifier-free guidance uses prepared conditional and unconditional states in that order.
 
 The scheduler uses paged KV for both decoders and reuses complete unconditioned prompt pages when their delayed codebook columns and padding match. Media and guidance requests keep their KV private. Encoder preparation and waveform decoding are separate from these decoder routes.
+
+## GLM-5.3-Flash target generation
+
+The `glm5_next` route converts the published block-scaled FP8 checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. Use group size 128 for the published layout. Conversion packs the target decoder's attention expansion, output, and expert projections. It keeps the vision tower, KPool indexers, low-rank attention adapters, shared experts, routing and recurrent parameters in floating point. If the config declares the optional next-token prediction layer, the converter preserves its source tensors as auxiliary weights. The standalone decoder executes the 45 target layers. [Pinned GLM-5.3-Flash release](https://huggingface.co/zai-org/GLM-5.3-Flash/tree/46a050bec13002ad29ee795c16e61cf4fa3c4a9c)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Published checkpoint conversion and packed reload | Integrated GLM-5 Next | Weight-only AWQ GEMM and GPTQ v2 from block-scaled FP8 or floating point |
+| Target generation | Integrated GLM-5 Next | Text and prepared image/video input with direct cache or continuous dispatch |
+| Optional next-token prediction weights | Integrated MTP | Preserved as checkpoint auxiliary tensors |
+
+```mermaid
+flowchart LR
+    A[Text token IDs] --> D[Prompt embeddings]
+    B[Prepared image and video patches] --> C[Vision encoder and patch merger]
+    C --> D
+    D --> E[Target decoder]
+    E --> F[KDA convolution and recurrent state]
+    E --> G[NoPE MLA with pooled groups and an incomplete tail]
+    G --> H[Paged latent keys and pooled summaries]
+    F --> I[Next token]
+    H --> I
+```
+
+Pass `input_ids` for text. For a media prompt, pass flattened `pixel_values` and `image_grid_thw`, `pixel_values_videos` and `video_grid_thw`, or both. Each grid row gives the corresponding patch counts in `[time, height, width]` order. The prompt must contain the matching image and video placeholders. If supplied, `mm_token_type_ids` uses 1 for images and 2 for video. The caller prepares patches from raw media. Continuous dispatch accepts the same prepared media in `processor_inputs`. It keeps media-conditioned state private and can reuse complete text prefix pages with their recurrent snapshots and pooled summaries.
+
+The 62 pinned shard headers contain 76,108 physical entries. The target runs with 37,881 parameters by name and shape, including 36,466 packable projections. The archive also contains 1,760 optional MTP entries. Equal KPool scores resolve by group position so cached append and paged dispatch have the same selection rule.

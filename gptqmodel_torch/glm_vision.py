@@ -48,7 +48,7 @@ class _GlmVisionMerger(GatedMLP):
 
 
 class _GlmVision(nn.Module):
-    def __init__(self, options, *, learned_positions=False):
+    def __init__(self, options, *, learned_positions=False, merger_width=None, post_activation_limit=None):
         super().__init__()
         config = SimpleNamespace(**options)
         width, output = config.hidden_size, config.out_hidden_size
@@ -65,13 +65,14 @@ class _GlmVision(nn.Module):
             _Block(
                 block_options, width, True, norm_eps=config.rms_norm_eps, qk_norm=not learned_positions,
                 attention_bias=not learned_positions or config.attention_bias,
-                mlp_bias=not learned_positions,
+                mlp_bias=not learned_positions, post_activation_limit=post_activation_limit,
             )
             for _ in range(config.depth)
         )
         self.post_layernorm = _RMSNorm(width, config.rms_norm_eps)
         self.downsample = nn.Conv2d(width, output, self.merge, stride=self.merge)
-        self.merger = _GlmVisionMerger(output, config.intermediate_size if learned_positions else 3 * output, config.hidden_act)
+        inner = merger_width if merger_width is not None else config.intermediate_size if learned_positions else 3 * output
+        self.merger = _GlmVisionMerger(output, inner, config.hidden_act)
 
     def forward(self, pixels, grid):
         if pixels.ndim != 2 or pixels.size(-1) != self.patch_embed.proj.weight[0].numel():
