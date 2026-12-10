@@ -41,16 +41,22 @@ def expand_single_head_kv(hidden_states, n_rep):
 def qwen_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     key = expand_single_head_kv(key, module.num_key_value_groups)
     value = expand_single_head_kv(value, module.num_key_value_groups)
-    return _eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+    return eager_attention(module, query, key, value, attention_mask, scaling, dropout)
 
 
 def eager_grouped_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     key = repeat_kv(key, module.num_key_value_groups)
     value = repeat_kv(value, module.num_key_value_groups)
-    return _eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+    return eager_attention(module, query, key, value, attention_mask, scaling, dropout)
 
 
-def _eager_attention(module, query, key, value, attention_mask, scaling, dropout):
+def expanded_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+    key = expand_grouped_kv(key, module.num_key_value_groups)
+    value = expand_grouped_kv(value, module.num_key_value_groups)
+    return eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+
+
+def eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     scores = (query @ key.transpose(-2, -1)) * scaling
     if attention_mask is not None:
         scores = scores + attention_mask
