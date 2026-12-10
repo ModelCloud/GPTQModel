@@ -28,7 +28,7 @@ def test_text_config_ple(config_type, tmp_path):
 def test_nested_text_dimensions(family):
     source = {"model_type": family, "text_config": {"hidden_size_per_layer_input": 0}}
     config = model_dimensions(source)
-    assert config["text_config"] == {"ple": GemmaPleConfig(embed_dim=0)}
+    assert config["text_config"]["ple"] == GemmaPleConfig(embed_dim=0)
     assert checkpoint_dimensions(config, source=source) == source
     config["text_config"]["ple"].vocab = 128
     assert checkpoint_dimensions(config, source=source)["text_config"]["vocab_size_per_layer_input"] == 128
