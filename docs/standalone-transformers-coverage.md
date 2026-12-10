@@ -36,7 +36,7 @@ The standalone `diffusion_gemma` route converts the tied BF16 DiffusionGemma che
 
 Pass token IDs to `model.generate(input_ids, max_new_tokens=256)`. It returns the prompt and completed canvases, rounding the requested budget up to a whole canvas as the publisher's sampler does. Supply prepared `pixel_values`, `image_position_ids` and `mm_token_type_ids` for image prompts. The converter copies the tokenizer and generation assets. Read the released `tokenizer.json` with standalone `load_tokenizer` after installing the compiled Tokenicer asset loader.
 
-Continuous dispatch uses `model.continuous_dispatch()`. Submit token IDs and a budget, plus per-request `processor_inputs` for an image prompt. The scheduler advances one encoder or denoiser pass per live cohort on each step and caps emitted tokens at the requested budget. The encoder stores committed KV in pages. Full-attention layers retain the sequence and sliding layers retain a bounded tail. Complete text prompt pages can be reused through the dispatcher's bounded radix index, including across requests with different generation budgets. Image-conditioned encoder pages stay private to the request. Each canvas reads the committed pages and builds temporary keys until finalization.
+Continuous dispatch uses `model.continuous_dispatch()`. Submit token IDs and a budget, plus per-request `processor_inputs` for an image prompt. The scheduler advances one encoder or denoiser pass per live cohort on each step and caps emitted tokens at the requested budget. The encoder stores committed KV in pages. Full-attention layers retain the sequence and sliding layers retain a bounded tail. Complete text prompt pages can be reused through the dispatcher's bounded radix index, including across requests with different generation budgets. With FP16 or BF16 on CUDA, cached prefill is reused only for the same ordered group of complete text prompts. A new group runs one bulk encoder pass so each prompt sees the same projection shape it would see without caching. Image-conditioned encoder pages stay private to the request. Each canvas reads the committed pages and builds temporary keys until finalization.
 
 ```mermaid
 flowchart LR
@@ -49,6 +49,24 @@ flowchart LR
 ```
 
 This route still needs standalone raw-image preprocessing and activation-calibrated packing. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
+
+## Nemotron-Labs Diffusion text
+
+The standalone `nemotron_labs_diffusion` route converts Base and Instruct text checkpoints at 3B, 8B and 14B to weight-only INT4 AWQ GEMM or GPTQ v2. Conversion keeps the checkpoint's `encoder` and `diffusion_head` weight names and copies the published tokenizer assets. The 3B-Base and 8B-Base checkpoints use a shortened 4096-position rotary configuration. The same runtime accepts the extended-context releases. [Publisher model family](https://huggingface.co/collections/nvidia/nemotron-labs-diffusion) · [Pinned 3B-Base release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-3B-Base/tree/4bd78816ba988ca8b71b8f432b00b682572b236c)
+
+Use `model.ar_generate(input_ids, max_new_tokens=32)` for causal generation or `model.generate(input_ids, max_new_tokens=32, block_length=8)` for block refinement. Both return the prompt and generated IDs together with the number of model evaluations reported by the sampler. The block sampler supports causal or bidirectional prompt context, confidence-based unmasking and optional thinking budgets. For continuous diffusion use `model.continuous_dispatch()` and submit token IDs with a per-request budget.
+
+```mermaid
+flowchart LR
+    A[Prompt] --> B[Prefill committed KV]
+    B --> C[Refine masked block]
+    C -->|Draft remains| C
+    C --> D[Commit accepted block]
+    D --> E[Emit tokens]
+    D --> B
+```
+
+Each draft reads the request's paged prefix cache and supplies temporary KV for its current block. Only finalized tokens extend the cache. Cross-request radix reuse, the optional self-speculation adapter, and the Pixtral vision-language checkpoint remain outside this text route.
 
 ## Dream v0
 
@@ -315,7 +333,25 @@ Pass normalized image tiles and sampled video frames in one `pixel_values` tenso
 
 Sequential GPTQ accepts unpadded token ID sequences and mappings containing `input_ids` and prepared `pixel_values`. A supplied `attention_mask` must contain all ones. The calibration path captures projected media before replaying the dense and routed layers. Raw media preprocessing remains separate.
 
-Intern-S1-Pro and Intern-S2 Preview are separate architectures. The Preview checkpoints contain a time-series encoder, hybrid text decoder and draft prediction head, and the 397B release also contains a time-series forecaster. Those checkpoints require a separate standalone route. [Intern-S1-Pro](https://huggingface.co/internlm/Intern-S1-Pro/tree/054ef1ef4bb7eaf0543502954e34dfb082f4fad9) · [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
+Intern-S1-Pro uses the separate `interns1_pro` checkpoint format. [Intern-S1-Pro](https://huggingface.co/internlm/Intern-S1-Pro/tree/054ef1ef4bb7eaf0543502954e34dfb082f4fad9)
+
+## Intern-S2 Preview 35B and 397B
+
+The `intern_s2_preview` route runs text and prepared image and video generation through the shared Qwen3.5-MoE decoder and vision tower. Weight-only AWQ GEMM and GPTQ v2 support the two BF16 releases. The 35B checkpoint uses fused expert banks and the 397B checkpoint stores separate projections. Their normalized causal inventories contain 31,666 and 93,411 tensors, with 30,970 and 92,535 packed projections respectively. [Intern-S2 Preview](https://huggingface.co/internlm/Intern-S2-Preview/tree/4f57cab513689b089019fce4ad24e26520df183c) · [Intern-S2 Preview 397B](https://huggingface.co/internlm/Intern-S2-Preview-397B/tree/f4ed28782e23ad9fb4e4895b9069dcd889f5e2a1)
+
+Pass `input_ids`, optional `attention_mask`, and paired `pixel_values` and `image_grid_thw` or `pixel_values_videos` and `video_grid_thw`. The decoder identifies image and video slots from the token IDs. For video, keep the publisher's prompt layout. Each temporal patch has a text timestamp, a vision-start token, its spatially merged video tokens, and a vision-end token. The timestamp is the midpoint of the first and last sampled frame in the patch and uses one decimal place. For example, frame indices `[1, 7, 10]` at 5 FPS produce `<0.8 seconds>` and `<2.0 seconds>` with temporal patch size 2 and the last frame repeated. Each timestamped video patch starts its own temporal rotary coordinate.
+
+Pass the same prepared media fields to `processor_inputs` for continuous dispatch. Media coordinates and recurrent state stay with the request. Text-only requests can share radix pages. Sequential GPTQ accepts unpadded token ID rows and mappings containing the same prepared input fields.
+
+Conversion preserves `model.time_series.*`, `mtp.*`, and `time_series_forecaster.*` at their original names and dtypes. Time-series inputs, the 397B numeric forecasting head, and MTP speculative decoding remain outside the causal text and visual route.
+
+## Decode Mage-VL text, images and video
+
+The `mage_vl` route accepts prepared media and uses the released Qwen3 decoder's one-dimensional text positions. `quantize_checkpoint` supports weight-only AWQ GEMM and GPTQ v2, plus activation-calibrated GPTQ v2 for text and prepared media. It packs 252 language projections and keeps the vision tower and patch merger in floating point. The two published model shards contain 696 tensors. The tensor name and shape SHA-256 is `a3479df8cd696075b9d1b24efeaf20cb569c0770f46425b4170c9debca7c9533`. [Pinned Mage-VL release](https://huggingface.co/microsoft/Mage-VL/tree/d88b153285f1633a61b2f693c59c8576693af185)
+
+Pass the native processor's flat `pixel_values`, `image_grid_thw`, and per-patch `patch_positions` to the model or in `processor_inputs` for continuous dispatch. Native video uses the same image fields with frame patches in prompt order. The direct video form uses `pixel_values_videos`, `video_grid_thw`, `patch_positions`, and video placeholders. The vision tower attends independently within each temporal window. Media requests use private KV pages, and text-only requests can reuse radix prefixes.
+
+GPTQ calibration accepts unpadded token IDs and mappings with those prepared media tensors. Conversion copies the processor and tokenizer assets and the optional `streammind_gate.safetensors` file. Raw media preparation, neural-codec processing, and StreamMind gate execution are outside this standalone route.
 
 ## Decode original InternVL chat checkpoints
 
@@ -1132,6 +1168,35 @@ with the original hidden width, attention geometry, shared expert and
 top-eight routing. The test crops retain 12 routed experts and 128 vocabulary
 rows. [Base checkpoint](https://huggingface.co/Kwai-Klear/Klear-46B-A2.5B-Base/tree/ffbbb37654c817052a9c0903747b6fdba1678dc9).
 [Instruct checkpoint](https://huggingface.co/Kwai-Klear/Klear-46B-A2.5B-Instruct/tree/ebb784451bc3981a46ea3c6a865c4eb2a6cf63d6).
+
+## Kimi K2.5 text and vision generation
+
+The `kimi_k25` route runs Kimi K2.5 from prepared image or video patches with the standalone Kimi K2 latent-attention decoder. MoonViT uses learned spatial positions, fixed frame positions, and attention within each image or clip. Temporal pooling keeps one language placeholder per merged spatial block. The vision tower and projector stay floating point.
+
+Convert the publisher checkpoint with `quantize_checkpoint(source, destination, group_size=32, checkpoint_format="gptq_v2")`. It transposes the stored INT4 expert words and scales into GPTQ v2 and writes the corresponding zero points and group indices. All expert values and the original floating tensors are preserved. Floating K2.5 checkpoints also support weight-only AWQ GEMM or GPTQ conversion and media-conditioned GPTQ calibration.
+
+| Operation | Before | Current |
+| --- | --- | --- |
+| Convert Kimi K2.5 publisher INT4 | Integrated model and compressed-tensors reader | Standalone GPTQ v2 conversion with exact expert grid values |
+| Decode prepared images and clips | Integrated vision-language model | Native MoonViT prefill and request-local paged latent KV |
+
+```mermaid
+flowchart LR
+    A[Publisher expert triples] --> B["publisher_expert_index"]
+    B --> C["pack_projection"]
+    C --> D["StandaloneKimiK25"]
+    E[Prepared pixels and visual grids] --> F["_MoonViT"]
+    F --> G["media_embeddings"]
+    G --> H["StandaloneKimiK2"]
+    D --> H
+    H --> I[Paged latent KV and text logits]
+    B --> J[Reject incompatible INT4 layout]
+    F --> K[Reject invalid patch geometry]
+```
+
+Image and video patches have shape `[patches, channels, height, width]`. Supply `pixel_values` and `image_grid_thw` for images, and `pixel_values_videos` and `video_grid_thw` for videos. The publisher format also accepts mixed patches and grids as `pixel_values` and `grid_thws` using the same media placeholder for images and clips. For continuous dispatch, pass the prepared tensors in `processor_inputs`. Text-only requests retain radix prefix reuse.
+
+The release contains 208,550 raw tensors across 64 shards, including 69,120 packed expert projections and 335 floating vision and projector tensors. Expert storage averages 4.500 bits per weight in the publisher format and 4.637 in GPTQ v2, including scales and layout metadata. The installed-wheel check uses one routed text layer, two released experts, one vision block, and the complete projector at their original widths. Raw media preprocessing and Kimi K3 checkpoint formats are outside this route. [Pinned Kimi K2.5 release](https://huggingface.co/moonshotai/Kimi-K2.5/tree/94b44e57fb4797fde1c1872bed70aef3c93a07f6)
 
 ## MiniMax M2 text generation
 
