@@ -84,22 +84,10 @@ def check_shape(spec: NFXSpec, n: int, k: int) -> None:
         raise ValueError(f"{spec.name} needs a positive 2-D matrix with K % {GROUP} == 0, got N={n}, K={k}")
 
 
-def _as_bits(spec: NFXSpec, w: torch.Tensor) -> torch.Tensor:
-    if w.dtype != spec.dtype:
-        raise TypeError(f"{spec.name} encodes {spec.dtype}, got {w.dtype}")
-    if spec.total_bits == 32:
-        return w.contiguous().view(torch.int32).to(torch.int64)
-    return w.contiguous().view(torch.int64)
-
-
 def _from_bits(spec: NFXSpec, bits: torch.Tensor) -> torch.Tensor:
     if spec.total_bits == 32:
         return bits.to(torch.int32).view(torch.float32)
     return bits.to(torch.int64).view(torch.float64)
-
-
-def _group_view(bits: torch.Tensor, n: int, k: int) -> torch.Tensor:
-    return bits.reshape(n, k // GROUP, GROUP)
 
 
 def _ungroup_view(groups: torch.Tensor, n: int, k: int) -> torch.Tensor:
@@ -187,44 +175,43 @@ def encode_matrix(
         raise ValueError(f"{spec.name} expects a 2-D matrix, got shape {tuple(w.shape)}")
     n, k = w.shape
     check_shape(spec, n, k)
-    bits = _as_bits(spec, w)
-    groups = _group_view(bits, n, k).reshape(-1, GROUP)
+    if chunk_groups < 1:
+        raise ValueError("chunk_groups must be positive")
+    if w.dtype != spec.dtype:
+        raise TypeError(f"{spec.name} encodes {spec.dtype}, got {w.dtype}")
+    groups = w.contiguous().view(spec.int_dtype).reshape(-1, GROUP)
     if exp_base is None:
-        exp_base = choose_exp_base(groups, spec)
+        counts = torch.zeros(spec.max_exp_base + 1, dtype=torch.int64, device=w.device)
+        for chunk in _chunks(groups.shape[0], chunk_groups):
+            counts += escape_counts_all_bases(groups[chunk].to(torch.int64), spec)
+        exp_base = int(counts.argmin())
     if not 0 <= exp_base <= spec.max_exp_base:
         raise ValueError(f"exp_base must be in [0, {spec.max_exp_base}], got {exp_base}")
-
-    sign = (groups >> (spec.total_bits - 1)) & 1
-    exponent = (groups >> spec.mantissa_bits) & spec.exp_mask
-    mantissa = groups & spec.mantissa_mask
-    offset = exponent - 2 * exp_base
-    in_window = ((offset >= 0) & (offset <= spec.delta_mask)).all(-1)
-    meta = (sign << spec.delta_bits) | offset
-    escaped = ~in_window | (meta == 0).all(-1)
 
     meta_bytes = GROUP * (1 + spec.delta_bits) // 8
     packed = torch.empty((groups.shape[0], spec.group_bytes), dtype=torch.uint8, device=w.device)
     escape_rows: list[torch.Tensor] = []
-    escaped_ids = escaped.nonzero().squeeze(1)
-    escape_index = torch.full((groups.shape[0],), -1, dtype=torch.int64, device=w.device)
-    if escaped_ids.numel():
-        if escaped_ids.numel() > 2**32:
-            raise ValueError("NFXX escape table exceeds the 32-bit group index")
-        escape_index[escaped_ids] = torch.arange(escaped_ids.numel(), device=w.device)
-        escape_rows.append(groups[escaped_ids].to(spec.int_dtype))
-
-    meta = meta.to(torch.int64)
-    mantissa = mantissa.to(torch.int64)
+    next_index = 0
     for chunk in _chunks(groups.shape[0], chunk_groups):
-        packed[chunk, :meta_bytes] = _pack_fixed(meta[chunk], 1 + spec.delta_bits)
-        packed[chunk, meta_bytes:] = _pack_fixed(mantissa[chunk], spec.mantissa_bits)
-    if escaped_ids.numel():
-        idx = escape_index[escaped_ids].to(torch.int64)
-        packed[escaped_ids] = 0
-        packed[escaped_ids, meta_bytes + 0] = (idx & 0xFF).to(torch.uint8)
-        packed[escaped_ids, meta_bytes + 1] = ((idx >> 8) & 0xFF).to(torch.uint8)
-        packed[escaped_ids, meta_bytes + 2] = ((idx >> 16) & 0xFF).to(torch.uint8)
-        packed[escaped_ids, meta_bytes + 3] = ((idx >> 24) & 0xFF).to(torch.uint8)
+        bits = groups[chunk].to(torch.int64)
+        sign = (bits >> (spec.total_bits - 1)) & 1
+        offset = ((bits >> spec.mantissa_bits) & spec.exp_mask) - 2 * exp_base
+        meta = (sign << spec.delta_bits) | offset
+        rows = packed[chunk]
+        rows[:, :meta_bytes] = _pack_fixed(meta, 1 + spec.delta_bits)
+        rows[:, meta_bytes:] = _pack_fixed(bits & spec.mantissa_mask, spec.mantissa_bits)
+        in_window = ((offset >= 0) & (offset <= spec.delta_mask)).all(-1)
+        escaped = (~in_window | (meta == 0).all(-1)).nonzero().flatten()
+        if escaped.numel():
+            end = next_index + escaped.numel()
+            if end > 2**32:
+                raise ValueError("NFXX escape table exceeds the 32-bit group index")
+            escape_rows.append(groups[chunk][escaped])
+            indices = torch.arange(next_index, end, dtype=torch.int64, device=w.device)
+            rows[escaped] = 0
+            for byte in range(4):
+                rows[escaped, meta_bytes + byte] = (indices >> (8 * byte)).to(torch.uint8)
+            next_index = end
 
     escapes = (
         torch.cat(escape_rows, 0).contiguous()

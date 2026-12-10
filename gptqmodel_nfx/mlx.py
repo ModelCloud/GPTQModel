@@ -7,13 +7,10 @@ on the GPU with MLX's fp32 matmul.  Weights are reconstructed bit exactly, so
 the only difference from a dense fp32 layer is GEMM reduction order.
 
 NF57 decodes 57-bit groups to their exact 64-bit patterns in a Metal kernel.
-Apple Metal has no fp64 arithmetic, so the fp64 GEMM is emulated on the GPU
-with the Ozaki-style limb decomposition used by
-"FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"
-(arXiv:2609.37693): split each fp64 value into three fp32 limbs, multiply the
-six low-order limb pairs on the GPU, and accumulate in double-double so the
-result carries fp64-level accuracy instead of silently rounding to fp32.
-The exact CPU fp64 path remains available via ``emulate=False``.
+Apple Metal has no fp64 arithmetic. The GPU paths approximate the projection
+using fp32 limbs. Native CPU fp64 is available via ``emulate=False``.
+Related work by Mazumder, Calotoiu and Hoefler (arXiv:2609.37693) uses
+modular residues and low-precision GEMMs on Blackwell.
 """
 
 from __future__ import annotations
@@ -30,6 +27,10 @@ _NF57_GROUP_BYTES = 57
 _THREADS = 256
 
 _HEADER = r"""
+// Related work: P. Mazumder, A. Calotoiu and T. Hoefler, "FP64 Is All You Want,
+// INT8 Is All You Need, FP4/6/8 Is All You Have" (arXiv:2609.37693).
+// This Metal kernel uses FP32 limbs and a compensated sum. The paper's
+// Ozaki-II modular-residue kernels and B300 speedups apply to different code.
 inline uint nfx_load_bits(device const uchar* p, uint bit_off, uint width) {
   uint v = 0;
   for (uint k = 0; k < width; ++k) {
@@ -133,13 +134,6 @@ if (escaped) {
   }
 }
 """
-
-# fp64-emulated GEMV.  Each fp64 operand is split into three fp32 limbs; the
-# six low-order limb pairs reproduce the fp64 product and a double-double
-# accumulator carries the reduction.  This follows the limb/Ozaki direction of
-# "FP64 Is All You Want, INT8 Is All You Need, FP4/6/8 Is All You Have"
-# (arXiv:2609.37693) for hardware without fp64 units.  Metal has no fp64, so
-# every value here is fp32.
 
 # Coalesced threadgroup-per-output fp32 GEMV.  MLX's fp32 matmul uses TF32 on
 # Apple GPUs (10-bit mantissa), which would silently drop NF28's low mantissa
