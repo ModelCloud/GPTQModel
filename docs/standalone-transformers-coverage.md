@@ -430,6 +430,18 @@ Weight-only INT4 AWQ GEMM and GPTQ v2 cover 5,572 language projections in each r
 
 Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts. The regular route currently supports the dense Gemma 4 text decoder.
 
+Gemma 4 and Gemma 4 Unified replace image, video, and audio placeholder IDs with the text configuration's padding ID before embedding. Text-only continuous dispatch uses the same substitution for prompt tokens and generated tokens while preserving the IDs returned to the caller. Prepared media enters the existing conditional prefill path.
+
+```mermaid
+flowchart LR
+    A[Queued token IDs] --> B{Prepared media}
+    B -->|No| C[Map placeholders to the text padding ID]
+    C --> D[Paged text decoder]
+    B -->|Yes| E[Conditional prefill with media]
+    E --> D
+    D --> F[Emit original sampled IDs]
+```
+
 ## Gemma 3n text, image, and audio
 
 The `gemma3n_text` decoder uses the base standalone wheel. Install the wheel with the `gemma3n` extra for the `gemma3n` conditional model's timm MobileNetV5 tower. Pass expanded token IDs with `pixel_values` for images or `input_features` and `input_features_mask` for audio. Continuous dispatch accepts the same prepared tensors per request and retains the decoder's shared KV pages during generation.
