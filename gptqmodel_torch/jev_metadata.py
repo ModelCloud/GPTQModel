@@ -58,6 +58,8 @@ def published_decision_config(directory, backbone):
         return None
     if judge is not None and readout is not None:
         raise ValueError("Ambiguous JEV slot and code readout metadata")
+    if backbone["model_type"] == "gemma4":
+        raise ValueError("Standalone Gemma 4 decision checkpoints require a supported option scorer")
     text = backbone.get("text_config") if backbone["model_type"] == "qwen3_5" else backbone
     hidden = text.get("hidden_size") if isinstance(text, dict) else None
     source = {}

@@ -104,9 +104,8 @@ class StandaloneGemma4(StandaloneGemma4Unified):
             return torch.isneginf(value).item()
         return field in ("input_max", "output_max") and torch.isposinf(value).item()
 
-    @staticmethod
-    def normalize_checkpoint_index(index):
-        return index
+    def normalize_checkpoint_index(self, index):
+        return self.calibration_decoder.normalize_checkpoint_index(index, layers="model.language_model.layers")
 
     def _build_media(self, config, width):
         for name, tower_class in (("vision", _VisionTower), ("audio", _AudioTower)):

@@ -493,7 +493,7 @@ Weight-only INT4 AWQ GEMM and GPTQ v2 cover 5,572 language projections in each r
 
 ## Gemma 4 media inputs
 
-Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts. The regular route currently supports the dense Gemma 4 text decoder.
+Standalone `gemma4` accepts regular Gemma 4 processor outputs for image, video and audio conditioning. Image and video inputs use flattened RGB patches with two-axis patch positions. Audio inputs use batched mel spectrograms and their time masks. Pass the expanded `input_ids`, `mm_token_type_ids`, and corresponding media tensors to the model or as `processor_inputs` to continuous dispatch. Use the checkpoint's processor to prepare raw images, videos, and waveforms. The regular and Unified checkpoints have distinct media encoders and preprocessing contracts.
 
 Gemma 4 and Gemma 4 Unified replace image, video, and audio placeholder IDs with the text configuration's padding ID before embedding. Text-only continuous dispatch uses the same substitution for prompt tokens and generated tokens while preserving the IDs returned to the caller. Prepared media enters the existing conditional prefill path.
 
@@ -506,6 +506,33 @@ flowchart LR
     E --> D
     D --> F[Emit original sampled IDs]
 ```
+
+## Gemma 4 26B-A4B MoE
+
+The `gemma4` route converts the published Gemma 4 26B-A4B checkpoint to INT4 AWQ GEMM or GPTQ. Use group size 64 with the full release. The dense and expert feed-forward widths are 2,112 and 704, respectively. Sequential GPTQ accepts unpadded token-ID rows. The converter preserves the floating-point router gains, branch norms, token embeddings, and vision tower. It packs the expert gate, up, and down projections from bounded views of the fused release tensors. Router softmax and renormalization use FP32 for both Gemma 4 and DiffusionGemma. The converter rejects Gemma 4 checkpoints with decision-sidecar metadata until their option-scoring head is supported.
+
+The packed model accepts text and prepared image and video inputs in direct inference and continuous dispatch. Local attention retains a sliding window and gives each visual block bidirectional attention. Global attention uses the released shared key/value projection. Text requests can reuse completed prompt pages in the radix cache. Prepared media uses request-local pages.
+
+| Operation | Integrated path | Standalone path |
+| --- | --- | --- |
+| Resolve experts | Gemma 4 loads fused parameter banks | The checkpoint index exposes contiguous expert projection ranges to the packer |
+| Run the feed-forward block | The integrated Gemma 4 router selects and weights experts alongside the dense branch | Causal and DiffusionGemma decoders share `Gemma4FeedForwardLayer` |
+| Decode prepared inputs | The integrated runtime accepts the built-in processor's outputs | The native Gemma 4 vision tower and paged decoder consume prepared media tensors |
+
+```mermaid
+flowchart LR
+    A[Released dense and fused expert tensors] --> B[normalize_gemma4_expert_index]
+    B --> C[quantize_checkpoint]
+    C --> D[load_checkpoint]
+    E[Prepared image or video] --> F[Gemma 4 vision tower]
+    F --> D
+    G[Text tokens] --> D
+    D --> H[Local and global attention]
+    H --> I[Gemma4FeedForwardLayer]
+    I --> J[Paged token generation]
+```
+
+The pinned release has 1,013 BF16 tensors across two shards. After expanding the expert banks and excluding the duplicate tied language head, the runtime expects 12,473 tensor names, including 11,725 packable projections. The name, dtype, and shape SHA-256 for the original tensors is `e792adae52d83479b0126c8c8f297d2f79b3a5e218b902ace3a082c39a49eec3`. [Pinned Gemma 4 26B-A4B-it release](https://huggingface.co/google/gemma-4-26B-A4B-it/tree/4d7ae4984b7db7de8f8457170b3f1a419ee76d52)
 
 ## Gemma 3n text, image, and audio
 

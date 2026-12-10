@@ -14,6 +14,7 @@ from torch import nn
 
 from .awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes
 from .checkpoint import checkpoint_float_dtype
+from .gemma_ple_config import GemmaPleConfig
 from .gptq import GPTQLinear, _pack_last, quantize_gptq_weight
 from .llama import _window_mask
 from .qwen3_vl_ops import add_deepstack
@@ -364,13 +365,18 @@ class _RoutedGatedPlan(CalibrationPlan):
         return phases
 
 
-class _DiffusionGemmaPlan(_RoutedGatedPlan):
+class _Gemma4Plan(_RoutedGatedPlan):
     def attention_groups(self, layer):
         qkv = ("self_attn.q_proj", "self_attn.k_proj")
         if hasattr(layer.self_attn, "v_proj"):
             qkv += ("self_attn.v_proj",)
         return (qkv, ("self_attn.o_proj",))
 
+    def replay(self, model, layer, hidden, rotations, mask):
+        return layer(hidden, rotations[layer.self_attn.kind], mask, None, {}, None)
+
+
+class _DiffusionGemmaPlan(_Gemma4Plan):
     def layer_inputs(self, layer):
         return (f"model.encoder.language_model.layers.{layer.self_attn.index}",)
 
@@ -916,6 +922,16 @@ def calibration_plan(model_type, *, config=None):
         from .inkling2_calibration import inkling2_calibration_plan
 
         return inkling2_calibration_plan(family)
+    if family in ("gemma4", "gemma4_text"):
+        config = config or {}
+        text = config.get("text_config") if family == "gemma4" else config
+        if config and (
+            not isinstance(text, dict) or not text.get("enable_moe_block")
+            or text.get("kv_shared_layers") or GemmaPleConfig.from_config(text, "ple").embed_dim
+        ):
+            return None
+        layers = "model.language_model.layers" if family == "gemma4" else "model.layers"
+        return _Gemma4Plan(layers=layers, routed_path="", shared_path="mlp")
     if family == "jev":
         text = (config or {}).get("text_config")
         if isinstance(text, dict) and text.get("model_type") == "qwen3_5":
