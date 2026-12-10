@@ -48,6 +48,7 @@ __all__ = [
     "normalize_torch_dtype_kwarg",
     "has_native_transformers_causallm_support",
     "is_transformers_native_config_type",
+    "CONFIG_SELECTION_KWARGS",
     "get_config_selection_kwargs",
     "get_hf_gguf_load_kwargs",
     "CheckpointSelection",
