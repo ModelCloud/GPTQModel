@@ -284,7 +284,7 @@ class DiffusionGemmaSelfConditioning(nn.Module):
         text = config.text_config
         size = text.hidden_size
         inner = self_conditioning_width(
-            getattr(config, "self_conditioning_intermediate_size", None), text.to_dict()["intermediate_size"],
+            config.self_conditioning_intermediate_size, text.to_dict()["intermediate_size"],
         )
         self.pre_norm = Gemma3nRMSNorm(size, text.rms_norm_eps)
         self.post_norm = Gemma3nRMSNorm(size, text.rms_norm_eps, False)
