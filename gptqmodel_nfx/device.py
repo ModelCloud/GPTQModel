@@ -84,6 +84,35 @@ class NativeLinear(torch.nn.Module):
 class NfxDeviceLinear(NativeLinear):
     """Linear layer backed by an NF28 or NF57 packed weight on a GPU."""
 
+    load_kernel = staticmethod(_ext.load)
+
+    def __init__(self, *args, fast: bool = True, fast_min_rows: int | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fast = bool(fast)
+        self.fast_min_rows = 64 if fast_min_rows is None else int(fast_min_rows)
+        if self.fast_min_rows < 1:
+            raise ValueError("fast_min_rows must be positive")
+        self._linear57_options = ()
+        self._validate_escape_indices()
+        self.register_load_state_dict_post_hook(self._check_loaded_weight)
+
+    def _check_loaded_weight(self, module, incompatible_keys):
+        self._validate_escape_indices()
+
+    def _validate_escape_indices(self):
+        """Reject corrupt checkpoints once, before asynchronous inference."""
+
+        width = format_for(self.dtype).GROUP_BYTES
+        groups = self.packed.reshape(-1, width)
+        limit = self.escapes.shape[0]
+        for rows in groups.split(1 << 18):
+            escaped = (rows[:, :5] == 0).all(dim=1)
+            index = rows[:, 8].long()
+            for byte in (7, 6, 5):
+                index = (index << 8) | rows[:, byte]
+            if (escaped & (index >= limit)).any().item():
+                raise ValueError("escape index out of range")
+
     @classmethod
     def from_weight(
         cls, weight: torch.Tensor, bias: torch.Tensor | None = None, *, device: torch.device | str | None = None,
@@ -113,7 +142,7 @@ class NfxDeviceLinear(NativeLinear):
     def decode(self) -> torch.Tensor:
         """Reconstruct the exact dense weight on the device."""
 
-        mod = _ext.load()
+        mod = self.load_kernel()
         if self.dtype == torch.float32:
             return mod.decode28(self.packed, self.escapes, self.exp_base, self.out_features, self.in_features)
         bits = mod.decode57_bits(
@@ -122,16 +151,24 @@ class NfxDeviceLinear(NativeLinear):
         return bits.view(torch.float64)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        mod = _ext.load()
+        mod = self.load_kernel()
         if x.dtype != self.dtype:
             raise TypeError(f"expected {self.dtype} activations, got {x.dtype}")
+        if x.ndim != 2 or x.shape[1] != self.in_features or x.device != self.packed.device:
+            raise ValueError("expected [M, K] activations on the packed weight device")
+        full_precision = self.dtype == torch.float64 or (
+            torch.get_float32_matmul_precision() == "highest"
+            and not torch.is_autocast_enabled(x.device.type)
+        )
+        if self.fast and x.shape[0] >= self.fast_min_rows and full_precision:
+            return torch.nn.functional.linear(x, self.decode(), self.bias)
         x = x.contiguous()
         bias = self.bias
         if bias is None:
             bias = torch.zeros(self.out_features, dtype=self.dtype, device=x.device)
         if self.dtype == torch.float32:
             return mod.linear28(x, self.packed, self.escapes, self.exp_base, bias, self.mtile)
-        return mod.linear57(x, self.packed, self.escapes, self.exp_base, bias, self.mtile)
+        return mod.linear57(x, self.packed, self.escapes, self.exp_base, bias, self.mtile, *self._linear57_options)
 
 
 __all__ = ["NfxDeviceLinear", "available"]

@@ -1,0 +1,187 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""NF28 (FP32) and NF57 (FP64) inference on AMD ROCm / RDNA4.
+
+This is the wave64-tuned HIP sibling of :mod:`gptqmodel_nfx.device`.  It
+compiles ``gptqmodel_ext/nfx/nfx_hip.cu`` with hipcc through
+``torch.utils.cpp_extension.load`` and exposes the same call shape as the
+portable CUDA/HIP module:
+
+* :func:`decode_fp32` / :func:`decode_bits` reconstruct the exact weight;
+* :class:`NfxHipLinear` is the layer wrapper.
+
+NF57 has two arithmetic paths: native double (``fp64_mode="native"``) and the
+two-limb / three-product double-double emulation from ``gptqmodel_nfx.mlx``
+(``fp64_mode="dd"``).  ``"auto"`` picks the faster one measured on gfx1201.
+"""
+
+from __future__ import annotations
+
+import shutil
+import threading
+from pathlib import Path
+
+import torch
+
+from ._ext import hip_source_root
+from .device import NfxDeviceLinear
+
+
+_lock = threading.Lock()
+_module = None
+_error: str | None = None
+
+# RDNA4 has native fp64 at 1:16 rate; measured on the R9700 it is ~3x faster
+# than the fp32-limb double-double path for every shape we benchmarked, so
+# "auto" uses native double.  See scripts/bench_nfx_hip.py.
+_DEFAULT_FP64_MODE = "native"
+_MODES = {"auto": 0, "native": 1, "dd": 2}
+
+# RDNA defaults to wave32; wave64 needs the explicit compiler switch.  The
+# kernel's NFX_WAVE macro must match the wavefront the compiler emits.
+_WAVE = 64
+
+
+def is_hip() -> bool:
+    """Whether this interpreter was built against ROCm."""
+
+    return torch.version.hip is not None
+
+
+def source_root() -> Path:
+    """Directory holding ``nfx_hip.cu`` and ``nfx_format.h``."""
+
+    package = Path(__file__).resolve().parent
+    for root in (package / "csrc", package.parent / "gptqmodel_ext" / "nfx"):
+        if (root / "nfx_hip.cu").is_file() and (root / "nfx_format.h").is_file():
+            return root
+    raise ImportError(
+        "gptqmodel_nfx.hip: HIP kernel sources are missing; reinstall GPTQModel "
+        "or use a source checkout"
+    )
+
+
+def _toolchain_reason() -> str | None:
+    """Return why the HIP build cannot run here, or ``None`` when it can."""
+
+    if not is_hip():
+        return "torch.version.hip is None; this is not a ROCm build"
+    if not torch.cuda.is_available():
+        return "no ROCm device is visible"
+    if shutil.which("hipcc") is None:
+        return "hipcc is not on PATH"
+    return None
+
+
+def available() -> bool:
+    """Whether the HIP extension can be built and loaded on this host."""
+
+    return _toolchain_reason() is None
+
+
+def last_error() -> str | None:
+    return _error
+
+
+def load():
+    """Build (once per process) and return the compiled HIP extension module."""
+
+    global _module, _error
+    if _module is not None:
+        return _module
+    with _lock:
+        if _module is not None:
+            return _module
+        reason = _toolchain_reason()
+        if reason is not None:
+            _error = reason
+            raise RuntimeError(f"gptqmodel_nfx.hip: HIP kernels unavailable: {reason}")
+        try:
+            _module = build_variant("gptqmodel_nfx_hip", _WAVE)
+        except Exception as exc:  # noqa: BLE001 - surface the compiler message
+            _error = str(exc)
+            raise
+        return _module
+
+
+def build_variant(name: str, wave: int):
+    """Compile the HIP kernel at a given wavefront width (benchmark helper)."""
+
+    from torch.utils.cpp_extension import load as _load
+
+    root = hip_source_root(name, source_root() / "nfx_hip.cu")
+    # -ffp-contract=off keeps the double-double error terms exact: clang will
+    # otherwise fuse ``x0 * w0`` into the following FMA and drop the residual.
+    flags = ["-O3", "-ffp-contract=off", f"-DNFX_WAVE={int(wave)}"]
+    if int(wave) == 64:
+        flags.append("-mwavefrontsize64")
+    return _load(
+        name=name,
+        sources=[str(root / "nfx_hip.cu")],
+        extra_include_paths=[str(root)],
+        extra_cuda_cflags=flags,
+        verbose=False,
+    )
+
+
+def decode_fp32(
+    packed: torch.Tensor, escapes: torch.Tensor, exp_base: int, n: int, k: int
+) -> torch.Tensor:
+    """Reconstruct an exact ``[n, k]`` float32 NF28 weight on the device."""
+
+    return load().decode28(packed, escapes, int(exp_base), int(n), int(k))
+
+
+def decode_bits(
+    packed: torch.Tensor, escapes: torch.Tensor, exp_base: int, n: int, k: int
+) -> torch.Tensor:
+    """Reconstruct exact ``[n, k]`` uint64 NF57 bit patterns on the device."""
+
+    return load().decode57_bits(packed, escapes, int(exp_base), int(n), int(k))
+
+
+def decode_fp64(
+    packed: torch.Tensor, escapes: torch.Tensor, exp_base: int, n: int, k: int
+) -> torch.Tensor:
+    """Reconstruct an exact ``[n, k]`` float64 NF57 weight on the device."""
+
+    return decode_bits(packed, escapes, exp_base, n, k).view(torch.float64)
+
+
+def _mode_id(mode: str) -> int:
+    if mode not in _MODES:
+        raise ValueError(f"fp64_mode must be one of {sorted(_MODES)}, got {mode!r}")
+    if mode == "auto":
+        mode = _DEFAULT_FP64_MODE
+    return _MODES[mode]
+
+
+class NfxHipLinear(NfxDeviceLinear):
+    """Linear layer backed by an NF28 or NF57 packed weight on a ROCm GPU.
+
+    Same API as :class:`gptqmodel_nfx.device.NfxDeviceLinear`; the extra
+    ``fp64_mode`` selects the NF57 arithmetic path.
+    """
+
+    load_kernel = staticmethod(load)
+
+    def __init__(self, *args, fp64_mode: str = "auto", fast: bool = True, **kwargs):
+        mode = _mode_id(fp64_mode)
+        super().__init__(*args, fast=fast, **kwargs)
+        self.fp64_mode = fp64_mode
+        self._linear57_options = (mode,)
+        if mode == _MODES["dd"] and self.dtype == torch.float64:
+            self.fast = False
+
+
+__all__ = [
+    "NfxHipLinear",
+    "available",
+    "decode_bits",
+    "decode_fp32",
+    "decode_fp64",
+    "is_hip",
+    "last_error",
+    "load",
+    "source_root",
+]
