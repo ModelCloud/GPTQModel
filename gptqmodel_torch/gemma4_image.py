@@ -10,6 +10,7 @@ from torch.nn import functional as F
 from . import load_tokenizer
 from .checkpoint_metadata import checkpoint_config, source_file
 from .clip_image import _RESAMPLE_MODES, _normalize_rgb, _resize_rgb, _rgb_normalization, _rgb_tensor
+from .gemma4_patch_config import VisionPatchConfig
 from .model_config import _positive_int
 
 
@@ -49,10 +50,10 @@ class Gemma4ImageProcessor:
             raise ValueError("Expected Gemma 4 vision and image processor configurations")
         if image_config.get("image_processor_type", "Gemma4ImageProcessor") != "Gemma4ImageProcessor":
             raise ValueError("Expected the Gemma 4 patch image processor")
-        vision = model_config["vision_config"]
-        self.patch = _positive_int(vision.get("patch_size", 16), "patch_size")
-        self.pool = _positive_int(vision.get("pooling_kernel_size", 3), "pooling_kernel_size")
-        self.position_limit = _positive_int(vision.get("position_embedding_size", 10240), "position_embedding_size")
+        patches = VisionPatchConfig.from_config(model_config["vision_config"], "patches")
+        self.patch = _positive_int(patches.edge, "patch_size")
+        self.pool = _positive_int(patches.pooling_kernel, "pooling_kernel_size")
+        self.position_limit = _positive_int(patches.positions, "position_embedding_size")
         for name, expected in (("patch_size", self.patch), ("pooling_kernel_size", self.pool)):
             if image_config.get(name, expected) != expected:
                 raise ValueError(f"Gemma 4 image {name} must match the vision tower")

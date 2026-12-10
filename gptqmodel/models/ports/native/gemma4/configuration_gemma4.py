@@ -21,6 +21,7 @@ from transformers.configuration_utils import SubConfigSpec
 from transformers.utils import auto_docstring, logging
 from transformers.utils.type_validators import interval
 
+from gptqmodel_torch.gemma4_patch_config import VisionPatchConfig
 from gptqmodel_torch.gemma4_window_config import AudioWindowConfig
 from gptqmodel_torch.gemma_ple_config import GemmaPleConfig
 
@@ -275,7 +276,7 @@ class Gemma4TextConfig(GroupedConfigMixin, ModelingConfig):
 
 @auto_docstring(checkpoint="google/gemma-4-e2b-it")
 @strict
-class Gemma4VisionConfig(ModelingConfig):
+class Gemma4VisionConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     pooling_kernel_size (`int`, *optional*):
         Spatial pooling kernel size applied after patchification.
@@ -289,6 +290,8 @@ class Gemma4VisionConfig(ModelingConfig):
         If true, applies a bias and scale to the soft tokens returned from the pooler.
     """
 
+    VisionPatchConfig = VisionPatchConfig
+    config_groups = {"patches": VisionPatchConfig}
     model_type = "gemma4_vision"
     base_model_tp_plan = {
         "encoder.layers.*.self_attn.q_proj.linear": "colwise",

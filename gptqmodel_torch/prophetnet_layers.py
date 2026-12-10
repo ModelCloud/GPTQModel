@@ -53,22 +53,21 @@ class _FutureAttention(_Attention):
     def __init__(self, config, idx, linear=nn.Linear):
         super().__init__(config, idx, linear)
         self.ngram = config.ngram
-        self.num_buckets = config.buckets
-        self.max_distance = config.relative_max_distance
-        self.relative_pos_embeddings = linear(config.hidden_size, self.num_buckets * self.heads)
+        self.buckets = config.relative_position.buckets
+        self.exact_buckets = self.buckets // 2
+        self.log_distance_range = math.log(config.relative_position.max_distance / self.exact_buckets)
+        self.relative_pos_embeddings = linear(config.hidden_size, self.buckets * self.heads)
 
     def relative_scores(self, hidden, distances):
-        exact = self.num_buckets // 2
+        exact = self.exact_buckets
         distances = distances.clamp_min(0)
-        large = exact + (self.num_buckets - exact) * (distances.clamp_min(exact) / exact).log() / math.log(
-            self.max_distance / exact
-        )
-        indices = torch.where(distances < exact, distances, large.to(torch.long).clamp_max(self.num_buckets - 1))
-        raw = self.relative_pos_embeddings(hidden).unflatten(-1, (self.num_buckets, self.heads))
+        large = exact + (self.buckets - exact) * (distances.clamp_min(exact) / exact).log() / self.log_distance_range
+        indices = torch.where(distances < exact, distances, large.to(torch.long).clamp_max(self.buckets - 1))
+        raw = self.relative_pos_embeddings(hidden).unflatten(-1, (self.buckets, self.heads))
         if hidden.ndim == 4:
             batch, streams, length, _ = hidden.shape
             # The checkpoint orders predictive bias rows by token, then by stream and head.
-            bias = raw.permute(0, 2, 1, 4, 3).reshape(batch, streams, self.heads, length, self.num_buckets)
+            bias = raw.permute(0, 2, 1, 4, 3).reshape(batch, streams, self.heads, length, self.buckets)
         else:
             bias = raw.movedim(-1, -3)
         return bias.gather(-1, indices.expand(*bias.shape[:-1], -1))

@@ -13,6 +13,12 @@ from .attention import repeat_kv, split_heads
 from .nn import apply_rotary_prefix
 
 
+def chunk_log_mel_frames(recordings, chunk_frames):
+    """Split each recording independently and right-pad the resulting time-major chunks."""
+    chunks = [chunk for frames in recordings for chunk in frames.split(chunk_frames)]
+    return nn.utils.rnn.pad_sequence(chunks, batch_first=True).transpose(1, 2), [chunk.size(0) for chunk in chunks]
+
+
 def log_mel_convolutions(mel_bins, width):
     return nn.Conv1d(mel_bins, width, 3, padding=1), nn.Conv1d(width, width, 3, stride=2, padding=1)
 

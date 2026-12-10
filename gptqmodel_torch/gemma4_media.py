@@ -220,9 +220,9 @@ class Gemma4VisionPatchEmbedder(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.position_embedding_table = nn.Parameter(
-            torch.empty(2, config.position_embedding_size, config.hidden_size)
+            torch.empty(2, config.patches.positions, config.hidden_size)
         )
-        self.input_proj = nn.Linear(3 * config.patch_size**2, config.hidden_size, bias=False)
+        self.input_proj = nn.Linear(3 * config.patches.edge**2, config.hidden_size, bias=False)
 
     def forward(self, pixel_values, position_ids, padding):
         centered = (pixel_values - 0.5) * 2
@@ -357,7 +357,7 @@ class Gemma4VisionEncoder(nn.Module):
 class Gemma4VisionPooler(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.size = config.pooling_kernel_size
+        self.size = config.patches.pooling_kernel
         self.root_hidden_size = math.sqrt(config.hidden_size)
 
     def forward(self, x, position_ids, padding):

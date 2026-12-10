@@ -10,6 +10,7 @@ from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetCo
 from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig
 from .gemma3n_altup_config import AltUpConfig
 from .gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
+from .gemma4_patch_config import VisionPatchConfig
 from .gemma4_unified_patch_config import PatchEmbeddingConfig
 from .gemma4_window_config import AudioWindowConfig
 from .gemma_ple_config import GemmaPleConfig
@@ -20,6 +21,7 @@ from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
 from .mimo_projection import MiMoProjectionConfig
 from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
 from .nanbeige_ngram_config import NgramEmbeddingConfig
+from .prophetnet_config import RelativePositionConfig as ProphetNetRelativePositionConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
 from .qwen_omni_audio_window import AudioWindowConfig as OmniAudioWindowConfig
@@ -251,6 +253,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             window.translate(result, "audio_window", checkpoint=checkpoint, source=source)
     if family == "gemma4_unified_vision":
         PatchEmbeddingConfig.translate(result, "patch_embedding", checkpoint=checkpoint, source=source)
+    if family == "gemma4_vision":
+        VisionPatchConfig.translate(result, "patches", checkpoint=checkpoint, source=source)
     if family == "gemma4_audio":
         AudioWindowConfig.translate(result, "attention_window", checkpoint=checkpoint, source=source)
     if family == "gemma3n_audio":
@@ -265,6 +269,12 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             VisionWindowConfig.translate(result, "attention_window", checkpoint=checkpoint, source=source)
     if family == "nanbeige":
         NgramEmbeddingConfig.translate(result, "ngram_embedding", checkpoint=checkpoint, source=source)
+    if family == "prophetnet":
+        _move(result, "buckets", "num_buckets")
+        if source is not None and "buckets" in source:
+            source = source.copy()
+            _move(source, "buckets", "num_buckets")
+        ProphetNetRelativePositionConfig.translate(result, "relative_position", checkpoint=checkpoint, source=source)
     if family == "reformer":
         for name in ("buckets", "hashes"):
             _move(result, name, "num_" + name)
@@ -318,8 +328,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
                 child_family = result[key].get("model_type", "qwen3_5_text")
             elif key == "audio_config":
                 child_family = _AUDIO_ENCODERS.get(family)
-            elif key == "vision_config" and family == "gemma4_unified":
-                child_family = "gemma4_unified_vision"
+            elif key == "vision_config" and family in ("gemma4", "gemma4_unified"):
+                child_family = family + "_vision"
             elif key == "vision_config" and family in _DEPTH_VISION:
                 child_layer_field = "depth"
             elif key == "vision_config" and family in ("kimi_k25", "kimi_k3"):
