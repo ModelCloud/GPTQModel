@@ -50,6 +50,24 @@ flowchart LR
 
 This route still needs standalone raw-image preprocessing and activation-calibrated packing. The expanded release shapes and a reduced checkpoint with the original projection widths were verified separately.
 
+## Nemotron-Labs Diffusion text
+
+The standalone `nemotron_labs_diffusion` route converts Base and Instruct text checkpoints at 3B, 8B and 14B to weight-only INT4 AWQ GEMM or GPTQ v2. Conversion keeps the checkpoint's `encoder` and `diffusion_head` weight names and copies the published tokenizer assets. The 3B-Base and 8B-Base checkpoints use a shortened 4096-position rotary configuration. The same runtime accepts the extended-context releases. [Publisher model family](https://huggingface.co/collections/nvidia/nemotron-labs-diffusion) · [Pinned 3B-Base release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-3B-Base/tree/4bd78816ba988ca8b71b8f432b00b682572b236c)
+
+Use `model.ar_generate(input_ids, max_new_tokens=32)` for causal generation or `model.generate(input_ids, max_new_tokens=32, block_length=8)` for block refinement. Both return the prompt and generated IDs together with the number of model evaluations reported by the sampler. The block sampler supports causal or bidirectional prompt context, confidence-based unmasking and optional thinking budgets. For continuous diffusion use `model.continuous_dispatch()` and submit token IDs with a per-request budget.
+
+```mermaid
+flowchart LR
+    A[Prompt] --> B[Prefill committed KV]
+    B --> C[Refine masked block]
+    C -->|Draft remains| C
+    C --> D[Commit accepted block]
+    D --> E[Emit tokens]
+    D --> B
+```
+
+Each draft reads the request's paged prefix cache and supplies temporary KV for its current block. Only finalized tokens extend the cache. Cross-request radix reuse, the optional self-speculation adapter, and the Pixtral vision-language checkpoint remain outside this text route.
+
 ## Dream v0
 
 The `dream` route recognizes the published `Dream` checkpoint type and `DreamModel` architecture. Convert the Instruct or Base 7B BF16 checkpoint to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ also takes unpadded token-ID rows, which can include the model's mask token to calibrate denoising activations. Both release indexes contain 339 tensors and 196 packable projections. Their canonical name and shape SHA-256 is `0dc452da980466275cacb3cbd86f64cc6bf2dd61fda70fa8a42ab50f678b7928`. [Instruct checkpoint](https://huggingface.co/Dream-org/Dream-v0-Instruct-7B/tree/05334cb9faaf763692dcf9d8737c642be2b2a6ae) · [Base checkpoint](https://huggingface.co/Dream-org/Dream-v0-Base-7B/tree/6572adb5535263e4d1a337b56942ba48b6dee2a9)
