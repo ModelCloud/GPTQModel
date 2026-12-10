@@ -168,14 +168,19 @@ class NfxCpuLinear(NativeLinear):
         shape = (*x.shape[:-1], self.out_features)
         x = x.reshape(-1, self.in_features).contiguous()
         full_precision = self.dtype == torch.float64 or torch.get_float32_matmul_precision() == "highest"
-        if x.shape[0] >= 256 and full_precision and not self.force_scalar:
-            with torch.autocast("cpu", enabled=False):
-                return torch.nn.functional.linear(x, self.decode(), self.bias).reshape(shape)
+        prefill = x.shape[0] >= 64 and full_precision and not self.force_scalar
         bias = self.bias
+        if prefill:
+            needs_grad = torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad))
+            if needs_grad or not mod.has_vbmi():
+                with torch.autocast("cpu", enabled=False):
+                    return torch.nn.functional.linear(x, self.decode(), bias).reshape(shape)
+            if bias is not None:
+                bias = bias.contiguous()
         if bias is None:
-            bias = torch.zeros(self.out_features, dtype=self.dtype)
+            bias = x.new_zeros(self.out_features)
         kernel = mod.linear28 if self.dtype == torch.float32 else mod.linear57
-        result = kernel(x, self.packed, self.escapes, self.exp_base, bias, self.mtile, self.force_scalar)
+        result = kernel(x, self.packed, self.escapes, self.exp_base, bias, self.mtile, self.force_scalar, prefill)
         return result.reshape(shape)
 
 

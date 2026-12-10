@@ -10,13 +10,15 @@ portable CUDA/HIP module:
 * :func:`decode_fp32` / :func:`decode_bits` reconstruct the exact weight;
 * :class:`NfxHipLinear` is the layer wrapper.
 
-NF57 has two arithmetic paths: native double (``fp64_mode="native"``) and the
+NF57 supports native double (``fp64_mode="native"``) and the
 two-limb / three-product double-double emulation from ``gptqmodel_nfx.mlx``
-(``fp64_mode="dd"``).  ``"auto"`` picks the faster one measured on gfx1201.
+(``fp64_mode="dd"``). On gfx1201, auto uses guarded exact INT8 digit products
+for 256-by-4096 NF57 prefill with 4096 outputs and native double otherwise.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import shutil
 import threading
 from pathlib import Path
@@ -172,6 +174,28 @@ class NfxHipLinear(NfxDeviceLinear):
         self._linear57_options = (mode,)
         if mode == _MODES["dd"] and self.dtype == torch.float64:
             self.fast = False
+
+    def _prefill(self, x):
+        needs_grad = x.requires_grad or (self.bias is not None and self.bias.requires_grad)
+        if (
+            self.fp64_mode == "auto"
+            and self.dtype == torch.float64
+            and x.shape == (256, 4096)
+            and self.out_features == 4096
+            and x.is_contiguous()
+            and not x.is_neg()
+            and not (torch.is_grad_enabled() and needs_grad)
+            and not torch.compiler.is_compiling()
+            and not torch.are_deterministic_algorithms_enabled()
+            and torch.cuda.get_device_properties(x.device).gcnArchName.split(":")[0] == "gfx1201"
+            and importlib.util.find_spec("triton") is not None
+        ):
+            with torch.cuda.device(x.device):
+                if not torch.cuda.is_current_stream_capturing():
+                    from ._hip_fixedpoint import linear
+
+                    return linear(self, x)
+        return super()._prefill(x)
 
 
 __all__ = [

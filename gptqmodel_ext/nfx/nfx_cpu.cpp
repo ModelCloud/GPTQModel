@@ -11,15 +11,18 @@
 // decoded once and reused across the tile.
 
 #include <torch/extension.h>
+#include <ATen/Parallel.h>
 
 #if defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 #if defined(__GNUC__) && !defined(__CUDACC__) && !defined(__HIPCC__)
 #ifndef __device__
@@ -58,6 +61,15 @@ bool cpu_has_avx512() {
            __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl");
   }();
   return has;
+#else
+  return false;
+#endif
+}
+
+bool cpu_has_vbmi() {
+#if NFX_X86
+  return cpu_has_avx512() && __builtin_cpu_supports("fma") &&
+         __builtin_cpu_supports("gfni") && __builtin_cpu_supports("avx512vbmi");
 #else
   return false;
 #endif
@@ -209,6 +221,259 @@ void decode_group57_scalar(const uint8_t* group, uint32_t exp_base, const int64_
 #if NFX_X86
 #define NFX_AVX512 __attribute__((target("avx512f,avx512dq,avx512bw,avx512vl")))
 
+// After reversing the bits in each packed byte, each field is a big-endian
+// bit string. Gather its bytes in little-endian lane order, then shift away
+// the trailing bits from the next field.
+#define NFX_VBMI __attribute__((target("avx512f,avx512dq,avx512bw,avx512vl,avx512vbmi,gfni,fma")))
+
+template <int Width, int LaneBytes, int PlaneOffset, bool Pair>
+constexpr std::array<uint8_t, 64> field_bytes() {
+  std::array<uint8_t, 64> indices{};
+  for (int lane = 0; lane < NFX_GROUP; ++lane) {
+    int end = (Width * (lane + 1) - 1) / 8;
+    for (int i = 0; i < LaneBytes; ++i)
+      indices[lane * LaneBytes + i] = (PlaneOffset + end - i) & 63;
+  }
+  if constexpr (Pair) {
+    for (int i = 0; i < 32; ++i) indices[32 + i] = (indices[i] + NF28_GROUP_BYTES) & 63;
+  }
+  return indices;
+}
+
+template <int Width, class T>
+constexpr auto field_shifts() {
+  std::array<T, 64 / sizeof(T)> shifts{};
+  for (size_t lane = 0; lane < shifts.size(); ++lane)
+    shifts[lane] = (8 - Width * (lane % NFX_GROUP + 1) % 8) % 8;
+  return shifts;
+}
+
+template <bool Pair = false, class T>
+NFX_VBMI inline __m512i unpack_vbmi(const uint8_t* group, uint32_t base, const T* escapes,
+                                    int64_t escape_rows, int& invalid) {
+  constexpr int width = sizeof(T) == 4 ? 23 : 52;
+  constexpr int bytes = (Pair ? 2 : 1) * (kMetaBytes + width);
+  constexpr uint64_t meta_mask = (1ull << 40) - 1;
+  if constexpr (Pair) {
+    static_assert(sizeof(T) == 4);
+    if (!(load_u64_fast(group) & meta_mask) || !(load_u64_fast(group + NF28_GROUP_BYTES) & meta_mask)) {
+      const auto lo = unpack_vbmi<false>(group, base, escapes, escape_rows, invalid);
+      const auto hi = unpack_vbmi<false>(group + NF28_GROUP_BYTES, base, escapes, escape_rows, invalid);
+      return _mm512_inserti64x4(lo, _mm512_castsi512_si256(hi), 1);
+    }
+  } else if (!(load_u64_fast(group) & meta_mask)) {
+    const uint32_t index = escape_index(group);
+    if (index >= escape_rows) {
+      invalid = 1;
+      return _mm512_setzero_si512();
+    }
+    const auto* row = escapes + static_cast<size_t>(index) * NFX_GROUP;
+    return _mm512_maskz_loadu_epi8(sizeof(T) == 4 ? 0xffffffffull : ~0ull, row);
+  }
+  const __m512i raw = _mm512_maskz_loadu_epi8((1ull << bytes) - 1, group);
+  const __m512i reversed = _mm512_gf2p8affine_epi64_epi8(raw, _mm512_set1_epi64(0x8040201008040201ull), 0);
+  static constexpr auto meta_bytes = field_bytes<5, sizeof(T), 0, Pair>();
+  static constexpr auto mant_bytes = field_bytes<width, sizeof(T), kMetaBytes, Pair>();
+  static constexpr auto meta_shifts = field_shifts<5, T>();
+  static constexpr auto mant_shifts = field_shifts<width, T>();
+  const auto meta = _mm512_permutexvar_epi8(_mm512_loadu_si512(meta_bytes.data()), reversed);
+  const auto mant = _mm512_permutexvar_epi8(_mm512_loadu_si512(mant_bytes.data()), reversed);
+  if constexpr (sizeof(T) == 4) {
+    const auto m = _mm512_srlv_epi32(meta, _mm512_loadu_si512(meta_shifts.data()));
+    const auto f = _mm512_srlv_epi32(mant, _mm512_loadu_si512(mant_shifts.data()));
+    const auto sign = _mm512_slli_epi32(_mm512_and_si512(m, _mm512_set1_epi32(16)), 27);
+    const auto exp = _mm512_add_epi32(_mm512_set1_epi32(2 * base), _mm512_and_si512(m, _mm512_set1_epi32(15)));
+    const auto fraction = _mm512_and_si512(f, _mm512_set1_epi32(0x7fffff));
+    return _mm512_or_si512(sign, _mm512_or_si512(_mm512_slli_epi32(exp, 23), fraction));
+  } else {
+    const auto m = _mm512_srlv_epi64(meta, _mm512_loadu_si512(meta_shifts.data()));
+    const auto f = _mm512_srlv_epi64(mant, _mm512_loadu_si512(mant_shifts.data()));
+    const auto sign = _mm512_slli_epi64(_mm512_and_si512(m, _mm512_set1_epi64(16)), 59);
+    const auto exp = _mm512_add_epi64(_mm512_set1_epi64(2 * base), _mm512_and_si512(m, _mm512_set1_epi64(15)));
+    const auto fraction = _mm512_and_si512(f, _mm512_set1_epi64((1ull << 52) - 1));
+    return _mm512_or_si512(sign, _mm512_or_si512(_mm512_slli_epi64(exp, 52), fraction));
+  }
+}
+
+template <class T, class Out>
+NFX_VBMI void decode_vbmi(const uint8_t* src, uint32_t base, const T* esc, Out* dst, int64_t groups,
+                          int64_t escape_rows) {
+  constexpr int stride = sizeof(T) == 4 ? NF28_GROUP_BYTES : NF57_GROUP_BYTES;
+  int invalid = 0;
+#pragma omp parallel for schedule(static) reduction(|:invalid) if(groups >= 8192)
+  for (int64_t g = 0; g < groups; ++g) {
+    const auto bits = unpack_vbmi(src + stride * g, base, esc, escape_rows, invalid);
+    _mm512_mask_storeu_epi8(dst + NFX_GROUP * g, sizeof(T) == 4 ? 0xffffffffull : ~0ull, bits);
+  }
+  TORCH_CHECK(!invalid, "escape index out of bounds");
+}
+
+template <class T, class Out>
+NFX_VBMI void gemv_rows(const Out* x, const uint8_t* packed, const T* esc, uint32_t base,
+                       const Out* bias, int64_t k, Out* out, int64_t escape_rows,
+                        int64_t start, int64_t end) {
+  constexpr int stride = sizeof(T) == 4 ? NF28_GROUP_BYTES : NF57_GROUP_BYTES;
+  const int64_t groups = k / NFX_GROUP;
+  int invalid = 0;
+  for (int64_t row = start; row < end; ++row) {
+    const uint8_t* w = packed + row * groups * stride;
+    if constexpr (sizeof(T) == 4) {
+      __m512 acc = _mm512_setzero_ps();
+      int64_t g = 0;
+      for (; g + 1 < groups; g += 2) {
+        const auto weight = _mm512_castsi512_ps(unpack_vbmi<true>(w + g * stride, base, esc, escape_rows, invalid));
+        acc = _mm512_fmadd_ps(_mm512_loadu_ps(x + g * NFX_GROUP), weight, acc);
+      }
+      if (g < groups) {
+        const auto bits = unpack_vbmi(w + g * stride, base, esc, escape_rows, invalid);
+        acc = _mm512_mask3_fmadd_ps(_mm512_maskz_loadu_ps(0xff, x + g * NFX_GROUP),
+                                    _mm512_castsi512_ps(bits), acc, 0xff);
+      }
+      out[row] = _mm512_reduce_add_ps(acc) + bias[row];
+    } else {
+      __m512d acc = _mm512_setzero_pd();
+      for (int64_t g = 0; g < groups; ++g) {
+        auto bits = unpack_vbmi(w + g * stride, base, esc, escape_rows, invalid);
+        acc = _mm512_fmadd_pd(_mm512_loadu_pd(x + g * NFX_GROUP), _mm512_castsi512_pd(bits), acc);
+      }
+      out[row] = _mm512_reduce_add_pd(acc) + bias[row];
+    }
+  }
+  TORCH_CHECK(!invalid, "escape index out of bounds");
+}
+
+template <class T, class Out>
+void gemv_vbmi(const Out* x, const uint8_t* packed, const T* esc, uint32_t base, const Out* bias,
+               int64_t n, int64_t k, Out* out, int64_t escape_rows) {
+  at::parallel_for(0, n, 1, [&](int64_t start, int64_t end) {
+    gemv_rows(x, packed, esc, base, bias, k, out, escape_rows, start, end);
+  });
+}
+
+// Transpose eight groups into a K-major panel. Each microkernel loads adjacent
+// output channels as one vector and broadcasts a single activation per row.
+NFX_VBMI inline void transpose_groups(const __m512i (&bits)[8], double* dst, int stride) {
+  __m512d pairs[8], quads[8];
+  for (int j = 0; j < 8; j += 2) {
+    const auto a = _mm512_castsi512_pd(bits[j]);
+    const auto b = _mm512_castsi512_pd(bits[j + 1]);
+    pairs[j] = _mm512_unpacklo_pd(a, b);
+    pairs[j + 1] = _mm512_unpackhi_pd(a, b);
+  }
+  for (int j = 0; j < 8; j += 4) {
+    quads[j] = _mm512_shuffle_f64x2(pairs[j], pairs[j + 2], 0x44);
+    quads[j + 1] = _mm512_shuffle_f64x2(pairs[j + 1], pairs[j + 3], 0x44);
+    quads[j + 2] = _mm512_shuffle_f64x2(pairs[j], pairs[j + 2], 0xee);
+    quads[j + 3] = _mm512_shuffle_f64x2(pairs[j + 1], pairs[j + 3], 0xee);
+  }
+  for (int j = 0; j < 4; ++j) {
+    const int pos = (j / 2) * 4 + j % 2;
+    _mm512_storeu_pd(dst + pos * stride, _mm512_shuffle_f64x2(quads[j], quads[j + 4], 0x88));
+    _mm512_storeu_pd(dst + (pos + 2) * stride, _mm512_shuffle_f64x2(quads[j], quads[j + 4], 0xdd));
+  }
+}
+
+NFX_VBMI inline void transpose_groups(const __m512i (&bits)[8], float* dst, int stride) {
+  __m256 pairs[8], quads[8];
+  for (int j = 0; j < 8; j += 2) {
+    const auto a = _mm256_castsi256_ps(_mm512_castsi512_si256(bits[j]));
+    const auto b = _mm256_castsi256_ps(_mm512_castsi512_si256(bits[j + 1]));
+    pairs[j] = _mm256_unpacklo_ps(a, b);
+    pairs[j + 1] = _mm256_unpackhi_ps(a, b);
+  }
+  for (int j = 0; j < 8; j += 4) {
+    quads[j] = _mm256_shuffle_ps(pairs[j], pairs[j + 2], 0x44);
+    quads[j + 1] = _mm256_shuffle_ps(pairs[j], pairs[j + 2], 0xee);
+    quads[j + 2] = _mm256_shuffle_ps(pairs[j + 1], pairs[j + 3], 0x44);
+    quads[j + 3] = _mm256_shuffle_ps(pairs[j + 1], pairs[j + 3], 0xee);
+  }
+  for (int j = 0; j < 4; ++j) {
+    _mm256_storeu_ps(dst + j * stride, _mm256_permute2f128_ps(quads[j], quads[j + 4], 0x20));
+    _mm256_storeu_ps(dst + (j + 4) * stride, _mm256_permute2f128_ps(quads[j], quads[j + 4], 0x31));
+  }
+}
+
+NFX_VBMI inline __m512d broadcast(double x) { return _mm512_set1_pd(x); }
+NFX_VBMI inline __m512 broadcast(float x) { return _mm512_set1_ps(x); }
+NFX_VBMI inline __m512d madd(__m512d a, __m512d b, __m512d c) { return _mm512_fmadd_pd(a, b, c); }
+NFX_VBMI inline __m512 madd(__m512 a, __m512 b, __m512 c) { return _mm512_fmadd_ps(a, b, c); }
+
+template <int Rows, class Out>
+NFX_VBMI inline void multiply_panel(const Out* x, int64_t k, const Out* weight,
+                                    int64_t cols, Out* partial, bool first) {
+  constexpr int lanes = 64 / sizeof(Out), width = lanes * 4;
+  using Vec = decltype(broadcast(Out{}));
+  Vec acc[Rows][4]{};
+  for (int64_t col = 0; col < cols; ++col) {
+    Vec vectors[4];
+    std::memcpy(vectors, weight + col * width, sizeof(vectors));
+    for (int r = 0; r < Rows; ++r) {
+      const auto act = broadcast(x[r * k + col]);
+      for (int v = 0; v < 4; ++v) acc[r][v] = madd(act, vectors[v], acc[r][v]);
+    }
+  }
+  // Sum each K block independently to limit rounding error on long reductions.
+  if (!first) {
+    for (int r = 0; r < Rows; ++r) {
+      for (int v = 0; v < 4; ++v) {
+        Vec prev;
+        std::memcpy(&prev, partial + r * width + v * lanes, sizeof(prev));
+        acc[r][v] += prev;
+      }
+    }
+  }
+  std::memcpy(partial, acc, sizeof(acc));
+}
+
+template <class T, class Out>
+NFX_VBMI void prefill_panels(const Out* x, const uint8_t* packed, const T* escapes, int64_t escape_rows,
+                             uint32_t base, const Out* bias, Out* output, int64_t m, int64_t n,
+                             int64_t k, int64_t start, int64_t end) {
+  constexpr int width = 4 * 64 / sizeof(Out);
+  constexpr int stride = sizeof(T) == 4 ? NF28_GROUP_BYTES : NF57_GROUP_BYTES;
+  const int64_t block = std::min<int64_t>(k, sizeof(Out) == 4 ? 256 : 512);
+  const int64_t row_bytes = k / NFX_GROUP * stride;
+  std::vector<Out> weight(block * width), partial(m * width);
+  int invalid = 0;
+  for (int64_t panel = start; panel < end; ++panel) {
+    const int64_t first_row = panel * width;
+    const int rows = std::min<int64_t>(n - first_row, width);
+    for (int64_t col = 0; col < k; col += block) {
+      const int64_t cols = std::min(k - col, block);
+      for (int r = 0; r < rows; r += 8) {
+        const int live = std::min(8, rows - r);
+        for (int64_t p = 0; p < cols; p += NFX_GROUP) {
+          __m512i bits[8]{};
+          const auto* src = packed + (first_row + r) * row_bytes + (col + p) / NFX_GROUP * stride;
+          for (int j = 0; j < live; ++j)
+            bits[j] = unpack_vbmi(src + j * row_bytes, base, escapes, escape_rows, invalid);
+          transpose_groups(bits, weight.data() + p * width + r, width);
+        }
+      }
+      int64_t i = 0;
+      for (; i + 6 <= m; i += 6)
+        multiply_panel<6>(x + i * k + col, k, weight.data(), cols, partial.data() + i * width, col == 0);
+      for (; i < m; ++i)
+        multiply_panel<1>(x + i * k + col, k, weight.data(), cols, partial.data() + i * width, col == 0);
+    }
+    for (int64_t i = 0; i < m; ++i)
+      for (int j = 0; j < rows; ++j)
+        output[i * n + first_row + j] = partial[i * width + j] + bias[first_row + j];
+  }
+  TORCH_CHECK(!invalid, "escape index out of bounds");
+}
+
+template <class T, class Out>
+void prefill_vbmi(const torch::Tensor& x, const torch::Tensor& packed, const torch::Tensor& escapes,
+                  uint32_t base, const torch::Tensor& bias, torch::Tensor& out) {
+  constexpr int width = 4 * 64 / sizeof(Out);
+  const int64_t n = packed.size(0);
+  at::parallel_for(0, 1 + (n - 1) / width, 1, [&](int64_t start, int64_t end) {
+    prefill_panels(x.data_ptr<Out>(), packed.data_ptr<uint8_t>(), escapes.data_ptr<T>(), escapes.size(0),
+                   base, bias.data_ptr<Out>(), out.data_ptr<Out>(), x.size(0), n, x.size(1), start, end);
+  });
+}
+
 // Bit unpacking stays scalar (it is a serial bit stream), but the eight decoded
 // patterns are assembled and stored as one 512-bit vector.
 NFX_AVX512
@@ -319,7 +584,7 @@ int64_t ceil_div(int64_t a, int64_t b) { return (a + b - 1) / b; }
 
 // ---------------------------------------------------------------------------
 static void check_weight(const torch::Tensor& packed, const torch::Tensor& escapes,
-                         int64_t n, int64_t k, int64_t base, bool fp64) {
+                         int64_t n, int64_t k, int64_t base, bool fp64, bool check_indices = true) {
   const int64_t stride = fp64 ? NF57_GROUP_BYTES : NF28_GROUP_BYTES;
   TORCH_CHECK(packed.device().is_cpu() && packed.scalar_type() == torch::kUInt8 &&
               packed.is_contiguous() && packed.dim() == 2, "expected contiguous CPU uint8 packed matrix");
@@ -331,6 +596,7 @@ static void check_weight(const torch::Tensor& packed, const torch::Tensor& escap
               "packed shape does not match N/K");
   TORCH_CHECK(base >= 0 && base <= (fp64 ? NF57_MAX_EXP_BASE : NF28_MAX_EXP_BASE),
               "exponent base out of range");
+  if (!check_indices) return;  // The checked VBMI decoder validates each escape before its load.
   const auto* bytes = packed.data_ptr<uint8_t>();
   const int64_t groups = packed.numel() / stride;
   const int64_t escape_rows = escapes.size(0);
@@ -346,7 +612,8 @@ static void check_weight(const torch::Tensor& packed, const torch::Tensor& escap
 
 torch::Tensor nfx_cpu_decode28(torch::Tensor packed, torch::Tensor escapes, int64_t exp_base,
                                int64_t n, int64_t k, bool force_scalar) {
-  check_weight(packed, escapes, n, k, exp_base, false);
+  const bool vbmi = !force_scalar && cpu_has_vbmi();
+  check_weight(packed, escapes, n, k, exp_base, false, !vbmi);
   auto out = torch::empty({n, k}, packed.options().dtype(torch::kFloat32));
   const int64_t groups = n * (k / NFX_GROUP);
   if (groups == 0) return out;
@@ -356,6 +623,10 @@ torch::Tensor nfx_cpu_decode28(torch::Tensor packed, torch::Tensor escapes, int6
   const uint32_t base = static_cast<uint32_t>(exp_base);
   if ((!force_scalar && cpu_has_avx512())) {
 #if NFX_X86
+    if (vbmi) {
+      decode_vbmi(src, base, esc, dst, groups, escapes.size(0));
+      return out;
+    }
     const bool parallel = groups >= 8192;
 #pragma omp parallel for schedule(static) if (parallel)
     for (int64_t g = 0; g < groups; ++g) {
@@ -380,7 +651,8 @@ torch::Tensor nfx_cpu_decode28(torch::Tensor packed, torch::Tensor escapes, int6
 
 torch::Tensor nfx_cpu_decode57_bits(torch::Tensor packed, torch::Tensor escapes, int64_t exp_base,
                                     int64_t n, int64_t k, bool force_scalar) {
-  check_weight(packed, escapes, n, k, exp_base, true);
+  const bool vbmi = !force_scalar && cpu_has_vbmi();
+  check_weight(packed, escapes, n, k, exp_base, true, !vbmi);
   auto out = torch::empty({n, k}, packed.options().dtype(torch::kInt64));
   const int64_t groups = n * (k / NFX_GROUP);
   if (groups == 0) return out;
@@ -390,6 +662,10 @@ torch::Tensor nfx_cpu_decode57_bits(torch::Tensor packed, torch::Tensor escapes,
   const uint32_t base = static_cast<uint32_t>(exp_base);
   if ((!force_scalar && cpu_has_avx512())) {
 #if NFX_X86
+    if (vbmi) {
+      decode_vbmi(src, base, esc, dst, groups, escapes.size(0));
+      return out;
+    }
     const bool parallel = groups >= 8192;
 #pragma omp parallel for schedule(static) if (parallel)
     for (int64_t g = 0; g < groups; ++g) {
@@ -589,14 +865,15 @@ void run_linear57(bool avx, const double* x, const uint8_t* packed, const int64_
 }  // namespace
 
 torch::Tensor nfx_cpu_linear28(torch::Tensor x, torch::Tensor packed, torch::Tensor escapes,
-                               int64_t exp_base, torch::Tensor bias, int64_t mtile, bool force_scalar) {
+                               int64_t exp_base, torch::Tensor bias, int64_t mtile, bool force_scalar, bool prefill) {
   TORCH_CHECK(x.device().is_cpu() && x.scalar_type() == torch::kFloat32 && x.is_contiguous() &&
               x.dim() == 2, "expected contiguous CPU activation matrix of projection dtype");
   TORCH_CHECK(packed.dim() == 2, "expected packed matrix");
   const int64_t m_rows = x.size(0), k = x.size(1), n_cols = packed.size(0);
   TORCH_CHECK(bias.device().is_cpu() && bias.scalar_type() == x.scalar_type() && bias.is_contiguous() &&
               bias.dim() == 1 && bias.size(0) == n_cols, "invalid CPU bias vector");
-  check_weight(packed, escapes, n_cols, k, exp_base, false);
+  const bool vbmi = !force_scalar && (m_rows == 1 || (prefill && m_rows > 0)) && cpu_has_vbmi();
+  check_weight(packed, escapes, n_cols, k, exp_base, false, !vbmi);
   auto out = torch::empty({m_rows, n_cols}, x.options());
   if (m_rows == 0 || n_cols == 0) return out;
   const auto* esc = escapes.data_ptr<int32_t>();
@@ -606,6 +883,16 @@ torch::Tensor nfx_cpu_linear28(torch::Tensor x, torch::Tensor packed, torch::Ten
   const float* bp = bias.data_ptr<float>();
   float* op = out.data_ptr<float>();
   const bool avx = (!force_scalar && cpu_has_avx512());
+#if NFX_X86
+  if (vbmi && prefill && m_rows > 1) {
+    prefill_vbmi<int32_t, float>(x, packed, escapes, base, bias, out);
+    return out;
+  }
+  if (vbmi) {
+    gemv_vbmi(xp, wp, esc, base, bp, n_cols, k, op, escapes.size(0));
+    return out;
+  }
+#endif
   const int mt = static_cast<int>(std::clamp<int64_t>(mtile, 1, 32));
   switch (mt) {
     case 1: run_linear28<1>(avx, xp, wp, esc, base, bp, m_rows, n_cols, k, op); break;
@@ -619,14 +906,15 @@ torch::Tensor nfx_cpu_linear28(torch::Tensor x, torch::Tensor packed, torch::Ten
 }
 
 torch::Tensor nfx_cpu_linear57(torch::Tensor x, torch::Tensor packed, torch::Tensor escapes,
-                               int64_t exp_base, torch::Tensor bias, int64_t mtile, bool force_scalar) {
+                               int64_t exp_base, torch::Tensor bias, int64_t mtile, bool force_scalar, bool prefill) {
   TORCH_CHECK(x.device().is_cpu() && x.scalar_type() == torch::kFloat64 && x.is_contiguous() &&
               x.dim() == 2, "expected contiguous CPU activation matrix of projection dtype");
   TORCH_CHECK(packed.dim() == 2, "expected packed matrix");
   const int64_t m_rows = x.size(0), k = x.size(1), n_cols = packed.size(0);
   TORCH_CHECK(bias.device().is_cpu() && bias.scalar_type() == x.scalar_type() && bias.is_contiguous() &&
               bias.dim() == 1 && bias.size(0) == n_cols, "invalid CPU bias vector");
-  check_weight(packed, escapes, n_cols, k, exp_base, true);
+  const bool vbmi = !force_scalar && (m_rows == 1 || (prefill && m_rows > 0)) && cpu_has_vbmi();
+  check_weight(packed, escapes, n_cols, k, exp_base, true, !vbmi);
   auto out = torch::empty({m_rows, n_cols}, x.options());
   if (m_rows == 0 || n_cols == 0) return out;
   const auto* esc = escapes.data_ptr<int64_t>();
@@ -636,6 +924,16 @@ torch::Tensor nfx_cpu_linear57(torch::Tensor x, torch::Tensor packed, torch::Ten
   const double* bp = bias.data_ptr<double>();
   double* op = out.data_ptr<double>();
   const bool avx = (!force_scalar && cpu_has_avx512());
+#if NFX_X86
+  if (vbmi && prefill && m_rows > 1) {
+    prefill_vbmi<int64_t, double>(x, packed, escapes, base, bias, out);
+    return out;
+  }
+  if (vbmi) {
+    gemv_vbmi(xp, wp, esc, base, bp, n_cols, k, op, escapes.size(0));
+    return out;
+  }
+#endif
   const int mt = static_cast<int>(std::clamp<int64_t>(mtile, 1, 32));
   switch (mt) {
     case 1: run_linear57<1>(avx, xp, wp, esc, base, bp, m_rows, n_cols, k, op); break;
@@ -649,12 +947,13 @@ torch::Tensor nfx_cpu_linear57(torch::Tensor x, torch::Tensor packed, torch::Ten
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("has_vbmi", &cpu_has_vbmi);
   m.def("decode28", &nfx_cpu_decode28, "Decode NF28 to float32",
         pybind11::arg("packed"), pybind11::arg("escapes"), pybind11::arg("exp_base"), pybind11::arg("n"), pybind11::arg("k"), pybind11::arg("force_scalar") = false);
   m.def("decode57_bits", &nfx_cpu_decode57_bits, "Decode NF57 to int64 bit patterns",
         pybind11::arg("packed"), pybind11::arg("escapes"), pybind11::arg("exp_base"), pybind11::arg("n"), pybind11::arg("k"), pybind11::arg("force_scalar") = false);
   m.def("linear28", &nfx_cpu_linear28, "NF28 tiled linear (float32)",
-        pybind11::arg("x"), pybind11::arg("packed"), pybind11::arg("escapes"), pybind11::arg("exp_base"), pybind11::arg("bias"), pybind11::arg("mtile"), pybind11::arg("force_scalar") = false);
+        pybind11::arg("x"), pybind11::arg("packed"), pybind11::arg("escapes"), pybind11::arg("exp_base"), pybind11::arg("bias"), pybind11::arg("mtile"), pybind11::arg("force_scalar") = false, pybind11::arg("prefill") = false);
   m.def("linear57", &nfx_cpu_linear57, "NF57 tiled linear (float64)",
-        pybind11::arg("x"), pybind11::arg("packed"), pybind11::arg("escapes"), pybind11::arg("exp_base"), pybind11::arg("bias"), pybind11::arg("mtile"), pybind11::arg("force_scalar") = false);
+        pybind11::arg("x"), pybind11::arg("packed"), pybind11::arg("escapes"), pybind11::arg("exp_base"), pybind11::arg("bias"), pybind11::arg("mtile"), pybind11::arg("force_scalar") = false, pybind11::arg("prefill") = false);
 }

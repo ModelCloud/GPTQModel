@@ -238,3 +238,22 @@ def test_invalid_native_buffers_raise(dtype):
         linear(x, layer.packed, layer.escapes, layer.exp_base, bias[:, None], 8)
     with pytest.raises(RuntimeError, match="escape matrix"):
         decode(layer.packed, layer.escapes.reshape(-1), layer.exp_base, 2, 8)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_prefill_and_gemv_handle_panel_tails_and_mutated_escapes(dtype):
+    generator = torch.Generator().manual_seed(7639)
+    weight = torch.randn(67, 520, dtype=dtype, generator=generator)
+    weight[-1, -8:] = torch.tensor([0, 1, -1, 2, -2, 3, -3, 0], dtype=dtype)
+    bias = torch.randn(67, dtype=dtype, generator=generator)
+    x = torch.randn(65, 520, dtype=dtype, generator=generator)
+    layer = _layer(weight, bias)
+    for rows in (1, 65):
+        torch.testing.assert_close(layer(x[:rows]), torch.nn.functional.linear(x[:rows], weight, bias),
+                                   atol=3e-5 if dtype == torch.float32 else 1e-12, rtol=1e-5)
+    group_bytes = 28 if dtype == torch.float32 else 57
+    layer.packed[-1, -group_bytes : -group_bytes + 5] = 0
+    layer.packed[-1, -group_bytes + 5 : -group_bytes + 9] = 255
+    for rows in (1, 65):
+        with pytest.raises(RuntimeError, match="escape index"):
+            layer(x[:rows])
