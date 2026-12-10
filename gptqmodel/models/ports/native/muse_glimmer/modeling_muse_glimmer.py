@@ -17,6 +17,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm
 
+from ..dense_mlp import ActivatedGatedMLP
 from ..gemma3.modeling_gemma3 import Gemma3RMSNorm, apply_rotary_pos_emb
 from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding, eager_attention_forward
 from ..lfm3_vl.modeling_lfm3_vl import (
@@ -93,16 +94,9 @@ class MuseGlimmerTextAttention(nn.Module):
         return self.o_proj(y.flatten(2) * self.gate_proj(x).sigmoid()), attn
 
 
-class MuseGlimmerTextMLP(nn.Module):
+class MuseGlimmerTextMLP(ActivatedGatedMLP):
     def __init__(self, c):
-        super().__init__()
-        self.gate_proj = nn.Linear(c.hidden_size, c.intermediate_size, bias=False)
-        self.up_proj = nn.Linear(c.hidden_size, c.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(c.intermediate_size, c.hidden_size, bias=False)
-        self.act_fn = ACT2FN[c.hidden_activation]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        super().__init__(c.hidden_size, c.intermediate_size, c.hidden_activation, bias=False)
 
 
 class MuseGlimmerTextDecoderLayer(nn.Module):
