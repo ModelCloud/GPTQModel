@@ -141,3 +141,34 @@ def test_nemotron_vlm_release_layout(source):
     layout = json.dumps(release, sort_keys=True, separators=(",", ":")).encode()
     # nvidia/Nemotron-Labs-Diffusion-VLM-8B at adca93d16471c1e07d594ae444d23e1876f6b365.
     assert hashlib.sha256(layout).hexdigest() == "f433c5d404cda98f5dd76853e44d34195ce9f7bfba53d58b9573b98886acfe7a"
+
+
+def test_nemotron_vlm_sequential_gptq_uses_prepared_media(source, tmp_path, monkeypatch):
+    ids = torch.tensor([[1, 19, 19, 19, 19, 11, 13]])
+    pixels = torch.linspace(-2.0, 2.0, 2 * 3 * 8 * 8).reshape(2, 3, 8, 8)
+    sizes = torch.tensor([[4, 8], [8, 4]])
+    media = {"pixel_values": pixels, "image_sizes": sizes}
+    calls = []
+    media_embeddings = StandaloneNemotronLabsDiffusionVLM.media_embeddings
+
+    def collect(model, input_ids, pixel_values, image_sizes):
+        output = media_embeddings(model, input_ids, pixel_values, image_sizes)
+        calls.append(output)
+        return output
+
+    monkeypatch.setattr(StandaloneNemotronLabsDiffusionVLM, "media_embeddings", collect)
+    directory = quantize_checkpoint(
+        source, tmp_path / "calibrated", group_size=16, checkpoint_format="gptq_v2",
+        calibration_data=[{"input_ids": ids, **media}, [[1, 23, 13, 2]]], desc_act=True,
+    )
+    assert len(calls) == 1
+    exported = json.loads((directory / "quantize_config.json").read_text())
+    assert exported["true_sequential"] and exported["desc_act"]
+    model = load_checkpoint(directory, device="cpu", dtype=torch.float32)
+    torch.testing.assert_close(calls[0], model.media_embeddings(ids, **media), atol=0, rtol=0)
+    dense = dict(checkpoint_tensors(source))
+    packed = dict(checkpoint_tensors(directory))
+    for name in ("encoder.vision_tower.patch_conv.weight", "encoder.multi_modal_projector.linear_1.weight",
+                 "diffusion_head.weight"):
+        torch.testing.assert_close(dense[name], packed[name], atol=0, rtol=0)
+    assert packed["encoder.layers.1.self_attn.o_proj.g_idx"].shape == (32,)

@@ -73,6 +73,8 @@ For sequential GPTQ, pass unpadded token-ID rows as `calibration_data` to `quant
 
 The standalone `nemotron_labs_diffusion` route converts Base and Instruct text checkpoints at 3B, 8B and 14B to weight-only INT4 AWQ GEMM or GPTQ v2. Conversion keeps the checkpoint's `encoder` and `diffusion_head` weight names and copies the published tokenizer assets. The 3B-Base and 8B-Base checkpoints use a shortened 4096-position rotary configuration. The same runtime accepts the extended-context releases. [Publisher model family](https://huggingface.co/collections/nvidia/nemotron-labs-diffusion) · [Pinned 3B-Base release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-3B-Base/tree/4bd78816ba988ca8b71b8f432b00b682572b236c)
 
+For sequential GPTQ v2, supply unpadded token-ID rows through `calibration_data`. Calibration replays layers in the checkpoint's causal or bidirectional attention mode and accepts the model's mask token in diffusion calibration rows.
+
 Use `model.ar_generate(input_ids, max_new_tokens=32)` for causal generation or `model.generate(input_ids, max_new_tokens=32, block_length=8)` for block refinement. Both return the prompt and generated IDs together with the number of model evaluations reported by the sampler. The block sampler supports causal or bidirectional prompt context, confidence-based unmasking and optional thinking budgets. For continuous diffusion use `model.continuous_dispatch()` and submit token IDs with a per-request budget.
 
 ```mermaid
@@ -94,6 +96,8 @@ The optional self-speculation adapter remains outside this route.
 The standalone `nemotron_labs_diffusion_vlm` route converts the released 8B decoder to weight-only INT4 AWQ GEMM or GPTQ v2 and keeps the Pixtral vision tower and projector in floating point. Pass normalized `pixel_values`, integer `image_sizes` in height-width order, and token IDs with the expanded image placeholders (ID 19). The number of placeholder tokens per image is the product of its height and width in merged 28-pixel patches. The runtime consumes prepared tensors. The publisher documents image resizing, pixel normalization and prompt construction. [Pinned VLM release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-VLM-8B/tree/adca93d16471c1e07d594ae444d23e1876f6b365)
 
 Use `model.generate(ids, max_new_tokens=32, steps=32, block_length=8, shift_logits=False, pixel_values=pixels, image_sizes=sizes)` for direct diffusion generation. Continuous dispatch accepts `pixel_values` and `image_sizes` as tensors in each request's `processor_inputs`. The vision tower runs once during prefill. Drafts and finalized blocks read that request's own paged KV. Text-only requests on the same checkpoint can reuse exact text prefills.
+
+Sequential GPTQ v2 also accepts prepared image samples in `calibration_data`. Each such sample contains `input_ids`, `pixel_values` and `image_sizes`. Calibration runs the floating-point Pixtral tower once per prepared sample and uses the resulting prompt embeddings to fit the decoder projections.
 
 ## Dream v0
 
