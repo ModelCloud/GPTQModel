@@ -22,6 +22,7 @@ from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.config_group import FlatConfigGroup
+from gptqmodel_torch.qwen_omni_audio_window import AudioWindowConfig
 from gptqmodel_torch.qwen_vision_window import VisionWindowConfig
 
 from ...configuration import ModelingConfig
@@ -82,7 +83,7 @@ class Qwen2_5OmniVisionEncoderConfig(GroupedConfigMixin, AxialVisionConfig, Mode
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
 @strict
-class Qwen2_5OmniAudioEncoderConfig(ModelingConfig):
+class Qwen2_5OmniAudioEncoderConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     max_source_positions (`int`, *optional*, defaults to 1500):
         The maximum sequence length of log-mel filter-bank features that this model might ever be used with.
@@ -106,6 +107,8 @@ class Qwen2_5OmniAudioEncoderConfig(ModelingConfig):
     >>> configuration = model.config
     ```"""
 
+    AudioWindowConfig = AudioWindowConfig
+    config_groups = {"audio_window": AudioWindowConfig}
     model_type = "qwen2_5_omni_audio_encoder"
     attribute_map = {
         "num_hidden_layers": "encoder_layers",

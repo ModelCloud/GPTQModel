@@ -19,7 +19,10 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.qwen_omni_audio_window import SpatialAudioWindowConfig
+
 from ...configuration import ModelingConfig
+from ...configuration_group import GroupedConfigMixin
 from ..configuration_omni_geometry import OmniSpatialConfig, OmniThinkerSpatialConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import DecoderGeometryOverrides, InferredHeadDim
@@ -27,7 +30,7 @@ from ..decoder_geometry import DecoderGeometryOverrides, InferredHeadDim
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Omni-30B-A3B-Instruct")
 @strict
-class Qwen3OmniMoeAudioEncoderConfig(ModelingConfig):
+class Qwen3OmniMoeAudioEncoderConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     max_source_positions (`int`, *optional*, defaults to 1500):
         Maximum sequence length for the inputs
@@ -43,6 +46,8 @@ class Qwen3OmniMoeAudioEncoderConfig(ModelingConfig):
         Hidden size in downsampling layer
     """
 
+    AudioWindowConfig = SpatialAudioWindowConfig
+    config_groups = {"audio_window": SpatialAudioWindowConfig}
     model_type = "qwen3_omni_moe_audio_encoder"
     spatial_convolution = True
     attribute_map = {

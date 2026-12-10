@@ -296,3 +296,20 @@ if __name__ == "__main__":
     _, packed_dir, target_device, capture_path = sys.argv
     torch.set_num_threads(2)
     _run_packed(Path(packed_dir), target_device, Path(capture_path))
+
+
+@pytest.mark.parametrize(("family", "default_frames"), [("qwen2_5_omni", 200), ("qwen3_omni_moe", 100)])
+def test_omni_audio_window_geometry_round_trips(family, default_frames):
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    audio = {"max_source_positions": 80}
+    source = {"model_type": family, "thinker_config": {"audio_config": audio}}
+    cfg = model_dimensions(source)
+    window = cfg["thinker_config"]["audio_config"]["audio_window"]
+    assert (window.chunk_frames, window.max_positions) == (default_frames, 80)
+    assert checkpoint_dimensions(cfg, source=source) == source
+    custom = {"audio_window": {"half_window": 12, "max_positions": 40}}
+    grouped = model_dimensions({"model_type": family, "thinker_config": {"audio_config": custom}})
+    assert grouped["thinker_config"]["audio_config"]["audio_window"].chunk_frames == 24
+    wire = checkpoint_dimensions(grouped)
+    assert wire["thinker_config"]["audio_config"] == {"n_window": 12, "max_source_positions": 40}

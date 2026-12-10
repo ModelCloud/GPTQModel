@@ -20,6 +20,8 @@ from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
 from .nanbeige_ngram_config import NgramEmbeddingConfig
 from .qwen4_indexer_config import MoeQwen4IndexerConfig, Qwen4IndexerConfig, RoutedQwen4IndexerConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
+from .qwen_omni_audio_window import AudioWindowConfig as OmniAudioWindowConfig
+from .qwen_omni_audio_window import SpatialAudioWindowConfig
 from .qwen_vision_window import VisionWindowConfig
 from .reformer_config import REFORMER_CONFIG_GROUPS
 
@@ -237,6 +239,10 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         _move(result, "vocab_size", "vocab")
     if family in ("gemma3n_text", "gemma4_text"):
         GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
+    if family in ("qwen2_5_omni_audio_encoder", "qwen3_omni_moe_audio_encoder"):
+        window = SpatialAudioWindowConfig if family == "qwen3_omni_moe_audio_encoder" else OmniAudioWindowConfig
+        if "audio_window" in result or window.wire_fields.keys() & result.keys():
+            window.translate(result, "audio_window", checkpoint=checkpoint, source=source)
     if family == "gemma4_audio":
         AudioWindowConfig.translate(result, "attention_window", checkpoint=checkpoint, source=source)
     if family == "gemma3n_audio":

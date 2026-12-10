@@ -99,16 +99,15 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         width = config.d_model
-        self.n_window = config.n_window
+        self.audio_window = config.audio_window
         self.num_mel_bins = config.mel_bins
-        self.max_source_positions = config.max_source_positions
         self.embed_scale = width**0.5 if config.scale_embedding else 1.0
         self.dropout = config.dropout
         self.spatial_conv = config.spatial_convolution
         if not self.spatial_conv:
             self.conv1 = nn.Conv1d(config.mel_bins, width, 3, padding=1)
             self.conv2 = nn.Conv1d(width, width, 3, stride=2, padding=1)
-        self.positional_embedding = SinusoidsPositionEmbedding(config.max_source_positions, width)
+        self.positional_embedding = SinusoidsPositionEmbedding(self.audio_window.max_positions, width)
         if not self.spatial_conv:
             self.audio_bos_eos_token = nn.Embedding(2, config.output_dim)
         self.layers = nn.ModuleList(OmniAudioLayer(config) for _ in range(config.layers_hidden))
@@ -150,7 +149,7 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
     @capture_outputs
     def forward(self, input_features=None, feature_lens=None, aftercnn_lens=None, **kwargs):
         frame_lengths = feature_lens.tolist()
-        chunk_frames = 2 * self.n_window
+        chunk_frames = self.audio_window.chunk_frames
         recordings = input_features.transpose(0, 1).split(frame_lengths)
         chunks = [chunk for segment in recordings for chunk in segment.split(chunk_frames)]
         padded = nn.utils.rnn.pad_sequence(chunks, batch_first=True).transpose(1, 2)
