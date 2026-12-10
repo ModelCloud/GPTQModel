@@ -116,7 +116,7 @@ class V41Backbone:
             self.image_newline = nn.Parameter(torch.empty(text.hidden_size, dtype=dtype))
 
     def initialize_engram(self, tokenizer):
-        if self.config.text_config.engram_layer_ids:
+        if self.config.text_config.engram.layer_ids:
             self.engram_hash = V41EngramHash(self.config.text_config, tokenizer).to(self.device)
 
     def get_image_features(self, pixel_values, image_grid_thw):
@@ -194,7 +194,7 @@ class V41Backbone:
 
         streams = self.config.text_config.hc_mult
         engram_context = engram_tail = None
-        if self.config.text_config.engram_layer_ids:
+        if self.config.text_config.engram.layer_ids:
             if self.engram_hash is None:
                 raise RuntimeError("DeepSeek V4.1 Engram must be initialized with the checkpoint tokenizer")
             ids = input_ids if input_ids is not None else engram_input_ids

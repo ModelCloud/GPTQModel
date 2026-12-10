@@ -32,7 +32,7 @@ def runtime_key(name):
 def _inventory(model, index):
     params = model.state_dict(keep_vars=True)
     tables = {
-        f"layers.{i}.engram.embed": model.layers[i].engram.embed for i in model.config.text_config.engram_layer_ids
+        f"layers.{i}.engram.embed": model.layers[i].engram.embed for i in model.config.text_config.engram.layer_ids
     }
     expected = set(params) | {f"{prefix}.{leaf}" for prefix in tables for leaf in ("weight", "scale")}
     found = {runtime_key(key): ref for key, ref in index.refs.items()}
@@ -161,7 +161,7 @@ class _DecodedRows:
         return decode_weight(codes, scale, fp4=self.fp4, dtype=torch.bfloat16)[lo - start : hi - start]
 
 
-def convert(config, source, destination, group_size, checkpoint_format, calibration_data):
+def convert(config, source, destination, group_size, checkpoint_format, calibration_data, *, source_config=None):
     if checkpoint_format != "gptq_v2" or calibration_data is not None:
         raise ValueError("DeepSeek V4.1 mixed-precision conversion requires RTN and checkpoint_format='gptq_v2'")
     if config.get("gptqmodel_v41_projections"):
@@ -216,7 +216,7 @@ def convert(config, source, destination, group_size, checkpoint_format, calibrat
             quantization_config=quant,
             gptqmodel_v41_projections=dict.fromkeys(paths, spec),
         )
-        (stage / "config.json").write_text(json.dumps(checkpoint_dimensions(config), indent=2) + "\n")
+        (stage / "config.json").write_text(json.dumps(checkpoint_dimensions(config, source=source_config), indent=2) + "\n")
         (stage / "quantize_config.json").write_text(json.dumps(quant, indent=2) + "\n")
         for name in checkpoint._AUXILIARY:
             path = checkpoint._source_file(source, name)

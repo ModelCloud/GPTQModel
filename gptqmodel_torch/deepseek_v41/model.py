@@ -95,8 +95,6 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module, metaclass=StandaloneConfigBo
             "candidate_source_layer_id": None,
             "candidate_topk_blocks": 0,
             "candidate_block_size": 1,
-            "engram_layer_ids": (),
-            "engram_num_embeddings": (),
             "nextn_predict_layers": 0,
             "dspark_target_layer_ids": (),
             **config["text_config"],

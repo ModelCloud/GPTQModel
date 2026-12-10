@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translate checkpoint geometry at standalone decoder boundaries."""
 
+from .deepseek_v41.engram_config import EngramConfig
 from .gemma3n_altup_config import AltUpConfig
 from .gemma_ple_config import GemmaPleConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
@@ -165,6 +166,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         GemmaPleConfig.translate(result, "ple", checkpoint=checkpoint, source=source)
     if family == "gemma3n_text":
         AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)
+    if family == "deepseek_v41_text":
+        EngramConfig.translate(result, "engram", checkpoint=checkpoint, source=source)
     _model_counts(result, family, section_name, parent, source, checkpoint)
     if isinstance(result.get("per_layer_config"), dict):
         declarations = {}
@@ -187,7 +190,9 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         if isinstance(result[key], dict):
             section = source.get(key) if source is not None else None
             child_family = child_layer_field = None
-            if key == "text_config" and family in ("gemma3n", "gemma4"):
+            if key == "text_config" and family == "deepseek_v41":
+                child_family = "deepseek_v41_text"
+            elif key == "text_config" and family in ("gemma3n", "gemma4"):
                 child_family = result[key].get("model_type", family + "_text")
             elif key == "text_config" and family in QWEN4_TEXT_TYPES:
                 child_family = QWEN4_TEXT_TYPES[family]

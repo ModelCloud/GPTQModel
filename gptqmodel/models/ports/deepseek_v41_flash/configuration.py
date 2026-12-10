@@ -2,15 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+from gptqmodel_torch.deepseek_v41.engram_config import EngramConfig
 from gptqmodel_torch.deepseek_v41.schedule import attention_schedule
 
 from ..configuration import ModelingConfig
+from ..configuration_group import GroupedConfigMixin
 
 
 __all__ = ["DeepSeekV41FlashConfig", "DeepSeekV41TextConfig", "DeepSeekV41VisionConfig", "attention_schedule"]
 
 
-class DeepSeekV41TextConfig(ModelingConfig):
+class DeepSeekV41TextConfig(GroupedConfigMixin, ModelingConfig):
+    EngramConfig = EngramConfig
+    config_groups = {"engram": EngramConfig}
     model_type = "deepseek_v41_text"
     attribute_map = {"num_experts_per_tok": "num_experts_per_tok"}
     max_position_embeddings: int = 1048576

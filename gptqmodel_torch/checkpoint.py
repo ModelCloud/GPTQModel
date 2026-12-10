@@ -556,7 +556,7 @@ def _quantize_checkpoint(
     if config.get("model_type") == "deepseek_v41" and required_family is None:
         from .deepseek_v41.checkpoint import convert
 
-        return convert(config, source, destination, group_size, checkpoint_format, calibration_data)
+        return convert(config, source, destination, group_size, checkpoint_format, calibration_data, source_config=source_config)
     if config.get("model_type") == "bitnet" and config.get("quantization_config") is not None:
         from .bitnet_ops import normalize_online_source
 

@@ -309,7 +309,7 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
     expected = model.state_dict(keep_vars=True)
     mapped_tables = {
         f"layers.{index}.engram.embed": model.layers[index].engram.embed
-        for index in config.text_config.engram_layer_ids
+        for index in config.text_config.engram.layer_ids
     }
     mapped_keys = {f"{prefix}.{leaf}" for prefix in mapped_tables for leaf in ("weight", "scale")}
     index = json.loads(index_path.read_text(encoding="utf-8"))
