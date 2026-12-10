@@ -84,7 +84,8 @@ class StandaloneLaraMini(HybridDecoder):
                 continue
             mixer = block.linear_attn
             prefix = f"model.layers.{layer}.linear_attn.in_proj"
-            sections = (("qkv", mixer.conv_dim), ("z", mixer.value_dim), ("b", mixer.num_v_heads), ("a", mixer.num_v_heads))
+            geometry = mixer.delta_net
+            sections = (("qkv", geometry.conv_dim), ("z", geometry.value_dim), ("b", geometry.value_heads), ("a", geometry.value_heads))
             names = tuple((f"{prefix}_{name}.weight", rows) for name, rows in sections)
             split_checkpoint_rows(refs, f"{prefix}.weight", names, (mixer.hidden_size,))
         return index if refs.keys() == index.refs.keys() else CheckpointIndexView(refs)

@@ -4,11 +4,18 @@
 
 from .deepseek_v41.candidate_config import CandidateSelectionConfig
 from .deepseek_v41.engram_config import EngramConfig
+from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
 from .gemma3n_altup_config import AltUpConfig
 from .gemma_ple_config import GemmaPleConfig
 from .qwen4_ple_config import QWEN4_TEXT_FAMILIES, QWEN4_TEXT_TYPES, checkpoint_qwen4_ple, normalize_qwen4_ple
 
 
+_DELTA_NET_FAMILIES = {
+    **dict.fromkeys(("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text", *QWEN4_TEXT_FAMILIES), DeltaNetConfig),
+    "agnes_text": AgnesDeltaNetConfig,
+    "lara_mini": LaraDeltaNetConfig,
+    "olmo_hybrid": OlmoDeltaNetConfig,
+}
 # These fields describe model geometry. Quantizer, tokenizer and generation
 # metadata use separate schemas and do not pass through this translation.
 _MODEL_COUNTS = {
@@ -123,6 +130,9 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     family = family or config.get("model_type")
     if family in QWEN4_TEXT_FAMILIES or family in QWEN4_TEXT_TYPES and "text_config" not in config:
         result = checkpoint_qwen4_ple(config, source=source) if checkpoint else normalize_qwen4_ple(config)
+    delta_family = QWEN4_TEXT_TYPES.get(family, family) if "text_config" not in result else family
+    if delta_family in _DELTA_NET_FAMILIES:
+        _DELTA_NET_FAMILIES[delta_family].translate(result, "delta_net", checkpoint=checkpoint, source=source)
     layer_field = layer_field or _LAYER_FIELD.get(family, "num_hidden_layers")
     vocab_field = "padded_vocab_size" if family == "chatglm" else "vocab_size"
     if checkpoint:
@@ -194,10 +204,12 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             child_family = child_layer_field = None
             if key == "text_config" and family == "deepseek_v41":
                 child_family = "deepseek_v41_text"
-            elif key == "text_config" and family in ("gemma3n", "gemma4"):
+            elif key == "text_config" and family in ("gemma3n", "gemma4", "agnes", "qwen3_5", "qwen3_5_moe"):
                 child_family = result[key].get("model_type", family + "_text")
             elif key == "text_config" and family in QWEN4_TEXT_TYPES:
                 child_family = QWEN4_TEXT_TYPES[family]
+            elif key == "llm_config" and family == "zdtaichu5_0":
+                child_family = result[key].get("model_type", "qwen3_5_text")
             elif key == "audio_config":
                 child_family = _AUDIO_ENCODERS.get(family)
             elif key == "vision_config" and family in _DEPTH_VISION:

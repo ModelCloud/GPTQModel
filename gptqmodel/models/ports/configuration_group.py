@@ -50,13 +50,20 @@ class _GroupAttribute:
         return state[self.name]
 
     def __set__(self, obj, value):
-        # Route replacements through the existing member validators atomically.
+        # Validate individual wire types before evaluating constraints across the complete group.
         updated = copy(obj)
-        for wire, member in _expand_groups({self.name: value}, {self.name: self.group}).items():
+        state = vars(updated)
+        state.update(state.pop(self.name).to_checkpoint())
+        values = _expand_groups({self.name: value}, {self.name: self.group})
+        for wire, member in values.items():
             setattr(updated, wire, member)
-        vars(obj)[self.name] = vars(updated)[self.name]
-        if "_omitted_group_fields" in vars(updated):
-            vars(obj)["_omitted_group_fields"] = vars(updated)["_omitted_group_fields"]
+        group = self.group.from_config(state, self.name)
+        original = vars(obj)
+        original[self.name] = group
+        if "_omitted_group_fields" in original:
+            original["_omitted_group_fields"] = {
+                key: default for key, default in original["_omitted_group_fields"].items() if key not in values
+            }
 
 
 class _WireField:
@@ -137,11 +144,16 @@ class GroupedConfigMixin:
         ModelingConfig.per_layer_config.fset(self, overrides)
 
     @classmethod
+    def checkpoint_options(cls, options):
+        """Expand supplied group members for checkpoint preset and loader overrides."""
+        return _expand_groups(options.copy(), cls.config_groups)
+
+    @classmethod
     def from_dict(cls, config_dict, **kwargs):
         # A grouped loader override must run before schedules are derived and validated.
-        overrides = _expand_groups(kwargs.copy(), cls.config_groups)
+        overrides = cls.checkpoint_options(kwargs)
         fields = {wire for group in cls.config_groups.values() for wire in group.wire_fields}
-        options = _expand_groups(config_dict.copy(), cls.config_groups)
+        options = cls.checkpoint_options(config_dict)
         options.update({wire: overrides.pop(wire) for wire in fields & overrides.keys()})
         return super().from_dict(options, **overrides)
 

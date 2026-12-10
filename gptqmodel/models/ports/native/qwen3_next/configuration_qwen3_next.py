@@ -19,12 +19,15 @@ from huggingface_hub.dataclasses import strict
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.deltanet_config import DeltaNetConfig
+
+from ...configuration_group import GroupedConfigMixin
 from ..classification_config import DefaultClassifierDropoutConfig
 
 
 @auto_docstring(checkpoint="Qwen/Qwen3-Next-80B-A3B-Instruct")
 @strict
-class Qwen3NextConfig(DefaultClassifierDropoutConfig):
+class Qwen3NextConfig(GroupedConfigMixin, DefaultClassifierDropoutConfig):
     r"""
     linear_conv_kernel_dim (`int`, *optional*, defaults to 4):
         Kernel size of the convolution used in linear attention layers.
@@ -56,6 +59,9 @@ class Qwen3NextConfig(DefaultClassifierDropoutConfig):
     >>> configuration = model.config
     ```
     """
+
+    DeltaNetConfig = DeltaNetConfig
+    config_groups = {"delta_net": DeltaNetConfig}
 
     model_type = "qwen3_next"
 

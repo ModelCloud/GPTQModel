@@ -19,7 +19,10 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
+from gptqmodel_torch.deltanet_config import DeltaNetConfig
+
 from ..configuration import ModelingConfig
+from ..configuration_group import GroupedConfigMixin
 
 
 LAYER_GLOBAL = "agnes_global_attention"
@@ -29,7 +32,7 @@ LAYER_TYPES = (LAYER_GLOBAL, LAYER_DELTA)
 
 @auto_docstring
 @strict
-class AgnesTextConfig(ModelingConfig):
+class AgnesTextConfig(GroupedConfigMixin, ModelingConfig):
     r"""
     linear_num_key_heads (`int`, *optional*, defaults to 16):
         Number of key heads in the delta-rule (recurrent) attention layers.
@@ -45,6 +48,9 @@ class AgnesTextConfig(ModelingConfig):
         Width of the dense SwiGLU branch that runs beside the main MLP in every
         decoder layer and is summed into the same residual. 0 disables the branch.
     """
+
+    DeltaNetConfig = DeltaNetConfig
+    config_groups = {"delta_net": DeltaNetConfig}
 
     model_type = "agnes_text"
     base_config_key = "text_config"

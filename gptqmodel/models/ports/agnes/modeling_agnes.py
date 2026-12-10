@@ -289,33 +289,26 @@ class AgnesDeltaAttention(nn.Module):
 
     def __init__(self, config: AgnesTextConfig, layer_idx: int):
         super().__init__()
+        geometry = self.delta_net = config.delta_net
         self.hidden_size = config.hidden_size
-        self.num_v_heads = config.linear_num_value_heads
-        self.num_k_heads = config.linear_num_key_heads
-        self.head_k_dim = config.linear_key_head_dim
-        self.head_v_dim = config.linear_value_head_dim
-        self.key_dim = self.head_k_dim * self.num_k_heads
-        self.value_dim = self.head_v_dim * self.num_v_heads
-        self.conv_kernel_size = config.linear_conv_kernel_dim
         self.layer_idx = layer_idx
         self.activation = config.hidden_act
         self.layer_norm_epsilon = config.rms_norm_eps
 
-        self.conv_dim = self.key_dim * 2 + self.value_dim
         self.conv1d = nn.Conv1d(
-            in_channels=self.conv_dim, out_channels=self.conv_dim, bias=False,
-            kernel_size=self.conv_kernel_size, groups=self.conv_dim, padding=self.conv_kernel_size - 1,
+            in_channels=geometry.conv_dim, out_channels=geometry.conv_dim, bias=False,
+            kernel_size=geometry.conv_kernel_dim, groups=geometry.conv_dim, padding=geometry.conv_kernel_dim - 1,
         )
-        self.dt_bias = nn.Parameter(torch.ones(self.num_v_heads))
-        self.A_log = nn.Parameter(torch.log(torch.empty(self.num_v_heads).uniform_(0.01, 16)))
+        self.dt_bias = nn.Parameter(torch.ones(geometry.value_heads))
+        self.A_log = nn.Parameter(torch.log(torch.empty(geometry.value_heads).uniform_(0.01, 16)))
 
-        self.norm = AgnesGatedNorm(self.head_v_dim, eps=self.layer_norm_epsilon)
-        self.out_proj = nn.Linear(self.value_dim, self.hidden_size, bias=False)
+        self.norm = AgnesGatedNorm(geometry.value_head_dim, eps=self.layer_norm_epsilon)
+        self.out_proj = nn.Linear(geometry.value_dim, self.hidden_size, bias=False)
 
-        self.in_proj_qkv = nn.Linear(self.hidden_size, self.key_dim * 2 + self.value_dim, bias=False)
-        self.in_proj_z = nn.Linear(self.hidden_size, self.value_dim, bias=False)
-        self.in_proj_b = nn.Linear(self.hidden_size, self.num_v_heads, bias=False)
-        self.in_proj_a = nn.Linear(self.hidden_size, self.num_v_heads, bias=False)
+        self.in_proj_qkv = nn.Linear(self.hidden_size, geometry.conv_dim, bias=False)
+        self.in_proj_z = nn.Linear(self.hidden_size, geometry.value_dim, bias=False)
+        self.in_proj_b = nn.Linear(self.hidden_size, geometry.value_heads, bias=False)
+        self.in_proj_a = nn.Linear(self.hidden_size, geometry.value_heads, bias=False)
 
     def forward(
         self,
@@ -324,6 +317,7 @@ class AgnesDeltaAttention(nn.Module):
         attention_mask: torch.Tensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ):
+        geometry = self.delta_net
         hidden_states = _zero_padded_positions(hidden_states, attention_mask)
         bsz, seq, _ = hidden_states.shape
 
@@ -336,7 +330,7 @@ class AgnesDeltaAttention(nn.Module):
             rec_state = cache_params.layers[self.layer_idx].recurrent_states[0]
 
         qkv = self.in_proj_qkv(hidden_states).transpose(1, 2)
-        z = self.in_proj_z(hidden_states).reshape(bsz, seq, -1, self.head_v_dim)
+        z = self.in_proj_z(hidden_states).reshape(bsz, seq, -1, geometry.value_head_dim)
         b = self.in_proj_b(hidden_states)
         a = self.in_proj_a(hidden_states)
 
@@ -346,7 +340,7 @@ class AgnesDeltaAttention(nn.Module):
         else:
             if cache_params is not None:
                 context = cache_params.update_conv_state(
-                    qkv, self.layer_idx, conv_kernel_size=self.conv_kernel_size,
+                    qkv, self.layer_idx, conv_kernel_size=geometry.conv_kernel_dim,
                 )
                 # A fresh short prefill returns left-padded cache storage, not
                 # current-token outputs. Only a resumed chunk needs that context.
@@ -357,15 +351,15 @@ class AgnesDeltaAttention(nn.Module):
                 qkv = qkv[:, :, -seq:]
 
         qkv = qkv.transpose(1, 2)
-        query, key, value = torch.split(qkv, [self.key_dim, self.key_dim, self.value_dim], dim=-1)
-        query = query.reshape(bsz, seq, -1, self.head_k_dim)
-        key = key.reshape(bsz, seq, -1, self.head_k_dim)
-        value = value.reshape(bsz, seq, -1, self.head_v_dim)
+        query, key, value = torch.split(qkv, geometry.qkv_dims, dim=-1)
+        query = query.reshape(bsz, seq, -1, geometry.key_head_dim)
+        key = key.reshape(bsz, seq, -1, geometry.key_head_dim)
+        value = value.reshape(bsz, seq, -1, geometry.value_head_dim)
 
         beta = b.sigmoid()
         # fp32 keeps exp(A_log) finite under fp16 weights
         g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
-        groups = self.num_v_heads // self.num_k_heads
+        groups = geometry.head_groups
         if groups > 1:
             query = query.repeat_interleave(groups, dim=2)
             key = key.repeat_interleave(groups, dim=2)
@@ -385,7 +379,7 @@ class AgnesDeltaAttention(nn.Module):
         if cache_params is not None:
             cache_params.update_recurrent_state(rec_state, self.layer_idx)
 
-        mixed = self.norm(mixed.reshape(-1, self.head_v_dim), z.reshape(-1, self.head_v_dim))
+        mixed = self.norm(mixed.reshape(-1, geometry.value_head_dim), z.reshape(-1, geometry.value_head_dim))
         return self.out_proj(mixed.reshape(bsz, seq, -1))
 
 

@@ -41,7 +41,7 @@ class Qwen4ExpTextGatedDeltaNet(GatedDeltaNet):
     def __init__(self, config, layer_idx, **kwargs):
         super().__init__(config, layer_idx, **kwargs)
         self.norm = Qwen4ExpTextRMSNormGated(
-            self.head_v_dim, config.rms_norm_eps, config.output_gate_type
+            self.delta_net.value_head_dim, config.rms_norm_eps, config.output_gate_type
         )
 
 

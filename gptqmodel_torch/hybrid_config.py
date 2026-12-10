@@ -181,11 +181,11 @@ def nemotron_h_config(config):
 
 def olmo_hybrid_config(config):
     settings = {
-        "rms_norm_eps": 1e-6, "linear_allow_neg_eigval": True, "linear_conv_kernel_dim": 4,
+        "rms_norm_eps": 1e-6, "linear_allow_neg_eigval": True,
         "linear_a_log_min": 0.0, "linear_a_log_max": 16.0, **config,
     }
-    width = _positive_int(settings.get("hidden_size"), "hidden_size")
-    heads = _positive_int(settings.get("attention_heads"), "attention_heads")
+    _positive_int(settings.get("hidden_size"), "hidden_size")
+    _positive_int(settings.get("attention_heads"), "attention_heads")
     count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
     kinds = settings.get("layer_types")
     if kinds is None:
@@ -195,20 +195,8 @@ def olmo_hybrid_config(config):
     if not isinstance(kinds, list) or len(kinds) != count or set(kinds) != {"full_attention", "linear_attention"}:
         raise ValueError("Olmo Hybrid requires full and linear attention in layer_types")
     settings["layer_types"] = kinds
-    defaults = {"linear_num_key_heads": heads, "linear_num_value_heads": heads}
-    for name, value in defaults.items():
-        if settings.get(name) is None:
-            settings[name] = value
-        _positive_int(settings[name], name)
-    key_heads, value_heads = settings["linear_num_key_heads"], settings["linear_num_value_heads"]
-    if settings.get("linear_key_head_dim") is None:
-        settings["linear_key_head_dim"] = 3 * width // (4 * key_heads)
-    if settings.get("linear_value_head_dim") is None:
-        settings["linear_value_head_dim"] = 2 * settings["linear_key_head_dim"]
-    for name in ("linear_key_head_dim", "linear_value_head_dim", "linear_conv_kernel_dim"):
-        _positive_int(settings[name], name)
     low, high = settings["linear_a_log_min"], settings["linear_a_log_max"]
-    if (value_heads % key_heads or type(settings["linear_allow_neg_eigval"]) is not bool
+    if (type(settings["linear_allow_neg_eigval"]) is not bool
             or any(type(bound) not in (int, float) or not math.isfinite(bound) for bound in (low, high))
             or not 0 <= low < high or config.get("sliding_window") is not None or config.get("mlp_bias")):
         raise ValueError("Unsupported Olmo Hybrid recurrent or attention settings")
@@ -430,8 +418,7 @@ def lara_mini_config(config):
     settings = {
         "vocab": 151936, "hidden_size": 1024, "layers_hidden": 34, "attention_heads": 16,
         "key_value_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "tie_word_embeddings": True,
-        "sliding_window": 512, "linear_conv_kernel_dim": 4, "linear_key_head_dim": 128,
-        "linear_value_head_dim": 128, "linear_num_key_heads": 8, "linear_num_value_heads": 16,
+        "sliding_window": 512,
         "moe_intermediate_size": 512, "shared_expert_intermediate_size": 512, "experts": 128,
         "experts_per_token": 4, "norm_topk_prob": True,
         **config,
@@ -445,13 +432,10 @@ def lara_mini_config(config):
     if "sliding_attention" in kinds:
         _positive_int(settings["sliding_window"], "sliding_window")
     for name in (
-        "linear_conv_kernel_dim", "linear_key_head_dim", "linear_value_head_dim", "linear_num_key_heads",
-        "linear_num_value_heads", "moe_intermediate_size", "shared_expert_intermediate_size", "experts",
+        "moe_intermediate_size", "shared_expert_intermediate_size", "experts",
         "experts_per_token",
     ):
         _positive_int(settings[name], name)
-    if settings["linear_num_value_heads"] % settings["linear_num_key_heads"]:
-        raise ValueError("Lara Mini DeltaNet value heads must be a multiple of its key heads")
     if settings["experts_per_token"] > settings["experts"]:
         raise ValueError("Lara Mini num_experts_per_tok exceeds num_experts")
     if type(settings["norm_topk_prob"]) is not bool or settings.get("mlp_bias"):

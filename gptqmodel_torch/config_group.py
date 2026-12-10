@@ -28,6 +28,11 @@ class FlatConfigGroup:
                 if member in members and members[member] != config[wire]:
                     raise ValueError(f"Conflicting {wire} and {group_name}.{member}")
                 members[member] = config[wire]
+        return cls.from_members(config, members)
+
+    @classmethod
+    def from_members(cls, config, members):
+        """Resolve group defaults after checkpoint and nested names have been reconciled."""
         return cls(**members)
 
     def to_checkpoint(self):

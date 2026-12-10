@@ -43,6 +43,8 @@ from typing import Any, Optional, Sequence, Tuple
 
 import torch
 
+from gptqmodel_torch.deltanet_config import DeltaNetConfig
+
 
 _DTYPE_ITEMSIZE = {
     torch.float16: 2,
@@ -740,6 +742,10 @@ def _state_bytes(source: Any, layer_cfg: Any, dtype: torch.dtype) -> Optional[in
 
     # Gated-delta (Qwen3-Next/3.5): a conv state over the key/value channels
     # plus one value-head x key-head x value-dim recurrent state.
+    geometry = _safe_get(layer_cfg, "delta_net")
+    if isinstance(geometry, DeltaNetConfig):
+        recurrent = geometry.value_heads * geometry.key_head_dim * geometry.value_head_dim
+        return recurrent * state_element_bytes + geometry.conv_dim * geometry.conv_kernel_dim * conv_bytes
     value_heads = _first_positive_int(source, layer_cfg, "linear_num_value_heads")
     if value_heads:
         key_heads = _first_positive_int(source, layer_cfg, "linear_num_key_heads")

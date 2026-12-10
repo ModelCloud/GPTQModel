@@ -4,6 +4,7 @@
 
 import torch
 
+from .deltanet_config import AgnesDeltaNetConfig
 from .llama import _MLP
 from .model_config import _positive_int
 from .qwen2_vl import _cached_media_delta, _store_media_delta
@@ -76,7 +77,7 @@ class StandaloneAgnes(StandaloneQwen35VL):
     default_theta = 10000000.0
     text_defaults = {
         **StandaloneQwen35VL.text_defaults, "hidden_size": 5120, "intermediate_size": 17408,
-        "layers_hidden": 72, "attention_heads": 24, "linear_num_value_heads": 48,
+        "layers_hidden": 72, "attention_heads": 24, "delta_net": AgnesDeltaNetConfig(),
     }
     vision_defaults = {"out_hidden_size": 5120}
     processor_options = StandaloneQwen35VL.processor_options - {"second_per_grid_ts"}

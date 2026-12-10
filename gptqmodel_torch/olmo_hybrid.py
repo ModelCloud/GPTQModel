@@ -18,16 +18,17 @@ from .qwen_delta import GatedDeltaNet
 
 class OlmoGatedDeltaNet(GatedDeltaNet):
     def _init_layers(self, config, linear):
+        geometry = self.delta_net
         self.allow_neg_eigval = config.linear_allow_neg_eigval
-        spectrum = torch.empty(self.num_v_heads).uniform_(config.linear_a_log_min, config.linear_a_log_max)
+        spectrum = torch.empty(geometry.value_heads).uniform_(config.linear_a_log_min, config.linear_a_log_max)
         self.A_log = nn.Parameter(spectrum.log())
-        self.dt_bias = nn.Parameter(torch.ones(self.num_v_heads))
-        widths = (self.key_dim, self.key_dim, self.value_dim, self.num_v_heads, self.num_v_heads, self.value_dim)
+        self.dt_bias = nn.Parameter(torch.ones(geometry.value_heads))
+        widths = (*geometry.qkv_dims, geometry.value_heads, geometry.value_heads, geometry.value_dim)
         for name, width in zip(("q_proj", "k_proj", "v_proj", "a_proj", "b_proj", "g_proj"), widths, strict=True):
             self.add_module(name, linear(name, self.hidden_size, width))
-        self.o_proj = linear("o_proj", self.value_dim, self.hidden_size)
+        self.o_proj = linear("o_proj", geometry.value_dim, self.hidden_size)
         self.conv1d = self._new_convolution()
-        self.o_norm = self.gated_norm_class(self.head_v_dim, 1e-5)
+        self.o_norm = self.gated_norm_class(geometry.value_head_dim, 1e-5)
 
     @property
     def norm(self):
@@ -38,8 +39,9 @@ class OlmoGatedDeltaNet(GatedDeltaNet):
         return self.o_proj
 
     def _project(self, x):
+        geometry = self.delta_net
         qkv = torch.cat((self.q_proj(x), self.k_proj(x), self.v_proj(x)), dim=-1)
-        gate = self.g_proj(x).unflatten(-1, (self.num_v_heads, self.head_v_dim))
+        gate = self.g_proj(x).unflatten(-1, (geometry.value_heads, geometry.value_head_dim))
         return qkv, gate, self.b_proj(x), self.a_proj(x)
 
 
@@ -98,8 +100,8 @@ class StandaloneOlmoHybrid(HybridDecoder):
                 continue
             key = prefix + "conv1d.weight"
             mixer = layer.linear_attn
-            widths = (mixer.key_dim, mixer.key_dim, mixer.value_dim)
-            if key in refs or any(part is None or part.shape != (width, 1, mixer.conv_kernel_size)
+            widths = mixer.delta_net.qkv_dims
+            if key in refs or any(part is None or part.shape != (width, 1, mixer.delta_net.conv_kernel_dim)
                                   for part, width in zip(parts, widths, strict=True)):
                 raise ValueError(f"Invalid Olmo Hybrid convolution layout for {key}")
             dtype = parts[0].dtype

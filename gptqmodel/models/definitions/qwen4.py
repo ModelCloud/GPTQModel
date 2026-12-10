@@ -49,7 +49,7 @@ def qwen4_35b_text_config(**overrides: Any):
     kwargs["eos_token_id"] = QWEN4_35B_EOS_TOKEN_ID
     kwargs["bos_token_id"] = 1
     kwargs["pad_token_id"] = 0
-    kwargs.update(model_dimensions(overrides))
+    kwargs.update(model_dimensions(Qwen4ExpTextConfig.checkpoint_options(overrides)))
     interval = int(kwargs.pop("full_attention_interval", QWEN4_35B_FULL_ATTENTION_INTERVAL))
     if "layer_types" not in overrides:
         layers_hidden = int(kwargs["layers_hidden"])
