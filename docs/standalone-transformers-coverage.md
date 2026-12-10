@@ -2587,3 +2587,30 @@ Pass `calibration_data` with `checkpoint_format="gptq_v2"` to measure activation
 `load_checkpoint` accepts codebook IDs or embeddings for direct scoring. `continuous_dispatch` and `continuous_batcher` accept codebook IDs with shape `[num_codebooks, prompt_length]` and optional `encoder_hidden_states` and `encoder_attention_mask`. Greedy generation returns `[1, num_codebooks, frames]`. Classifier-free guidance uses prepared conditional and unconditional states in that order.
 
 The scheduler uses paged KV for both decoders and reuses complete unconditioned prompt pages when their delayed codebook columns and padding match. Media and guidance requests keep their KV private. Encoder preparation and waveform decoding are separate from these decoder routes.
+
+## GLM-5.3-Flash target generation
+
+The `glm5_next` route converts the published block-scaled FP8 checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. Use group size 128 for the published layout. Conversion packs the target decoder's attention expansion, output, and expert projections. It keeps the vision tower, KPool indexers, low-rank attention adapters, shared experts, routing and recurrent parameters in floating point. If the config declares the optional next-token prediction layer, the converter preserves its source tensors as auxiliary weights. The standalone decoder executes the 45 target layers. [Pinned GLM-5.3-Flash release](https://huggingface.co/zai-org/GLM-5.3-Flash/tree/46a050bec13002ad29ee795c16e61cf4fa3c4a9c)
+
+| Operation | Previous standalone support | Current standalone support |
+| --- | --- | --- |
+| Published checkpoint conversion and packed reload | Integrated GLM-5 Next | Weight-only AWQ GEMM and GPTQ v2 from block-scaled FP8 or floating point |
+| Target generation | Integrated GLM-5 Next | Text and prepared image/video input with direct cache or continuous dispatch |
+| Optional next-token prediction weights | Integrated MTP | Preserved as checkpoint auxiliary tensors |
+
+```mermaid
+flowchart LR
+    A[Text token IDs] --> D[Prompt embeddings]
+    B[Prepared image and video patches] --> C[Vision encoder and patch merger]
+    C --> D
+    D --> E[Target decoder]
+    E --> F[KDA convolution and recurrent state]
+    E --> G[NoPE MLA with pooled groups and an incomplete tail]
+    G --> H[Paged latent keys and pooled summaries]
+    F --> I[Next token]
+    H --> I
+```
+
+Pass `input_ids` for text. For a media prompt, pass flattened `pixel_values` and `image_grid_thw`, `pixel_values_videos` and `video_grid_thw`, or both. Each grid row gives the corresponding patch counts in `[time, height, width]` order. The prompt must contain the matching image and video placeholders. If supplied, `mm_token_type_ids` uses 1 for images and 2 for video. The caller prepares patches from raw media. Continuous dispatch accepts the same prepared media in `processor_inputs`. It keeps media-conditioned state private and can reuse complete text prefix pages with their recurrent snapshots and pooled summaries.
+
+The 62 pinned shard headers contain 76,108 physical entries. The target runs with 37,881 parameters by name and shape, including 36,466 packable projections. The archive also contains 1,760 optional MTP entries. Equal KPool scores resolve by group position so cached append and paged dispatch have the same selection rule.
