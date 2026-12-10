@@ -15,7 +15,7 @@ from gptqmodel_torch.blt_ops import (
 from gptqmodel_torch.blt_ops import (
     byte_embeddings,
     entropy_patches,
-    normalize_empty_cross_queries,
+    normalize_empty_attention_queries,
     patch_lengths_from_entropies,
 )
 from gptqmodel_torch.blt_ops import (
@@ -63,6 +63,7 @@ class _BltSelfAttention(LlamaAttention):
         query = rotate_pairs(heads(self.q_proj), sin, cos)
         key = rotate_pairs(heads(self.k_proj), sin, cos)
         value = heads(self.v_proj)
+        query, attention_mask = normalize_empty_attention_queries(query, attention_mask)
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         out, weights = backend(
             self,
@@ -118,7 +119,7 @@ class _CrossAttention(nn.Module):
             return tensor.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         key = self.k_norm(context)
-        query, mask = normalize_empty_cross_queries(heads(self.q_proj(self.q_norm(x))), mask)
+        query, mask = normalize_empty_attention_queries(heads(self.q_proj(self.q_norm(x))), mask)
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         result, _ = backend(
             self,

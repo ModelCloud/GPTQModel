@@ -12,7 +12,7 @@ from .blt_ops import (
     byte_embeddings,
     causal_mask,
     entropy_patches,
-    normalize_empty_cross_queries,
+    normalize_empty_attention_queries,
     patch_ids,
     patch_lengths_from_entropies,
     patch_membership,
@@ -55,6 +55,10 @@ class _BltAttention(_Attention):
         cos, sin = rotations
         half = self.head_dim // 2
         return rotate_pairs(query, sin[..., :half], cos[..., :half]), rotate_pairs(key, sin[..., :half], cos[..., :half])
+
+    def attend(self, query, key, value, mask):
+        query, mask = normalize_empty_attention_queries(query, mask)
+        return super().attend(query, key, value, mask)
 
 
 class _Blocks(nn.Module):
@@ -100,7 +104,7 @@ class _CrossAttention(nn.Module):
             return tensor.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         normalized = self.k_norm(context)
-        query, mask = normalize_empty_cross_queries(heads(self.q_proj(self.q_norm(inputs))), mask)
+        query, mask = normalize_empty_attention_queries(heads(self.q_proj(self.q_norm(inputs))), mask)
         key = repeat_kv(heads(self.k_proj(normalized)), self.repeats)
         value = repeat_kv(heads(self.v_proj(normalized)), self.repeats)
         attention = F.scaled_dot_product_attention(query, key, value, attn_mask=mask)

@@ -26,8 +26,10 @@ def additive_mask(allowed, dtype):
     return torch.zeros_like(allowed, dtype=dtype).masked_fill_(~allowed, torch.finfo(dtype).min)
 
 
-def normalize_empty_cross_queries(query, mask):
-    """Give an empty patch's sentinel row the eager softmax's uniform weights."""
+def normalize_empty_attention_queries(query, mask):
+    """Give fully masked byte or patch rows the eager softmax's uniform weights."""
+    if mask is None:
+        return query, None
     empty = mask.ne(0).all(-1, keepdim=True)
     return query.masked_fill(empty, 0), mask.masked_fill(empty, 0)
 
