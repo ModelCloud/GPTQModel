@@ -154,6 +154,11 @@ class Glm5NextTextConfig(PreTrainedConfig):
         if self.mlp_layer_types is None:
             self.mlp_layer_types = ["dense" if index < dense_prefix else "sparse" for index in range(self.num_hidden_layers)]
 
+        if len(self.mlp_layer_types) != self.num_hidden_layers or any(
+            kind not in {"dense", "sparse"} for kind in self.mlp_layer_types
+        ):
+            raise ValueError("GLM-5.3 MLP layer schedule is invalid")
+
         if self.layer_types is None:
             kda_layers = [idx for idx in range(self.num_hidden_layers) if idx % 4 != 3]
             self.layer_types = [
@@ -202,10 +207,6 @@ class Glm5NextTextConfig(PreTrainedConfig):
 
     def validate_architecture(self):
         """Part of `@strict`-powered validation. Validates the architecture of the config."""
-        if len(self.mlp_layer_types) != self.num_hidden_layers or any(
-            kind not in {"dense", "sparse"} for kind in self.mlp_layer_types
-        ):
-            raise ValueError("GLM-5.3 MLP layer schedule is invalid")
         if self.num_attention_heads != self.num_key_value_heads:
             raise ValueError(
                 f"num_attention_heads ({self.num_attention_heads}) must be the same as "
