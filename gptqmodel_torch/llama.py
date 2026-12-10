@@ -12,7 +12,7 @@ from torch.nn import functional as F
 
 from .attention import repeat_kv, split_heads
 from .awq import awq_linear
-from .dimensions import StandaloneConfigBoundary
+from .dimensions import StandaloneConfigBoundary, embedding_rows
 from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
 from .llama_layers import GatedMLP, LlamaRMSNorm
 from .model_config import _positive_float as _positive_float
@@ -410,7 +410,7 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
         backbone = self if self.backbone_only else nn.Module()
         width = config["hidden_size"]
         if self.accepts_input_ids:
-            backbone.add_module(self.token_embedding_name, nn.Embedding(config["vocab"] + self.extra_input_tokens, width))
+            backbone.add_module(self.token_embedding_name, self._token_embedding(config))
         if layer_builder is None:
             backbone.layers = nn.ModuleList(
                 self.layer_class(config, i, heads, kv_heads, self.head_dim, group)
@@ -421,9 +421,16 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
             layer_builder(backbone, config, heads, kv_heads, self.head_dim, group)
         if not self.backbone_only:
             self.add_module("model", backbone)
-            self.add_module(self.lm_projection_name, nn.Linear(width, config["vocab"], bias=False))
+            self.add_module(self.lm_projection_name, self._output_projection(config))
             self.tie_weights()
         self.eval()
+
+    def _token_embedding(self, config):
+        return nn.Embedding(config["vocab"] + self.extra_input_tokens, config["hidden_size"])
+
+    @staticmethod
+    def _output_projection(config):
+        return nn.Linear(config["hidden_size"], config["vocab"], bias=False)
 
     @property
     def text_backbone(self):
@@ -593,7 +600,7 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
         return {
             "device": self.device,
             "dtype": self.dtype,
-            "vocab_size": self.config["vocab"] + self.extra_input_tokens,
+            "vocab_size": embedding_rows(self.config) + self.extra_input_tokens,
             "layer_count": len(self.layer_windows),
             "page_size": page_size,
             "max_batch_size": max_batch_size,

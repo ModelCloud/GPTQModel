@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import torch
 from torch import nn
 
-from .hybrid_decoder import HybridDecoder, _HybridCache
+from .dimensions import model_dimensions
+from .hybrid_decoder import _HybridCache
+from .inkling import InklingDecoder
 from .inkling2_checkpoint import normalize_inkling2_index
 from .inkling2_layers import (
     Inkling2DecoderLayer,
@@ -42,7 +44,7 @@ class _Architecture(SimpleNamespace):
 
 def _settings(source, *, looped):
     config = {
-        "hidden_size": 2304 if looped else 4608, "vocab": 201024,
+        "hidden_size": 2304 if looped else 4608,
         "layers_hidden": 24 if looped else 48, "attention_heads": 24 if looped else 48,
         "key_value_heads": 8, "head_dim": 128, "sliding_window_size": 1024,
         "d_rel": 16, "rel_extent": 1024, "log_scaling_n_floor": 8192 if looped else 128000,
@@ -61,12 +63,6 @@ def _settings(source, *, looped):
     block = _positive_int(config["n_layers_per_attn_res_block"], "n_layers_per_attn_res_block")
     context = _positive_int(config["sliding_window_size"], "sliding_window_size")
     config["sliding_window"] = context
-    vocab = _positive_int(config["vocab"], "vocab")
-    visible = _positive_int(config.setdefault("unpadded_vocab_size", min(vocab, 200058)), "unpadded_vocab_size")
-    head_size = config.get("lm_head_size")
-    config["lm_head_size"] = visible if head_size is None else _positive_int(head_size, "lm_head_size")
-    if not visible <= config["lm_head_size"] <= vocab:
-        raise ValueError("Inkling 2 head rows must cover the visible vocabulary")
     config["conv_kernel_size"] = source.get("conv_kernel_size", source.get("sconv_kernel_size", 4))
     config["moe_intermediate_size"] = config["intermediate_size"] = source.get(
         "moe_intermediate_size", source.get("intermediate_size", 1152 if looped else 2304),
@@ -173,7 +169,7 @@ def inkling2_step_mask(hidden, offset, window, mask):
     return mask, distance
 
 
-class StandaloneInkling2Text(HybridDecoder):
+class StandaloneInkling2Text(InklingDecoder):
     family = "inkling2_text"
     looped = False
     cache_class = _Inkling2Cache
@@ -184,17 +180,19 @@ class StandaloneInkling2Text(HybridDecoder):
         super().__init__(config, layer_builder=self._build_layers)
         start, end, passes = self.arch.loop_layer_index_start, self.arch.loop_layer_index_end, self.arch.loop_num_passes
         self.layer_windows += self.layer_windows[start:end] * (passes - 1)
-        self.lm_head = nn.Linear(self.arch.hidden_size, self.arch.lm_head_size, bias=False)
         self.logit_softcap = Inkling2LoopSoftcap(self.arch.final_logit_softcapping)
         self.keep_in_fp32 = {
             name for name, _ in self.named_parameters() if any(part in "." + name for part in _FLOAT32_PARTS)
         }
 
+    @staticmethod
+    def _token_embedding(config):
+        return Inkling2LoopNormedEmbedding(
+            config["vocabulary"].embedding_rows, config["hidden_size"], config.get("pad_token_id"), config["rms_norm_eps"],
+        )
+
     def _build_layers(self, backbone, config, heads, kv_heads, head_dim, group):
         self.arch = arch = _Architecture(**config)
-        backbone.embed_tokens = Inkling2LoopNormedEmbedding(
-            arch.vocab, arch.hidden_size, config.get("pad_token_id"), arch.rms_norm_eps,
-        )
         backbone.layers = nn.ModuleList(
             Inkling2DecoderLayer(arch, index, _Experts(config, group)) for index in range(arch.layers_hidden)
         )
@@ -214,10 +212,10 @@ class StandaloneInkling2Text(HybridDecoder):
 
     @classmethod
     def from_dense_index(cls, config, index):
-        config = config.copy()
+        config = model_dimensions(config)
         head = index.refs.get("lm_head.weight") or index.refs.get("model.llm.unembed.weight")
         if head is not None:
-            config["lm_head_size"] = head.shape[0]
+            config["vocabulary"] = config["vocabulary"].with_output_rows(head.shape[0])
         query_names = ("model.message_input.query", "model.language_model.message_input.query",
                        "model.llm.middle_cycle_cross_pass_queries")
         queries = next((index.refs[name] for name in query_names if name in index.refs), None)
@@ -256,7 +254,7 @@ class StandaloneInkling2Text(HybridDecoder):
         return run_inkling2_layers(self.model, self.arch, x, run)
 
     def project_logits(self, hidden):
-        return self.logit_softcap(self.lm_head(hidden)[..., :self.arch.unpadded_vocab_size].float())
+        return self.logit_softcap(self.lm_head(hidden)[..., :self.arch.vocabulary.visible_tokens].float())
 
     def finalize_layers(self, hidden, cache):
         return self.decoder_output(hidden, cache)

@@ -2,14 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Prepared-pixel and discrete audio conditioning for the original Inkling."""
 
-from functools import partial
-
 import torch
 from torch import nn
 
 from .inkling import StandaloneInklingText
-from .inkling_checkpoint import inkling_head_width, normalize_inkling_index
+from .inkling_checkpoint import inkling_checkpoint_config, normalize_inkling_index
 from .inkling_ops import inkling_image_features, inkling_image_layers
+from .inkling_vocabulary import with_output_rows
 from .llama import _positive_int, _RMSNorm
 from .llava import _ImageTokenDecoder
 
@@ -55,6 +54,7 @@ class StandaloneInklingMedia(_ImageTokenDecoder):
 
     def __init__(self, config, *, head_width=None):
         super().__init__()
+        config = with_output_rows(config, head_width)
         if config.get("model_type") != self.family or config.get("architectures") not in (None, [], ["InklingForConditionalGeneration"]):
             raise ValueError("Expected InklingForConditionalGeneration")
         self.config = config.copy()
@@ -68,7 +68,7 @@ class StandaloneInklingMedia(_ImageTokenDecoder):
         self.image_token_id = config.get("image_token_id", 200054)
         self.audio_token_id = config.get("audio_token_id", 200053)
         media_ids = (self.image_token_id, self.audio_token_id)
-        if len(set(media_ids)) != 2 or any(type(token) is not int or not 0 <= token < text.get("vocab", 201024) for token in media_ids):
+        if len(set(media_ids)) != 2 or any(type(token) is not int or not 0 <= token < text["vocabulary"].embedding_rows for token in media_ids):
             raise ValueError("Inkling requires distinct image and audio placeholders within the token vocabulary")
         self.model = nn.Module()
         width = text.get("hidden_size", 6144)
@@ -83,7 +83,7 @@ class StandaloneInklingMedia(_ImageTokenDecoder):
         ))
         self.model.vision_tower = InklingVisionEncoder(width, channels, time, patch, depth, vision.get("rms_norm_eps", 1e-6))
         self.model.audio_tower = _AudioEncoder(config.get("audio_config") or {}, width)
-        decoder = self._attach_decoder(text, partial(StandaloneInklingText, head_width=head_width))
+        decoder = self._attach_decoder(text, StandaloneInklingText)
         self.text_config = decoder.config
         self.keep_in_fp32 = {
             key.replace("model.", "model.language_model.", 1) if key.startswith("model.") else key
@@ -92,7 +92,7 @@ class StandaloneInklingMedia(_ImageTokenDecoder):
 
     @classmethod
     def from_dense_index(cls, config, index):
-        return cls(config, head_width=inkling_head_width(config, index))
+        return cls(inkling_checkpoint_config(config, index))
 
     from_packed_index = from_dense_index
 

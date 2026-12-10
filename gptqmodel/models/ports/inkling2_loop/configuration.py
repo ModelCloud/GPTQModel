@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 from typing import Optional
 
+from gptqmodel_torch.inkling_vocabulary import Inkling2VocabularyConfig
+
 from ..configuration import ModelingConfig
+from ..configuration_group import GroupedConfigMixin
+from ..inkling_vocabulary import inkling_shards, read_output_rows
 
 
 #: File the released checkpoint ships next to ``config.json``. It is the only
@@ -70,7 +73,7 @@ class Inkling2LoopVisionConfig(ModelingConfig):
         return self.hidden_size // self.num_attention_heads
 
 
-class Inkling2LoopTextConfig(ModelingConfig):
+class Inkling2LoopTextConfig(GroupedConfigMixin, ModelingConfig):
     """Language model: fixed loop core, hybrid sliding/full attention, routed MoE.
 
     ``layer_types`` marks the layers that attend over the whole context; every
@@ -79,9 +82,14 @@ class Inkling2LoopTextConfig(ModelingConfig):
     ``loop_num_passes`` times.
     """
 
+    VocabularyConfig = Inkling2VocabularyConfig
+    config_groups = {"vocabulary": VocabularyConfig}
+
     model_type = "inkling2_loop_text"
 
     attribute_map = {
+        "swa_attention_heads": "swa_num_attention_heads",
+        "swa_key_value_heads": "swa_num_key_value_heads",
         "sliding_window": "sliding_window_size",
         "num_local_experts": "n_routed_experts",
         "sconv_kernel_size": "conv_kernel_size",
@@ -263,29 +271,14 @@ class Inkling2LoopConfig(ModelingConfig):
 
 
 def _read_text_layout(config, pretrained_model_name_or_path, subfolder, prefix):
-    from ....weight_loader import safe_open
-
-    root = Path(pretrained_model_name_or_path) / (subfolder or "")
-    index = root / "model.safetensors.index.json"
-    archive = root / "model.safetensors"
-    if index.is_file():
-        shards = json.loads(index.read_text())["weight_map"]
-    elif archive.is_file():
-        with safe_open(archive) as tensors:
-            shards = dict.fromkeys(tensors.keys(), archive.name)
-    else:
-        shards = {}
+    root, shards = inkling_shards(pretrained_model_name_or_path, subfolder)
     if config.loop_layer_index_end > config.loop_layer_index_start:
         message = f"{prefix}.message_input."
         if message + "query" in shards:
             config.fused_message_queries = message + "kv_query" not in shards
         elif "model.llm.middle_cycle_cross_pass_kv_queries" in shards:
             config.fused_message_queries = False
-    for name in ("lm_head.weight", "model.llm.unembed.weight"):
-        if name in shards and (root / shards[name]).is_file():
-            with safe_open(root / shards[name]) as tensors:
-                config.lm_head_size = tensors.get_slice(name).get_shape()[0]
-            break
+    read_output_rows(config, root, shards)
     formats = read_expert_formats(
         pretrained_model_name_or_path,
         subfolder=subfolder,

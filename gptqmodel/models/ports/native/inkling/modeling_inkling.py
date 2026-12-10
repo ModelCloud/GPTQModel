@@ -242,7 +242,7 @@ class InklingTextModel(InklingPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.embed_tokens = InklingNormedEmbedding(
-            config.vocab, config.hidden_size, config.pad_token_id, config.rms_norm_eps
+            config.vocabulary.embedding_rows, config.hidden_size, config.pad_token_id, config.rms_norm_eps
         )
         self.layers = nn.ModuleList(InklingDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = InklingRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -417,9 +417,12 @@ class InklingForCausalLM(InklingPreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.model = self.model_class(config)
         text_cfg = config.get_text_config()
-        self.vocab_size = text_cfg.unpadded_vocab_size or text_cfg.vocab
-        self.lm_head = nn.Linear(text_cfg.hidden_size, self.vocab_size, bias=False)
+        self.vocab_size = text_cfg.vocabulary.visible_tokens
+        self.lm_head = nn.Linear(text_cfg.hidden_size, text_cfg.vocabulary.output_rows, bias=False)
         self.post_init()
+        # The tied causal head exposes the full shared embedding table.
+        tied = self.lm_head.weight is self.get_input_embeddings().weight
+        self._logit_rows = self.lm_head.weight.shape[0] if tied else self.vocab_size
 
     @can_return_tuple
     @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
@@ -446,7 +449,7 @@ class InklingForCausalLM(InklingPreTrainedModel, GenerationMixin):
             **kwargs,
         )
         h = slice_logits_to_keep(out.last_hidden_state, logits_to_keep)
-        logits = self.lm_head(h / self.config.get_text_config().logits_mup_width_multiplier)
+        logits = self.lm_head(h / self.config.get_text_config().logits_mup_width_multiplier)[..., : self._logit_rows]
         loss = (
             self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
             if labels is not None
