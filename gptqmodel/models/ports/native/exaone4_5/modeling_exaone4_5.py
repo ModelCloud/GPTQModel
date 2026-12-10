@@ -5,11 +5,11 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from gptqmodel_torch.activations import ACT2FN
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import is_flash_attention_requested
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from .._qwen2_vision import AxialRotaryEmbedding, PackedVisionModel, VisionBlock, apply_rotary_pos_emb_vision
+from ..dense_mlp import ActivatedGatedMLP
 from ..exaone4.modeling_exaone4 import (
     Exaone4Model,
     Exaone4PreTrainedModel,
@@ -96,16 +96,9 @@ class Exaone4_5_VisionAttention(nn.Module):
         return self.proj(out.reshape(len(hidden_states), -1))
 
 
-class Exaone4_5_MLP(nn.Module):
+class Exaone4_5_MLP(ActivatedGatedMLP):
     def __init__(self, config, bias=False):
-        super().__init__()
-        self.gate_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=bias)
-        self.up_proj = nn.Linear(config.hidden_size, config.intermediate_size, bias=bias)
-        self.down_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=bias)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, x):
-        return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
+        super().__init__(config.hidden_size, config.intermediate_size, config.hidden_act, bias=bias)
 
 
 class Exaone4_5_VisionBlock(VisionBlock):
