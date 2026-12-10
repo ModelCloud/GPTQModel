@@ -21,7 +21,7 @@ class BartQModel(BaseQModel):
     loader = StandaloneDecoderLoader(config_class="gptqmodel.models.ports.native.bart.configuration_bart.BartConfig",
                                      model_class="gptqmodel.models.ports.native.bart.modeling_bart.BartForCausalLM")
     module_tree = ["model", "decoder", "layers", "#", {
-        "self_attn_layer_norm:!": (), "self_attn": ("q:0", "k:0", "v:0", "out:"),
+        "self_attn_layer_norm:!": (), "self_attn": ("q:0", "k:0", "v:0", "out:1"),
         "encoder_attn_layer_norm:!": (), "encoder_attn:!": (),
         "final_layernorm:!": (), "fc1": ("fc1",), "fc2": ("fc2",),
     }]

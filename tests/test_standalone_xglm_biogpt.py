@@ -78,13 +78,17 @@ def test_default_schema(family):
     from transformers import AutoConfig, AutoModelForCausalLM
 
     from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
     from gptqmodel_torch.llama import decoder_class
 
     cfg = {"model_type": family, "quantization_config": {"bits": 4, "group_size": -1, "quant_method": "awq"}}
     with torch.device("meta"):
         model = decoder_class(cfg)(cfg)
         oracle = AutoModelForCausalLM.from_config(AutoConfig.for_model(family))
-    assert _source_shapes(model)[0] == {k: tuple(v.shape) for k, v in oracle.state_dict().items()}
+    expected = {
+        canonicalize_checkpoint_key(k): tuple(v.shape) for k, v in oracle.state_dict().items()
+    }
+    assert _source_shapes(model)[0] == expected
 
 
 @torch.inference_mode()

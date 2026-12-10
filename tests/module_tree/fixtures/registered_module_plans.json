@@ -892,7 +892,8 @@
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["encoder_attn_layer_norm:!"],
         ["encoder_attn:!"],
         ["final_layernorm:!"],
@@ -904,7 +905,8 @@
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["encoder_attn_layer_norm:!"],
         ["encoder_attn:!"],
         ["final_layernorm:!"],
@@ -938,7 +940,8 @@
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["encoder_attn_layer_norm:!"],
         ["encoder_attn:!"],
         ["final_layernorm:!"],
@@ -950,7 +953,8 @@
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["encoder_attn_layer_norm:!"],
         ["encoder_attn:!"],
         ["final_layernorm:!"],
@@ -973,7 +977,8 @@
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["encoder_attn_layer_norm:!"],
         ["encoder_attn:!"],
         ["final_layernorm:!"],
@@ -985,7 +990,8 @@
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["encoder_attn_layer_norm:!"],
         ["encoder_attn:!"],
         ["final_layernorm:!"],
@@ -997,7 +1003,8 @@
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["encoder_attn_layer_norm:!"],
         ["encoder_attn:!"],
         ["final_layernorm:!"],
@@ -1098,7 +1105,8 @@
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["encoder_attn_layer_norm:!"],
         ["encoder_attn:!"],
         ["final_layernorm:!"],
@@ -1110,7 +1118,8 @@
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["encoder_attn_layer_norm:!"],
         ["encoder_attn:!"],
         ["final_layernorm:!"],
@@ -1133,7 +1142,8 @@
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["encoder_attn_layer_norm:!"],
         ["encoder_attn:!"],
         ["final_layernorm:!"],
@@ -1178,7 +1188,8 @@
       "layers": ["model.decoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["encoder_attn_layer_norm:!"],
         ["encoder_attn:!"],
         ["final_layernorm:!"],
@@ -1343,7 +1354,8 @@
       "layers": ["biogpt.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["final_layernorm:!"],
         ["fc1"],
         ["fc2"]
@@ -1572,8 +1584,8 @@
         ["input_layernorm:!"],
         ["attn.qkv"],
         ["attn.out"],
-        ["mlp.fc_in"],
-        ["mlp.fc_out"]
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "Olmo2QModel/gptq": {
@@ -1632,7 +1644,8 @@
       "layers": ["transformer.blocks"],
       "blocks": [
         ["norm_attn_norm.norm_1:!"],
-        ["norm_attn_norm.attn.q", "norm_attn_norm.attn.k", "norm_attn_norm.attn.v", "norm_attn_norm.attn.out"],
+        ["norm_attn_norm.attn.q", "norm_attn_norm.attn.k", "norm_attn_norm.attn.v"],
+        ["norm_attn_norm.attn.out"],
         ["norm_attn_norm.norm_2:!"],
         ["ffn.router.layer:!"],
         ["ffn.experts.mlp.{expert_index}.w1", "ffn.experts.mlp.{expert_index}.v1"],
@@ -1864,7 +1877,7 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.router"],
+        ["mlp.router:!"],
         ["mlp.up"],
         ["mlp.down"],
         ["mlp.shared_experts.gate"],
@@ -2359,7 +2372,7 @@
       "blocks": [
         ["input_layernorm:!"],
         ["attn.q", "attn.k", "attn.v"],
-        ["attn.out_proj"],
+        ["attn.out"],
         ["mlp.fc_in"],
         ["mlp.fc_out"]
       ]
@@ -2604,11 +2617,11 @@
       "layers": ["model.layers"],
       "blocks": [
         ["attention_norm:!"],
-        ["attention.wqkv"],
-        ["attention.wo"],
+        ["attention.qkv"],
+        ["attention.out"],
         ["ffn_norm:!"],
-        ["feed_forward.w1", "feed_forward.w3"],
-        ["feed_forward.w2"]
+        ["feed_forward.gate", "feed_forward.up"],
+        ["feed_forward.down"]
       ]
     },
     "InternS1QModel/gptq": {
@@ -2754,7 +2767,7 @@
         ["conv.in_proj"],
         ["conv.out_proj"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
-        ["self_attn.out_proj"],
+        ["self_attn.out"],
         ["ffn_norm:!"],
         ["feed_forward.router:!"],
         ["feed_forward.w1", "feed_forward.w3"],
@@ -3165,9 +3178,9 @@
         ["input_layernorm:!"],
         ["attn:!"],
         ["attn.qkv"],
-        ["attn.out_proj"],
-        ["mlp.fc_in"],
-        ["mlp.fc_out"]
+        ["attn.out"],
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "MptQModel/gptq": {
@@ -3667,7 +3680,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkvz", "linear_attn.in_proj_ba:!"],
         ["linear_attn.out_proj"],
         ["post_attention_layernorm:!"],
-        ["mlp.router"],
+        ["mlp.router:!"],
         ["mlp.shared_expert_gate:!"],
         ["mlp.shared_expert.gate", "mlp.shared_expert.up", "mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.shared_expert.down", "mlp.experts.{expert_index}.down"],
@@ -3945,7 +3958,8 @@
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.qkv", "self_attn.g_proj:!", "self_attn.out"],
+        ["self_attn.qkv", "self_attn.g_proj:!"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]

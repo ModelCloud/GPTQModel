@@ -13,7 +13,7 @@ class BioGptQModel(BaseQModel):
     pre_lm_head_norm_module = "biogpt.layer_norm"
     module_tree = ["biogpt", "layers", "#", {
         "self_attn_layer_norm": ("self_attn_layer_norm:!:norm",),
-        "self_attn": ("q:0", "k:0", "v:0", "out:"),
+        "self_attn": ("q:0", "k:0", "v:0", "out:1"),
         "final_layernorm": ("final_layernorm:!:norm",),
         "fc1": ("fc1",),
         "fc2": ("fc2",),
