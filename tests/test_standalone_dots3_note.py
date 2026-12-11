@@ -88,8 +88,8 @@ def test_packed_dots3_note_media_matches_reference(source, tmp_path, mode, devic
 
 
 @pytest.mark.parametrize("text_only,count,digest", [
-    (False, 37987, "4cde31074bde0d602ed6fef3e127fdd462521be8987d94812d1ae51a8b65267c"),
-    (True, 35362, "7fe0715171eec0c1d6da3fda3085a5c05b603dec0fb2879e76084ae008f351aa"),
+    (False, 37987, "b5b149626f506a0f2c5104b7a4efce174ec8db5010d34ac5bd81b46c0f5318c7"),
+    (True, 35362, "bac12abcb8fc46a3768f739d0441496eb00727c021e55ac7e84e2bf5dc89e98a"),
 ])
 def test_dots3_note_released_inventory(text_only, count, digest):
     from gptqmodel_torch.calibration import calibration_plan

@@ -236,9 +236,21 @@ def attention_checkpoint_key_candidates(name):
     parts, projection_index = located
     projection = parts[projection_index]
     aliases = tuple(alias for alias, canonical in ATTENTION_PROJECTION_ALIASES.items() if canonical == projection)
-    return tuple(
-        ".".join((*parts[:projection_index], alias, *parts[projection_index + 1 :])) for alias in aliases
-    )
+    candidates: list[str] = []
+    for alias in aliases:
+        candidates.append(".".join((*parts[:projection_index], alias, *parts[projection_index + 1 :])))
+        # A released output gate nests under the projection as ``gate_proj``
+        # while the runtime keeps the canonical ``gate`` child.
+        if projection_index + 1 < len(parts):
+            child = parts[projection_index + 1]
+            for gate_alias, gate_canonical in ATTENTION_GATE_ALIASES.items():
+                if gate_canonical == child:
+                    candidates.append(
+                        ".".join(
+                            (*parts[:projection_index], alias, gate_alias, *parts[projection_index + 2 :])
+                        )
+                    )
+    return tuple(candidates)
 
 
 def default_checkpoint_attention_key(name):
@@ -252,4 +264,10 @@ def default_checkpoint_attention_key(name):
         return name
     parts = list(parts)
     parts[projection_index] = target
+    if projection_index + 1 < len(parts):
+        child = parts[projection_index + 1]
+        for gate_alias, gate_canonical in ATTENTION_GATE_ALIASES.items():
+            if gate_canonical == child:
+                parts[projection_index + 1] = gate_alias
+                break
     return ".".join(parts)

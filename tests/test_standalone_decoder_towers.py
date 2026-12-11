@@ -15,6 +15,7 @@ from gptqmodel.models.definitions.text_backbones import (
     MiniMaxM3VLTextQModel,
 )
 from tests.test_inkling2_local_port import tiny_config
+from tests.test_standalone_llama import released_key_map
 
 
 DEFINITIONS = {
@@ -52,7 +53,9 @@ def test_standalone_checkpoint_decoder_and_plan(tmp_path, family):
         reference.save_pretrained(tmp_path, save_original_format=False)
         local, status = definition.loader.from_pretrained(tmp_path, output_loading_info=True, attn_implementation="eager")
         assert not any(status.values())
-        assert local.state_dict().keys() == reference.state_dict().keys()
+        # The standalone runtime uses the canonical vocabulary while the native
+        # transformers reference keeps the released projection spellings.
+        assert set(released_key_map(reference, local.state_dict()).values()) == set(local.state_dict())
         ids = torch.tensor([[1, 2, 3, 4]])
         expected = reference(ids, use_cache=False).logits
         actual = local.eval()(ids, use_cache=False).logits
@@ -88,7 +91,7 @@ def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
         f"{name.removesuffix('.down_proj')}.{expert}.{projection}"
         for name, weight in reference.named_parameters() if name.endswith(".experts.down_proj")
         for expert in range(weight.shape[0])
-        for projection in ("gate_proj", "up_proj", "down_proj")
+        for projection in ("gate", "up", "down")
     }
     reference.save_pretrained(src, save_original_format=False)
     del reference
@@ -108,9 +111,9 @@ def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
     packed = packed_names(wrapper.model)
     assert {name for name in packed if ".experts." in name} == expected_experts
     if family == "inkling":
-        expected_attention = {f"model.layers.{layer}.self_attn.{projection}_proj"
-                              for layer in range(2) for projection in ("q", "k", "v", "r", "o")}
-        expected_dense = {f"model.layers.0.mlp.{projection}_proj" for projection in ("gate", "up", "down")}
+        expected_attention = {f"model.layers.{layer}.self_attn.{projection}"
+                              for layer in range(2) for projection in ("q", "k", "v", "r_proj", "out")}
+        expected_dense = {f"model.layers.0.mlp.{projection}" for projection in ("gate", "up", "down")}
         assert packed == expected_attention | expected_dense | expected_experts
     assert len(packed) == packed_count
     with torch.inference_mode():
@@ -132,8 +135,11 @@ def test_default_standalone_meta_schema(family, tmp_path):
     with torch.device("meta"):
         reference = AutoModelForCausalLM.from_config(cfg)
         local = loader.from_config(loader.load_config(tmp_path))
-    assert {k: v.shape for k, v in reference.state_dict().items()} == {
-        k: v.shape for k, v in local.state_dict().items()
+    released = reference.state_dict()
+    mapped = released_key_map(reference, local.state_dict())
+    assert set(mapped) == set(released)
+    assert {mapped[key]: tuple(released[key].shape) for key in mapped} == {
+        key: tuple(value.shape) for key, value in local.state_dict().items()
     }
 
 

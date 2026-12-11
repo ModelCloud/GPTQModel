@@ -114,27 +114,40 @@ def test_interns1_packed_prepared_media(tmp_path, moe, fmt, calibrated):
     tensors = dict(checkpoint_tensors(packed))
     projections = {
         key.removesuffix(".weight") + ".qweight" for key, value in state.items()
-        if key.startswith("model.language_model.layers.") and value.ndim == 2 and not key.endswith(".mlp.gate.weight")
+        if key.startswith("model.language_model.layers.") and value.ndim == 2 and not key.endswith(".mlp.router.weight")
     }
     assert {key for key in tensors if key.endswith(".qweight")} == projections
-    assert all(torch.equal(tensors[key], value) for key, value in state.items()
+
+    def released_vision_key(key):
+        # The port keeps the canonical vision MLP names while the released
+        # checkpoint (and the CLIP runtime) spell them fc1/fc2.
+        return key.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+
+    def canonical_vision_key(key):
+        return key.replace(".mlp.fc1.", ".mlp.up.").replace(".mlp.fc2.", ".mlp.down.")
+
+    assert all(torch.equal(tensors[released_vision_key(key)], value) for key, value in state.items()
                if key.startswith(("model.vision_tower.", "model.multi_modal_projector.")))
     prompts = _prompts()
     if calibrated:
         captured = []
-        projection = oracle.model.language_model.layers[0].self_attn.q_proj
+        projection = oracle.model.language_model.layers[0].self_attn.q
         with projection.register_forward_pre_hook(lambda _, args: captured.append(args[0])):
             for label in ("mixed", "image", "reordered"):
                 oracle(**prompts[label])
             for label in ("mixed", "image", "reordered"):
                 oracle(prompts[label]["input_ids"])
-        group = tensors["model.language_model.layers.0.self_attn.q_proj.g_idx"]
+        group = tensors["model.language_model.layers.0.self_attn.q.g_idx"]
         for inputs, should_match in ((captured[:3], True), (captured[3:], False)):
             order = torch.cat(inputs, dim=1).square().sum((0, 1)).argsort(descending=True, stable=True)
             expected_group = torch.empty_like(group)
             expected_group[order] = torch.arange(order.numel(), dtype=group.dtype) // 16
             assert torch.equal(group, expected_group) == should_match
-    oracle.load_state_dict(unpack_weights(tensors, fmt, 16, torch.float32), strict=True)
+    unpacked = {
+        canonical_vision_key(key): value
+        for key, value in unpack_weights(tensors, fmt, 16, torch.float32).items()
+    }
+    oracle.load_state_dict(unpacked, strict=True)
     expected, _ = _trace(oracle, prompts)
     expected["projected"] = oracle.get_image_features(prompts["mixed"]["pixel_values"])
     with SafeTensors.load(output) as trace:
@@ -147,8 +160,8 @@ def test_interns1_packed_prepared_media(tmp_path, moe, fmt, calibrated):
 
 
 @pytest.mark.parametrize(("moe", "count", "packed_projections", "digest"), [
-    (False, 841, 252, "cad13302a4bc5e476b7f842a2d1187968452ae483988a792e5b5bc6805a81826"),
-    (True, 37630, 36472, "a4898dd37760acd1a4e29eddce788d54047cc77b21c19a30e94465560565c6b9"),
+    (False, 841, 252, "45307279af3f8d2d85381af24c7692e2002104348303539ab17b9eb0e4b0feac"),
+    (True, 37630, 36472, "4a7f7ed7911f5fd3f0cf1f29c6b62d99c44cd909b0bdbdfd5aafde35a6f1a04f"),
 ])
 def test_interns1_released_headers(moe, count, packed_projections, digest):
     from gptqmodel_torch.checkpoint import _source_shapes

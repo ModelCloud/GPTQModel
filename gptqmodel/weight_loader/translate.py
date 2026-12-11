@@ -1102,15 +1102,15 @@ class CheckpointTranslator:
             split_index = None
             split_dim = None
 
-            if proj_name in {"gate_proj", "up_proj"}:
-                split_index = 0 if proj_name == "gate_proj" else 1
+            if proj_name in {"gate_proj", "up_proj", "gate", "up"}:
+                split_index = 0 if proj_name in {"gate_proj", "gate"} else 1
                 if tensor_name == "weight":
                     fused_leaf = "gate_up_proj"
                     split_dim = 1
                 elif tensor_name == "bias":
                     fused_leaf = "gate_up_proj_bias"
                     split_dim = 0
-            elif proj_name == "down_proj":
+            elif proj_name in {"down_proj", "down"}:
                 if tensor_name == "weight":
                     fused_leaf = "down_proj"
                 elif tensor_name == "bias":
@@ -1121,8 +1121,9 @@ class CheckpointTranslator:
 
             fused_parts = parts[: expert_pos + 1] + [fused_leaf]
             candidates = [(".".join(fused_parts), expert_index, split_index, split_dim)]
-            if proj_name in {"gate_proj", "up_proj"}:
-                separate_leaf = proj_name if tensor_name == "weight" else f"{proj_name}_bias"
+            if proj_name in {"gate_proj", "up_proj", "gate", "up"}:
+                separate_proj = {"gate": "gate_proj", "up": "up_proj"}.get(proj_name, proj_name)
+                separate_leaf = separate_proj if tensor_name == "weight" else f"{separate_proj}_bias"
                 separate_parts = parts[: expert_pos + 1] + [separate_leaf]
                 candidates.append((".".join(separate_parts), expert_index, None, None))
             return candidates
@@ -1132,12 +1133,12 @@ class CheckpointTranslator:
 
         proj_name = parts[-2]
         tensor_name = parts[-1]
-        if proj_name not in {"gate_proj", "up_proj"} or tensor_name not in {"weight", "bias"}:
+        if proj_name not in {"gate_proj", "up_proj", "gate", "up"} or tensor_name not in {"weight", "bias"}:
             return []
 
         fused_parts = list(parts)
         fused_parts[-2] = "gate_up_proj"
-        split_index = 0 if proj_name == "gate_proj" else 1
+        split_index = 0 if proj_name in {"gate_proj", "gate"} else 1
         return [(".".join(fused_parts), None, split_index, 0)]
 
     def _checkpoint_tensor_candidates(self, module_path: str, rel_name: str) -> list[str]:
