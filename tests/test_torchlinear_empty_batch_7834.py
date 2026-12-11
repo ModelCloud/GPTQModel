@@ -36,3 +36,21 @@ def test_empty_batch_skips_dense_decode(shape):
     assert decode.call_count == 0
     assert out.shape == (*shape[:-1], 2048)
     assert out.dtype == torch.float32
+
+
+def test_zero_width_input_raises_like_torch_linear():
+    """#7902: ``[N, 0]`` is a shape error, not an empty batch."""
+    layer = TorchLinear(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        sym=True,
+        in_features=32,
+        out_features=32,
+        bias=False,
+        compile=False,
+    )
+    layer.post_init()
+
+    with pytest.raises(RuntimeError):
+        layer(torch.empty(2, 0))

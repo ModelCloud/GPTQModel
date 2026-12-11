@@ -759,7 +759,10 @@ class TorchLinear(PackableQuantLinear):
         # An empty batch has no values to compute, so decoding the dense weight
         # only materializes memory proportional to in_features * out_features
         # (#7834). Preserve the input's batch dimensions and dtype.
-        if x.numel() == 0:
+        # Only an empty batch with the declared input width may skip decoding.
+        # A zero-width input (e.g. ``[N, 0]``) is a shape error, just as it is
+        # for ``nn.Linear``, so let it fall through to the matmul (#7902).
+        if x.numel() == 0 and x.shape[-1] == self.in_features:
             out = empty_linear_output(x, self.out_features)
             if self.adapter:
                 # The adapter's operands are trainable even when the batch is
