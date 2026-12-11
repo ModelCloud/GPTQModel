@@ -558,13 +558,13 @@ def _bailing_attention_inputs(layout):
         # Ling 2.5 alternates lightning attention (layer 0, fused qkv + sigmoid
         # gate) with MLA (layer 1, low-rank q/kv inputs).
         return [
-            ["attention.fused_qkv", "attention.g_proj"],
-            ["attention.q_a_proj", "attention.kv_a_proj_with_mqa"],
+            ["self_attn.g_proj", "self_attn.fused_qkv"],
+            ["self_attn.kv_a_proj_with_mqa", "self_attn.q_a_proj"],
         ]
     if layout == "mla":
-        return [["attention.q_a_proj", "attention.kv_a_proj_with_mqa"]] * 2
+        return [["self_attn.kv_a_proj_with_mqa", "self_attn.q_a_proj"]] * 2
     # `dense` and `legacy_gqa` both use `DenseAttention`.
-    return [["attention.fused_qkv"]] * 2
+    return [["self_attn.fused_qkv"]] * 2
 
 
 @pytest.mark.parametrize("layout", ["dense", "mla", "hybrid", "legacy_gqa"])
