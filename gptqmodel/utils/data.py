@@ -190,7 +190,9 @@ def collate_data(
 
         # sanity check shapes per row
         assert len(ids_list) == len(msk_list), "input_ids and attention_mask row counts must match"
-        if has_labels and len(lbl_list or ()) != len(ids_list):
+        # A tensor-backed label column has no usable truth value, so test for
+        # absence explicitly (#7888).
+        if has_labels and (lbl_list is None or len(lbl_list) != len(ids_list)):
             raise ValueError("input_ids and labels row counts must match")
 
         for r in range(len(ids_list)):
@@ -256,15 +258,19 @@ def collate_data(
     if has_labels:
         # Labels carry their own length: an unmerged prompt's label is shorter
         # than the row, so pad to the label maximum, not the row maximum (#7808).
+        # Pad on the same side as the inputs so a causal target stays aligned
+        # with its prediction position (#7887), on the label's own device so an
+        # accelerator batch does not round-trip through the host (#7889).
         max_label_len = max(t.numel() for t in rows_labels) if rows_labels else 0
-        padded_labels = [
-            torch.cat(
-                [t, torch.full((max_label_len - t.numel(),), -100, dtype=t.dtype)]
-            )
-            if t.numel() < max_label_len
-            else t
-            for t in rows_labels
-        ]
+
+        def pad_label(label: torch.Tensor) -> torch.Tensor:
+            pad_len = max_label_len - label.numel()
+            if pad_len <= 0:
+                return label
+            fill = torch.full((pad_len,), -100, dtype=label.dtype, device=label.device)
+            return torch.cat((fill, label) if padding_side == "left" else (label, fill), dim=0)
+
+        padded_labels = [pad_label(t) for t in rows_labels]
         result["labels"] = (
             torch.stack(padded_labels, dim=0) if padded_labels else torch.empty((0, 0), dtype=torch.long)
         )
