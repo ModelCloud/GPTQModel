@@ -80,7 +80,7 @@ def test_gptj_token_types_and_float_logits(packed_gptj):
     model = load_checkpoint(packed_gptj, device="cpu", dtype=torch.float16)
     ids = torch.tensor([[1, 4, 6]])
     types = torch.tensor([[1, 1, 0]])
-    embeddings = model.transformer.wte(ids) + model.transformer.wte(types)
+    embeddings = model.transformer.token_embedding(ids) + model.transformer.token_embedding(types)
     actual = model(input_ids=ids, token_type_ids=types).logits
     assert actual.dtype == torch.float32
     torch.testing.assert_close(actual, model(inputs_embeds=embeddings).logits, atol=0, rtol=0)

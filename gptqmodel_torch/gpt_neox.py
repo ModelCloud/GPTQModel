@@ -21,9 +21,9 @@ class _Attention(nn.Module):
         width = config["hidden_size"]
         self.head_width = width // config["attention_heads"]
         self.index = index
-        self.dense_bias = None
+        self.out_bias = None
         if config["model_type"] == "gpt_neox_japanese" and index == config["layers_hidden"] - 1:
-            self.dense_bias = nn.Parameter(torch.zeros(width))
+            self.out_bias = nn.Parameter(torch.zeros(width))
         bias = config["attention_bias"]
         self.fused_qkv = packed_linear(config, width, 3 * width, group, bias)
         self.out = packed_linear(config, width, width, group, bias)
@@ -48,7 +48,7 @@ class _Attention(nn.Module):
             is_causal=mask is None and length > 1,
         )
         output = self.out(attended.transpose(1, 2).reshape(batch, length, width))
-        return output + self.dense_bias if self.dense_bias is not None else output
+        return output + self.out_bias if self.out_bias is not None else output
 
 
 class _MLP(TwoProjectionMLP):
@@ -64,7 +64,6 @@ class _MLP(TwoProjectionMLP):
 
 
 class _Layer(nn.Module):
-    attention_name = "attention"
     attention_class = _Attention
 
     def __init__(self, config, index, group):
@@ -74,11 +73,11 @@ class _Layer(nn.Module):
         eps = config["layer_norm_eps"]
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
         self.post_attention_layernorm = nn.LayerNorm(width, eps=eps)
-        self.add_module(self.attention_name, self.attention_class(config, index, group))
+        self.self_attn = self.attention_class(config, index, group)
         self.mlp = _MLP(config, group)
 
     def forward(self, hidden, rotations, mask, cache):
-        attention = getattr(self, self.attention_name)(self.input_layernorm(hidden), rotations, mask, cache)
+        attention = self.self_attn(self.input_layernorm(hidden), rotations, mask, cache)
         if self.parallel:
             return self.mlp(self.post_attention_layernorm(hidden)) + attention + hidden
         hidden = hidden + attention

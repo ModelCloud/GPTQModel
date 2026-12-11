@@ -24,7 +24,7 @@ class JetMoeQModel(BaseQModel):
     module_tree = [
         "model", "layers", "#", {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attention": {"kv_proj": ("kv_proj:0",), "experts:!": _expert_pair()},
+            "self_attn": {"kv_proj": ("kv_proj:0",), "experts:!": _expert_pair()},
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:!": _expert_pair(),
         },

@@ -13,7 +13,7 @@ class ModernBertDecoderQModel(BaseQModel):
     pre_lm_head_norm_module = "lm_head.norm"
     module_tree = ["model", "layers", "#", {
         "attn_norm": ("attn_norm:!:nosrc",),
-        "attn": ("q:0", "k:0", "v:0", "out:1"),
+        "self_attn": ("q:0", "k:0", "v:0", "out:1"),
         "mlp_norm": ("mlp_norm:!:norm",),
         "mlp": ("fused_gate_up:0", "down:1"),
     }]
@@ -21,10 +21,10 @@ class ModernBertDecoderQModel(BaseQModel):
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
         """Emit the published ``Wi``/``Wo`` leaves for ModernBERT checkpoints."""
-        if ".attn.out." in name:
-            return name.replace(".attn.out.", ".attn.Wo.")
-        if ".mlp.gate_up." in name:
-            return name.replace(".mlp.gate_up.", ".mlp.Wi.")
+        if ".self_attn.out." in name:
+            return name.replace(".self_attn.out.", ".self_attn.Wo.")
+        if ".mlp.fused_gate_up." in name:
+            return name.replace(".mlp.fused_gate_up.", ".mlp.Wi.")
         if ".mlp.down." in name:
             return name.replace(".mlp.down.", ".mlp.Wo.")
         return name

@@ -43,13 +43,14 @@ class GPTNeoXJapaneseConfig(GPTNeoXConfig):
 class JapaneseAttention(GPTNeoXAttention):
     def __init__(self, config, index):
         super().__init__(config, index)
+        self.out_bias = None
         if index == config.layers_hidden - 1:
-            self.dense_bias = nn.Parameter(torch.zeros(config.hidden_size))
+            self.out_bias = nn.Parameter(torch.zeros(config.hidden_size))
 
     def forward(self, *args, **kwargs):
         output, weights = super().forward(*args, **kwargs)
-        if hasattr(self, "dense_bias"):
-            output = output + self.dense_bias
+        if self.out_bias is not None:
+            output = output + self.out_bias
         return output, weights
 
 
@@ -70,7 +71,7 @@ class GPTNeoXJapaneseLayer(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.attention = JapaneseAttention(config, index)
+        self.self_attn = JapaneseAttention(config, index)
         self.mlp = JapaneseMLP(config)
         self.use_parallel_residual = False
         self.post_attention_dropout = nn.Dropout(config.hidden_dropout)

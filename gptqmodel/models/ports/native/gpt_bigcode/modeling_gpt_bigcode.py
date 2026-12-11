@@ -114,7 +114,7 @@ class GPTBigCodeBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
-        self.attn = GPTBigCodeAttention(config, layer_idx=layer_idx)
+        self.self_attn = GPTBigCodeAttention(config, layer_idx=layer_idx)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         if config.add_cross_attention:
             self.crossattention = GPTBigCodeAttention(config, is_cross_attention=True, layer_idx=layer_idx)
@@ -136,7 +136,7 @@ class GPTBigCodePreTrainedModel(NativePreTrainedModel):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": GPTBigCodeBlock,
-        "attentions": OutputRecorder(GPTBigCodeAttention, index=1, layer_name=".attn"),
+        "attentions": OutputRecorder(GPTBigCodeAttention, index=1, layer_name=".self_attn"),
         "cross_attentions": OutputRecorder(GPTBigCodeAttention, index=1, layer_name=".crossattention"),
     }
 

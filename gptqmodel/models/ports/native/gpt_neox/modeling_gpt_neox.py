@@ -116,12 +116,12 @@ class GPTNeoXLayer(GradientCheckpointingLayer):
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_attention_dropout = nn.Dropout(config.hidden_dropout)
         self.post_mlp_dropout = nn.Dropout(config.hidden_dropout)
-        self.attention = GPTNeoXAttention(config, layer_idx)
+        self.self_attn = GPTNeoXAttention(config, layer_idx)
         self.mlp = GPTNeoXMLP(config)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, use_cache=False, layer_past=None,
                 position_embeddings=None, **kwargs):
-        attended, _ = self.attention(self.input_layernorm(hidden_states), attention_mask, layer_past,
+        attended, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask, layer_past,
                                       position_embeddings, **kwargs)
         attended = self.post_attention_dropout(attended)
         if self.use_parallel_residual:

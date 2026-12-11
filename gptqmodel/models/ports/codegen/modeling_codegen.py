@@ -76,7 +76,7 @@ class CodeGen2Block(NativeCodeGenBlock):
         # Inherit native parallel-residual forward and checkpointing machinery.
         GradientCheckpointingLayer.__init__(self)
         self.input_layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
-        self.attn = CodeGen2Attention(config, layer_idx)
+        self.self_attn = CodeGen2Attention(config, layer_idx)
         self.mlp = CodeGenMLP(config.n_inner if config.n_inner is not None else 4 * config.n_embd, config)
 
 

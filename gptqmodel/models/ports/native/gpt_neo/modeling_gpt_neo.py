@@ -118,12 +118,12 @@ class GPTNeoBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
-        self.attn = GPTNeoAttention(config, layer_idx)
+        self.self_attn = GPTNeoAttention(config, layer_idx)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.mlp = GPTNeoMLP(config.intermediate_size or 4 * config.hidden_size, config)
 
     def forward(self, hidden_states, layer_past=None, attention_mask=None, use_cache=False, output_attentions=False, **kwargs):
-        attended, weights = self.attn(self.input_layernorm(hidden_states), layer_past, attention_mask, use_cache, output_attentions, **kwargs)
+        attended, weights = self.self_attn(self.input_layernorm(hidden_states), layer_past, attention_mask, use_cache, output_attentions, **kwargs)
         hidden_states = hidden_states + attended
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)), weights
 

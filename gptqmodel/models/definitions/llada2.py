@@ -24,7 +24,7 @@ class LLaDA2MoeQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "attention": (
+            "self_attn": (
                 "fused_qkv:0",
                 "query_layernorm:!",
                 "key_layernorm:!",

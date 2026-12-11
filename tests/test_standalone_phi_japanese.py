@@ -91,7 +91,12 @@ def test_default_checkpoint_layout(family):
     with torch.device("meta"):
         model = decoder_class(config)(config)
         oracle = AutoModelForCausalLM.from_config(AutoConfig.for_model(family))
-    assert _source_shapes(model)[0] == {k: tuple(v.shape) for k, v in oracle.state_dict().items()}
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    expected = {
+        canonicalize_checkpoint_key(k): tuple(v.shape) for k, v in oracle.state_dict().items()
+    }
+    assert _source_shapes(model)[0] == expected
 
 
 @pytest.mark.parametrize("family", ["phi", "gpt_neox_japanese", "persimmon"])

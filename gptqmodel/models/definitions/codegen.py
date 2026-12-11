@@ -19,8 +19,8 @@ class CodeGenQModel(BaseQModel):
     def checkpoint_key_for_save(cls, name: str) -> str:
         """Emit the published ``qkv_proj``/``out_proj``/``fc_in``/``fc_out``/``wte``/``ln_f`` leaves."""
         return (
-            name.replace(".attn.qkv.", ".attn.qkv_proj.")
-            .replace(".attn.out.", ".attn.out_proj.")
+            name.replace(".self_attn.qkv.", ".self_attn.qkv_proj.")
+            .replace(".self_attn.out.", ".self_attn.out_proj.")
             .replace(".mlp.up.", ".mlp.fc_in.")
             .replace(".mlp.down.", ".mlp.fc_out.")
             .replace(".input_layernorm.", ".ln_1.")
@@ -39,7 +39,7 @@ class CodeGenQModel(BaseQModel):
             # crossing, attention QKV rearrangement, and the GELU are declared
             # non-sources below. AWQ uses plain quantization for both layouts.
             "input_layernorm": ("input_layernorm:!:nosrc",),
-            "attn": ("fused_qkv:0:nosrc", "out:1:nosrc"),
+            "self_attn": ("fused_qkv:0:nosrc", "out:1:nosrc"),
             "mlp": ("up:0:nosrc", "down:1"),
         }
     ]

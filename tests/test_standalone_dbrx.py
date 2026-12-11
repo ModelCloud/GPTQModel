@@ -41,6 +41,7 @@ def dbrx_sources(tmp_path_factory):
     split = SplitLM(SplitConfig(**settings)).eval()
     weights = {}
     for key, value in original.state_dict().items():
+        key = key.replace(".norm_attn_norm.attn.", ".norm_attn_norm.self_attn.")
         if key.endswith("fused_qkv.weight"):
             for part, tensor in zip(("q", "k", "v"), value.split([64, 32, 32])):
                 weights[key.replace("fused_qkv", part)] = tensor

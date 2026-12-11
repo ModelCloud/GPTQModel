@@ -29,9 +29,9 @@ def packed_moss(request, tmp_path_factory):
     model = MossForCausalLM(config).eval().half()
     with torch.no_grad():
         for block in model.transformer.h:
-            block.attn.causal_mask = block.attn.causal_mask.to(torch.uint8)
-            block.ln_1.weight.copy_(torch.linspace(0.7, 1.3, config.n_embd))
-            block.ln_1.bias.copy_(torch.linspace(-0.16, 0.16, config.n_embd))
+            block.self_attn.causal_mask = block.self_attn.causal_mask.to(torch.uint8)
+            block.input_layernorm.weight.copy_(torch.linspace(0.7, 1.3, config.n_embd))
+            block.input_layernorm.bias.copy_(torch.linspace(-0.16, 0.16, config.n_embd))
     model.save_pretrained(source, max_shard_size="40KB")
     _write_tokenizer(source)
     checkpoint = root / "packed"
@@ -110,4 +110,4 @@ def test_moss_moon_003_release_manifest():
     shapes.update(masks)
     assert len(projections) == 136 and len(masks) == 34 and len(shapes) == 311
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "df9d713196ad34f589b789894a2629a102de5d4ffceeb676f55286891106dc35"
+    assert digest == "b3722f49085ae3d9c0fff73ea28c90fe42fdd49cc759b10b7e572770d2954af0"

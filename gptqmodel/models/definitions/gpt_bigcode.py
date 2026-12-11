@@ -21,7 +21,7 @@ class GptBigCodeQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "attn": ("fused_qkv:0", "out:1"),
+            "self_attn": ("fused_qkv:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # GELU between the two projections is not positively homogeneous.
             "mlp": ("up:0:nosrc", "down:1"),

@@ -36,7 +36,7 @@ def jetmoe_source(tmp_path_factory):
     with torch.no_grad():
         for layer in model.model.layers:
             layer.mlp.bias.copy_(torch.linspace(-0.05, 0.02, native.hidden_size))
-            layer.self_attention.experts.bias.copy_(torch.linspace(0.03, -0.01, native.hidden_size))
+            layer.self_attn.experts.bias.copy_(torch.linspace(0.03, -0.01, native.hidden_size))
     model.save_pretrained(source, max_shard_size="32KB")
     (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
     save_tokenizer(source)
@@ -65,7 +65,7 @@ def test_jetmoe_packed_prefill_cache_and_dispatch(packed_jetmoe, tmp_path, devic
     for key, value in output.cache.layers.values():
         assert key.shape == value.shape == (1, 2, 4, 16)
     for layer in model.model.layers:
-        for router in (layer.self_attention.experts.router, layer.mlp.router):
+        for router in (layer.self_attn.experts.router, layer.mlp.router):
             router.layer.weight.zero_()
             ids, scores = router(torch.ones(2, 64, device=device, dtype=torch.float16))
             assert ids.tolist() == [[0, 1], [0, 1]]
@@ -111,7 +111,7 @@ def test_jetmoe_calibrates_routed_attention_and_mlp_rows(jetmoe_source, tmp_path
             for field, tensor in module.state_dict().items():
                 assert torch.equal(tensor, fallback[f"{name}.{field}"]), (name, field)
     assert observed == {
-        "kv_proj", "self_attention.experts.input_linear", "self_attention.experts.output_linear",
+        "kv_proj", "self_attn.experts.input_linear", "self_attn.experts.output_linear",
         "mlp.input_linear", "mlp.output_linear",
     }
 
@@ -140,7 +140,7 @@ def test_released_jetmoe_graph(chat):
     released = {}
     for key, shape in shapes.items():
         if key == "lm_head.weight":
-            assert shape == shapes["model.embed_tokens.weight"]
+            assert shape == shapes["model.token_embedding.weight"]
             continue
         if key.endswith(".linear.weight"):
             bank, expert = key.removesuffix(".linear.weight").rsplit(".", 1)
@@ -150,7 +150,7 @@ def test_released_jetmoe_graph(chat):
             released[key] = shape
     assert len(released) == 266
     digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "92311ea42cc133c640009adf207aa954f1bb6b6c100536bcf52fca9320e5dee0"
+    assert digest == "bb3656faba721d39b1e98fcd13f74c2423b686705916c12a2df76d881a05e4c5"
 
 
 @pytest.mark.parametrize("device", [

@@ -113,14 +113,15 @@ def test_classic_release_default_schema(family):
     shapes, projections = _source_shapes(model)
     expected = {k: tuple(v.shape) for k, v in oracle.state_dict().items()}
     from gptqmodel_torch.attention_keys import canonicalize_attention_key
-    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_container_key
 
     expected = {
-        canonicalize_checkpoint_leaf(canonicalize_attention_key(k)): v for k, v in expected.items()
+        canonicalize_checkpoint_leaf(canonicalize_attention_key(canonicalize_container_key(k))): v
+        for k, v in expected.items()
     }
     if family == "openai-gpt":
         for key in projections:
-            canonical = canonicalize_checkpoint_leaf(canonicalize_attention_key(key))
+            canonical = canonicalize_checkpoint_leaf(canonicalize_attention_key(canonicalize_container_key(key)))
             expected[canonical] = expected[canonical][::-1]
     assert shapes == expected
 

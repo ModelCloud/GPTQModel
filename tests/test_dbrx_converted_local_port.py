@@ -158,7 +158,7 @@ def reference_logits(model, ids, mask=None, positions=None):
         def weight(name):
             return state[root + name + ".weight"]
         norm = F.layer_norm(hidden, (config.d_model,), weight("norm_attn_norm.norm_1"), eps=1e-5)
-        projections = [F.linear(norm, weight("norm_attn_norm.attn." + name)) for name in ("q", "k", "v")]
+        projections = [F.linear(norm, weight("norm_attn_norm.self_attn." + name)) for name in ("q", "k", "v")]
         if config.attn_config.clip_qkv is not None:
             projections = [value.clamp(-config.attn_config.clip_qkv, config.attn_config.clip_qkv) for value in projections]
         q, k, v = [value.reshape(batch, length, -1, head_dim).transpose(1, 2) for value in projections]
@@ -176,7 +176,7 @@ def reference_logits(model, ids, mask=None, positions=None):
             invalid = invalid | ~mask[:, None, None].bool()
         scores = scores.masked_fill(invalid, torch.finfo(scores.dtype).min)
         attention = torch.einsum("bhqk,bhkd->bhqd", scores.float().softmax(-1).to(v.dtype), v)
-        hidden = hidden + F.linear(attention.transpose(1, 2).reshape(batch, length, -1), weight("norm_attn_norm.attn.out"))
+        hidden = hidden + F.linear(attention.transpose(1, 2).reshape(batch, length, -1), weight("norm_attn_norm.self_attn.out"))
         norm = F.layer_norm(hidden, (config.d_model,), weight("norm_attn_norm.norm_2"), eps=1e-5)
         probabilities = F.linear(norm.reshape(-1, config.d_model), weight("ffn.router.layer")).float().softmax(-1)
         top_weights, top_experts = probabilities.topk(config.ffn_config.moe_top_k, -1)
@@ -228,7 +228,7 @@ def test_real_forward_matches_independent_converted_equations(kv_heads, ffn):
             torch.testing.assert_close(weights.sum(-1), torch.ones(weights.shape[0]))
         # Clipping and causal masking are exercised, not just configured.
         norm = model.transformer.blocks[0].norm_attn_norm.norm_1(model.transformer.token_embedding(ids))
-        assert model.transformer.blocks[0].norm_attn_norm.attn.q(norm).abs().max() > 0.15
+        assert model.transformer.blocks[0].norm_attn_norm.self_attn.q(norm).abs().max() > 0.15
         torch.testing.assert_close(actual.attentions[0][..., -2, -1], torch.zeros(2, 4))
         altered = ids.clone()
         altered[:, -1] = 17

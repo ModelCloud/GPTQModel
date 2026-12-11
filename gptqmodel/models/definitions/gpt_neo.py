@@ -25,7 +25,7 @@ class GptNeoQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "attn": {
+            "self_attn": {
                 "attention": ("q:0", "k:0", "v:0", "out:1")
             },
             "post_attention_layernorm": ("post_attention_layernorm:!",),
@@ -34,4 +34,4 @@ class GptNeoQModel(BaseQModel):
         }
     ]
     # `out_proj` carries no o role.
-    awq_folds = (AWQFoldDeclaration("attn.attention.v", "attn.attention.out"),)
+    awq_folds = (AWQFoldDeclaration("self_attn.attention.v", "self_attn.attention.out"),)

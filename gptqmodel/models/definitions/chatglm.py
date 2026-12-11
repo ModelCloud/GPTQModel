@@ -26,7 +26,7 @@ class ChatGLMQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attention": ("fused_qkv:0", "out:1"),
+            "self_attn": ("fused_qkv:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": ("up:0", "down:1"),
         },
@@ -42,7 +42,7 @@ class ChatGLMQModel(BaseQModel):
             # residual stream, so a scale folded into either gain leaks past
             # its consumers into the block output. Keep only linear sources.
             return [node for node in nodes if all(node.get("prev_op") is not norm for norm in norms)]
-        attention = getattr(module, "self_attention", None)
+        attention = module.self_attn
         for node in nodes:
             if node.get("prev_op") is norms[0] and node.get("module2inspect") is attention:
                 # The packed attention block cannot be replayed on token-row

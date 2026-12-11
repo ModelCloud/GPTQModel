@@ -145,13 +145,13 @@ class JetMoeAttention(nn.Module):
 class JetMoeDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, idx):
         super().__init__()
-        self.self_attention = JetMoeAttention(config, idx)
+        self.self_attn = JetMoeAttention(config, idx)
         self.mlp = JetMoeMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, **kwargs):
-        result, _ = self.self_attention(self.input_layernorm(hidden_states), **kwargs)
+        result, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         x = hidden_states + result
         return x + self.mlp(self.post_attention_layernorm(x))
 

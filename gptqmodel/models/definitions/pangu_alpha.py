@@ -31,7 +31,7 @@ class PanguAlphaQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "attn": ("attn:!", "q:0", "k:0", "v:0", "c_proj:1"),
+            "self_attn": ("attn:!", "q:0", "k:0", "v:0", "c_proj:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # `GPTPanguMLP.forward` is `c_proj(act(c_fc(x)))` with GELU, which is
             # not positively homogeneous. Using `c_fc` as a fold *source*
@@ -96,7 +96,7 @@ class PanguAlphaQModel(BaseQModel):
         if not blocks:
             return x, module_kwargs
         top_block = blocks[-1]
-        if module is not top_block and module is not getattr(top_block, "attn", None):
+        if module is not top_block and module is not top_block.self_attn:
             return x, module_kwargs
 
         position_ids = module_kwargs.get("position_ids")

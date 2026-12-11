@@ -131,13 +131,13 @@ class MossBlock(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
-        self.attn = MossAttention(config, layer_idx)
+        self.self_attn = MossAttention(config, layer_idx)
         self.mlp = MossMLP(config)
 
     def forward(self, hidden_states, layer_past=None, attention_mask=None,
                 position_ids=None, head_mask=None, use_cache=False, output_attentions=False):
         normalized = self.input_layernorm(hidden_states)
-        attended, weights = self.attn(normalized, layer_past=layer_past, attention_mask=attention_mask,
+        attended, weights = self.self_attn(normalized, layer_past=layer_past, attention_mask=attention_mask,
                                       position_ids=position_ids, head_mask=head_mask,
                                       use_cache=use_cache, output_attentions=output_attentions)
         return attended + self.mlp(normalized) + hidden_states, weights

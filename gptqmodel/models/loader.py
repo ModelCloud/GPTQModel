@@ -248,7 +248,11 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
     """
 
     from gptqmodel_torch.attention_keys import canonicalize_attention_key
-    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_moe_router
+    from gptqmodel_torch.checkpoint_keys import (
+        canonicalize_checkpoint_leaf,
+        canonicalize_container_key,
+        canonicalize_moe_router,
+    )
 
     explicit = getattr(
         cls,
@@ -276,7 +280,15 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
         return CheckpointTranslator.convert_hf_checkpoint_key(name, mapping, to_runtime=to_runtime)
 
     def canonical(name: str) -> str:
-        return canonicalize_moe_router(canonicalize_checkpoint_leaf(canonicalize_attention_key(name)))
+        def has_module(path: str) -> bool:
+            prefix = path + "."
+            return any(runtime.startswith(prefix) for runtime in runtime_names)
+
+        return canonicalize_moe_router(
+            canonicalize_checkpoint_leaf(
+                canonicalize_attention_key(canonicalize_container_key(name, exists=has_module))
+            )
+        )
 
     def convert(name: str) -> str:
         renamed = rename_once(name)

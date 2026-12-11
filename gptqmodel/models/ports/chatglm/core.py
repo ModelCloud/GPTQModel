@@ -386,7 +386,7 @@ class GLMBlock(GradientCheckpointingLayer):
                                              dtype=config.dtype)
 
         # Self attention.
-        self.self_attention = self.attention_class(config, layer_number, device=device)
+        self.self_attn = self.attention_class(config, layer_number, device=device)
         self.hidden_dropout = config.hidden_dropout
 
         # Layernorm on the attention output
@@ -407,7 +407,7 @@ class GLMBlock(GradientCheckpointingLayer):
         # their actual parameter dtype, including after model.half()/bfloat16().
         layernorm_output = self.input_layernorm(hidden_states.to(self.input_layernorm.weight.dtype))
         # Self attention.
-        attention_output = self.self_attention(
+        attention_output = self.self_attn(
             layernorm_output,
             attention_mask,
             rotary_pos_emb,

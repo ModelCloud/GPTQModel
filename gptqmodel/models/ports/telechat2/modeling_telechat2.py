@@ -112,7 +112,7 @@ class TelechatBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = MixedFusedRMSNorm(config.hidden_size, config.layer_norm_epsilon)
-        self.self_attention = TelechatAttention(config, layer_idx)
+        self.self_attn = TelechatAttention(config, layer_idx)
         self.post_attention_layernorm = MixedFusedRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = TelechatMLP(config)
         self.apply_residual_connection_post_layernorm = config.apply_residual_connection_post_layernorm
@@ -120,7 +120,7 @@ class TelechatBlock(GradientCheckpointingLayer):
     def forward(self, hidden_states, attention_mask, past_key_values=None, **kwargs):
         normalized = self.input_layernorm(hidden_states)
         residual = normalized if self.apply_residual_connection_post_layernorm else hidden_states
-        hidden_states, _ = self.self_attention(normalized, residual, attention_mask, past_key_values, **kwargs)
+        hidden_states, _ = self.self_attn(normalized, residual, attention_mask, past_key_values, **kwargs)
         normalized = self.post_attention_layernorm(hidden_states)
         residual = normalized if self.apply_residual_connection_post_layernorm else hidden_states
         return self.mlp(normalized, residual)

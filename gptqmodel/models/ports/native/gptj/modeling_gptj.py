@@ -106,7 +106,7 @@ class GPTJBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
-        self.attn = GPTJAttention(config, layer_idx)
+        self.self_attn = GPTJAttention(config, layer_idx)
         self.mlp = GPTJMLP(config.n_inner or 4 * config.n_embd, config)
 
     def forward(
@@ -120,7 +120,7 @@ class GPTJBlock(GradientCheckpointingLayer):
         **kwargs,
     ):
         normalized = self.input_layernorm(hidden_states)
-        attended, _ = self.attn(normalized, position_embeddings, attention_mask, cache=cache, **kwargs)
+        attended, _ = self.self_attn(normalized, position_embeddings, attention_mask, cache=cache, **kwargs)
         return attended + self.mlp(normalized) + hidden_states
 
 
