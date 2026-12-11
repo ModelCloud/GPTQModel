@@ -148,7 +148,7 @@ def test_omni_checkpoint_inventory():
     assert len(export) == 665 and len(quantized) == 142
     assert all(name.startswith("model.language_model.layers.") for name in quantized)
     digest = hashlib.sha256(json.dumps(export, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "f228494247acc3ca3454009d999608b11ed782caad83bf08a5c8b3fe20059e1d"
+    assert digest == "f5a9ed3546b0a226305b5ba99b3779ca7a00dc3429246187a29fa7cec3a823a7"
 
 
 def test_omni_log_mel_batch_and_chunked_equivalence():

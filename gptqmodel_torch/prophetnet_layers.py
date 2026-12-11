@@ -128,8 +128,8 @@ class ProphetNetLayer(nn.Module):
         if config.add_cross_attention:
             self.cross_attn = _Attention(config, idx)
             self.cross_attn_layer_norm = nn.LayerNorm(config.hidden_size)
-        self.feed_forward = _FeedForward(config, linear)
-        self.feed_forward_layer_norm = nn.LayerNorm(config.hidden_size)
+        self.mlp = _FeedForward(config, linear)
+        self.mlp_layer_norm = nn.LayerNorm(config.hidden_size)
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(
@@ -151,7 +151,7 @@ class ProphetNetLayer(nn.Module):
         if encoder_hidden_states is not None:
             delta, cross_weights = self.cross_attn(hidden, encoder_hidden_states, encoder_attention_mask, cache)
             hidden = self.cross_attn_layer_norm(hidden + self.dropout(delta))
-        hidden = self.feed_forward_layer_norm(hidden + self.dropout(self.feed_forward(hidden)))
+        hidden = self.mlp_layer_norm(hidden + self.dropout(self.mlp(hidden)))
         return (hidden, weights, future_weights, cross_weights) if output_attentions else hidden
 
 

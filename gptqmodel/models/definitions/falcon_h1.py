@@ -32,7 +32,7 @@ class FalconH1QModel(BaseQModel):
             # The SSM between in_proj and out_proj is not homogeneous.
             "mamba": ("in_proj:0:in=x:nosrc", "out_proj:1", "conv1d:!"),
             "pre_ff_layernorm": ("pre_ff_layernorm:!",),
-            "feed_forward": ("gate:0", "up:0", "down:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]
 

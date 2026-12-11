@@ -26,7 +26,7 @@ class SequentialHybridLayer(torch.nn.Module):
             x = x + self.self_attn(h, rotations, mask, cache)
         else:
             x = x + self.mamba(h, recurrent_mask, cache)
-        return x + self.feed_forward(self.pre_ff_layernorm(x))
+        return x + self.mlp(self.pre_ff_layernorm(x))
 
 
 class HybridDecoder(_StandaloneDecoder):

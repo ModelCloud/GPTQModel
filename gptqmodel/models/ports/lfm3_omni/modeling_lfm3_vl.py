@@ -296,7 +296,7 @@ class Lfm3VlVisionLayer(GradientCheckpointingLayer):
             self.self_attn = Lfm3VlVisionAttention(config)
         else:
             self.conv = Lfm3VlVisionConv2d(config)
-        self.feed_forward = Lfm3VlMLP(config)
+        self.mlp = Lfm3VlMLP(config)
         self.operator_norm = Lfm3VlRMSNorm(config.hidden_size, eps=config.norm_eps)
         self.ffn_norm = Lfm3VlRMSNorm(config.hidden_size, eps=config.norm_eps)
 
@@ -319,7 +319,7 @@ class Lfm3VlVisionLayer(GradientCheckpointingLayer):
         else:
             operator_output = self.conv(self.operator_norm(hidden_states), frame_shapes)
         hidden_states = hidden_states + operator_output
-        hidden_states = hidden_states + self.feed_forward(self.ffn_norm(hidden_states))
+        hidden_states = hidden_states + self.mlp(self.ffn_norm(hidden_states))
         return hidden_states
 
 

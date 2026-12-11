@@ -12,11 +12,11 @@ class CpmAntQModel(BaseQModel):
     )
     pre_lm_head_norm_module = "cpmant.encoder.output_layernorm"
     module_tree = ["cpmant", "encoder", "layers", "#", {
-        "self_att": {
+        "self_attn": {
             "layernorm_before_attention": ("layernorm_before_attention:!:norm",),
             "self_attention": ("project_q:0", "project_k:0", "project_v:0", "attention_out:1"),
         },
-        "ffn": {
+        "mlp": {
             "layernorm_before_ffn": ("layernorm_before_ffn:!:norm",),
             "ffn": {"w_in": ("w_0:0", "w_1:0"), "w_out": ("w_out:1",)},
         },

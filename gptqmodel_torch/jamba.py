@@ -39,9 +39,9 @@ class _Layer(SequentialHybridLayer):
         else:
             self.mamba = _JambaMixer(config["mamba_settings"], index, group)
         if config["local_experts"] > 1 and index % config["expert_layer_period"] == config["expert_layer_offset"]:
-            self.feed_forward = _Experts(config, group, renormalize=False, stable_routing=False)
+            self.mlp = _Experts(config, group, renormalize=False, stable_routing=False)
         else:
-            self.feed_forward = _MLP(config, group)
+            self.mlp = _MLP(config, group)
 
 
 class StandaloneJamba(HybridDecoder):
@@ -61,5 +61,5 @@ class StandaloneJamba(HybridDecoder):
             self.config["hidden_size"],
             self.config["intermediate_size"],
             "Jamba",
-            module="feed_forward",
+            module="mlp",
         )

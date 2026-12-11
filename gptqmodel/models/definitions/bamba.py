@@ -16,7 +16,7 @@ class BambaQModel(BaseQModel):
         "self_attn": ("q:0", "k:0", "v:0", "out:1"),
         "mamba:!": ("in_proj:0:nosrc", "out_proj:1:nosrc", "conv1d:!", "norm:!"),
         "pre_ff_layernorm": ("pre_ff_layernorm:!",),
-        "feed_forward": ("gate:0", "up:0", "down:1"),
+        "mlp": ("gate:0", "up:0", "down:1"),
     }]
 
     def awq_fold_declarations(self, layer):

@@ -63,7 +63,7 @@ class BambaConfig(GroupedConfigMixin, LlamaConfig):
 class BambaBlock(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.feed_forward = LlamaMLP(config)
+        self.mlp = LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.pre_ff_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.full_attention = config.layer_types[index] == "full_attention"
@@ -82,7 +82,7 @@ class BambaBlock(GradientCheckpointingLayer):
         else:
             delta = self.mamba(x, attention_mask=attention_mask, cache=cache)
         x = hidden_states + delta
-        return x + self.feed_forward(self.pre_ff_layernorm(x))
+        return x + self.mlp(self.pre_ff_layernorm(x))
 
 
 class BambaModel(GraniteMoeHybridPreTrainedModel):

@@ -86,8 +86,8 @@ def test_lfm2_vl_packed_media(tmp_path, device):
 @pytest.mark.parametrize(
     "width,ffn,vision,vision_ffn,heads,depth,count,digest",
     [
-        (1024, 6656, 768, 3072, 12, 12, 351, "a35f054d1b1a407481c6b53477e479130a66f0df35e6e11c1f168b0dc65007b6"),
-        (2048, 12288, 1152, 4304, 16, 26, 575, "1c869028c8b9ad13814cc145d969536db0da67d16457b000eb61de72ad20334e"),
+        (1024, 6656, 768, 3072, 12, 12, 351, "e3b2e191db3bda2b6892c338023b68fdde657fcbc6741f75c485a4c36138de21"),
+        (2048, 12288, 1152, 4304, 16, 26, 575, "6f30b6b8d0c3e14e56535aabf978518589d34aae9c972f86ba12d48597de3a1b"),
     ],
     ids=["450M", "1.6B"],
 )

@@ -123,7 +123,7 @@ def test_awq_quantize_on_mpt_applies_the_ffn_scale_group(tmp_path):
 
     logged = {(int(row["layer"]), str(row["module"])) for row in model.quant_log}
     for layer_index in range(2):
-        for projection in ("ffn.up_proj", "ffn.down_proj"):
+        for projection in ("mlp.up", "mlp.down"):
             assert (layer_index, projection) in logged
 
     # The quantized model must still produce finite logits.

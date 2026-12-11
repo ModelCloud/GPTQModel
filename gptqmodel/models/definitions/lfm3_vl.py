@@ -59,7 +59,7 @@ class LFM3VLQModel(LFM3QModel):
             ),
             "ffn_norm": ("ffn_norm:!",),
             "post_ffn_norm": ("post_ffn_norm:!:postnorm",),
-            "feed_forward": ("w1:0", "w3:0", "w2:1"),
+            "mlp": ("w1:0", "w3:0", "w2:1"),
         },
     ]
 

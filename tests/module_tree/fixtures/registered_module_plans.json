@@ -391,8 +391,8 @@
         ["mamba.in_proj", "mamba.conv1d:!", "mamba.norm:!"],
         ["mamba.out_proj"],
         ["pre_ff_layernorm:!"],
-        ["feed_forward.gate", "feed_forward.up"],
-        ["feed_forward.down"]
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "BartQModel/gptq": {
@@ -553,23 +553,23 @@
     "CpmAntQModel/gptq": {
       "layers": ["cpmant.encoder.layers"],
       "blocks": [
-        ["self_att.layernorm_before_attention:!"],
-        ["self_att.self_attention.project_q", "self_att.self_attention.project_k", "self_att.self_attention.project_v"],
-        ["self_att.self_attention.attention_out"],
-        ["ffn.layernorm_before_ffn:!"],
-        ["ffn.ffn.w_in.w_0", "ffn.ffn.w_in.w_1"],
-        ["ffn.ffn.w_out"]
+        ["self_attn.layernorm_before_attention:!"],
+        ["self_attn.self_attention.project_q", "self_attn.self_attention.project_k", "self_attn.self_attention.project_v"],
+        ["self_attn.self_attention.attention_out"],
+        ["mlp.layernorm_before_ffn:!"],
+        ["mlp.ffn.w_in.w_0", "mlp.ffn.w_in.w_1"],
+        ["mlp.ffn.w_out"]
       ]
     },
     "CTRLQModel/gptq": {
       "layers": ["transformer.h"],
       "blocks": [
         ["layernorm1:!"],
-        ["multi_head_attention.q", "multi_head_attention.k", "multi_head_attention.v"],
-        ["multi_head_attention.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["layernorm2:!"],
-        ["ffn.0"],
-        ["ffn.2"]
+        ["mlp.0"],
+        ["mlp.2"]
       ]
     },
     "CwmQModel/gptq": {
@@ -1193,9 +1193,9 @@
         ["self_attn_layer_norm:!"],
         ["cross_attn:?"],
         ["cross_attn_layer_norm:?"],
-        ["feed_forward.intermediate"],
-        ["feed_forward.output"],
-        ["feed_forward_layer_norm:!"]
+        ["mlp.intermediate"],
+        ["mlp.output"],
+        ["mlp_layer_norm:!"]
       ]
     },
     "RecurrentGemmaQModel/gptq": {
@@ -1393,8 +1393,8 @@
         ["mlstm_layer.q", "mlstm_layer.k", "mlstm_layer.v", "mlstm_layer.ogate_preact", "mlstm_layer.fused_qkv_opreact", "mlstm_layer.igate_preact:!", "mlstm_layer.fgate_preact:!", "mlstm_layer.ifgate_preact:!", "mlstm_layer.multihead_norm:!"],
         ["mlstm_layer.out_proj"],
         ["norm_ffn:!"],
-        ["ffn.proj_up_gate", "ffn.proj_up", "ffn.proj_up_gate_z"],
-        ["ffn.proj_down"]
+        ["mlp.proj_up_gate", "mlp.proj_up", "mlp.proj_up_gate_z"],
+        ["mlp.proj_down"]
       ]
     },
     "XmodDecoderQModel/gptq": {
@@ -2337,8 +2337,8 @@
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
         ["ffn_norm:!"],
-        ["feed_forward.gate", "feed_forward.up"],
-        ["feed_forward.down"]
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "InternS2PreviewQModel/gptq": {
@@ -2466,11 +2466,11 @@
         ["mamba.x_proj"],
         ["mamba.out_proj"],
         ["pre_ff_layernorm:!"],
-        ["feed_forward.router:!"],
-        ["feed_forward.experts.{expert_index}.gate", "feed_forward.experts.{expert_index}.up"],
-        ["feed_forward.experts.{expert_index}.down"],
-        ["feed_forward.gate", "feed_forward.up"],
-        ["feed_forward.down"]
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "K2HorizonQModel/gptq": {
@@ -2820,8 +2820,8 @@
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
         ["norm_2:!"],
-        ["ffn.up"],
-        ["ffn.down"]
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "MiniCPMGPTQ/gptq": {
@@ -3858,8 +3858,8 @@
         ["mamba.in_proj", "mamba.conv1d:!"],
         ["mamba.out_proj"],
         ["pre_ff_layernorm:!"],
-        ["feed_forward.gate", "feed_forward.up"],
-        ["feed_forward.down"]
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "ZambaQModel/gptq": {
@@ -4170,8 +4170,8 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["ffn_norm:!"],
-        ["feed_forward.w1", "feed_forward.w3"],
-        ["feed_forward.w2"]
+        ["mlp.w1", "mlp.w3"],
+        ["mlp.w2"]
       ]
     },
     "LFM2MoeQModel/gptq": {
@@ -4199,8 +4199,8 @@
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
         ["self_attn.out"],
         ["ffn_norm:!"],
-        ["feed_forward.w1", "feed_forward.w3"],
-        ["feed_forward.w2"]
+        ["mlp.w1", "mlp.w3"],
+        ["mlp.w2"]
       ]
     },
     "LFM3QModel/gptq": {
@@ -4215,8 +4215,8 @@
         ["self_attn.out"],
         ["ffn_norm:!"],
         ["post_ffn_norm:!"],
-        ["feed_forward.w1", "feed_forward.w3"],
-        ["feed_forward.w2"]
+        ["mlp.w1", "mlp.w3"],
+        ["mlp.w2"]
       ]
     },
     "LFM3OmniQModel/gptq": {
@@ -4231,8 +4231,8 @@
         ["self_attn.out"],
         ["ffn_norm:!"],
         ["post_ffn_norm:!"],
-        ["feed_forward.w1", "feed_forward.w3"],
-        ["feed_forward.w2"]
+        ["mlp.w1", "mlp.w3"],
+        ["mlp.w2"]
       ]
     },
     "LFM3VLQModel/gptq": {
@@ -4247,8 +4247,8 @@
         ["self_attn.out"],
         ["ffn_norm:!"],
         ["post_ffn_norm:!"],
-        ["feed_forward.w1", "feed_forward.w3"],
-        ["feed_forward.w2"]
+        ["mlp.w1", "mlp.w3"],
+        ["mlp.w2"]
       ]
     },
     "LLaDA2MoeQModel/gptq": {

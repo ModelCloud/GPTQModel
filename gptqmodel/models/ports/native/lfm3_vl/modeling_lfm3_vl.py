@@ -3,10 +3,9 @@
 """Packed vision patches, spatial short convolutions, and a Liquid language decoder."""
 
 import math
+
 import torch
 from torch import nn
-from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import (
     BaseModelOutputWithPooling,
@@ -17,11 +16,14 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
+
 from ..auto import NativePreTrainedModel
-from ..gemma3.modeling_gemma3 import eager_attention_forward, apply_rotary_pos_emb
+from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb, eager_attention_forward
 from ..lfm2.modeling_lfm2 import Lfm2MLP, Lfm2RMSNorm
 from ..lfm3.modeling_lfm3 import Lfm3Model
-from .configuration_lfm3_vl import Lfm3VlVisionConfig, Lfm3VlConfig
+from .configuration_lfm3_vl import Lfm3VlConfig, Lfm3VlVisionConfig
 
 
 def patch_coordinates(grid, merge, device):
@@ -113,14 +115,14 @@ class Lfm3VlVisionLayer(nn.Module):
             self.conv = Lfm3VlVisionShortConv(c)
         else:
             self.self_attn = Lfm3VlVisionAttention(c)
-        self.feed_forward = Lfm2MLP(c)
+        self.mlp = Lfm2MLP(c)
         self.operator_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
         self.ffn_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
 
     def forward(self, x, grid, sizes, positions, **kwargs):
         y = self.operator_norm(x)
         x = x + (self.conv(y, grid) if hasattr(self, "conv") else self.self_attn(y, sizes, positions, **kwargs)[0])
-        return x + self.feed_forward(self.ffn_norm(x))
+        return x + self.mlp(self.ffn_norm(x))
 
 
 class Lfm3VlPreTrainedModel(NativePreTrainedModel):

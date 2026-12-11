@@ -78,9 +78,9 @@ def test_lfm3_module_tree_covers_conv_attention_and_mlp_paths(definition):
         "self_attn.k_proj",
         "self_attn.v_proj",
         "self_attn.o_proj",
-        "feed_forward.w1",
-        "feed_forward.w2",
-        "feed_forward.w3",
+        "mlp.w1",
+        "mlp.w2",
+        "mlp.w3",
     }
 
 

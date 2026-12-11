@@ -56,7 +56,7 @@ class JambaQModel(BaseQModel):
             # layers keep the projections directly on `feed_forward`. The
             # `""` entry declares the dense fallback; `layer_modules_strict`
             # stays False because a layer only owns one of the two shapes.
-            "feed_forward:moe": {
+            "mlp:moe": {
                 # The top-k router keeps its checkpoint dtype; it is declared
                 # so its weight is owned by the plan rather than undeclared.
                 "router:!": (),

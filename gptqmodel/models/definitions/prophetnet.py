@@ -9,5 +9,5 @@ class ProphetNetQModel(BartQModel):
     module_tree = ["prophetnet", "decoder", "layers", "#", {
         "self_attn": ("query_proj:0", "key_proj:0", "value_proj:0", "relative_pos_embeddings:0", "out:1"),
         "self_attn_layer_norm:!": (), "cross_attn:?": (), "cross_attn_layer_norm:?": (),
-        "feed_forward": ("intermediate:0", "output:1"), "feed_forward_layer_norm:!": (),
+        "mlp": ("intermediate:0", "output:1"), "mlp_layer_norm:!": (),
     }]

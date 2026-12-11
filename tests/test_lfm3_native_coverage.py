@@ -33,7 +33,7 @@ LAYOUTS = [
     ("lfm3_vl", "native"), ("lfm3_vl", "ungated"),
     ("lfm3_omni", "native"), ("lfm3_omni", "unsandwiched"),
 ]
-MLP = {"feed_forward.w1", "feed_forward.w3", "feed_forward.w2"}
+MLP = {"mlp.w1", "mlp.w3", "mlp.w2"}
 QUANTIZED = {
     "conv": {"conv.in_proj", "conv.out_proj"} | MLP,
     "full_attention": {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj"} | MLP,
@@ -148,7 +148,7 @@ def test_real_decoder_owners_tags_and_public_consumer(kind, device, layout):
         ["self_attn.q_proj", "self_attn.q_norm:!", "self_attn.k_proj", "self_attn.k_norm:!",
          *(f"self_attn.{gate}:!" for gate in gates), "self_attn.v_proj"],
         ["self_attn.o_proj"], ["ffn_norm:!"], ["post_ffn_norm:!"],
-        ["feed_forward.w1", "feed_forward.w3"], ["feed_forward.w2"],
+        ["mlp.w1", "mlp.w3"], ["mlp.w2"],
     ]
     for name in ("conv.conv", *(f"self_attn.{gate}" for gate in gates)):
         spec = plan.find(name)
@@ -189,7 +189,7 @@ def test_real_decoder_owners_tags_and_public_consumer(kind, device, layout):
             assert indices["conv.in_proj"] < indices["conv.out_proj"]
         else:
             assert indices["self_attn.q_proj"] < indices["self_attn.o_proj"]
-        assert indices["feed_forward.w1"] == indices["feed_forward.w3"] < indices["feed_forward.w2"]
+        assert indices["mlp.w1"] == indices["mlp.w3"] < indices["mlp.w2"]
     if device == "cpu":
         with torch.inference_mode():
             assert torch.isfinite(_logits(model)).all()
@@ -234,7 +234,7 @@ def test_awq_quantizes_and_packs_every_projection_and_preserves_excluded_owners(
         if kind == "lfm3_vl":
             # VL calls the generic planner directly, so it keeps the
             # `operator_norm` fold and its explicit value-to-output fold.
-            fold_sources = {"operator_norm", "ffn_norm", "feed_forward.w3"}
+            fold_sources = {"operator_norm", "ffn_norm", "mlp.w3"}
             if attention is not None and attention.v_proj.out_features == attention.o_proj.in_features:
                 fold_sources.add("self_attn.v_proj")
         elif layer_type == "conv":
@@ -251,7 +251,7 @@ def test_awq_quantizes_and_packs_every_projection_and_preserves_excluded_owners(
                 [attention.v_proj] if "self_attn.v_proj" in fold_sources else []
             )
             ffn_group = next(node for node in groups if node["prev_op"] is layer.ffn_norm)
-            assert ffn_group["layers"] == [layer.feed_forward.w1, layer.feed_forward.w3]
+            assert ffn_group["layers"] == [layer.mlp.w1, layer.mlp.w3]
             if "operator_norm" in fold_sources:
                 norm_group = next(node for node in groups if node["prev_op"] is layer.operator_norm)
                 assert norm_group["layers"] == [attention.q_proj, attention.k_proj, attention.v_proj]

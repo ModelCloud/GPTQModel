@@ -57,16 +57,16 @@ class CTRLAttention(nn.Module):
 class CTRLDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.multi_head_attention = CTRLAttention(config, index)
-        self.ffn = nn.Sequential(nn.Linear(config.n_embd, config.dff), nn.ReLU(), nn.Linear(config.dff, config.n_embd))
+        self.self_attn = CTRLAttention(config, index)
+        self.mlp = nn.Sequential(nn.Linear(config.n_embd, config.dff), nn.ReLU(), nn.Linear(config.dff, config.n_embd))
         self.layernorm1 = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
         self.layernorm2 = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
         self.dropout = nn.Dropout(config.resid_pdrop)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
-        delta, _ = self.multi_head_attention(self.layernorm1(hidden_states), attention_mask, cache, **kwargs)
+        delta, _ = self.self_attn(self.layernorm1(hidden_states), attention_mask, cache, **kwargs)
         x = hidden_states + self.dropout(delta)
-        return x + self.dropout(self.ffn(self.layernorm2(x)))
+        return x + self.dropout(self.mlp(self.layernorm2(x)))
 
 
 class CTRLModel(AbsoluteDecoder, GPT2PreTrainedModel):
