@@ -169,21 +169,34 @@ def test_bart_masked_source_decoding(packed_bart, device, tmp_path):
 def check_masked_source_decoding(checkpoint, device, tmp_path):
     from safetensors.torch import load_file
 
-    outputs = []
-    for mode in ("reference", "standalone"):
-        output = tmp_path / (mode + ".safetensors")
+    def worker(mode, run_device, destination):
         subprocess.run(
-            [sys.executable, "-m", "tests.test_standalone_bart", mode, str(checkpoint), device, str(output)],
+            [sys.executable, "-m", "tests.test_standalone_bart", mode, str(checkpoint), run_device, str(destination)],
             cwd=Path(__file__).resolve().parents[1],
             check=True,
             timeout=180,
         )
-        outputs.append(load_file(output))
+
+    reference = checkpoint.parent / "masked_reference.safetensors"
+    actual = tmp_path / "standalone.safetensors"
+    reference_json = reference.with_suffix(".json")
+    actual_json = actual.with_suffix(".json")
+    tasks = [] if reference.is_file() else [("reference", "cpu", reference)]
+    tasks.append(("standalone", device, actual))
+    if len(tasks) == 1:
+        worker(*tasks[0])
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+            for future in [pool.submit(worker, *task) for task in tasks]:
+                future.result()
+    outputs = [load_file(reference), load_file(actual)]
     reference, actual = outputs
     assert actual.keys() == reference.keys()
     for key in reference:
         torch.testing.assert_close(actual[key], reference[key], atol=1e-3, rtol=2e-3)
-    assert (tmp_path / "standalone.json").read_text() == (tmp_path / "reference.json").read_text()
+    assert actual_json.read_text() == reference_json.read_text()
 
 
 @torch.inference_mode()
