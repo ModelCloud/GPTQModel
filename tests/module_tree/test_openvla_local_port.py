@@ -13,8 +13,10 @@ from torch import nn
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.openvla import OpenVLAQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.openvla.configuration_prismatic import OpenVLAConfig
 from gptqmodel.models.ports.openvla.modeling_prismatic import OpenVLAForActionPrediction
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
 from tests.test_openvla_local_port import _config, _model, _write_assets
 
 
@@ -23,6 +25,33 @@ def processor_assets(tmp_path_factory):
     path = tmp_path_factory.mktemp("openvla-plan-processor")
     _write_assets(path, _config())
     return str(path)
+
+
+def _canonical_tree(node, container=""):
+    if isinstance(node, dict):
+        result = {}
+        for key, value in node.items():
+            result[_canonical_spec(key, container)] = _canonical_tree(
+                value, key.split(":", 1)[0] if key != "#" else container
+            )
+        return result
+    if isinstance(node, (list, tuple)):
+        return type(node)(_canonical_tree(item, container) for item in node)
+    if isinstance(node, str):
+        return _canonical_spec(node, container)
+    return node
+
+
+def _canonical_spec(spec, container=""):
+    path, separator, flags = spec.partition(":")
+    if container:
+        mapped = canonicalize_attention_key(f"{container}.{path}")
+        prefix = f"{container}."
+        if mapped.startswith(prefix):
+            path = mapped[len(prefix):]
+    else:
+        path = canonicalize_attention_key(path)
+    return f"{path}:{flags}" if separator else path
 
 
 @pytest.mark.parametrize("llm,kv_heads,bias,device", [
@@ -37,13 +66,16 @@ def test_openvla_real_weight_owners_and_module_plans(llm, kv_heads, bias, device
         ))
     _convert_model_with_defuser(OpenVLAQModel, model, cleanup_original=False)
     wrapper = OpenVLAQModel(model, quantized=False, quantize_config=None, model_local_path=processor_assets)
-    plan = wrapper.module_plan()
+    plan = ModulePlan.from_tree(_canonical_tree(wrapper.effective_module_tree))
     phi = llm == "phi-2-3b"
-    declared = {path for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(dynamic=None))
-                for path in block}
-    expected = {"self_attn." + name + "_proj" for name in ("q", "k", "v")}
-    expected |= {"self_attn.dense", "mlp.fc1", "mlp.fc2"} if phi else {
-        "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj",
+    declared = {
+        canonicalize_attention_key(path)
+        for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(dynamic=None))
+        for path in block
+    }
+    expected = {"self_attn." + name for name in ("q", "k", "v")}
+    expected |= {"self_attn.out", "mlp.fc1", "mlp.fc2"} if phi else {
+        "self_attn.out", "mlp.gate", "mlp.up", "mlp.down",
     }
     assert declared == expected
     assert wrapper.lm_head == "language_model.lm_head"
@@ -51,7 +83,7 @@ def test_openvla_real_weight_owners_and_module_plans(llm, kv_heads, bias, device
     assert wrapper.pre_lm_head_norm_module == "language_model.model." + norm_name
     assert wrapper.extract_layers_node() == ["language_model.model.layers"]
     base_modules = wrapper.get_base_modules(model)
-    assert {"vision_backbone", "projector", "language_model.model.embed_tokens",
+    assert {"vision_backbone", "projector", "language_model.model.token_embedding",
             "language_model.model." + norm_name, "language_model.lm_head"} <= set(base_modules)
     for name, value in model.state_dict().items():
         assert value.device.type == device
@@ -77,7 +109,7 @@ def test_openvla_real_weight_owners_and_module_plans(llm, kv_heads, bias, device
 def test_openvla_awq_scale_folds_preserve_decoder_output(llm, kv_heads, qk_layernorm):
     model = _model(llm=llm, text_config={"num_key_value_heads": kv_heads, "qk_layernorm": qk_layernorm})
     _convert_model_with_defuser(OpenVLAQModel, model, cleanup_original=False)
-    tree = OpenVLAQModel._resolve_effective_module_tree(model, None)
+    tree = _canonical_tree(OpenVLAQModel._resolve_effective_module_tree(model, None))
     language_model = model.language_model
     ids = torch.randint(2, 250, (1, 8))
 
@@ -90,17 +122,17 @@ def test_openvla_awq_scale_folds_preserve_decoder_output(llm, kv_heads, qk_layer
         if llm == "phi-2-3b":
             # Phi's attention and MLP read one norm in parallel and GELU splits
             # fc1/fc2, so the only fold is the value path into `dense`.
-            assert groups == [("self_attn.v_proj", ["self_attn.dense"])]
+            assert groups == [("self_attn.v", ["self_attn.out"])]
             continue
         expected = [
-            ("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]),
-            ("self_attn.v_proj", ["self_attn.o_proj"]),
-            ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"]),
-            ("mlp.up_proj", ["mlp.down_proj"]),
+            ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
+            ("self_attn.v", ["self_attn.out"]),
+            ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+            ("mlp.up", ["mlp.down"]),
         ]
         if kv_heads != 4:
             # GQA: the value width differs from `o_proj`'s input.
-            expected.remove(("self_attn.v_proj", ["self_attn.o_proj"]))
+            expected.remove(("self_attn.v", ["self_attn.out"]))
         assert groups == expected
 
 
@@ -118,9 +150,20 @@ def test_openvla_full_pinned_release_header_inventory():
     with torch.device("meta"):
         model = OpenVLAForActionPrediction(OpenVLAConfig(**RELEASED_CONFIG))
     _convert_model_with_defuser(OpenVLAQModel, model, cleanup_original=False)
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+    def released_key(name):
+        name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        if name.startswith("vision_backbone."):
+            name = name.replace(".attn.qkv_proj.", ".attn.qkv.")
+        return name
+
     state = model.state_dict()
     assert len(state) == 982
-    canonical = "\n".join(f"{name} {list(value.shape)}" for name, value in sorted(state.items()))
+    canonical = "\n".join(
+        sorted(f"{released_key(name)} {list(value.shape)}" for name, value in state.items())
+    )
     assert hashlib.sha256(canonical.encode()).hexdigest() == RELEASED_INVENTORY_SHA256
     # Last vision blocks/norms are owned even though the reference extracts the penultimate block.
     assert "vision_backbone.featurizer.blocks.23.ls1.scale_factor" in state
