@@ -377,7 +377,7 @@ class InternS1VisionLayer(GradientCheckpointingLayer):
         super().__init__()
         self.chunk_size_feed_forward = config.chunk_size_feed_forward
         self.seq_len_dim = 1
-        self.attention = InternS1VisionAttention(config)
+        self.self_attn = InternS1VisionAttention(config)
         self.mlp = InternS1VisionMLP(config)
         # InternS1 uses different layernorm implementations for different models
         self.layernorm_before = NORM2FN[config.norm_type](config.hidden_size, eps=config.layer_norm_eps)
@@ -396,7 +396,7 @@ class InternS1VisionLayer(GradientCheckpointingLayer):
             self.drop_path2 = nn.Identity()
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        attention_output, _ = self.attention(
+        attention_output, _ = self.self_attn(
             self.layernorm_before(hidden_states),  # in InternS1Vision, layernorm is applied before self-attention
         )
 

@@ -132,10 +132,12 @@ _ATTENTION_CONTAINERS = {
     "attentions",
     "attn",
     "cross_attn",
+    "cross_attention",
     "crossattention",
     "multi_head_attention",
     "encoder_attn",
     "self_attention",
+    "self_att",
     "self_attn",
 }
 

@@ -43,7 +43,7 @@ class _ChatVisionAttention(_InternVLAttention):
 class _ChatVisionLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.attn = _ChatVisionAttention(config, fused_qkv=True)
+        self.self_attn = _ChatVisionAttention(config, fused_qkv=True)
         self.mlp = _VisionMLP(config)
         self.input_layernorm = _vision_layer_norm(config)
         self.post_attention_layernorm = _vision_layer_norm(config)
@@ -51,7 +51,7 @@ class _ChatVisionLayer(nn.Module):
         self.ls2 = nn.Parameter(torch.empty(config["hidden_size"]))
 
     def forward(self, x):
-        x = _vision_residual(x, self.ls1, self.input_layernorm, self.attn)
+        x = _vision_residual(x, self.ls1, self.input_layernorm, self.self_attn)
         return _vision_residual(x, self.ls2, self.post_attention_layernorm, self.mlp)
 
 

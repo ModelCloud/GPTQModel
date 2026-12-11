@@ -5,8 +5,8 @@
 import torch
 from torch import nn
 
-from .dimensions import StandaloneConfigBoundary
 from .checkpoint_metadata import checkpoint_config
+from .dimensions import StandaloneConfigBoundary
 from .llama import _LlamaBackbone
 from .llava import _ExpandedPromptPrefill, _VisionAttention, _VisionMLP
 from .model_config import _positive_float, _positive_int
@@ -47,13 +47,13 @@ class _PatchBlock(nn.Module):
         width = config["hidden_size"]
         self.input_layernorm = nn.LayerNorm(width, eps=1e-6)
         self.post_attention_layernorm = nn.LayerNorm(width, eps=1e-6)
-        self.attn = _PrismaticAttention(config, fused_qkv=True)
+        self.self_attn = _PrismaticAttention(config, fused_qkv=True)
         self.mlp = _VisionMLP(config)
         self.ls1 = _ResidualScale(width) if scale else nn.Identity()
         self.ls2 = _ResidualScale(width) if scale else nn.Identity()
 
     def forward(self, tokens):
-        tokens = tokens + self.ls1(self.attn(self.input_layernorm(tokens)))
+        tokens = tokens + self.ls1(self.self_attn(self.input_layernorm(tokens)))
         return tokens + self.ls2(self.mlp(self.post_attention_layernorm(tokens)))
 
 

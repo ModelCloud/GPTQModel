@@ -730,8 +730,8 @@ _FUSED_ATTENTION = (("self_attn.fused_qkv",), ("self_attn.out",))
 _FUSED_MLP = (("mlp.up",), ("mlp.down",))
 _NEOX = CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP), "gpt_neox.layers")
 _NESTED_ATTENTION = (
-    ("attn.attention.q", "attn.attention.k", "attn.attention.v"),
-    ("attn.attention.out",),
+    ("self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"),
+    ("self_attn.attention.out",),
 )
 _NESTED_SELF_ATTENTION = (
     ("self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"),

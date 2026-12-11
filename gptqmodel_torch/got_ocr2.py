@@ -64,7 +64,7 @@ class _GridBlock(nn.Module):
         width = config["hidden_size"]
         self.local_window = local_window
         self.input_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
-        self.attn = _GridAttention(config, local_window or side)
+        self.self_attn = _GridAttention(config, local_window or side)
         self.post_attention_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.mlp = nn.Module()
         self.mlp.lin1 = nn.Linear(width, config["mlp_dim"])
@@ -74,13 +74,13 @@ class _GridBlock(nn.Module):
     def _attend(self, grid):
         window = self.local_window
         if not window:
-            return self.attn(grid)
+            return self.self_attn(grid)
         batch, height, width, channels = grid.shape
         pad_height, pad_width = -height % window, -width % window
         tile_rows, tile_cols = (height + pad_height) // window, (width + pad_width) // window
         grid = F.pad(grid, (0, 0, 0, pad_width, 0, pad_height))
         tiles = grid.reshape(batch, tile_rows, window, tile_cols, window, channels).transpose(2, 3)
-        attended = self.attn(tiles.reshape(-1, window, window, channels))
+        attended = self.self_attn(tiles.reshape(-1, window, window, channels))
         grid = attended.reshape(batch, tile_rows, tile_cols, window, window, channels).transpose(2, 3)
         grid = grid.reshape(batch, height + pad_height, width + pad_width, channels)
         return grid[:, :height, :width]

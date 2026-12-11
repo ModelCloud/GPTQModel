@@ -118,7 +118,7 @@ class GotOcr2VisionLayer(GradientCheckpointingLayer):
         super().__init__()
         self.window_size = window_size
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.attn = GotOcr2VisionAttention(config, window_size)
+        self.self_attn = GotOcr2VisionAttention(config, window_size)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = GotOcr2MLPBlock(config)
 
@@ -139,7 +139,7 @@ class GotOcr2VisionLayer(GradientCheckpointingLayer):
         x = self.input_layernorm(hidden_states)
         if self.window_size:
             x, padded = self.window_partition(x, self.window_size)
-        x, _ = self.attn(x)
+        x, _ = self.self_attn(x)
         if self.window_size:
             x = self.window_unpartition(x, self.window_size, padded, hidden_states.shape[1:3])
         x = hidden_states + x

@@ -563,10 +563,28 @@ def test_pinned_1b_checkpoint_parameter_names_and_shapes_on_meta():
         model = InternVLChatModel(cfg)
     state = model.state_dict()
     assert len(state) == 657
-    inventory = "\n".join(f"{key} {'x'.join(map(str, state[key].shape))}" for key in sorted(state))
+    def released_key(key):
+        from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+        from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+        key = default_checkpoint_leaf(default_checkpoint_attention_key(key))
+        if key.startswith("vision_model."):
+            key = (
+                key.replace(".self_attn.", ".attn.")
+                .replace(".attn.qkv_proj.", ".attn.qkv.")
+                .replace(".attn.o_proj.", ".attn.proj.")
+                .replace(".input_layernorm.", ".norm1.")
+                .replace(".post_attention_layernorm.", ".norm2.")
+            )
+        return key
+
+    inventory = "\n".join(
+        f"{key} {'x'.join(map(str, shape))}"
+        for key, shape in sorted((released_key(name), state[name].shape) for name in state)
+    )
     assert hashlib.sha256(inventory.encode()).hexdigest() == CHECKPOINT_INVENTORY_SHA256
     assert state["vision_model.embeddings.position_embedding"].shape == (1, 1025, 1024)
-    assert state["vision_model.encoder.layers.0.attn.qkv.weight"].shape == (3072, 1024)
+    assert state["vision_model.encoder.layers.0.self_attn.fused_qkv.weight"].shape == (3072, 1024)
     assert state["mlp1.1.weight"].shape == (1024, 4096)
     assert state["language_model.model.layers.0.self_attn.q_norm.weight"].shape == (128,)
 
@@ -600,16 +618,16 @@ def _vision_oracle(model, pixels):
 
     for index in range(cfg.num_hidden_layers):
         p = f"encoder.layers.{index}"
-        y = norm(x, p + ".norm1")
+        y = norm(x, p + ".input_layernorm")
         b, n, c = y.shape
-        q, k, v = linear(y, p + ".attn.qkv").reshape(b, n, 3, cfg.num_attention_heads, -1).permute(2, 0, 3, 1, 4)
+        q, k, v = linear(y, p + ".self_attn.fused_qkv").reshape(b, n, 3, cfg.num_attention_heads, -1).permute(2, 0, 3, 1, 4)
         if cfg.qk_normalization:
-            q = norm(q.transpose(1, 2).flatten(-2), p + ".attn.q_norm").reshape(b, n, cfg.num_attention_heads, -1).transpose(1, 2)
-            k = norm(k.transpose(1, 2).flatten(-2), p + ".attn.k_norm").reshape(b, n, cfg.num_attention_heads, -1).transpose(1, 2)
+            q = norm(q.transpose(1, 2).flatten(-2), p + ".self_attn.q_norm").reshape(b, n, cfg.num_attention_heads, -1).transpose(1, 2)
+            k = norm(k.transpose(1, 2).flatten(-2), p + ".self_attn.k_norm").reshape(b, n, cfg.num_attention_heads, -1).transpose(1, 2)
         score = ((q * (c // cfg.num_attention_heads) ** -0.5) @ k.transpose(-1, -2)).softmax(-1)
         y = (score @ v).transpose(1, 2).reshape(b, n, c)
-        x = x + linear(y, p + ".attn.proj") * state[p + ".ls1"]
-        y = F.gelu(linear(norm(x, p + ".norm2"), p + ".mlp.fc1"))
+        x = x + linear(y, p + ".self_attn.proj") * state[p + ".ls1"]
+        y = F.gelu(linear(norm(x, p + ".post_attention_layernorm"), p + ".mlp.fc1"))
         x = x + linear(y, p + ".mlp.fc2") * state[p + ".ls2"]
         states.append(x)
     return states

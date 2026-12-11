@@ -6,7 +6,9 @@ The vocabulary allows released spellings only at checkpoint ingress. A
 definition's ``module_tree`` describes the registered runtime modules, so it
 must use ``q``/``k``/``v``/``out``, ``gate``/``up``/``down``, the
 ``fused_``-prefixed fused modules, ``token_embedding``, and the canonical
-norm names.
+norm names. Every self-attention block registers its container as
+``self_attn``; ``self_attention``, ``attention``, and ``attn`` are boundary
+spellings only.
 """
 
 from __future__ import annotations
@@ -27,6 +29,36 @@ ATTENTION_CONTAINERS = {
     "self_attention",
     "self_attn",
 }
+# A self-attention block's own container is always ``self_attn``. These
+# spellings may appear only at the checkpoint boundary or as a nested
+# family-specific wrapper inside a canonical container, never as the block's
+# self-attention container.
+FORBIDDEN_SELF_ATTENTION_CONTAINERS = {"attn", "attention", "self_attention"}
+# BERT/Roberta-style encoder blocks own a distinct ``self``/``output``
+# decomposition instead of a single self-attention container. They are the
+# only definitions allowed to keep ``attention`` (including the pre-norm
+# variants whose bare ``attention`` key is the attention norm). The exception
+# is narrow: the model type must be listed here and its tree must declare
+# both nested ``attention.self`` and ``attention.output``.
+BERT_ROBERTA_ATTENTION_MODEL_TYPES = frozenset({
+    "bert",
+    "bert-generation",
+    "big_bird",
+    "camembert",
+    "data2vec-text",
+    "electra",
+    "ernie",
+    "git",
+    "megatron-bert",
+    "rembert",
+    "roberta",
+    "roberta-prelayernorm",
+    "roc_bert",
+    "roformer",
+    "xlm-roberta",
+    "xlm-roberta-xl",
+    "xmod",
+})
 FFN_CONTAINERS = {
     "experts",
     "feed_forward",
@@ -67,7 +99,7 @@ def _walk(node, path, in_attention, in_ffn):
             child = join_path(path, "#" if name == "#" else name)
             attention = in_attention or name in ATTENTION_CONTAINERS
             ffn = in_ffn or name in FFN_CONTAINERS
-            yield child, name, attention, ffn
+            yield child, name, in_attention, attention, ffn
             yield from _walk(value, child, attention, ffn)
         return
     if isinstance(node, (list, tuple)):
@@ -79,18 +111,36 @@ def _walk(node, path, in_attention, in_ffn):
                 continue
             name, _flags = split_spec(item)
             child = join_path(path, name)
-            yield child, name, in_attention, in_ffn
+            yield child, name, in_attention, in_attention, in_ffn
             yield from _walk([], child, in_attention, in_ffn)
+
+
+def _declares_bert_attention_decomposition(tree):
+    names = set()
+    for variant in iter_variants(tree):
+        for _path, name, _parent_attention, _in_attention, _in_ffn in _walk(variant, "", False, False):
+            names.add(name)
+    return {"attention.self", "attention.output"} <= names
 
 
 def _violations(model_type, definition):
     tree = getattr(definition, "module_tree", None)
     if tree is None:
         return []
+    bert_attention_exception = (
+        model_type in BERT_ROBERTA_ATTENTION_MODEL_TYPES
+        and _declares_bert_attention_decomposition(tree)
+    )
     found = []
     for variant in iter_variants(tree):
-        for path, name, in_attention, in_ffn in _walk(variant, "", False, False):
-            if in_attention and name in FORBIDDEN_ATTENTION:
+        for path, name, parent_attention, in_attention, in_ffn in _walk(variant, "", False, False):
+            if (
+                name in FORBIDDEN_SELF_ATTENTION_CONTAINERS
+                and not parent_attention
+                and not bert_attention_exception
+            ):
+                found.append((model_type, path, "self_attention_container"))
+            elif in_attention and name in FORBIDDEN_ATTENTION:
                 found.append((model_type, path, "attention"))
             elif in_ffn and name in FORBIDDEN_FFN:
                 found.append((model_type, path, "ffn"))

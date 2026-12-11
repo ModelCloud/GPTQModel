@@ -31,7 +31,7 @@ class ExaOneQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "attn": {
+            "self_attn": {
                 "attention": ("q:0", "k:0", "v:0", "out:1"),
             },
             "post_attention_layernorm": ("post_attention_layernorm:!",),
@@ -40,6 +40,6 @@ class ExaOneQModel(BaseQModel):
     ]
     # `out_proj` and `c_proj` carry no o/down role; `c_proj` reads `act(c_fc_0(x)) * c_fc_1(x)`, linear in `c_fc_1`.
     awq_folds = (
-        AWQFoldDeclaration("attn.attention.v", "attn.attention.out"),
+        AWQFoldDeclaration("self_attn.attention.v", "self_attn.attention.out"),
         AWQFoldDeclaration("mlp.c_fc_1", "mlp.c_proj"),
     )

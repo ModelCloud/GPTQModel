@@ -3670,7 +3670,7 @@ class Resampler(nn.Module):
         else:
             self.kv_proj = nn.Identity()
 
-        self.attn = nn.MultiheadAttention(embed_dim, num_heads)
+        self.self_attn = nn.MultiheadAttention(embed_dim, num_heads)
         self.ln_q = norm_layer(embed_dim)
         self.ln_kv = norm_layer(embed_dim)
 
@@ -3740,7 +3740,7 @@ class Resampler(nn.Module):
 
         q = self.ln_q(self.query)  # Q * D
 
-        out = self.attn(
+        out = self.self_attn(
             self._repeat(q, bs),  # Q * B * D
             x + pos_embed,  # L * B * D +  L * B * D
             x,

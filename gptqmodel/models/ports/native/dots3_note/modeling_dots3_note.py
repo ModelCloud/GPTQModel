@@ -500,7 +500,7 @@ class Dots3NoteVisionBlock(nn.Module):
     def __init__(self, config, idx):
         super().__init__()
         self.input_layernorm = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.attn = Dots3NoteVisionAttention(config)
+        self.self_attn = Dots3NoteVisionAttention(config)
         self.post_attention_layernorm = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = (
             Dots3NoteVisionMoE(config.per_layer_config[idx])
@@ -509,7 +509,9 @@ class Dots3NoteVisionBlock(nn.Module):
         )
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, **kwargs):
-        x = hidden_states + self.attn(self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs)
+        x = hidden_states + self.self_attn(
+            self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs
+        )
         return x + self.mlp(self.post_attention_layernorm(x))
 
 

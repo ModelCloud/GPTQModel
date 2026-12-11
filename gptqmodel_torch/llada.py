@@ -112,7 +112,7 @@ class _LladaExperts(_RoutedMLP):
 
 class _LladaLayer(_Layer):
     attention_class = _LladaAttention
-    attention_name = "attention"
+    attention_name = "self_attn"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         routed = config["experts"] is not None and index >= config["first_k_dense_replace"]

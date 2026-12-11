@@ -5,15 +5,14 @@
 from torch import nn
 
 from .. import _qwen2_vision as vision
-
 from .._qwen2_multimodal import ConditionalGeneration
 from ..glm4v.modeling_glm4v import Glm4vModel, Glm4vPreTrainedModel, Glm4vTextModel
 from ..glm5_next.modeling_glm5_next import (
-    Glm5NextVisionModel,
-    Glm5NextVisionBlock,
-    Glm5NextVisionAttention,
-    Glm5NextVisionPatchMerger,
     Glm5NextRMSNorm,
+    Glm5NextVisionAttention,
+    Glm5NextVisionBlock,
+    Glm5NextVisionModel,
+    Glm5NextVisionPatchMerger,
 )
 from .configuration_glm_ocr import GlmOcrConfig, GlmOcrTextConfig, GlmOcrVisionConfig
 
@@ -28,7 +27,7 @@ class GlmOcrVisionBlock(Glm5NextVisionBlock):
         width = config.hidden_size
         self.input_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
         self.post_attention_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
-        self.attn = Glm5NextVisionAttention(config, width)
+        self.self_attn = Glm5NextVisionAttention(config, width)
         self.mlp = vision.VisionMLP(config, width, True)
 
 

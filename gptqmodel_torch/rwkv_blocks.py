@@ -72,8 +72,8 @@ class RwkvBlock(nn.Module):
             self.pre_ln = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.ln1 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.ln2 = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
-        self.attention = TimeMix(config, linear)
-        self.feed_forward = ChannelMix(config, linear)
+        self.mixer = TimeMix(config, linear)
+        self.mlp = ChannelMix(config, linear)
         self.rescale_every = config.rescale_every
         self.index = index
 
@@ -84,10 +84,10 @@ class RwkvBlock(nn.Module):
         if not self.training and self.rescale_every > 0:
             scale = 2.0 ** -(self.index // self.rescale_every)
         a = self.ln1(hidden_states)
-        mixed, recurrent = self.attention(a, state)
+        mixed, recurrent = self.mixer(a, state)
         x = hidden_states + mixed * scale
         f = self.ln2(x)
-        x = x + self.feed_forward(f, state[0] if state is not None else None) * scale
+        x = x + self.mlp(f, state[0] if state is not None else None) * scale
         if not self.training and self.rescale_every > 0 and (self.index + 1) % self.rescale_every == 0:
             x = x * 0.5
         return x, (f[:, -1], a[:, -1], *recurrent), mixed * scale

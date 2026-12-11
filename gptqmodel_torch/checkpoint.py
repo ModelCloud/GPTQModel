@@ -310,8 +310,11 @@ def _model_index(index, model, *, fp8_block=None):
     )
 
     def canonical(name):
-        # The container rename is optional: a family that still registers the
-        # external container keeps its own name, and only the leaf tables run.
+        # Container canonicalization runs exactly once, here at the checkpoint
+        # boundary, and only when the canonical container resolves on the
+        # runtime tree. Canonical names are idempotent; a family that still
+        # registers the external container keeps its own name and only the
+        # leaf tables run.
         def has_module(path):
             try:
                 model.get_submodule(path)

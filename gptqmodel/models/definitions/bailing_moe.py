@@ -45,8 +45,8 @@ class BailingMoeQModel(BaseQModel):
             positions = additional_inputs.get("_bailing_position_ids")
             if positions is None:
                 positions = torch.arange(length, device=target_device).unsqueeze(0)
-            linear = isinstance(layer.attention, LinearAttention)
-            rotary = base.rotary_emb_mla if isinstance(layer.attention, MLAttention) else base.rotary_emb
+            linear = isinstance(layer.self_attn, LinearAttention)
+            rotary = base.rotary_emb_mla if isinstance(layer.self_attn, MLAttention) else base.rotary_emb
             result = {"position_embeddings": rotary(hidden, positions), "attention_mask": padding_mask}
             if not linear:
                 allowed = torch.ones(length, length, dtype=torch.bool, device=target_device).tril()[None, None]
@@ -98,42 +98,28 @@ class BailingMoeQModel(BaseQModel):
             "final_layernorm": ("final_layernorm:!",),
             # bailing_hybrid mixes delta/linear-attention, full-attention MoE and
             # MLA layers, but every variant keeps its attention projections under
-            # `self_attn`. The remote-code `bailing_moe` layout (Ling 2.0) still
-            # exposes `attention.qkv`/`attention.dense`, so both
-            # branches are declared. `layer_modules_strict=False` lets each
-            # checkpoint resolve only the branch it owns.
+            # `self_attn`. The remote-code `bailing_moe` layout (Ling 2.0) and
+            # Ling-2.6-flash (`bailing_hybrid` + `auto_map`) expose the same
+            # container with different projections, so every variant is
+            # declared here. `layer_modules_strict=False` lets each checkpoint
+            # resolve only the branch it owns.
             "self_attn": (
                 "q:0",
                 "k:0",
                 "v:0",
-                # `out` consumes the gated attention output built from
-                # `kv_b_proj` (MLA) or q/k/v (linear attention), so it must be
-                # a later subset.
-                "out:2",
                 "g_proj:0",
                 "kv_a_proj_with_mqa:0",
-                "kv_b_proj:1",
+                "fused_qkv:0",
+                "q_a_proj:0",
                 "forget_gate.f_proj:0",
                 "b_proj:0",
                 # Linear-attention short convolution (checkpoint-owned, not a
                 # quantizable projection).
                 "conv1d:!",
-            ),
-            "attention": (
-                "q:0",
-                # Remote-code Ling-2.6-flash (`bailing_hybrid` + `auto_map`)
-                # owns the same `attention.*` namespace as the Ling 2.0
-                # `bailing_moe` layout, but adds MLA projections when
-                # `q_lora_rank` is set. `qkv`/`g_proj` belong to
-                # linear-attention layers; the MLA q/kv low-rank pairs belong
-                # to the full-attention layers. Both are declared here because
-                # `layer_modules_strict=False` resolves only the branch a
-                # layer owns. Keep `dense` after the MLA `q_b`/`kv_b` stages
-                # so it is calibrated against their quantized outputs.
-                "fused_qkv:0",
-                "q_a_proj:0",
-                "kv_a_proj_with_mqa:0",
-                "g_proj:0",
+                # `q_b`/`kv_b` consume the low-rank `q_a`/`kv_a` outputs, and
+                # `out` consumes the gated attention output built from
+                # `kv_b_proj` (MLA) or q/k/v (linear attention), so both are
+                # later subsets.
                 "q_b_proj:1",
                 "kv_b_proj:1",
                 "out:2",

@@ -82,7 +82,7 @@ class _BailingHybridDecoder(HybridDecoder):
 
 
 class _BailingHybridLayer(_Layer):
-    attention_name = "attention"
+    attention_name = "self_attn"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         self.lightning = config["recurrent_layers"][index]
@@ -155,7 +155,7 @@ class StandaloneBailingHybrid(_BailingHybridDecoder):
     def initialize_runtime_buffers(self, device):
         for layer in self.model.layers:
             if layer.lightning:
-                layer.attention.decay_bits = layer.attention.decay_bits.to(device)
+                layer.self_attn.decay_bits = layer.self_attn.decay_bits.to(device)
 
 
 def bailing_hybrid_decoder_class(config):

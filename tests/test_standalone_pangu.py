@@ -81,9 +81,9 @@ def test_calibrated_pangu_uses_independent_query_and_kv_inputs(packed_pangu):
     query_map = expected_group_map(query_input)
     kv_map = expected_group_map(kv_input)
     assert not torch.equal(query_map, kv_map)
-    torch.testing.assert_close(last.attn.q_proj.g_idx, query_map)
-    torch.testing.assert_close(last.attn.k_proj.g_idx, kv_map)
-    torch.testing.assert_close(last.attn.v_proj.g_idx, kv_map)
+    torch.testing.assert_close(last.self_attn.q.g_idx, query_map)
+    torch.testing.assert_close(last.self_attn.k.g_idx, kv_map)
+    torch.testing.assert_close(last.self_attn.v.g_idx, kv_map)
 
 
 def test_pangu_release_schema():

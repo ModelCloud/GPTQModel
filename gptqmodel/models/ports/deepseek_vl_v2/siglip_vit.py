@@ -195,7 +195,7 @@ class Block(nn.Module):
     ) -> None:
         super().__init__()
         self.input_layernorm = norm_layer(dim)
-        self.attn = Attention(
+        self.self_attn = Attention(
             dim,
             num_heads=num_heads,
             qkv_bias=qkv_bias,
@@ -219,7 +219,7 @@ class Block(nn.Module):
         self.drop_path2 = DropPath(drop_path) if drop_path > 0.0 else nn.Identity()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = x + self.drop_path1(self.ls1(self.attn(self.input_layernorm(x))))
+        x = x + self.drop_path1(self.ls1(self.self_attn(self.input_layernorm(x))))
         x = x + self.drop_path2(self.ls2(self.mlp(self.post_attention_layernorm(x))))
         return x
 

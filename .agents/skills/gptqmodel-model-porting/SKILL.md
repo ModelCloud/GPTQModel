@@ -94,6 +94,14 @@ new term, amend the vocabulary in the same PR and define its role and any
 relevant shape or unit. Review the changed modeling code against the
 vocabulary before publishing.
 
+Register every self-attention block's container as `self_attn`, including
+text-decoder, vision-tower, and audio-tower blocks. Cross-attention uses
+`cross_attn`, and encoder-decoder attention uses `encoder_attn`. The
+spellings `self_attention`, `attention`, and `attn` are checkpoint-boundary
+names only; never register them as a self-attention container. The sole
+exception is a BERT/Roberta-style encoder block that owns the nested
+`attention.self` / `attention.output` decomposition and keeps `attention`.
+
 ## Procedure
 
 1. **Derive the contract.** Read the original configuration, checkpoint

@@ -195,8 +195,8 @@ class _Attention(nn.Module):
         q, k = split_heads(q, self.head_dim), split_heads(k, self.head_dim)
         v = v.unflatten(-1, (k.size(-2), -1))
         if self.per_head_qk_norm:
-            q = getattr(self, self.q_norm_name)(q)
-            k = getattr(self, self.k_norm_name)(k)
+            q = self._modules[self.q_norm_name](q)
+            k = self._modules[self.k_norm_name](k)
         return q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
 
     def forward(self, x, rotations, mask, cache, *, cache_slot=None):
@@ -226,7 +226,7 @@ class _Attention(nn.Module):
         return self.update_kv(cache, k, v, rotations)
 
     def project_output(self, context):
-        return getattr(self, self.output_projection_name)(context)
+        return self._modules[self.output_projection_name](context)
 
     def update_kv(self, cache, k, v, rotations):
         return cache.update(k, v, self.index)
@@ -302,9 +302,9 @@ class _Layer(nn.Module):
         self.post_attention_layernorm = self.norm_class(width, epsilon)
 
     def forward(self, x, rotations, mask, cache, **attention_inputs):
-        attention = getattr(self, self.attention_name)
+        attention = self._modules[self.attention_name]
         x = x + attention(self.input_layernorm(x), rotations, mask, cache, **attention_inputs)
-        return x + getattr(self, self.mlp_name)(self.post_attention_layernorm(x))
+        return x + self._modules[self.mlp_name](self.post_attention_layernorm(x))
 
 
 class _AppendCache:

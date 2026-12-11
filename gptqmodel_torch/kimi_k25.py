@@ -20,7 +20,9 @@ _LANGUAGE = "model.language_model."
 _VISION = "model.vision_tower."
 _PROJECTOR = "model.mm_projector."
 _RELEASE_VISION_LAYERS = {
-    "norm0": "input_layernorm", "norm1": "post_attention_layernorm", "wo": "attn.proj",
+    "norm0": "input_layernorm", "norm1": "post_attention_layernorm",
+    "attn.q_proj": "self_attn.q", "attn.k_proj": "self_attn.k", "attn.v_proj": "self_attn.v",
+    "attn.proj": "self_attn.out", "wo": "self_attn.out",
     "mlp.fc0": "mlp.fc1", "mlp.fc1": "mlp.fc2",
 }
 
@@ -129,7 +131,7 @@ def _vision_checkpoint_key(name):
         return f"{_VISION}layers.{layer}.{_RELEASE_VISION_LAYERS.get(owner, owner)}.{leaf}"
     if name.startswith("layers."):
         for alias, canonical in (("q", "q"), ("k", "k"), ("v", "v")):
-            name = name.replace(f".attn.{alias}.", f".attn.{canonical}.")
+            name = name.replace(f".attn.{alias}.", f".self_attn.{canonical}.")
     if name in ("patch_embed.pos_emb.weight", "patch_embed.pos_emb.position_embeddings"):
         return _VISION + "position_embedding"
     return (_VISION + name.removeprefix("encoder.").replace("final_layernorm.", "final_norm.")
@@ -223,7 +225,7 @@ class StandaloneKimiK25(_ImageTokenDecoder):
                 fused = f"{prefix}wqkv.{suffix}"
                 if fused not in refs:
                     continue
-                targets = tuple((f"{prefix}attn.{qkv}.{suffix}", width) for qkv in ("q", "k", "v"))
+                targets = tuple((f"{prefix}self_attn.{qkv}.{suffix}", width) for qkv in ("q", "k", "v"))
                 split_checkpoint_rows(refs, fused, targets, tail)
                 for name, _ in targets[:2]:
                     refs[name] = _SplitHeadRows(name, refs[name], vision.heads)

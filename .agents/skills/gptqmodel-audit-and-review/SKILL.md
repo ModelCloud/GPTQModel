@@ -59,13 +59,18 @@ and link any corresponding repository issues.
   operations against the [modeling vocabulary](../../../MODELING_VOCABULARY.md).
   Require the existing term or an amendment with a defined meaning in the
   same PR. Check that projections are registered and exported with canonical
-  names and that legacy tensor paths resolve only in config or checkpoint
-  adapters. Reject alternate-key and optional-attribute probing in a forward
-  path. Verify that replacement modules retain the node name and path of
-  their slot. When a boundary spelling changes, trace where the fixture gets
-  its input. A port's own export or an already-normalized config can skip the
-  translation used by a released checkpoint. Check the [released checkpoint
-  fixtures](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
+  names and that every self-attention block registers its container as
+  `self_attn` (vision and audio towers included), with `cross_attn` for
+  cross-attention and `encoder_attn` for encoder-decoder attention.
+  `self_attention`, `attention`, and `attn` are boundary spellings only,
+  except for the BERT/Roberta-style `attention.self` / `attention.output`
+  decomposition. Check that legacy tensor paths resolve only in config or
+  checkpoint adapters. Reject alternate-key and optional-attribute probing in
+  a forward path. Verify that replacement modules retain the node name and
+  path of their slot. When a boundary spelling changes, trace where the
+  fixture gets its input. A port's own export or an already-normalized config
+  can skip the translation used by a released checkpoint. Check the [released
+  checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
 
 - Trace the violated invariant back to the code that owns it. Search for
   callers, sibling implementations, and shared helpers outside the diff before

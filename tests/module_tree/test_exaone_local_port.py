@@ -25,18 +25,18 @@ from tests.test_exaone_local_port import ROPE, tiny_config, tiny_model, write_to
 # names in its safetensors index (lm_head is absent from the tied 2.4B release).
 RELEASES = {
     "exaone30": ((4096, 32, 32, 8, 14336, False), 291,
-                 "0e9a80817859bd1f0be0ee9d380f7568e886f7e53db3c711958de5aee4d92d66"),
+                 "1ab03b6ee32f847dcddd8843c5b1ebb0162aff265a769083b8a6b4c5b45abbf4"),
     "exaone35_2b": ((2560, 30, 32, 8, 7168, True), 272,
-                    "0ff6a321f0cbb5e42d39dd220123a9470b862b829a960f1220c7ec10c775b918"),
+                    "a65cd96e10ee63bd19ddb2ac25b25b1a87a0d189cdc356dfbf95cb3e968a36ab"),
     "exaone35_7b": ((4096, 32, 32, 8, 14336, False), 291,
-                    "0e9a80817859bd1f0be0ee9d380f7568e886f7e53db3c711958de5aee4d92d66"),
+                    "1ab03b6ee32f847dcddd8843c5b1ebb0162aff265a769083b8a6b4c5b45abbf4"),
     "exaone35_32b": ((5120, 64, 40, 8, 27392, False), 579,
-                     "bb7b25ac9d2c25f6726fade8d456cea630c7c68835b021988e59a7f9e288828e"),
+                     "f447133a23855bc2a7776c23baeb8997a1041f73596f6b856b634510843217a8"),
 }
-QUANTIZED = {"attn.attention.q", "attn.attention.k", "attn.attention.v",
-             "attn.attention.out", "mlp.c_fc_0", "mlp.c_fc_1", "mlp.c_proj"}
-BLOCKS = [["input_layernorm:!"], ["attn.attention.q", "attn.attention.k", "attn.attention.v"],
-          ["attn.attention.out"], ["post_attention_layernorm:!"], ["mlp.c_fc_0", "mlp.c_fc_1"], ["mlp.c_proj"]]
+QUANTIZED = {"self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v",
+             "self_attn.attention.out", "mlp.c_fc_0", "mlp.c_fc_1", "mlp.c_proj"}
+BLOCKS = [["input_layernorm:!"], ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
+          ["self_attn.attention.out"], ["post_attention_layernorm:!"], ["mlp.c_fc_0", "mlp.c_fc_1"], ["mlp.c_proj"]]
 
 
 @pytest.mark.parametrize("release", RELEASES)
@@ -52,7 +52,7 @@ def test_actual_released_checkpoint_exact_meta_ownership(release):
         assert model.lm_head.weight is model.transformer.token_embedding.weight
     assert len(checkpoint) == count
     assert hashlib.sha256("\n".join(sorted(checkpoint)).encode()).hexdigest() == keys_sha256
-    assert model.transformer.h[0].attn.attention.k.weight.shape == (
+    assert model.transformer.h[0].self_attn.attention.k.weight.shape == (
         config.num_key_value_heads * config.head_dim, config.hidden_size)
     assert len(model.transformer.h) == config.num_layers
     assert not any("inv_freq" in key for key in actual)
@@ -85,14 +85,14 @@ def test_live_decoder_plan_covers_all_checkpoint_owners(kv_heads, tied, device):
             assert plan.find(owner + ".undeclared") is None
             assert plan.find(owner + "_extra") is None
     for projection, role in [("q", "q"), ("k", "k"), ("v", "v")]:
-        assert plan.roles("attn.attention." + projection) == (role,)
+        assert plan.roles("self_attn.attention." + projection) == (role,)
     registry = json.loads((Path(__file__).parent / "fixtures/registered_module_plans.json").read_text())
     assert registry["models"]["exaone"] == "ExaOneQModel"
     assert registry["cases"]["ExaOneQModel/gptq"] == {"layers": ["transformer.h"], "blocks": BLOCKS}
 
 
-ATTENTION_GROUP = ("input_layernorm", ["attn.attention.q", "attn.attention.k", "attn.attention.v"], [])
-VALUE_GROUP = ("attn.attention.v", ["attn.attention.out"], [])
+ATTENTION_GROUP = ("input_layernorm", ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"], [])
+VALUE_GROUP = ("self_attn.attention.v", ["self_attn.attention.out"], [])
 MLP_GROUPS = [("post_attention_layernorm", ["mlp.c_fc_0", "mlp.c_fc_1"], []), ("mlp.c_fc_1", ["mlp.c_proj"], [])]
 
 

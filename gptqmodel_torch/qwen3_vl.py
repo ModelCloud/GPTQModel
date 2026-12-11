@@ -44,7 +44,7 @@ class _Block(_VisionBlock):
         nn.Module.__init__(self)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.attn = _Attention(config.hidden_size, config.attention_heads)
+        self.self_attn = _Attention(config.hidden_size, config.attention_heads)
         self.mlp = Qwen3VLVisionMLP(config)
 
 

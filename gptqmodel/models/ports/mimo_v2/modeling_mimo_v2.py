@@ -703,7 +703,7 @@ class MiMoVisionBlock(nn.Module):
         super().__init__()
         self.input_layernorm = nn.RMSNorm(dim, eps=rms_norm_eps)
         self.post_attention_layernorm = nn.RMSNorm(dim, eps=rms_norm_eps)
-        self.attn = MiMoVisionAttention(
+        self.self_attn = MiMoVisionAttention(
             dim=dim, num_heads=num_heads, num_kv_heads=num_kv_heads, head_dim=head_dim,
             use_sinks=use_sinks, window_size=window_size,
         )
@@ -716,7 +716,7 @@ class MiMoVisionBlock(nn.Module):
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         full_attn: bool = False,
     ) -> torch.Tensor:
-        hidden_states = hidden_states + self.attn(
+        hidden_states = hidden_states + self.self_attn(
             self.input_layernorm(hidden_states), cu_seqlens=cu_seqlens,
             position_embeddings=position_embeddings, full_attn=full_attn,
         )

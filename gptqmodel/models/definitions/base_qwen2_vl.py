@@ -23,6 +23,10 @@ if TYPE_CHECKING:
 
 
 class BaseQwen2VLGPTQ(BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.visual\.blocks\.(\d+)\.self_attn\.", r".visual.blocks.\1.attn."),
+    )
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",

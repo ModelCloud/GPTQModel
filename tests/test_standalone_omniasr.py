@@ -133,4 +133,4 @@ def test_omniasr_llm_released_header():
     shapes, projections = _source_shapes(model)
     assert len(projections) == 12 * 7 and len(shapes) == 533
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "9d926c787a257f64f923b9ec59357d4f75cff6f0bdb5cbc3e1c3ec11bf115f9a"
+    assert digest == "5e0fcb9a8035befbdf9c38b1ca2b339666b206b0bb68dab6d80d378f68019208"

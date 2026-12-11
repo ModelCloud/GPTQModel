@@ -31,7 +31,7 @@ class PanguAlphaQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("attn:!", "q:0", "k:0", "v:0", "c_proj:1"),
+            "self_attn:!": ("q:0", "k:0", "v:0", "c_proj:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # `GPTPanguMLP.forward` is `c_proj(act(c_fc(x)))` with GELU, which is
             # not positively homogeneous. Using `c_fc` as a fold *source*

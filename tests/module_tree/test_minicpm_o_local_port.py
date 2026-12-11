@@ -118,6 +118,8 @@ def test_every_real_pinned_checkpoint_key_and_header_shape(version):
     def released_key(name):
         # The pinned digest is the released checkpoint spelling, not the runtime tree.
         name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        if name.startswith("resampler.self_attn."):
+            name = name.replace("resampler.self_attn.", "resampler.attn.")
         if name.startswith("apm."):
             name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
             name = name.replace(".final_layernorm.", ".final_layer_norm.")

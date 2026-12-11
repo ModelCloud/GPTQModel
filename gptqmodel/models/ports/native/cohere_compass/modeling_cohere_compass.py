@@ -323,11 +323,13 @@ class CohereCompassVisionBlock(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.attn = CohereCompassVisionAttention(config)
+        self.self_attn = CohereCompassVisionAttention(config)
         self.mlp = CohereCompassVisionMLP(config)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, **kwargs):
-        x = hidden_states + self.attn(self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs)
+        x = hidden_states + self.self_attn(
+            self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs
+        )
         return x + self.mlp(self.post_attention_layernorm(x))
 
 

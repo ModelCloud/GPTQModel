@@ -45,7 +45,7 @@ class Resampler(nn.Module):
         self.query = nn.Parameter(torch.zeros(config.query_num, dim))
         self.proj = nn.Parameter(torch.randn(dim, dim) * dim ** -0.5)
         self.kv_proj = nn.Linear(vision_dim, dim, bias=False) if vision_dim != dim else nn.Identity()
-        self.attn = nn.MultiheadAttention(dim, heads)
+        self.self_attn = nn.MultiheadAttention(dim, heads)
         self.ln_q = nn.LayerNorm(dim, eps=1e-6)
         self.ln_kv = nn.LayerNorm(dim, eps=1e-6)
         self.ln_post = nn.LayerNorm(dim, eps=1e-6)
@@ -76,7 +76,7 @@ class Resampler(nn.Module):
                                         size=(side, side), mode="bicubic", align_corners=False)
                     pos = pos.permute(0, 2, 3, 1).flatten(0, 2).to(x.dtype)
             queries = (q + self.pos_embed.to(q))[:, None]
-            out = self.attn(queries, (x + pos.to(x)).transpose(0, 1), x.transpose(0, 1), need_weights=False)[0]
+            out = self.self_attn(queries, (x + pos.to(x)).transpose(0, 1), x.transpose(0, 1), need_weights=False)[0]
         else:
             positions = [spatial_positions(self.embed_dim, int(h), int(w)).to(x) for h, w in tgt_sizes]
             positions = nn.utils.rnn.pad_sequence(positions, batch_first=True)
@@ -109,10 +109,10 @@ class Resampler(nn.Module):
                         kg = k[start:stop].transpose(0, 1).reshape(-1, self.embed_dim)
                         vg = v[start:stop].transpose(0, 1).reshape(-1, self.embed_dim)
                     mg = mask[start:stop].flatten()
-                    out_list.append(self.attn(q, kg, vg, key_padding_mask=mg, need_weights=False)[0])
+                    out_list.append(self.self_attn(q, kg, vg, key_padding_mask=mg, need_weights=False)[0])
                     start = stop
                 out = torch.stack(out_list, dim=1)
             else:
-                out = self.attn(q[:, None].expand(-1, x.shape[0], -1), k.transpose(0, 1), v.transpose(0, 1),
-                                key_padding_mask=mask, need_weights=False)[0]
+                out = self.self_attn(q[:, None].expand(-1, x.shape[0], -1), k.transpose(0, 1), v.transpose(0, 1),
+                                     key_padding_mask=mask, need_weights=False)[0]
         return self.ln_post(out.transpose(0, 1)) @ self.proj

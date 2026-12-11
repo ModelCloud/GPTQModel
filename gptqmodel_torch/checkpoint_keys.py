@@ -145,10 +145,12 @@ CONTAINER_ALIASES = {
     "attn": ("self", "self_attn"),
     "self_att": ("self", "self_attn"),
     "self_attention": ("self", "self_attn"),
+    "multi_head_attention": ("self", "self_attn"),
     # Cross-attention: queries come from the decoder, keys/values from another
     # sequence (encoder states or a multimodal tower).
     "cross_attn": ("cross", "cross_attn"),
     "cross_attention": ("cross", "cross_attn"),
+    "crossattention": ("cross", "cross_attn"),
     "encoder_attn": ("cross", "cross_attn"),
     "cross_attn_layer_norm": ("cross_norm", "cross_attn_layer_norm"),
     "encoder_attn_layer_norm": ("cross_norm", "cross_attn_layer_norm"),

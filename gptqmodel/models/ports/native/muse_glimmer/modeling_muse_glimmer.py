@@ -256,11 +256,11 @@ class MuseGlimmerVisionEncoderLayer(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.post_attention_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
-        self.attn = MuseGlimmerVisionAttention(c)
+        self.self_attn = MuseGlimmerVisionAttention(c)
         self.mlp = MuseGlimmerVisionMLP(c.hidden_size, c.intermediate_size, c.hidden_size, c.hidden_act, True)
 
     def forward(self, x, sizes, positions, **kwargs):
-        x = x + self.attn(self.input_layernorm(x), sizes, positions, **kwargs)
+        x = x + self.self_attn(self.input_layernorm(x), sizes, positions, **kwargs)
         return x + self.mlp(self.post_attention_layernorm(x))
 
 

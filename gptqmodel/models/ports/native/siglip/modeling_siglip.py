@@ -10,15 +10,20 @@ from transformers import initialization as init
 from transformers.masking_utils import create_bidirectional_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPooling, ImageClassifierOutput
-
 from transformers.utils.generic import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
 
-from ..clip.modeling_clip import eager_attention_forward as eager_attention_forward
-from ..clip.modeling_clip import (
-    CLIPAttention, CLIPEncoder, CLIPMLP, CLIPOutput, CLIPTextEmbeddings, CLIPTextModelOutput, CLIPVisionModelOutput,
-)
 from ..auto import NativePreTrainedModel
+from ..clip.modeling_clip import (
+    CLIPMLP,
+    CLIPAttention,
+    CLIPEncoder,
+    CLIPOutput,
+    CLIPTextEmbeddings,
+    CLIPTextModelOutput,
+    CLIPVisionModelOutput,
+)
+from ..clip.modeling_clip import eager_attention_forward as eager_attention_forward
 from .configuration_siglip import SiglipConfig, SiglipTextConfig, SiglipVisionConfig
 
 

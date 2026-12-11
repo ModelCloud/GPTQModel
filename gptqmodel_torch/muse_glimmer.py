@@ -9,14 +9,14 @@ from torch.nn import functional as F
 from .attention import split_heads
 from .checkpoint import rename_checkpoint_keys
 from .gemma import _Gemma2Layer
-from .llama import _Attention, _StandaloneDecoder, _rotary, packed_linear
+from .llama import _Attention, _rotary, _StandaloneDecoder, packed_linear
 from .llava import _ImageTokenDecoder, _Projector
 from .model_config import _positive_float, _positive_int
 from .nn import rms_norm, softcap_logits
 from .qwen2_vl import _Block, _vision_grid_sizes, _vision_rotary, _window_groups
 
 
-_VISION_PROJECTIONS = tuple((f".attn.{name}_proj.", f".attn.{name}.") for name in ("q", "k", "v"))
+_VISION_PROJECTIONS = tuple((f".attn.{name}_proj.", f".self_attn.{name}.") for name in ("q", "k", "v"))
 
 
 def _vision_key(name, aliases):

@@ -60,11 +60,11 @@ class PixtralAttentionLayer(GradientCheckpointingLayer):
         super().__init__()
         self.attention_norm = LlamaRMSNorm(config.hidden_size, eps=1e-5)
         self.feed_forward = PixtralMLP(config)
-        self.attention = PixtralAttention(config)
+        self.self_attn = PixtralAttention(config)
         self.ffn_norm = LlamaRMSNorm(config.hidden_size, eps=1e-5)
 
     def forward(self, hidden_states, attention_mask, position_embeddings, **kwargs):
-        update, _ = self.attention(self.attention_norm(hidden_states), attention_mask, position_embeddings, **kwargs)
+        update, _ = self.self_attn(self.attention_norm(hidden_states), attention_mask, position_embeddings, **kwargs)
         hidden_states = hidden_states + update
         return hidden_states + self.feed_forward(self.ffn_norm(hidden_states))
 

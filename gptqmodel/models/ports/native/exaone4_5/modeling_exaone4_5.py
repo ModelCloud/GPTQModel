@@ -104,7 +104,7 @@ class Exaone4_5_VisionBlock(VisionBlock):
         nn.Module.__init__(self)
         self.input_layernorm = Exaone4_5_RMSNorm(config.hidden_size, 1e-6)
         self.post_attention_layernorm = Exaone4_5_RMSNorm(config.hidden_size, 1e-6)
-        self.attn = Exaone4_5_VisionAttention(config)
+        self.self_attn = Exaone4_5_VisionAttention(config)
         self.mlp = Exaone4_5_MLP(config, bias=True)
 
 

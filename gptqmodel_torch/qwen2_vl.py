@@ -223,14 +223,14 @@ class _Block(nn.Module):
         norm = _RMSNorm if gated else nn.LayerNorm
         self.input_layernorm = norm(width, eps=norm_eps)
         self.post_attention_layernorm = norm(width, eps=norm_eps)
-        self.attn = _Attention(
+        self.self_attn = _Attention(
             width, config["attention_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None,
             bias=attention_bias, split_qkv=split_qkv, rotary_fp32=rotary_fp32,
         )
         self.mlp = _VisionMLP(config, width, gated, bias=mlp_bias, post_activation_limit=post_activation_limit)
 
     def forward(self, x, tables, lengths):
-        x = x + self.attn(self.input_layernorm(x), tables, lengths)
+        x = x + self.self_attn(self.input_layernorm(x), tables, lengths)
         return x + self.mlp(self.post_attention_layernorm(x))
 
 

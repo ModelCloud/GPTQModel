@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Checkpoint leaf and container normalization through the shared key chain."""
+
+import pytest
+import torch
+
+from gptqmodel_torch.checkpoint_keys import (
+    canonicalize_checkpoint_key,
+    canonicalize_checkpoint_leaf,
+)
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    (
+        ("transformer.h.0.attn.c_attn.weight", "transformer.h.0.self_attn.fused_qkv.weight"),
+        ("transformer.h.0.attn.c_proj.weight", "transformer.h.0.self_attn.out.weight"),
+        ("transformer.h.0.mlp.c_fc.weight", "transformer.h.0.mlp.up.weight"),
+        ("transformer.h.0.mlp.c_proj.weight", "transformer.h.0.mlp.down.weight"),
+        (
+            "transformer.h.0.attn.attention.q_proj.weight",
+            "transformer.h.0.self_attn.attention.q.weight",
+        ),
+        (
+            "transformer.h.0.attn.attention.out_proj.weight",
+            "transformer.h.0.self_attn.attention.out.weight",
+        ),
+        ("model.layers.3.self_attention.gate_proj.weight", "model.layers.3.self_attn.gate.weight"),
+        ("model.layers.3.mlp.gate_proj.weight", "model.layers.3.mlp.gate.weight"),
+    ),
+)
+def test_checkpoint_key_chain_normalizes_released_names(key, expected):
+    assert canonicalize_checkpoint_key(key) == expected
+
+
+def test_bert_attention_container_is_preserved_against_the_runtime_tree():
+    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.checkpoint_keys import canonicalize_container_key
+
+    # The BERT encoder block keeps a distinct ``attention`` container whose
+    # child is ``self``. The runtime-tree validation must leave it alone.
+    key = "encoder.layer.0.attention.self.query.weight"
+    exists = lambda path: path == "encoder.layer.0.attention"  # noqa: E731
+    container = canonicalize_container_key(key, exists=exists)
+    assert container == key
+    assert canonicalize_attention_key(container) == "encoder.layer.0.attention.self.q.weight"
+
+
+def test_dense_gate_is_not_renamed_without_ffn_context():
+    assert canonicalize_checkpoint_leaf("model.layers.0.gate_proj.weight") == "model.layers.0.gate_proj.weight"
+    assert canonicalize_checkpoint_leaf("model.layers.0.mlp.gate_proj.weight") == "model.layers.0.mlp.gate.weight"
+
+
+@pytest.mark.parametrize(
+    "key",
+    (
+        "model.layers.1.self_attn.q.weight",
+        "model.layers.1.self_attn.fused_qkv.weight",
+        "model.layers.1.self_attn.attention.out.weight",
+        "model.layers.1.mlp.router.weight",
+        "model.layers.1.mlp.down.weight",
+        "model.layers.1.cross_attn.k.weight",
+    ),
+)
+def test_checkpoint_key_chain_is_idempotent_on_canonical_names(key):
+    assert canonicalize_checkpoint_key(key) == key
+
+
+class _Definition:
+    @staticmethod
+    def resolve_hf_conversion_map_reversed(target_model):
+        return None
+
+
+def _model_with_parameters(names):
+    model = torch.nn.Module()
+    for name in names:
+        module = model
+        parts = name.split(".")
+        for part in parts[:-1]:
+            child = getattr(module, part, None)
+            if child is None:
+                child = torch.nn.Module()
+                setattr(module, part, child)
+            module = child
+        setattr(module, parts[-1], torch.nn.Parameter(torch.zeros(1)))
+    return model
+
+
+def test_loader_converter_validates_renames_and_is_idempotent():
+    from gptqmodel.models.loader import _checkpoint_key_converter
+
+    runtime = (
+        "model.layers.1.self_attn.q.weight",
+        "model.layers.1.self_attn.qkv.weight",
+        "model.layers.1.self_attn.attention.out.weight",
+        "model.layers.3.mlp.gate.weight",
+        "model.layers.3.mlp.down.weight",
+        "model.layers.1.cross_attn.k.weight",
+    )
+    model = _model_with_parameters(runtime)
+    converter = _checkpoint_key_converter(_Definition, model, to_runtime=True)
+
+    for key in runtime:
+        assert converter(key) == key
+
+    assert converter("model.layers.1.attention.q_proj.weight") == "model.layers.1.self_attn.q.weight"
+    assert converter("model.layers.1.cross_attention.k_proj.weight") == "model.layers.1.cross_attn.k.weight"
+    assert converter("model.layers.3.mlp.down_proj.weight") == "model.layers.3.mlp.down.weight"

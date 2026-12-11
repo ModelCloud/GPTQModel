@@ -254,9 +254,9 @@ def test_kimi_k25_released_state_fuses_vision_qkv():
     for index, layer in enumerate(model.model.vision_tower.layers):
         for suffix in ("weight", "bias"):
             expected = torch.cat([
-                permute(getattr(layer.attn.q, suffix)),
-                permute(getattr(layer.attn.k, suffix)),
-                getattr(layer.attn.v, suffix),
+                permute(getattr(layer.self_attn.q, suffix)),
+                permute(getattr(layer.self_attn.k, suffix)),
+                getattr(layer.self_attn.v, suffix),
             ])
             actual = released[f"vision_tower.encoder.blocks.{index}.wqkv.{suffix}"]
             torch.testing.assert_close(actual, expected)

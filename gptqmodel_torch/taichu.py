@@ -31,11 +31,11 @@ class _RadioBlock(nn.Module):
         width = options["hidden_size"]
         self.input_layernorm = nn.LayerNorm(width, eps=1e-6)
         self.post_attention_layernorm = nn.LayerNorm(width, eps=1e-6)
-        self.attn = _RadioAttention(options, fused_qkv=True)
+        self.self_attn = _RadioAttention(options, fused_qkv=True)
         self.mlp = _VisionMLP(options)
 
     def forward(self, x):
-        x = x + self.attn(self.input_layernorm(x))
+        x = x + self.self_attn(self.input_layernorm(x))
         return x + self.mlp(self.post_attention_layernorm(x))
 
 

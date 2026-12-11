@@ -393,7 +393,7 @@ class LingLayer(GradientCheckpointingLayer):
         hybrid = config.model_type == "bailing_hybrid"
         linear = is_linear_layer(config, layer_idx)
         attention_cls = LinearAttention if linear else MLAttention if hybrid or config.q_lora_rank is not None else DenseAttention
-        self.attention = attention_cls(config, layer_idx)
+        self.self_attn = attention_cls(config, layer_idx)
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = SparseMoeBlock(config) if config.experts is not None and (
@@ -409,7 +409,7 @@ class LingLayer(GradientCheckpointingLayer):
         if self.is_mtp:
             hidden_states = self.eh_proj(torch.cat((self.enorm(input_embeds), self.hnorm(hidden_states)), dim=-1))
         residual = hidden_states
-        out, _ = self.attention(
+        out, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
             attention_mask=attention_mask, past_key_values=past_key_values, **kwargs,
         )
@@ -492,7 +492,7 @@ class BailingModel(BailingPreTrainedModel):
         ])
         self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = RotaryEmbedding(config)
-        if any(isinstance(layer.attention, MLAttention) for layer in self.layers):
+        if any(isinstance(layer.self_attn, MLAttention) for layer in self.layers):
             self.rotary_emb_mla = RotaryEmbedding(config, mla=True)
         self.post_init()
 
@@ -544,9 +544,9 @@ class BailingModel(BailingPreTrainedModel):
                 mtp_ids = torch.roll(mtp_ids, -1, -1).clone()
                 mtp_ids[:, -1] = 0
                 embeds = self.token_embedding(mtp_ids)
-            linear = isinstance(layer.attention, LinearAttention)
+            linear = isinstance(layer.self_attn, LinearAttention)
             hidden = layer(
-                hidden, position_embeddings=mla_positions if isinstance(layer.attention, MLAttention) else positions,
+                hidden, position_embeddings=mla_positions if isinstance(layer.self_attn, MLAttention) else positions,
                 attention_mask=attention_mask if linear else causal_mask, past_key_values=active_cache, input_embeds=embeds,
             )
             if idx == self.config.layers_hidden - 1:

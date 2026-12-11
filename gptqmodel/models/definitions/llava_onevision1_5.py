@@ -6,6 +6,10 @@ from ..local import LocalModelLoader
 
 
 class LlavaOnevision15QModel(BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.visual\.blocks\.(\d+)\.self_attn\.", r".visual.blocks.\1.attn."),
+    )
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.llava_onevision1_5.LlavaOnevision15Config",
         model_class="gptqmodel.models.ports.llava_onevision1_5.LlavaOnevision15ForConditionalGeneration",

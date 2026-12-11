@@ -35,8 +35,8 @@ def packed_bailing(request, tmp_path_factory):
         model = BailingForCausalLM(config).eval().half()
         if not legacy:
             for layer in model.model.layers:
-                layer.attention.query_layernorm.weight.uniform_(0.75, 1.25)
-                layer.attention.key_layernorm.weight.uniform_(0.65, 1.35)
+                layer.self_attn.query_layernorm.weight.uniform_(0.75, 1.25)
+                layer.self_attn.key_layernorm.weight.uniform_(0.65, 1.35)
             model.model.layers[1].mlp.gate.expert_bias.copy_(torch.linspace(-0.03, 0.02, 4))
     root = tmp_path_factory.mktemp("bailing-moe")
     source = root / "dense"
@@ -62,7 +62,7 @@ def test_bailing_packed_cache_and_dispatch(packed_bailing, mode, device, tmp_pat
     legacy, paths = packed_bailing
     check_packed_moe(paths[mode], tmp_path, device, 34 if legacy else 22)
     model = load_checkpoint(paths[mode], device=device)
-    attention = model.model.layers[0].attention
+    attention = model.model.layers[0].self_attn
     assert attention.qkv_widths == (64, 32, 32)
     assert model.rotary_width == (16 if legacy else 8)
     gate = model.model.layers[-1].mlp.gate
