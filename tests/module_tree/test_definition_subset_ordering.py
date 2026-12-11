@@ -68,7 +68,7 @@ def _subset_indices(blocks) -> dict[str, int]:
                 "self_attn.kv_a_proj_with_mqa": 0,
                 "self_attn.q_b_proj": 1,
                 "self_attn.kv_b_proj": 1,
-                "self_attn.o_proj": 2,
+                "self_attn.out": 2,
             },
         ),
         # The convolution output projection consumes `in_proj`'s convolution.
@@ -78,10 +78,10 @@ def _subset_indices(blocks) -> dict[str, int]:
             "falcon_mamba",
             {"mixer.in_proj": 0, "mixer.x_proj": 1, "mixer.out_proj": 2},
         ),
-        # The gate and QKV read the same input; `out_proj` consumes the gated result.
+        # The gate and QKV read the same input; `out` consumes the gated result.
         (
             "minimax",
-            {"self_attn.qkv_proj": 0, "self_attn.output_gate": 0, "self_attn.out_proj": 2},
+            {"self_attn.qkv": 0, "self_attn.output_gate": 0, "self_attn.out": 1},
         ),
     ],
 )
@@ -197,11 +197,11 @@ def _assert_after(indices, producer: str, consumer: str) -> None:
                 "self_attn.0.q_a_proj": 0,
                 "self_attn.0.q_b_proj": 1,
                 "self_attn.1.q_b_proj": 6,
-                "self_attn.1.o_proj": 7,
-                "mlps.0.gate_proj": 3,
-                "mlps.0.down_proj": 4,
-                "mlps.1.gate_proj": 8,
-                "mlps.1.down_proj": 9,
+                "self_attn.1.out": 7,
+                "mlps.0.gate": 3,
+                "mlps.0.down": 4,
+                "mlps.1.gate": 8,
+                "mlps.1.down": 9,
             },
         ),
         (
@@ -214,7 +214,7 @@ def _assert_after(indices, producer: str, consumer: str) -> None:
         ),
         (
             "bailing_moe",
-            {"self_attn.kv_a_proj_with_mqa": 1, "self_attn.kv_b_proj": 2, "self_attn.o_proj": 3},
+            {"self_attn.kv_a_proj_with_mqa": 1, "self_attn.kv_b_proj": 2, "self_attn.out": 3},
         ),
         (
             "deepseek_vl_v2",
@@ -223,7 +223,7 @@ def _assert_after(indices, producer: str, consumer: str) -> None:
                 "self_attn.kv_a_proj_with_mqa": 0,
                 "self_attn.q_b_proj": 1,
                 "self_attn.kv_b_proj": 1,
-                "self_attn.o_proj": 2,
+                "self_attn.out": 2,
             },
         ),
     ],
@@ -245,14 +245,14 @@ def test_issue_4372_kimi_linear_native_consumer_ordering():
         "self_attn.kv_b_proj",
     ):
         assert indices[name] == 1, (name, indices)
-    assert indices["self_attn.o_proj"] == 2, indices
+    assert indices["self_attn.out"] == 2, indices
     for producer in (
         "self_attn.g_b_proj",
         "self_attn.forget_gate.f_b_proj",
         "self_attn.q_b_proj",
         "self_attn.kv_b_proj",
     ):
-        _assert_after(indices, producer, "self_attn.o_proj")
+        _assert_after(indices, producer, "self_attn.out")
 
 
 def test_issue_4372_nemotron_omni_shares_mixer_ordering():
