@@ -4,7 +4,7 @@
 <!-- Contact: qubitium@modelcloud.ai, x.com/qubitium -->
 
 <p align="center">
-    <img src="docs/assets/gptqmodel-banner.png" alt="GPT-QModel — LLM quantization">
+    <img src="docs/assets/gptqmodel-banner.webp" alt="GPT-QModel — LLM quantization">
 </p>
 
 <h1 align="center">GPT-QModel ⚡</h1>
