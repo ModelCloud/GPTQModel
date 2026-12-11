@@ -102,7 +102,9 @@ class _Dots3VisionBlock(_VisionBlock):
         nn.Module.__init__(self)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm, self.post_attention_layernorm = _RMSNorm(width, eps), _RMSNorm(width, eps)
-        self.attn = _Dots3VisionAttention(width, config["attention_heads"], qk_norm_eps=eps, bias=config["attention_bias"])
+        self.self_attn = _Dots3VisionAttention(
+            width, config["attention_heads"], qk_norm_eps=eps, bias=config["attention_bias"]
+        )
         self.mlp = _MLP(config, None) if experts < 0 else _Dots3VisionMoE(config, experts)
 
 

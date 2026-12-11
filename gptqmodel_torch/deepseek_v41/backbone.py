@@ -24,14 +24,14 @@ class V41DecoderLayer(nn.Module):
         self.ffn_norm = V41RMSNorm(config.hidden_size, config.rms_norm_eps, dtype)
         self.attn_hc = V41HyperConnection(config)
         self.ffn_hc = V41HyperConnection(config)
-        self.attn = self.attention_class(config, dtype, layer_id, schedule)
+        self.self_attn = self.attention_class(config, dtype, layer_id, schedule)
         self.ffn = V41MoE(config, dtype, vision=vision)
         self.engram = None if engram_rows is None else V41Engram(config, engram_rows, dtype)
 
     def forward(self, hidden, pre_mix, positions, history, shared, image_mask):
         next_pre, post, mix = self.attn_hc(hidden)
         attn_input = self.attn_norm(collapse_streams(hidden, pre_mix))
-        hidden = expand_streams(self.attn(attn_input, positions, history, shared), hidden, post, mix)
+        hidden = expand_streams(self.self_attn(attn_input, positions, history, shared), hidden, post, mix)
 
         pre_mix, post, mix = self.ffn_hc(hidden)
         ffn_input = self.ffn_norm(collapse_streams(hidden, next_pre))
@@ -251,14 +251,14 @@ class V41Backbone:
             raise ValueError("Invalid DeepSeek V4.1 draft inputs or cache position")
 
         first = self.mtp[0]
-        kept = min(length, first.attn.window)
+        kept = min(length, first.self_attn.window)
         main = first.main_norm(first.main_proj(main_hidden[:, -kept:].to(first.main_norm.weight)))
         windows = []
         for index, layer in enumerate(self.mtp):
             device = layer.attn_hc.fn.device
             positions = torch.arange(start_pos + length - kept, start_pos + length, device=device)
             previous = cache.draft_windows[index] if start_pos else None
-            windows.append(layer.attn.accepted_kv(main.to(device), positions, previous))
+            windows.append(layer.self_attn.accepted_kv(main.to(device), positions, previous))
         if not start_pos:
             cache.draft_windows = tuple(windows)
             cache.draft_length = length

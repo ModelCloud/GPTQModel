@@ -47,11 +47,11 @@ class _VisionBlock(nn.Module):
         eps = config.rms_norm_eps
         self.input_layernorm = V41RMSNorm(config.hidden_size, eps, dtype)
         self.post_attention_layernorm = V41RMSNorm(config.hidden_size, eps, dtype)
-        self.attn = _VisionAttention(config, dtype)
+        self.self_attn = _VisionAttention(config, dtype)
         self.mlp = _VisionMLP(config, dtype)
 
     def forward(self, x, cos, sin):
-        x = x + self.attn(self.input_layernorm(x), cos, sin)
+        x = x + self.self_attn(self.input_layernorm(x), cos, sin)
         return x + self.mlp(self.post_attention_layernorm(x))
 
 

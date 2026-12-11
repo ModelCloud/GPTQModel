@@ -197,10 +197,13 @@ def test_pinned_complete_checkpoint_key_inventory(tmp_path, variant):
     # The fixture records the released checkpoint spelling for omitted owners.
     omitted = {_canonicalize_live_key(name, state.__contains__) for name in fixture["model_only_keys"]}
     checkpoint = sorted(set(state) - omitted)
+    released = sorted(
+        name.replace(".self_attn.", ".attn.") if name.startswith("visual.") else name for name in checkpoint
+    )
     assert len(checkpoint) == fixture["live_key_count"]
-    assert hashlib.sha256("\n".join(checkpoint).encode()).hexdigest() == fixture["live_keys_sha256"]
+    assert hashlib.sha256("\n".join(released).encode()).hexdigest() == fixture["live_keys_sha256"]
     # Run the actual omission policy against an index without the omitted owners.
-    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": dict.fromkeys(checkpoint, "x")}))
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": dict.fromkeys(released, "x")}))
     MimoV2QModel._drop_visual_merger_biases_if_checkpoint_omits_them(model, str(tmp_path))
     MimoV2QModel._drop_checkpoint_omitted_audio_tensors(model, str(tmp_path))
     state = model.state_dict()

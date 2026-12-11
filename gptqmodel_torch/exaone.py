@@ -45,13 +45,13 @@ class _ReleasedBlock(nn.Module):
     def __init__(self, config, index, heads, kv, dim, group):
         super().__init__()
         self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
-        self.attn = nn.Module()
-        self.attn.attention = _ReleasedAttention(config, index, heads, kv, dim, group)
+        self.self_attn = nn.Module()
+        self.self_attn.attention = _ReleasedAttention(config, index, heads, kv, dim, group)
         self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.mlp = _ReleasedMLP(config, group)
 
     def forward(self, x, rotations, mask, cache):
-        x = x + self.attn.attention(self.input_layernorm(x), rotations, mask, cache)
+        x = x + self.self_attn.attention(self.input_layernorm(x), rotations, mask, cache)
         return x + self.mlp(self.post_attention_layernorm(x))
 
 

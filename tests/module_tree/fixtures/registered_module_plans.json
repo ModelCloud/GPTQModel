@@ -554,8 +554,8 @@
       "layers": ["cpmant.encoder.layers"],
       "blocks": [
         ["self_attn.layernorm_before_attention:!"],
-        ["self_attn.self_attention.project_q", "self_attn.self_attention.project_k", "self_attn.self_attention.project_v"],
-        ["self_attn.self_attention.attention_out"],
+        ["self_attn.attention.project_q", "self_attn.attention.project_k", "self_attn.attention.project_v"],
+        ["self_attn.attention.attention_out"],
         ["mlp.layernorm_before_ffn:!"],
         ["mlp.ffn.w_in.w_0", "mlp.ffn.w_in.w_1"],
         ["mlp.ffn.w_out"]
@@ -1213,7 +1213,7 @@
       "layers": ["reformer.encoder.layers"],
       "blocks": [
         ["self_attn.layer_norm:!"],
-        ["self_attn.self_attention.q", "self_attn.self_attention.k", "self_attn.self_attention.fused_qk", "self_attn.self_attention.v"],
+        ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.fused_qk", "self_attn.attention.v"],
         ["self_attn.output.out"],
         ["mlp.layer_norm:!"],
         ["mlp.dense.up"],
@@ -1283,13 +1283,13 @@
       "blocks": [
         ["pre_ln:!"],
         ["ln1:!"],
-        ["attention:!"],
-        ["attention.key", "attention.value", "attention.receptance"],
-        ["attention.output"],
+        ["mixer:!"],
+        ["mixer.key", "mixer.value", "mixer.receptance"],
+        ["mixer.output"],
         ["ln2:!"],
-        ["feed_forward:!"],
-        ["feed_forward.key", "feed_forward.receptance"],
-        ["feed_forward.value"]
+        ["mlp:!"],
+        ["mlp.key", "mlp.receptance"],
+        ["mlp.value"]
       ]
     },
     "TrOCRQModel/gptq": {
@@ -1345,8 +1345,8 @@
     "XLMDecoderQModel/gptq": {
       "layers": ["transformer.layers"],
       "blocks": [
-        ["attentions.q", "attentions.k", "attentions.v"],
-        ["attentions.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["input_layernorm:!"],
         ["ffns.up"],
         ["ffns.down"],
@@ -1723,11 +1723,11 @@
       "layers": ["encoder.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attn.c_attn"],
-        ["attn.c_proj"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.c_fc"],
-        ["mlp.c_proj"]
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "InternLM3QModel/gptq": {
@@ -2279,8 +2279,8 @@
         ["input_layernorm:!"],
         ["ln_attn:!"],
         ["ln_mlp:!"],
-        ["self_attention.fused_qkv"],
-        ["self_attention.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -2290,8 +2290,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attention.fused_qkv"],
-        ["self_attention.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -3373,10 +3373,10 @@
         ["engram.embed:!", "engram.wkv:!"],
         ["attn_hc:!"],
         ["attn_norm:!"],
-        ["attn:!"],
-        ["attn.wq_a", "attn.q_norm:!", "attn.wq_b", "attn.wkv", "attn.kv_norm:!", "attn.wo_a", "attn.wo_b"],
-        ["attn.compressor.wkv", "attn.compressor.wgate", "attn.compressor.norm:!"],
-        ["attn.indexer.wq_b", "attn.indexer.weights_proj", "attn.indexer.wk", "attn.indexer.k_norm:!"],
+        ["self_attn:!"],
+        ["self_attn.wq_a", "self_attn.q_norm:!", "self_attn.wq_b", "self_attn.wkv", "self_attn.kv_norm:!", "self_attn.wo_a", "self_attn.wo_b"],
+        ["self_attn.compressor.wkv", "self_attn.compressor.wgate", "self_attn.compressor.norm:!"],
+        ["self_attn.indexer.wq_b", "self_attn.indexer.weights_proj", "self_attn.indexer.wk", "self_attn.indexer.k_norm:!"],
         ["ffn_hc:!"],
         ["ffn_norm:!"],
         ["ffn.gate:!"],
@@ -3447,8 +3447,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attn.attention.q", "attn.attention.k", "attn.attention.v"],
-        ["attn.attention.out"],
+        ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
+        ["self_attn.attention.out"],
         ["post_attention_layernorm:!"],
         ["mlp.c_fc_0", "mlp.c_fc_1"],
         ["mlp.c_proj"]
@@ -3892,11 +3892,12 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.attn:!", "self_attn.q", "self_attn.k", "self_attn.v"],
-        ["self_attn.c_proj"],
+        ["self_attn:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.c_fc"],
-        ["mlp.c_proj"]
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "Ernie4_5QModel/gptq": {
@@ -4145,12 +4146,9 @@
         ["hnorm:!"],
         ["eh_proj"],
         ["final_layernorm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.g_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.forget_gate.f_proj", "self_attn.b_proj", "self_attn.conv1d:!"],
-        ["self_attn.kv_b_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.g_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.fused_qkv", "self_attn.q_a_proj", "self_attn.forget_gate.f_proj", "self_attn.b_proj", "self_attn.conv1d:!", "self_attn.query_layernorm:!", "self_attn.key_layernorm:!", "self_attn.g_norm:!", "self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!"],
+        ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["attention.q", "attention.fused_qkv", "attention.q_a_proj", "attention.kv_a_proj_with_mqa", "attention.g_proj", "attention.query_layernorm:!", "attention.key_layernorm:!", "attention.g_norm:!", "attention.q_a_layernorm:!", "attention.kv_a_layernorm:!"],
-        ["attention.q_b_proj", "attention.kv_b_proj"],
-        ["attention.out"],
         ["post_attention_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.shared_experts.gate", "mlp.shared_experts.up"],

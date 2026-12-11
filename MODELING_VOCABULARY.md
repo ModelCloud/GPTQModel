@@ -34,11 +34,21 @@ operation names.
   as `self.q`, `self.k`, and `self.v`. Register a fused projection as
   `self.fused_qkv`. Do not use `q_proj`, `proj_q`, `query_key_value`, or another
   synonym as the runtime module name.
-- Container and group names are canonical too. A block registers its
-  self-attention module as `self_attn` and its feed-forward block as `mlp`.
-  Do not keep `self_attention`, `attention`, `attn`, `ffn`, or `feed_forward`
-  as a second runtime spelling for the same role. Translate the external
-  container spelling at the checkpoint boundary.
+- Container and group names are canonical too. Every self-attention block,
+  whether it belongs to a text decoder, a vision tower, or an audio tower,
+  registers its attention module as `self_attn`. Cross-attention, including
+  encoder-decoder attention, registers `cross_attn`; `encoder_attn` is its
+  external spelling, never a runtime container. A block registers its
+  feed-forward block as `mlp`. Do not keep
+  `self_attention`, `attention`, `attn`, `attentions`, `ffn`, or
+  `feed_forward` as a block-level runtime spelling for the same role. Those
+  spellings, together with `encoder_attn`, are checkpoint-boundary or
+  family-internal names only. A family-specific wrapper inside a canonical
+  container keeps its own name, such as `self_attn.attention`; the block-level
+  container is what must be canonical. The sole exception is a
+  BERT/Roberta-style encoder block that owns a distinct `self`/`output`
+  decomposition and keeps `attention` as its container. Translate the
+  external container spelling at the checkpoint boundary.
 - A parameter path is the registered module path plus its parameter leaf.
   Runtime `q` therefore owns `q.weight`, not a second logical name such as
   `q_proj.weight`.
@@ -134,7 +144,8 @@ forward path use the canonical leaf.
 | --- | --- | --- |
 | Text tower | `text` in `node_path`, `model` in a standalone state-dict prefix | `.text` is logical tower identity. Registered tensor paths retain the framework hierarchy. |
 | Layer stack | `layers`, one `layer` logical segment per physical block | Use the zero-based physical index in `node_path`. |
-| Attention container | `self_attn` | Its logical node name is `attention`. |
+| Self-attention container | `self_attn` | Its logical node leaf is `attention`; the registered module name is `self_attn`. |
+| Cross-attention container | `cross_attn` | Includes encoder-decoder attention. `encoder_attn` is an external spelling only. |
 | Split attention projections | `q`, `k`, `v` | Each owns its own `weight` and optional `bias`. |
 | Fused attention projection | `fused_qkv` | Stored row order belongs to the checkpoint mapping. |
 | Attention output | `out` | Use one output projection leaf inside the attention module. |
@@ -159,20 +170,48 @@ second container for the same role.
 
 | Role | Canonical container | Common external containers |
 | --- | --- | --- |
-| Decoder self-attention | `self_attn` | `self_attention`, `attention`, `attn`, and nested `attn.attention` / `attention.self_attention` |
-| Cross-attention | `cross_attn` | `encoder_attn`, `cross_attention`, and `encoder_attn_layer_norm` for its sibling norm |
+| Self-attention (text decoder, vision tower, audio tower) | `self_attn` | `self_attention`, `attention`, `attn`, and nested `attn.attention` / `attention.self_attention` |
+| Cross-attention (including encoder-decoder attention) | `cross_attn` | `encoder_attn`, `encoder_attention`, `cross_attention`, and `encoder_attn_layer_norm` for its sibling norm |
 | Feed-forward block | `mlp` | `ffn`, `feed_forward`, `feedforward` |
 | Routed expert population | `experts` | A family-qualified population keeps its qualifier, such as `text_experts` |
 | Shared expert population | `shared_experts` | |
 | Router | `router` | A published `gate` router normalizes to `router` |
 
 The block-level container of each role is canonical. A nested
-family-specific wrapper keeps its own name, so `attn.attention` becomes
-`self_attn.attention`. An encoder attention block that owns a distinct
-`self`/`output` decomposition (BERT/Roberta) is a different concept and keeps
-`attention` as its container. Self- and cross-attention are distinct roles:
-`self_attn` never absorbs `encoder_attn`, and `cross_attn` never absorbs
+family-specific wrapper keeps its own name under that container, so
+`attn.attention` becomes `self_attn.attention`. `self_attn.self_attention`,
+`self_attn.attn`, and `cross_attn.multihead_attn` are also allowed when the
+block-level container is canonical. Every self-attention block uses
+`self_attn` at the block level, including vision and audio towers.
+`self_attention`, `attention`, `attn`, and `attentions` are never
+block-level runtime names for a self-attention container. `encoder_attn` is
+the external spelling of `cross_attn`, including for encoder-decoder
+attention; it is never a runtime container. An encoder attention block that
+owns a distinct `self`/`output` decomposition (BERT/Roberta) is a different
+concept and keeps `attention` as its container, with `attention.self` and
+`attention.output` as its children. Self- and cross-attention are distinct
+roles: `self_attn` never absorbs `cross_attn`, and `cross_attn` never absorbs
 `self_attn`.
+
+XLNet's two-stream relative attention is a family-qualified concept, not a
+standard `q`/`k`/`v` self-attention block: it owns raw rank-three
+`q`/`k`/`v`/`o`/`r` parameters plus segment and bias parameters, and the
+released XLNet schema names the container `rel_attn`. Keep `rel_attn` as its
+runtime container; it is not a synonym for `self_attn`.
+
+Apply this order when choosing a container name:
+
+1. A block's self-attention, in a text decoder, vision tower, or audio tower,
+   is `self_attn`.
+2. A block's attention to another sequence (encoder states or a multimodal
+   tower), including encoder-decoder attention, is `cross_attn`, not
+   `encoder_attn`.
+3. A block's feed-forward block is `mlp`.
+4. An inner family-specific wrapper inside one of those containers keeps its
+   family name, for example `self_attn.attention` or `mlp.ffn`. The inner name
+   never replaces the canonical block-level container.
+5. Only a BERT/Roberta-style `attention.self` / `attention.output`
+   decomposition uses `attention` at the block level.
 
 ### Tensor ingress mappings
 

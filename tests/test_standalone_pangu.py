@@ -34,8 +34,8 @@ def packed_pangu(request, tmp_path_factory):
     )
     model = GPTPanguForCausalLM(config).half().eval()
     with torch.no_grad():
-        model.transformer.ln_f.weight.uniform_(0.45, 1.55)
-        model.transformer.ln_f.bias.uniform_(-0.08, 0.08)
+        model.transformer.final_layernorm.weight.uniform_(0.45, 1.55)
+        model.transformer.final_layernorm.bias.uniform_(-0.08, 0.08)
         model.transformer.wqe.weight.mul_(2.0)
     model.save_pretrained(dense, max_shard_size="48KB")
     vocabulary = write_test_piece_model(dense / "vocab.model")
@@ -69,7 +69,7 @@ def test_calibrated_pangu_uses_independent_query_and_kv_inputs(packed_pangu):
         for block in backbone.h[:-1]:
             hidden = block(hidden, None, None, None)
         query_input.append(backbone.wqe(positions).squeeze(0))
-        kv_input.append(last.ln_1(backbone.ln_f(hidden)).squeeze(0))
+        kv_input.append(last.input_layernorm(backbone.final_layernorm(hidden)).squeeze(0))
 
     def expected_group_map(features):
         diagonal = torch.cat(features).float().square().sum(dim=0)
@@ -81,14 +81,29 @@ def test_calibrated_pangu_uses_independent_query_and_kv_inputs(packed_pangu):
     query_map = expected_group_map(query_input)
     kv_map = expected_group_map(kv_input)
     assert not torch.equal(query_map, kv_map)
-    torch.testing.assert_close(last.attn.q_proj.g_idx, query_map)
-    torch.testing.assert_close(last.attn.k_proj.g_idx, kv_map)
-    torch.testing.assert_close(last.attn.v_proj.g_idx, kv_map)
+    torch.testing.assert_close(last.self_attn.q.g_idx, query_map)
+    torch.testing.assert_close(last.self_attn.k.g_idx, kv_map)
+    torch.testing.assert_close(last.self_attn.v.g_idx, kv_map)
 
 
 def test_pangu_release_schema():
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.llama import decoder_class
+
+    def runtime_key(name):
+        """Map the released ``attn``/``*_proj`` spelling onto the runtime tree."""
+        return (
+            name.replace(".attn.q_proj.", ".self_attn.q.")
+            .replace(".attn.k_proj.", ".self_attn.k.")
+            .replace(".attn.v_proj.", ".self_attn.v.")
+            .replace(".attn.c_proj.", ".self_attn.out.")
+            .replace(".ln_1.", ".input_layernorm.")
+            .replace(".ln_2.", ".post_attention_layernorm.")
+            .replace(".mlp.c_fc.", ".mlp.up.")
+            .replace(".mlp.c_proj.", ".mlp.down.")
+            .replace(".wte.", ".token_embedding.")
+            .replace(".ln_f.", ".final_layernorm.")
+        )
 
     # ModelCloud/pangu_alpha_2_6B at bb1b22082af1dd84984a4f9bcd2343d946c4bc22.
     config = read_port_json(_FIXTURE / "config.json")
@@ -98,8 +113,11 @@ def test_pangu_release_schema():
         model = decoder_class(config)(config)
     shapes, projections = _source_shapes(model)
     assert len(projections) == 32 * 6
-    assert set(model.auxiliary_tensor_keys) == expected.keys() - shapes.keys()
-    assert shapes == {name: tuple(expected[name]) for name in expected.keys() - set(model.auxiliary_tensor_keys)}
+    runtime_expected = {runtime_key(name): tuple(shape) for name, shape in expected.items()}
+    auxiliary = {runtime_key(name) for name in model.auxiliary_tensor_keys}
+    missing = runtime_expected.keys() - shapes.keys()
+    assert missing <= auxiliary
+    assert shapes == {name: runtime_expected[name] for name in runtime_expected.keys() - missing}
 
 
 def test_pangu_rejects_pickle_only_release(tmp_path):

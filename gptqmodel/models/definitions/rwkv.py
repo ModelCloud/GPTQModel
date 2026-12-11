@@ -15,9 +15,9 @@ class RwkvQModel(BaseQModel):
     module_tree = ["rwkv", "blocks", "#", {
         "pre_ln": ("pre_ln:!",),
         "ln1": ("ln1:!",),
-        "attention:!": ("key:0:nosrc", "value:0:nosrc", "receptance:0:nosrc", "output:1:nosrc"),
+        "mixer:!": ("key:0:nosrc", "value:0:nosrc", "receptance:0:nosrc", "output:1:nosrc"),
         "ln2": ("ln2:!",),
-        "feed_forward:!": ("key:0:nosrc", "receptance:0:nosrc", "value:1:nosrc"),
+        "mlp:!": ("key:0:nosrc", "receptance:0:nosrc", "value:1:nosrc"),
     }]
 
     def awq_fold_declarations(self, layer):

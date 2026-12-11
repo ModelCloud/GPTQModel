@@ -1,14 +1,15 @@
 """Waveform synthesis from speech codec tokens using conditional flow and BigVGAN."""
 
 import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .base import Qwen2_5OmniPreTrainedModel
 from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb
 from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding
-from .configuration_qwen2_5_omni import Qwen2_5OmniDiTConfig, Qwen2_5OmniBigVGANConfig, Qwen2_5OmniToken2WavConfig
+from .base import Qwen2_5OmniPreTrainedModel
+from .configuration_qwen2_5_omni import Qwen2_5OmniBigVGANConfig, Qwen2_5OmniDiTConfig, Qwen2_5OmniToken2WavConfig
 
 
 def lowpass_filter(size, ratio, device=None):
@@ -378,14 +379,21 @@ class DiTDecoderLayer(nn.Module):
         self.look_ahead_block = int(i in c.look_ahead_layers)
         self.look_backward_block = int(i in c.look_backward_layers)
         self.attn_norm = AdaptiveNorm(c.hidden_size)
-        self.attn = DiTAttention(c)
+        self.self_attn = DiTAttention(c)
         self.ff_norm = nn.LayerNorm(c.hidden_size, eps=1e-6, elementwise_affine=False)
         self.ff = DiTMLP(c)
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        external = prefix + "attn."
+        canonical = prefix + "self_attn."
+        for key in [name for name in state_dict if name.startswith(external)]:
+            state_dict[canonical + key[len(external):]] = state_dict.pop(key)
+        return super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def forward(self, hidden_states, timestep, position_embeddings=None, block_diff=None):
         norm, gate, shift, scale, ff_gate = self.attn_norm(hidden_states, timestep)
         mask = (block_diff >= -self.look_backward_block) & (block_diff <= self.look_ahead_block)
-        x = hidden_states + gate[:, None] * self.attn(norm, position_embeddings, mask)
+        x = hidden_states + gate[:, None] * self.self_attn(norm, position_embeddings, mask)
         return x + ff_gate[:, None] * self.ff(self.ff_norm(x) * (1 + scale[:, None]) + shift[:, None])
 
 

@@ -201,7 +201,7 @@ def test_reformer_calibration_counts_only_live_rows():
             "num_attention_heads": 2, "axial_pos_shape": [512, 1024],
             "max_position_embeddings": 524288, "num_buckets": [64, 128],
         },
-        76, 33, "f2cf2aa3a84617dae9705ce1583fdb9d30b6370de64170f4a0eb947287c2e356",
+        76, 33, "df07877c3f10b876265378edb377304e8815a0bfbad5936a2a859dc56c8b4f95",
     ),
     (
         {
@@ -211,7 +211,7 @@ def test_reformer_calibration_counts_only_live_rows():
             "local_attn_chunk_length": 128, "lsh_attn_chunk_length": 256,
             "max_position_embeddings": 65536, "num_hashes": 4, "num_buckets": 512,
         },
-        148, 69, "16dceeb38387357905272d09d5e4d65bd9c02f6a67e46d6eca6b7290f1b527a0",
+        148, 69, "3f09de2b3262b0a0466dd3d53c033da3c93411e152e3670e6e0afe946d84504b",
     ),
 ], ids=["crime-and-punishment", "enwik8"])
 def test_reformer_published_canonical_inventory(config, count, projections, digest):

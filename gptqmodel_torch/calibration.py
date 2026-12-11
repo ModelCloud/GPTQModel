@@ -654,10 +654,10 @@ class _LfmPlan(_HybridPlan):
 
 class _ReformerPlan(CalibrationPlan):
     def layer_groups(self, layer):
-        attention = layer.self_attn.self_attention
-        projections = ("qk", "v") if attention.kind == "lsh" else ("q", "k", "v")
+        attention = layer.self_attn.attention
+        projections = ("fused_qk", "v") if attention.kind == "lsh" else ("q", "k", "v")
         return (
-            tuple("self_attn.self_attention." + path for path in projections),
+            tuple("self_attn.attention." + path for path in projections),
             ("self_attn.output.out",),
             ("mlp.dense.up",),
             ("mlp.output.down",),
@@ -726,12 +726,12 @@ _GRANITE_ROUTED = _RoutedGatedPlan(
     shared_groups=(("input_linear",), ("output_linear",)),
 )
 _TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up",), _GROUPS[3]))
-_FUSED_ATTENTION = (("self_attention.fused_qkv",), ("self_attention.out",))
+_FUSED_ATTENTION = (("self_attn.fused_qkv",), ("self_attn.out",))
 _FUSED_MLP = (("mlp.up",), ("mlp.down",))
 _NEOX = CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP), "gpt_neox.layers")
 _NESTED_ATTENTION = (
-    ("attn.attention.q", "attn.attention.k", "attn.attention.v"),
-    ("attn.attention.out",),
+    ("self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"),
+    ("self_attn.attention.out",),
 )
 _NESTED_SELF_ATTENTION = (
     ("self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"),
@@ -912,7 +912,7 @@ _CALIBRATION_PLANS.update({
     ),
     "gpt_neo": CalibrationPlan((*_NESTED_SELF_ATTENTION, *_GPT2_MLP), _GPT2.layers, _GPT2.extra_embeddings),
     "gpt_pangu": _PanguPlan(
-        (("self_attn.q", "self_attn.k", "self_attn.v"), ("self_attn.c_proj",), ("mlp.c_fc",), ("mlp.c_proj",)),
+        (("self_attn.q", "self_attn.k", "self_attn.v"), ("self_attn.out",), ("mlp.up",), ("mlp.down",)),
         _GPT2.layers, _GPT2.extra_embeddings,
     ),
     "gpt_neox": _NEOX,

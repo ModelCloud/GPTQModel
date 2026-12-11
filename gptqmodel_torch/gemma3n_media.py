@@ -194,13 +194,13 @@ class Gemma3nAudioConformerBlock(_ClippedAudioModule):
     def __init__(self, config):
         super().__init__(config)
         self.ffw_layer_start = Gemma3nAudioConformerFeedForward(config)
-        self.attention = Gemma3nAudioConformerAttention(config)
+        self.self_attn = Gemma3nAudioConformerAttention(config)
         self.lconv1d = Gemma3nAudioConformerLightConv1d(config)
         self.ffw_layer_end = Gemma3nAudioConformerFeedForward(config)
         self.norm = Gemma3nRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, x, mask):
-        x = self.attention(self.ffw_layer_start(x), mask)
+        x = self.self_attn(self.ffw_layer_start(x), mask)
         x = self.lconv1d(x * (~mask).unsqueeze(-1).to(x.dtype))
         return self.norm(self.clip(self.ffw_layer_end(x)))
 

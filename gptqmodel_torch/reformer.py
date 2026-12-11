@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 from torch import nn
 
-from .dimensions import StandaloneConfigBoundary
 from .activations import ACT2FN
 from .checkpoint import CheckpointIndexView
+from .dimensions import StandaloneConfigBoundary
 from .dispatch import ContinuousBatcher, ContinuousDispatch
 from .llama import packed_linear
 from .model_config import _positive_float, _positive_int, packed_group_size
@@ -113,7 +113,23 @@ class StandaloneReformer(nn.Module, metaclass=StandaloneConfigBoundary):
                 ref = refs.pop(prefix + suffix, None)
                 if ref is not None and (ref.shape or not ref.is_floating or ref.load().item() != expected):
                     raise ValueError(f"Invalid legacy Reformer mask constant {ref.name}")
-        return CheckpointIndexView(refs) if refs != index.refs else index
+        released = (
+            (".attention.self_attention.query_key.", ".self_attn.attention.fused_qk."),
+            (".attention.self_attention.query.", ".self_attn.attention.q."),
+            (".attention.self_attention.key.", ".self_attn.attention.k."),
+            (".attention.self_attention.value.", ".self_attn.attention.v."),
+            (".attention.output.dense.", ".self_attn.output.out."),
+            (".feed_forward.dense.dense.", ".mlp.dense.up."),
+            (".feed_forward.output.dense.", ".mlp.output.down."),
+            (".embeddings.word_embeddings.", ".embeddings.token_embedding."),
+        )
+        renamed = {}
+        for name, ref in refs.items():
+            for old, new in released:
+                if old in name:
+                    name = name.replace(old, new)
+            renamed[name] = ref
+        return CheckpointIndexView(renamed) if renamed != index.refs else index
 
     def get_input_embeddings(self):
         return self.reformer.get_input_embeddings()

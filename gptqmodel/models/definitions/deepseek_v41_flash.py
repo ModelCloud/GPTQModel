@@ -34,7 +34,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
         "engram:!": {"": ("embed:!", "wkv:!")},
         "attn_hc:!": (),
         "attn_norm:!": (),
-        "attn:!": {
+        "self_attn:!": {
             "": ("wq_a", "q_norm:!", "wq_b", "wkv", "kv_norm:!", "wo_a", "wo_b"),
             "compressor": ("wkv", "wgate", "norm:!"),
             "indexer": ("wq_b", "weights_proj", "wk", "k_norm:!"),

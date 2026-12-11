@@ -106,9 +106,12 @@ def test_pinned_checkpoint_key_inventory_matches_actual_meta_model(variant):
         # The vision tower keeps its published ``qkv`` attention and uses
         # ``norm1``/``norm2`` for the block norms.
         if name.startswith("vision."):
-            return name.replace(".fused_qkv.", ".qkv.").replace(".input_layernorm.", ".norm1.").replace(
-                ".post_attention_layernorm.", ".norm2."
-            )
+                return (
+                    name.replace(".self_attn.", ".attn.")
+                    .replace(".fused_qkv.", ".qkv.")
+                    .replace(".input_layernorm.", ".norm1.")
+                    .replace(".post_attention_layernorm.", ".norm2.")
+                )
         if not name.startswith("language.model."):
             return name
         name = default_checkpoint_leaf(default_checkpoint_attention_key(name))

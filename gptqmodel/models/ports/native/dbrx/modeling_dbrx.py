@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
@@ -16,9 +15,10 @@ from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import dbrx_topk
 
-from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, load_balancing_loss_func, repeat_kv, rotate_half
+from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, load_balancing_loss_func
 from ..auto import NativePreTrainedModel
 from ..mistral.modeling_mistral import MistralRotaryEmbedding
 from .configuration_dbrx import DbrxConfig
@@ -67,11 +67,11 @@ class DbrxNormAttentionNorm(nn.Module):
         super().__init__()
         self.resid_pdrop = config.resid_pdrop
         self.norm_1 = nn.LayerNorm(config.d_model, bias=False)
-        self.attn = DbrxAttention(config, layer_idx)
+        self.self_attn = DbrxAttention(config, layer_idx)
         self.norm_2 = nn.LayerNorm(config.d_model, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
-        update, _ = self.attn(self.norm_1(hidden_states), attention_mask=attention_mask,
+        update, _ = self.self_attn(self.norm_1(hidden_states), attention_mask=attention_mask,
                               position_embeddings=position_embeddings, cache=cache, **kwargs)
         residual = hidden_states + F.dropout(update, self.resid_pdrop, self.training)
         return residual, self.norm_2(residual)

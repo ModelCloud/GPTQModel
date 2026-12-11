@@ -21,7 +21,10 @@ def _published_key(name):
     )
     for canonical, published in aliases:
         if name.startswith(canonical):
-            return published + name.removeprefix(canonical)
+            tail = name.removeprefix(canonical)
+            if canonical == "model.vision_tower.":
+                tail = tail.replace(".self_attn.", ".attention.")
+            return published + tail
     raise AssertionError(f"Unexpected InternVL tensor {name}")
 
 
@@ -129,9 +132,9 @@ def test_internvl_packed_tiles_and_interleaved_decode(internvl, format_, device)
 
 
 @pytest.mark.parametrize(("width", "intermediate", "heads", "layers", "count", "digest"), [
-    (1024, 3072, 16, 28, 753, "ffbc1fd74be84bd8f9e0d0bfde57936ac87f19d8b6de229c7243ccab66a4824a"),
-    (2048, 6144, 16, 28, 753, "5595b83a4301e1bb48518fb378461a223ddb1f56669a9db56b8cab35454aba29"),
-    (2560, 9728, 32, 36, 841, "36aa7ede5f8ce0c84f3b8299a3c74061560b63d10e348d40d0a6a93df3cfb589"),
+    (1024, 3072, 16, 28, 753, "5c105d7e1fee39e0f3da3465ef5233fe3a25a83a1ee2d1f668980d39e2935171"),
+    (2048, 6144, 16, 28, 753, "7a4dd32f5556c0cbe496a72658f700946ed3f6b7108df917e7fc29c5c555b3af"),
+    (2560, 9728, 32, 36, 841, "4fa5aa2578fa887dc9e70d562692491890664e9bfb95920f15b32d503ad6114c"),
 ])
 def test_internvl_released_headers(width, intermediate, heads, layers, count, digest):
     from gptqmodel_torch.checkpoint import _source_shapes

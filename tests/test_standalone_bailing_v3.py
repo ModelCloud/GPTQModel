@@ -121,7 +121,7 @@ def test_bailing_v3_packed_state_and_interleaved_tokens(packed_v3, format_, devi
     assert [layer.recurrent for layer in model.model.layers] == [True, False]
     ids = torch.tensor([[3, 11, 5, 9, 13]], device=device)
     h = model.model.layers[0].input_layernorm(model.embed(ids))
-    attn = model.model.layers[0].attention
+    attn = model.model.layers[0].self_attn
     expected, state = _reference_kda(attn, h)
     torch.testing.assert_close(attn(h, None, None, None), expected, rtol=3e-3, atol=1e-3)
     full = model(ids, use_cache=True)
@@ -131,7 +131,7 @@ def test_bailing_v3_packed_state_and_interleaved_tokens(packed_v3, format_, devi
     torch.testing.assert_close(cached.cache.get_recurrent_state(0), state, rtol=3e-3, atol=1e-3)
     torch.testing.assert_close(cached.cache.layers[1][0], full.cache.layers[1][0], rtol=3e-3, atol=1e-3)
     layer = model.model.layers[1]
-    mla = layer.attention
+    mla = layer.self_attn
     context = torch.randn((*h.shape[:2], mla.heads, mla.value_width), dtype=h.dtype, device=h.device)
     gate = mla.g_proj(h).float().sigmoid().to(context.dtype)[..., None]
     torch.testing.assert_close(mla.project_context(h, context), mla.out((context * gate).flatten(2)), rtol=0, atol=0)
@@ -187,9 +187,9 @@ def test_bailing_v3_custom_profile_requires_a_declared_choice():
 
 @pytest.mark.parametrize(("profile", "shape", "count", "projections", "digest"), [
     ("3.0", (2560, 42, 32, 6, 2, 768, None, 6144), 62230, 61804,
-     "4cbb64b97d5a53f1943886a7feac425c1564890ee8579128e461a147d9926fcb"),
+     "5f30819f4db041c289fba0781969e12dbd45f0fa563b0f909f2dbd8304e41d2b"),
     ("3.1", (4096, 72, 64, 8, 4, 1280, 1536, 10240), 105838, 105087,
-     "845d559c00d6111045beb56dfc4712af2111db31d57b5f15665decedf06d9ed2"),
+     "dc1370820a36b05703fb2b5beb7b8f74b03ac5598c4638d08ecbf2c31f13b6be"),
 ])
 def test_bailing_v3_released_inventory(profile, shape, count, projections, digest):
     from gptqmodel_torch.checkpoint import _source_shapes

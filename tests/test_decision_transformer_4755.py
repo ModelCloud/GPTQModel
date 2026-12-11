@@ -174,7 +174,7 @@ def test_tiny_decision_transformer_quantizes_with_tensor_calibration(tmp_path):
         if isinstance(module, BaseQuantLinear)
     ]
     assert packed, "no module was quantized"
-    assert all(".attn." in name or ".mlp." in name for name in packed)
+    assert all(".self_attn." in name or ".mlp." in name for name in packed)
 
     # The second tokenizer call site is the quantized-load path: a saved DT must
     # reload without a tokenizer and still run. TorchLinear is fp16/bf16 only, so

@@ -10,9 +10,9 @@ from .._qwen_omni_audio import OmniAudioEncoder
 from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel, OmniVisionRotaryAlias
 from .base import Qwen2_5OmniPreTrainedModel, Qwen2_5OmniPreTrainedModelForConditionalGeneration
 from .configuration_qwen2_5_omni import (
+    Qwen2_5OmniAudioEncoderConfig,
     Qwen2_5OmniTextConfig,
     Qwen2_5OmniThinkerConfig,
-    Qwen2_5OmniAudioEncoderConfig,
     Qwen2_5OmniVisionEncoderConfig,
 )
 
@@ -43,7 +43,7 @@ class Qwen2_5OmniVisionEncoder(OmniVisionRotaryAlias, PackedVisionModel, Qwen2_5
     def __init__(self, config):
         super().__init__(config)
         for block in self.blocks:
-            block.attn = Qwen2_5OmniVisionAttention(config)
+            block.self_attn = Qwen2_5OmniVisionAttention(config)
         self.post_init()
 
 

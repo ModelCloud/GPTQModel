@@ -20,7 +20,7 @@ from .outputs import DecoderOutput
 
 _RELEASE_LAYER = pcre.compile(r"^transformer\.(attentions|ffns|layer_norm1|layer_norm2)\.(\d+)\.")
 _LAYER_TARGET = {
-    "attentions": "attentions",
+    "attentions": "self_attn",
     "ffns": "ffns",
     "layer_norm1": "input_layernorm",
     "layer_norm2": "post_attention_layernorm",
@@ -50,13 +50,13 @@ class _Layer(nn.Module):
     def __init__(self, config, layer, group, activation):
         super().__init__()
         width, epsilon = config["emb_dim"], config["layer_norm_eps"]
-        self.attentions = _Attention(config, layer, group)
+        self.self_attn = _Attention(config, layer, group)
         self.input_layernorm = nn.LayerNorm(width, eps=epsilon)
         self.ffns = _FeedForward(config, group, activation)
         self.post_attention_layernorm = nn.LayerNorm(width, eps=epsilon)
 
     def forward(self, hidden, valid, allowed, cache):
-        hidden = self.input_layernorm(hidden + self.attentions(hidden, allowed, cache))
+        hidden = self.input_layernorm(hidden + self.self_attn(hidden, allowed, cache))
         return self.post_attention_layernorm(hidden + self.ffns(hidden)) * valid
 
 

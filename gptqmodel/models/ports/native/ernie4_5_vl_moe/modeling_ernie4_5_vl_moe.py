@@ -70,7 +70,7 @@ class Ernie4_5_VLMoeVisionBlock(vision.VisionBlock):
         settings = copy.copy(config)
         settings.mlp_ratio = config.intermediate_size / config.hidden_size
         super().__init__(settings, config.hidden_size, False)
-        self.attn.config = config
+        self.self_attn.config = config
 
 
 class Ernie4_5_VLMoeVisionTransformerPretrainedModel(Ernie4_5_VLMoePreTrainedModel):

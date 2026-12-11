@@ -41,7 +41,7 @@ class GPTPanguAttention(nn.Module):
         self.q = nn.Linear(width, width)
         self.k = nn.Linear(width, width)
         self.v = nn.Linear(width, width)
-        self.c_proj = nn.Linear(width, width)
+        self.out = nn.Linear(width, width)
         self.attn_dropout = nn.Dropout(config.attn_pdrop)
         self.resid_dropout = nn.Dropout(config.resid_pdrop)
 
@@ -84,7 +84,7 @@ class GPTPanguAttention(nn.Module):
         if head_mask is not None:
             weights = weights * head_mask
         context = (weights @ value).transpose(1, 2).contiguous().view(batch, length, width)
-        output = self.resid_dropout(self.c_proj(context))
+        output = self.resid_dropout(self.out(context))
         result = (output, layer_past if use_cache else None)
         return result + (weights,) if output_attentions else result
 
@@ -93,13 +93,13 @@ class GPTPanguMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         inner = config.intermediate_size or 4 * config.hidden_size
-        self.c_fc = nn.Linear(config.hidden_size, inner)
-        self.c_proj = nn.Linear(inner, config.hidden_size)
+        self.up = nn.Linear(config.hidden_size, inner)
+        self.down = nn.Linear(inner, config.hidden_size)
         self.act = ACT2FN[config.activation_function]
         self.dropout = nn.Dropout(config.resid_pdrop)
 
     def forward(self, hidden_states):
-        return self.dropout(self.c_proj(self.act(self.c_fc(hidden_states))))
+        return self.dropout(self.down(self.act(self.up(hidden_states))))
 
 
 class GPTPanguBlock(nn.Module):
@@ -151,7 +151,8 @@ class GPTPanguPreTrainedModel(TypedPreTrainedModel):
             init.zeros_(module.bias)
         elif isinstance(module, (GPTPanguAttention, GPTPanguMLP)):
             std = self.config.initializer_range / math.sqrt(2 * self.config.layers_hidden)
-            init.normal_(module.c_proj.weight, std=std)
+            output = module.out if isinstance(module, GPTPanguAttention) else module.down
+            init.normal_(output.weight, std=std)
 
 
 class GPTPanguModel(GPTPanguPreTrainedModel):

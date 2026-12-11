@@ -76,11 +76,11 @@ class _VisionBlock(nn.Module):
         eps = config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = nn.RMSNorm(width, eps=eps)
         self.post_attention_layernorm = nn.RMSNorm(width, eps=eps)
-        self.attn = _VisionAttention(config, window)
+        self.self_attn = _VisionAttention(config, window)
         self.mlp = GatedMLP(width, config["intermediate_size"], bias=True, linear=nn.Linear)
 
     def forward(self, hidden, rotary, lengths):
-        hidden = hidden + self.attn(self.input_layernorm(hidden), rotary, lengths)
+        hidden = hidden + self.self_attn(self.input_layernorm(hidden), rotary, lengths)
         return hidden + self.mlp(self.post_attention_layernorm(hidden), F.silu)
 
 
@@ -127,7 +127,9 @@ class _VisionTower(nn.Module):
             coordinates.append(coords.repeat(frames, 1))
             lengths.extend([height * width] * frames)
             offset += count
-        inverse = _rotary_inv_freq(self.blocks[0].attn.head_dim // 2, {"type": "default", "theta": 10_000}, project.weight.device)
+        inverse = _rotary_inv_freq(
+            self.blocks[0].self_attn.head_dim // 2, {"type": "default", "theta": 10_000}, project.weight.device
+        )
         phase = (torch.cat(coordinates).unsqueeze(-1) * inverse).flatten(1).repeat(1, 2).unsqueeze(1)
         columns = torch.cat(column_order)
         restore = columns.argsort(stable=True)

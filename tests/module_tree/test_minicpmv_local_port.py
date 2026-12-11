@@ -41,6 +41,8 @@ def _released_checkpoint_key(name):
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
     name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    if name.startswith("resampler.self_attn."):
+        name = name.replace("resampler.self_attn.", "resampler.attn.")
     if name.startswith("vpm."):
         name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
         name = name.replace(".attn.qkv_proj.", ".attn.qkv.")

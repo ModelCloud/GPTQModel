@@ -3,6 +3,12 @@
 """Logical identities for modules in GPT-QModel's decoder graph."""
 
 
+# Only the block-level self-attention container has a distinct logical role
+# name. Cross-attention and encoder-decoder attention are separate roles, so
+# they keep their registered names in ``node_path``.
+_LOGICAL_ATTENTION_NAMES = {"self_attn": "attention"}
+
+
 def describe_text_model(model, *, backbone="model"):
     """Assign root-relative node metadata for a text model with one layer stack."""
     for registered_path, module in model.named_modules():
@@ -16,8 +22,8 @@ def describe_text_model(model, *, backbone="model"):
             parts = parts[1:]
         if parts and parts[0] == "layers":
             parts[0] = "layer"
-            if len(parts) > 2 and parts[2] == "self_attn":
-                parts[2] = "attention"
+            if len(parts) > 2:
+                parts[2] = _LOGICAL_ATTENTION_NAMES.get(parts[2], parts[2])
         module.node_path = "." + ".".join(("text", *parts))
 
 

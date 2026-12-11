@@ -209,12 +209,12 @@ def vision_reference(vision, pixels):
     for index in range(vision.config.num_hidden_layers):
         path = f"encoder.layer.{index}"
         source = norm(hidden, path + ".layernorm_before")
-        qkv = [norm(linear(source, path + f".attention.{role}_proj"), path + f".attention.{role}_norm")
-               if role != "v" else linear(source, path + ".attention.v_proj") for role in ("q", "k", "v")]
+        qkv = [norm(linear(source, path + f".self_attn.{role}"), path + f".self_attn.{role}_norm")
+               if role != "v" else linear(source, path + ".self_attn.v") for role in ("q", "k", "v")]
         q, k, v = [value.reshape(*source.shape[:2], heads, -1).transpose(1, 2) for value in qkv]
         scores = (q @ k.transpose(-1, -2)) / q.shape[-1] ** .5
         attended = (scores.softmax(-1) @ v).transpose(1, 2).reshape_as(source)
-        hidden = hidden + weights[path + ".lambda_1"] * linear(attended, path + ".attention.projection_layer")
+        hidden = hidden + weights[path + ".lambda_1"] * linear(attended, path + ".self_attn.projection_layer")
         source = norm(hidden, path + ".layernorm_after")
         source = linear(F.gelu(linear(source, path + ".mlp.fc1")), path + ".mlp.fc2")
         hidden = hidden + weights[path + ".lambda_2"] * source

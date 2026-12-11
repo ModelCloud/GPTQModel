@@ -8,6 +8,10 @@ from .llama import LlamaQModel
 
 
 class Mistral3GPTQ(BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.transformer\.layers\.(\d+)\.self_attn\.", r".transformer.layers.\1.attention."),
+    )
+
     fusable = FusableConfig("mistral3").merge(LlamaQModel.fusable, source_model_type="mistral")
 
     loader = LocalModelLoader(

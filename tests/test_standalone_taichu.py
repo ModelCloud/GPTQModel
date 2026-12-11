@@ -38,7 +38,7 @@ def test_taichu_released_checkpoint_inventory():
     shapes, projections = _source_shapes(model)
     released = {model.checkpoint_export_key(key): shape for key, shape in shapes.items()}
     digest = hashlib.sha256(json.dumps(released, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
-    assert digest == "711cd4ff9d8b2ac341082c73c2ddf1c19f749e591732cc7bcab06fc5ebdf5f54"
+    assert digest == "93d113308d239ad0256fc265639a217aaf1f3116d26f102bc23ddd123662e046"
     assert len(released) == 820 and len(projections) == 200
 
 

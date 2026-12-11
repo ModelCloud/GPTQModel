@@ -98,11 +98,11 @@ class Glm5NextVisionBlock(GradientCheckpointingLayer):
         width = config.hidden_size
         self.input_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
         self.post_attention_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
-        self.attn = Glm5NextVisionAttention(config, width)
+        self.self_attn = Glm5NextVisionAttention(config, width)
         self.mlp = Glm5NextVisionMLP(config)
 
     def forward(self, x, **kwargs):
-        x = x + self.attn(self.input_layernorm(x), **kwargs)
+        x = x + self.self_attn(self.input_layernorm(x), **kwargs)
         return x + self.mlp(self.post_attention_layernorm(x))
 
 

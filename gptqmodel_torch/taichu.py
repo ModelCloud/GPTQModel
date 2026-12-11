@@ -31,11 +31,11 @@ class _RadioBlock(nn.Module):
         width = options["hidden_size"]
         self.input_layernorm = nn.LayerNorm(width, eps=1e-6)
         self.post_attention_layernorm = nn.LayerNorm(width, eps=1e-6)
-        self.attn = _RadioAttention(options, fused_qkv=True)
+        self.self_attn = _RadioAttention(options, fused_qkv=True)
         self.mlp = _VisionMLP(options)
 
     def forward(self, x):
-        x = x + self.attn(self.input_layernorm(x))
+        x = x + self.self_attn(self.input_layernorm(x))
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
@@ -165,7 +165,15 @@ class StandaloneTaichu(StandaloneQwen2VL):
     def checkpoint_export_key(key):
         for source, target in _TEXT_PREFIXES:
             if key.startswith(target):
-                return source + key[len(target):]
+                key = source + key[len(target):]
+                break
+        if key.startswith("vision_model."):
+            key = (
+                key.replace(".self_attn.fused_qkv.", ".attn.qkv.")
+                .replace(".self_attn.", ".attn.")
+                .replace(".input_layernorm.", ".norm1.")
+                .replace(".post_attention_layernorm.", ".norm2.")
+            )
         return key
 
     def _visual_features(self, pixels, grid):

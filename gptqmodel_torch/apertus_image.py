@@ -57,7 +57,7 @@ class _SpatialStage(nn.Module):
             block = nn.Sequential()
             block.add_module("resnet", _SpatialResidual(inputs if i == 0 else width, width, dropout))
             if attention:
-                block.add_module("attention", _SpatialAttention(width))
+                block.add_module("self_attn", _SpatialAttention(width))
             self.layers.append(block)
         self.downsample = _SpatialDownsample(width) if downsample else nn.Identity()
 
@@ -82,7 +82,7 @@ class _ImageEncoder(nn.Module):
         width = widths[-1]
         self.mid = nn.Sequential()
         self.mid.add_module("block_1", _SpatialResidual(width, width, config["dropout"]))
-        self.mid.add_module("attn_1", _SpatialAttention(width))
+        self.mid.add_module("self_attn", _SpatialAttention(width))
         self.mid.add_module("block_2", _SpatialResidual(width, width, config["dropout"]))
         self.norm_out = _group_norm(width)
         self.conv_out = nn.Conv2d(width, latent, 3, padding=1)

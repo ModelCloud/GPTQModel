@@ -28,13 +28,13 @@ def packed_hybrid(tmp_path_factory):
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.manual_seed(5637)
         model = BailingForCausalLM(config).eval().half()
-        model.model.layers[0].attention.g_norm.weight.uniform_(0.7, 1.3)
-        model.model.layers[0].attention.query_layernorm.weight.uniform_(0.7, 1.3)
+        model.model.layers[0].self_attn.g_norm.weight.uniform_(0.7, 1.3)
+        model.model.layers[0].self_attn.query_layernorm.weight.uniform_(0.7, 1.3)
         model.model.layers[1].mlp.gate.expert_bias.copy_(torch.linspace(-0.03, 0.02, 4))
     root = tmp_path_factory.mktemp("ling-26")
     source = root / "source"
     weights = model.state_dict()
-    qkv_key = "model.layers.0.attention.query_key_value.weight"
+    qkv_key = "model.layers.0.self_attn.fused_qkv.weight"
     weights[qkv_key] = weights[qkv_key].bfloat16()
     model.save_pretrained(source, state_dict=weights, max_shard_size="24KB", save_original_format=False)
     save_tokenizer(source)
@@ -60,7 +60,7 @@ def test_bailing_hybrid_packed_state_and_interleaved_decode(packed_hybrid, forma
     model = load_checkpoint(path, device=device)
     assert model.dtype == torch.float16
     expected_scale_dtype = torch.float16 if format_ == "convert" else torch.bfloat16
-    assert model.model.layers[0].attention.query_key_value.scales.dtype == expected_scale_dtype
+    assert model.model.layers[0].self_attn.fused_qkv.scales.dtype == expected_scale_dtype
     assert [layer.lightning for layer in model.model.layers] == [True, False]
     prompt = [3, 11, 5, 9, 13]
     ids = torch.tensor([prompt], device=device)
@@ -124,4 +124,4 @@ def test_bailing_hybrid_released_inventory():
     assert model.auxiliary_tensor_prefixes == ("model.layers.32.",)
     assert len(actual) == 24229 and len(projections) == 24008
     digest = hashlib.sha256(json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "60e9a001a8bd3d00a0d51c0e75fd5d0cdbdbaece4be6f1a775b01148d8614a2a"
+    assert digest == "876a04d1d9e6abd5b29de469e88bc2b924951f70ebf28bab06930cd964b33c94"

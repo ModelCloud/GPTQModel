@@ -73,7 +73,7 @@ class DeepStackReplayMixin:
         del target_device
         visual_pos_masks = layer_input_kwargs.get(_DEEPSTACK_VISUAL_MASK)
         deepstack_visual_embeds = layer_input_kwargs.get(_DEEPSTACK_VISUAL_EMBEDS)
-        layer_index = getattr(getattr(layer, "self_attn", None), "layer_idx", None)
+        layer_index = layer.self_attn.layer_idx
         if (
             visual_pos_masks is None
             or deepstack_visual_embeds is None
@@ -109,6 +109,10 @@ def _load_fetch_video():
 
 
 class BaseQwen3VLGPTQ(DeepStackReplayMixin, BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.visual\.blocks\.(\d+)\.self_attn\.", r".visual.blocks.\1.attn."),
+    )
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",

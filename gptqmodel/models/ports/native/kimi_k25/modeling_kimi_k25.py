@@ -2,14 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed image and video patches for Kimi K2.5."""
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import initialization
-from gptqmodel_torch.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import (
@@ -20,6 +19,8 @@ from transformers.modeling_outputs import (
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import AutoModel, NativePreTrainedModel
 from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
@@ -144,11 +145,13 @@ class Kimi_K25VisionEncoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size)
-        self.attn = Kimi_K25VisionAttention(config)
+        self.self_attn = Kimi_K25VisionAttention(config)
         self.mlp = Kimi_K25VisionMLP(config)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, **kwargs):
-        state = hidden_states + self.attn(self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs)
+        state = hidden_states + self.self_attn(
+            self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs
+        )
         return state + self.mlp(self.post_attention_layernorm(state))
 
 

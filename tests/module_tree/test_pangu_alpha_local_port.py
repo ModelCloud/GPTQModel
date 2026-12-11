@@ -20,23 +20,22 @@ from tests.port_assets import read_port_json
 FIXTURES = Path(__file__).parents[2] / "gptqmodel/models/ports/pangu_alpha/fixtures"
 EXPECTED_BLOCKS = [
     ["input_layernorm:!"],
-    ["self_attn.attn:!", "self_attn.q", "self_attn.k", "self_attn.v"],
-    ["self_attn.c_proj"],
+    ["self_attn:!"],
+    ["self_attn.q", "self_attn.k", "self_attn.v"],
+    ["self_attn.out"],
     ["post_attention_layernorm:!"],
-    ["mlp.c_fc"],
-    ["mlp.c_proj"],
+    ["mlp.up"],
+    ["mlp.down"],
 ]
 
 
 def _runtime_key(name):
     """Map a released Pangu key to the name the runtime registers.
 
-    The attention projections and norms are canonical; the legacy GPT-2 style
-    ``c_proj``/``c_fc`` MLP leaves keep their published spelling.
+    The released GPT-2 style ``attn``/``c_proj``/``c_fc`` leaves canonicalize
+    onto ``self_attn``/``out``/``up``/``down``.
     """
-    mapped = canonicalize_checkpoint_key(name)
-    mapped = mapped.replace(".mlp.up.", ".mlp.c_fc.").replace(".mlp.down.", ".mlp.c_proj.")
-    return mapped.replace(".self_attn.out.", ".self_attn.c_proj.")
+    return canonicalize_checkpoint_key(name)
 
 
 def test_exact_real_582_tensor_checkpoint_keys_shapes_on_meta():
@@ -77,10 +76,10 @@ def test_plan_owns_all_state_and_plain_awq_excludes_no_linear(device, layers, he
             "self_attn.q",
             "self_attn.k",
             "self_attn.v",
-            "self_attn.c_proj",
+            "self_attn.out",
             "post_attention_layernorm",
-            "mlp.c_fc",
-            "mlp.c_proj",
+            "mlp.up",
+            "mlp.down",
         }
         for owner in owners:
             spec = plan.find(owner)

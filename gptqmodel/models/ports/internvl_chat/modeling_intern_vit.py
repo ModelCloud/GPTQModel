@@ -172,7 +172,7 @@ class InternVisionEncoderLayer(GradientCheckpointingLayer):
         self.intermediate_size = config.intermediate_size
         self.norm_type = config.norm_type
 
-        self.attn = InternAttention(config)
+        self.self_attn = InternAttention(config)
         self.mlp = InternMLP(config)
         self.input_layernorm = NORM2FN[self.norm_type](self.embed_dim, eps=config.layer_norm_eps)
         self.post_attention_layernorm = NORM2FN[self.norm_type](self.embed_dim, eps=config.layer_norm_eps)
@@ -190,7 +190,7 @@ class InternVisionEncoderLayer(GradientCheckpointingLayer):
         Args:
             hidden_states (`Tuple[torch.FloatTensor, Optional[torch.FloatTensor]]`): input to the layer of shape `(batch, seq_len, embed_dim)`
         """
-        hidden_states = hidden_states + self.drop_path1(self.attn(self.input_layernorm(hidden_states).to(hidden_states.dtype)) * self.ls1)
+        hidden_states = hidden_states + self.drop_path1(self.self_attn(self.input_layernorm(hidden_states).to(hidden_states.dtype)) * self.ls1)
 
         hidden_states = hidden_states + self.drop_path2(self.mlp(self.post_attention_layernorm(hidden_states).to(hidden_states.dtype)) * self.ls2)
 

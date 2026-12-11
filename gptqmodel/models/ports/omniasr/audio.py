@@ -111,13 +111,13 @@ class EncoderLayer(GradientCheckpointingLayer):
     def __init__(self, c):
         super().__init__()
         self.layer_norm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
-        self.attention = AudioAttention(c)
+        self.self_attn = AudioAttention(c)
         self.dropout = nn.Dropout(c.hidden_dropout)
         self.final_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.feed_forward = FeedForward(c)
 
     def forward(self, x, attention_mask, **kwargs):
-        context, _ = self.attention(self.layer_norm(x), attention_mask, **kwargs)
+        context, _ = self.self_attn(self.layer_norm(x), attention_mask, **kwargs)
         x = x + self.dropout(context)
         return x + self.dropout(self.feed_forward(self.final_layernorm(x)))
 

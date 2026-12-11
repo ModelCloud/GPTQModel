@@ -201,12 +201,12 @@ class ExaoneBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_id):
         super().__init__()
         self.input_layernorm = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
-        self.attn = ExaoneAttention(config, layer_id)
+        self.self_attn = ExaoneAttention(config, layer_id)
         self.post_attention_layernorm = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = ExaoneGatedMLP(config)
 
     def forward(self, hidden_states, **kwargs):
-        attention, _ = self.attn(self.input_layernorm(hidden_states), **kwargs)
+        attention, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         hidden_states = hidden_states + attention
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 

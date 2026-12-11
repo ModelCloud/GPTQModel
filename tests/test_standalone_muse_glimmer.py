@@ -28,7 +28,7 @@ def test_muse_glimmer_released_inventory():
     canonical = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()
     assert len(inventory) == 1436
     assert len(projections) == 416
-    assert hashlib.sha256(canonical).hexdigest() == "f1e91a76b9a02f0865ae7722a4b4227e3899075b65192aa8739b8dda16d91363"
+    assert hashlib.sha256(canonical).hexdigest() == "c6a1324ec62e5adca8ed2ebb0d654c808c61fe1cfdeda7bc341db10f9ae19f81"
 
 
 def _tiny_config():
@@ -78,8 +78,17 @@ def test_muse_glimmer_packed_media_and_dispatch(tmp_path, mode, device):
     )
     tensors = dict(checkpoint_tensors(packed))
     assert "model.vision_tower.layers.0.attn.q_proj.weight" in tensors
-    assert "model.language_model.layers.0.self_attn.gate_proj.qweight" in tensors
-    oracle.load_state_dict(unpack_weights(tensors, fmt, 16, torch.float32), strict=True)
+    assert "model.language_model.layers.0.self_attn.gate.qweight" in tensors
+    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_container_key
+
+    oracle.load_state_dict(
+        {
+            canonicalize_checkpoint_leaf(canonicalize_attention_key(canonicalize_container_key(name))): value
+            for name, value in unpack_weights(tensors, fmt, 16, torch.float32).items()
+        },
+        strict=True,
+    )
     oracle.to(device)
     model = load_checkpoint(packed, device=device, dtype=torch.float32)
     dispatch = model.continuous_dispatch(page_size=2, max_batch_size=4)

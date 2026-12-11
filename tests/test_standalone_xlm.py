@@ -157,6 +157,7 @@ def test_xlm_release_geometry(vocab, digest):
     released = {
         "q": "q_lin", "k": "k_lin", "v": "v_lin", "out": "out_lin",
         "up": "lin1", "down": "lin2",
+        "self_attn": "attentions",
         "input_layernorm": "layer_norm1", "post_attention_layernorm": "layer_norm2",
     }
     raw_shapes = {}

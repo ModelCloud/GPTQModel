@@ -5,8 +5,8 @@
 import torch
 from torch import nn
 
-from .dimensions import StandaloneConfigBoundary
 from .checkpoint_metadata import checkpoint_config
+from .dimensions import StandaloneConfigBoundary
 from .llama import _LlamaBackbone
 from .llava import _ExpandedPromptPrefill, _VisionAttention, _VisionMLP
 from .model_config import _positive_float, _positive_int
@@ -47,13 +47,13 @@ class _PatchBlock(nn.Module):
         width = config["hidden_size"]
         self.input_layernorm = nn.LayerNorm(width, eps=1e-6)
         self.post_attention_layernorm = nn.LayerNorm(width, eps=1e-6)
-        self.attn = _PrismaticAttention(config, fused_qkv=True)
+        self.self_attn = _PrismaticAttention(config, fused_qkv=True)
         self.mlp = _VisionMLP(config)
         self.ls1 = _ResidualScale(width) if scale else nn.Identity()
         self.ls2 = _ResidualScale(width) if scale else nn.Identity()
 
     def forward(self, tokens):
-        tokens = tokens + self.ls1(self.attn(self.input_layernorm(tokens)))
+        tokens = tokens + self.ls1(self.self_attn(self.input_layernorm(tokens)))
         return tokens + self.ls2(self.mlp(self.post_attention_layernorm(tokens)))
 
 
@@ -184,6 +184,17 @@ class StandaloneOpenVLA(nn.Module, metaclass=StandaloneConfigBoundary):
         ):
             raise ValueError("OpenVLA EOS token IDs must be within its vocabulary")
         return tuple(values)
+
+    @staticmethod
+    def checkpoint_export_key(key):
+        if not key.startswith("vision_backbone."):
+            return key
+        return (
+            key.replace(".self_attn.fused_qkv.", ".attn.qkv.")
+            .replace(".self_attn.", ".attn.")
+            .replace(".input_layernorm.", ".norm1.")
+            .replace(".post_attention_layernorm.", ".norm2.")
+        )
 
     def load_generation_settings(self, directory):
         settings = checkpoint_config(directory, "generation_config.json", optional=True) or {}

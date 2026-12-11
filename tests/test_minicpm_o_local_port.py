@@ -350,11 +350,11 @@ def test_vision_audio_and_resampler_against_independent_equations(dtype):
     omega = 10000 ** (-torch.arange(8, dtype=torch.float64) / 8)
     for row, col in [(0, 0), (0, 1), (1, 0), (1, 1)]:
         pos.append(torch.cat([(col * omega).sin(), (col * omega).cos(), (row * omega).sin(), (row * omega).cos()]))
-    weights, biases = resampler.attn.in_proj_weight.double().chunk(3), resampler.attn.in_proj_bias.double().chunk(3)
+    weights, biases = resampler.self_attn.in_proj_weight.double().chunk(3), resampler.self_attn.in_proj_bias.double().chunk(3)
     q = F.linear(q, weights[0], biases[0])
     k = F.linear(kv + torch.stack(pos).unsqueeze(0), weights[1], biases[1])
     v = F.linear(kv, weights[2], biases[2])
-    x = linear(((q @ k.transpose(-1, -2)) / 32**0.5).softmax(-1) @ v, resampler.attn.out_proj)
+    x = linear(((q @ k.transpose(-1, -2)) / 32**0.5).softmax(-1) @ v, resampler.self_attn.out_proj)
     expected_resampler = norm(x, resampler.ln_post) @ resampler.proj.double()
     torch.testing.assert_close(out.double(), expected_resampler, atol=tolerance, rtol=tolerance)
 

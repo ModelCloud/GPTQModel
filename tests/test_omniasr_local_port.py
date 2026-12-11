@@ -32,9 +32,24 @@ def waveforms():
     return signals, torch.arange(23)[None] < torch.tensor([13, 23])[:, None]
 
 
+def _canonical_name(name):
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key, canonicalize_moe_router
+
+    return canonicalize_moe_router(canonicalize_checkpoint_key(name))
+
+
+def _canonical_state(state):
+    return {_canonical_name(name): value for name, value in state.items()}
+
+
+def _local_state_from(reference, local):
+    local_names = {_canonical_name(name): name for name in local.state_dict()}
+    return {local_names[canonical]: value for canonical, value in _canonical_state(reference.state_dict()).items()}
+
+
 @pytest.mark.parametrize("cls,digest", [
-    (omniasr.OmniASRForCTC, "91e00fb57fd5c339a609b3f2ee1195b9621fd1978b948bae2a2a14885d85fb82"),
-    (omniasr.OmniASRForConditionalGeneration, "9d926c787a257f64f923b9ec59357d4f75cff6f0bdb5cbc3e1c3ec11bf115f9a"),
+    (omniasr.OmniASRForCTC, "7701faa3eeb1fbce88d1148a582743f0a8192375339c6bf78c76fd9cfedc948a"),
+    (omniasr.OmniASRForConditionalGeneration, "5e0fcb9a8035befbdf9c38b1ca2b339666b206b0bb68dab6d80d378f68019208"),
 ])
 def test_released_300m_parameter_names_and_shapes(cls, digest):
     # Digest of the complete name/shape map in the pinned safetensors header (see port NOTICE).
@@ -63,7 +78,7 @@ def test_padded_speech_logits_loss_cache_and_safe_reload(tmp_path, backend, fami
     (tmp_path / "hostile.py").write_text("raise RuntimeError('untrusted source executed')")
     tested = loader.from_pretrained(tmp_path, attn_implementation=backend, trust_remote_code=True).eval()
     assert type(tested).__module__.startswith("gptqmodel.")
-    assert tested.state_dict().keys() == ref.state_dict().keys()
+    assert _canonical_state(tested.state_dict()).keys() == _canonical_state(ref.state_dict()).keys()
     values, padding = waveforms()
     args = {"input_values": values, "padding_mask": padding}
     if family == "omniasr":
@@ -169,9 +184,9 @@ def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monke
               k.startswith("model.language_model.layers.")}
     assert names == wanted
     assert applied == 2 * [
-        ("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")),
-        ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")),
-        ("mlp.up_proj", ("mlp.down_proj",)),
+        ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
+        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("mlp.up", ("mlp.down",)),
     ]
     with torch.inference_mode():
         expected = wrapper.model(**batch, use_cache=False).logits
@@ -186,7 +201,7 @@ def test_speech_encoder_training_dropout_attention_and_gradients():
     spec = {**audio_spec(), "attn_implementation": "eager", "layerdrop": 0.1, "attention_dropout": 0.1}
     reference = oracle.OmniASRAudioModel(oracle.OmniASRAudioConfig(**spec)).train()
     local = omniasr.OmniASRAudioModel(omniasr.OmniASRAudioConfig(**spec)).train()
-    local.load_state_dict(reference.state_dict())
+    local.load_state_dict(_local_state_from(reference, local))
     signals, padding = waveforms()
     results = []
     for model in (reference, local):

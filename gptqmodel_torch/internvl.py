@@ -87,7 +87,7 @@ class _VisionLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config["hidden_size"]
-        self.attention = _InternVLAttention(config)
+        self.self_attn = _InternVLAttention(config)
         self.layernorm_before = _vision_layer_norm(config)
         self.mlp = _VisionMLP(config)
         self.layernorm_after = _vision_layer_norm(config)
@@ -95,7 +95,7 @@ class _VisionLayer(nn.Module):
         self.lambda_2 = nn.Parameter(torch.empty(width))
 
     def forward(self, x):
-        x = _vision_residual(x, self.lambda_1, self.layernorm_before, self.attention)
+        x = _vision_residual(x, self.lambda_1, self.layernorm_before, self.self_attn)
         return _vision_residual(x, self.lambda_2, self.layernorm_after, self.mlp)
 
 

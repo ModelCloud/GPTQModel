@@ -73,7 +73,7 @@ class CpmAntLayer(nn.Module):
         width, inner = config.hidden_size, config.dim_ff
         self.self_attn = nn.Module()
         self.self_attn.layernorm_before_attention = LlamaRMSNorm(width, config.eps)
-        self.self_attn.self_attention = CpmAntAttention(config, index, linear)
+        self.self_attn.attention = CpmAntAttention(config, index, linear)
         self.mlp = nn.Module()
         self.mlp.layernorm_before_ffn = LlamaRMSNorm(width, config.eps)
         self.mlp.ffn = nn.Module()
@@ -85,7 +85,7 @@ class CpmAntLayer(nn.Module):
 
     def forward(self, hidden_states, attention_mask=None, position_bias=None, cache=None, **kwargs):
         projected = self.self_attn.layernorm_before_attention(hidden_states)
-        attention, _ = self.self_attn.self_attention(
+        attention, _ = self.self_attn.attention(
             projected, attention_mask, position_bias, cache,
         )
         hidden = hidden_states + self.dropout(attention)

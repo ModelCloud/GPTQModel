@@ -10,15 +10,20 @@ from transformers import initialization as init
 from transformers.masking_utils import create_bidirectional_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPooling, ImageClassifierOutput
-
 from transformers.utils.generic import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
 
-from ..clip.modeling_clip import eager_attention_forward as eager_attention_forward
-from ..clip.modeling_clip import (
-    CLIPAttention, CLIPEncoder, CLIPMLP, CLIPOutput, CLIPTextEmbeddings, CLIPTextModelOutput, CLIPVisionModelOutput,
-)
 from ..auto import NativePreTrainedModel
+from ..clip.modeling_clip import (
+    CLIPMLP,
+    CLIPAttention,
+    CLIPEncoder,
+    CLIPOutput,
+    CLIPTextEmbeddings,
+    CLIPTextModelOutput,
+    CLIPVisionModelOutput,
+)
+from ..clip.modeling_clip import eager_attention_forward as eager_attention_forward
 from .configuration_siglip import SiglipConfig, SiglipTextConfig, SiglipVisionConfig
 
 
@@ -113,14 +118,14 @@ class SiglipMultiheadAttentionPoolingHead(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.probe = nn.Parameter(torch.randn(1, 1, config.hidden_size))
-        self.attention = nn.MultiheadAttention(config.hidden_size, config.attention_heads, batch_first=True)
+        self.self_attn = nn.MultiheadAttention(config.hidden_size, config.attention_heads, batch_first=True)
         self.layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = self.mlp_type(config)
 
     def forward(self, hidden_state, attention_mask=None):
         probe = self.probe.repeat(hidden_state.size(0), 1, 1)
         padding = ~attention_mask.bool() if attention_mask is not None else None
-        pooled, _ = self.attention(probe, hidden_state, hidden_state, key_padding_mask=padding)
+        pooled, _ = self.self_attn(probe, hidden_state, hidden_state, key_padding_mask=padding)
         return (pooled + self.mlp(self.layernorm(pooled)))[:, 0]
 
 
@@ -154,7 +159,7 @@ class SiglipPreTrainedModel(NativePreTrainedModel):
                         init.zeros_(child.bias)
         elif isinstance(module, SiglipMultiheadAttentionPoolingHead):
             init.xavier_uniform_(module.probe)
-            init.xavier_uniform_(module.attention.in_proj_weight)
+            init.xavier_uniform_(module.self_attn.in_proj_weight)
         elif isinstance(module, (nn.Conv2d, nn.Linear)):
             init.lecun_normal_(module.weight)
             if module.bias is not None:

@@ -595,10 +595,10 @@ def test_vision_attention_matches_independent_softmax_equations():
     import torch.nn.functional as F
 
     model = DeepseekVLV2ForCausalLM(tiny_config()).eval()
-    attn = model.vision.blocks[0].attn
+    attn = model.vision.blocks[0].self_attn
     x = torch.randn(2, 16, 8)
     with torch.no_grad():
-        q, k, v = F.linear(x, attn.qkv.weight, attn.qkv.bias).reshape(2, 16, 3, 2, 4).permute(2, 0, 3, 1, 4).unbind(0)
+        q, k, v = F.linear(x, attn.fused_qkv.weight, attn.fused_qkv.bias).reshape(2, 16, 3, 2, 4).permute(2, 0, 3, 1, 4).unbind(0)
         expected = ((q @ k.mT * 0.5).softmax(-1) @ v).transpose(1, 2).reshape(2, 16, 8)
         expected = F.linear(expected, attn.proj.weight, attn.proj.bias)
         torch.testing.assert_close(attn(x), expected, rtol=1e-6, atol=1e-7)

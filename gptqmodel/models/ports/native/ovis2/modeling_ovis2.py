@@ -3,6 +3,7 @@
 
 from dataclasses import dataclass
 from math import isqrt
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -18,8 +19,9 @@ from transformers.modeling_outputs import (
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
 from ..auto import AutoModel
-from ..deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration, ImageTokenDecoder, DeepseekVLPreTrainedModel
+from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLPreTrainedModel, ImageTokenDecoder, ImageTokenGeneration
 from ..llama.modeling_llama import LlamaMLP, LlamaRMSNorm, eager_attention_forward
 from .configuration_ovis2 import Ovis2Config, Ovis2VisionConfig
 
@@ -87,13 +89,13 @@ class Ovis2VisionAttention(nn.Module):
 class Ovis2VisionEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.attention = Ovis2VisionAttention(config)
+        self.self_attn = Ovis2VisionAttention(config)
         self.ffn = LlamaMLP(config)
         self.rms_norm1 = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rms_norm2 = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
-        attn, _ = self.attention(self.rms_norm1(hidden_states), attention_mask, **kwargs)
+        attn, _ = self.self_attn(self.rms_norm1(hidden_states), attention_mask, **kwargs)
         x = hidden_states + attn
         return x + self.ffn(self.rms_norm2(x))
 

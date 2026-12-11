@@ -178,7 +178,7 @@ def test_heads_stay_native_and_out_of_the_block_plan(case):
 
 
 def test_undeclared_descendants_are_rejected(case):
-    assert case.plan.find("attn.unknown_proj") is None
+    assert case.plan.find("self_attn.unknown_proj") is None
     assert case.plan.find("mlp.unknown_proj") is None
     assert case.plan.find("input_layernorm.extra") is None
     assert case.plan.find("embed_state") is None

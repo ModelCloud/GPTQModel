@@ -6,7 +6,6 @@ from math import isqrt
 import torch
 from torch import nn
 from transformers import initialization as init
-from gptqmodel_torch.activations import ACT2FN
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import (
@@ -18,6 +17,8 @@ from transformers.modeling_outputs import (
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import AutoModel
 from ..clip.modeling_clip import CLIPMLP
@@ -126,7 +127,7 @@ class InternVLVisionLayer(GradientCheckpointingLayer):
         d = config.hidden_size
         self.lambda_1 = nn.Parameter(torch.full((d,), config.layer_scale_init_value))
         self.lambda_2 = nn.Parameter(torch.full((d,), config.layer_scale_init_value))
-        self.attention = InternVLVisionAttention(config)
+        self.self_attn = InternVLVisionAttention(config)
         self.mlp = CLIPMLP(config)
         norm = nn.LayerNorm if config.norm_type == "layer_norm" else LlamaRMSNorm
         self.layernorm_before = norm(d, eps=config.layer_norm_eps)
@@ -134,7 +135,7 @@ class InternVLVisionLayer(GradientCheckpointingLayer):
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
     def forward(self, hidden_states):
-        attn, _ = self.attention(self.layernorm_before(hidden_states))
+        attn, _ = self.self_attn(self.layernorm_before(hidden_states))
         x = hidden_states + self.dropout(attn * self.lambda_1)
         return x + self.dropout(self.mlp(self.layernorm_after(x)) * self.lambda_2)
 

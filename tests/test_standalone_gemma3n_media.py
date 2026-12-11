@@ -71,7 +71,7 @@ def _source(root):
     torch.manual_seed(641)
     model = Gemma3nForConditionalGeneration(config).half().eval()
     with torch.no_grad():
-        model.model.audio_tower.conformer[0].attention.attn.per_dim_scale.fill_(0.25)
+        model.model.audio_tower.conformer[0].self_attn.attn.per_dim_scale.fill_(0.25)
         for layer in model.model.language_model.layers:
             layer.altup.correct_output_scale.fill_(0.7)
     model.save_pretrained(root / "source", max_shard_size="2MB")
@@ -127,8 +127,8 @@ def test_mobile_and_audio_decode(tmp_path, device):
 @pytest.mark.parametrize(
     "layers,shared,intermediate,count,digest",
     [
-        (30, 10, 8192, 1556, "cce931035a2ecda0b5a5f75145f7fae479e1d78f013a8e8893dd88393f221cc5"),
-        (35, 15, 16384, 1676, "de14b1d650a386ffe3ef9fe3665f30f5d5c56c1a4ef0d9bfaf2e15419780c4b1"),
+        (30, 10, 8192, 1556, "f3469e5670d271e6cbe3e7802232df81d9fc588ab89ab782478dbd662548332e"),
+        (35, 15, 16384, 1676, "89823c10b72df740063ec53df85c0d8702f15f6318036f272aeb1e577a90bc10"),
     ],
 )
 def test_complete_release_schema(layers, shared, intermediate, count, digest):

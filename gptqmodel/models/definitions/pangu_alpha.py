@@ -31,14 +31,14 @@ class PanguAlphaQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("attn:!", "q:0", "k:0", "v:0", "c_proj:1"),
+            "self_attn:!": ("q:0", "k:0", "v:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            # `GPTPanguMLP.forward` is `c_proj(act(c_fc(x)))` with GELU, which is
-            # not positively homogeneous. Using `c_fc` as a fold *source*
-            # (`c_fc -> c_proj`) changes the MLP output (1.2e-2 on a tiny
-            # model), so it is `nosrc`. Folding `post_attention_layernorm`'s output *into* `c_fc`
+            # `GPTPanguMLP.forward` is `down(act(up(x)))` with GELU, which is
+            # not positively homogeneous. Using `up` as a fold *source*
+            # (`up -> down`) changes the MLP output (1.2e-2 on a tiny
+            # model), so it is `nosrc`. Folding `post_attention_layernorm`'s output *into* `up`
             # is neutral and stays in the generic planner.
-            "mlp": ("c_fc:0:nosrc", "c_proj:1"),
+            "mlp": ("up:0:nosrc", "down:1"),
         },
     ]
 
@@ -56,11 +56,10 @@ class PanguAlphaQModel(BaseQModel):
         declares q/k/v.
 
         Every declared fold is neutral on a real forward; the non-neutral
-        ``c_fc -> c_proj`` fold is suppressed by the tree's ``nosrc`` flag.
+        ``up -> down`` fold is suppressed by the tree's ``nosrc`` flag.
         """
 
-        transformer = getattr(self.model, "transformer", None)
-        blocks = getattr(transformer, "h", None)
+        blocks = self.model.transformer.h
         top_query = bool(blocks) and blocks[-1] is layer
         norm_targets = (
             ("self_attn.k", "self_attn.v")
@@ -69,8 +68,8 @@ class PanguAlphaQModel(BaseQModel):
         )
         return [
             AWQFoldDeclaration(source="input_layernorm", targets=norm_targets),
-            AWQFoldDeclaration(source="self_attn.v", targets=("self_attn.c_proj",)),
-            AWQFoldDeclaration(source="post_attention_layernorm", targets=("mlp.c_fc",)),
+            AWQFoldDeclaration(source="self_attn.v", targets=("self_attn.out",)),
+            AWQFoldDeclaration(source="post_attention_layernorm", targets=("mlp.up",)),
         ]
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):

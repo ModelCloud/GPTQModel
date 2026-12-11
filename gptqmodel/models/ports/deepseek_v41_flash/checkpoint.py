@@ -28,8 +28,8 @@ from .layers import V41MarlinLinear, V41NativeMXLinear, V41PackedLinear
 
 
 _VISION_RENAMES = (
-    (".attn.wqkv.", ".attn.fused_qkv."),
-    (".attn.wo.", ".attn.out."),
+    (".attn.wqkv.", ".self_attn.fused_qkv."),
+    (".attn.wo.", ".self_attn.out."),
     (".mlp.w1.", ".mlp.fused_gate_up."),
     (".mlp.w2.", ".mlp.down."),
     (".norm1.", ".input_layernorm."),
@@ -44,9 +44,11 @@ def _runtime_key(name):
         for published, canonical in _VISION_RENAMES:
             if published in name:
                 return name.replace(published, canonical)
-        return name
+        return name.replace(".attn.", ".self_attn.")
     if name.startswith(("layers.", "mtp.")):
         layer, index, leaf = name.split(".", 2)
+        if leaf.startswith("attn."):
+            return f"{layer}.{index}.self_attn.{leaf[len('attn.'):]}"
         for branch in ("attn", "ffn"):
             prefix = f"hc_{branch}_"
             if leaf.startswith(prefix):
@@ -372,6 +374,7 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
                     model.set_submodule(parent, projection_class(module))
     model.hf_device_map = published
     model.source_weight_map = weight_map
+    model.source_key_map = {_runtime_key(source): source for source in weight_map}
     model.source_shards = files
     for path in specs:
         model.get_submodule(path).post_init()

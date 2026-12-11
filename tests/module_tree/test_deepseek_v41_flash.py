@@ -264,23 +264,23 @@ def test_v41_module_plan_accounts_for_loaded_decoder_weights(model):
     assert all(not value.is_meta for value in model.model.mtp.state_dict().values())
 
     assert plan.expert_root("ffn.experts.2.w1") == "ffn.experts.2"
-    assert "!" not in plan.find("attn.wq_a").flags
+    assert "!" not in plan.find("self_attn.wq_a").flags
     assert plan.shared_expert_containers() == ("ffn.shared_experts",)
     assert plan.find("ffn.experts.2.w1.undeclared") is None
-    assert plan.find("attn.compressor_extra.wkv") is None
+    assert plan.find("self_attn.compressor_extra.wkv") is None
     assert model.model.layers[0].ffn.experts[0].w1.weight.dtype == torch.int8
-    assert model.model.layers[0].attn.wq_a.weight.dtype == torch.float8_e4m3fn
+    assert model.model.layers[0].self_attn.wq_a.weight.dtype == torch.float8_e4m3fn
 
 
 def test_v41_attention_variants_and_chunked_cache(model):
     layers = model.model.layers
     assert [(attn.ratio, attn.compressor is not None, attn.indexer is not None)
-            for attn in (layer.attn for layer in layers)] == [
+            for attn in (layer.self_attn for layer in layers)] == [
         (0, False, False), (2, True, True), (2, False, False),
         (1, True, True), (1, False, False), (1, False, True),
     ]
-    assert layers[1].attn.compressor.wgate is not None
-    assert layers[3].attn.compressor.wgate is None
+    assert layers[1].self_attn.compressor.wgate is not None
+    assert layers[3].self_attn.compressor.wgate is None
 
     tokens = torch.tensor([[4, 7, 9, 13, 16, 5, 6], [6, 5, 16, 13, 9, 7, 4]])
     full = model(tokens, use_cache=False).logits
@@ -383,7 +383,7 @@ def test_v41_mtp_forward_is_explicit_and_disabled_during_calibration(model):
 
 
 def test_v41_sparse_attention_uses_only_the_window_and_selected_values(model):
-    attention = model.model.layers[2].attn
+    attention = model.model.layers[2].self_attn
     query = torch.arange(2 * 2 * 32).reshape(1, 2, 2, 32).float() / 100
     window = torch.arange(5 * 32).reshape(1, 5, 32).float() / 100
     compressed = -window[:, :3].clone()
@@ -424,7 +424,7 @@ def test_v41_load_reports_missing_source_projection(v41_checkpoint):
     index = json.loads(path.read_text(encoding="utf-8"))
     del index["weight_map"]["layers.3.attn.indexer.wq_b.scale"]
     path.write_text(json.dumps(index), encoding="utf-8")
-    with pytest.raises(ValueError, match=r"Missing DeepSeek V4.1 checkpoint tensor layers\.3\.attn\.indexer\.wq_b\.scale"):
+    with pytest.raises(ValueError, match=r"Missing DeepSeek V4.1 checkpoint tensor layers\.3\.self_attn\.indexer\.wq_b\.scale"):
         GPTQModel.load(str(v41_checkpoint), device="cpu")
 
 
@@ -466,7 +466,7 @@ def test_v41_generation_uses_its_cache(model):
 def test_v41_packed_projection_matches_independent_weights_and_retains_packed_storage(model):
     layer = model.model.layers[0]
     x = torch.tensor([-2.0, -1.0, 0.0, 0.5] * 8, dtype=torch.bfloat16).unsqueeze(0)
-    for projection in (layer.ffn.experts[0].w1, layer.attn.wq_a):
+    for projection in (layer.ffn.experts[0].w1, layer.self_attn.wq_a):
         raw = projection.weight
         if raw.dtype == torch.int8:
             levels = [0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6]
@@ -502,10 +502,10 @@ def test_v41_cuda_load_runs_packed_projections(v41_checkpoint, monkeypatch):
     source = GPTQModel.load(v41_checkpoint, device="cpu").model
     loaded = GPTQModel.load(v41_checkpoint, placement=Placement.budget({str(device): "1GiB"})).model
     reference = GPTQModel.load(v41_checkpoint, device=device, backend="torch").model
-    assert isinstance(reference.layers[1].attn.wq_a, layers.V41PackedLinear)
+    assert isinstance(reference.layers[1].self_attn.wq_a, layers.V41PackedLinear)
     assert torch.equal(
-        reference.layers[1].attn.wq_a.weight.cpu().view(torch.uint8),
-        source.layers[1].attn.wq_a.weight.view(torch.uint8),
+        reference.layers[1].self_attn.wq_a.weight.cpu().view(torch.uint8),
+        source.layers[1].self_attn.wq_a.weight.view(torch.uint8),
     )
 
     def dense_decode(*args, **kwargs):
@@ -514,7 +514,7 @@ def test_v41_cuda_load_runs_packed_projections(v41_checkpoint, monkeypatch):
     from gptqmodel_torch.deepseek_v41 import layers as torch_layers
 
     monkeypatch.setattr(torch_layers, "decode_weight", dense_decode)
-    names = ("attn.wq_a", "attn.wo_a", "attn.indexer.wq_b", "ffn.experts.0.w1")
+    names = ("self_attn.wq_a", "self_attn.wo_a", "self_attn.indexer.wq_b", "ffn.experts.0.w1")
     generator = torch.Generator().manual_seed(13)
     fp4_levels = torch.tensor([0, .5, 1, 1.5, 2, 3, 4, 6, 0, -.5, -1, -1.5, -2, -3, -4, -6]).double()
     for name in names:
@@ -577,7 +577,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
         quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
     )
     calibration = CalibrationConfig(dataset=[[4, 7, 8, 9, 11, 12], [21, 20, 16, 15, 10, 13]], min_length=0)
-    for projection in ("layers.0.engram.wkv", "mtp.0.attn.wq_a"):
+    for projection in ("layers.0.engram.wkv", "mtp.0.self_attn.wq_a"):
         with pytest.raises(ValueError, match="preserves the published weights"):
             wrapped.quantize(calibration, projections=[projection])
 
@@ -589,7 +589,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
     handles = [wrapped.model.layers[0].engram.register_forward_pre_hook(observe_engram)]
     handles.extend(block.register_forward_pre_hook(fail_mtp) for block in wrapped.model.mtp)
     try:
-        report = wrapped.quantize(calibration, projections=["layers.0.attn.wq_a", "layers.1.attn.wo_a"])
+        report = wrapped.quantize(calibration, projections=["layers.0.self_attn.wq_a", "layers.1.self_attn.wo_a"])
     finally:
         for handle in handles:
             handle.remove()
@@ -600,7 +600,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
     # decode rounds differently, so an in-session forward would no longer match
     # the saved checkpoint's logits.
     assert not wrapped.model.training
-    for path in ("layers.0.attn.wq_a", "layers.1.attn.wo_a"):
+    for path in ("layers.0.self_attn.wq_a", "layers.1.self_attn.wo_a"):
         for projection in wrapped.model.get_submodule(path).projections:
             assert not projection.training, path
 
@@ -617,8 +617,8 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
             a, b = src.get_tensor(name), dst.get_tensor(name)
             assert (a.dtype, a.shape) == (b.dtype, b.shape)
             assert torch.equal(a.reshape(-1).view(torch.uint8), b.reshape(-1).view(torch.uint8)), name
-    assert "layers.0.attn.wq_a.weight" not in saved_map
-    assert "layers.0.attn.wq_a.projections.0.qweight" in saved_map
+    assert "layers.0.self_attn.wq_a.weight" not in saved_map
+    assert "layers.0.self_attn.wq_a.projections.0.qweight" in saved_map
     reloaded = GPTQModel.load(output, device="cpu")
     tokens = torch.tensor([[4, 11, 9]])
     assert reloaded.quantized and len(reloaded.model.mtp) == 2
@@ -937,7 +937,7 @@ def test_v41_cpu_budget_placement_loads_packed_checkpoint(v41_checkpoint):
     reference = GPTQModel.load(v41_checkpoint, device="cpu").model
     loaded = GPTQModel.load(v41_checkpoint, placement=Placement.budget({"cpu": "1GiB"})).model
 
-    packed = loaded.layers[1].attn.wq_a
+    packed = loaded.layers[1].self_attn.wq_a
     assert packed.weight.dtype in (torch.int8, torch.uint8, torch.float8_e4m3fn)
     assert {tensor.device.type for tensor in loaded.state_dict().values()} == {"cpu"}
     for name, tensor in reference.state_dict().items():

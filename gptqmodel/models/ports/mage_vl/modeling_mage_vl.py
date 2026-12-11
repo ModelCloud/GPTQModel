@@ -595,7 +595,7 @@ class Siglip2MultiheadAttentionPoolingHead(nn.Module):
         super().__init__()
         self.embed_dim = config.hidden_size
         self.probe = nn.Parameter(torch.randn(1, 1, config.hidden_size))
-        self.attention = nn.MultiheadAttention(config.hidden_size, config.attention_heads, batch_first=True)
+        self.self_attn = nn.MultiheadAttention(config.hidden_size, config.attention_heads, batch_first=True)
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = SiglipMLP(config)
 
@@ -603,7 +603,7 @@ class Siglip2MultiheadAttentionPoolingHead(nn.Module):
         batch_size = hidden_states.shape[0]
         probe = self.probe.repeat(batch_size, 1, 1)
 
-        attn_output, _ = self.attention(probe, hidden_states, hidden_states)
+        attn_output, _ = self.self_attn(probe, hidden_states, hidden_states)
 
         residual = attn_output
         attn_output = self.norm(attn_output)

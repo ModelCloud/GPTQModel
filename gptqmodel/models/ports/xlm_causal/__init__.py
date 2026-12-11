@@ -57,15 +57,15 @@ def release_names(config):
 
     The released model nests every block inside its own ``ModuleList``:
     ``transformer.attentions.{i}.q_lin``, ``transformer.ffns.{i}.lin1`` and
-    ``transformer.layer_norm{1,2}.{i}``. The canonical runtime renames the
-    leaves (``q``/``up``) and the norm containers, so the block name must be
-    preserved on the checkpoint side.
+    ``transformer.layer_norm{1,2}.{i}``. The canonical runtime registers the
+    attention container as ``self_attn`` and renames the leaves
+    (``q``/``up``), so the released block and leaf spellings live here.
     """
 
     paths = {}
     for i in range(config.layers_hidden):
         for block, released_block, leaves in [
-            ("attentions", "attentions", (("q", "q_lin"), ("k", "k_lin"), ("v", "v_lin"), ("out", "out_lin"))),
+            ("self_attn", "attentions", (("q", "q_lin"), ("k", "k_lin"), ("v", "v_lin"), ("out", "out_lin"))),
             ("ffns", "ffns", (("up", "lin1"), ("down", "lin2"))),
             ("input_layernorm", "layer_norm1", (("", ""),)),
             ("post_attention_layernorm", "layer_norm2", (("", ""),)),
@@ -107,7 +107,7 @@ class _Attention(nn.Module):
 class _Layer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.attentions = _Attention(config, index)
+        self.self_attn = _Attention(config, index)
         self.input_layernorm = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
         self.ffns = nn.Module()
         self.ffns.up = nn.Linear(config.emb_dim, 4 * config.emb_dim)
@@ -117,7 +117,7 @@ class _Layer(GradientCheckpointingLayer):
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, hidden_states, *, allowed, valid, cache=None, output_attentions=False, **kwargs):
-        delta, weights = self.attentions(hidden_states, allowed, cache)
+        delta, weights = self.self_attn(hidden_states, allowed, cache)
         hidden = self.input_layernorm(hidden_states + self.dropout(delta))
         ffn = self.ffns.down(self.activation(self.ffns.up(hidden)))
         hidden = self.post_attention_layernorm(hidden + self.dropout(ffn)) * valid

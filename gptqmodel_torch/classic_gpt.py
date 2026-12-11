@@ -173,7 +173,7 @@ class _MossBlock(_ParallelBlock):
 
 class _PanguAttention(_SplitAttention):
     projection_bias = True
-    output_projection_name = "c_proj"
+    output_projection_name = "out"
     scaled_attention = True
 
 
@@ -434,8 +434,9 @@ class StandalonePangu(_ClassicGPT):
         self.transformer.wqe = nn.Embedding(self.config["n_positions"], self.config["hidden_size"])
         self.transformer.output_norm = nn.Identity()
         self.auxiliary_tensor_keys = tuple(
-            f"transformer.h.{i}.attn.{name}"
+            f"transformer.h.{i}.{container}.{name}"
             for i in range(len(self.layer_windows))
+            for container in ("attn", "self_attn")
             for name in ("bias", "masked_bias")
         )
 

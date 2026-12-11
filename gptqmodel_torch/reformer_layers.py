@@ -244,14 +244,14 @@ class AttentionBlock(nn.Module):
     def __init__(self, config, kind, linear=nn.Linear):
         super().__init__()
         self.layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attention = ChunkAttention(config, kind, linear)
+        self.attention = ChunkAttention(config, kind, linear)
         self.output = nn.Module()
         self.output.out = linear(config.attention_heads * config.attention_head_size, config.hidden_size, bias=False)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
     def forward(self, x, mask, hashes, cache, layer_idx, valid_length, hash_seed):
-        attention = self.self_attention(self.layer_norm(x), mask, hashes, cache, layer_idx, valid_length, hash_seed)
-        return self.dropout(self.output.out(attention))
+        attended = self.attention(self.layer_norm(x), mask, hashes, cache, layer_idx, valid_length, hash_seed)
+        return self.dropout(self.output.out(attended))
 
 
 class ReformerFeedForward(nn.Module):
@@ -292,7 +292,7 @@ class ReformerBackbone:
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(ReformerLayer(config, kind, linear) for kind in config.attn_layers)
         self.encoder.layer_norm = nn.LayerNorm(2 * config.hidden_size, eps=config.layer_norm_eps)
-        chunks = [layer.self_attn.self_attention.chunks.length for layer in self.encoder.layers]
+        chunks = [layer.self_attn.attention.chunks.length for layer in self.encoder.layers]
         self.multiple = math.lcm(*chunks)
         self.min_chunk = min(chunks)
 

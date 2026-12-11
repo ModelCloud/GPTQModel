@@ -276,7 +276,7 @@ def _resampler_reference(module, features, sizes, groups=None, temporal=False):
     x = _linear(features.double(), module.kv_proj) if isinstance(module.kv_proj, torch.nn.Linear) else features.double()
     x = _norm(x, module.ln_kv)
     q = _norm(module.query.double(), module.ln_q)
-    dim, heads = module.embed_dim, module.attn.num_heads
+    dim, heads = module.embed_dim, module.self_attn.num_heads
     if module.config.version < 2.5:
         if module.config.version == 2:
             pos = _spatial_reference(dim, *map(int, sizes[0]), dtype=torch.float64)
@@ -313,8 +313,8 @@ def _resampler_reference(module, features, sizes, groups=None, temporal=False):
                 offset += len(group)
         else:
             batches = list(zip(k, v, mask))
-    matrices = module.attn.in_proj_weight.double().chunk(3)
-    biases = module.attn.in_proj_bias.double().chunk(3)
+    matrices = module.self_attn.in_proj_weight.double().chunk(3)
+    biases = module.self_attn.in_proj_bias.double().chunk(3)
     outputs = []
     for key, value, masked in batches:
         qp, kp, vp = [torch.nn.functional.linear(item, matrix, bias).reshape(-1, heads, dim // heads).transpose(0, 1)
@@ -322,7 +322,7 @@ def _resampler_reference(module, features, sizes, groups=None, temporal=False):
         scores = qp @ kp.transpose(-1, -2) / (dim // heads) ** 0.5
         scores[..., masked] = -torch.inf
         out = (scores.softmax(-1) @ vp).transpose(0, 1).reshape(len(q), dim)
-        outputs.append(_linear(out, module.attn.out_proj))
+        outputs.append(_linear(out, module.self_attn.out_proj))
     return _norm(torch.stack(outputs), module.ln_post) @ module.proj.double()
 
 

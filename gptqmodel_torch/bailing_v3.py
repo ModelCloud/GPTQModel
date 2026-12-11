@@ -31,7 +31,7 @@ class _GatedLatentAttention(_BailingLatentAttention):
 
 
 class _BailingV3Layer(_Layer):
-    attention_name = "attention"
+    attention_name = "self_attn"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         self.recurrent = config["recurrent_layers"][index]

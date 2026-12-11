@@ -85,7 +85,7 @@ class _BailingMoE(nn.Module):
 
 class _BailingLayer(_Layer):
     attention_class = _BailingAttention
-    attention_name = "attention"
+    attention_name = "self_attn"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         sparse = config["experts"] is not None and index >= config["first_k_dense_replace"]
