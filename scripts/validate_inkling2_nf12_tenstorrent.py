@@ -20,7 +20,7 @@ from PIL import Image
 from gptqmodel.models.ports.inkling2_loop import Inkling2LoopForConditionalGeneration, install_inkling2_nf12
 from gptqmodel.models.ports.inkling2_loop.image_processing import Inkling2ImageProcessor
 from gptqmodel.models.ports.inkling2_loop.tenstorrent_nf12 import _targets
-from gptqmodel.models.ports.inkling2_loop.vision import _bilinear_taps
+from gptqmodel_torch.inkling2_vision import _bilinear_taps
 from gptqmodel.models.ports.native.auto import NativeTokenizer
 
 
