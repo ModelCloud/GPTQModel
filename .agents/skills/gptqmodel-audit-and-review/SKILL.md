@@ -62,7 +62,10 @@ and link any corresponding repository issues.
   names and that legacy tensor paths resolve only in config or checkpoint
   adapters. Reject alternate-key and optional-attribute probing in a forward
   path. Verify that replacement modules retain the node name and path of
-  their slot.
+  their slot. When a boundary spelling changes, trace where the fixture gets
+  its input. A port's own export or an already-normalized config can skip the
+  translation used by a released checkpoint. Check the [released checkpoint
+  fixtures](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
 
 - Trace the violated invariant back to the code that owns it. Search for
   callers, sibling implementations, and shared helpers outside the diff before

@@ -86,6 +86,36 @@ pass for the target path.
   Use the [serialization skill](../gptqmodel-checkpoint-serialization/SKILL.md)
   for container and index requirements.
 
+#### Released checkpoint names and config fields
+
+**Renamed tensor slots.** Hand-write the affected released safetensors keys
+from the family's inventory. Give same-shaped neighbors distinct values and
+name their expected runtime slots explicitly. For example, a released
+`mlp.gate.weight` can belong to the MoE router while
+`mlp.experts.0.gate_proj.weight` belongs to the expert's FFN gate. A
+checkpoint saved by the port already has its export spellings and can bypass
+the failing rename. Keep that checkpoint as the identity control when the
+export uses canonical names.
+
+Load the same released tensors into fresh targets through the affected
+readers. On the direct pretrained path, compare each live slot to its source
+value. On the lazy path, start the slot on meta, materialize it on CPU through
+`CheckpointSource`, then make the same comparison. A successful load can
+leave an initialized weight in place, and checking the translator's candidate
+names alone stops before the copy. The [lazy mapping fixtures](../../../tests/test_lazy_turtle_conversion_mapping.py)
+provide small shells and local shard helpers.
+
+**Flat fields at the consumer.** When checkpoint fields move into a typed
+group, pass a literal flat dictionary to the entry point that accepts it.
+Build the equivalent grouped input separately. Starting both cases with
+`model_dimensions` or the group's serializer can hide a missing conversion.
+Pick a non-default value with an observable consequence. For example,
+Gemma 4 vision with `patch_size=8` must build an RGB patch projection with
+192 input features in both cases. A default group would build 768. For a
+group that accepts both forms together, give one member conflicting values
+and assert that ingestion rejects the conflict. See the [vision tower](../../../gptqmodel_torch/gemma4_composite.py)
+and [patch projection](../../../gptqmodel_torch/gemma4_media.py).
+
 #### Native port checkpoint fixtures
 
 **Strict FP32 slots.** A backbone rewrite can preserve keys, shapes and FP32

@@ -110,11 +110,15 @@ vocabulary before publishing.
    `config_architectures` only for released configs that omit `model_type`.
 4. **Prove it.**
    - **Native-family oracle:** on a tiny random config, the port's logits,
-     generated tokens (cached generation vs no-cache full forward) and
-     state_dict keys/shapes match the pinned reference class.
+     generated tokens (cached generation vs no-cache full forward), and
+     state_dict keys and shapes match the pinned reference class after
+     accounting for explicit released-to-runtime key pairs.
      The oracle may import `transformers.models.*` **in tests only**.
-   - **Release inventory:** the full-size meta model's key/shape inventory
-     matches the released checkpoint index (store a sha256, not the JSON).
+   - **Release inventory:** compare the full-size meta model's keys and shapes
+     in the release namespace with the pinned inventory (store a sha256, not
+     the JSON). For a renamed slot, also load a released-key sentinel. For a
+     grouped config, construct the consuming layer from non-default flat
+     fields. See the [released checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
    - **Checkpoint initialization.** When changing a port's initializer or
      its base class, reload both a saved non-default value and a missing key.
      Check the port's initializer only owns the missing slot. See the
