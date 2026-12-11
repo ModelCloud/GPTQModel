@@ -34,28 +34,28 @@ INVENTORY = json.loads((Path(__file__).resolve().parents[1] / "fixtures/ports/ov
 # and head-container renames (see _released_key); the shape map is otherwise
 # identical.
 CANONICAL_DIGESTS = {
-    "Ovis-Clip-Llama3-8B": ("4c71cd001c58c6ce79772c7270d87a1f5b902c01f189c2cc266404970fc63f41", None),
-    "Ovis-Clip-Qwen1_5-14B": ("e931b52e1c0d637ae13e98e9906935dee3054a3feaa052192fd002fde15662d2", None),
-    "Ovis-Clip-Qwen1_5-7B": ("af3598ed5f9db43279cfb8f2bf9f39ef10ef978ce654f444a22fe2187dcf4098", None),
+    "Ovis-Clip-Llama3-8B": ("1962a59a130300e39f5d74e583011b1d733db16c2b966d229338cf352b8a02f2", None),
+    "Ovis-Clip-Qwen1_5-14B": ("37b4eba2adabe7b22b9a6d28230dafde16bacee26cdf6f032d23b3cd9f096252", None),
+    "Ovis-Clip-Qwen1_5-7B": ("95a43f00d4ccf7c9eb6b5c0227d5bdc834fe8324e2cee76bd4c20808f5384546", None),
     "Ovis1.5-Gemma2-9B": (
-        "c9a0d1145be4506acf0ac64e11a9ff2faaf6a7d6ad71bf8cfa5240df2573c050",
-        "d9414b79eb6fc8e59a1db8656707b866941ac814c4150fc67bfe3c91385710e8",
+        "e30ac3ea343a6e6abc3eff7454269fa477d8dff51e724edad3a085340acfd582",
+        "42d218cc45b194f5fdf45bb2ad5e90461967e60a0859064914c52df604046e64",
     ),
     "Ovis1.5-Llama3-8B": (
-        "c0266f1f3447aeba07a98845bab22b902c62f1414dd3a745839f68482e793782",
-        "4e21edafee995d33859383069a12132e4cc5ced0413bdb054351459b19c86670",
+        "8ddebfdd85da9655d829ff055f424aaa0aeb8883557391e0c385c9843a44f0e6",
+        "2653134da57b25b81f8a182ee35378d5d5a29e86068714e945dc5acca8c9afbf",
     ),
     "Ovis1.6-Gemma2-27B": (
-        "3e0dc9456fdab2d2bc2d074226335369730095cc7668ebd76862e0912a3eed6f",
-        "9015b8e6be947121c10a2dd894684aabce75c239a57a0e2370d663e164cd2f2c",
+        "ceb62be139175f556563090ab217c7318f4e776fc71308d791b72076ec76ab63",
+        "a1aab13c9bd8d88f955e44c302d5428404e72182e4fae4786d818c864e2d02d6",
     ),
     "Ovis1.6-Gemma2-9B": (
-        "fc1982dd4b0b311ad5cb8ea3024b166d2e1c2463b5425122b82cf2ad5ef705e1",
-        "0982a6d82e49e097ff5ba3fc81b87e75ae3aac0691994ccec62a361b781d777e",
+        "719ffe541e84af3d907d95eafc979e2f5d3001015e47cd8057d86dd374bc0a38",
+        "048d66247e167e70039fbefa862e5f5c6647d954e047ba571ce1e889f1b36b47",
     ),
     "Ovis1.6-Llama3.2-3B": (
-        "f5dde246323166e331ce0732d50eb7a97d5e510797dfd837878aa451021a5fb8",
-        "4e667967859777b2b1970463f27da9909e7fa9f711f963e1244ca37f7c773433",
+        "3fd445ca949f95066fb08a2a1dbfeb6928bf14df8003c18e99316c2145226ebc",
+        "a8a1d5b3c63cac8dd50ec34d8b7eae9cd16e0e2363727559f093e3c372aaac3c",
     ),
 }
 
@@ -68,8 +68,11 @@ def _released_key(name):
         name = name.replace(".input_layernorm.", ".layer_norm1.")
         name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
         name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
+        name = name.replace(".mlp.up_proj.", ".mlp.fc1.").replace(".mlp.down_proj.", ".mlp.fc2.")
     if name.startswith("visual_tokenizer.backbone.vision_model.post_attention_layernorm."):
         name = name.replace("post_attention_layernorm.", "post_layernorm.")
+    if name.startswith("visual_tokenizer.backbone.vision_model.head."):
+        name = name.replace(".mlp.up_proj.", ".mlp.fc1.").replace(".mlp.down_proj.", ".mlp.fc2.")
     return name.replace(".head.self_attn.", ".head.attention.")
 
 

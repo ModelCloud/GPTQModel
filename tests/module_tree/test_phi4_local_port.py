@@ -120,6 +120,9 @@ def _released_key(name):
         name = name.replace(f".self_attn.{leaf}.", f".self_attn.{leaf}_proj.")
     return (
         name.replace(".img_processor.post_attention_layernorm.", ".img_processor.post_layernorm.")
+        .replace(".head.self_attn.", ".head.attention.")
+        .replace(".mlp.up.", ".mlp.fc1.")
+        .replace(".mlp.down.", ".mlp.fc2.")
         .replace(".input_layernorm.", ".layer_norm1.")
         .replace(".post_attention_layernorm.", ".layer_norm2.")
     )

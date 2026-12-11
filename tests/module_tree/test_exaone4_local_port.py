@@ -84,11 +84,14 @@ def test_exact_native_state_dict_plan_ownership_and_roles(model_type, device, kv
     # This oracle was reduced from the published checkpoint header, not from the model or tree.
     observed_keys = {pcre.sub(r"(?<=\.)\d+(?=\.)", "#", key) for key in model.state_dict()}
     checkpoint = CHECKPOINTS["exaone4_5" if model_type == "exaone4_5" else "exaone4"]
+
+    def owns(candidate):
+        candidate = pcre.sub(r"(?<=\.)\d+(?=\.)", "#", candidate)
+        prefix = candidate + "."
+        return any(key.startswith(prefix) for key in observed_keys)
+
     checkpoint_keys = {
-        _canonicalize_live_key(
-            key,
-            lambda candidate: pcre.sub(r"(?<=\.)\d+(?=\.)", "#", candidate) in observed_keys,
-        )
+        _canonicalize_live_key(key, owns)
         for key in checkpoint["normalized_weight_keys"]
     }
     omitted = checkpoint_keys - observed_keys

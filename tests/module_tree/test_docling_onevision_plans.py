@@ -26,6 +26,8 @@ def _released_key(name, granite):
             return (
                 name.replace(".input_layernorm.", ".layer_norm1.")
                 .replace(".post_attention_layernorm.", ".layer_norm2.")
+                .replace(".mlp.up.", ".mlp.fc1.")
+                .replace(".mlp.down.", ".mlp.fc2.")
                 .replace(".self_attn.out.", ".self_attn.out_proj.")
                 .replace(".self_attn.q.", ".self_attn.q_proj.")
                 .replace(".self_attn.k.", ".self_attn.k_proj.")
@@ -49,8 +51,11 @@ def _released_key(name, granite):
     name = name.replace("merger.linear_fc1.", "merger.mlp.0.").replace("merger.linear_fc2.", "merger.mlp.2.")
     if name.startswith("visual.blocks."):
         return (
-            name.replace(".input_layernorm.", ".norm1.")
+            name.replace(".self_attn.", ".attn.")
+            .replace(".input_layernorm.", ".norm1.")
             .replace(".post_attention_layernorm.", ".norm2.")
+            .replace(".mlp.up.", ".mlp.fc1.")
+            .replace(".mlp.down.", ".mlp.fc2.")
             .replace(".attn.out.", ".attn.proj.")
             .replace(".attn.fused_qkv.", ".attn.qkv.")
         )

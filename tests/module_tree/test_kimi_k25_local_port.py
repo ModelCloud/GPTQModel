@@ -39,7 +39,11 @@ class _ReleasedSpellingModel:
     def state_dict(self):
         released = {}
         for key, value in self.model.state_dict().items():
-            if ".mlp.router." in key:
+            if ".vision_tower." in key or key.startswith("vision_tower."):
+                # The vision tower keeps canonical container names here;
+                # ``released_state`` maps them to the tower's fc0/fc1/wo/wqkv.
+                released[key] = value
+            elif ".mlp.router." in key:
                 key = key.replace(".mlp.router.", ".mlp.gate.")
             elif ".mlp.shared_experts." in key:
                 key = (key.replace(".mlp.shared_experts.gate.", ".mlp.shared_experts.gate_proj.")

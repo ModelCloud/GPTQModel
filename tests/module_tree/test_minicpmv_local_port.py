@@ -46,6 +46,7 @@ def _released_checkpoint_key(name):
     if name.startswith("vpm."):
         name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
         name = name.replace(".attn.qkv_proj.", ".attn.qkv.")
+        name = name.replace(".mlp.up_proj.", ".mlp.fc1.").replace(".mlp.down_proj.", ".mlp.fc2.")
         if ".blocks." in name:
             name = name.replace(".input_layernorm.", ".norm1.")
             name = name.replace(".post_attention_layernorm.", ".norm2.")

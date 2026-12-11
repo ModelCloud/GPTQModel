@@ -48,7 +48,12 @@ BLOCKS = [
 
 def _canonicalize_live_key(key, live):
     """Canonicalize a released key, renaming the attention container only where live owns it."""
-    key = canonicalize_container_key(key, exists=live)
+
+    def owns(path):
+        prefix = path + "."
+        return any(name.startswith(prefix) for name in live)
+
+    key = canonicalize_container_key(key, exists=owns)
     key = canonicalize_attention_key(key)
     key = canonicalize_moe_router(key)
     return canonicalize_checkpoint_leaf(key)
@@ -134,7 +139,7 @@ def test_pinned_released_checkpoint_all_shapes_and_text_extraction_schema():
             key = "model." + key
         elif key.startswith("model."):
             key = key.replace("model.", "model.language_model.", 1)
-        expected[_canonicalize_live_key(key, actual.__contains__)] = shape
+        expected[_canonicalize_live_key(key, actual)] = shape
     # The 3B release omits its tied head, which native HF reconstructs.
     assert "lm_head.weight" not in expected and config.tie_word_embeddings
     expected["lm_head.weight"] = expected["model.language_model.token_embedding.weight"]
