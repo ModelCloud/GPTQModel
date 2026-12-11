@@ -17,25 +17,26 @@ from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VL
 from gptqmodel.models.fusable import require_fusable_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.utils.model import get_layers_with_prefixes
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.port_assets import read_port_asset, read_port_json
 
 
 PROJECTIONS = {
-    "self_attn.q_proj",
-    "self_attn.k_proj",
-    "self_attn.v_proj",
-    "self_attn.o_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
-    "mlp.down_proj",
+    "self_attn.q",
+    "self_attn.k",
+    "self_attn.v",
+    "self_attn.out",
+    "mlp.gate",
+    "mlp.up",
+    "mlp.down",
 }
 BLOCKS = [
     ["input_layernorm:!"],
-    ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-    ["self_attn.o_proj"],
+    ["self_attn.q", "self_attn.k", "self_attn.v"],
+    ["self_attn.out"],
     ["post_attention_layernorm:!"],
-    ["mlp.gate_proj", "mlp.up_proj"],
-    ["mlp.down_proj"],
+    ["mlp.gate", "mlp.up"],
+    ["mlp.down"],
 ]
 
 
@@ -76,7 +77,7 @@ def test_actual_native_weight_owners_and_layout_isolation(text_only, kv_heads, d
             if owner in PROJECTIONS:
                 assert spec.roles
             assert wrapper.module_plan().find(owner + ".undeclared") is None
-    expected_bases = {"embed_tokens", "norm", "rotary_emb"} if text_only else {"model.visual"}
+    expected_bases = {"token_embedding", "norm", "rotary_emb"} if text_only else {"model.visual"}
     assert set(wrapper.get_base_modules(model)) == expected_bases
     assert [name for _, name in wrapper._resolved_pre_lm_head_norm_candidates()] == (
         ["norm"] if text_only else ["model.language_model.norm"]
@@ -118,10 +119,10 @@ def test_pinned_released_checkpoint_all_shapes_and_text_extraction_schema():
             key = "model." + key
         elif key.startswith("model."):
             key = key.replace("model.", "model.language_model.", 1)
-        expected[key] = shape
+        expected[canonicalize_checkpoint_key(key)] = shape
     # The 3B release omits its tied head, which native HF reconstructs.
     assert "lm_head.weight" not in expected and config.tie_word_embeddings
-    expected["lm_head.weight"] = expected["model.language_model.embed_tokens.weight"]
+    expected["lm_head.weight"] = expected["model.language_model.token_embedding.weight"]
     assert {key: list(value.shape) for key, value in composite.state_dict().items()} == expected
     extracted = {
         key.removeprefix("model.language_model."): shape
@@ -144,7 +145,9 @@ def test_independently_published_standalone_native_headless_schema():
         model = Qwen2_5_VLQModel.loader.from_config(config)
     expected = read_port_json(fixtures / "published_headless_shapes.json")
     assert len(expected) == 26
-    assert {key: list(value.shape) for key, value in model.state_dict().items()} == expected
+    assert {key: list(value.shape) for key, value in model.state_dict().items()} == {
+        canonicalize_checkpoint_key(key): shape for key, shape in expected.items()
+    }
     assert type(model) is Qwen2_5_VLTextModel
     assert not any("lm_head" in key or key.startswith("model.") for key in expected)
     assert not model.can_generate() and not hasattr(model, "generate")

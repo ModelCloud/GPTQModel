@@ -10,17 +10,18 @@ import torch
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel, Qwen2VLTextQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig, Qwen2VLTextConfig
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.port_assets import PORTS, read_port_json
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/ports/qwen2_vl"
 BLOCKS = [
     ["input_layernorm:!"],
-    ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-    ["self_attn.o_proj"],
+    ["self_attn.q", "self_attn.k", "self_attn.v"],
+    ["self_attn.out"],
     ["post_attention_layernorm:!"],
-    ["mlp.gate_proj", "mlp.up_proj"],
-    ["mlp.down_proj"],
+    ["mlp.gate", "mlp.up"],
+    ["mlp.down"],
 ]
 
 
@@ -42,11 +43,11 @@ def test_pinned_checkpoint_shapes_and_live_plan_ownership(text):
                 key = "model.language_model." + key.removeprefix("model.")
             elif key.startswith("visual."):
                 key = "model." + key
-            expected[key] = value
+            expected[canonicalize_checkpoint_key(key)] = value
         # The official 2B source shares this parameter and omits its head alias.
-        expected["lm_head.weight"] = shapes["model.embed_tokens.weight"]
+        expected["lm_head.weight"] = expected["model.language_model.token_embedding.weight"]
     else:
-        expected = shapes
+        expected = {canonicalize_checkpoint_key(key): value for key, value in shapes.items()}
         assert not any("lm_head" in key for key in actual)
     assert actual == expected
     definition = Qwen2VLTextQModel if text else Qwen2VLQModel
@@ -70,9 +71,9 @@ def test_pinned_checkpoint_shapes_and_live_plan_ownership(text):
         else:
             assert plan.find(owner) is None
             assert owner in (
-                {"embed_tokens", "norm"}
+                {"token_embedding", "norm"}
                 if text
-                else {"lm_head", "model.language_model.embed_tokens", "model.language_model.norm"}
+                else {"lm_head", "model.language_model.token_embedding", "model.language_model.norm"}
             ) or owner.startswith("model.visual.")
 
 
@@ -95,14 +96,14 @@ def test_text_layout_and_tagged_bias_owners(kv_heads, device):
     tree = Qwen2VLTextQModel._resolve_effective_module_tree(model, None)
     plan = ModulePlan.from_tree(tree)
     assert Qwen2VLTextQModel.build_layer_modules(tree, include_capture_only=True) == BLOCKS
-    assert Qwen2VLTextQModel.get_base_modules(model) == ["embed_tokens", "norm", "rotary_emb"]
+    assert Qwen2VLTextQModel.get_base_modules(model) == ["token_embedding", "norm", "rotary_emb"]
     for key, value in model.state_dict().items():
         if key.startswith("layers."):
             owner = key.rsplit(".", 1)[0]
             spec = plan.find(owner.split(".", 2)[2])
             assert spec is not None
             if key.endswith("bias"):
-                assert spec.quantize and any(owner.endswith(f"{part}_proj") for part in "qkv")
+                assert spec.quantize and any(owner.endswith(f".{part}") for part in "qkv")
         assert value.device.type == device
 
 
