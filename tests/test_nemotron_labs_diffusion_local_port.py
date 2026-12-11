@@ -434,6 +434,35 @@ def test_self_speculation_finalizes_a_predicted_mask_and_respects_seed():
     assert torch.equal(actual, expected) and cost <= 16
 
 
+def test_linear_speculation_never_exceeds_max_new_tokens():
+    """An accepted draft must be clamped to the remaining budget (#7895)."""
+    model = tiny_model()
+    with torch.no_grad():
+        model.diffusion_head.weight.zero_()
+    ids = torch.tensor([[1, 7, 8]])
+    full, _ = model.linear_spec_generate(ids, max_new_tokens=5, block_length=4)
+    assert full.shape[1] - ids.shape[1] == 5
+    for budget in (2, 3, 4, 5):
+        result, _ = model.linear_spec_generate(ids, max_new_tokens=budget, block_length=4)
+        assert result.shape[1] - ids.shape[1] == budget
+        assert torch.equal(result, full[:, : ids.shape[1] + budget])
+
+
+@pytest.mark.parametrize("thinking", [0, 2])
+def test_linear_speculation_commits_forced_end_think_token(thinking):
+    """The forced terminator must be part of the returned tokens (#7897)."""
+    model = tiny_model()
+    with torch.no_grad():
+        model.diffusion_head.weight.zero_()
+    ids = torch.tensor([[1, 7, 8]])
+    options = dict(max_new_tokens=9, max_thinking_tokens=thinking, end_think_token_id=46)
+    ar, _ = model.ar_generate(ids, **options)
+    spec, _ = model.linear_spec_generate(ids, block_length=4, **options)
+    assert spec.shape == ar.shape
+    assert spec[0, ids.shape[1] + thinking] == 46
+    assert torch.equal(spec, ar)
+
+
 def test_generation_eos_sampling_and_thinking_budget():
     model = tiny_model()
     ids = torch.tensor([[1, 7, 8]])
