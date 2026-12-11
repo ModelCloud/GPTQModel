@@ -119,8 +119,8 @@ def _expand_desc_act_cases(cases: list[BenchCase], mode: str) -> list[BenchCase]
 def _filter_cases(cases: list[BenchCase], pattern: str | None) -> list[BenchCase]:
     if pattern is None:
         return cases
-    regex = pcre.compile(pattern)
-    return [case for case in cases if regex.search(case.case_id)]
+    compiled_pattern = pcre.compile(pattern)
+    return [case for case in cases if compiled_pattern.search(case.case_id)]
 
 
 def _build_module(

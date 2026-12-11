@@ -21,9 +21,10 @@ layers, which is the normal case for hybrid definitions.
 
 from __future__ import annotations
 
-import re
 import threading
 from typing import Dict, Optional
+
+import pcre
 
 from ..utils.logger import setup_logger
 
@@ -32,7 +33,7 @@ log = setup_logger()
 
 # Expanded expert indices (``mlp.experts.17.gate_proj``) are folded back into
 # the placeholder form so one definition spec produces one report entry.
-_NUMERIC_SEGMENT = re.compile(r"\.(\d+)(?=\.|$)")
+_NUMERIC_SEGMENT = pcre.compile(r"\.(\d+)(?=\.|$)")
 
 
 def normalize_layer_module_name(name: str) -> str:

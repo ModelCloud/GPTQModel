@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone Kimi Linear 48B attention and routed checkpoint layouts."""
 
-import re
+import pcre
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
 from .deepseek import _LatentAttention, _RoutedMLP
@@ -34,7 +34,7 @@ class _KimiLinearLayer(_KDALayer):
 def _rename_key(name):
     if ".block_sparse_moe." in name:
         name = name.replace(".block_sparse_moe.", ".mlp.")
-        name = re.sub(
+        name = pcre.sub(
             r"(\.mlp\.experts\.\d+)\.w([123])\.",
             lambda match: f"{match[1]}.{('gate', 'down', 'up')[int(match[2]) - 1]}.",
             name,

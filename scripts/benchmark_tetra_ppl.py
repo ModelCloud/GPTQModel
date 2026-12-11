@@ -30,10 +30,11 @@ import gc
 import json
 import math
 import os
-import re
 import sys
 import time
 from pathlib import Path
+
+import pcre
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -88,7 +89,7 @@ def _load_windows(tokenizer, split: str, rows: int, seq_len: int) -> torch.Tenso
 def _baseline_name(name: str) -> str:
     """Split an optional fixed-width suffix, e.g. ``gptq4`` -> ``("gptq", 4)``."""
 
-    match = re.fullmatch(r"(rtn|gptq)(\d*)", name)
+    match = pcre.fullmatch(r"(rtn|gptq)(\d*)", name)
     if match is None:
         return name, None
     suffix = match.group(2)

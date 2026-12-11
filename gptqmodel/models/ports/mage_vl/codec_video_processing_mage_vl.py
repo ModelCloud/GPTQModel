@@ -30,7 +30,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -39,6 +38,8 @@ from dataclasses import dataclass, field
 from dataclasses import fields as _dc_fields
 from pathlib import Path
 from typing import Optional
+
+import pcre
 
 
 try:
@@ -58,8 +59,8 @@ VIDEO_PAD = "<|video_pad|>"
 
 # Matches exactly one chat-template video placeholder block, so that image
 # blocks elsewhere in the prompt are left untouched.
-_VIDEO_BLOCK_RE = re.compile(
-    re.escape(VISION_START) + r"\s*" + re.escape(VIDEO_PAD) + r"\s*" + re.escape(VISION_END)
+_VIDEO_BLOCK_RE = pcre.compile(
+    pcre.escape(VISION_START) + r"\s*" + pcre.escape(VIDEO_PAD) + r"\s*" + pcre.escape(VISION_END)
 )
 
 

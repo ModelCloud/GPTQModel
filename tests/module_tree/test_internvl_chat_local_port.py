@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Inventory real decoder checkpoint owners after normal Defuser conversion."""
 
-import re
-
+import pcre
 import pytest
 import torch
 from awq_neutrality import assert_awq_folds_neutral
@@ -55,7 +54,7 @@ def test_real_checkpoint_owners_and_quantization_consumers(architecture):
         assert not plan.moe_roots()
         assert qmodel.awq_input_feature_aggregation("mlp") == {"mode": "token_rows"}
     assert qmodel.awq_input_feature_aggregation("mlp.experts.0.gate_proj") == {"mode": "token_rows"}
-    assert re.fullmatch(r"language_model.model.layers", qmodel.extract_layers_node()[0])
+    assert pcre.fullmatch(r"language_model.model.layers", qmodel.extract_layers_node()[0])
 
 
 @pytest.mark.parametrize("architecture", ARCHITECTURES)

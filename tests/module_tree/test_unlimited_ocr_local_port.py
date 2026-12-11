@@ -3,8 +3,8 @@
 """Independent released names/shapes and real decoder ownership."""
 
 import json
-import re
 
+import pcre
 import pytest
 import torch
 from awq_neutrality import assert_awq_folds_neutral
@@ -29,7 +29,7 @@ def test_complete_real_header_native_meta_inventory():
     for name, tensor in model.state_dict().items():
         key = legacy_key(name)
         shape = list(tensor.shape)
-        if key.startswith("model.vision_model.") and re.search(r"[qkv]_proj\.(weight|bias)$", key):
+        if key.startswith("model.vision_model.") and pcre.search(r"[qkv]_proj\.(weight|bias)$", key):
             if ".q_proj." not in key:
                 continue
             key = key.replace(".q_proj.", ".qkv_proj.")

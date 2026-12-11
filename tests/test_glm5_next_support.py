@@ -15,9 +15,9 @@ from gptqmodel.models.definitions.glm5_next import (
 
 
 def test_routed_expert_pattern_includes_target_and_checkpoint_mtp_only():
-    import re
+    import pcre
 
-    pattern = re.compile(GLM5_NEXT_ROUTED_EXPERT_PATTERN)
+    pattern = pcre.compile(GLM5_NEXT_ROUTED_EXPERT_PATTERN)
     assert pattern.fullmatch(
         "model.language_model.layers.3.mlp.experts.0.gate_proj"
     )

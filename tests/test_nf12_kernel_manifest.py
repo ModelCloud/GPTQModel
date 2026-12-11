@@ -7,9 +7,9 @@ from __future__ import annotations
 import hashlib
 import importlib
 import importlib.util
-import re
 from pathlib import Path
 
+import pcre
 import pytest
 
 from gptqmodel_nfx.nf12 import kernels
@@ -48,12 +48,12 @@ MLX_GAPS = frozenset({
 def _registered(path: str, namespace: str) -> list[str]:
     """Return the ``m.def`` schemas of one ``TORCH_LIBRARY`` block, in order."""
     text = (ROOT / path).read_text(encoding="utf-8")
-    match = re.search(rf"TORCH_LIBRARY\(\s*{namespace}\s*,\s*m\s*\)\s*\{{", text)
+    match = pcre.search(rf"TORCH_LIBRARY\(\s*{namespace}\s*,\s*m\s*\)\s*\{{", text)
     assert match is not None, f"{namespace} registry not found in {path}"
     body = text[match.end(): text.index("\n}", match.end())]
     schemas = []
-    for definition in re.finditer(r"m\.def\(\s*(.*?)\);", body, re.S):
-        schemas.append("".join(re.findall(r'"((?:[^"\\]|\\.)*)"', definition.group(1))))
+    for definition in pcre.finditer(r"m\.def\(\s*(.*?)\);", body, pcre.S):
+        schemas.append("".join(pcre.findall(r'"((?:[^"\\]|\\.)*)"', definition.group(1))))
     return schemas
 
 

@@ -4,9 +4,9 @@
 
 import json
 import os
-import re
 from pathlib import Path
 
+import pcre
 from packaging.version import Version
 
 from .checkpoint_paths import (
@@ -214,7 +214,7 @@ def read_model_config_metadata(model_id_or_path, *, gguf_file=None, config_forma
                 snapshot = root
                 for _ in Path(selection.get("subfolder", "")).parts:
                     snapshot = snapshot.parent
-                if snapshot.parent.name != "snapshots" or not re.fullmatch(r"[0-9a-f]{40}", snapshot.name):
+                if snapshot.parent.name != "snapshots" or not pcre.fullmatch(r"[0-9a-f]{40}", snapshot.name):
                     return None
                 # Resolve the version-specific config in the same snapshot as the index.
                 versioned = _hub_config_path(

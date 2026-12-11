@@ -43,12 +43,12 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
-import re
 import statistics
 import sys
 import time
 from pathlib import Path
 
+import pcre
 import torch
 
 
@@ -204,8 +204,8 @@ def _pick_shape(per_row: dict[int, dict[int, float]], tolerance: float) -> int:
 class HeaderTable:
     """Read the packed ``[cc][bits][k][n]`` grid back out of a header."""
 
-    _BLOCK = re.compile(r"constexpr uint16_t samples_(\d+)\[\] = \{(.*?)\n\};", re.S)
-    _INTS = re.compile(r"constexpr int (k_axis|n_axis_128|n_axis_256|n_axis_512)\[\] = \{(.*?)\n\};", re.S)
+    _BLOCK = pcre.compile(r"constexpr uint16_t samples_(\d+)\[\] = \{(.*?)\n\};", pcre.S)
+    _INTS = pcre.compile(r"constexpr int (k_axis|n_axis_128|n_axis_256|n_axis_512)\[\] = \{(.*?)\n\};", pcre.S)
 
     def __init__(self, text: str) -> None:
         self.axes = {}

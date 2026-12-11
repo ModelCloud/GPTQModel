@@ -13,9 +13,9 @@ checkpoint is quantized with every expert left in its source dtype.
 from __future__ import annotations
 
 import copy
-import re
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 from module_tree.looper_doubles import no_auto_dtype_cast_forward
@@ -78,8 +78,8 @@ def _quantizable_specs(definition, config) -> tuple[str, ...]:
 
 
 def _matches(spec: str, name: str) -> bool:
-    pattern = "^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
-    return re.match(pattern, name) is not None
+    pattern = "^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
+    return pcre.match(pattern, name) is not None
 
 
 def _resolved_modules(layers) -> set[str]:

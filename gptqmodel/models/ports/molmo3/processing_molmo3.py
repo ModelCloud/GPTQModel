@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-import re
-
+import pcre
 import torch
 from torch.nn import functional as F
 from transformers.image_processing_utils import BatchFeature
@@ -112,7 +111,7 @@ class Molmo3Processor(ProcessorMixin):
             streams[self.image_token] = self._image_records(images, images_kwargs or {})
         if videos is not None and (not isinstance(videos, (list, tuple)) or videos):
             streams[self.video_token] = self._video_records(videos, videos_kwargs or {})
-        pattern = re.compile("|".join(re.escape(token) for token in (self.image_token, self.video_token)))
+        pattern = pcre.compile("|".join(pcre.escape(token) for token in (self.image_token, self.video_token)))
         grids, pixels, positions, pooling, expanded = [], [], [], [], []
         for prompt in prompts:
             time = 0

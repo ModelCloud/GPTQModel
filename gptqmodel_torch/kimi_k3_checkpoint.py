@@ -3,8 +3,8 @@
 """Normalize Kimi K3's released packed experts without retaining dense copies."""
 
 from dataclasses import replace
-import re
 
+import pcre
 import torch
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
@@ -13,7 +13,7 @@ from .mx import MxFp4Weight
 
 
 _FORMAT = "mxfp4-pack-quantized"
-_EXPERT = re.compile(r"language_model\.model\.layers\.\d+\.mlp\.experts\.\d+\.(gate_proj|up_proj|down_proj)")
+_EXPERT = pcre.compile(r"language_model\.model\.layers\.\d+\.mlp\.experts\.\d+\.(gate_proj|up_proj|down_proj)")
 
 
 def native_k3_quantization(config):

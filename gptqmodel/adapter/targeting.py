@@ -13,19 +13,20 @@ every quantized module, so a standard partial PEFT adapter (``q_proj`` /
 The matching rules mirror PEFT's ``check_target_module_exists``:
 
 * a string ``target_modules`` is a regular expression matched with
-  ``re.fullmatch``;
+  ``pcre.fullmatch``;
 * a list/set entry is an exact module name or a dotted-suffix match
   (``q_proj`` matches ``model.layers.0.self_attn.q_proj`` but not
   ``...my_q_proj``);
 * a list/set entry prefixed with ``re:`` is a regular expression matched with
-  ``re.fullmatch``;
+  ``pcre.fullmatch``;
 * ``all-linear`` selects every linear module (the caller only offers linear
   modules);
 * ``exclude_modules`` uses the same matching and wins over a target match.
 """
 
-import re
 from typing import Iterable, Optional, Union
+
+import pcre
 
 
 RE_PREFIX = "re:"
@@ -36,7 +37,7 @@ def _matches_pattern(module_name: str, pattern: str) -> bool:
     """Match one list entry using PEFT's exact/suffix/``re:`` rules."""
 
     if pattern.startswith(RE_PREFIX):
-        return re.fullmatch(pattern[len(RE_PREFIX):], module_name) is not None
+        return pcre.fullmatch(pattern[len(RE_PREFIX):], module_name) is not None
     return module_name == pattern or module_name.endswith(f".{pattern}")
 
 
@@ -46,7 +47,7 @@ def _matches_any(module_name: str, patterns: Union[str, Iterable[str], None]) ->
     if patterns is None:
         return False
     if isinstance(patterns, str):
-        return re.fullmatch(patterns, module_name) is not None
+        return pcre.fullmatch(patterns, module_name) is not None
     if isinstance(patterns, (list, tuple, set, frozenset)):
         return any(
             isinstance(pattern, str) and _matches_pattern(module_name, pattern)

@@ -4,8 +4,8 @@
 
 import copy
 import json
-import re
 
+import pcre
 import pytest
 import torch
 from awq_neutrality import assert_awq_folds_neutral
@@ -311,7 +311,7 @@ PUBLISHED = json.loads(r'''{
 
 
 def normalize(path):
-    return re.sub(r"\.\d+(?=\.)", ".#", path)
+    return pcre.sub(r"\.\d+(?=\.)", ".#", path)
 
 
 @pytest.mark.parametrize("layout", ["dense", "moe"])

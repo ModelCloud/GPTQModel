@@ -9,12 +9,13 @@ names *all* artifacts needed by its continuation, including earlier layers.
 import hashlib
 import json
 import os
-import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import get_ident
 from uuid import uuid4
+
+import pcre
 
 from .._file_lock import FileLock
 
@@ -52,7 +53,7 @@ class CheckpointConfig:
             raise ValueError(  # noqa: TRY004 - preserve config validation API
                 "interval must be a string such as 'layer:1'"
             )
-        match = re.fullmatch(r"(layer|subset):(\d+)", self.interval.strip())
+        match = pcre.fullmatch(r"(layer|subset):(\d+)", self.interval.strip())
         if match is None or int(match.group(2)) < 1:
             raise ValueError(
                 "interval must use the form 'layer:<positive integer>' or "
@@ -217,7 +218,7 @@ class CheckpointStore:
 
     def get(self, digest: str) -> bytes:
         self._check_owner()
-        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        if not isinstance(digest, str) or pcre.fullmatch(r"[0-9a-f]{64}", digest) is None:
             raise CheckpointCorrupt("invalid object reference")
         try:
             data = (self.root / "objects" / digest).read_bytes()
@@ -230,7 +231,7 @@ class CheckpointStore:
     def object_path(self, digest: str) -> Path:
         """Verify an object without allocating its tensor payload in memory."""
         self._check_owner()
-        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        if not isinstance(digest, str) or pcre.fullmatch(r"[0-9a-f]{64}", digest) is None:
             raise CheckpointCorrupt("invalid object reference")
         path = self.root / "objects" / digest
         try:
@@ -283,7 +284,7 @@ class CheckpointStore:
         if digest is not None:
             if (
                 not isinstance(digest, str)
-                or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                or pcre.fullmatch(r"[0-9a-f]{64}", digest) is None
             ):
                 raise CheckpointCorrupt("invalid object reference")
             destination = self.root / "objects" / digest
@@ -330,7 +331,7 @@ class CheckpointStore:
         Results are a cache inside one uncommitted step: a commit captures
         everything they describe, so ``drop_results`` clears them afterwards.
         """
-        if re.fullmatch(r"[0-9a-f]{64}", key) is None:
+        if pcre.fullmatch(r"[0-9a-f]{64}", key) is None:
             raise ValueError("result key must be a sha256 hex digest")
         digest = self.put(data)
         directory = self.root / "results"
@@ -354,7 +355,7 @@ class CheckpointStore:
         return {
             path.read_text()
             for path in directory.iterdir()
-            if re.fullmatch(r"[0-9a-f]{64}", path.name)
+            if pcre.fullmatch(r"[0-9a-f]{64}", path.name)
         }
 
     def drop_results(self):
@@ -379,7 +380,7 @@ class CheckpointStore:
                 or len(refs) != len(set(refs))
                 or any(
                     not isinstance(ref, str)
-                    or re.fullmatch(r"[0-9a-f]{64}", ref) is None
+                    or pcre.fullmatch(r"[0-9a-f]{64}", ref) is None
                     for ref in refs
                 )
             ):
@@ -526,13 +527,13 @@ class CheckpointStore:
             reachable.update(manifest["artifacts"].values())
         reachable |= self._result_digests()
         for path in (self.root / "objects").iterdir():
-            if re.fullmatch(r"\.(?:[0-9a-f]{64}\.)?[0-9a-f]{32}\.tmp", path.name) or (
-                re.fullmatch(r"[0-9a-f]{64}", path.name) and path.name not in reachable
+            if pcre.fullmatch(r"\.(?:[0-9a-f]{64}\.)?[0-9a-f]{32}\.tmp", path.name) or (
+                pcre.fullmatch(r"[0-9a-f]{64}", path.name) and path.name not in reachable
             ):
                 path.unlink()
         _sync_directory(self.root / "objects")
         for path in self.root.iterdir():
-            if re.fullmatch(r"\.[0-9a-f]{32}\.tmp", path.name) or re.fullmatch(
+            if pcre.fullmatch(r"\.[0-9a-f]{32}\.tmp", path.name) or pcre.fullmatch(
                 r"\.CURRENT\.[0-9a-f]{32}\.tmp", path.name
             ):
                 path.unlink()

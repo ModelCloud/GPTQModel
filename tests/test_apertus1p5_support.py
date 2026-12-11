@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-import re
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
@@ -291,7 +291,7 @@ def _released_vision_encoder_key(name: str) -> str:
         ),
     )
     for pattern, replacement in patterns:
-        match = re.fullmatch(pattern, name)
+        match = pcre.fullmatch(pattern, name)
         if match is not None:
             return match.expand(replacement)
     return name

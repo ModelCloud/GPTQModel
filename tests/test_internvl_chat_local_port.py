@@ -4,11 +4,11 @@
 import hashlib
 import importlib.util
 import json
-import re
 import shutil
 from functools import lru_cache
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 import torch.nn.functional as F
@@ -80,7 +80,7 @@ def source_token_ids(architecture, text):
             pat_str=r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+", special_tokens={})
         encode = reference.encode
     special = {value["content"]: int(key) for key, value in metadata["added_tokens_decoder"].items()}
-    fragments = re.split("(" + "|".join(map(re.escape, sorted(special, key=len, reverse=True))) + ")", text)
+    fragments = pcre.split("(" + "|".join(map(pcre.escape, sorted(special, key=len, reverse=True))) + ")", text)
     for index in range(1, len(fragments), 2):
         token = metadata["added_tokens_decoder"][str(special[fragments[index]])]
         if token.get("lstrip"):

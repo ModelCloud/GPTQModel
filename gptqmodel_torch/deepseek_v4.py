@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed DeepSeek V4 causal decoding with local and compressed key/value streams."""
 
-import re
-
+import pcre
 import torch
 from torch import nn
 
@@ -183,7 +182,7 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
                 "model.hc_head_base": "model.hc_head.hc_base",
                 "model.hc_head_scale": "model.hc_head.hc_scale",
             }.get(name, name)
-            name = re.sub(r"\.hc_(attn|ffn)_(fn|base|scale)$", r".\1_hc.\2", name)
+            name = pcre.sub(r"\.hc_(attn|ffn)_(fn|base|scale)$", r".\1_hc.\2", name)
             for src, dst in (
                 (".attn_norm.", ".input_layernorm."),
                 (".ffn_norm.", ".post_attention_layernorm."),

@@ -16,16 +16,17 @@ because it shares a prefix or suffix with a declared path.
 from __future__ import annotations
 
 import json
-import re
 import sys
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+import pcre
 
 from ..utils.colors import ANSIColor, color_text
 from ._const import EXPERT_INDEX_PLACEHOLDER as _EXPERT_PLACEHOLDER
 
 
-_PLACEHOLDER_RE = re.escape(_EXPERT_PLACEHOLDER)
+_PLACEHOLDER_RE = pcre.escape(_EXPERT_PLACEHOLDER)
 _NOT_QUANTIZE = "!"
 _CAPTURE_ONLY = "?"
 
@@ -145,9 +146,9 @@ class ModuleSpec:
         return PROJECTION_ROLE_NAMES.get(self.name, ())
 
     @property
-    def pattern(self) -> re.Pattern[str]:
-        escaped = re.escape(self.template)
-        return re.compile("^" + escaped.replace(_PLACEHOLDER_RE, r"\d+") + "$")
+    def pattern(self) -> pcre.Pattern:
+        escaped = pcre.escape(self.template)
+        return pcre.compile("^" + escaped.replace(_PLACEHOLDER_RE, r"\d+") + "$")
 
     def matches(self, path: str) -> bool:
         return bool(self.pattern.match(path))

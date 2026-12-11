@@ -5,8 +5,8 @@
 
 import importlib.util
 import json
-import re
 
+import pcre
 import pytest
 import torch
 from safetensors.torch import save_file
@@ -38,7 +38,7 @@ def _peft_pattern_key(pattern_keys, name):
     """PEFT 0.21.2 `get_pattern_key`: `re.match(r"(.*\\.)?(key)$", name)`."""
 
     for key in pattern_keys:
-        if re.match(rf"(.*\.)?({key})$", name):
+        if pcre.match(rf"(.*\.)?({key})$", name):
             return key
     return name
 

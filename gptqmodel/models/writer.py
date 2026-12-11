@@ -9,7 +9,6 @@ import copy
 import csv
 import json
 import os
-import re
 import shutil
 from os.path import isfile, join
 from typing import Any, Dict, List, Optional, Union
@@ -315,7 +314,7 @@ def _merge_missing_config_fields(saved: Dict[str, Any], source: Dict[str, Any]) 
             _merge_missing_config_fields(saved[key], value)
 
 
-_PER_EXPERT_MODULE_PATTERN = re.compile(r"(?:^|\.)experts\.\d+\.")
+_PER_EXPERT_MODULE_PATTERN = pcre.compile(r"(?:^|\.)experts\.\d+\.")
 
 
 def _defuser_split_gate_up_class_names() -> frozenset:

@@ -26,10 +26,11 @@ ports/native/MANIFEST.json (sha256 + verbatim/patched/generated for every genera
 import difflib
 import hashlib
 import json
-import re
 import sys
 import tempfile
 from pathlib import Path
+
+import pcre
 
 
 PATCHES = Path(__file__).resolve().parent / "vendor_patches"
@@ -225,7 +226,7 @@ def _configure(src, repo):
     MODELS = SRC / "models"
     DEST = Path(repo).joinpath(*NATIVE_PARTS)
 
-KEEP = re.compile(
+KEEP = pcre.compile(
     r"^((configuration|modeling|processing|image_processing|video_processing|feature_extraction|tokenization|generation)_.*|english_normalizer)\.py$"
 )
 
@@ -255,8 +256,8 @@ def deps_of(family):
     found = set()
     for path in family_files(family):
         text = path.read_text()
-        found.update(re.findall(r"from \.\.([a-z0-9_]+)\.", text))
-        for mt in re.findall(r'SubConfigSpec\([^)]*?model_type="([^"]+)"', text, re.S):
+        found.update(pcre.findall(r"from \.\.([a-z0-9_]+)\.", text))
+        for mt in pcre.findall(r'SubConfigSpec\([^)]*?model_type="([^"]+)"', text, pcre.S):
             found.add(family_of(mt))
     found.discard("auto")
     return {f for f in found if (MODELS / f).is_dir()}
@@ -273,25 +274,46 @@ def closure(families):
     return sorted(seen)
 
 
-FRAMEWORK = re.compile(r"(^|\n)(\s*)from \.\.\.(?=[A-Za-z_])")
-FRAMEWORK_BARE = re.compile(r"(^|\n)(\s*)from \.\.\. import")
-AUTO = re.compile(r"from \.\.auto(?:\.[a-z_]+)? import")
+FRAMEWORK = pcre.compile(r"(^|\n)(\s*)from \.\.\.(?=[A-Za-z_])")
+FRAMEWORK_BARE = pcre.compile(r"(^|\n)(\s*)from \.\.\. import")
+AUTO = pcre.compile(r"from \.\.auto(?:\.[a-z_]+)? import")
 
 
-ABSOLUTE_MODELS = re.compile(r"\btransformers\.models\.([a-z0-9_]+)\.")
+ABSOLUTE_MODELS = pcre.compile(r"\btransformers\.models\.([a-z0-9_]+)\.")
 
 
-NATIVE_BASE = re.compile(r"^(class \w+\()PreTrainedModel(\):)", re.M)
+NATIVE_BASE = pcre.compile(r"^(class \w+\()PreTrainedModel(\):)", pcre.M)
 NATIVE_BASE_IMPORT = (
     "from ..auto import NativePreTrainedModel  # GPT-QModel: vendored classes are library code, not custom code\n"
 )
 
 
-MODULAR_BANNER = re.compile(
+MODULAR_BANNER = pcre.compile(
     r"^#[ \t]*🚨+\n#[ \t]+This file was automatically generated from "
     r"src/transformers/[^\n]+\n(?:#[^\n]*\n){3}#[ \t]*🚨+\n",
-    re.M,
+    pcre.M,
 )
+
+
+def _pypcre_only(text):
+    """PyPcre is the only regular-expression engine (AGENTS.md)."""
+
+    text = pcre.sub(r"(?m)^([ \t]*)import re[ \t]*$", r"\1import pcre", text)
+    text = pcre.sub(r"(?m)^([ \t]*)import regex[ \t]*$", r"\1import pcre", text)
+    text = pcre.sub(r"(?m)^([ \t]*)from re import ", r"\1from pcre import ", text)
+    text = pcre.sub(r"\bre\.", "pcre.", text)
+    text = pcre.sub(r"\bregex\.", "pcre.", text)
+    # ``import re`` and ``import regex`` can collapse onto one PyPcre import.
+    lines = text.splitlines(keepends=True)
+    seen = False
+    kept = []
+    for line in lines:
+        if line.strip() == "import pcre":
+            if seen:
+                continue
+            seen = True
+        kept.append(line)
+    return "".join(kept)
 
 
 def rewrite(text):
@@ -301,16 +323,16 @@ def rewrite(text):
         # Transformers skips conversion mappings/native init for "custom code" (any class outside
         # transformers.*); the vendored base reports these classes as library code.
         text = NATIVE_BASE.sub(r"\1NativePreTrainedModel\2", text)
-        m = re.search(r"^from \.\.\.modeling_utils import[^\n]*(\([^)]*\))?\n", text, re.M | re.S)
+        m = pcre.search(r"^from \.\.\.modeling_utils import[^\n]*(\([^)]*\))?\n", text, pcre.M | pcre.S)
         text = text[: m.end()] + NATIVE_BASE_IMPORT + text[m.end():] if m else NATIVE_BASE_IMPORT + text
     text = FRAMEWORK_BARE.sub(r"\1\2from transformers import", text)
     text = FRAMEWORK.sub(r"\1\2from transformers.", text)
     # Model ports and the standalone runtime share the same activation registry.
-    text = re.sub(r"^([ \t]*)from transformers\.activations import ", r"\1from gptqmodel_torch.activations import ", text, flags=re.M)
+    text = pcre.sub(r"^([ \t]*)from transformers\.activations import ", r"\1from gptqmodel_torch.activations import ", text, flags=pcre.M)
     text = AUTO.sub("from ..auto import", text)
     if "SubConfigSpec" in text and "from ..auto import" in text:
         # SubConfigSpec resolves model types through a registry; use the package-local one.
-        text = re.sub(
+        text = pcre.sub(
             r"(\nfrom \.\.auto import [^\n]*\n|\nfrom \.\.auto import \([^)]*\)\n)",
             lambda m: m.group(1) + "from ..auto import SubConfigSpec  # package-local registry\n",
             text,
@@ -356,7 +378,7 @@ def make_patch(family, before, after):
     return "".join(chunks)
 
 
-_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_HUNK = pcre.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def apply_patch(files, patch, family):
@@ -414,7 +436,7 @@ def vendor(family):
     out = DEST / family
     out.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():
-        (out / name).write_text(text)
+        (out / name).write_text(_pypcre_only(text))
     return {name: "patched" if name in patched else "verbatim" for name in files}
 
 
@@ -423,7 +445,7 @@ def record_patches(families):
 
     PATCHES.mkdir(exist_ok=True)
     for family in families:
-        before = verbatim(family)
+        before = {name: _pypcre_only(text) for name, text in verbatim(family).items()}
         after = {name: (DEST / family / name).read_text() for name in before if (DEST / family / name).exists()}
         extra = {
             p.name for p in (DEST / family).glob("*.py") if f"{family}/{p.name}" not in HAND_WRITTEN

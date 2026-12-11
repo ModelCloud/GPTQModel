@@ -3,10 +3,10 @@
 """Exact native EXAONE decoder ownership, aliases and post-norm-safe AWQ scale search."""
 
 import json
-import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import pcre
 import pytest
 
 
@@ -68,7 +68,7 @@ def test_exact_native_state_dict_plan_ownership_and_roles(model_type, device, kv
         assert set(model.state_dict()) == language_keys
 
     # This oracle was reduced from the published checkpoint header, not from the model or tree.
-    observed_keys = {re.sub(r"(?<=\.)\d+(?=\.)", "#", key) for key in model.state_dict()}
+    observed_keys = {pcre.sub(r"(?<=\.)\d+(?=\.)", "#", key) for key in model.state_dict()}
     checkpoint = CHECKPOINTS["exaone4_5" if model_type == "exaone4_5" else "exaone4"]
     checkpoint_keys = set(checkpoint["normalized_weight_keys"])
     omitted = checkpoint_keys - observed_keys

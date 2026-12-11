@@ -4,9 +4,9 @@
 
 import hashlib
 import json
-import re
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 import torch.nn.functional as F
@@ -340,9 +340,9 @@ def test_entire_pinned_checkpoint_inventory_matches_real_meta_model(model_type):
             assert key in {"model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"}
             continue
         owner = key.split(".", 3)[-1].replace("block_sparse_moe", "mlp")
-        owner = re.sub(r"\.w1\.weight$", ".gate_proj.weight", owner)
-        owner = re.sub(r"\.w2\.weight$", ".down_proj.weight", owner)
-        owner = re.sub(r"\.w3\.weight$", ".up_proj.weight", owner)
+        owner = pcre.sub(r"\.w1\.weight$", ".gate_proj.weight", owner)
+        owner = pcre.sub(r"\.w2\.weight$", ".down_proj.weight", owner)
+        owner = pcre.sub(r"\.w3\.weight$", ".up_proj.weight", owner)
         owner = owner.removesuffix(".weight")
         spec = plan.find(owner)
         assert spec is not None, owner

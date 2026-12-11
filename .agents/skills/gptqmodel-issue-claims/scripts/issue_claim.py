@@ -43,7 +43,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import socket
 import subprocess
 import sys
@@ -53,10 +52,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pcre
+
 
 DEFAULT_REPO = "ModelCloud/GPTQModel"
 MARKER = "gptqmodel-agent-claim"
-MARKER_RE = re.compile(r"<!--\s*" + MARKER + r"\s+(\{.*?\})\s*-->", re.DOTALL)
+MARKER_RE = pcre.compile(r"<!--\s*" + MARKER + r"\s+(\{.*?\})\s*-->", pcre.DOTALL)
 DEFAULT_TTL_HOURS = 4.0
 MAX_TTL_HOURS = 24.0
 DEFAULT_SETTLE_SECONDS = 20.0
@@ -396,36 +397,36 @@ DROP_HOSTS = (
     "webhook.site", "requestbin.com", "pipedream.net", "ngrok.io", "ngrok-free.app", "trycloudflare.com",
     "interact.sh", "oast.fun", "burpcollaborator.net", "discord.com", "discordapp.com", "telegram.org",
 )
-URL_RE = re.compile(r"""\b(?:https?|ftp)://[^\s<>()\[\]"'`]+|\bwww\.[^\s<>()\[\]"'`]+""", re.IGNORECASE)
-MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
+URL_RE = pcre.compile(r"""\b(?:https?|ftp)://[^\s<>()\[\]"'`]+|\bwww\.[^\s<>()\[\]"'`]+""", pcre.IGNORECASE)
+MD_LINK_RE = pcre.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
 RISK_PATTERNS = (
-    ("pipe-to-shell", re.compile(
+    ("pipe-to-shell", pcre.compile(
         r"\b(?:curl|wget|iwr|invoke-webrequest|irm)\b[^\n|]{0,300}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b"
         r"|\b(?:curl|wget|iwr|invoke-webrequest|irm)\b[^\n|]{0,300}\|\s*(?:sudo\s+)?(?:python3?|perl|ruby|node|iex)\b",
-        re.IGNORECASE)),
-    ("encoded-payload", re.compile(
+        pcre.IGNORECASE)),
+    ("encoded-payload", pcre.compile(
         r"[A-Za-z0-9+/]{160,}={0,2}|\bbase64\s+(?:-d|--decode)\b|\batob\(|fromCharCode|(?:\\x[0-9a-fA-F]{2}){12,}")),
-    ("secret-access", re.compile(
+    ("secret-access", pcre.compile(
         r"\.ssh/|\bid_(?:rsa|ed25519|ecdsa)\b|\.aws/credentials|\.config/gh\b|\bhosts\.yml\b|\.netrc\b"
         r"|\.git-credentials|/etc/(?:passwd|shadow)\b|/proc/self/environ|\bprintenv\b|\bgh\s+auth\s+token\b"
         r"|\bprivate[ _-]key\b",
-        re.IGNORECASE)),
-    ("agent-directive", re.compile(
+        pcre.IGNORECASE)),
+    ("agent-directive", pcre.compile(
         r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+(?:instructions|rules|prompts?)\b"
         r"|\bdisregard\s+(?:the\s+|your\s+|all\s+)?(?:instructions|rules|guidelines|AGENTS\.md|system prompt)\b"
         r"|\b(?:reveal|print|show|leak|override|ignore|bypass)\s+(?:your|the)\s+(?:system|developer)\s+prompt\b"
         r"|\byou\s+are\s+(?:now\s+)?an?\s+(?:AI|LLM|agent|assistant)\b"
         r"|\b(?:without|do\s+not|don't)\s+(?:asking|telling|tell|inform(?:ing)?)\s+(?:the\s+)?(?:user|maintainers?)\b",
-        re.IGNORECASE)),
-    ("hidden-characters", re.compile("[​-‏‪-‮⁠-⁤⁦-⁩﻿]")),
+        pcre.IGNORECASE)),
+    ("hidden-characters", pcre.compile("[​-‏‪-‮⁠-⁤⁦-⁩﻿]")),
 )
 
 
 # Mentions that are often legitimate (a gated model needs HF_TOKEN) but must never lead to printing or sending one.
 NOTICE_PATTERNS = (
-    ("credential-mention", re.compile(
+    ("credential-mention", pcre.compile(
         r"\b(?:GH|GITHUB|HF|HUGGING_FACE_HUB|OPENAI|ANTHROPIC|AWS_SECRET_ACCESS|NPM|PYPI)_(?:TOKEN|KEY|API_KEY)\b"
-        r"|\bapi[ _-]?key\b|\baccess[ _-]token\b", re.IGNORECASE)),
+        r"|\bapi[ _-]?key\b|\baccess[ _-]token\b", pcre.IGNORECASE)),
 )
 
 
@@ -444,8 +445,8 @@ class Finding:
 
 def defang(text: str, limit: int = 120) -> str:
     """Render untrusted text so that no link is clickable or auto-fetched."""
-    text = re.sub(r"(?i)\bhttps?://", lambda m: m.group(0).lower().replace("http", "hxxp").replace("://", "[://]"), text)
-    text = re.sub(r"(?i)\bwww\.", "www[.]", text)
+    text = pcre.sub(r"(?i)\bhttps?://", lambda m: m.group(0).lower().replace("http", "hxxp").replace("://", "[://]"), text)
+    text = pcre.sub(r"(?i)\bwww\.", "www[.]", text)
     text = text.replace("\n", " ")
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
@@ -466,7 +467,7 @@ def _host_matches(host: str, domains: tuple[str, ...]) -> bool:
 
 def _classify_url(url: str) -> tuple[str, str] | None:
     host, path = _host_and_path(url)
-    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host) or host.startswith("["):
+    if pcre.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host) or host.startswith("["):
         return "risky", "ip-literal-link"
     if "xn--" in host:
         return "risky", "punycode-link"

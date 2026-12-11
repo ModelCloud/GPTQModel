@@ -14,8 +14,8 @@ vision tower, so SGLang failed twice: first on the language-model keys
 
 import json
 import os
-import re
 
+import pcre
 import pytest
 import torch
 from safetensors import safe_open
@@ -255,9 +255,9 @@ def test_saved_checkpoint_uses_source_layout_and_excludes_dense_vision_tower(
         dynamic = _quantization_payload(output, filename).get("dynamic") or {}
         assert VISION_DYNAMIC_RULE in dynamic, f"{filename}: missing dense vision-tower rule: {dynamic}"
         raw_rule = VISION_DYNAMIC_RULE[2:]
-        assert re.match(raw_rule, "visual.blocks.0.attn.qkv")
-        assert re.match(raw_rule, "visual.merger.mlp.0")
-        assert not re.match(raw_rule, "model.layers.0.mlp.gate_proj")
+        assert pcre.match(raw_rule, "visual.blocks.0.attn.qkv")
+        assert pcre.match(raw_rule, "visual.merger.mlp.0")
+        assert not pcre.match(raw_rule, "model.layers.0.mlp.gate_proj")
 
     # (c) The source-layout checkpoint round-trips through GPT-QModel and
     # through plain HF with the same logits.

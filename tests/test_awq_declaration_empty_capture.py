@@ -24,11 +24,11 @@ experts).
 from __future__ import annotations
 
 import json
-import re
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 from awq_neutrality import TOLERANCE, _capture, _quantized_features, _wrapper
@@ -89,7 +89,7 @@ def _tiny(model_type: str):
 
 def _decoder_layer(model, index: int):
     for name, module in model.named_modules():
-        if re.fullmatch(r"(.*\.)?(layers|h)\.%d" % index, name):
+        if pcre.fullmatch(r"(.*\.)?(layers|h)\.%d" % index, name):
             return module
     raise AssertionError(f"no decoder layer {index}")
 

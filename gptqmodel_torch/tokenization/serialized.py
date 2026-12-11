@@ -4,10 +4,10 @@
 import hashlib
 import json
 import os
-import re
 import tempfile
 from pathlib import Path
 
+import pcre
 from huggingface_hub.constants import HF_HUB_CACHE
 from packaging.version import Version
 
@@ -15,7 +15,7 @@ from .local_asset import normalize_legacy_metaspace
 from .util import _tokenizer_file, _tokenizer_metadata
 
 
-_FAST_TOKENIZER_FILE = re.compile(r"tokenizer\.(.*)\.json")
+_FAST_TOKENIZER_FILE = pcre.compile(r"tokenizer\.(.*)\.json")
 _TOKENIZER_COMPATIBILITY_VERSION = Version("5.26.0")
 
 

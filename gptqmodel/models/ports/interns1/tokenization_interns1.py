@@ -21,7 +21,7 @@ from collections import OrderedDict
 from functools import lru_cache
 from typing import Dict, List, Optional, Tuple, Union
 
-import regex as re
+import pcre
 from transformers.tokenization_python import PreTrainedTokenizer
 from transformers.tokenization_utils_base import AddedToken, TextInput
 from transformers.utils import logging
@@ -124,7 +124,7 @@ class FastaCheckModule(InternS1CheckModuleMixin):
         self.truncation = True
 
     def _build_regex(self):
-        return re.compile(r"([A-Z]{" + str(self.min_length) + r",})")
+        return pcre.compile(r"([A-Z]{" + str(self.min_length) + r",})")
 
     def check_legitimacy(self, candidate: str):
         return True
@@ -161,8 +161,8 @@ class SmilesCheckModule(InternS1CheckModuleMixin):
     def __init__(self, *, min_length: int = 10):
         super().__init__(min_length=min_length)
         self.auto_detect_token = ["<SMILES_AUTO_DETECT>", "</SMILES_AUTO_DETECT>"]
-        self._SQ_BRACKET_BAN_1 = re.compile(r'(?:[A-GI-Z]|[a-z]){3,}')
-        self._SQ_BRACKET_BAN_2 = re.compile(r'\d{4,}')
+        self._SQ_BRACKET_BAN_1 = pcre.compile(r'(?:[A-GI-Z]|[a-z]){3,}')
+        self._SQ_BRACKET_BAN_2 = pcre.compile(r'\d{4,}')
 
     def _build_regex(self):
         _two_letter_elements = [
@@ -196,7 +196,7 @@ class SmilesCheckModule(InternS1CheckModuleMixin):
 
         final_regex_str = rf"({constrained_core_sequence_pattern})"
 
-        COMPILED_REGEX = re.compile(final_regex_str)
+        COMPILED_REGEX = pcre.compile(final_regex_str)
         return COMPILED_REGEX
 
     def check_legitimacy_slow(self, candidate: str) -> bool:
@@ -227,7 +227,7 @@ class SmilesCheckModule(InternS1CheckModuleMixin):
             return self.check_legitimacy_fast(candidate)
 
     def check_brackets(self, text):
-        matches = re.findall(r"\[([^\[\]]*)\]", text)
+        matches = pcre.findall(r"\[([^\[\]]*)\]", text)
         for part in matches:
             if "(" in part or ")" in part:
                 return False
@@ -267,7 +267,7 @@ class SmilesCheckModule(InternS1CheckModuleMixin):
                 if self._SQ_BRACKET_BAN_1.search(bracket_span) or self._SQ_BRACKET_BAN_2.search(bracket_span):
                     return False
 
-                matches = re.findall(r'\d+', bracket_span)
+                matches = pcre.findall(r'\d+', bracket_span)
                 if len(matches)>2:
                     return False
             if c == "]":
@@ -492,7 +492,7 @@ class InternS1Tokenizer(PreTrainedTokenizer):
         # GPT2Tokenizer has the same problem, so let's be consistent.
         self.cache = {}
 
-        self.pat = re.compile(PRETOKENIZE_REGEX)
+        self.pat = pcre.compile(PRETOKENIZE_REGEX)
 
         if kwargs.get("add_prefix_space", False):
             logger.warning_once(
@@ -738,14 +738,14 @@ class InternS1Tokenizer(PreTrainedTokenizer):
 
         if hasattr(self, "do_lower_case") and self.do_lower_case:
             # convert non-special tokens to lowercase. Might be super slow as well?
-            escaped_special_toks = [re.escape(s_tok) for s_tok in (self.all_special_tokens)]
+            escaped_special_toks = [pcre.escape(s_tok) for s_tok in (self.all_special_tokens)]
             escaped_special_toks += [
-                re.escape(s_tok.content)
+                pcre.escape(s_tok.content)
                 for s_tok in (self._added_tokens_decoder.values())
                 if not s_tok.special and s_tok.normalized
             ]
             pattern = r"(" + r"|".join(escaped_special_toks) + r")|" + r"(.+?)"
-            text = re.sub(pattern, lambda m: m.groups()[0] or m.groups()[1].lower(), text)
+            text = pcre.sub(pattern, lambda m: m.groups()[0] or m.groups()[1].lower(), text)
 
         if split_special_tokens:
             no_split_token = []
@@ -963,7 +963,7 @@ class InternS1Tokenizer(PreTrainedTokenizer):
             "▁", " "
         )  # This discrepancy stems from differing whitespace treatment in SentencePiece versus BPE tokenization.
         bpe_tokens = []
-        for token in re.findall(self.pat, text):
+        for token in pcre.findall(self.pat, text):
             token = "".join(
                 self.byte_encoder[b] for b in token.encode("utf-8")
             )  # Maps all our bytes to unicode strings, avoiding control tokens of the BPE (spaces in our case)

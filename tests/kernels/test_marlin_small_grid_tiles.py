@@ -22,8 +22,7 @@ wide tile for those shapes and keeps the narrow tile where it still splits K.
 
 from __future__ import annotations
 
-import re
-
+import pcre
 import pytest
 import torch
 
@@ -34,7 +33,7 @@ from .test_marlin_tile_determinism_4735 import _build_awq, _build_gptq, _skip_re
 
 # Marlin<scalar_t, w_type, s_type, threads, thread_m_blocks, thread_n_blocks,
 #        thread_k_blocks, m_block_size_8, stages, group_blocks, is_zp_float>
-_MARLIN_ARGS = re.compile(r"Marlin<([^<>]*)>")
+_MARLIN_ARGS = pcre.compile(r"Marlin<([^<>]*)>")
 
 
 def _launched_tiles(module, x) -> set[tuple[int, int, int]]:

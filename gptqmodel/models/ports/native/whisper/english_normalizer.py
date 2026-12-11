@@ -15,13 +15,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import re
+import pcre
 import unicodedata
 from collections.abc import Iterator
 from fractions import Fraction
-from re import Match
+from pcre import Match
 
-import regex
 
 
 # non-ASCII letters that are not separated by "NFKD" normalization
@@ -82,14 +81,14 @@ class BasicTextNormalizer:
 
     def __call__(self, s: str):
         s = s.lower()
-        s = re.sub(r"[<\[][^>\]]*[>\]]", "", s)  # remove words between brackets
-        s = re.sub(r"\(([^)]+?)\)", "", s)  # remove words between parenthesis
+        s = pcre.sub(r"[<\[][^>\]]*[>\]]", "", s)  # remove words between brackets
+        s = pcre.sub(r"\(([^)]+?)\)", "", s)  # remove words between parenthesis
         s = self.clean(s).lower()
 
         if self.split_letters:
-            s = " ".join(regex.findall(r"\X", s, regex.U))
+            s = " ".join(pcre.findall(r"\X", s, pcre.U))
 
-        s = re.sub(r"\s+", " ", s)  # replace any successive whitespace characters with a space
+        s = pcre.sub(r"\s+", " ", s)  # replace any successive whitespace characters with a space
 
         return s
 
@@ -241,10 +240,10 @@ class EnglishNumberNormalizer:
                 skip = False
                 continue
 
-            next_is_numeric = next is not None and re.match(r"^\d+(\.\d+)?$", next)
+            next_is_numeric = next is not None and pcre.match(r"^\d+(\.\d+)?$", next)
             has_prefix = current[0] in self.prefixes
             current_without_prefix = current[1:] if has_prefix else current
-            if re.match(r"^\d+(\.\d+)?$", current_without_prefix):
+            if pcre.match(r"^\d+(\.\d+)?$", current_without_prefix):
                 # arabic numbers (potentially with signs and fractions)
                 f = to_fraction(current_without_prefix)
                 if f is None:
@@ -438,7 +437,7 @@ class EnglishNumberNormalizer:
         # replace "<number> and a half" with "<number> point five"
         results = []
 
-        segments = re.split(r"\band\s+a\s+half\b", s)
+        segments = pcre.split(r"\band\s+a\s+half\b", s)
         for i, segment in enumerate(segments):
             if len(segment.strip()) == 0:
                 continue
@@ -455,11 +454,11 @@ class EnglishNumberNormalizer:
         s = " ".join(results)
 
         # put a space at number/letter boundary
-        s = re.sub(r"([a-z])([0-9])", r"\1 \2", s)
-        s = re.sub(r"([0-9])([a-z])", r"\1 \2", s)
+        s = pcre.sub(r"([a-z])([0-9])", r"\1 \2", s)
+        s = pcre.sub(r"([0-9])([a-z])", r"\1 \2", s)
 
         # but remove spaces which could be a suffix
-        s = re.sub(r"([0-9])\s+(st|nd|rd|th|s)\b", r"\1\2", s)
+        s = pcre.sub(r"([0-9])\s+(st|nd|rd|th|s)\b", r"\1\2", s)
 
         return s
 
@@ -480,11 +479,11 @@ class EnglishNumberNormalizer:
                 return m.string
 
         # apply currency postprocessing; "$2 and ¢7" -> "$2.07"
-        s = re.sub(r"([€£$])([0-9]+) (?:and )?¢([0-9]{1,2})\b", combine_cents, s)
-        s = re.sub(r"[€£$]0.([0-9]{1,2})\b", extract_cents, s)
+        s = pcre.sub(r"([€£$])([0-9]+) (?:and )?¢([0-9]{1,2})\b", combine_cents, s)
+        s = pcre.sub(r"[€£$]0.([0-9]{1,2})\b", extract_cents, s)
 
         # write "one(s)" instead of "1(s)", just for the readability
-        s = re.sub(r"\b1(s?)\b", r"one\1", s)
+        s = pcre.sub(r"\b1(s?)\b", r"one\1", s)
 
         return s
 
@@ -574,25 +573,25 @@ class EnglishTextNormalizer:
     def __call__(self, s: str):
         s = s.lower()
 
-        s = re.sub(r"[<\[][^>\]]*[>\]]", "", s)  # remove words between brackets
-        s = re.sub(r"\(([^)]+?)\)", "", s)  # remove words between parenthesis
-        s = re.sub(self.ignore_patterns, "", s)
-        s = re.sub(r"\s+'", "'", s)  # standardize when there's a space before an apostrophe
+        s = pcre.sub(r"[<\[][^>\]]*[>\]]", "", s)  # remove words between brackets
+        s = pcre.sub(r"\(([^)]+?)\)", "", s)  # remove words between parenthesis
+        s = pcre.sub(self.ignore_patterns, "", s)
+        s = pcre.sub(r"\s+'", "'", s)  # standardize when there's a space before an apostrophe
 
         for pattern, replacement in self.replacers.items():
-            s = re.sub(pattern, replacement, s)
+            s = pcre.sub(pattern, replacement, s)
 
-        s = re.sub(r"(\d),(\d)", r"\1\2", s)  # remove commas between digits
-        s = re.sub(r"\.([^0-9]|$)", r" \1", s)  # remove periods not followed by numbers
+        s = pcre.sub(r"(\d),(\d)", r"\1\2", s)  # remove commas between digits
+        s = pcre.sub(r"\.([^0-9]|$)", r" \1", s)  # remove periods not followed by numbers
         s = remove_symbols_and_diacritics(s, keep=".%$¢€£")  # keep some symbols for numerics
 
         s = self.standardize_numbers(s)
         s = self.standardize_spellings(s)
 
         # now remove prefix/suffix symbols that are not preceded/followed by numbers
-        s = re.sub(r"[.$¢€£]([^0-9])", r" \1", s)
-        s = re.sub(r"([^0-9])%", r"\1 ", s)
+        s = pcre.sub(r"[.$¢€£]([^0-9])", r" \1", s)
+        s = pcre.sub(r"([^0-9])%", r"\1 ", s)
 
-        s = re.sub(r"\s+", " ", s)  # replace any successive whitespace characters with a space
+        s = pcre.sub(r"\s+", " ", s)  # replace any successive whitespace characters with a space
 
         return s

@@ -207,7 +207,7 @@ class TestExtensionConfig(unittest.TestCase):
 
         # PEFT anchors the optional prefix at a dot boundary, so `\W+` cannot
         # consume that dot: the prefix group already ends with it. Matching
-        # here would be the broader `re.search` behaviour this rule replaces.
+        # here would be the broader `pcre.search` behaviour this rule replaces.
         adapter = Lora(rank=8)
         assert not adapter.dynamic_rank_override(
             LoraConfig(r=8, rank_pattern={r"\W+q_proj$": 16}), name

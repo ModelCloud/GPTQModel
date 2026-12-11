@@ -19,9 +19,9 @@ the fix. The end-to-end assertions use the model weights rather than the config
 so a future regression cannot pass by only rejecting or only accepting.
 """
 
-import re
 from functools import partial
 
+import pcre
 import pytest
 import torch
 
@@ -344,7 +344,7 @@ def test_construction_dynamic_rule_and_checkpoint_load_agree(name, key):
         builds.append((lambda: cls(dynamic={"r": {key: value()}}), f"dynamic['r'].{field}"))
     for build, label in builds:
         if rejected:
-            with pytest.raises(ValueError, match=re.escape(f"`{label}` is not ") + "(applied|supported) by the"):
+            with pytest.raises(ValueError, match=pcre.escape(f"`{label}` is not ") + "(applied|supported) by the"):
                 build()
         else:
             build()

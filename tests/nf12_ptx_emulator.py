@@ -10,9 +10,8 @@ Purpose: compare the exact bits two compiled kernels produce on CPU.
 """
 from __future__ import annotations
 
-import re
-
 import numpy as np
+import pcre
 
 
 M32 = np.uint64(0xFFFFFFFF)
@@ -84,13 +83,13 @@ class Memory:
         self.buf[idx] = d
 
 
-_INSN = re.compile(r"^(@!?%\w+\s+)?([a-z][\w.]*)\s*(.*?);?$")
+_INSN = pcre.compile(r"^(@!?%\w+\s+)?([a-z][\w.]*)\s*(.*?);?$")
 
 
 def parse(ptx: str):
     body = ptx[ptx.index("{", ptx.index(".entry")) + 1:]
     body = body[:body.index("\n}\n")]
-    params = re.findall(r"\.param\s+\.\w+(?:\s+\.ptr\s+\.global\s+\.align\s+\d+)?\s+(\w+)", ptx)
+    params = pcre.findall(r"\.param\s+\.\w+(?:\s+\.ptr\s+\.global\s+\.align\s+\d+)?\s+(\w+)", ptx)
     insns, labels = [], {}
     for raw in body.splitlines():
         line = raw.split("//")[0].strip()
@@ -190,7 +189,7 @@ class Emulator:
 
         def addr_of(tok):
             inner = tok.strip()[1:-1].strip()
-            parts = [p.strip() for p in re.split(r"\+", inner) if p.strip()]
+            parts = [p.strip() for p in pcre.split(r"\+", inner) if p.strip()]
             base = val(parts[0], 64)
             off = sum(int(p, 0) for p in parts[1:]) if len(parts) > 1 else 0
             return base + np.uint64(off) if off >= 0 else base - np.uint64(-off)
@@ -249,7 +248,7 @@ class Emulator:
                 continue
             if base == "setp":
                 cmp, typ = parts[1], parts[2]
-                bits = int(re.sub(r"\D", "", typ))
+                bits = int(pcre.sub(r"\D", "", typ))
                 x, y = val(a[1], bits), val(a[2], bits)
                 if typ.startswith("s"):
                     x, y = sx(x, bits), sx(y, bits)
@@ -270,7 +269,7 @@ class Emulator:
                     P[a[0]] = {"and": x & y, "or": x | y, "xor": x ^ y}[base]
                 continue
             if base == "selp":
-                bits = int(re.sub(r"\D", "", parts[1]))
+                bits = int(pcre.sub(r"\D", "", parts[1]))
                 setr(a[0], np.where(P[a[3]], mask_bits(val(a[1], bits), bits), mask_bits(val(a[2], bits), bits)), pm)
                 continue
             if base in ("add", "sub", "mul", "mad", "and", "or", "xor", "shl", "shr", "min", "max", "neg", "not") and parts[-1] in ("f32",):
@@ -292,7 +291,7 @@ class Emulator:
                 continue
             if base in ("add", "sub", "and", "or", "xor", "shl", "shr", "mul", "mad", "not", "min", "max"):
                 typ = parts[-1]
-                bits = int(re.sub(r"\D", "", typ))
+                bits = int(pcre.sub(r"\D", "", typ))
                 signed = typ.startswith("s")
                 if base == "mul" or base == "mad":
                     mode = parts[1]
@@ -338,7 +337,7 @@ class Emulator:
                 setr(a[0], mask_bits(r.astype(np.uint64), bits), pm)
                 continue
             if base == "bfe":
-                bits = int(re.sub(r"\D", "", parts[1]))
+                bits = int(pcre.sub(r"\D", "", parts[1]))
                 x = mask_bits(val(a[1], bits), bits)
                 pos = mask_bits(val(a[2]), 8).astype(np.int64)
                 ln = mask_bits(val(a[3]), 8).astype(np.int64)
@@ -368,8 +367,8 @@ class Emulator:
                 dt, st = parts[-2], parts[-1]
                 if "rn" in parts or dt.startswith("f") or st.startswith("f"):
                     raise NotImplementedError(op)
-                sb = int(re.sub(r"\D", "", st))
-                db = int(re.sub(r"\D", "", dt))
+                sb = int(pcre.sub(r"\D", "", st))
+                db = int(pcre.sub(r"\D", "", dt))
                 v = val(a[1], sb)
                 v = sx(v, sb).astype(np.uint64) if st.startswith("s") else mask_bits(v, sb)
                 setr(a[0], mask_bits(v, db), pm)
@@ -391,7 +390,7 @@ class Emulator:
                 if rest and rest[0].startswith("v"):
                     vec = int(rest[0][1:])
                     rest = rest[1:]
-                w = int(re.sub(r"\D", "", rest[-1])) // 8
+                w = int(pcre.sub(r"\D", "", rest[-1])) // 8
                 if base == "ld":
                     dst = [d.strip() for d in a[0].strip("{} ").split(",")]
                     addr = addr_of(a[1])

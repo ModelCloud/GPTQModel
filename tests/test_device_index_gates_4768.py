@@ -13,9 +13,9 @@ test actually needs is absent. This test fails if a fixed index above 0 comes
 back to any of these files.
 """
 
-import re
 from pathlib import Path
 
+import pcre
 import pytest
 
 
@@ -29,11 +29,11 @@ AFFECTED_FILES = (
 )
 
 FORBIDDEN_PATTERNS = (
-    (re.compile(r"device_count\(\)\s*<=\s*[1-9]"), "device_count() <= N with N > 0"),
-    (re.compile(r"device_count\(\)\s*<\s*[2-9]"), "device_count() < N with N > 1"),
-    (re.compile(r"""torch\.device\(\s*["']cuda["']\s*,\s*[1-9]"""), 'torch.device("cuda", N) with N > 0'),
-    (re.compile(r"""["']cuda:[1-9]\d*["']"""), "hard-coded 'cuda:N' with N > 0"),
-    (re.compile(r"\bgpu_index\s*=\s*[1-9]"), "gpu_index = N with N > 0"),
+    (pcre.compile(r"device_count\(\)\s*<=\s*[1-9]"), "device_count() <= N with N > 0"),
+    (pcre.compile(r"device_count\(\)\s*<\s*[2-9]"), "device_count() < N with N > 1"),
+    (pcre.compile(r"""torch\.device\(\s*["']cuda["']\s*,\s*[1-9]"""), 'torch.device("cuda", N) with N > 0'),
+    (pcre.compile(r"""["']cuda:[1-9]\d*["']"""), "hard-coded 'cuda:N' with N > 0"),
+    (pcre.compile(r"\bgpu_index\s*=\s*[1-9]"), "gpu_index = N with N > 0"),
 )
 
 

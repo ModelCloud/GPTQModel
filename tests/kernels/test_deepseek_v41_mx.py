@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-import re
-
+import pcre
 import pytest
 import torch
 
@@ -29,7 +28,7 @@ def test_v41_blackwell_mx_emits_block_scaled_mma(sm, rows, fp4):
     signature.update(a_ptr="*u8", b_ptr="*u8", asc_ptr="*u8", bsc_ptr="*u8", c_ptr="*bf16", bias_ptr="*u8")
     compiled = triton.compile(ASTSource(kernel, signature, constants), target=GPUTarget("cuda", sm, 32), options=options)
     op = r"tcgen05\.mma" if sm < 120 else r"mma\.sync"
-    assert re.search(op + r"[\w:.]*\.block_scale", compiled.asm["ptx"])
+    assert pcre.search(op + r"[\w:.]*\.block_scale", compiled.asm["ptx"])
 
 
 @pytest.mark.cuda

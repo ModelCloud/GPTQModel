@@ -13,7 +13,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import re
+import pcre
 
 from transformers.image_utils import ImageInput
 from transformers.processing_utils import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
@@ -113,7 +113,7 @@ class HunYuanVLProcessor(ProcessorMixin):
 
         if text is not None:
             for prompt in text:
-                for match in re.finditer(re.escape(self.image_token), prompt):
+                for match in pcre.finditer(pcre.escape(self.image_token), prompt):
                     if not self._has_wrappers(
                         prompt, match.start(), self.image_start_token, self.image_token, self.image_end_token
                     ):

@@ -11,8 +11,7 @@ runs one 256-element block with an ``M`` that crosses the int32 product
 boundary, and separately inspects the emitted Triton IR for the widened mask.
 """
 
-import re
-
+import pcre
 import pytest
 import torch
 
@@ -124,5 +123,5 @@ def test_accumulate_mask_product_is_widened_in_the_emitted_ir():
     ttir = compiled.asm["ttir"]
 
     assert "arith.extsi %M : i32 to i64" in ttir
-    assert not re.search(r"arith\.muli %M, %c\d+_i32 : i32", ttir), "M * N is still computed in int32"
-    assert re.search(r"arith\.muli %\w+, %c\d+_i64 : i64", ttir)
+    assert not pcre.search(r"arith\.muli %M, %c\d+_i32 : i32", ttir), "M * N is still computed in int32"
+    assert pcre.search(r"arith\.muli %\w+, %c\d+_i64 : i64", ttir)

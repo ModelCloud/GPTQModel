@@ -4,10 +4,10 @@
 """Packed Q4NX projections for DeepSeek V4.1 Flash."""
 
 import math
-import re
 import weakref
 from dataclasses import dataclass
 
+import pcre
 import torch
 
 from ....exllamav3.ext import _runtime_op
@@ -20,7 +20,7 @@ from ....utils.backend import BACKEND
 
 
 def is_routed_projection(path):
-    return re.fullmatch(r"layers\.\d+\.ffn\.experts\.\d+\.w[123]", path) is not None
+    return pcre.fullmatch(r"layers\.\d+\.ffn\.experts\.\d+\.w[123]", path) is not None
 
 
 def make_q4nx_projection(source, path, spec, backend, kernel=None):

@@ -26,11 +26,11 @@ its scale is folded into all of its members and consumers.
 from __future__ import annotations
 
 import json
-import re
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 from awq_neutrality import TOLERANCE, _capture, _quantized_features, _wrapper
@@ -120,7 +120,7 @@ def _tiny(model_type: str, config: dict):
 
 def _decoder_layer(model, index):
     for name, module in model.named_modules():
-        if re.fullmatch(r"(.*\.)?(layers|h)\.%d" % index, name):
+        if pcre.fullmatch(r"(.*\.)?(layers|h)\.%d" % index, name):
             return module
     raise AssertionError(f"no decoder layer {index}")
 
@@ -140,7 +140,7 @@ def fold_excluded_layer(model_type, config, layer_index, excluded):
 
     reference, features = _capture(layer, forward)
     features = _quantized_features(layer, features, tree)
-    dropped = [name for name in features if any(re.fullmatch(rule, name) for rule in excluded)]
+    dropped = [name for name in features if any(pcre.fullmatch(rule, name) for rule in excluded)]
     assert dropped, f"{model_type}: {excluded} matched no captured module"
     input_feat = {name: value for name, value in features.items() if name not in dropped}
     wrapper = _wrapper(definition, model, tree)

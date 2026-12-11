@@ -19,10 +19,10 @@ conversion, and check the plan consumers end to end.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 import transformers
@@ -68,8 +68,8 @@ def _resolved_modules(layers) -> set[str]:
 def _missing_specs(specs, resolved) -> list[str]:
     missing = []
     for spec in specs:
-        pattern = re.compile(
-            "^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
+        pattern = pcre.compile(
+            "^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
         )
         if not any(pattern.match(name) for name in resolved):
             missing.append(spec)
@@ -98,7 +98,7 @@ def _weight_owners(layer) -> set[str]:
 
 
 def _normalize_owner(owner: str) -> str:
-    return re.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
+    return pcre.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
 
 
 @pytest.fixture(scope="module")
@@ -208,9 +208,9 @@ def test_every_quantizable_spec_resolves_on_the_real_layers(ernie_case):
 
 def test_every_checkpoint_weight_owner_is_declared_with_the_right_tag(ernie_case):
     quantized_patterns = [
-        re.compile(
+        pcre.compile(
             "^"
-            + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+")
+            + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+")
             + "$"
         )
         for spec in ernie_case.specs

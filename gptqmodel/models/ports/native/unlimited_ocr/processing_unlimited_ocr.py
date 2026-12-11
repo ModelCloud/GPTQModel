@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import math
-import re
+import pcre
 from functools import lru_cache
 
 from transformers.image_utils import make_flat_list_of_images
@@ -121,9 +121,9 @@ class UnlimitedOcrProcessor(ProcessorMixin):
         self.downsample_ratio = downsample_ratio
         self.image_token_id = tokenizer.convert_tokens_to_ids(self.image_token)
         super().__init__(image_processor, tokenizer, chat_template=chat_template, **kwargs)
-        self.detections_pattern = re.compile(
+        self.detections_pattern = pcre.compile(
             r"<\|det\|>(\S+) \[(\d+), (\d+), (\d+), (\d+)\]<\|/det\|>(.*?)(?=<\|det\|>|<PAGE>|\Z)",
-            flags=re.DOTALL,
+            flags=pcre.DOTALL,
         )
 
     def prepare_inputs_layout(self, images=None, text=None, videos=None, audio=None, **kwargs):

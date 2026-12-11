@@ -20,12 +20,12 @@ that :func:`~.plan.execute` runs."""
 from __future__ import annotations
 
 import copy
-import re
 from collections import defaultdict
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Dict, Iterable, Optional, Tuple
 
+import pcre
 import torch
 from torch import nn
 
@@ -130,7 +130,7 @@ class _LazyWeightRenaming:
         # capturing groups into reusable backreference placeholders.
         pattern = pattern.removeprefix("^")
         pattern = pattern.removesuffix("$")
-        pattern = re.sub(r"\(\?.+?\)?\)", "", pattern)
+        pattern = pcre.sub(r"\(\?.+?\)?\)", "", pattern)
         pattern = pattern.replace(r"\.", ".")
 
         captured_groups = cls._extract_capturing_groups(pattern)
@@ -147,7 +147,7 @@ class _LazyWeightRenaming:
             source_pattern = f"{source_pattern}$" if not source_pattern.endswith("$") else source_pattern
         return source_pattern
 
-    def _prepared_patterns(self) -> tuple[list[str], list[str], re.Pattern]:
+    def _prepared_patterns(self) -> tuple[list[str], list[str], pcre.Pattern]:
         # Derive the regex lazily so the object only stores the original
         # source/target patterns, not cached match state.
         processed_targets: list[str] = []
@@ -172,7 +172,7 @@ class _LazyWeightRenaming:
         processed_sources: list[str] = []
         for i, pattern in enumerate(self.source_patterns):
             processed_pattern = pattern
-            backrefs = {int(match) for match in re.findall(r"\\(\d+)", processed_pattern)}
+            backrefs = {int(match) for match in pcre.findall(r"\\(\d+)", processed_pattern)}
             if backrefs:
                 if not unique_capturing_groups_seq:
                     raise ValueError(
@@ -195,7 +195,7 @@ class _LazyWeightRenaming:
             group_name = f"g{i}"
             pattern = source_pattern.replace(".*.", r"\..*\.")
             branches.append(f"(?P<{group_name}>{pattern})")
-        compiled_sources = re.compile("|".join(branches))
+        compiled_sources = pcre.compile("|".join(branches))
 
         return processed_sources, processed_targets, compiled_sources
 
@@ -226,10 +226,10 @@ class _LazyWeightRenaming:
         matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
         source_pattern_that_matched = self.source_patterns[int(matching_group_name[1:])]
         replacement = processed_targets[0]
-        if re.search(r"\\\d", replacement):
+        if pcre.search(r"\\\d", replacement):
             group_start = compiled_sources.groupindex[matching_group_name]
             max_group_index = len(match_object.groups())
-            replacement = re.sub(
+            replacement = pcre.sub(
                 r"\\(\d+)",
                 lambda m: self._shift_group(
                     match_object.group(group_start + int(m.group(1)))
@@ -323,7 +323,7 @@ class CheckpointTranslator:
         # Definition-declared (`BaseQModel.lazy_checkpoint_aliases`) regex rewrites
         # tried on every runtime->checkpoint candidate, and tensor-name suffixes
         # whose shorter checkpoint tables are zero-padded to the shell's rows.
-        self._checkpoint_aliases = tuple((re.compile(pattern), repl) for pattern, repl in checkpoint_aliases)
+        self._checkpoint_aliases = tuple((pcre.compile(pattern), repl) for pattern, repl in checkpoint_aliases)
         self._zero_pad_row_suffixes = tuple(zero_pad_row_suffixes)
         # Lazy checkpoint name resolution must come from model-definition truth.
         self._module_tree = copy.deepcopy(module_tree)
@@ -1215,8 +1215,8 @@ class CheckpointTranslator:
         indices: set[int] = set()
         for alias in aliases:
             # HF expert mappings use one `*` for the expert index.
-            pattern = "^" + re.escape(alias).replace(r"\*", r"(\d+)") + "$"
-            compiled = re.compile(pattern)
+            pattern = "^" + pcre.escape(alias).replace(r"\*", r"(\d+)") + "$"
+            compiled = pcre.compile(pattern)
             for checkpoint_name in self._weight_map:
                 match = compiled.match(checkpoint_name)
                 if match is not None:

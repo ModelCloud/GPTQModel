@@ -9,13 +9,13 @@ import hashlib
 import json
 import math
 import os
-import re
 import tempfile
 import threading
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Iterator
 
+import pcre
 import torch
 from datashoal import SafeTensors as st
 
@@ -208,7 +208,7 @@ def _fsync_directory(path: Path) -> None:
 #: of the request it was publishing.  Matching the exact staged shape keeps this
 #: namespace writer-owned: a hidden file that does not look like one of ours is
 #: still corruption.
-_TEMPORARY_NAME = re.compile(
+_TEMPORARY_NAME = pcre.compile(
     r"^\.(?P<request_sha256>[0-9a-f]{64})\.(?P<suffix>json|safetensors)\.[A-Za-z0-9_]+$"
 )
 

@@ -16,13 +16,13 @@ identical; each definition still owns its module tree and model hooks.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
+import pcre
 import torch
 
 
-_DECODER_LAYER_RE = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
+_DECODER_LAYER_RE = pcre.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
 
 
 def _decoder_layer_index(module_name: Any) -> int | None:

@@ -449,7 +449,7 @@ def test_moss_standard_aliases_full_rotary_context_boundary_and_cache_types():
 
 def _source_bpe_ids(text, vocab, merges, added=None, prefix=False):
     """Inspected source regex/byte mapping/greedy ranked BPE, no HF backend."""
-    import regex
+    import pcre
 
     byte_values = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256))
     codepoints = byte_values.copy()
@@ -459,9 +459,9 @@ def _source_bpe_ids(text, vocab, merges, added=None, prefix=False):
             codepoints.append(256 + len(codepoints) - 188)
     mapping = dict(zip(byte_values, map(chr, codepoints)))
     ranks = {tuple(pair): index for index, pair in enumerate(merges)}
-    pattern = regex.compile(r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+")
+    pattern = pcre.compile(r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+")
     added = added or {}
-    pieces = regex.split("(" + "|".join(regex.escape(t) for t in sorted(added, key=len, reverse=True)) + ")", text) if added else [text]
+    pieces = pcre.split("(" + "|".join(pcre.escape(t) for t in sorted(added, key=len, reverse=True)) + ")", text) if added else [text]
     result = []
     for piece in pieces:
         if piece in added:

@@ -1,9 +1,9 @@
 # Copyright (C) 2025 Apple Inc. All Rights Reserved.
 # For licensing see LICENSE-Apple, LICENSE-S2 and NOTICE in the FastVLM distribution notices.
 import math
-import re
 from functools import partial
 
+import pcre
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -17,7 +17,7 @@ def build_vision_projector(config):
         if config.mm_hidden_size != config.hidden_size:
             raise ValueError("Identity projector requires equal vision/text dimensions")
         return nn.Identity()
-    match = re.fullmatch(r"mlp([1-9]\d*)x_gelu", kind)
+    match = pcre.fullmatch(r"mlp([1-9]\d*)x_gelu", kind)
     if match is None:
         raise ValueError(f"Unknown projector type: {kind}")
     modules = [nn.Linear(config.mm_hidden_size, config.hidden_size)]
@@ -62,7 +62,7 @@ class MCi(nn.Module):
 class MobileCLIPVisionTower(nn.Module):
     def __init__(self, config):
         super().__init__()
-        match = re.fullmatch(r"mobileclip_l_(\d+)", config.mm_vision_tower)
+        match = pcre.fullmatch(r"mobileclip_l_(\d+)", config.mm_vision_tower)
         if match is None:
             raise ValueError(f"Unsupported MobileCLIP tower: {config.mm_vision_tower}")
         self.input_image_size = int(match[1])

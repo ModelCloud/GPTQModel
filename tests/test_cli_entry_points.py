@@ -24,13 +24,13 @@ import functools
 import importlib
 import importlib.util
 import inspect
-import re
 import signal
 import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Iterable
 
+import pcre
 import pytest
 
 
@@ -69,7 +69,7 @@ _FACTORY_RETURN_TYPES = {
     ("gptqmodel.models.auto", "GPTQModel", "from_quantized"): "gptqmodel.models.base.BaseQModel",
 }
 
-_OPTIONAL_DEPENDENCY_RE = re.compile(r"No module named '([^']+)'")
+_OPTIONAL_DEPENDENCY_RE = pcre.compile(r"No module named '([^']+)'")
 _HELP_HELPER_NAMES = ("parse_args", "_parse_args", "build_parser", "make_parser")
 _HAS_IMPORT_TIMEOUT = hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer")
 

@@ -17,9 +17,9 @@
 import copy
 import math
 import os
-import re
 
 import numpy as np
+import pcre
 import torch
 from transformers.audio_utils import AudioInput, make_list_of_audio
 from transformers.feature_extraction_utils import BatchFeature
@@ -379,7 +379,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
     def _rewrite_with_offsets(prompt: str, pattern: str, replace, kind: str) -> tuple[str, list[dict]]:
         """Rewrites `prompt` like `ProcessorMixin.get_text_with_replacements`, with the same offset records."""
         pieces, row, last, offset = [], [], 0, 0
-        for match in re.finditer(pattern, prompt):
+        for match in pcre.finditer(pattern, prompt):
             start, end = match.span()
             replacement = replace(match)
             pieces.extend((prompt[last:start], replacement))
@@ -447,7 +447,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
         for prompt in prompts:
             prompt, row = self._rewrite_with_offsets(
                 prompt,
-                re.escape(self.audio_out_token),
+                pcre.escape(self.audio_out_token),
                 lambda match: self.audio_out_token * next(frame_counts),
                 "audio_out",
             )
@@ -533,7 +533,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
             for token in (self.image_token, self.video_token, self.audio_token)
         }
         return self._rewrite_with_offsets(
-            prompt, "|".join(map(re.escape, wrapped)), lambda match: wrapped[match.group()], "span"
+            prompt, "|".join(map(pcre.escape, wrapped)), lambda match: wrapped[match.group()], "span"
         )
 
     def apply_chat_template(
@@ -598,8 +598,8 @@ class Lfm3OmniProcessor(ProcessorMixin):
         """`use_audio_in_video`: each video takes the first audio placeholder after it as its soundtrack, moved right
         behind the video; returns the prompt and the offset records of the moves."""
         row, taken = [], set()
-        audio = [match.start() for match in re.finditer(re.escape(self.audio_token), prompt)]
-        for video in re.finditer(re.escape(self.video_token), prompt):
+        audio = [match.start() for match in pcre.finditer(pcre.escape(self.audio_token), prompt)]
+        for video in pcre.finditer(pcre.escape(self.video_token), prompt):
             position = next((p for p in audio if p >= video.end() and p not in taken), None)
             if position is None:
                 raise ValueError("`use_audio_in_video` needs an audio clip after each video")
@@ -666,7 +666,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
             {key: value for key, value in video_inputs.items() if key != "video_metadata" or return_metadata}
         )
         video = self.video_token + (self.audio_token if use_audio_in_video else "")
-        pattern = re.compile("|".join(map(re.escape, (video, self.image_token, self.audio_token))))
+        pattern = pcre.compile("|".join(map(pcre.escape, (video, self.image_token, self.audio_token))))
         counters = {"image": 0, "video": 0, "audio": 0}
 
         def expand(match):

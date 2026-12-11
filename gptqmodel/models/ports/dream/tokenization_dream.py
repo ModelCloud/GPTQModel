@@ -23,7 +23,7 @@ import unicodedata
 from functools import lru_cache
 from typing import Optional, Tuple
 
-import regex as re
+import pcre
 from transformers.tokenization_utils import AddedToken, PreTrainedTokenizer
 from transformers.utils import logging
 
@@ -191,7 +191,7 @@ class DreamBPETokenizer(PreTrainedTokenizer):
         # GPT2Tokenizer has the same problem, so let's be consistent.
         self.cache = {}
 
-        self.pat = re.compile(PRETOKENIZE_REGEX)
+        self.pat = pcre.compile(PRETOKENIZE_REGEX)
 
         if kwargs.get("add_prefix_space", False):
             logger.warning_once(
@@ -264,7 +264,7 @@ class DreamBPETokenizer(PreTrainedTokenizer):
     def _tokenize(self, text):
         """Tokenize a string."""
         bpe_tokens = []
-        for token in re.findall(self.pat, text):
+        for token in pcre.findall(self.pat, text):
             token = "".join(
                 self.byte_encoder[b] for b in token.encode("utf-8")
             )  # Maps all our bytes to unicode strings, avoiding control tokens of the BPE (spaces in our case)

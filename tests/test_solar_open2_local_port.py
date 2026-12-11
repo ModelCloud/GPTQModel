@@ -3,8 +3,8 @@
 
 import copy
 import json
-import re
 
+import pcre
 import pytest
 import torch
 import torch.nn.functional as F
@@ -601,8 +601,8 @@ def test_parallel_plan_targets_per_expert_layout_and_legacy_rope_fields():
     model = tiny_model(first_k_dense_replace=1)
     names = {name for name, _ in model.model.named_modules()} | {name for name, _ in model.model.named_parameters()}
     for pattern in model.config.base_model_tp_plan:
-        regex = re.compile("^" + re.escape(pattern).replace(r"\*", r"\d+") + "$")
-        assert any(regex.match(name) for name in names), pattern
+        compiled_pattern = pcre.compile("^" + pcre.escape(pattern).replace(r"\*", r"\d+") + "$")
+        assert any(compiled_pattern.match(name) for name in names), pattern
     assert model.config.base_model_ep_plan is None  # grouped-GEMM EP needs fused experts
     assert SolarOpen2Config(**tiny_values()).rope_parameters == {
         "rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 1.0,

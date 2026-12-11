@@ -4,9 +4,9 @@
 
 import json
 import logging
-import re
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 import torch.nn.functional as F
@@ -302,7 +302,6 @@ def test_audio_ragged_clips_and_mixed_image_forward_cache_generation(tmp_path, d
 
 def legacy_state(model):
     """Independent source-format writer for exercising real legacy input."""
-    import re
 
     state = {}
     for name, value in model.state_dict().items():
@@ -329,7 +328,7 @@ def legacy_state(model):
             state[prefix + ".attn.qkv." + suffix] = torch.cat([
                 state.pop(prefix + f".attention.{p}_proj." + suffix) for p in "qkv"
             ]).contiguous()
-    assert not any(re.search(r"\.attention\.[qkv]_proj\.", k) for k in state if k.startswith("vision_model"))
+    assert not any(pcre.search(r"\.attention\.[qkv]_proj\.", k) for k in state if k.startswith("vision_model"))
     return state
 
 
@@ -417,7 +416,7 @@ def test_public_awq_image_calibration_all_owners_and_two_reloads(tmp_path, legac
     assert all(not hasattr(model.model.get_submodule(name), "weight") for name in packed)
     # AWQ folds each searched scale into the layer input norms and compensates
     # the MoE router's input columns; every other unquantized tensor is intact.
-    folded = {key for key in dense if re.fullmatch(r"language_model\.model\.layers\.\d+\.(norm|mixer\.gate)\.weight", key)}
+    folded = {key for key in dense if pcre.fullmatch(r"language_model\.model\.layers\.\d+\.(norm|mixer\.gate)\.weight", key)}
     assert len(folded) == 5
     changed = set()
     for key, value in dense.items():

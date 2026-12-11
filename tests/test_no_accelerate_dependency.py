@@ -8,19 +8,19 @@ any ``import accelerate`` raises, exactly as on a host without it.
 """
 
 import os
-import re
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 
 
 REPO = Path(__file__).resolve().parents[1]
 DENSE_MODEL = "/monster/data/model/Qwen2.5-0.5B-Instruct"
-_ACCELERATE_IMPORT = re.compile(r"^\s*(from accelerate|import accelerate)\b")
+_ACCELERATE_IMPORT = pcre.compile(r"^\s*(from accelerate|import accelerate)\b")
 
 
 def _run_blocked(body: str) -> subprocess.CompletedProcess:
@@ -109,5 +109,5 @@ def test_library_source_has_no_accelerate_import():
 def test_requirements_do_not_list_accelerate():
     for requirements in [REPO / "requirements.txt", *sorted((REPO / "requirements").glob("*.txt"))]:
         for line in requirements.read_text(encoding="utf-8").splitlines():
-            name = re.split(r"[<>=!~\[;\s]", line.strip(), maxsplit=1)[0].lower()
+            name = pcre.split(r"[<>=!~\[;\s]", line.strip(), maxsplit=1)[0].lower()
             assert name != "accelerate", f"{requirements.relative_to(REPO)} still requires accelerate: {line}"

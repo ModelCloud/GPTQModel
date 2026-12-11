@@ -35,11 +35,11 @@ All structures are immutable and the derivation is a pure function of the defini
 
 from __future__ import annotations
 
-import re
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+import pcre
 import torch
 from torch import nn
 
@@ -49,7 +49,7 @@ from .module_plan import iter_variants, join_path, split_spec
 
 SHARED_INPUT_FLAG_PREFIX = "in="
 
-_PLACEHOLDER_RE = re.escape(EXPERT_INDEX_PLACEHOLDER)
+_PLACEHOLDER_RE = pcre.escape(EXPERT_INDEX_PLACEHOLDER)
 
 
 def parse_shared_input_tag(flags: Iterable[str]) -> Optional[str]:
@@ -73,8 +73,8 @@ class LeafSpec:
     quantize: bool
 
     @property
-    def pattern(self) -> "re.Pattern[str]":
-        return re.compile("^" + re.escape(self.template).replace(_PLACEHOLDER_RE, r"\d+") + "$")
+    def pattern(self) -> "pcre.Pattern":
+        return pcre.compile("^" + pcre.escape(self.template).replace(_PLACEHOLDER_RE, r"\d+") + "$")
 
 
 def collect_leaf_specs(module_tree: Any) -> Dict[str, LeafSpec]:

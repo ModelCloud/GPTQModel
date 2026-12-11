@@ -125,7 +125,7 @@ def _marlin_root():
 def test_hybrid_kernel_is_prefill_only_in_sources():
     """The hybrid schedule is compiled only for 64-row tiles and gated at >= 512 rows."""
 
-    import re
+    import pcre
 
     root = _marlin_root()
     gemm_cu = (root / "gptq_marlin.cu").read_text(encoding="utf-8")
@@ -143,7 +143,7 @@ def test_hybrid_kernel_is_prefill_only_in_sources():
     generator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(generator)
     # Marlin<scalar, w, s, threads, m_blocks, n_blocks, k_blocks, m8, stages, group, zp_float, hybrid>
-    pattern = re.compile(r"Marlin<[^,]+, [^,]+, [^,]+, \d+, (\d+), \d+, \d+, (?:true|false), "
+    pattern = pcre.compile(r"Marlin<[^,]+, [^,]+, [^,]+, \d+, (\d+), \d+, \d+, (?:true|false), "
                          r"pipe_stages, -?\d+, (?:true|false), (true|false)>")
     hybrid_m_blocks = set()
     plain = hybrid = 0

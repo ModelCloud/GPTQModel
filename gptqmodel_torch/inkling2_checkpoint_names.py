@@ -4,7 +4,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 """Published Inkling 2 tensor names shared by standalone and integrated loading."""
 
-import re
+import pcre
 
 
 #: Vision tower names.
@@ -79,7 +79,7 @@ _GATE_AND_EXPERT_RENAMES = [
 
 
 _RELEASE_RENAMES = tuple(
-    (re.compile(pattern), target) for pattern, target in (*_VISION_RENAMES, *_ATTENTION_RENAMES, *_GATE_AND_EXPERT_RENAMES)
+    (pcre.compile(pattern), target) for pattern, target in (*_VISION_RENAMES, *_ATTENTION_RENAMES, *_GATE_AND_EXPERT_RENAMES)
 )
 
 

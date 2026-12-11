@@ -10,11 +10,11 @@ import json
 import logging
 import math
 import os
-import re
 import tempfile
 from urllib.parse import urlparse
 
 import numpy as np
+import pcre
 import torch
 from PIL import Image
 from transformers.feature_extraction_utils import BatchFeature
@@ -435,8 +435,8 @@ class LocateAnythingProcessor(ProcessorMixin):
         videos_kwargs = kwargs["videos_kwargs"]
         image_list = list(image_list or [])
         video_list = list(video_list or [])
-        pattern = re.compile(
-            rf"<({re.escape(self.image_placeholder)}|{re.escape(self.video_placeholder)})-(\d+)>"
+        pattern = pcre.compile(
+            rf"<({pcre.escape(self.image_placeholder)}|{pcre.escape(self.video_placeholder)})-(\d+)>"
         )
         pixel_values, grids = [], []
         counts = {"image": 0, "video": 0}

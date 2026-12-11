@@ -3,17 +3,17 @@
 
 """Select a chat renderer while preserving tokenizer and processor behavior."""
 
-import re
 from functools import lru_cache
 
+import pcre
 from transformers import PreTrainedTokenizerBase
 
 from .tokenicer import Tokenicer
 
 
-_LOOKUP = re.compile(r"\.\s*([A-Za-z_][A-Za-z_0-9]*)")
+_LOOKUP = pcre.compile(r"\.\s*([A-Za-z_][A-Za-z_0-9]*)")
 _PLAIN_FIELDS = {"role", "content", "index", "index0", "first", "last", "length"}
-_RESERVED = re.compile(r"\b(?:true|false|none|True|False|None)\b|{%[- ]*\s*for\s+(?:and|or|not|is|if|else|for|in)\b")
+_RESERVED = pcre.compile(r"\b(?:true|false|none|True|False|None)\b|{%[- ]*\s*for\s+(?:and|or|not|is|if|else|for|in)\b")
 
 
 @lru_cache(maxsize=64)

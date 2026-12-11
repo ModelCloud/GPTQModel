@@ -25,8 +25,7 @@ The CUDA test compares the public launchers with the former kernels bitwise
 when a native NF12 build is present.
 """
 
-import re
-
+import pcre
 import pytest
 import torch
 
@@ -241,7 +240,7 @@ def test_bf16_fp32_tc_widths_share_one_compiled_variant(cpu_sm80):
 def _ptx_float_ops(compiled):
     ops = []
     for line in compiled.asm["ptx"].splitlines():
-        match = re.match(r"^\s*(?:@!?%p\d+\s+)?([a-z][\w.]*)", line)
+        match = pcre.match(r"^\s*(?:@!?%p\d+\s+)?([a-z][\w.]*)", line)
         if match and any(t in match.group(1) for t in (".f32", ".bf16", ".tf32", "mma")):
             ops.append(match.group(1))
     return ops

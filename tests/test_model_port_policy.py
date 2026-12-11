@@ -24,9 +24,9 @@ before release.
 """
 
 import ast
-import re
 from pathlib import Path
 
+import pcre
 import transformers
 
 from gptqmodel.models.auto import MODEL_MAP
@@ -42,7 +42,7 @@ PENDING_MODEL_IMPORT_PORTS = frozenset()
 
 PENDING_STALE_PATTERN_PORTS = frozenset()
 
-STALE_PATTERNS = re.compile(
+STALE_PATTERNS = pcre.compile(
     r"\bcache_position\b|\bpast_key_value\b|use_return_dict|if not return_dict|from_legacy_cache|to_legacy_cache"
     r"|get_usable_length|\bseen_tokens\b|_prepare_4d_|AttentionMaskConverter|_update_causal_mask|def _reorder_cache"
     r"|def _set_gradient_checkpointing|torch\.utils\.checkpoint|_supports_cache_class|_supports_static_cache"
@@ -379,9 +379,9 @@ def test_transformers_requirement_starts_at_the_vendored_release():
     from packaging.version import Version
 
     header = (PORTS / "native" / "auto" / "_registry.py").read_text(encoding="utf-8").splitlines()[0]
-    vendored = Version(re.search(r"transformers v(\d+\.\d+\.\d+)", header).group(1))
+    vendored = Version(pcre.search(r"transformers v(\d+\.\d+\.\d+)", header).group(1))
     lines = (PACKAGE.parent / "requirements.txt").read_text(encoding="utf-8").splitlines()
-    (requirement,) = [Requirement(line) for line in lines if re.match(r"transformers\b", line.strip())]
+    (requirement,) = [Requirement(line) for line in lines if pcre.match(r"transformers\b", line.strip())]
     assert str(requirement.specifier) == f">={vendored}", requirement
     assert Version(transformers.__version__) in requirement.specifier, transformers.__version__
 

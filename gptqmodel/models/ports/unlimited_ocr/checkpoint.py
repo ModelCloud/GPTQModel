@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Scoped aliases for dense and packed legacy Unlimited-OCR checkpoints."""
 
-import re
 from functools import cache
 from types import SimpleNamespace
 
+import pcre
 from transformers.core_model_loading import Chunk
 
 
-_LEGACY_VISION_QKV = re.compile(r"model\.vision_model\.transformer\.layers\.(\d+)\.self_attn\.qkv_proj\.(weight|bias)")
+_LEGACY_VISION_QKV = pcre.compile(r"model\.vision_model\.transformer\.layers\.(\d+)\.self_attn\.qkv_proj\.(weight|bias)")
 _LEGACY_ROOTS = (
     "model.layers.", "model.embed_tokens.", "model.norm.",
     "model.sam_model.", "model.vision_model.", "model.projector.layers.",

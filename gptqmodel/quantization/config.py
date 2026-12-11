@@ -9,7 +9,6 @@ import hashlib
 import json
 import math
 import os.path
-import re
 import tempfile
 import threading
 import weakref
@@ -4470,7 +4469,7 @@ def _exact_rank_pattern(module_name: str) -> str:
     for names that carry a `base_model.model.` prefix.
     """
 
-    return re.escape(module_name)
+    return pcre.escape(module_name)
 
 
 def _select_dynamic_value(overrides: Mapping, key: Optional[str], default: Any, sub_key: Optional[str]) -> Any:
@@ -4614,7 +4613,7 @@ def _external_exclusion_name_pattern(name: str) -> Optional[str]:
     name = name.rstrip(".")
     if not name:
         return None
-    return _EXTERNAL_NAME_PREFIX + re.escape(name) + r"(?:\..*)?$"
+    return _EXTERNAL_NAME_PREFIX + pcre.escape(name) + r"(?:\..*)?$"
 
 
 def _external_export_pattern(pattern: str) -> str:
@@ -4667,7 +4666,7 @@ def _external_exclusion_dynamic_pattern(pattern: str) -> Optional[str]:
             # Fall back to a glob-to-regex suffix instead of rejecting the
             # whole checkpoint over one unparsable pattern.
             glob_parts = pattern.split("*")
-            return _EXTERNAL_NAME_PREFIX + r".*".join(re.escape(part) for part in glob_parts) + r"(?:\..*)?$"
+            return _EXTERNAL_NAME_PREFIX + r".*".join(pcre.escape(part) for part in glob_parts) + r"(?:\..*)?$"
     return _external_exclusion_name_pattern(pattern)
 
 
@@ -5662,8 +5661,8 @@ def _validate_dynamic_layer_keys(owner, layer_name: str, layer_dict: Mapping) ->
     raw = layer_name[2:] if isinstance(layer_name, str) and layer_name.startswith(("-:", "+:")) else layer_name
     if isinstance(raw, str):
         try:
-            re.compile(raw)
-        except re.error as exc:
+            pcre.compile(raw)
+        except pcre.error as exc:
             raise ValueError(
                 f"{owner.__class__.__name__}: `dynamic` key {layer_name!r} is not a valid "
                 f"regular expression: {exc}."

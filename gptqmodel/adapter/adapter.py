@@ -60,7 +60,7 @@ def _rank_pattern_matches(pattern: str, weight_key: str, *, ignore_case: bool = 
     """Return whether one `rank_pattern` key selects `weight_key`.
 
     This is PEFT's exact rule (``peft.utils.other.get_pattern_key``):
-    ``re.match(rf"(.*\\.)?({pattern})$", weight_key)``. A bare suffix therefore
+    ``pcre.match(rf"(.*\\.)?({pattern})$", weight_key)``. A bare suffix therefore
     has to start after a dot, so ``q_proj`` matches ``...self_attn.q_proj`` but
     ``1.self_attn.q_proj`` does not match layer 11. The pattern is matched
     exactly as written. Canonical module names are case-sensitive (MPT's

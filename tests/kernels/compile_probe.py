@@ -23,11 +23,11 @@ from __future__ import annotations
 
 import inspect
 import io
-import re
 import tokenize
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+import pcre
 import torch
 
 from gptqmodel.nn_modules.qlinear._compile_support import COMPILE_LEVEL
@@ -154,7 +154,7 @@ def probe(
             explained = torch._dynamo.explain(fn, *args)
         result.graph_breaks = int(explained.graph_break_count)
         result.break_reasons = [
-            re.sub(r"\s+", " ", str(reason.reason))[:300] for reason in explained.break_reasons
+            pcre.sub(r"\s+", " ", str(reason.reason))[:300] for reason in explained.break_reasons
         ]
     except Exception as error:
         result.errors["explain"] = f"{type(error).__name__}: {error}"

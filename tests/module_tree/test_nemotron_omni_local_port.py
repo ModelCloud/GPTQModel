@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Real released owners, including the entire RADIO and Parakeet checkpoint."""
 
-import re
-
+import pcre
 import pytest
 
 
@@ -97,7 +96,7 @@ def test_every_live_decoder_linear_and_checkpoint_tensor_has_a_plan(kv, bias):
                 assert spec.quantize is not excluded, owner
                 if not excluded:
                     covered.add((index, owner))
-            elif re.search(r"mixer\.(A_log|D|dt_bias|norm|conv1d|gate)|^norm", owner):
+            elif pcre.search(r"mixer\.(A_log|D|dt_bias|norm|conv1d|gate)|^norm", owner):
                 assert not spec.quantize, owner
     assert len(covered) == 18
     assert NemotronOmniQModel.fusable is None

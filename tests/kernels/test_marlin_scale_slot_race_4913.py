@@ -30,11 +30,11 @@ already in ``frag_s`` / ``frag_qzp`` / ``frag_zpf``.
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 
@@ -55,13 +55,13 @@ def test_later_stages_of_a_group_never_read_the_refilled_slot():
     scales = _lambda_body(source, "fetch_scales_to_registers")
     zero_points = _lambda_body(source, "fetch_zp_to_registers")
 
-    aliased_slot = re.compile(r"pipe\s*/\s*\(\s*group_blocks\s*/\s*thread_k_blocks\s*\)")
+    aliased_slot = pcre.compile(r"pipe\s*/\s*\(\s*group_blocks\s*/\s*thread_k_blocks\s*\)")
     assert not aliased_slot.search(scales), "scales re-read the first stage's slot"
     assert not aliased_slot.search(zero_points), "zero points re-read the first stage's slot"
 
     # Only the group's first stage may touch shared memory: once for the scales,
     # and once each for the integer and float zero-point paths.
-    first_stage_only = re.compile(r"if \(pipe % g == 0")
+    first_stage_only = pcre.compile(r"if \(pipe % g == 0")
     assert len(first_stage_only.findall(scales)) == 1
     assert len(first_stage_only.findall(zero_points)) == 2
 

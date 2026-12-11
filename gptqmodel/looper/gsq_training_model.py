@@ -524,12 +524,12 @@ def dynamic_layer_bits(quantize_config):
     rather than silently ignored, because staged GSQ trains one scalar grid per
     block.
     """
-    import re
+    import pcre
 
     dynamic = getattr(quantize_config, 'dynamic', None)
     if not dynamic:
         return None
-    pattern = re.compile(r'^model\.layers\.(\d+)$')
+    pattern = pcre.compile(r'^model\.layers\.(\d+)$')
     resolved = {}
     for module_name, overrides in dynamic.items():
         match = pattern.match(module_name)

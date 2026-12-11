@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dots 3 Note text decoding and prepared multimodal inputs."""
 
-import re
 from collections.abc import Mapping
 
+import pcre
 import torch
 from torch import nn
 
@@ -232,14 +232,14 @@ def _composite_key(name):
             .replace(".mlp.gate_weight", ".mlp.gate.weight").replace(".mlp.router_bias", ".mlp.e_score_correction_bias")
         )
         names = {"1": "gate", "2": "down", "3": "up"}
-        name = re.sub(r"(\.mlp(?:\.experts\.\d+)?)\.fc([123])\.", lambda m: f"{m[1]}.{names[m[2]]}.", name)
+        name = pcre.sub(r"(\.mlp(?:\.experts\.\d+)?)\.fc([123])\.", lambda m: f"{m[1]}.{names[m[2]]}.", name)
         return "model.vision_tower." + name
     speech = "audio_encoder.dots_encoder.speech_encoder."
     if name.startswith(speech):
         name = name.removeprefix(speech)
         if name.startswith("conv_out."):
             name = "conv_stem." + name
-        name = re.sub(r"^conv2d([123])\.", lambda m: f"conv_stem.convs.{int(m[1]) - 1}.", name)
+        name = pcre.sub(r"^conv2d([123])\.", lambda m: f"conv_stem.convs.{int(m[1]) - 1}.", name)
         name = (
             name.replace(".fc1.", ".mlp.gate_up_proj.").replace(".fc2.", ".mlp.down.")
             .replace(".self_attn.out.", ".self_attn.out.")

@@ -22,24 +22,25 @@ import argparse
 import json
 import math
 import os
-import re
 import sys
 import time
 from pathlib import Path
 from typing import Iterable
+
+import pcre
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 import torch.nn as nn
-from gptqmodel.utils.dataset_loader import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from gptqmodel.quantization.nvfp4 import gptq_nvfp4_quantize
+from gptqmodel.utils.dataset_loader import load_dataset
 
 
-_LAYER_PATTERN = re.compile(r"(?:^|\.)layers\.(\d+)\.")
+_LAYER_PATTERN = pcre.compile(r"(?:^|\.)layers\.(\d+)\.")
 
 
 def _layer_index(name: str) -> int | None:

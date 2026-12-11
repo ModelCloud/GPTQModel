@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Apertus 1.5 text generation with discrete image and audio input codes."""
 
-import re
-
+import pcre
 import torch
 from torch import nn
 
@@ -15,7 +14,7 @@ from .wav_tokenizer import WavTokenizerEncoder
 
 
 _VISION_PREFIX = "model.vision_tokenizer.encoder."
-_RELEASE_STAGES = re.compile(r"down\.(\d+)\.(?:(block|attn)\.(\d+)\.|(downsample)\.)")
+_RELEASE_STAGES = pcre.compile(r"down\.(\d+)\.(?:(block|attn)\.(\d+)\.|(downsample)\.)")
 
 
 def _canonical_name(name):

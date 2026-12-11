@@ -6,7 +6,7 @@ import base64
 import os
 from typing import Dict, List, Optional, Union
 
-import regex as re
+import pcre
 from transformers import PreTrainedTokenizer
 from transformers.tokenization_utils_base import BatchEncoding, EncodedInput
 from transformers.utils import PaddingStrategy
@@ -27,7 +27,7 @@ class ChatGLM4Tokenizer(PreTrainedTokenizer):
         self.name = "GLM4Tokenizer"
         self.vocab_file = vocab_file
         pat_str = "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
-        self.pat_str = re.compile(pat_str)
+        self.pat_str = pcre.compile(pat_str)
 
         mergeable_ranks = {}
         with open(vocab_file) as f:
