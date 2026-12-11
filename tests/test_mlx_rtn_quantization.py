@@ -149,6 +149,42 @@ def test_rtn_torch_oracle_non_negative_group(dtype, group_size):
     )
 
 
+def test_rtn_tiny_nonzero_group_scales_survive_fp16_packing():
+    """Issue #7891: the Metal fit must floor scales before zero and codes."""
+
+    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.quantization.config import FORMAT
+
+    rows = 512
+    layer = torch.nn.Linear(512, rows, bias=False, dtype=torch.float16)
+    with torch.no_grad():
+        layer.weight.zero_()
+        layer.weight[:, 0] = 2.0**-24
+
+    config = RTNConfig(bits=4, group_size=128, sym=True)
+    assert rtn_module._should_use_mlx_rtn_quantization(layer.weight, config)
+    quantized, scale, zero, g_idx, *_rest = RTN(layer, config).quantize()
+
+    assert torch.isfinite(scale).all()
+    assert bool((scale >= 2.0**-24).all())
+    assert bool((scale.to(torch.float16) != 0).all())
+    assert torch.isfinite(quantized).all()
+
+    layer.weight.data = quantized
+    packed = TorchLinear(
+        bits=4,
+        group_size=128,
+        sym=True,
+        desc_act=False,
+        in_features=512,
+        out_features=rows,
+        bias=False,
+        format=FORMAT.GPTQ,
+        register_buffers=False,
+    )
+    packed.pack_block(layer, scale, zero, g_idx)
+
+
 def test_rtn_rounding_boundaries():
     # The first row's extrema fix scale at 2/15. Adjacent values probe
     # values exactly on and one float32 step around several code boundaries.
