@@ -137,7 +137,8 @@ class XLMWithLMHeadModel(NativePreTrainedModel, GenerationMixin):
         t = self.transformer
         t.embeddings = nn.Embedding(config.vocab, config.emb_dim, padding_idx=config.pad_token_id)
         t.position_embeddings = nn.Embedding(config.max_position_embeddings, config.emb_dim)
-        if config.use_lang_emb and config.n_langs > 1:
+        self.has_lang_embeddings = config.use_lang_emb and config.n_langs > 1
+        if self.has_lang_embeddings:
             t.lang_embeddings = nn.Embedding(config.n_langs, config.emb_dim)
         t.layer_norm_emb = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
         t.layers = nn.ModuleList(_Layer(config, i) for i in range(config.layers_hidden))
@@ -228,7 +229,7 @@ class XLMWithLMHeadModel(NativePreTrainedModel, GenerationMixin):
             lengths = None if lengths is None else (lengths - offset).clamp_min(0)
         positions = torch.arange(s, device=words.device)[None] + offset
         hidden = words + t.position_embeddings(positions if position_ids is None else position_ids)
-        if langs is not None and hasattr(t, "lang_embeddings"):
+        if langs is not None and self.has_lang_embeddings:
             hidden = hidden + t.lang_embeddings(langs)
         if token_type_ids is not None:
             hidden = hidden + t.embeddings(token_type_ids)

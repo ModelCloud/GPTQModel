@@ -70,9 +70,11 @@ class _Decoder(BartPreTrainedModel):
             self.embed_positions = _TokenPositions(width, config.pad_token_id)
         else:
             self.embed_positions = nn.Embedding(positions, width)
-        if kind in _EMBED_NORM or (kind == "trocr" and config.layernorm_embedding):
+        self.has_layernorm_embedding = kind in _EMBED_NORM or (kind == "trocr" and config.layernorm_embedding)
+        if self.has_layernorm_embedding:
             self.layernorm_embedding = nn.LayerNorm(width)
-        if kind in _FINAL_NORM:
+        self.has_layer_norm = kind in _FINAL_NORM
+        if self.has_layer_norm:
             self.layer_norm = nn.LayerNorm(width)
         self.layers = nn.ModuleList()
         for idx in range(config.layers_hidden):
@@ -117,7 +119,7 @@ class _Decoder(BartPreTrainedModel):
         if kind == "blenderbot-small":
             x = self.layernorm_embedding(x)
         x = x + positions
-        if hasattr(self, "layernorm_embedding") and kind not in {"blenderbot-small", "bigbird_pegasus"}:
+        if self.has_layernorm_embedding and kind not in {"blenderbot-small", "bigbird_pegasus"}:
             x = self.layernorm_embedding(x)
         x = self.dropout(x)
         mask = create_causal_mask(config=self.config, inputs_embeds=x, attention_mask=attention_mask, cache=cache)
@@ -130,7 +132,7 @@ class _Decoder(BartPreTrainedModel):
                       encoder_attention_mask=cross_mask, cache=cache, **kwargs)
         if kind == "bigbird_pegasus":
             x = self.layernorm_embedding(x)
-        if hasattr(self, "layer_norm"):
+        if self.has_layer_norm:
             x = self.layer_norm(x)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=x, cache=cache)
 

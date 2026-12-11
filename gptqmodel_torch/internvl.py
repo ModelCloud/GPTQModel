@@ -116,12 +116,13 @@ class _InternVLVision(nn.Module):
         self.encoder = nn.Module()
         self.encoder.layer = nn.ModuleList(_VisionLayer(config) for _ in range(config["layers_hidden"]))
         self.normalize_final = normalize_final
-        if not config["use_mean_pooling"]:
+        self.has_layernorm = not config["use_mean_pooling"]
+        if self.has_layernorm:
             self.layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
 
     def forward(self, pixels, index):
         patches = _select_vision_patches(self.embeddings, self.encoder.layer, pixels, index)
-        if self.normalize_final and index == -1 and hasattr(self, "layernorm"):
+        if self.normalize_final and index == -1 and self.has_layernorm:
             patches = self.layernorm(patches)
         return patches
 

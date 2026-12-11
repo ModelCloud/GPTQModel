@@ -52,6 +52,7 @@ class DeepseekV3RotaryEmbedding(mistral.MistralRotaryEmbedding):
 
 class DeepseekV3Attention(nn.Module):
     norm_class = DeepseekV3RMSNorm
+    has_indexer = False
 
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -136,7 +137,7 @@ class DeepseekV3Attention(nn.Module):
 
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         query, key, value, latent_q = self._project_attention(hidden_states, position_embeddings, cache)
-        if hasattr(self, "indexer"):
+        if self.has_indexer:
             attention_mask = self.indexed_mask(hidden_states, latent_q, position_embeddings, attention_mask, cache)
         return self._attend(hidden_states, query, key, value, attention_mask, **kwargs)
 

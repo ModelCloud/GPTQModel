@@ -93,7 +93,8 @@ class _Backbone(RobertaPreTrainedModel):
             self.embeddings = _CharacterEmbeddings(config)
         else:
             self.embeddings = _AbsoluteEmbeddings(config, width)
-        if width != config.hidden_size and config.model_type != "rembert":
+        self.has_embeddings_project = width != config.hidden_size and config.model_type != "rembert"
+        if self.has_embeddings_project:
             self.embeddings_project = nn.Linear(width, config.hidden_size)
         self.final_norm = {
             "megatron-bert": "encoder.ln",
@@ -116,7 +117,8 @@ class _Backbone(RobertaPreTrainedModel):
                 self.embeddings.LayerNorm = nn.Identity()
         else:
             self.encoder = RobertaEncoder(config)
-        if config.model_type == "rembert":
+        self.has_embedding_hidden_mapping = config.model_type == "rembert"
+        if self.has_embedding_hidden_mapping:
             self.encoder.embedding_hidden_mapping_in = nn.Linear(width, config.hidden_size)
         if config.model_type == "big_bird":
             self.pooler = nn.Linear(config.hidden_size, config.hidden_size)
@@ -126,7 +128,8 @@ class _Backbone(RobertaPreTrainedModel):
                         if attention is not None:
                             for linear in (attention.self.q, attention.self.k, attention.self.v):
                                 linear.register_parameter("bias", None)
-        if config.model_type == "roformer":
+        self.has_embed_positions = config.model_type == "roformer"
+        if self.has_embed_positions:
             from .rotary import RotaryAttention, sinusoidal_positions
 
             self.encoder.embed_positions = sinusoidal_positions(config)
@@ -187,16 +190,16 @@ class _Backbone(RobertaPreTrainedModel):
                 )
             else:
                 hidden = self.embeddings(input_ids, inputs_embeds, position_ids, token_type_ids, task_type_ids)
-        if hasattr(self, "embeddings_project"):
+        if self.has_embeddings_project:
             hidden = self.embeddings_project(hidden)
-        if hasattr(self.encoder, "embedding_hidden_mapping_in"):
+        if self.has_embedding_hidden_mapping:
             hidden = self.encoder.embedding_hidden_mapping_in(hidden)
         mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
         if encoder_attention_mask is not None:
             encoder_attention_mask = create_bidirectional_mask(
                 self.config, hidden, encoder_attention_mask, encoder_hidden_states=encoder_hidden_states
             )
-        if hasattr(self.encoder, "embed_positions"):
+        if self.has_embed_positions:
             kwargs["rotary_angles"] = self.encoder.embed_positions(position_ids)
         outputs = self.encoder(
             hidden,
