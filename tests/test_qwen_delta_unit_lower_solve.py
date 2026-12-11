@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Triton unit lower-triangular solve used by the chunked gated delta rule."""
 
+import functools
 import importlib.util
 import os
 import pathlib
@@ -16,10 +17,34 @@ from gptqmodel_torch.qwen_delta import torch_chunk_gated_delta_rule, unit_lower_
 
 HAS_TRITON = importlib.util.find_spec("triton") is not None
 NVIDIA = torch.cuda.is_available() and torch.version.hip is None
+ACCELERATOR = torch.cuda.is_available()
 needs_triton_cuda = pytest.mark.skipif(not (HAS_TRITON and NVIDIA), reason="needs Triton and an NVIDIA CUDA device")
+needs_accelerator = pytest.mark.skipif(not ACCELERATOR, reason="needs a CUDA or ROCm device")
+
+
+@functools.cache
+def _native():
+    """Return the compiled solve module, or None when it cannot be built here."""
+
+    if not ACCELERATOR:
+        return None
+    from gptqmodel_torch import unit_lower_solve_cuda
+
+    return unit_lower_solve_cuda if unit_lower_solve_cuda.unit_lower_solve_available() else None
+
+
+def _require_native():
+    module = _native()
+    if module is None:
+        pytest.skip("compiled unit lower solve extension unavailable")
+    return module
 
 
 def _triton_ran(tensor):
+    return type(tensor.grad_fn).__name__ == "_UnitLowerSolveBackward"
+
+
+def _native_ran(tensor):
     return type(tensor.grad_fn).__name__ == "_UnitLowerSolveBackward"
 
 
@@ -77,8 +102,14 @@ def test_auto_solver_dispatches_by_operand():
     rhs = torch.randn(2, 64, 40, device="cuda", requires_grad=True)
     system = _gdn_system((2,), 64, "cuda")
     auto = unit_lower_solve(system, rhs)
-    assert _triton_ran(auto)
-    torch.testing.assert_close(auto, unit_lower_solve(system, rhs, solver="triton"), rtol=0, atol=0)
+    # "auto" prefers the compiled kernel and falls back to Triton only when it
+    # cannot be built on this host.
+    if _native() is not None:
+        assert _native_ran(auto)
+        torch.testing.assert_close(auto, unit_lower_solve(system, rhs, solver="cuda"), rtol=0, atol=0)
+    else:
+        assert _triton_ran(auto)
+        torch.testing.assert_close(auto, unit_lower_solve(system, rhs, solver="triton"), rtol=0, atol=0)
 
     # Ineligible operands keep the torch solve under "auto" and are rejected under "triton".
     cases = [
@@ -184,12 +215,13 @@ def test_chunk_gated_delta_rule_triton_matches_torch(length, chunk_size):
     torch.testing.assert_close(triton_state, torch_state, rtol=1e-5, atol=1e-6)
     for name, got, want in zip(("q", "k", "v", "g", "beta", "initial"), triton_grads, torch_grads):
         assert _relative(got, want) < 1e-5, name
-    # "auto" takes the Triton path for these FP32 CUDA operands.
+    # "auto" prefers the compiled kernel, so it agrees with the Triton path
+    # numerically rather than bit for bit.
     auto_out, auto_state, auto_grads = results["auto"]
-    torch.testing.assert_close(auto_out, triton_out, rtol=0, atol=0)
-    torch.testing.assert_close(auto_state, triton_state, rtol=0, atol=0)
-    for got, want in zip(auto_grads, triton_grads):
-        torch.testing.assert_close(got, want, rtol=0, atol=0)
+    torch.testing.assert_close(auto_out, triton_out, rtol=1e-6, atol=1e-7)
+    torch.testing.assert_close(auto_state, triton_state, rtol=1e-6, atol=1e-7)
+    for name, got, want in zip(("q", "k", "v", "g", "beta", "initial"), auto_grads, triton_grads):
+        assert _relative(got, want) < 1e-5, name
 
 
 def test_missing_triton_falls_back_to_torch():
@@ -197,6 +229,7 @@ def test_missing_triton_falls_back_to_torch():
     script = """
 import sys
 sys.modules["triton"] = None  # make `import triton` raise ImportError
+sys.modules["gptqmodel_torch.unit_lower_solve_cuda"] = None  # and the compiled kernel
 import torch
 from gptqmodel_torch.qwen_delta import unit_lower_solve, torch_chunk_gated_delta_rule
 device = "cuda" if torch.cuda.is_available() and torch.version.hip is None else "cpu"
@@ -224,3 +257,172 @@ print("ok")
     result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=300)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().endswith("ok")
+
+
+@needs_accelerator
+@pytest.mark.parametrize(
+    "batch,chunk,width",
+    [
+        ((2, 3, 5), 64, 128),
+        ((1, 4, 7), 64, 96),  # rhs width is not a power of two
+        ((3,), 64, 16),
+        ((2, 3), 32, 200),  # several column tiles and a partial last tile
+        ((2, 1, 4), 16, 24),
+        ((2,), 64, 300),  # wider than one launch tile on NVIDIA
+        ((2,), 32, 600),  # wider than one launch tile on both vendors
+    ],
+)
+def test_cuda_unit_lower_solve_matches_float64(batch, chunk, width):
+    _require_native()
+    torch.manual_seed(0)
+    system = _gdn_system(batch, chunk, "cuda")
+    # Junk on the diagonal and above it must be ignored, as with unitriangular=True.
+    system = (system + torch.randn_like(system).triu()).requires_grad_()
+    rhs = torch.randn(*batch, chunk, width, device="cuda", requires_grad=True)
+    grad = torch.randn(*batch, chunk, width, device="cuda")
+
+    expected = torch.linalg.solve_triangular(system.double(), rhs.double(), upper=False, unitriangular=True)
+    expected_grads = torch.autograd.grad(expected, (system, rhs), grad.double())
+    actual = unit_lower_solve(system, rhs, solver="cuda")
+    actual_grads = torch.autograd.grad(actual, (system, rhs), grad)
+
+    assert _native_ran(actual)
+    assert actual.dtype == torch.float32 and actual.shape == expected.shape
+    assert _relative(actual, expected) < 1e-6
+    for got, want in zip(actual_grads, expected_grads):
+        assert got.shape == want.shape and got.dtype == torch.float32
+        assert _relative(got, want) < 1e-5
+    # The gradient of a unit lower system lives in the strict lower triangle only.
+    assert actual_grads[0].triu().abs().max().item() == 0.0
+
+
+@needs_accelerator
+def test_cuda_solver_accepts_non_contiguous_operands():
+    _require_native()
+    torch.manual_seed(4)
+    system = system = _gdn_system((2, 3), 32, "cuda")
+    wide_system = torch.zeros(2, 3, 32, 64, device="cuda")
+    wide_system[..., :32] = system
+    system_view = wide_system[..., :32]
+    wide_rhs = torch.randn(2, 3, 32, 128, device="cuda")
+    rhs = wide_rhs[..., :64]
+    assert not rhs.is_contiguous() and not system_view.is_contiguous()
+
+    expected = torch.linalg.solve_triangular(system_view, rhs, upper=False, unitriangular=True)
+    torch.testing.assert_close(unit_lower_solve(system_view, rhs, solver="cuda"), expected, rtol=1e-6, atol=1e-7)
+
+
+@needs_accelerator
+def test_cuda_solver_rejects_ineligible_operands():
+    module = _require_native()
+    torch.manual_seed(5)
+    for chunk in (8, 48, 128):
+        system = _gdn_system((2,), chunk, "cuda")
+        rhs = torch.randn(2, chunk, 40, device="cuda")
+        expected = torch.linalg.solve_triangular(system, rhs, upper=False, unitriangular=True)
+        actual = unit_lower_solve(system.clone(), rhs.clone())
+        assert not _native_ran(actual)
+        if chunk in (8, 48):
+            # No accelerator kernel serves these sizes, so "auto" is the Torch solve.
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        else:
+            # Chunk 128 is a power of two, so Triton serves it.
+            torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-7)
+        with pytest.raises(RuntimeError, match="solver='cuda'"):
+            unit_lower_solve(system.clone(), rhs.clone(), solver="cuda")
+
+    # FP64 operands and broadcast batch dimensions are not served by the kernel.
+    system = system = _gdn_system((1, 4), 64, "cuda").double()
+    rhs = torch.randn(1, 4, 64, 8, device="cuda", dtype=torch.float64)
+    assert not module.unit_lower_solve_supported(system, rhs)
+    with pytest.raises(RuntimeError, match="solver='cuda'"):
+        unit_lower_solve(system.clone(), rhs.clone(), solver="cuda")
+
+    broadcast_system = _gdn_system((1, 4), 16, "cuda")
+    broadcast_rhs = torch.randn(2, 4, 16, 8, device="cuda")
+    assert not module.unit_lower_solve_supported(broadcast_system, broadcast_rhs)
+
+
+def test_cuda_solver_rejects_cpu_operands():
+    system = system = _gdn_system((1, 4), 16, "cpu")
+    rhs = torch.randn(1, 4, 16, 5)
+    with pytest.raises(RuntimeError, match="solver='cuda'"):
+        unit_lower_solve(system.clone(), rhs.clone(), solver="cuda")
+
+
+@needs_accelerator
+def test_cuda_unit_lower_solve_empty_operands():
+    _require_native()
+    system = system = _gdn_system((3,), 32, "cuda").requires_grad_()
+    rhs = torch.randn(3, 32, 0, device="cuda", requires_grad=True)
+    out = unit_lower_solve(system.clone(), rhs.clone(), solver="cuda")
+    assert out.shape == (3, 32, 0)
+    grads = torch.autograd.grad(out.sum(), (system, rhs))
+    assert grads[0].shape == system.shape and grads[0].abs().max().item() == 0.0
+    assert grads[1].shape == rhs.shape
+
+    empty = unit_lower_solve(
+        torch.empty(0, 32, 32, device="cuda"), torch.empty(0, 32, 8, device="cuda"), solver="cuda"
+    )
+    assert empty.shape == (0, 32, 8)
+
+
+@needs_accelerator
+def test_auto_prefers_the_compiled_solver():
+    if _native() is None:
+        pytest.skip("compiled unit lower solve extension unavailable")
+    torch.manual_seed(6)
+    system = system = _gdn_system((3,), 64, "cuda")
+    rhs = torch.randn(3, 64, 32, device="cuda", requires_grad=True)
+    auto = unit_lower_solve(system.clone(), rhs)
+    assert _native_ran(auto)
+    torch.testing.assert_close(auto, unit_lower_solve(system.clone(), rhs, solver="cuda"), rtol=0, atol=0)
+
+
+@needs_accelerator
+@pytest.mark.parametrize("length,chunk_size", [(100, 64), (40, 16), (64, 32)])
+def test_chunk_gated_delta_rule_cuda_matches_torch(length, chunk_size):
+    _require_native()
+    torch.manual_seed(7)
+    batch, heads, key_dim, value_dim = 2, 3, 32, 24
+    inputs = [
+        torch.randn(batch, length, heads, key_dim, device="cuda"),
+        torch.randn(batch, length, heads, key_dim, device="cuda"),
+        torch.randn(batch, length, heads, value_dim, device="cuda"),
+        -torch.rand(batch, length, heads, device="cuda") * 0.5,
+        torch.rand(batch, length, heads, device="cuda"),
+        torch.randn(batch, heads, key_dim, value_dim, device="cuda") / 4,
+    ]
+    inputs = [x.requires_grad_() for x in inputs]
+    q, k, v, g, beta, initial = inputs
+    grad_out = torch.randn(batch, length, heads, value_dim, device="cuda")
+    grad_state = torch.randn(batch, heads, key_dim, value_dim, device="cuda")
+
+    results = {}
+    for solver in ("cuda", "torch", "auto"):
+        out, state = torch_chunk_gated_delta_rule(
+            q,
+            k,
+            v,
+            g,
+            beta,
+            chunk_size=chunk_size,
+            initial_state=initial,
+            output_final_state=True,
+            use_qk_l2norm_in_kernel=True,
+            triangular_solver=solver,
+        )
+        results[solver] = (out, state, torch.autograd.grad((out, state), inputs, (grad_out, grad_state)))
+
+    cuda_out, cuda_state, cuda_grads = results["cuda"]
+    torch_out, torch_state, torch_grads = results["torch"]
+    torch.testing.assert_close(cuda_out, torch_out, rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(cuda_state, torch_state, rtol=1e-5, atol=1e-6)
+    for name, got, want in zip(("q", "k", "v", "g", "beta", "initial"), cuda_grads, torch_grads):
+        assert _relative(got, want) < 1e-5, name
+    # "auto" takes the compiled path for these FP32 accelerator operands.
+    auto_out, auto_state, auto_grads = results["auto"]
+    torch.testing.assert_close(auto_out, cuda_out, rtol=0, atol=0)
+    torch.testing.assert_close(auto_state, cuda_state, rtol=0, atol=0)
+    for got, want in zip(auto_grads, cuda_grads):
+        torch.testing.assert_close(got, want, rtol=0, atol=0)

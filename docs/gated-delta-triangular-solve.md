@@ -10,29 +10,50 @@ of `C` tokens solves two unit lower-triangular systems: one for the corrected
 values and one for the decayed history keys. Both share the same `[C, C]`
 system.
 
-## Why a Triton solve
+## Why a dedicated solve
 
 The solve used to be `torch.linalg.solve_triangular(..., unitriangular=True)`,
-which runs cuBLAS batched trsm on CUDA. `unit_lower_solve_triton` replaces it
-with one Triton program per (system, 64 right-hand-side columns). Each program
-performs forward substitution with the solution held in registers and FP32
-FMA. Backward runs back substitution for `dB = L^-T dX`, then computes
-`dL = -strict_lower(dB X^T)` with `tl.dot(input_precision="ieee")`.
+which runs cuBLAS batched trsm on NVIDIA CUDA and rocBLAS trsm on ROCm.
+`unit_lower_solve_cuda` replaces it with a compiled kernel that keeps each
+right-hand-side column of the solution in registers:
 
-- **No library workspace.** No cuBLAS, cuSOLVER or MAGMA routine runs, so
-  nothing allocates device memory outside PyTorch's caching allocator.
-- **Accuracy.** The relative error against an FP64 solve is lower: 2.7e-8,
-  compared with 6.8e-8 for FP32 trsm.
-- **Speed.** These H100 measurements use 32 heads, 64 chunks and 64 x 64
-  systems with 128 right-hand-side columns:
+- **No library workspace.** No cuBLAS, cuSOLVER, rocBLAS or rocSOLVER routine
+  runs, so nothing allocates device memory outside PyTorch's caching allocator.
+- **Accuracy.** The relative error against an FP64 solve is 3.4e-8 for the
+  forward and 2.1e-7 for the gradients, tighter than FP32 trsm.
+- **Speed.** These batched systems are latency-bound, not compute-bound, so a
+  library trsm and a Triton program both spend most of their time waiting.
+  Holding the solution in registers removes the per-step shared-memory round
+  trip and makes the kernel bandwidth-bound instead. Measured below.
 
-  | Direction | Triton | cuBLAS trsm |
-  | --- | --- | --- |
-  | Forward | 0.26 ms | 0.50 ms |
-  | Backward | 0.59 ms | 0.65 ms |
+The compiled kernel is the default on both NVIDIA and AMD GPUs. The Triton
+kernel from #7961 remains available as `solver="triton"` and as the fallback
+when the extension cannot be built.
 
 Only the strict lower triangle of `system` is read. The diagonal is taken as
 one, exactly as with `unitriangular=True`.
+
+## Kernel layout
+
+`gptqmodel_torch/csrc/unit_lower_solve.cu` is one source for CUDA and ROCm.
+
+- One lane owns one right-hand-side column and keeps that whole column of the
+  solution in registers. The triangular sweep is fully unrolled at compile
+  time, so `L` is the only shared operand.
+- Two systems share a block (`spb`), so a narrow right-hand side still fills
+  the block. Shared memory stays under 48 KiB, so no dynamic shared-memory
+  carveout is requested.
+- The wavefront width is read at runtime (32 on NVIDIA, 64 on ROCm), so one
+  binary-free JIT build serves both vendors.
+- Backward runs back substitution for `dB = L^-T dX`, then computes
+  `dL = -strict_lower(dB X^T)` as an 8x8 register-tiled GEMM.
+- All arithmetic is FP32 FMA, so rounding follows a substitution (trsm) rather
+  than a tensor-core inverse.
+
+`gptqmodel_torch/unit_lower_solve_cuda.py` builds the extension lazily on the
+first eligible call and caches it. It is part of the standalone
+`gptqmodel-torch` distribution, so it never imports `gptqmodel`; the source is
+shipped in the wheel under `gptqmodel_torch/csrc/`.
 
 ## Dispatch
 
@@ -46,55 +67,89 @@ flowchart TD
     B --> V{"solver value"}
     V -->|"other"| E1["ValueError"]
     V -->|"torch"| T["torch.linalg.solve_triangular"]
+    V -->|"cuda"| N{"compiled kernel<br/>supported and buildable"}
+    N -->|"no"| E2["RuntimeError"]
+    N -->|"yes"| K1["compiled forward / backward kernels"]
     V -->|"triton"| I{"triton importable"}
-    I -->|"no"| E2["RuntimeError"]
-    I -->|"yes"| S{"unit_lower_solve_supported"}
-    S -->|"no"| E3["ValueError"]
-    S -->|"yes"| K["Triton forward / backward kernels"]
-    V -->|"auto"| J{"triton importable<br/>and not compiling<br/>and supported"}
-    J -->|"yes"| K
-    J -->|"no"| T
+    I -->|"no"| E3["RuntimeError"]
+    I -->|"yes"| K2["Triton forward / backward kernels"]
+    V -->|"auto"| C1{"compiled kernel supported<br/>and not compiling<br/>and buildable"}
+    C1 -->|"yes"| K1
+    C1 -->|"no"| C2{"triton importable<br/>and not compiling<br/>and supported"}
+    C2 -->|"yes"| K2
+    C2 -->|"no"| T
 ```
 
 `unit_lower_solve_supported` accepts these operands:
 
-- FP32 `system` and `rhs` on the same CUDA device, with `torch.version.hip is None`;
-- a square system whose size `C` is a power of two and at least 16.
+- FP32 `system` and `rhs` on one CUDA or ROCm device;
+- a square system whose size is 16, 32 or 64, matching the chunk size;
+- identical batch dimensions in `system` and `rhs`.
 
-Any other operands keep the Torch solve under `"auto"`: CPU, ROCm, FP64 or
-other dtypes, chunk sizes below 16 or not a power of two, a missing `triton`
-package, and calls traced by `torch.compile`. ROCm stays on Torch because
-these kernels are not yet qualified on AMD hardware.
+Every other case, including chunk sizes above 64, `torch.compile` tracing, a
+missing toolchain and a missing Triton install, falls back to
+`torch.linalg.solve_triangular`.
 
-Before and after:
+## What changed
 
-| Situation | Before | After (`"auto"`) |
+Before (`gptqmodel_torch/qwen_delta.py:49-55` on `0892fcb6`), both solves
+called `torch.linalg.solve_triangular(system, rhs, upper=False,
+unitriangular=True)` unconditionally.
+
+| Situation | Before #7961 | After (`"auto"`) |
 | --- | --- | --- |
-| FP32 NVIDIA CUDA, chunk 16/32/64/... | cuBLAS trsm | Triton kernels |
-| CPU, ROCm, FP64, chunk < 16 or not a power of two | `solve_triangular` | `solve_triangular` (unchanged) |
-| Triton not installed | `solve_triangular` | `solve_triangular` (unchanged) |
-| Under `torch.compile` | `solve_triangular` | `solve_triangular` (unchanged) |
+| FP32 NVIDIA CUDA, chunk 16/32/64 | cuBLAS trsm | compiled kernel |
+| FP32 ROCm, chunk 16/32/64 | rocBLAS trsm | compiled kernel |
+| Chunk size above 64 or not 16/32/64 | `solve_triangular` | Triton, else `solve_triangular` |
+| CPU, FP64, or other dtypes | `solve_triangular` | `solve_triangular` |
+| Toolchain or Triton unavailable | `solve_triangular` | `solve_triangular` |
+| Under `torch.compile` | `solve_triangular` | `solve_triangular` |
 
-## Threading
+## Measured impact
 
-libtriton's compiler is not free-thread safe. `gptqmodel_torch` ships as a
-standalone distribution and cannot import `gptqmodel.utils.triton_jit`, so the
-module serializes its own launches, and with them each first compile, under
-one process lock. Each launch runs under `torch.cuda.device(system.device)` so
-that a tensor on `cuda:N` launches on device `N`.
+Forward and backward (autograd through the solve) per call, medians of 100
+iterations after 20 warmups. `nsys` is the number of `[C, C]` systems, so
+`512` is a batch-1, 2048-token, 16-head prefill at chunk 64.
 
-## Tests
+RTX 4090, torch 2.15.0+cu132, Triton 3.9.0, 128 right-hand-side columns:
 
-`tests/test_qwen_delta_unit_lower_solve.py` covers:
+| nsys | chunk | torch fwd | Triton fwd | compiled fwd | compiled / torch | compiled / Triton |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 64 | 0.141 ms | 0.056 ms | 0.018 ms | 7.8x | 3.1x |
+| 2048 | 64 | 0.620 ms | 0.282 ms | 0.181 ms | 3.4x | 1.56x |
+| 4096 | 64 | 1.152 ms | 0.508 ms | 0.358 ms | 3.2x | 1.42x |
+| 2048 | 32 | 0.189 ms | 0.051 ms | 0.026 ms | 7.2x | 1.92x |
+| 8192 | 16 | 0.152 ms | 0.042 ms | 0.026 ms | 6.0x | 1.63x |
 
-- **Solve accuracy.** Forward and both gradients against an FP64
-  `solve_triangular`. The cases include a right-hand-side width that is not a
-  power of two, a partial last column block, a broadcast system batch, and
-  junk on and above the diagonal.
-- **Dispatch.** `"auto"` uses Triton for eligible operands and Torch for each
-  ineligible case; `"triton"` rejects ineligible operands.
-- **Empty operands.** A zero-width right-hand side and an empty batch.
-- **Chunk-rule parity.** `torch_chunk_gated_delta_rule` agrees between the
-  Triton and Torch solvers in its output, final state and all six input
-  gradients, and both agree with an independent FP64 token-by-token
-  recurrence.
+| nsys | chunk | torch bwd | Triton bwd | compiled bwd | compiled / torch | compiled / Triton |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 64 | 0.205 ms | 0.130 ms | 0.081 ms | 2.5x | 1.60x |
+| 2048 | 64 | 0.862 ms | 0.613 ms | 0.397 ms | 2.2x | 1.55x |
+| 2048 | 32 | 0.398 ms | 0.189 ms | 0.146 ms | 2.7x | 1.30x |
+
+Radeon AI PRO R9700 (gfx1201), torch 2.16.0.dev+rocm10.1, Triton 3.9.0:
+
+| nsys | chunk | torch fwd | Triton fwd | compiled fwd | compiled / torch | compiled / Triton |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 64 | 0.373 ms | 0.101 ms | 0.063 ms | 6.0x | 1.62x |
+| 2048 | 64 | 1.495 ms | 0.400 ms | 0.299 ms | 5.0x | 1.34x |
+| 4096 | 64 | 3.132 ms | 0.821 ms | 0.589 ms | 5.3x | 1.39x |
+| 2048 | 32 | 0.496 ms | 0.166 ms | 0.124 ms | 4.0x | 1.34x |
+| 8192 | 16 | 0.248 ms | 0.130 ms | 0.123 ms | 2.0x | 1.06x |
+
+| nsys | chunk | torch bwd | Triton bwd | compiled bwd | compiled / torch | compiled / Triton |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 64 | 0.532 ms | 0.905 ms | 0.558 ms | 0.95x | 1.62x |
+| 2048 | 64 | 1.956 ms | 3.182 ms | 2.084 ms | 0.94x | 1.53x |
+
+The backward pass writes the `[C, C]` system gradient and moves roughly twice
+the bytes of the forward, so it is closer to the memory floor; on the R9700
+rocBLAS' trsm backward is the fastest of the three.
+
+### Memory floor
+
+A plain `float4` copy of the forward's operands on the same GPUs reaches
+922 GB/s on the 4090 and 581 GB/s on the R9700. The compiled forward at
+`nsys=2048`, chunk 64, 128 columns moves 168 MB in 0.181 ms (928 GB/s) and
+0.299 ms (562 GB/s), so the forward is at the copy bandwidth and the remaining
+gap is the backward GEMM.

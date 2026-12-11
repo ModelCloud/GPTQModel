@@ -21,7 +21,11 @@ def build_wheel(destination):
     with TemporaryDirectory() as temp:
         stage = Path(temp)
         package = _ROOT / "gptqmodel_torch"
-        for module in package.rglob("*.py"):
+        # Python modules plus the JIT kernel sources under csrc/; everything
+        # else in the package tree is generated at build time.
+        sources = list(package.rglob("*.py"))
+        sources += [path for pattern in ("*.cu", "*.h") for path in (package / "csrc").glob(pattern)]
+        for module in sources:
             target = stage / module.relative_to(_ROOT)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(module, target)
