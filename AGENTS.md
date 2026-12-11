@@ -33,10 +33,12 @@ field, tensor, and operation names in new code and in existing modeling code
 you change. Split query, key, and value projections use `q`, `k`, and `v`
 as their registered module names. Every self-attention block registers its
 attention container as `self_attn`, including vision and audio towers;
-cross-attention uses `cross_attn`, and encoder-decoder attention uses
-`encoder_attn`. `self_attention`, `attention`, and `attn` are boundary
-spellings only, except for the BERT/Roberta-style `attention.self` /
-`attention.output` decomposition. Write canonical tensor paths in new
+cross-attention, including encoder-decoder attention, uses `cross_attn`
+(`encoder_attn` is its boundary spelling). `self_attention`, `attention`,
+`attn`, and `encoder_attn` are boundary spellings only, except for the
+BERT/Roberta-style `attention.self` / `attention.output` decomposition. A
+family-specific inner wrapper may keep its name under the canonical
+container, for example `self_attn.attention`. Write canonical tensor paths in new
 exports. Attach canonical names and root-relative node paths during model
 assembly and retain them during replacement. Config and checkpoint boundaries
 own legacy key, tensor-path, and layout translation. Modeling consumes the

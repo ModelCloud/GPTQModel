@@ -61,12 +61,18 @@ and link any corresponding repository issues.
   same PR. Check that projections are registered and exported with canonical
   names and that every self-attention block registers its container as
   `self_attn` (vision and audio towers included), with `cross_attn` for
-  cross-attention and `encoder_attn` for encoder-decoder attention.
-  `self_attention`, `attention`, and `attn` are boundary spellings only,
-  except for the BERT/Roberta-style `attention.self` / `attention.output`
-  decomposition. Check that legacy tensor paths resolve only in config or
-  checkpoint adapters. Reject alternate-key and optional-attribute probing in
-  a forward path. Verify that replacement modules retain the node name and
+  cross-attention, including encoder-decoder attention (`encoder_attn` is its
+  boundary spelling), and `mlp` for the feed-forward block. `self_attention`,
+  `attention`, `attn`, and `attentions` are never block-level
+  runtime container names, except for the BERT/Roberta-style
+  `attention.self` / `attention.output` decomposition. A family-specific
+  inner wrapper may keep its name under the canonical container, for example
+  `self_attn.attention`. XLNet's two-stream relative attention keeps
+  `rel_attn`: it is a family-qualified concept with raw `q`/`k`/`v`/`o`/`r`
+  parameters, not a standard self-attention block, and the released schema
+  uses that name. Check that legacy tensor paths resolve only in config
+  or checkpoint adapters. Reject alternate-key and optional-attribute probing
+  in a forward path. Verify that replacement modules retain the node name and
   path of their slot. When a boundary spelling changes, trace where the
   fixture gets its input. A port's own export or an already-normalized config
   can skip the translation used by a released checkpoint. Check the [released
@@ -118,6 +124,24 @@ and link any corresponding repository issues.
   bug, not a style issue: ties then pick different columns or survivors on CPU
   and CUDA. See the
   [deterministic ordering contract](../../../contracts/quantization/deterministic-ordering.md).
+
+### Canonical container checklist
+
+Run these scans from the repository root and account for every hit before
+approving a modeling change:
+
+```bash
+rg -n 'self\.(self_attention|attention|attn)\s*=' --glob '*.py' gptqmodel/models/ports gptqmodel_torch
+rg -n 'attention_name\s*=\s*"attention"|attention_name\s*=\s*"attn"' --glob '*.py' gptqmodel gptqmodel_torch
+rg -n '"(self_attention|attention|attn)"\s*:' gptqmodel/models/definitions
+rg -n 'getattr\(|hasattr\(' gptqmodel_torch gptqmodel/models/ports --glob '*.py'
+```
+
+Categorize each hit as a genuine block-level container violation, an allowed
+nested wrapper under a canonical container, a config or operation name that
+must not be renamed, or the BERT/Roberta `attention.self` / `attention.output`
+exception. The last scan returns many legitimate cache and output probes;
+report the forward-path hits that discover model geometry or select a module.
 
 ## Prevent the bug class from recurring
 

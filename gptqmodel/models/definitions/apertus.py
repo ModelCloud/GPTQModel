@@ -68,7 +68,7 @@ class Apertus1p5QModel(BaseQModel):
     # EMU3.5/U-ViT layout (`encoder.down.{stage}.block.{i}.resnet_child`,
     # `encoder.down.{stage}.attn.{i}`, `encoder.down.{stage}.downsample`), while
     # the port exposes the equivalent `encoder.stages.{stage}.layers.{i}.resnet`,
-    # `...layers.{i}.attention` and `...stages.{stage}.downsample` modules. The
+    # `...layers.{i}.self_attn` and `...stages.{stage}.downsample` modules. The
     # extra `resnet` hop and the `stages`/`layers` <-> `down`/`block` renames
     # cannot be inferred, so every encoder stage tensor resolved to no
     # checkpoint source and CheckpointSource silently left it on `meta`; the first
@@ -84,9 +84,16 @@ class Apertus1p5QModel(BaseQModel):
         ),
         SimpleNamespace(
             source_patterns=[
-                r"^model\.vision_tokenizer\.encoder\.stages\.(\d+)\.layers\.(\d+)\.attention\.(.+)$"
+                r"^model\.vision_tokenizer\.encoder\.stages\.(\d+)\.layers\.(\d+)\.self_attn\.(.+)$"
             ],
             target_patterns=[r"^model.vision_tokenizer.encoder.down.\1.attn.\2.\3"],
+            operations=[],
+        ),
+        SimpleNamespace(
+            source_patterns=[
+                r"^model\.vision_tokenizer\.encoder\.mid\.self_attn\.(.+)$"
+            ],
+            target_patterns=[r"^model.vision_tokenizer.encoder.mid.attn_1.\1"],
             operations=[],
         ),
         SimpleNamespace(

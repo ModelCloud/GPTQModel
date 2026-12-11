@@ -167,7 +167,7 @@ def test_openvla_published_inventory():
         shapes, packed = _source_shapes(model)
     assert len(shapes) == 969 and len(packed) == 224
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "a9461f82dd815bb09219ffa26610fefa2aa0c459c35a6b5b10f768d9cd2443be"
+    assert digest == "4839558ef4668c4d77bb4011f8d8447e50ed0f342650b712937943b3c04e4bdd"
 
 
 if __name__ == "__main__":

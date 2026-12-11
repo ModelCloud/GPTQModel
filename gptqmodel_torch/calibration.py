@@ -654,10 +654,10 @@ class _LfmPlan(_HybridPlan):
 
 class _ReformerPlan(CalibrationPlan):
     def layer_groups(self, layer):
-        attention = layer.self_attn.self_attention
-        projections = ("qk", "v") if attention.kind == "lsh" else ("q", "k", "v")
+        attention = layer.self_attn.attention
+        projections = ("fused_qk", "v") if attention.kind == "lsh" else ("q", "k", "v")
         return (
-            tuple("self_attn.self_attention." + path for path in projections),
+            tuple("self_attn.attention." + path for path in projections),
             ("self_attn.output.out",),
             ("mlp.dense.up",),
             ("mlp.output.down",),

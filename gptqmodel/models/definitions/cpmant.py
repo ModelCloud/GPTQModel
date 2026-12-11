@@ -10,11 +10,15 @@ class CpmAntQModel(BaseQModel):
         model_class="gptqmodel.models.ports.cpmant.CpmAntForCausalLM",
         config_architectures=("CPMAntForCausalLM", "CpmAntForCausalLM"),
     )
+    lazy_checkpoint_aliases = (
+        (r"\.self_attn\.attention\.", ".self_att.self_attention."),
+        (r"\.self_attn\.", ".self_att."),
+    )
     pre_lm_head_norm_module = "cpmant.encoder.output_layernorm"
     module_tree = ["cpmant", "encoder", "layers", "#", {
         "self_attn": {
             "layernorm_before_attention": ("layernorm_before_attention:!:norm",),
-            "self_attention": ("project_q:0", "project_k:0", "project_v:0", "attention_out:1"),
+            "attention": ("project_q:0", "project_k:0", "project_v:0", "attention_out:1"),
         },
         "mlp": {
             "layernorm_before_ffn": ("layernorm_before_ffn:!:norm",),

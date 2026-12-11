@@ -37,7 +37,7 @@ class _CrossAttention(nn.Module):
         super().__init__()
         self.heads = heads
         self.index = index
-        self.attention = attention
+        self.attend = attention
         # Production BART retains cross_attn in checkpoint precision.
         self.q = linear(width, width, bias=bias)
         self.k = linear(source_width or width, width, bias=key_bias and bias)
@@ -56,7 +56,7 @@ class _CrossAttention(nn.Module):
             if cache is not None:
                 k, v = cache.update(k, v, self.index)
                 cache.is_updated[self.index] = True
-        mixed = self.attention(q, k, v, attn_mask=mask)
+        mixed = self.attend(q, k, v, attn_mask=mask)
         return self.out(mixed.transpose(1, 2).reshape_as(x))
 
 

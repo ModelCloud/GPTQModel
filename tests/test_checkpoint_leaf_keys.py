@@ -26,6 +26,9 @@ from gptqmodel_torch.checkpoint_keys import (
             "transformer.h.0.attn.attention.out_proj.weight",
             "transformer.h.0.self_attn.attention.out.weight",
         ),
+        ("model.layers.0.attention.q_proj.weight", "model.layers.0.self_attn.q.weight"),
+        ("model.layers.0.encoder_attn.k_proj.weight", "model.layers.0.cross_attn.k.weight"),
+        ("model.layers.0.encoder_attention.k_proj.weight", "model.layers.0.cross_attn.k.weight"),
         ("model.layers.3.self_attention.gate_proj.weight", "model.layers.3.self_attn.gate.weight"),
         ("model.layers.3.mlp.gate_proj.weight", "model.layers.3.mlp.gate.weight"),
     ),
@@ -107,4 +110,22 @@ def test_loader_converter_validates_renames_and_is_idempotent():
 
     assert converter("model.layers.1.attention.q_proj.weight") == "model.layers.1.self_attn.q.weight"
     assert converter("model.layers.1.cross_attention.k_proj.weight") == "model.layers.1.cross_attn.k.weight"
+    assert converter("model.layers.1.encoder_attention.k_proj.weight") == "model.layers.1.cross_attn.k.weight"
     assert converter("model.layers.3.mlp.down_proj.weight") == "model.layers.3.mlp.down.weight"
+
+
+def test_loader_converter_preserves_bert_attention_container():
+    from gptqmodel.models.loader import _checkpoint_key_converter
+
+    runtime = (
+        "encoder.layer.0.attention.self.q.weight",
+        "encoder.layer.0.attention.output.out.weight",
+    )
+    model = _model_with_parameters(runtime)
+    converter = _checkpoint_key_converter(_Definition, model, to_runtime=True)
+
+    for key in runtime:
+        assert converter(key) == key
+
+    assert converter("encoder.layer.0.attention.self.query.weight") == "encoder.layer.0.attention.self.q.weight"
+    assert converter("encoder.layer.0.attention.output.dense.weight") == "encoder.layer.0.attention.output.out.weight"

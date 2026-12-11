@@ -554,8 +554,8 @@
       "layers": ["cpmant.encoder.layers"],
       "blocks": [
         ["self_attn.layernorm_before_attention:!"],
-        ["self_attn.self_attention.project_q", "self_attn.self_attention.project_k", "self_attn.self_attention.project_v"],
-        ["self_attn.self_attention.attention_out"],
+        ["self_attn.attention.project_q", "self_attn.attention.project_k", "self_attn.attention.project_v"],
+        ["self_attn.attention.attention_out"],
         ["mlp.layernorm_before_ffn:!"],
         ["mlp.ffn.w_in.w_0", "mlp.ffn.w_in.w_1"],
         ["mlp.ffn.w_out"]
@@ -1213,7 +1213,7 @@
       "layers": ["reformer.encoder.layers"],
       "blocks": [
         ["self_attn.layer_norm:!"],
-        ["self_attn.self_attention.q", "self_attn.self_attention.k", "self_attn.self_attention.fused_qk", "self_attn.self_attention.v"],
+        ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.fused_qk", "self_attn.attention.v"],
         ["self_attn.output.out"],
         ["mlp.layer_norm:!"],
         ["mlp.dense.up"],
@@ -1345,8 +1345,8 @@
     "XLMDecoderQModel/gptq": {
       "layers": ["transformer.layers"],
       "blocks": [
-        ["attentions.q", "attentions.k", "attentions.v"],
-        ["attentions.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["input_layernorm:!"],
         ["ffns.up"],
         ["ffns.down"],
@@ -3892,6 +3892,7 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
+        ["self_attn:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.c_proj"],
         ["post_attention_layernorm:!"],

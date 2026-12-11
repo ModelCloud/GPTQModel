@@ -32,7 +32,7 @@ from gptqmodel.weight_loader.translate import CheckpointTranslator
 class _FakeApertus1p5LanguageModel(nn.Module):
     def __init__(self):
         super().__init__()
-        self.embed_tokens = nn.Embedding(16, 4)
+        self.token_embedding = nn.Embedding(16, 4)
         self.layers = nn.ModuleList([nn.Identity()])
         self.norm = nn.Identity()
         self.rotary_emb = nn.Identity()
@@ -84,12 +84,12 @@ def test_apertus_v15_module_tree_matches_multimodal_checkpoint_layout():
     assert Apertus1p5QModel.pre_lm_head_norm_module == "model.language_model.norm"
     assert Apertus1p5QModel.rotary_embedding == "model.language_model.rotary_emb"
     assert flat_modules == {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.up",
+        "mlp.down",
     }
 
 
@@ -99,7 +99,7 @@ def test_apertus_v15_base_modules_preserve_bundled_tokenizers():
     assert base_modules == {
         "model.vision_tokenizer",
         "model.audio_tokenizer",
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.norm",
         "model.language_model.rotary_emb",
     }
@@ -230,7 +230,7 @@ def test_apertus_v15_vision_encoder_keys_map_to_the_checkpoint_layout():
         "model.vision_tokenizer.encoder.stages.1.layers.0.resnet.norm1.weight", mapping
     ) == "model.vision_tokenizer.encoder.down.1.block.0.norm1.weight"
     assert CheckpointTranslator.convert_hf_checkpoint_key(
-        "model.vision_tokenizer.encoder.stages.1.layers.0.attention.q.weight", mapping
+        "model.vision_tokenizer.encoder.stages.1.layers.0.self_attn.q.weight", mapping
     ) == "model.vision_tokenizer.encoder.down.1.attn.0.q.weight"
     assert CheckpointTranslator.convert_hf_checkpoint_key(
         "model.vision_tokenizer.encoder.stages.0.downsample.conv.weight", mapping

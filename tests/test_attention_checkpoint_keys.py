@@ -21,6 +21,7 @@ CROSS_ATTENTION_SPELLINGS = (
     "cross_attention",
     "crossattention",
     "encoder_attn",
+    "encoder_attention",
 )
 
 
@@ -41,6 +42,17 @@ def test_nested_family_wrapper_keeps_its_name():
     assert canonicalize_container_key(key) == "transformer.h.0.self_attn.attention.q.weight"
 
 
+def test_nested_attn_attention_collapses_outer_container_only():
+    key = "transformer.h.0.attn.attention.q_proj.weight"
+
+    def exists(path):
+        return path in {"transformer.h.0.self_attn", "transformer.h.0.self_attn.attention"}
+
+    container = canonicalize_container_key(key, exists=exists)
+    assert container == "transformer.h.0.self_attn.attention.q_proj.weight"
+    assert canonicalize_attention_key(container) == "transformer.h.0.self_attn.attention.q.weight"
+
+
 def test_bert_attention_container_survives_when_runtime_keeps_it():
     key = "encoder.layer.0.attention.self.query.weight"
 
@@ -55,6 +67,30 @@ def test_bert_attention_container_is_not_forced_onto_self_attn():
     # loader always passes ``exists`` so a BERT encoder keeps ``attention``.
     key = "encoder.layer.0.attention.self.query.weight"
     assert canonicalize_attention_key(canonicalize_container_key(key, exists=lambda path: False)) == (
+        "encoder.layer.0.attention.self.q.weight"
+    )
+
+
+def test_released_attention_q_proj_becomes_canonical_self_attn_q():
+    assert canonicalize_attention_key(
+        canonicalize_container_key("model.layers.0.attention.q_proj.weight")
+    ) == "model.layers.0.self_attn.q.weight"
+
+
+@pytest.mark.parametrize("spelling", ("encoder_attn", "encoder_attention"))
+def test_encoder_attention_k_proj_becomes_canonical_cross_attn_k(spelling):
+    key = f"model.layers.0.{spelling}.k_proj.weight"
+    assert canonicalize_attention_key(canonicalize_container_key(key)) == "model.layers.0.cross_attn.k.weight"
+
+
+def test_bert_attention_self_query_is_preserved_and_leaf_canonicalized():
+    key = "encoder.layer.0.attention.self.query.weight"
+
+    def exists(path):
+        return path == "encoder.layer.0.attention"
+
+    assert canonicalize_container_key(key, exists=exists) == key
+    assert canonicalize_attention_key(canonicalize_container_key(key, exists=exists)) == (
         "encoder.layer.0.attention.self.q.weight"
     )
 

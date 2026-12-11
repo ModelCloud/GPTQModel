@@ -101,7 +101,7 @@ def _runtime_owner(plan: ModulePlan, owner: str, exists=None) -> str:
     """Resolve a published remote-code owner through the loader's rename table.
 
     The remote checkpoint still publishes ``attention.dense``/``query_key_value``;
-    the runtime registers the canonical ``attention.out``/``fused_qkv``. A leaf the
+    the runtime registers the canonical ``self_attn.out``/``fused_qkv``. A leaf the
     rename table cannot map (the attention gate and the remote norms) keeps its
     published spelling. The container rename is validated against the live
     runtime exactly as the loader does: this remote branch keeps its own

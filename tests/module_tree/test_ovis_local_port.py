@@ -30,28 +30,32 @@ LINEARS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.ga
 INVENTORY = json.loads((Path(__file__).resolve().parents[1] / "fixtures/ports/ovis/release_inventory.json").read_text())
 
 # sha256 of the same released inventories under the canonical runtime names.
-# Each was re-derived from the legacy digest by reversing only the leaf
-# renames (see _released_key); the shape map is otherwise identical.
+# Each was re-derived from the legacy digest by reversing the canonical leaf
+# and head-container renames (see _released_key); the shape map is otherwise
+# identical.
 CANONICAL_DIGESTS = {
     "Ovis-Clip-Llama3-8B": ("4c71cd001c58c6ce79772c7270d87a1f5b902c01f189c2cc266404970fc63f41", None),
     "Ovis-Clip-Qwen1_5-14B": ("e931b52e1c0d637ae13e98e9906935dee3054a3feaa052192fd002fde15662d2", None),
     "Ovis-Clip-Qwen1_5-7B": ("af3598ed5f9db43279cfb8f2bf9f39ef10ef978ce654f444a22fe2187dcf4098", None),
     "Ovis1.5-Gemma2-9B": (
-        "33ee784f353b60754ff101150f7b56ef05701e3249cf625835c19c15a19d4105",
-        "3704b2ced03cde98792945674888f2c19fd2c50aeef67f76a9bb050d23af7b08",
+        "c9a0d1145be4506acf0ac64e11a9ff2faaf6a7d6ad71bf8cfa5240df2573c050",
+        "d9414b79eb6fc8e59a1db8656707b866941ac814c4150fc67bfe3c91385710e8",
     ),
-    "Ovis1.5-Llama3-8B": ("f3d502e2c5cc396d9278a98ce1fd81c6d8341f7b018344558033a06f8dd23b58", None),
+    "Ovis1.5-Llama3-8B": (
+        "c0266f1f3447aeba07a98845bab22b902c62f1414dd3a745839f68482e793782",
+        "4e21edafee995d33859383069a12132e4cc5ced0413bdb054351459b19c86670",
+    ),
     "Ovis1.6-Gemma2-27B": (
-        "97eb2c9bfa03aa9888b23225245b928b1d35ad52792768ac8f10bb550ebd6ef6",
-        "f1a24d285801274e04ebd7223a5e3c6c978ed3e5098c469584170997278af2a4",
+        "3e0dc9456fdab2d2bc2d074226335369730095cc7668ebd76862e0912a3eed6f",
+        "9015b8e6be947121c10a2dd894684aabce75c239a57a0e2370d663e164cd2f2c",
     ),
     "Ovis1.6-Gemma2-9B": (
-        "452ee5849856c7792c5b030ad4e0c66d82b842853cf77190c901812fb5d11b62",
-        "8c5eaeb181c2a4f554eb0682589162d772a3ad14006ad177b3e72b4e95cf0239",
+        "fc1982dd4b0b311ad5cb8ea3024b166d2e1c2463b5425122b82cf2ad5ef705e1",
+        "0982a6d82e49e097ff5ba3fc81b87e75ae3aac0691994ccec62a361b781d777e",
     ),
     "Ovis1.6-Llama3.2-3B": (
-        "9192a30191083a9c7138896ec35544a49505b5a055685fd99acfb7b923fbf7fb",
-        "6d1c1593c4c82190741dd7a9d3721446bd53a6c3321b80430aaa2864cdcb238d",
+        "f5dde246323166e331ce0732d50eb7a97d5e510797dfd837878aa451021a5fb8",
+        "4e667967859777b2b1970463f27da9909e7fa9f711f963e1244ca37f7c773433",
     ),
 }
 
@@ -66,7 +70,7 @@ def _released_key(name):
         name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
     if name.startswith("visual_tokenizer.backbone.vision_model.post_attention_layernorm."):
         name = name.replace("post_attention_layernorm.", "post_layernorm.")
-    return name.replace(".head.attention.o_proj.", ".head.attention.out_proj.")
+    return name.replace(".head.self_attn.", ".head.attention.")
 
 
 def test_exact_native_ovis_absent_and_alias_registry_distinct_from_ovis2():

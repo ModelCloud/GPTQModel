@@ -95,12 +95,50 @@ relevant shape or unit. Review the changed modeling code against the
 vocabulary before publishing.
 
 Register every self-attention block's container as `self_attn`, including
-text-decoder, vision-tower, and audio-tower blocks. Cross-attention uses
-`cross_attn`, and encoder-decoder attention uses `encoder_attn`. The
-spellings `self_attention`, `attention`, and `attn` are checkpoint-boundary
-names only; never register them as a self-attention container. The sole
-exception is a BERT/Roberta-style encoder block that owns the nested
-`attention.self` / `attention.output` decomposition and keeps `attention`.
+text-decoder, vision-tower, and audio-tower blocks. Cross-attention,
+including encoder-decoder attention, uses `cross_attn`; `encoder_attn` is its
+checkpoint-boundary spelling, never a runtime container. Register a block's
+feed-forward block as `mlp`. The spellings `self_attention`, `attention`,
+`attn`, and `attentions` are never block-level runtime container
+names. A family-specific inner wrapper keeps its own name under the canonical
+container, for example `self_attn.attention`, `self_attn.self_attention`,
+`self_attn.attn`, or `cross_attn.multihead_attn`. The sole exception is a
+BERT/Roberta-style encoder block that owns the nested `attention.self` /
+`attention.output` decomposition and keeps `attention`.
+
+XLNet's two-stream relative attention keeps `rel_attn`. It is a
+family-qualified concept with raw rank-three `q`/`k`/`v`/`o`/`r` parameters,
+not a standard `q`/`k`/`v` self-attention block, and the released XLNet schema
+uses `rel_attn`.
+
+## Canonical container checklist
+
+Run these scans from the repository root before claiming a modeling change is
+canonical, and account for every hit:
+
+```bash
+rg -n 'self\.(self_attention|attention|attn)\s*=' --glob '*.py' gptqmodel/models/ports gptqmodel_torch
+rg -n 'attention_name\s*=\s*"attention"|attention_name\s*=\s*"attn"' --glob '*.py' gptqmodel gptqmodel_torch
+rg -n '"(self_attention|attention|attn)"\s*:' gptqmodel/models/definitions
+rg -n 'getattr\(|hasattr\(' gptqmodel_torch gptqmodel/models/ports --glob '*.py'
+```
+
+Classify each hit:
+
+- **Genuine violation:** a block-level self-attention container is not
+  `self_attn`, a cross-attention container is not `cross_attn`, or a
+  feed-forward block is not `mlp`.
+- **Allowed nested wrapper:** the hit is an inner module under a canonical
+  block-level container, such as `self_attn.attention` or
+  `cross_attn.multihead_attn`.
+- **Config or operation name:** the spelling names a behavior or callable,
+  not a module container, such as `block_type == "attention"` or
+  `self.attention = attention_fn`.
+- **BERT/Roberta exception:** the block keeps the `attention.self` /
+  `attention.output` decomposition.
+
+The last scan returns many legitimate cache and output probes. Report the
+forward-path hits that discover model geometry or select a module.
 
 ## Procedure
 

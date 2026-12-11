@@ -115,7 +115,7 @@ def canonicalize_checkpoint_leaf(name):
         parent = parts[leaf_index - 1] if leaf_index else ""
         if parent == "intermediate":
             return _replace_leaf(parts, leaf_index, "up")
-        if parent == "dense" and "feed_forward" in parts[:leaf_index]:
+        if parent == "dense" and any(part in _FFN_CONTAINERS for part in parts[:leaf_index]):
             return _replace_leaf(parts, leaf_index, "up")
         if parent == "output" and "attention" not in parts[:leaf_index]:
             return _replace_leaf(parts, leaf_index, "down")
@@ -152,6 +152,7 @@ CONTAINER_ALIASES = {
     "cross_attention": ("cross", "cross_attn"),
     "crossattention": ("cross", "cross_attn"),
     "encoder_attn": ("cross", "cross_attn"),
+    "encoder_attention": ("cross", "cross_attn"),
     "cross_attn_layer_norm": ("cross_norm", "cross_attn_layer_norm"),
     "encoder_attn_layer_norm": ("cross_norm", "cross_attn_layer_norm"),
     # Dense feed-forward block.

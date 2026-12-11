@@ -17,7 +17,7 @@ class _OPTAttention(nn.Module):
         self.index = index
         self.heads = config["attention_heads"]
         self.head_dim = width // self.heads
-        self.attention = attention
+        self.attend = attention
         if attention_bias is None:
             attention_bias = config.get("enable_bias", True)
         for name in ("q", "k", "v", "out"):
@@ -31,7 +31,7 @@ class _OPTAttention(nn.Module):
         query, key, value = heads(self.q), heads(self.k), heads(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.index)
-        output = self.attention(query, key, value, attn_mask=mask, is_causal=mask is None and x.size(1) > 1)
+        output = self.attend(query, key, value, attn_mask=mask, is_causal=mask is None and x.size(1) > 1)
         return self.out(output.transpose(1, 2).reshape_as(x))
 
 

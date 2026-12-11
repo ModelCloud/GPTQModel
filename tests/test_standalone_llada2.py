@@ -18,6 +18,15 @@ from tests.test_standalone_beam import unpack_weights
 _AWQ = {"quant_method": "awq", "bits": 4, "version": "gemm", "group_size": 128}
 
 
+def _audited_key(name):
+    """Map the canonical runtime attention slot to the audited inventory spelling."""
+    return (
+        name.replace(".self_attn.fused_qkv.", ".attention.qkv.")
+        .replace(".self_attn.out.", ".attention.out.")
+        .replace(".self_attn.", ".attention.")
+    )
+
+
 @pytest.mark.parametrize("name", AUDITS)
 def test_released_packed_projection_layout(name):
     audit = AUDITS[name]
@@ -27,11 +36,12 @@ def test_released_packed_projection_layout(name):
     state = model.state_dict()
     source = {key for key in state if not key.endswith((".scales", ".qzeros"))}
     source = {key.removesuffix(".qweight") + ".weight" if key.endswith(".qweight") else key for key in source}
+    source = {_audited_key(key) for key in source}
     assert len(source) == audit["key_count"]
     assert hashlib.sha256("\n".join(sorted(source)).encode()).hexdigest() == audit["keys_sha256"]
     layers = model.text_backbone.layers
-    assert layers[0].attention.qkv.in_features == config["hidden_size"]
-    assert layers[0].attention.qkv.out_features == config["head_dim"] * (
+    assert layers[0].self_attn.fused_qkv.in_features == config["hidden_size"]
+    assert layers[0].self_attn.fused_qkv.out_features == config["head_dim"] * (
         config["num_attention_heads"] + 2 * config["num_key_value_heads"]
     )
 

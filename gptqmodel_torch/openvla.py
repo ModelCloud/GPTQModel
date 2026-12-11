@@ -185,6 +185,17 @@ class StandaloneOpenVLA(nn.Module, metaclass=StandaloneConfigBoundary):
             raise ValueError("OpenVLA EOS token IDs must be within its vocabulary")
         return tuple(values)
 
+    @staticmethod
+    def checkpoint_export_key(key):
+        if not key.startswith("vision_backbone."):
+            return key
+        return (
+            key.replace(".self_attn.fused_qkv.", ".attn.qkv.")
+            .replace(".self_attn.", ".attn.")
+            .replace(".input_layernorm.", ".norm1.")
+            .replace(".post_attention_layernorm.", ".norm2.")
+        )
+
     def load_generation_settings(self, directory):
         settings = checkpoint_config(directory, "generation_config.json", optional=True) or {}
         if "eos_token_id" in settings:
