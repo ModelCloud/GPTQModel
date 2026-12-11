@@ -13,6 +13,7 @@ import torch
 from safetensors.torch import save_file
 
 from gptqmodel import CalibrationConfig
+from gptqmodel.looper.continuation import ContinuationCodec
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.looper.input_cache import (
     DiskBackedLayerOutputSequence,
@@ -441,3 +442,47 @@ def test_forward_executor_spills_only_complete_passes(tmp_path, forward, ordered
         assert outputs.parent.parent == tmp_path.resolve()
     else:
         assert outputs == []
+
+
+def _spilled_sequence(tmp_path, batches=8):
+    writer = spill_writer(tmp_path / "spill", layer_index=0, expected_batches=batches)
+    for index in range(batches):
+        writer.put(
+            index, [torch.full((32, 32), float(index), dtype=torch.float32)]
+        )
+    return writer.finalize()
+
+
+def test_continuation_codec_keeps_spilled_sequence_lazy(tmp_path, monkeypatch):
+    """Encoding a spilled cache must not materialize every batch (#7817)."""
+
+    sequence = _spilled_sequence(tmp_path)
+
+    def materialized(*args, **kwargs):
+        raise AssertionError("continuation codec materialized a spilled batch")
+
+    monkeypatch.setattr(DiskBackedLayerOutputSequence, "__getitem__", materialized)
+    restored = ContinuationCodec.loads(ContinuationCodec.dumps(sequence))
+
+    assert isinstance(restored, DiskBackedLayerOutputSequence)
+    assert len(restored) == len(sequence)
+
+
+def test_continuation_file_keeps_spilled_sequence_lazy(tmp_path, monkeypatch):
+    """File checkpoints reference checkpoint-owned shards instead of a list."""
+
+    sequence = _spilled_sequence(tmp_path)
+    path = tmp_path / "continuation.safetensors"
+
+    def materialized(*args, **kwargs):
+        raise AssertionError("continuation codec materialized a spilled batch")
+
+    monkeypatch.setattr(DiskBackedLayerOutputSequence, "__getitem__", materialized)
+    shards = ContinuationCodec.dump_file(sequence, path)
+    restored = ContinuationCodec.load_file(
+        path,
+        object_resolver=dict(shards).__getitem__,
+    )
+
+    assert isinstance(restored, DiskBackedLayerOutputSequence)
+    assert len(restored) == len(sequence)

@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Explicit tensor/value continuation format; never deserialize Python code."""
 
+import base64
 import hashlib
 import json
 import math
+import shutil
 import tempfile
+import weakref
 from pathlib import Path
 
 import torch
@@ -28,14 +31,11 @@ class ContinuationCodec:
     VERSION = 2
 
     @staticmethod
-    def _encode(state):
+    def _encode(state, *, disk_mode="inline", shard_collector=None):
         tensors = {}
         names = {}
         storage_ranges = {}
         active = set()
-        # Batches read from a spilled cache stay alive until the encode ends,
-        # so a later tensor cannot reuse an id already in ``names``.
-        spilled = []
 
         def register(value):
             name = names.get(id(value))
@@ -99,9 +99,14 @@ class ContinuationCodec:
                 )
                 return ["device", str(device)]
             if isinstance(value, DiskBackedLayerOutputSequence):
-                # Stored as the in-memory list it stands for.
-                value = list(value)
-                spilled.append(value)
+                # Keep the sequence lazy: a checkpoint references its shards
+                # instead of materializing every spilled batch (#7817).
+                return [
+                    "disk_backed",
+                    ContinuationCodec._encode_disk(
+                        value, disk_mode=disk_mode, shard_collector=shard_collector
+                    ),
+                ]
             if id(value) in active:
                 raise TypeError("cyclic continuation state is unsupported")
             active.add(id(value))
@@ -138,15 +143,47 @@ class ContinuationCodec:
         return tensors, metadata
 
     @staticmethod
+    def _encode_disk(sequence, *, disk_mode, shard_collector):
+        shards = []
+        for shard in sequence.manifest["shards"]:
+            path = sequence.shard_path(shard)
+            if disk_mode == "inline":
+                shards.append(
+                    ["inline", base64.b64encode(path.read_bytes()).decode("ascii")]
+                )
+                continue
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                while chunk := stream.read(8 * 1024 * 1024):
+                    digest.update(chunk)
+            shards.append(["object", digest.hexdigest(), shard["path"]])
+            if shard_collector is not None:
+                shard_collector.append((digest.hexdigest(), path))
+        return {
+            "manifest": sequence.manifest,
+            "devices": [str(device) for device in sequence.devices],
+            "shards": shards,
+        }
+
+    @staticmethod
     def dumps(state) -> bytes:
-        tensors, metadata = ContinuationCodec._encode(state)
+        tensors, metadata = ContinuationCodec._encode(state, disk_mode="inline")
         return st.dumps(tensors, metadata=metadata)
 
     @staticmethod
     def dump_file(state, path):
-        """Write the continuation straight to ``path`` without a second buffer."""
-        tensors, metadata = ContinuationCodec._encode(state)
+        """Write the continuation straight to ``path`` without a second buffer.
+
+        Returns the spilled shard files referenced by the continuation as
+        ``(digest, source)`` pairs so a checkpoint store can publish them.
+        """
+
+        shards = []
+        tensors, metadata = ContinuationCodec._encode(
+            state, disk_mode="object", shard_collector=shards
+        )
         st.save(path, tensors, metadata=metadata)
+        return shards
 
     @staticmethod
     def sha256(state, directory) -> str:
@@ -176,17 +213,19 @@ class ContinuationCodec:
             return ContinuationCodec._decode(document["tree"], archive.torch)
 
     @staticmethod
-    def load_file(path):
+    def load_file(path, object_resolver=None):
         """Decode a verified continuation file, materializing each tensor once."""
         with safe_open(path, framework="pt", device="cpu") as tensors:
             metadata = tensors.metadata()
             if not metadata:
                 raise ValueError("invalid continuation metadata")
             document = ContinuationCodec._document(metadata)
-            return ContinuationCodec._decode(document["tree"], tensors.get_tensor)
+            return ContinuationCodec._decode(
+                document["tree"], tensors.get_tensor, object_resolver
+            )
 
     @staticmethod
-    def _decode(tree, get_tensor):
+    def _decode(tree, get_tensor, object_resolver=None):
         restored = {}
 
         def decode(node):
@@ -282,6 +321,43 @@ class ContinuationCodec:
                 if set(fields) != set(InputCache.__dataclass_fields__):
                     raise ValueError("unsupported InputCache schema")
                 return InputCache(**fields)
+            if kind == "disk_backed":
+                manifest = value["manifest"]
+                devices = [torch.device(device) for device in value["devices"]]
+                shards = value["shards"]
+                if all(entry[0] == "inline" for entry in shards):
+                    root = Path(
+                        tempfile.mkdtemp(prefix="gptqmodel-continuation-")
+                    )
+                    try:
+                        for shard, (_, payload) in zip(manifest["shards"], shards):
+                            target = root / shard["path"]
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            target.write_bytes(base64.b64decode(payload))
+                        (root / "manifest.json").write_text(
+                            json.dumps(manifest), encoding="utf-8"
+                        )
+                        sequence = DiskBackedLayerOutputSequence.open(
+                            root, devices=devices
+                        )
+                    except BaseException:
+                        shutil.rmtree(root, True)
+                        raise
+                    weakref.finalize(sequence, shutil.rmtree, root, True)
+                    return sequence
+                if object_resolver is None:
+                    raise ValueError(
+                        "disk-backed continuation requires an object resolver"
+                    )
+                paths = {
+                    name: object_resolver(digest)
+                    for _, digest, name in shards
+                }
+                return DiskBackedLayerOutputSequence.from_manifest(
+                    manifest,
+                    devices=devices,
+                    path_resolver=paths.__getitem__,
+                )
             if kind == "dict":
                 result = {}
                 for key, item in value:

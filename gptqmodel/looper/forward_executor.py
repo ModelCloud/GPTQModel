@@ -130,8 +130,13 @@ class ForwardExecutor:
         """Keep the batch's slot when its forward legitimately produced nothing."""
 
         if callable(getattr(collection, "put", None)):
-            # Indexed writers already keep positional slots; they have no
-            # representation for an empty batch and stay sparse.
+            # Indexed writers record an explicit empty slot so a legitimate
+            # early stop cannot look like an incomplete spill (#7831).
+            put_empty = getattr(collection, "put_empty", None)
+            if callable(put_empty):
+                put_empty(index)
+            else:
+                collection.put(index, [])
             return
         while len(collection) <= index:
             collection.append([])
@@ -141,6 +146,9 @@ class ForwardExecutor:
         """Pad trailing early-stopped batches so every input batch keeps a slot."""
 
         if callable(getattr(collection, "put", None)):
+            fill_missing = getattr(collection, "fill_missing", None)
+            if callable(fill_missing):
+                fill_missing()
             return
         while len(collection) < expected_batches:
             collection.append([])
@@ -895,18 +903,24 @@ class ForwardExecutor:
                     raise worker_error
 
                 for batch_idx, module_output, kv_next in resolved:
-                    if need_outputs and module_output is not None:
-                        input_device = input_devices.pop(batch_idx, cur_layer_device)
-                        target_device = input_device if calib_device_cfg is not None else cur_layer_device
-                        # Move each batch result to its final target device as
-                        # soon as the worker finishes.
-                        primary = module_output[0] if isinstance(module_output, tuple) else module_output
-                        primary = move_to(primary, device=target_device)
-                        if callable(getattr(output_collection, "put", None)):
-                            self._store_output(output_collection, batch_idx, primary)
-                        else:
-                            results[batch_idx] = primary
-                        del module_output
+                    if need_outputs:
+                        if module_output is not None:
+                            input_device = input_devices.pop(batch_idx, cur_layer_device)
+                            target_device = input_device if calib_device_cfg is not None else cur_layer_device
+                            # Move each batch result to its final target device as
+                            # soon as the worker finishes.
+                            primary = module_output[0] if isinstance(module_output, tuple) else module_output
+                            primary = move_to(primary, device=target_device)
+                            if callable(getattr(output_collection, "put", None)):
+                                self._store_output(output_collection, batch_idx, primary)
+                            else:
+                                results[batch_idx] = primary
+                            del module_output
+                        elif callable(getattr(output_collection, "put", None)):
+                            # The list path records the gap when it assembles
+                            # ordered_outputs; an indexed spill writer must
+                            # record it now or finalize sees a missing batch.
+                            self._store_missing_output(output_collection, batch_idx)
                     if (reuse_kv or write_shared_kv_cache) and kv_next is not None:
                         # Overwrite so the replay pass replaces the FP KV of
                         # the same (layer, batch) slot instead of keeping it.
@@ -950,6 +964,7 @@ class ForwardExecutor:
             return []
 
         if callable(getattr(output_collection, "put", None)):
+            self._pad_output_slots(output_collection, total_batches)
             return self._finish_outputs(output_collection)
 
         ordered_outputs: List[List[torch.Tensor]] = []
