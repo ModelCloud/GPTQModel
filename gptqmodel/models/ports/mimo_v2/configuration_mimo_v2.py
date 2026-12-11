@@ -41,7 +41,7 @@ _MIMOV2_SPLIT_TP_PLAN = {
 }
 
 _MIMOV2_FUSED_QKV_TP_PLAN = {
-    "layers.*.self_attn.qkv": "colwise",
+    "layers.*.self_attn.fused_qkv": "colwise",
     "layers.*.self_attn.out": "rowwise",
     "layers.*.mlp.gate": "colwise",
     "layers.*.mlp.up": "colwise",
