@@ -176,6 +176,8 @@ def _load_calibration(tokenizer, rows: int, seq_len: int) -> list[list[int]]:
 
 
 def _plan(args: argparse.Namespace, reason: str) -> dict[str, Any]:
+    from gptqmodel.utils import rocm
+
     device = torch.device(args.device)
     return {
         "script": "benchmark_rdna4_quant.py",
@@ -239,6 +241,10 @@ def _sync(device: torch.device) -> None:
 
 def _timed(device: torch.device, fn) -> tuple[float, Any]:
     _sync(device)
+    # Peak VRAM is cumulative until reset, so a stage would otherwise inherit
+    # the high-water mark of every earlier stage.  Reset at the start of each
+    # timed stage so ``record`` attributes only that stage's peak.
+    torch.cuda.reset_peak_memory_stats(device)
     started = time.perf_counter()
     result = fn()
     _sync(device)
