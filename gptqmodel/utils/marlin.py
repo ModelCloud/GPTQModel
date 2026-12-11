@@ -143,7 +143,7 @@ def _marlin_generated_dir(fingerprint: str | None = None) -> Path:
 def _marlin_generation_fingerprint(generator: Path) -> str:
     """Fingerprint the inputs that determine the generated kernel sources."""
 
-    from datashoal.templates import renderer_fingerprint
+    from tokenicer.chat_template import renderer_fingerprint
 
     payload = {
         "cache_version": _MARLIN_GENERATED_CACHE_VERSION,

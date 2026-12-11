@@ -20,7 +20,7 @@ import torch
 from datashoal import Dataset as RowStream
 from datashoal.hf_compat import Dataset as HFDataset
 from datashoal.hf_compat import IterableDataset as HFIterableDataset
-from datashoal.templates import Template
+from tokenicer.chat_template import Template
 
 from gptqmodel_torch.tokenization import render_chat
 

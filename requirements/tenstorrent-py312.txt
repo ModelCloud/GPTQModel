@@ -21,7 +21,6 @@ device-smi==0.5.7
 dill==0.4.1
 jax==0.7.1
 jaxlib==0.7.1
-jinja2==3.1.6
 logbar==0.4.16
 maturin==1.16.0
 ninja==1.13.2
@@ -33,6 +32,7 @@ pypcre==0.6.6
 PyYAML==6.0.3
 setuptools==84.2.1
 threadpoolctl==3.8.0
+tokenicer==0.0.31
 tokenizers==0.23.3
 torch==2.11.0+cpu
 torchao==0.18.0

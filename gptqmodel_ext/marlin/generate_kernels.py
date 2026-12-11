@@ -5,7 +5,7 @@ import itertools
 from functools import cache
 from pathlib import Path
 
-from datashoal.templates import Template
+from tokenicer.chat_template import Template
 
 
 FILE_HEAD = """

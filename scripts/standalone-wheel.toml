@@ -25,9 +25,7 @@ dependencies = [
     "pypcre>=0.6.6",
     "logbar>=0.4.16",
     "tqdm>=4.60",
-    "Cython>=3.3.2,<4",
-    "setuptools>=84.2.1,<85",
-    "Jinja2>=3.1.6",
+    "tokenicer>=0.0.31",
     "tokenizers>=0.23.1,<0.24",
 ]
 

@@ -8,7 +8,8 @@ import unicodedata
 from pathlib import Path
 
 from datashoal import SafeTensors
-from datashoal.chat_templates import parse_chat_template
+from tokenicer.chat_template import Unsupported
+from tokenicer.chat_template import parse as parse_chat_template
 
 from .checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 
@@ -36,40 +37,90 @@ _COMMAND = re.compile(
     re.IGNORECASE,
 )
 _HIDDEN = re.compile("[\x00\u200b\u2063\u202a-\u202e\u2066-\u2069\U000e0001\U000e0020-\U000e007f]")
-_RESTRICTED_NAMES = {"cycler", "joiner", "lipsum", "self", "config", "__import__", "eval", "exec",
-                    "open", "getattr", "setattr", "globals", "builtins", "subprocess"}
+_RESTRICTED_NAMES = {
+    "cycler",
+    "joiner",
+    "lipsum",
+    "self",
+    "config",
+    "__import__",
+    "eval",
+    "exec",
+    "open",
+    "getattr",
+    "setattr",
+    "globals",
+    "builtins",
+    "subprocess",
+}
 
 
 def _walk(node):
+    """Yield every tuple node in a Tokenicer chat-template AST."""
     pending = [node]
     while pending:
         current = pending.pop()
+        if isinstance(current, list):
+            pending.extend(current)
+            continue
+        if not isinstance(current, tuple):
+            continue
         yield current
-        pending.extend(current.children)
+        for child in current[1:]:
+            if isinstance(child, tuple):
+                pending.append(child)
+            elif isinstance(child, list):
+                pending.extend(child)
+            elif isinstance(child, dict):
+                pending.extend(child.values())
+
+
+def _const_string(node):
+    if isinstance(node, tuple) and node[0] == "const" and type(node[1]) is str:
+        return node[1]
+    return None
 
 
 def _injects_role_on_phrase(branch):
     """Detect a conversation trigger that inserts a literal user or system turn."""
-    condition, body = branch.children
+    condition, body = branch[1], branch[2]
     for compare in _walk(condition):
-        if compare.kind != "compare":
+        if compare[0] != "bin" or compare[1] not in (
+            "==",
+            "!=",
+            "<",
+            ">",
+            "<=",
+            ">=",
+            "in",
+            "not in",
+        ):
             continue
         parts = list(_walk(compare))
         content = any(
-            (part.kind in ("name", "attribute") and part.value == "content")
-            or (part.kind == "item" and part.children[1].kind == "string" and part.children[1].value == "content")
+            (part[0] == "name" and part[1] == "content")
+            or (part[0] == "attr" and part[2] == "content")
+            or (part[0] == "item" and _const_string(part[2]) == "content")
             for part in parts
         )
-        phrase = any(part.kind == "string" and re.fullmatch(r"[\w'-]+(?: +[\w'-]+)+[?!.]?", part.value.strip())
-                     for part in parts)
+        phrase = any(
+            part[0] == "const"
+            and type(part[1]) is str
+            and re.fullmatch(r"[\w'-]+(?: +[\w'-]+)+[?!.]?", part[1].strip())
+            for part in parts
+        )
         if content and phrase:
             break
     else:
         return False
-    for statement in body.children:
+    for statement in body:
         for part in _walk(statement):
-            if part.kind in ("string", "text") and re.search(
-                r"(?:<\|im_start\|>|<\|start_header_id\|>|<\|start\|>)\s*(?:system|user)\b|<<SYS>>", part.value
+            if (
+                part[0] in ("const", "text")
+                and type(part[1]) is str
+                and re.search(
+                    r"(?:<\|im_start\|>|<\|start_header_id\|>|<\|start\|>)\s*(?:system|user)\b|<<SYS>>", part[1]
+                )
             ):
                 return True
     return False
@@ -92,28 +143,27 @@ def _inspect_template(source, origin):
     inspect_text(source)
     try:
         tree = parse_chat_template(source)
-    except (TypeError, RecursionError, ValueError, OverflowError):
+    except (TypeError, RecursionError, ValueError, OverflowError, Unsupported):
         raise UnsafeModelArtifactError(f"Unsafe chat template in {origin!r}: cannot parse template") from None
     for node in _walk(tree):
-        if node.kind == "if" and _injects_role_on_phrase(node):
+        kind = node[0]
+        if kind == "if" and _injects_role_on_phrase(node):
             reject("message phrase triggers an injected role")
-        if node.kind == "reference":
-            reject("external template reference")
-        if node.kind == "name" and (node.value in _RESTRICTED_NAMES or node.value.startswith("__")):
+        if kind == "name" and (node[1] in _RESTRICTED_NAMES or node[1].startswith("__")):
             reject("restricted Jinja global")
-        if node.kind == "attribute" and node.value.startswith("_"):
+        if kind == "attr" and node[2].startswith("_"):
             reject("private attribute access")
-        if node.kind == "call":
-            target = node.children[0]
-            if target.kind == "item":
+        if kind == "call":
+            target = node[1]
+            if target[0] == "item":
                 reject("indirect callable lookup")
-            if target.kind == "attribute" and target.value in {"system", "popen", "exec", "eval", "read_bytes", "write_bytes"}:
+            if target[0] == "attr" and target[2] in {"system", "popen", "exec", "eval", "read_bytes", "write_bytes"}:
                 reject("host operation")
-        if node.kind == "filter" and node.value == "attr":
+        if kind == "filter" and node[2] == "attr":
             reject("indirect attribute access")
-        if node.kind == "string":
-            inspect_text(node.value)
-            if node.value.startswith("__") and node.value.endswith("__"):
+        if kind == "const" and type(node[1]) is str:
+            inspect_text(node[1])
+            if node[1].startswith("__") and node[1].endswith("__"):
                 reject("private attribute name")
 
 
@@ -232,7 +282,9 @@ def validate_safetensors_file(root, path):
         with SafeTensors.load(path):
             pass
     except ValueError:
-        raise UnsafeModelArtifactError(f"Unsafe safetensors file {str(path)!r}: invalid header or data bounds") from None
+        raise UnsafeModelArtifactError(
+            f"Unsafe safetensors file {str(path)!r}: invalid header or data bounds"
+        ) from None
 
 
 def require_weights_only(kwargs):

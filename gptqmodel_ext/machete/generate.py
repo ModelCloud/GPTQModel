@@ -12,7 +12,7 @@ from dataclasses import dataclass, fields
 from functools import reduce
 from pathlib import Path
 
-from datashoal.templates import Template
+from tokenicer.chat_template import Template
 
 
 _ROOT = Path(__file__).resolve().parents[2]

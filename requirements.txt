@@ -4,12 +4,11 @@ threadpoolctl>=3.8.0
 packaging>=26.3
 device-smi>=0.5.7
 pypcre>=0.6.6
+# Tokenicer owns tokenizer loading, normalization, encode/decode, and chat
+# templates. Its native kernels compile on first use.
+tokenicer>=0.0.31
 logbar>=0.4.16
 tqdm>=4.60
-# The tokenizer compiles its native kernels on first use.
-Cython>=3.3.2,<4
-setuptools>=84.2.1,<85
-Jinja2>=3.1.6
 tokenizers>=0.23.1,<0.24
 ninja>=1.13.2
 # Pin DataShoal because its ABI can change between releases.
