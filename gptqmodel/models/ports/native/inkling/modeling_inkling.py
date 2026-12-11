@@ -211,7 +211,7 @@ class InklingPreTrainedModel(LlamaPreTrainedModel):
         "k_sconv",
         "v_sconv",
         "e_score_correction_bias",
-        "gate.global_scale",
+        "router.global_scale",
     ]
 
     config_class = InklingConfig

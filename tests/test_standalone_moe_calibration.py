@@ -19,6 +19,38 @@ from tests.test_standalone_llama import _block_model_dependencies
 _GROUP = 16
 _SAMPLES = [[2, 3, 5, 7, 9, 11, 51], [49, 55, 59, 63, 80, 78, 37], [21, 60, 38, 53, 10, 18]]
 _PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
+
+
+def _projection_names(module):
+    """Resolve the projection child names a decoder actually registers.
+
+    Canonical decoders register ``gate``/``up``/``down``; older released
+    layouts keep the ``*_proj`` spelling.
+    """
+    for names in (("gate", "up", "down"), _PROJECTIONS):
+        if all(hasattr(module, name) for name in names):
+            return names
+    return _PROJECTIONS
+
+
+_RELEASED_PROJECTIONS = {"gate": "gate_proj", "up": "up_proj", "down": "down_proj"}
+_CANONICAL_PROJECTIONS = {released: canonical for canonical, released in _RELEASED_PROJECTIONS.items()}
+
+
+def _pop_weight(checkpoint, owner, projection):
+    for candidate in (projection, _CANONICAL_PROJECTIONS.get(projection, projection)):
+        key = f"{owner}.{candidate}.weight"
+        if key in checkpoint:
+            return checkpoint.pop(key)
+    raise KeyError(f"{owner}.{projection}.weight")
+
+
+def _source_weight(weights, name, projection):
+    for candidate in (projection, _RELEASED_PROJECTIONS.get(projection, projection)):
+        key = f"{name}.{candidate}.weight"
+        if key in weights:
+            return weights[key]
+    raise KeyError(f"{name}.{projection}.weight")
 _SHAPE = {
     "vocab_size": 96, "hidden_size": 32, "intermediate_size": 64, "num_hidden_layers": 2,
     "num_attention_heads": 4, "num_key_value_heads": 2, "num_local_experts": 4, "num_experts_per_tok": 2,
@@ -46,11 +78,11 @@ def _dense_fixture(config):
 def _fuse_expert_weights(checkpoint, prefix, count):
     owners = [f"{prefix}.{j}" for j in range(count)]
     checkpoint[prefix + ".gate_up_proj"] = torch.stack([
-        torch.cat(tuple(checkpoint.pop(f"{owner}.{name}.weight") for name in _PROJECTIONS[:2]))
+        torch.cat(tuple(_pop_weight(checkpoint, owner, name) for name in _PROJECTIONS[:2]))
         for owner in owners
     ])
     checkpoint[prefix + ".down_proj"] = torch.stack([
-        checkpoint.pop(owner + ".down_proj.weight") for owner in owners
+        _pop_weight(checkpoint, owner, "down_proj") for owner in owners
     ])
 
 
@@ -71,8 +103,8 @@ def _sarvam_checkpoint(weights, layers):
     for i in range(layers):
         prefix = f"model.layers.{i}.self_attn."
         for suffix in ("weight", "bias"):
-            names = [f"{prefix}{projection}.{suffix}" for projection in ("q_proj", "k_proj", "v_proj")]
-            weights[f"{prefix}query_key_value.{suffix}"] = torch.cat([weights.pop(name) for name in names])
+            names = [f"{prefix}{projection}.{suffix}" for projection in ("q", "k", "v")]
+            weights[f"{prefix}qkv.{suffix}"] = torch.cat([weights.pop(name) for name in names])
     return {
         name.replace("model.embed_tokens.weight", "model.word_embeddings.weight")
             .replace(".self_attn.", ".attention.").replace(".attention.o_proj.", ".attention.dense.")
@@ -86,12 +118,14 @@ def _sarvam_checkpoint(weights, layers):
 def _write_source(root, *, fused):
     config = {**_SHAPE, "model_type": "mixtral", "sliding_window": 5}
     source, _, _ = _dense_fixture(config)
-    embedding = source["model.embed_tokens.weight"]
+    embedding = source.get("model.embed_tokens.weight", source.get("model.token_embedding.weight"))
     embedding[:, 0] = 0.8
     embedding[48:, 0].neg_()
     embedding[:, 1] = 0.4
     for i in range(2):
-        gate = source[f"model.layers.{i}.mlp.gate.weight"].zero_()
+        gate = source.get(
+            f"model.layers.{i}.mlp.gate.weight", source[f"model.layers.{i}.mlp.router.weight"],
+        ).zero_()
         gate[:, :2] = torch.tensor([[1.0, 0], [0, 0.1], [-1.0, 0], [0, -0.1]])
     root.mkdir()
     (root / "config.json").write_text(json.dumps(config))
@@ -102,9 +136,9 @@ def _write_source(root, *, fused):
             _fuse_expert_weights(checkpoint, prefix, config["num_local_experts"])
         else:
             for j in range(4):
-                for name, alias in zip(_PROJECTIONS, ("w1", "w3", "w2"), strict=True):
+                for name, alias in zip(("gate", "up", "down"), ("w1", "w3", "w2"), strict=True):
                     original = f"{prefix}.{j}.{name}.weight"
-                    released = original.replace(".mlp.", ".block_sparse_moe.").replace(f".{name}.", f".{alias}.")
+                    released = f"model.layers.{i}.block_sparse_moe.experts.{j}.{alias}.weight"
                     checkpoint[released] = checkpoint.pop(original)
     names = sorted(checkpoint)
     weight_map = {}
@@ -142,39 +176,51 @@ def _capture_inputs(model, owners, samples=_SAMPLES):
 
 
 def _check_routed_grams(model, source, fallback):
+    layers = list(model.model.layers)
+    names = {
+        (i, j): _projection_names(expert)
+        for i, layer in enumerate(layers)
+        for j, expert in enumerate(layer.mlp.experts)
+    }
     rows = _capture_inputs(model, [
         f"model.layers.{i}.mlp.experts.{j}.{projection}"
-        for i, layer in enumerate(model.model.layers)
-        for j in range(len(layer.mlp.experts))
-        for projection in _PROJECTIONS
+        for (i, j), projections in names.items()
+        for projection in projections
     ])
     stale_down = 0
-    for i, layer in enumerate(model.model.layers):
+    for i, layer in enumerate(layers):
         for j, expert in enumerate(layer.mlp.experts):
+            projections = names[(i, j)]
             prefix = f"model.layers.{i}.mlp.experts.{j}"
-            gate = prefix + ".gate_proj"
+            gate = prefix + "." + projections[0]
+            up = prefix + "." + projections[1]
             if j == 3:
-                for projection in _PROJECTIONS:
+                for projection in projections:
                     name = f"{prefix}.{projection}"
                     assert not rows[name], name
                     for field, val in getattr(expert, projection).state_dict().items():
                         assert torch.equal(val, fallback[f"{name}.{field}"]), (name, field)
                 continue
-            torch.testing.assert_close(torch.cat(rows[gate]), torch.cat(rows[prefix + ".up_proj"]), atol=0, rtol=0)
-            for projection in _PROJECTIONS:
+            torch.testing.assert_close(torch.cat(rows[gate]), torch.cat(rows[up]), atol=0, rtol=0)
+            for projection in projections:
                 name = f"{prefix}.{projection}"
                 assert torch.equal(getattr(expert, projection).g_idx, _column_groups(rows[name])), name
             dense_down = [
-                F.silu(F.linear(x, source[gate + ".weight"])) * F.linear(x, source[prefix + ".up_proj.weight"])
+                F.silu(F.linear(x, source[gate + ".weight"])) * F.linear(x, source[up + ".weight"])
                 for x in rows[gate]
             ]
-            stale_down += not torch.equal(_column_groups(dense_down), expert.down_proj.g_idx)
+            stale_down += not torch.equal(_column_groups(dense_down), getattr(expert, projections[2]).g_idx)
     assert stale_down, "the fixture must distinguish dense from packed gate/up replay"
 
 
 def _check_shared_grams(model, weights):
     paths = [
-        (name, ("input_linear", "output_linear") if name.endswith(".shared_mlp") else _PROJECTIONS)
+        (
+            name,
+            ("input_linear", "output_linear")
+            if name.endswith(".shared_mlp")
+            else _projection_names(model.get_submodule(name)),
+        )
         for name, _ in model.named_modules()
         if name.endswith((".shared_mlp", ".shared_expert", ".shared_experts"))
     ]
@@ -188,7 +234,7 @@ def _check_shared_grams(model, weights):
         if len(projections) == 2:
             gate, up = weights[f"{name}.input_linear.weight"].chunk(2)
         else:
-            gate, up = (weights[f"{name}.{projection}.weight"] for projection in projections[:2])
+            gate, up = (_source_weight(weights, name, projection) for projection in projections[:2])
         original_down = [F.silu(F.linear(x, gate.to(x))) * F.linear(x, up.to(x)) for x in rows[f"{name}.{projections[0]}"]]
         down = model.get_submodule(f"{name}.{projections[-1]}")
         stale_down += not torch.equal(_column_groups(original_down), down.g_idx)
@@ -202,7 +248,9 @@ def _check_mla_grams(model):
         assert torch.equal(model.get_submodule(name).g_idx, _column_groups(rows[name])), name
     for i, layer in enumerate(model.model.layers):
         attention = f"model.layers.{i}.self_attn"
-        query = "q_proj" if hasattr(layer.self_attn, "q_proj") else "q_a_proj"
+        query = next(
+            name for name in ("q_a_proj", "q", "q_proj") if hasattr(layer.self_attn, name)
+        )
         for query_rows, kv_rows in zip(rows[f"{attention}.{query}"], rows[f"{attention}.kv_a_proj_with_mqa"], strict=True):
             torch.testing.assert_close(query_rows, kv_rows, atol=0, rtol=0)
 
@@ -401,7 +449,7 @@ def _run_family(root, family, expected_projections):
     assert projections == {name.removesuffix(".qweight") + ".weight" for name in packed if name.endswith(".qweight")}
     if config["model_type"] == "klear":
         for name, tensor in checkpoint.items():
-            if name.endswith((".coefficient.weight", ".coefficient.bias", ".expert_bias", ".mlp.gate.weight")):
+            if name.endswith((".coefficient.weight", ".coefficient.bias", ".expert_bias", ".mlp.router.weight")):
                 torch.testing.assert_close(packed[name], tensor, atol=0, rtol=0)
     elif family == "axk2":
         assert all(torch.equal(packed[name], weights[name]) for name in shell.unpacked_fp8_projections)
@@ -423,7 +471,7 @@ def _run_family(root, family, expected_projections):
         with pytest.raises(ValueError, match="Invalid Kimi K2 rotary frequency buffer"):
             quantize_checkpoint(source, root / "invalid", group_size=_GROUP, checkpoint_format="gptq_v2")
     attention = shell.model.layers[0].self_attn
-    query = "q_a_proj" if hasattr(attention, "q_a_proj") else "q_proj"
+    query = "q_a_proj" if hasattr(attention, "q_a_proj") else ("q" if hasattr(attention, "q") else "q_proj")
     q_groups = packed[f"model.layers.0.self_attn.{query}.g_idx"]
     assert not torch.equal(q_groups, torch.arange(q_groups.numel(), dtype=torch.int32) // _GROUP)
     for device in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):

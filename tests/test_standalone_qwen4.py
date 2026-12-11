@@ -196,7 +196,7 @@ def test_legacy_35b_composite_label_selects_packed_text_layout():
     with torch.device("meta"):
         model = cls(config)
     assert model.config["architectures"] == ["Qwen4ExpForCausalLM"]
-    assert "model.layers.3.self_attn.q_proj.qweight" in model.state_dict()
+    assert "model.layers.3.self_attn.q.qweight" in model.state_dict()
     assert not hasattr(model.model, "visual")
     config["text_config"]["max_position_embeddings"] -= 1
     assert decoder_class(config) is StandaloneQwen4VLExp
@@ -284,7 +284,7 @@ def released_moe_packed(tmp_path_factory, request):
     model = Qwen4MoeForCausalLM(Qwen4MoeTextConfig(**options)).half().eval()
     with torch.no_grad():
         # Exact ties exercise the released router's backend top-k ordering.
-        model.model.layers[0].mlp.gate.weight.zero_()
+        model.model.layers[0].mlp.router.weight.zero_()
         model.model.layers[0].ple.conv1d.weight.uniform_(-0.09, 0.09)
     root = tmp_path_factory.mktemp("qwen4_moe")
     model.save_pretrained(root / "source")
@@ -295,7 +295,9 @@ def released_moe_packed(tmp_path_factory, request):
         with safe_open(file, framework="pt") as packed_file:
             keys.update(packed_file.keys())
     assert any(".mlp.experts." in key and key.endswith(".qweight") for key in keys)
-    assert "model.layers.0.mlp.shared_expert.gate_proj.qweight" in keys
+    assert any(
+        f"model.layers.0.mlp.shared_expert.{name}.qweight" in keys for name in ("gate", "gate_proj")
+    )
     assert "model.layers.0.ple.ple_embedding.ngram_embedding.weight" in keys
     return root / "packed"
 

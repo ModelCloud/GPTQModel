@@ -46,8 +46,21 @@ def _write_source(source, model):
 
 
 def _packed_dense_oracle(reference, folder, fmt):
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
     state = reference.state_dict()
     weights = unpack_weights(dict(checkpoint_tensors(folder)), fmt, 16, torch.float32)
+    # The quantized checkpoint uses the canonical vocabulary; the reference is
+    # the released Transformers model.
+    def _reference_key(key):
+        key = default_checkpoint_leaf(default_checkpoint_attention_key(key))
+        if ".vision_tower." in key:
+            key = key.replace(".mlp.up_proj.", ".mlp.fc1.").replace(".mlp.down_proj.", ".mlp.fc2.")
+            key = key.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
+        return key.replace(".mlp.router.", ".mlp.gate.")
+
+    weights = {_reference_key(key): value for key, value in weights.items()}
     for key in tuple(weights):
         if key.endswith(".message_input.kv_query") and key not in state:
             query_key = key.removesuffix(".kv_query") + ".query"

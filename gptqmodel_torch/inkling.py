@@ -148,7 +148,7 @@ class _RoutedMLP(nn.Module):
         super().__init__()
         count, shared = config["n_routed_experts"], config["n_shared_experts"]
         width, inner = config["hidden_size"], config["moe_intermediate_size"]
-        self.gate = InklingRouter(
+        self.router = InklingRouter(
             width, count, shared if config["shared_expert_sink"] else 0,
             config["experts_per_token"], config["route_scale"],
         )
@@ -158,7 +158,7 @@ class _RoutedMLP(nn.Module):
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
-        _, weights, ids, shared = self.gate(tokens)
+        _, weights, ids, shared = self.router(tokens)
         routed = apply_experts(tokens, self.experts, ids, weights)
         if self.shared_experts is not None:
             routed = routed + self.shared_experts(tokens, shared)
@@ -211,7 +211,7 @@ class StandaloneInklingText(InklingDecoder):
         config = self.config
         self.visible_vocab = config["vocabulary"].visible_tokens
         self.keep_in_fp32 = {
-            f"model.layers.{i}.mlp.gate.global_scale" for i, kind in enumerate(config["mlp_layer_types"]) if kind == "sparse"
+            f"model.layers.{i}.mlp.router.global_scale" for i, kind in enumerate(config["mlp_layer_types"]) if kind == "sparse"
         } | {"e_score_correction_bias"}
 
     @classmethod

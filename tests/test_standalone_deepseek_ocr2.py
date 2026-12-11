@@ -18,9 +18,14 @@ def _fuse_expert_banks(tensors, layers, count):
         owner = f"model.language_model.layers.{layer}.mlp.experts"
         gate_up, down = [], []
         for expert in range(count):
-            gate, up, down_weight = (
-                tensors.pop(f"{owner}.{expert}.{part}_proj.weight") for part in ("gate", "up", "down")
-            )
+            parts = {}
+            for part in ("gate", "up", "down"):
+                for candidate in (part, f"{part}_proj"):
+                    key = f"{owner}.{expert}.{candidate}.weight"
+                    if key in tensors:
+                        parts[part] = tensors.pop(key)
+                        break
+            gate, up, down_weight = parts["gate"], parts["up"], parts["down"]
             gate_up.append(torch.cat((gate, up)))
             down.append(down_weight)
         tensors[f"{owner}.gate_up_proj"] = torch.stack(gate_up)
@@ -73,10 +78,38 @@ def ocr_checkpoint(request, tmp_path_factory):
     projection_names = {name for name in tensors if name.endswith(".qweight")}
     assert len(projection_names) == 26
     assert all(name.startswith("model.language_model.layers.") for name in projection_names)
-    assert all(torch.equal(weight, tensors[name]) for name, weight in reference.state_dict().items()
-               if name.startswith("model.vision_tower.") or name.endswith(".mlp.gate.weight"))
+    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_moe_router
+    from gptqmodel_torch.deepseek_ocr2 import _checkpoint_key
+
+    def canonical(name):
+        mapped = canonicalize_attention_key(_checkpoint_key(name))
+        # The SAM grid block keeps its released ``lin1``/``lin2`` MLP names, so
+        # it skips the generic FFN leaf table.
+        if ".sam_encoder." not in mapped:
+            mapped = canonicalize_checkpoint_leaf(canonicalize_moe_router(mapped))
+        return mapped
+
+    assert all(
+        torch.equal(weight, tensors[canonical(name)])
+        for name, weight in reference.state_dict().items()
+        if name.startswith("model.vision_tower.") or name.endswith(".mlp.router.weight")
+    )
     dense_weights = _fuse_expert_banks(unpack_weights(tensors, kind, 32, torch.float32), (1,), 4)
-    reference.load_state_dict(dense_weights, strict=True)
+    port_names = {canonical(name): name for name in reference.state_dict()}
+    from gptqmodel_torch.checkpoint_keys import moe_router_checkpoint_candidates
+
+    def to_port(name):
+        if name in port_names:
+            return port_names[name]
+        for candidate in moe_router_checkpoint_candidates(name):
+            if candidate in reference.state_dict():
+                return candidate
+        return name
+
+    reference.load_state_dict(
+        {to_port(name): weight for name, weight in dense_weights.items()}, strict=True,
+    )
     return packed, reference
 
 
@@ -91,7 +124,7 @@ def test_image_groups_and_paged_generation(ocr_checkpoint, device):
     model = load_checkpoint(packed, device=device)
     oracle = reference.to(device)
     assert model.get_input_embeddings().weight is not model.lm_head.weight
-    assert model.model.language_model.layers[1].mlp.gate.weight.dtype == torch.float32
+    assert model.model.language_model.layers[1].mlp.router.weight.dtype == torch.float32
     rng = torch.Generator().manual_seed(194)
     global_pixels = torch.randn(2, 3, 128, 128, generator=rng, device="cpu").to(device)
     local_pixels = torch.randn(1, 3, 96, 96, generator=rng, device="cpu").to(device)
@@ -178,4 +211,4 @@ def test_released_checkpoint_geometry_and_legacy_architecture():
     shapes, projections = _source_shapes(model)
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert (len(shapes), len(projections)) == (2707, 2196)
-    assert digest == "64870dc8a08a5d5fd0b6c13d1e31e9bbf723419b98fdcc9d16fb149997e92a66"
+    assert digest == "2b55964e517b2239d1118aee0b1c62a798422340edab46b51b3673a3b91e4282"

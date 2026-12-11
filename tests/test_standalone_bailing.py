@@ -37,7 +37,7 @@ def packed_bailing(request, tmp_path_factory):
             for layer in model.model.layers:
                 layer.self_attn.query_layernorm.weight.uniform_(0.75, 1.25)
                 layer.self_attn.key_layernorm.weight.uniform_(0.65, 1.35)
-            model.model.layers[1].mlp.gate.expert_bias.copy_(torch.linspace(-0.03, 0.02, 4))
+            model.model.layers[1].mlp.router.expert_bias.copy_(torch.linspace(-0.03, 0.02, 4))
     root = tmp_path_factory.mktemp("bailing-moe")
     source = root / "dense"
     model.save_pretrained(source, max_shard_size="24KB", save_original_format=False)
@@ -63,9 +63,9 @@ def test_bailing_packed_cache_and_dispatch(packed_bailing, mode, device, tmp_pat
     check_packed_moe(paths[mode], tmp_path, device, 34 if legacy else 22)
     model = load_checkpoint(paths[mode], device=device)
     attention = model.model.layers[0].self_attn
-    assert attention.qkv_widths == (64, 32, 32)
+    assert attention.fused_qkv_widths == (64, 32, 32)
     assert model.rotary_width == (16 if legacy else 8)
-    gate = model.model.layers[-1].mlp.gate
+    gate = model.model.layers[-1].mlp.router
     if legacy:
         assert not hasattr(gate, "expert_bias")
     else:
@@ -129,23 +129,23 @@ def test_bailing_load_other_projection_format_then_repeat(packed_bailing, device
     [
         pytest.param(
             True, 2048, 5632, 28, 16, 4, 1408, 2, 0, 5603,
-            "514f720d68affc3f2c77b51bced7d182649a3646abd38684c00292523abae36c", id="lite",
+            "d9a0bb4641d74a76fa9f8f7c938bb8a9836421cfbfbd2a891e681895061d5963", id="lite",
         ),
         pytest.param(
             True, 5376, 12288, 88, 56, 8, 3072, 1, 0, 17603,
-            "e85eb5be9ebf8463d1e5de9deb5d86d59707896e7fca431ff458cc8f21dbd112", id="plus",
+            "eb40b4f20e7f3c8a9e7272e572256f48cc28af730c6868f86a349cf30a268521", id="plus",
         ),
         pytest.param(
             False, 2048, 5120, 20, 16, 4, 512, 1, 1, 14813,
-            "d3aa66a32549f43316f8fb852ecceada174f8a9d26033e8129d45ebffdcc5128", id="mini-2.0",
+            "e961392dd02d2f763960ca9183df4ebe4da2645746ae7236920a3c09e48505b3", id="mini-2.0",
         ),
         pytest.param(
             False, 4096, 9216, 32, 32, 4, 1024, 1, 1, 24161,
-            "00360ddb4bbbb20d82b9447c0092a75b19835f4a89de6596ff715ac68ab2e156", id="flash-2.0",
+            "8a75825cd42397613c92bd04ee6a3bd3e3669fdd7ba965251dfc907c04132f59", id="flash-2.0",
         ),
         pytest.param(
             False, 8192, 18432, 80, 64, 8, 2048, 1, 4, 59243,
-            "15c6a86595c137341b601b4c0a2cc099748e0fd460987d6d19c9389dcdb1646b", id="1t",
+            "9c9ae6239c7083a7e0b15a4bbe774f7b5a856ea2c8c5db3c80527b5cc488ef95", id="1t",
         ),
     ],
 )

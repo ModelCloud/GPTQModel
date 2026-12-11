@@ -165,7 +165,7 @@ def _verify_calibration(source, destination):
     )
     model = load_checkpoint(destination)
     for layer in model.model.layers:
-        assert layer.mlp.gate.weight.dtype == torch.float32
+        assert layer.mlp.router.weight.dtype == torch.float32
     gdn = ("model.layers.0.linear_attn.in_proj_qkv", "model.layers.0.linear_attn.in_proj_z", "model.layers.0.linear_attn.out_proj")
     grams = _capture_inputs(model, gdn)
     for key in gdn:

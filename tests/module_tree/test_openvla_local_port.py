@@ -74,7 +74,7 @@ def test_openvla_real_weight_owners_and_module_plans(llm, kv_heads, bias, device
         for path in block
     }
     expected = {"self_attn." + name for name in ("q", "k", "v")}
-    expected |= {"self_attn.out", "mlp.fc1", "mlp.fc2"} if phi else {
+    expected |= {"self_attn.out", "mlp.up", "mlp.down"} if phi else {
         "self_attn.out", "mlp.gate", "mlp.up", "mlp.down",
     }
     assert declared == expected

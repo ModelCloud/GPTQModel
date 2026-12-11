@@ -82,14 +82,14 @@ class _MoE(nn.Module):
     def __init__(self, cfg, index, packed):
         super().__init__()
         self.is_hash = cfg.mlp_layer_types[index] == "hash_moe"
-        self.gate = (ops.DeepseekV4HashRouter if self.is_hash else ops.DeepseekV4TopKRouter)(cfg)
+        self.router = (ops.DeepseekV4HashRouter if self.is_hash else ops.DeepseekV4TopKRouter)(cfg)
         self.shared_experts = _Expert(cfg, cfg.moe_intermediate_size * cfg.n_shared_experts, packed)
         self.experts = nn.ModuleList(
             _Expert(cfg, cfg.moe_intermediate_size, packed) for _ in range(cfg.n_routed_experts)
         )
 
     def forward(self, hidden, input_ids):
-        _, weights, ids = self.gate(hidden, input_ids if self.is_hash else None)
+        _, weights, ids = self.router(hidden, input_ids if self.is_hash else None)
         routed = apply_experts(hidden.flatten(0, 1), self.experts, ids, weights)
         return self.shared_experts(hidden) + routed.reshape_as(hidden)
 
@@ -209,6 +209,9 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
                 (".w3.", ".up."),
             ):
                 name = name.replace(src, dst)
+            # The released MoE router keeps the ``ffn.gate`` spelling; the
+            # canonical runtime registers it under ``mlp.router``.
+            name = name.replace(".mlp.gate.", ".mlp.router.")
             if name in refs:
                 raise ValueError(f"Conflicting DeepSeek V4 checkpoint aliases for {name}")
             refs[name] = ref

@@ -59,6 +59,6 @@ class StandaloneAXK1(StandaloneDeepseekV3):
                     if canonical in refs:
                         raise ValueError(f"Conflicting AXK1 norm aliases for {canonical}")
                     refs[canonical] = norm
-                bias = prefix + "mlp.gate.e_score_correction_bias"
+                bias = prefix + "mlp.router.e_score_correction_bias"
                 refs.setdefault(bias, _ZeroRouterOffset(bias, (self.config["n_routed_experts"],)))
         return super().normalize_checkpoint_index(CheckpointIndexView(refs))

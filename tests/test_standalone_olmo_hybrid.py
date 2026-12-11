@@ -120,6 +120,6 @@ def test_olmo_hybrid_released_inventory():
         model = StandaloneOlmoHybrid(config)
     shapes, projections = _source_shapes(model)
     inventory = hashlib.sha256(json.dumps(sorted(shapes.items()), separators=(",", ":")).encode()).hexdigest()
-    assert inventory == "3f0610468254178b49bdb179d6aba503e89048df4b8f35339ca8d370ac82bd4e"
+    assert inventory == "d3be15ee1883afa40075e376f0ad8a42ce46dffccf643ed6a2588191a0811596"
     assert len(shapes) == 475 and len(projections) == 248
     assert calibration_plan("olmo_hybrid").projection_keys(model) == projections

@@ -66,9 +66,9 @@ def source(request, tmp_path_factory):
     # distinguish gate/up and expert order errors from symmetric toy values.
     with torch.no_grad():
         decoder = model.model.language_model if request.param == "media" else model.model
-        decoder.layers[1].mlp.gate.e_score_correction_bias.copy_(torch.tensor([0.03, 0.02, -0.01, -0.04]))
-        decoder.layers[1].mlp.gate.global_scale.fill_(0.376)
-        decoder.layers[1].mlp.shared_experts.down_proj.mul_(1.5)
+        decoder.layers[1].mlp.router.e_score_correction_bias.copy_(torch.tensor([0.03, 0.02, -0.01, -0.04]))
+        decoder.layers[1].mlp.router.global_scale.fill_(0.376)
+        decoder.layers[1].mlp.shared_experts.down.mul_(1.5)
     state = dict(model.state_dict())
     if request.param == "media":
         # The official predictor stores padded head rows but exposes only the
@@ -105,15 +105,20 @@ def dense_checkpoint(target, fmt, group, options):
     weights = unpack_weights(dict(checkpoint_tensors(target)), fmt, group, torch.float32)
     for layer in range(text["num_hidden_layers"]):
         base = f"{layers}.{layer}.mlp.experts."
-        if base + "0.gate_proj.weight" not in weights:
+        if base + "0.gate.weight" not in weights:
             continue
         experts = range(text["n_routed_experts"])
-        gate_up = [torch.cat(tuple(weights.pop(f"{base}{i}.{name}_proj.weight") for name in ("gate", "up"))) for i in experts]
-        down = [weights.pop(f"{base}{i}.down_proj.weight") for i in experts]
+        gate_up = [torch.cat(tuple(weights.pop(f"{base}{i}.{name}.weight") for name in ("gate", "up"))) for i in experts]
+        down = [weights.pop(f"{base}{i}.down.weight") for i in experts]
         weights[base + "gate_up_proj"] = torch.stack(gate_up)
         weights[base + "down_proj"] = torch.stack(down)
     if is_media:
-        weight = weights.pop("model.audio_tower.embed_tokens.weight")
+        key = (
+            "model.audio_tower.token_embedding.weight"
+            if "model.audio_tower.token_embedding.weight" in weights
+            else "model.audio_tower.embed_tokens.weight"
+        )
+        weight = weights.pop(key)
         weights["model.audio_tower.embed_audio_tokens.embed_audio_tokens.weight"] = weight
     limit = text.get("unpadded_vocab_size") or text["vocab_size"]
     weights["lm_head.weight"] = weights["lm_head.weight"][:limit].contiguous()

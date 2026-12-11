@@ -17,6 +17,8 @@ _LAYOUT = {"agnes_delta_attention": "linear_attention", "agnes_global_attention"
 
 
 class _AgnesDelta(GatedDeltaNet):
+    out_name = "out"
+
     @staticmethod
     def _prepare_delta_inputs(q, k):
         # The released reference rounds normalized Q/K in activation precision

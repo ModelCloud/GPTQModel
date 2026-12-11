@@ -43,7 +43,7 @@ def _source_states(config, fused):
                 for suffix in ("", "_scale_inv"):
                     experts = []
                     for expert in range(text["num_experts"]):
-                        values = [fp8.pop(f"{prefix}{expert}.{part}_proj.weight{suffix}") for part in parts]
+                        values = [fp8.pop(f"{prefix}{expert}.{part}.weight{suffix}") for part in parts]
                         experts.append(torch.cat(values if suffix else [value.view(torch.uint8) for value in values]))
                     bank = torch.stack(experts)
                     fp8[prefix + physical + suffix] = bank if suffix else bank.view(torch.float8_e4m3fn)

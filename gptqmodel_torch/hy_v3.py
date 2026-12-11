@@ -23,6 +23,7 @@ class _HYV3Layer(_GroupedQueryExpertLayer):
 def _checkpoint_name(name):
     return (
         name.replace(".mlp.router.gate.", ".mlp.gate.")
+        .replace(".mlp.shared_mlp.router.gate.", ".mlp.shared_experts.gate.")
         .replace(".mlp.shared_mlp.", ".mlp.shared_experts.")
         .replace(".mlp.expert_bias", ".mlp.e_score_correction_bias")
     )

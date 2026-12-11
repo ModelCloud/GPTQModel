@@ -121,7 +121,7 @@ class _RoutedMLP(nn.Module):
     shared_expert_class = None
     wide_expert_sum = False
     inactive_router_score = 0
-    router_bias_path = "gate.e_score_correction_bias"
+    router_bias_path = "router.e_score_correction_bias"
     stable_routing = False
     softmax_routing = False
 
@@ -133,7 +133,7 @@ class _RoutedMLP(nn.Module):
         self.v2 = self.softmax_routing or (
             config["model_type"] == "deepseek_v2" and config.get("topk_method") != "noaux_tc"
         )
-        self.gate = nn.Linear(config["hidden_size"], count, bias=False)
+        self.router = nn.Linear(config["hidden_size"], count, bias=False)
         if not self.v2:
             module, _, name = self.router_bias_path.rpartition(".")
             self.get_submodule(module).register_buffer(name, torch.zeros(count))
@@ -159,7 +159,7 @@ class _RoutedMLP(nn.Module):
         )
 
     def router_logits(self, tokens):
-        return F.linear(tokens.float(), self.gate.weight.float())
+        return F.linear(tokens.float(), self.router.weight.float())
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
@@ -173,7 +173,7 @@ class _RoutedMLP(nn.Module):
 
 def _fp32_router_keys(model, *, layers="model.layers"):
     return {"e_score_correction_bias"} | {
-        f"{layers}.{i}.mlp.gate.weight" for i, layer in enumerate(model.get_submodule(layers))
+        f"{layers}.{i}.mlp.router.weight" for i, layer in enumerate(model.get_submodule(layers))
         if isinstance(layer.mlp, _RoutedMLP)
     }
 

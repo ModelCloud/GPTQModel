@@ -134,11 +134,11 @@ def normalize_expert_index(
             raise ValueError(f"Conflicting {family} checkpoint aliases for {name}")
         refs[name] = ref
 
-    up_name = "gate_up_proj" if gated else "up"
+    up_name = "gate_up_proj" if gated else "up_proj"
     bank_path = f"{module}.experts" if module else "experts"
     bank_pattern = pcre.compile(
         rf"(?P<prefix>{pcre.escape(layers)}\.(?P<layer>\d+)\.{pcre.escape(bank_path)})"
-        rf"\.(?P<projection>{up_name}|down_proj|down)"
+        rf"\.(?P<projection>{up_name}|down_proj|up|down)"
     )
     for source, ref in index.refs.items():
         name = source
@@ -148,7 +148,7 @@ def normalize_expert_index(
                 name = name.replace(".mlp.gate.", ".mlp.router.")
             name = pcre.sub(
                 r"(\.mlp\.experts\.\d+)\.w([123])\.",
-                lambda match: match[1] + "." + {"1": "gate", "2": "down", "3": "up"}[match[2]] + ".",
+                lambda match: match[1] + "." + {"1": "gate_proj", "2": "down_proj", "3": "up_proj"}[match[2]] + ".",
                 name,
             )
         bank = bank_pattern.fullmatch(name)
@@ -156,9 +156,11 @@ def normalize_expert_index(
             insert(name, ref)
             continue
         projection = bank["projection"]
-        if projection == "down_proj":
+        if projection in ("down_proj", "down"):
             projection = "down"
-        parts = ("gate", "up") if projection == "gate_up_proj" else (projection,)
+        elif projection in ("up_proj", "up"):
+            projection = "up"
+        parts = ("gate_proj", "up_proj") if projection == "gate_up_proj" else (projection + "_proj",)
         layer = int(bank["layer"])
         layer_inner = inner if inner_by_layer is None else inner_by_layer.get(layer, inner)
         layer_count = count if count_by_layer is None else count_by_layer.get(layer, count)

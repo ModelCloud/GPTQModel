@@ -24,7 +24,7 @@ class _SparseMLP(SparseExpertMLP):
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
-        logits = self.gate(tokens)
+        logits = self.router(tokens)
         if self.selection == "softmax":
             scores, ids = logits.topk(self.top_k, dim=-1)
             weights = scores.softmax(-1, dtype=torch.float32)

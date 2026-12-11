@@ -50,7 +50,7 @@ class _BailingMoE(nn.Module):
     def __init__(self, config, group, *, routed_limit=None, shared_limit=None):
         super().__init__()
         count, width = config["experts"], config["hidden_size"]
-        self.gate = nn.Linear(width, count, bias=False)
+        self.router = nn.Linear(width, count, bias=False)
         self.legacy = config["legacy_gqa"]
         self.top_k = config["experts_per_token"]
         self.normalize = self.top_k > 1 and (not self.legacy or config["norm_topk_prob"])
@@ -58,7 +58,7 @@ class _BailingMoE(nn.Module):
         self.groups_kept = config["topk_group"]
         self.scale = config["routed_scaling_factor"]
         if not self.legacy:
-            self.gate.register_buffer("expert_bias", torch.zeros(count, dtype=torch.float32))
+            self.router.register_buffer("expert_bias", torch.zeros(count, dtype=torch.float32))
         expert = dict(config, intermediate_size=config["moe_intermediate_size"])
         self.experts = nn.ModuleList(_MLP(expert, group, post_activation_limit=routed_limit) for _ in range(count))
         shared_width = config["moe_shared_expert_intermediate_size"]
@@ -69,9 +69,9 @@ class _BailingMoE(nn.Module):
 
     def route(self, tokens):
         if self.legacy:
-            return softmax_expert_topk(self.gate(tokens).float(), self.top_k, self.normalize, stable=True)
+            return softmax_expert_topk(self.router(tokens).float(), self.top_k, self.normalize, stable=True)
         return deepseek_v3_topk(
-            F.linear(tokens.float(), self.gate.weight.float()), self.gate.expert_bias, self.groups,
+            F.linear(tokens.float(), self.router.weight.float()), self.router.expert_bias, self.groups,
             self.groups_kept, self.top_k, self.normalize, self.scale, stable=True, inactive_score=-torch.inf,
         )
 

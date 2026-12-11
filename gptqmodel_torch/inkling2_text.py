@@ -125,7 +125,7 @@ class _Experts(nn.ModuleList):
         width, inner = config["hidden_size"], config["moe_intermediate_size"]
         super().__init__(
             nn.ModuleDict({
-                name + "_proj": packed_linear(config, inputs, outputs, group, False)
+                name: packed_linear(config, inputs, outputs, group, False)
                 for name, inputs, outputs in (("gate", width, inner), ("up", width, inner), ("down", inner, width))
             })
             for _ in range(config["n_routed_experts"])
