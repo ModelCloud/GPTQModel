@@ -69,8 +69,10 @@ def test_zaya_mixed_cache_and_router_parity(checkpoint, device, tmp_path):
 @pytest.mark.parametrize(
     "width, heads, experts, depth, expected_count, digest",
     [
-        (2048, 8, 16, 40, 2120, "ba2da18450de2ae6c2b9ea36580a8a445cf1d0132f28d0cccecb61223870d739"),
-        (4096, 16, 24, 60, 4620, "a8cb1f523d87153f1de08ae51cdd23aae8911a5a1da5bfd9a8cd83c8265944f0"),
+        # Canonical runtime layout (`fused_qkv.q`, `mlp.experts.N.down`, ...)
+        # after the #7759 vocabulary sweep.
+        (2048, 8, 16, 40, 2120, "908d40b5fc1caf917990800c035394fc103110d1061aae50e905ab286ec0b3ed"),
+        (4096, 16, 24, 60, 4620, "117a518b3131e1efef4109d3852c7bfc446c06f8cb7e4bcadd57095f69e88f59"),
     ],
 )
 def test_zaya_released_projection_inventory(width, heads, experts, depth, expected_count, digest):
