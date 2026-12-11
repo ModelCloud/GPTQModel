@@ -513,7 +513,11 @@ def _unfuse_experts_weights_inplace(
             is_transposed = dim1 < dim2
 
     dtype = first_param.dtype
-    target_device = first_param.device if first_param.device.type != "meta" else "cpu"
+    # The first projection may be a meta shell while a sibling projection is
+    # already materialized (#7839). Fall back to a real ``torch.device`` so the
+    # materialized projection can compare ``target_device.type`` instead of
+    # tripping over a bare ``"cpu"`` string.
+    target_device = first_param.device if first_param.device.type != "meta" else torch.device("cpu")
 
     # Phase 1: Split fused projections (e.g., gate_up_proj -> gate + up) into separate 3D tensors
     extra_projections = {}
