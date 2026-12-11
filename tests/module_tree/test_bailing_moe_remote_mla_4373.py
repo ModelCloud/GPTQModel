@@ -19,6 +19,7 @@ from torch import nn
 
 from gptqmodel.models.definitions.bailing_moe import BailingMoeQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
 QC = SimpleNamespace(dynamic=None)
@@ -91,6 +92,19 @@ def _plan() -> ModulePlan:
     return ModulePlan.from_tree(BailingMoeQModel.module_tree)
 
 
+def _runtime_owner(plan: ModulePlan, owner: str) -> str:
+    """Resolve a published remote-code owner through the loader's rename table.
+
+    The remote checkpoint still publishes ``attention.dense``/``query_key_value``;
+    the runtime registers the canonical ``attention.out``/``qkv``. A leaf the
+    rename table cannot map (the attention gate and the remote norms) keeps its
+    published spelling.
+    """
+
+    canonical = canonicalize_checkpoint_key(owner)
+    return canonical if plan.find(canonical) is not None else owner
+
+
 def test_remote_mla_state_dict_owners_resolve_to_quantizable_specs():
     shell = _shell(_Layer(_RemoteMLAttention()), _Layer(_RemoteLinearAttention()))
     plan = _plan()
@@ -100,8 +114,8 @@ def test_remote_mla_state_dict_owners_resolve_to_quantizable_specs():
         "attention.q_b_proj",
         "attention.kv_a_proj_with_mqa",
         "attention.kv_b_proj",
-        "attention.dense",
-        "attention.query_key_value",
+        "attention.out",
+        "attention.qkv",
         "attention.g_proj",
     }
     resolved = set()
@@ -110,14 +124,15 @@ def test_remote_mla_state_dict_owners_resolve_to_quantizable_specs():
         for owner in _weight_owners(layer):
             if not owner.startswith("attention."):
                 continue
-            spec = plan.find(owner)
+            runtime = _runtime_owner(plan, owner)
+            spec = plan.find(runtime)
             assert spec is not None, f"{owner} is not declared"
             if isinstance(layer.get_submodule(owner), nn.Linear):
                 assert spec.quantize, (owner, spec.flags)
-                resolved.add(owner)
+                resolved.add(runtime)
             else:
                 assert not spec.quantize, (owner, spec.flags)
-                non_quantized.add(owner)
+                non_quantized.add(runtime)
 
     assert expected_remote <= resolved
     assert {
@@ -146,7 +161,7 @@ def test_remote_mla_projection_stages_follow_the_checkpoint_forward():
     # linear-attention qkv/gate branch.
     first = block_with("attention.q_a_proj")
     assert {
-        "attention.query_key_value",
+        "attention.qkv",
         "attention.q_a_proj",
         "attention.kv_a_proj_with_mqa",
         "attention.g_proj",
@@ -157,7 +172,7 @@ def test_remote_mla_projection_stages_follow_the_checkpoint_forward():
     assert second == {"attention.q_b_proj", "attention.kv_b_proj"}
 
     # dense consumes the attention output after the low-rank pair.
-    assert block_with("attention.dense") == {"attention.dense"}
+    assert block_with("attention.out") == {"attention.out"}
 
 
 def test_native_bailing_attention_branch_still_resolves():
@@ -165,15 +180,15 @@ def test_native_bailing_attention_branch_still_resolves():
     plan = _plan()
 
     resolved = {
-        owner
+        _runtime_owner(plan, owner)
         for owner in _weight_owners(shell.model.layers[0])
         if owner.startswith("self_attn.")
     }
     assert {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
         "self_attn.g_proj",
     } <= resolved
 
@@ -190,5 +205,5 @@ def test_native_bailing_attention_branch_still_resolves():
         )
         for name in block
     }
-    assert "attention.query_key_value" in blocks
-    assert "attention.dense" in blocks
+    assert "attention.qkv" in blocks
+    assert "attention.out" in blocks

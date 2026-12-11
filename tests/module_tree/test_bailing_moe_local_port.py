@@ -21,15 +21,15 @@ def test_mtp_envelope_and_mla_variants_have_explicit_ordered_subsets():
         ["input_layernorm:!"], ["enorm:!"], ["hnorm:!"], ["eh_proj"], ["final_layernorm:!"],
     ]
     assert blocks[8] == [
-        "attention.q_proj", "attention.query_key_value", "attention.q_a_proj", "attention.kv_a_proj_with_mqa",
+        "attention.q", "attention.qkv", "attention.q_a_proj", "attention.kv_a_proj_with_mqa",
         "attention.g_proj", "attention.query_layernorm:!", "attention.key_layernorm:!", "attention.g_norm:!",
         "attention.q_a_layernorm:!", "attention.kv_a_layernorm:!",
     ]
-    assert blocks[9:11] == [["attention.q_b_proj", "attention.kv_b_proj"], ["attention.dense"]]
+    assert blocks[9:11] == [["attention.q_b_proj", "attention.kv_b_proj"], ["attention.out"]]
     groups = BailingMoeQModel.simple_layer_modules(tiny_config("hybrid"), SimpleNamespace(dynamic=None))
     assert groups[0] == ["eh_proj"]
     assert "self_attn.kv_a_proj_with_mqa" in groups[1]
-    assert groups[2:4] == [["self_attn.kv_b_proj"], ["self_attn.o_proj"]]
+    assert groups[2:4] == [["self_attn.kv_b_proj"], ["self_attn.out"]]
 
 
 @pytest.mark.parametrize("layout", ["dense", "mla", "mla_dense_q", "hybrid", "legacy_gqa", "mla_alias"])
@@ -52,10 +52,10 @@ def test_real_checkpoint_owners_and_moe_consumers(layout):
                 assert "!" in spec.flags or spec.capture_only
     assert plan.find("attention.query_key_value_typo") is None
     assert plan.find("attention.q_a_proj.undeclared_child") is None
-    assert plan.roles("mlp.experts.0.gate_proj") == ("gate",)
-    assert plan.roles("mlp.shared_experts.down_proj") == ("down",)
-    assert plan.same_moe_family("mlp.experts.0.up_proj", "mlp.experts.0.down_proj")
-    assert not plan.same_moe_family("mlp.experts.0.up_proj", "mlp.experts.1.down_proj")
+    assert plan.roles("mlp.experts.0.gate") == ("gate",)
+    assert plan.roles("mlp.shared_experts.down") == ("down",)
+    assert plan.same_moe_family("mlp.experts.0.up", "mlp.experts.0.down")
+    assert not plan.same_moe_family("mlp.experts.0.up", "mlp.experts.1.down")
     hooks = copy.copy(definition.moe_lifecycle_hooks)
     hooks.module_plan = plan
     for layer in model.model.layers[1:]:
@@ -84,7 +84,7 @@ def test_awq_empty_policy_runs_real_plain_quantization_and_packing(layout, monke
     processor._awq_feature_kwargs = {}
     monkeypatch.setattr(processor, "_layer_input_features", lambda state: {})
     plan = ModulePlan.from_tree(BailingMoeQModel.module_tree)
-    protected = {k: v.clone() for k, v in model.state_dict().items() if "norm" in k or ".gate." in k}
+    protected = {k: v.clone() for k, v in model.state_dict().items() if "norm" in k or ".router." in k}
     for idx, layer in enumerate(model.model.layers):
         assert definition.awq_get_modules_for_scaling(layer, {}, {}) == []
         state = processor._get_layer_state(idx)
@@ -111,12 +111,12 @@ def test_awq_empty_policy_runs_real_plain_quantization_and_packing(layout, monke
 
 def _pinned_keys(config):
     """Index-owned templates, transcribed from the three pinned safetensors indexes."""
-    keys = {"model.word_embeddings.weight", "model.norm.weight", "lm_head.weight"}
+    keys = {"model.token_embedding.weight", "model.norm.weight", "lm_head.weight"}
     for idx in range(config.num_hidden_layers + config.num_nextn_predict_layers):
-        names = {"input_layernorm.weight", "post_attention_layernorm.weight", "attention.dense.weight"}
+        names = {"input_layernorm.weight", "post_attention_layernorm.weight", "attention.out.weight"}
         linear = config.model_type == "bailing_hybrid" and idx < 32 and (idx + 1) % 8 != 0
         if config.model_type == "bailing_moe" or linear:
-            names.add("attention.query_key_value.weight")
+            names.add("attention.qkv.weight")
             if config.use_qk_norm:
                 names |= {f"attention.{p}.weight" for p in ("query_layernorm", "key_layernorm")}
             if linear:
@@ -124,13 +124,13 @@ def _pinned_keys(config):
         else:
             names |= {f"attention.{p}.weight" for p in ("q_a_proj", "q_a_layernorm", "q_b_proj", "kv_a_proj_with_mqa", "kv_a_layernorm", "kv_b_proj")}
         if idx < config.first_k_dense_replace:
-            names |= {f"mlp.{p}_proj.weight" for p in ("gate", "up", "down")}
+            names |= {f"mlp.{p}.weight" for p in ("gate", "up", "down")}
         else:
-            names.add("mlp.gate.weight")
+            names.add("mlp.router.weight")
             if not config.legacy_gqa:
-                names.add("mlp.gate.expert_bias")
-            names |= {f"mlp.shared_experts.{p}_proj.weight" for p in ("gate", "up", "down")}
-            names |= {f"mlp.experts.{expert}.{p}_proj.weight" for expert in range(config.num_experts) for p in ("gate", "up", "down")}
+                names.add("mlp.router.expert_bias")
+            names |= {f"mlp.shared_experts.{p}.weight" for p in ("gate", "up", "down")}
+            names |= {f"mlp.experts.{expert}.{p}.weight" for expert in range(config.num_experts) for p in ("gate", "up", "down")}
         if idx == 32:
             names |= {f"{p}.weight" for p in ("eh_proj", "enorm", "hnorm", "final_layernorm")}
         keys |= {f"model.layers.{idx}.{name}" for name in names}

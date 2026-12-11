@@ -15,10 +15,10 @@ from tests.test_raon1_mini_local_port import _model
 
 IDS = torch.tensor([[1, 7, 4, 11, 3, 9, 5, 2]])
 
-RDA_INPUTS = [f"self_attn.{name}" for name in ("q_proj", "k_proj", "v_proj", "g_proj", "b_proj", "rda_w_proj", "f_a_proj")]
+RDA_INPUTS = [f"self_attn.{name}" for name in ("q", "k", "v", "g_proj", "b_proj", "rda_w_proj", "f_a_proj")]
 MLA_INPUTS = ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj"]
-MOE_GATE_UP = [f"moe.experts.{e}.{leaf}" for e in range(3) for leaf in ("gate_proj", "up_proj")]
-MOE_GATE_UP += ["moe.shared_experts.gate_proj", "moe.shared_experts.up_proj"]
+MOE_GATE_UP = [f"moe.experts.{e}.{leaf}" for e in range(3) for leaf in ("gate", "up")]
+MOE_GATE_UP += ["moe.shared_experts.gate", "moe.shared_experts.up"]
 
 
 def _tiny(layout, **kwargs):
@@ -49,7 +49,7 @@ def test_raon_awq_folds_preserve_rda_mla_dense_and_moe_output(layout, settings, 
         if layer.is_moe:
             ffn = ("post_attention_layernorm", MOE_GATE_UP, ["moe.gate"])
         else:
-            ffn = ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"], [])
+            ffn = ("post_attention_layernorm", ["mlp.gate", "mlp.up"], [])
         assert checked == [("input_layernorm", attention, []), ffn]
 
 
@@ -57,8 +57,8 @@ def test_raon_awq_folds_preserve_rda_mla_dense_and_moe_output(layout, settings, 
     "layer_index,target,dropped",
     [
         # SiTU-GLU bounds the value branch with tanh: not positively homogeneous.
-        (0, "up_proj", r"mlp\.up_proj -> \['mlp\.down_proj'\]"),
-        (1, "up_proj", r"moe\.experts\.\d\.up_proj -> \['moe\.experts\.\d\.down_proj'\]"),
+        (0, "up", r"mlp\.up -> \['mlp\.down'\]"),
+        (1, "up", r"moe\.experts\.\d\.up -> \['moe\.experts\.\d\.down'\]"),
     ],
 )
 def test_raon_dropped_generic_folds_are_not_neutral(layer_index, target, dropped):
@@ -71,7 +71,7 @@ def test_raon_dropped_generic_folds_are_not_neutral(layer_index, target, dropped
         # The role-derived default folds, before Raon's declaration filter.
         declarations = BaseQModel.awq_fold_declarations(wrapper, module)
         nodes = wrapper._awq_nodes_from_declarations(module, input_feat, module_kwargs, declarations)
-        up_projs = [m for name, m in module.named_modules() if name.endswith("up_proj")]
+        up_projs = [m for name, m in module.named_modules() if name == "up" or name.endswith(".up")]
         return [node for node in nodes if any(node["prev_op"] is m for m in up_projs)]
 
     with pytest.raises(AssertionError, match=dropped):
@@ -94,4 +94,4 @@ def test_raon_generic_planner_gives_o_proj_no_source():
             _wrapper(Raon1MiniQModel, model, tree), layer, _quantized_features(layer, features, tree), {}
         )
         assert nodes
-        assert not any(m is layer.self_attn.o_proj for node in nodes for m in node["layers"])
+        assert not any(m is layer.self_attn.out for node in nodes for m in node["layers"])

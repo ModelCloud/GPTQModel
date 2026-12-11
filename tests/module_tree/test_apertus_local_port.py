@@ -12,16 +12,17 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.apertus import ApertusQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.test_apertus_local_port import KINDS, tiny_model
 
 
-LINEARS = {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-           "mlp.up_proj", "mlp.down_proj"}
+LINEARS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+           "mlp.up", "mlp.down"}
 DENSE = {"attention_layernorm", "feedforward_layernorm", "self_attn.q_norm", "self_attn.k_norm", "mlp.act_fn"}
 BLOCKS = [
     ["attention_layernorm:!"],
-    ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.q_norm:!", "self_attn.k_norm:!"],
-    ["self_attn.o_proj"], ["feedforward_layernorm:!"], ["mlp.up_proj", "mlp.act_fn:!"], ["mlp.down_proj"],
+    ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
+    ["self_attn.out"], ["feedforward_layernorm:!"], ["mlp.up", "mlp.act_fn:!"], ["mlp.down"],
 ]
 
 
@@ -32,7 +33,7 @@ def test_native_apertus_checkpoint_owners_are_declared():
     plan = ModulePlan.from_tree(ApertusQModel.module_tree)
     for key in model.model.layers[0].state_dict():
         owner = key.rsplit(".", 1)[0]
-        assert plan.find(owner) is not None, key
+        assert plan.find(canonicalize_checkpoint_key(owner)) is not None, key
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -56,7 +57,7 @@ def test_exact_real_meta_checkpoint_ownership_and_consumer_plan(kind, hidden_act
     for layer in model.get_submodule(prefix):
         expected_keys = {f"{name}.weight" for name in LINEARS | (DENSE - {"mlp.act_fn"})}
         if attention_bias:
-            expected_keys |= {f"self_attn.{p}_proj.bias" for p in ("q", "k", "v", "o")}
+            expected_keys |= {f"self_attn.{p}.bias" for p in ("q", "k", "v", "out")}
         if hidden_act == "xielu":
             expected_keys |= {f"mlp.act_fn.{k}" for k in ("alpha_p", "alpha_n", "beta", "eps")}
         assert set(layer.state_dict()) == expected_keys
@@ -67,18 +68,19 @@ def test_exact_real_meta_checkpoint_ownership_and_consumer_plan(kind, hidden_act
             assert spec.quantize == (owner in LINEARS)
             if owner not in LINEARS:
                 assert "!" in spec.flags or "?" in spec.flags
-        assert layer.self_attn.q_proj.weight.shape == (16, 16)
-        assert layer.self_attn.k_proj.weight.shape == (8, 16)
-        assert layer.self_attn.v_proj.weight.shape == (8, 16)
+        assert layer.self_attn.q.weight.shape == (16, 16)
+        assert layer.self_attn.k.weight.shape == (8, 16)
+        assert layer.self_attn.v.weight.shape == (8, 16)
         for name in LINEARS:
             assert isinstance(layer.get_submodule(name), torch.nn.Linear)
-        for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"):
+        for name in ("self_attn.q", "self_attn.k", "self_attn.v"):
             assert "in=x" in plan.find(name).flags
-        assert "nosrc" in plan.find("mlp.up_proj").flags
-        for bad in ("self_attn.q_norm_extra", "self_attn.q_proj.fake", "mlp.gate_proj"):
+        assert "nosrc" in plan.find("mlp.up").flags
+        for bad in ("self_attn.q_norm_extra", "self_attn.q.fake", "mlp.gate"):
             assert plan.find(bad) is None
     assert model.lm_head.weight.shape[0] == (48 if kind.endswith("_pruned") else 96)
-    assert model.get_input_embeddings().weight.shape == (96, 16)
+    text_model = getattr(model.model, "language_model", model.model)
+    assert text_model.token_embedding.weight.shape == (96, 16)
     if kind.removesuffix("_pruned") == "apertus1p5":
         assert {key.split(".")[1] for key in before if key.startswith("model.")} == {
             "language_model", "vision_tokenizer", "audio_tokenizer",
@@ -108,8 +110,8 @@ def test_awq_scale_folds_preserve_every_decoder_layer_output(kind, hidden_act, a
     # Q/K head norms act after the projections, so they do not see the input
     # scale; xIELU keeps `up_proj` from being a source for `down_proj`.
     expected = [
-        ("attention_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], []),
-        ("feedforward_layernorm", ["mlp.up_proj"], []),
+        ("attention_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], []),
+        ("feedforward_layernorm", ["mlp.up"], []),
     ]
     for layer in model.get_submodule(prefix):
         assert assert_awq_folds_neutral(definition, model, layer, forward) == expected

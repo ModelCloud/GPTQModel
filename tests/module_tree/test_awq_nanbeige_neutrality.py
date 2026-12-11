@@ -20,10 +20,10 @@ from gptqmodel.models.ports.nanbeige.modeling_nanbeige import (
 
 IDS = torch.tensor([[1, 7, 4, 11, 3, 9], [1, 8, 5, 6, 10, 12]])
 
-QKV = ("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"])
-VO = ("self_attn.v_proj", ["self_attn.o_proj"])
-GATE_UP = ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"])
-UP_DOWN = ("mlp.up_proj", ["mlp.down_proj"])
+QKV = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])
+VO = ("self_attn.v", ["self_attn.out"])
+GATE_UP = ("post_attention_layernorm", ["mlp.gate", "mlp.up"])
+UP_DOWN = ("mlp.up", ["mlp.down"])
 
 
 def _model(**kwargs):
@@ -95,7 +95,7 @@ def test_nanbeige_depth_attention_value_fold_is_not_neutral():
     def forward():
         return model(IDS, use_cache=False).logits
 
-    with pytest.raises(AssertionError, match=r"self_attn\.v_proj -> \['self_attn\.o_proj'\]"):
+    with pytest.raises(AssertionError, match=r"self_attn\.v -> \['self_attn\.out'\]"):
         assert_awq_folds_neutral(
             NanbeigeQModel,
             model,

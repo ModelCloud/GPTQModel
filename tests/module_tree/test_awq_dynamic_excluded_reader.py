@@ -13,8 +13,8 @@ captured input entirely, losing the fact that it reads a source:
 * With ``self_attention`` (or only ``query_key_value``) excluded, the MLP's
   ``:in=`` source was never recorded, so ``dense_h_to_4h`` was folded into
   ``self_attention.dense``, an output on the other branch.
-* Qwen3-Next's AWQ tree quantizes the router ``mlp.gate``; excluding it left
-  the norm folded into the experts and the router uncompensated.
+* Qwen3-Next's AWQ tree quantizes the expert gate/up projections; excluding one
+  left the norm folded into its siblings and the excluded reader uncompensated.
 
 An uncaptured block is now planned from its modules and merged into the group
 of the source it reads, so the processor sees the missing member and does not
@@ -171,8 +171,8 @@ CASES = [
     # Tree-order planner (awq_groups_from_tree_order = True).
     pytest.param("falcon", FALCON, 0, [r"mlp\..*"], id="falcon-mlp"),
     pytest.param("falcon", FALCON, 0, [r"self_attention\..*"], id="falcon-attention"),
-    pytest.param("falcon", FALCON, 0, [r"self_attention\.query_key_value"], id="falcon-qkv"),
-    pytest.param("qwen3_next", QWEN3_NEXT, 0, [r"mlp\.gate"], id="qwen3_next-router"),
+    pytest.param("falcon", FALCON, 0, [r"self_attention\.qkv"], id="falcon-qkv"),
+    pytest.param("qwen3_next", QWEN3_NEXT, 0, [r"mlp\.experts\.0\.gate"], id="qwen3_next-expert"),
     # Fold-declaration planner: already keeps the excluded reader in the group.
     pytest.param("cohere", COHERE, 0, [r"mlp\..*"], id="cohere-mlp"),
     pytest.param("qwen3_5_text", QWEN3_5_TEXT, 0, [r"linear_attn\.in_proj_z"], id="qwen3_5_text-in_proj_z"),
@@ -187,13 +187,13 @@ def test_excluded_reader_never_leaves_a_fold_uncompensated(model_type, config, l
 
 def test_falcon_excluded_mlp_keeps_the_norm_unfolded():
     groups, dropped, _ = fold_excluded_layer("falcon", FALCON, 0, [r"mlp\..*"])
-    assert dropped == ["mlp.dense_h_to_4h", "mlp.dense_4h_to_h"]
+    assert dropped == ["mlp.up", "mlp.down"]
     norm = [members for source, members, _ in groups if source == "input_layernorm"]
     # The norm group still carries the excluded MLP input, so the processor
     # finds a member without features and folds nothing into the norm.
-    assert norm == [["self_attention.query_key_value", "mlp.dense_h_to_4h"]]
+    assert norm == [["self_attention.qkv", "mlp.up"]]
 
 
 def test_falcon_excluded_attention_does_not_reroute_the_mlp():
     groups, _, _ = fold_excluded_layer("falcon", FALCON, 0, [r"self_attention\..*"])
-    assert not any(source == "self_attention.dense" for source, _, _ in groups)
+    assert not any(source == "self_attention.out" for source, _, _ in groups)
