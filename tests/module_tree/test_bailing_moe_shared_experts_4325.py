@@ -67,7 +67,7 @@ def test_shared_expert_down_proj_is_its_own_subset():
     # produce the low-rank latents, q_b/kv_b consume them, and `dense` follows.
     assert [
         "attention.q",
-        "attention.qkv",
+        "attention.fused_qkv",
         "attention.q_a_proj",
         "attention.kv_a_proj_with_mqa",
         "attention.g_proj",

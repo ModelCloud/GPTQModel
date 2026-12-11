@@ -96,7 +96,7 @@ def _runtime_owner(plan: ModulePlan, owner: str) -> str:
     """Resolve a published remote-code owner through the loader's rename table.
 
     The remote checkpoint still publishes ``attention.dense``/``query_key_value``;
-    the runtime registers the canonical ``attention.out``/``qkv``. A leaf the
+    the runtime registers the canonical ``attention.out``/``fused_qkv``. A leaf the
     rename table cannot map (the attention gate and the remote norms) keeps its
     published spelling.
     """
@@ -115,7 +115,7 @@ def test_remote_mla_state_dict_owners_resolve_to_quantizable_specs():
         "attention.kv_a_proj_with_mqa",
         "attention.kv_b_proj",
         "attention.out",
-        "attention.qkv",
+        "attention.fused_qkv",
         "attention.g_proj",
     }
     resolved = set()
@@ -161,7 +161,7 @@ def test_remote_mla_projection_stages_follow_the_checkpoint_forward():
     # linear-attention qkv/gate branch.
     first = block_with("attention.q_a_proj")
     assert {
-        "attention.qkv",
+        "attention.fused_qkv",
         "attention.q_a_proj",
         "attention.kv_a_proj_with_mqa",
         "attention.g_proj",
@@ -205,5 +205,5 @@ def test_native_bailing_attention_branch_still_resolves():
         )
         for name in block
     }
-    assert "attention.qkv" in blocks
+    assert "attention.fused_qkv" in blocks
     assert "attention.out" in blocks

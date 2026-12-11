@@ -40,8 +40,8 @@ FASTVLM = {
 # header (revision 16375720c2d673fa583e57e9876afde27549c7d0): all 924 tensors, and the 629 vision ones.
 # Re-derived after the canonical attention/MLP/embedding rename; the previous
 # digest maps onto this one key-for-key with identical shapes.
-FASTVLM_05B_SHA256 = "80a67827f4e45157e9fe3afff69425fdab2d82a35064b394aca244ea8ad710a9"
-FASTVLM_VISION_SHA256 = "797aacb57a603f383e545381a43cd54265183334c6de2933d9ab3113bb7d0444"
+FASTVLM_05B_SHA256 = "28d8eeeec44aa21ee3c161355ae344a173902e539bfc7c32f69fb692d8cbdbea"
+FASTVLM_VISION_SHA256 = "e369a145c0eef6b4b798b0a950c704f3b1d7bc4bb2bd102629cfdb2f2816f86c"
 
 
 def _inventory_sha256(items):
