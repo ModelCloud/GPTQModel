@@ -6078,6 +6078,77 @@ def test_gsm8k_answer_extraction_prefers_the_marker():
     assert ev.extract("9 eggs then 18 dollars") == "18"
 
 
+def test_gsm8k_strict_extract_requires_the_marker():
+    """#7880: strict extraction must not accept an unmarked guess."""
+
+    ev = _load_gsm8k_eval()
+
+    assert ev.strict_extract("reasoning\n#### 26") == "26"
+    assert ev.strict_extract("#### 16 x 3 = 48 for breakfast\n...\n#### 26") == "26"
+    assert ev.strict_extract("so the total is 42") is None
+    assert ev.strict_extract("no digits here") is None
+
+
+def test_gsm8k_strict_metric_ignores_unmarked_answers(monkeypatch, tmp_path):
+    """#7880: only marked responses count toward the documented strict metric.
+
+    Both rows have the same reference (``#### 18``). The first response carries
+    the marker and is correct; the second is an unmarked guess whose last number
+    matches. Strict accuracy must be 1/2, while the historical flexible metric
+    still reports 2/2 separately.
+    """
+
+    import transformers
+
+    ev = _load_gsm8k_eval()
+    tokenizer = _WordTokenizer()
+    answers = ["#### 18", "the total is 18"]
+    seen = []
+
+    class _Model:
+        def eval(self):
+            return self
+
+        def generate(self, ids, **_kwargs):
+            seen.append(ids.clone())
+            words = answers[len(seen) - 1].split()
+            answer = torch.tensor([[tokenizer._id(word) for word in words]])
+            return torch.cat([ids, answer], dim=1)
+
+    monkeypatch.setattr(
+        transformers, "AutoTokenizer",
+        types.SimpleNamespace(from_pretrained=lambda *args, **kwargs: tokenizer),
+    )
+    monkeypatch.setattr(
+        transformers, "AutoModelForCausalLM",
+        types.SimpleNamespace(from_pretrained=lambda *args, **kwargs: _Model()),
+    )
+
+    rows_path = tmp_path / "rows.jsonl"
+    _write_jsonl(
+        rows_path,
+        [
+            {"question": "marked?", "answer": "#### 18"},
+            {"question": "unmarked?", "answer": "#### 18"},
+        ],
+    )
+
+    result = ev.run_eval(
+        "stub",
+        limit=2,
+        rows_path=str(rows_path),
+        max_prompt_tokens=4096,
+        verbose=False,
+    )
+
+    assert result["n"] == 2
+    assert result["correct"] == 1
+    assert result["accuracy"] == 0.5
+    assert result["metric"] == "strict-match"
+    assert result["flexible_correct"] == 2
+    assert result["flexible_accuracy"] == 1.0
+
+
 def test_gsm8k_gold_strips_marker_and_separators():
     ev = _load_gsm8k_eval()
     assert ev.gold("work...\n#### 18") == "18"
