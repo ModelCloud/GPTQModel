@@ -248,7 +248,7 @@ def quantize_projections(wrapper, calibration, projections):
                 raise ValueError(f"DeepSeek V4.1 Q4NX requires an NVIDIA CUDA quantization device for {path}")
             text = model.config.text_config
             k, n = text.hidden_size, text.moe_intermediate_size
-            if path.endswith(".w2"):
+            if path.endswith(".down"):
                 k, n = n, k
             validate_exl3_quantization_geometry(k, n, label=path)
         else:

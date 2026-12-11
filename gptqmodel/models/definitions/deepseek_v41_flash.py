@@ -43,8 +43,8 @@ class DeepSeekV41FlashQModel(BaseQModel):
         "ffn_norm:!": (),
         "ffn:moe": {
             "gate:!": (),
-            "experts": {"#": ("w1", "w3", "w2")},
-            "shared_experts": ("w1", "w3", "w2"),
+            "experts": {"#": ("gate", "up", "down")},
+            "shared_experts": ("gate", "up", "down"),
         },
     }]
 

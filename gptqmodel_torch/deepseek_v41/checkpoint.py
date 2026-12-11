@@ -26,6 +26,10 @@ def runtime_key(name):
         for branch in ("attn", "ffn"):
             if parts[2].startswith("hc_" + branch + "_"):
                 return f"{parts[0]}.{parts[1]}.{branch}_hc." + parts[2][len(branch) + 4 :]
+        if parts[2].startswith(("ffn.experts.", "ffn.shared_experts.")):
+            for published, canonical in ((".w1.", ".gate."), (".w3.", ".up."), (".w2.", ".down.")):
+                if published in parts[2]:
+                    return f"{parts[0]}.{parts[1]}." + parts[2].replace(published, canonical)
     return name
 
 

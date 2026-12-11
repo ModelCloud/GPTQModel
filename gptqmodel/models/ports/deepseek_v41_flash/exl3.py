@@ -20,7 +20,7 @@ from ....utils.backend import BACKEND
 
 
 def is_routed_projection(path):
-    return pcre.fullmatch(r"layers\.\d+\.ffn\.experts\.\d+\.w[123]", path) is not None
+    return pcre.fullmatch(r"layers\.\d+\.ffn\.experts\.\d+\.(gate|up|down)", path) is not None
 
 
 def make_q4nx_projection(source, path, spec, backend, kernel=None):
@@ -103,7 +103,7 @@ class _RoutingTables:
 def _routing_tables(layer, device, width):
     experts = tuple(layer.experts)
     owner = weakref.ref(layer)
-    banks = [tuple(getattr(expert, name) for expert in experts) for name in ("w1", "w3", "w2")]
+    banks = [tuple(getattr(expert, name) for expert in experts) for name in ("gate", "up", "down")]
     for expert in experts:
         expert._route_owner = owner
     for bank in banks:
