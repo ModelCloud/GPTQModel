@@ -128,14 +128,14 @@ class V41Expert(nn.Module):
     def __init__(self, config, *, routed):
         super().__init__()
         width, intermediate = config.hidden_size, config.moe_intermediate_size
-        self.w1 = V41PackedLinear(width, intermediate, fp4=routed)
-        self.w2 = V41PackedLinear(intermediate, width, fp4=routed)
-        self.w3 = V41PackedLinear(width, intermediate, fp4=routed)
+        self.gate = V41PackedLinear(width, intermediate, fp4=routed)
+        self.up = V41PackedLinear(width, intermediate, fp4=routed)
+        self.down = V41PackedLinear(intermediate, width, fp4=routed)
         self.limit = config.swiglu_limit
 
     def __setattr__(self, name, value):
         super().__setattr__(name, value)
-        if name in ("w1", "w2", "w3", "limit") and self._route_owner is not None:
+        if name in ("gate", "up", "down", "limit") and self._route_owner is not None:
             owner = self._route_owner()
             if owner is not None:
                 owner._q4nx_tables = None
@@ -146,14 +146,14 @@ class V41Expert(nn.Module):
         return state
 
     def forward(self, x, weights=None):
-        gate, up = self.w1(x).float(), self.w3(x).float()
+        gate, up = self.gate(x).float(), self.up(x).float()
         if self.limit > 0:
             gate = gate.clamp(max=self.limit)
             up = up.clamp(-self.limit, self.limit)
         hidden = F.silu(gate) * up
         if weights is not None:
             hidden = hidden * weights.unsqueeze(-1)
-        return self.w2(hidden.to(x.dtype))
+        return self.down(hidden.to(x.dtype))
 
 
 class V41Router(nn.Module):

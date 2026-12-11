@@ -3380,8 +3380,8 @@
         ["ffn_hc:!"],
         ["ffn_norm:!"],
         ["ffn.gate:!"],
-        ["ffn.experts.{expert_index}.w1", "ffn.experts.{expert_index}.w3", "ffn.experts.{expert_index}.w2"],
-        ["ffn.shared_experts.w1", "ffn.shared_experts.w3", "ffn.shared_experts.w2"]
+        ["ffn.experts.{expert_index}.gate", "ffn.experts.{expert_index}.up", "ffn.experts.{expert_index}.down"],
+        ["ffn.shared_experts.gate", "ffn.shared_experts.up", "ffn.shared_experts.down"]
       ]
     },
     "DeepSeekOCR2QModel/gptq": {

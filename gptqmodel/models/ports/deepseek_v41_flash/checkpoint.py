@@ -53,6 +53,10 @@ def _runtime_key(name):
             prefix = f"hc_{branch}_"
             if leaf.startswith(prefix):
                 return f"{layer}.{index}.{branch}_hc.{leaf[len(prefix):]}"
+        if leaf.startswith(("ffn.experts.", "ffn.shared_experts.")):
+            for published, canonical in ((".w1.", ".gate."), (".w3.", ".up."), (".w2.", ".down.")):
+                if published in leaf:
+                    return f"{layer}.{index}." + leaf.replace(published, canonical)
     return name
 
 
@@ -346,7 +350,7 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
     if packed_exl3:
         expected_markers = {path + ".q4nx" for path in specs}
         actual_markers = {
-            name for filename in files.values() for name in _read_safetensors_header(filename)[1]
+            _runtime_key(name) for filename in files.values() for name in _read_safetensors_header(filename)[1]
             if name.endswith(".q4nx")
         }
         if missing := expected_markers - actual_markers:
