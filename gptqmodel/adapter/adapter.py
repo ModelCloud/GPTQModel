@@ -383,13 +383,16 @@ class Lora(Adapter):
             # product, which is the PEFT order (#5426).
             update = update * self.lora_scale
 
-        # fix batch for lora
-        # Some kernels do not reshape x, such as marlin / exllama / exllamav2.
-        # out.dim() > x.dim() is used to exclude these kernels without additional processing
+        # Align the flattened adapter update with the base output. TorchLinear
+        # flattens the activation but restores the output rank before LoRA, so
+        # a vector input yields ``out`` of rank 1 and a singleton outer batch
+        # yields a rank-4 ``out`` while the update is rank 2 (#7832). Reshape
+        # whenever the two carry the same number of values; kernels that never
+        # flatten x already produce matching shapes and are left untouched.
         original_shape = None
-        if out.dim() > x.dim() and out.shape[0] > 1:
+        if out.shape != update.shape and out.numel() == update.numel():
             original_shape = out.shape
-            out = out.view(-1, out.shape[-1])
+            out = out.reshape(-1, out.shape[-1])
         if torch.broadcast_shapes(out.shape, update.shape) != out.shape:
             raise RuntimeError("LoRA update would expand the base output shape")
         result = out + update

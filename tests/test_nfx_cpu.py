@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -55,6 +56,49 @@ def test_cpu_cache_respects_directory_and_compiler_flags(tmp_path, monkeypatch):
     assert tmp_path in directory.parents
     monkeypatch.setenv("CXXFLAGS", "-march=native")
     assert cpu._cache_directory() != directory
+
+
+def test_toolchain_reason_requires_ninja_for_cold_build(tmp_path, monkeypatch):
+    """A compiler alone cannot build: the first load also needs Ninja (#7826)."""
+
+    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(
+        cpu.shutil, "which",
+        lambda name: "/usr/bin/c++" if name in ("c++", "g++") else None,
+    )
+    monkeypatch.setattr(cpu, "_find_ninja", lambda: None)
+    reason = cpu._toolchain_reason()
+    assert reason is not None
+    assert "Ninja" in reason
+
+
+def test_toolchain_reason_accepts_published_binary_without_tools(tmp_path, monkeypatch):
+    """A warm cache loads without a compiler or Ninja (#7826)."""
+
+    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(cpu.shutil, "which", lambda name: None)
+    monkeypatch.setattr(cpu, "_find_ninja", lambda: None)
+    directory = cpu._cache_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    suffix = ".pyd" if os.name == "nt" else ".so"
+    (directory / ("gptqmodel_nfx_cpu" + suffix)).write_bytes(b"")
+    assert cpu._toolchain_reason() is None
+
+
+def test_find_ninja_resolves_environment_executable(tmp_path, monkeypatch):
+    """Ninja installed beside Python is usable even when absent from PATH (#7826)."""
+
+    scripts = tmp_path / "bin"
+    scripts.mkdir()
+    executable = scripts / ("ninja.exe" if os.name == "nt" else "ninja")
+    executable.write_text("")
+    monkeypatch.setattr(cpu.shutil, "which", lambda name: None)
+    monkeypatch.setattr(
+        cpu.sysconfig, "get_path",
+        lambda name: str(scripts) if name == "scripts" else None,
+    )
+    monkeypatch.setattr(cpu.sys, "executable", str(tmp_path / "python"))
+    assert cpu._find_ninja() == str(executable)
 
 
 def test_nf28_decode_random_is_bit_exact():

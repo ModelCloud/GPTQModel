@@ -17,6 +17,7 @@ import hashlib
 import importlib.util
 import os
 import shutil
+import sys
 import sysconfig
 import tempfile
 from collections.abc import Mapping
@@ -48,9 +49,16 @@ def source_root() -> Path:
 def _toolchain_reason() -> str | None:
     """Return why a CPU build cannot run here, or ``None`` when it can."""
 
+    # A published binary needs no compiler or build tool. Keep warm-cache
+    # loading working on hosts that only have the runtime dependencies.
+    if _published_artifact() is not None:
+        return None
+
     compiler = os.environ.get("CXX") or shutil.which("c++") or shutil.which("g++")
     if compiler is None:
         return "no C++ compiler is on PATH"
+    if _find_ninja() is None:
+        return "Ninja is not on PATH and no installed ninja executable was found"
     return None
 
 
@@ -62,6 +70,55 @@ def available() -> bool:
 
 def last_error() -> str | None:
     return _loader.error
+
+
+def _find_ninja() -> str | None:
+    """Locate a Ninja executable, including one installed beside this Python.
+
+    PyTorch invokes ``ninja`` through ``PATH``. A worker started with a bare
+    interpreter path often has the virtual environment's ``bin`` directory
+    absent from ``PATH`` even though the declared Ninja package is installed
+    there (#7826). Resolve that executable explicitly instead of advertising a
+    toolchain the build cannot use.
+    """
+
+    found = shutil.which("ninja")
+    if found is not None:
+        return found
+
+    executable = "ninja.exe" if os.name == "nt" else "ninja"
+    candidates: list[Path] = []
+    scripts = sysconfig.get_path("scripts")
+    if scripts:
+        candidates.append(Path(scripts) / executable)
+    candidates.append(Path(sys.executable).resolve().parent / executable)
+    try:
+        import ninja
+
+        bin_dir = getattr(ninja, "BIN_DIR", None)
+        if bin_dir:
+            candidates.append(Path(bin_dir) / executable)
+    except Exception:
+        pass
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _published_artifact() -> Path | None:
+    """Return an already-built CPU extension, if this host has one."""
+
+    suffix = ".pyd" if os.name == "nt" else ".so"
+    try:
+        directory = _cache_directory()
+    except Exception:
+        return None
+    for name in ("gptqmodel_nfx_cpu", "gptqmodel_nfx_cpu_noomp"):
+        artifact = directory / (name + suffix)
+        if artifact.is_file():
+            return artifact
+    return None
 
 
 def _cache_directory() -> Path:
@@ -90,6 +147,12 @@ def _cache_directory() -> Path:
 
 def _build(name: str, openmp: bool, directory: Path):
     from torch.utils.cpp_extension import load as _load
+
+    # PyTorch runs ``ninja`` from PATH. Make a Ninja installed in this Python's
+    # environment discoverable for the cold build (#7826).
+    ninja = _find_ninja()
+    if ninja is not None and shutil.which("ninja") is None:
+        os.environ["PATH"] = str(Path(ninja).parent) + os.pathsep + os.environ.get("PATH", "")
 
     root = source_root()
     cflags = ["-O3"]
