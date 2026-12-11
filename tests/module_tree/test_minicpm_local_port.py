@@ -50,14 +50,26 @@ def test_released_minicpm4_longrope_configs_load(checkpoint):
 
 @pytest.mark.parametrize("checkpoint", sorted(INVENTORIES))
 def test_pinned_real_checkpoint_keys_and_all_shapes_equal_meta_model(checkpoint):
+    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
     inventory = INVENTORIES[checkpoint]
     config = MiniCPMConfig(**inventory["config"])
     with torch.device("meta"):
         model = MiniCPMForCausalLM(config)
-    expected = {name: entry["shape"] for name, entry in inventory["state"].items()}
+    # This port keeps the released ``mlp.gate`` router name and the routed
+    # experts' ``w1``/``w3``/``w2`` leaves, so the leaf table applies only
+    # outside the expert blocks.
+    def canonical(name):
+        name = canonicalize_attention_key(name)
+        if ".mlp.experts." in name:
+            return name
+        return canonicalize_checkpoint_leaf(name)
+
+    expected = {canonical(name): entry["shape"] for name, entry in inventory["state"].items()}
     if config.tie_word_embeddings:
         assert "lm_head.weight" not in expected
-        expected["lm_head.weight"] = expected["model.embed_tokens.weight"]
+        expected["lm_head.weight"] = expected["model.token_embedding.weight"]
     actual = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert actual == expected
     assert all(tensor.device.type == "meta" for tensor in model.state_dict().values())
@@ -75,13 +87,13 @@ def test_every_checkpoint_tensor_has_deepest_live_plan_owner(moe, kv, bias):
     _convert_model_with_defuser(MiniCPMGPTQ, model, cleanup_original=False)
     tree = MiniCPMGPTQ._resolve_effective_module_tree(model, None)
     plan = ModulePlan.from_tree(tree)
-    expected = {"self_attn." + name for name in ("q_proj", "k_proj", "v_proj", "o_proj")}
+    expected = {"self_attn." + name for name in ("q", "k", "v", "out")}
     if moe:
         expected |= {f"mlp.experts.{i}.{name}" for i in range(3) for name in ("w1", "w3", "w2")}
-        assert plan.find("mlp.gate").quantize is False
+        assert plan.find("mlp.router").quantize is False
         assert [spec.template for spec in plan.moe_roots()] == ["mlp"]
     else:
-        expected |= {"mlp." + name for name in ("gate_proj", "up_proj", "down_proj")}
+        expected |= {"mlp." + name for name in ("gate", "up", "down")}
     with MiniCPMGPTQ._module_tree_context(tree):
         declared = {name for block in MiniCPMGPTQ.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     assert declared == expected
@@ -89,7 +101,8 @@ def test_every_checkpoint_tensor_has_deepest_live_plan_owner(moe, kv, bias):
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert owners == expected | {"input_layernorm", "post_attention_layernorm"} | ({"mlp.gate"} if moe else set())
         for owner in owners:
-            spec = plan.find(owner)
+            # The live port keeps the released ``mlp.gate`` router spelling.
+            spec = plan.find("mlp.router" if moe and owner == "mlp.gate" else owner)
             assert spec is not None
             assert spec.quantize == (owner in declared)
             if not spec.quantize:
@@ -102,14 +115,14 @@ def test_every_checkpoint_tensor_has_deepest_live_plan_owner(moe, kv, bias):
             assert plan.find("mlp.experts.2.w1").roles == ("gate",)
             assert plan.find("mlp.experts.2.w3").roles == ("up",)
             assert plan.find("mlp.experts.2.w2").roles == ("down",)
-            assert not plan.is_expert("mlp.gate")
+            assert not plan.is_expert("mlp.router")
     assert MODEL_MAP["minicpm"] is MiniCPMGPTQ
     assert MiniCPMGPTQ.fusable is None
 
 
 def test_dense_registry_plan_is_unchanged_and_moe_selection_is_request_local():
-    expected = [["input_layernorm:!"], ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-                ["self_attn.o_proj"], ["post_attention_layernorm:!"], ["mlp.gate_proj", "mlp.up_proj"], ["mlp.down_proj"]]
+    expected = [["input_layernorm:!"], ["self_attn.q", "self_attn.k", "self_attn.v"],
+                ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]]
     assert MiniCPMGPTQ.build_layer_modules(MiniCPMGPTQ.module_tree, include_capture_only=True) == expected
     with torch.device("meta"):
         moe = MiniCPMForCausalLM(_config(num_experts=3, num_experts_per_tok=2))
@@ -118,7 +131,7 @@ def test_dense_registry_plan_is_unchanged_and_moe_selection_is_request_local():
     b = MiniCPMGPTQ._resolve_effective_module_tree(dense, None)
     assert MiniCPMGPTQ.build_layer_modules(b, include_capture_only=True) == expected
     blocks = MiniCPMGPTQ.build_layer_modules(a, include_capture_only=True)
-    assert blocks[4:] == [["mlp.gate:!"], ["mlp.experts.{expert_index}.w1", "mlp.experts.{expert_index}.w3"],
+    assert blocks[4:] == [["mlp.router:!"], ["mlp.experts.{expert_index}.w1", "mlp.experts.{expert_index}.w3"],
                           ["mlp.experts.{expert_index}.w2"]]
     a[-1].clear()
     assert MiniCPMGPTQ._resolve_effective_module_tree(moe, None)[-1]
@@ -143,18 +156,18 @@ def test_awq_scale_folds_preserve_dense_and_moe_layer_output(moe, kv, bias):
     def forward():
         return model(ids).logits
 
-    expected = [("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], [])]
+    expected = [("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], [])]
     if kv == 4:
         # GQA leaves v_proj narrower than o_proj, so only MHA folds v -> o.
-        expected.append(("self_attn.v_proj", ["self_attn.o_proj"], []))
+        expected.append(("self_attn.v", ["self_attn.out"], []))
     if moe:
         # The unquantized router reads the same normed tensor and is compensated.
         expected.append(("post_attention_layernorm",
                          [f"mlp.experts.{i}.{name}" for i in range(3) for name in ("w1", "w3")], ["mlp.gate"]))
         expected += [(f"mlp.experts.{i}.w3", [f"mlp.experts.{i}.w2"], []) for i in range(3)]
     else:
-        expected += [("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"], []),
-                     ("mlp.up_proj", ["mlp.down_proj"], [])]
+        expected += [("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+                     ("mlp.up", ["mlp.down"], [])]
     # The processor plans against the compiled effective (MoE) tree.
     with MiniCPMGPTQ._module_tree_context(tree):
         for layer in model.model.layers:

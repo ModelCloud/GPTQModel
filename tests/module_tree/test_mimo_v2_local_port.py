@@ -25,13 +25,13 @@ EXPECTED_PLAN = {
     "layers": ["model.layers"],
     "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.qkv_proj", "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.attention_sink_bias:!"],
-        ["self_attn.o_proj"],
+        ["self_attn.qkv", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.attention_sink_bias:!"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp:?"],
-        ["mlp.gate_proj", "mlp.up_proj"], ["mlp.down_proj"], ["mlp.gate:!"],
-        ["mlp.experts.{expert_index}.gate_proj", "mlp.experts.{expert_index}.up_proj"],
-        ["mlp.experts.{expert_index}.down_proj"],
+        ["mlp.gate", "mlp.up"], ["mlp.down"], ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
     ],
 }
 
@@ -77,10 +77,10 @@ def test_actual_decoder_tensor_ownership_layout_and_consumer_tags(layout, kv, bi
         a = layer.self_attn
         qdim = config.num_attention_heads * config.head_dim
         if layout == "fused_qkv":
-            assert a.qkv_proj.weight.shape == (qdim + kv * (config.head_dim + config.v_head_dim), config.hidden_size)
+            assert a.qkv.weight.shape == (qdim + kv * (config.head_dim + config.v_head_dim), config.hidden_size)
         else:
-            assert a.q_proj.weight.shape == (qdim, config.hidden_size)
-        assert a.o_proj.weight.shape == (config.hidden_size, config.num_attention_heads * config.v_head_dim)
+            assert a.q.weight.shape == (qdim, config.hidden_size)
+        assert a.out.weight.shape == (config.hidden_size, config.num_attention_heads * config.v_head_dim)
     assert quantized == 2 * (2 if layout == "fused_qkv" else 4) + sum(12 if is_moe else 3 for is_moe in moe)
     assert "model.rotary_emb.inv_freq" not in model.state_dict()
     assert not any(k.startswith("model.mtp.") for k in model.state_dict())
@@ -99,8 +99,8 @@ def test_awq_scale_folds_preserve_real_dense_moe_and_swa_layers(layout, kv):
     def forward():
         return model(input_ids=ids, use_cache=False).logits
 
-    split = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")
-    qkv = ("self_attn.qkv_proj",) if layout == "fused_qkv" else split
+    split = ("self_attn.q", "self_attn.k", "self_attn.v")
+    qkv = ("self_attn.qkv",) if layout == "fused_qkv" else split
     for index, layer in enumerate(model.model.layers):
         # AWQProcessor captures the MoE root input for the routed gate/up group.
         root = {}
@@ -117,18 +117,18 @@ def test_awq_scale_folds_preserve_real_dense_moe_and_swa_layers(layout, kv):
         expected = {("input_layernorm", qkv, ())}
         if index == 0:
             expected |= {
-                ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj"), ()),
-                ("mlp.up_proj", ("mlp.down_proj",), ()),
+                ("post_attention_layernorm", ("mlp.gate", "mlp.up"), ()),
+                ("mlp.up", ("mlp.down",), ()),
             }
         else:
             experts = range(model.config.n_routed_experts)
             # The router reads the same norm output and is compensated, not folded.
             expected.add((
                 "post_attention_layernorm",
-                tuple(f"mlp.experts.{e}.{proj}_proj" for e in experts for proj in ("gate", "up")),
-                ("mlp.gate",),
+                tuple(f"mlp.experts.{e}.{proj}" for e in experts for proj in ("gate", "up")),
+                ("mlp.router",),
             ))
-            expected |= {(f"mlp.experts.{e}.up_proj", (f"mlp.experts.{e}.down_proj",), ()) for e in experts}
+            expected |= {(f"mlp.experts.{e}.up", (f"mlp.experts.{e}.down",), ()) for e in experts}
         # o_proj reads v_head_dim-wide heads, so v_proj -> o_proj never applies.
         assert groups == expected
 
@@ -155,8 +155,8 @@ def test_awq_o_proj_is_not_folded_into_input_layernorm_when_widths_match(layout,
     def forward():
         return model(input_ids=ids, use_cache=False).logits
 
-    split = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")
-    qkv = ("self_attn.qkv_proj",) if layout == "fused_qkv" else split
+    split = ("self_attn.q", "self_attn.k", "self_attn.v")
+    qkv = ("self_attn.qkv",) if layout == "fused_qkv" else split
     for index, layer in enumerate(model.model.layers):
         root = {}
         handle = layer.mlp.register_forward_pre_hook(lambda module, args: root.update(mlp=args[0].detach().clone()))
@@ -176,11 +176,14 @@ def test_awq_o_proj_is_not_folded_into_input_layernorm_when_widths_match(layout,
 @pytest.mark.parametrize("variant", ["MiMo-V2.5-Base", "MiMo-V2.5-Pro-Base", "MiMo-V2.6-Pro-RL", "MiMo-V2.6-Flash-RL"])
 def test_pinned_complete_checkpoint_key_inventory(tmp_path, variant):
     """Live owners equal the pinned index minus MTP/source-scale keys (stored as a SHA-256 digest)."""
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     fixture = read_port_json(PORT / "checkpoints.json")[variant]
     with torch.device("meta"):
         model = MiMoV2ForCausalLM(MiMoV2Config(**fixture["config"]))
     state = model.state_dict()
-    omitted = set(fixture["model_only_keys"])
+    # The fixture records the released checkpoint spelling for omitted owners.
+    omitted = {canonicalize_checkpoint_key(name) for name in fixture["model_only_keys"]}
     checkpoint = sorted(set(state) - omitted)
     assert len(checkpoint) == fixture["live_key_count"]
     assert hashlib.sha256("\n".join(checkpoint).encode()).hexdigest() == fixture["live_keys_sha256"]
@@ -191,5 +194,6 @@ def test_pinned_complete_checkpoint_key_inventory(tmp_path, variant):
     state = model.state_dict()
     assert sorted(state) == checkpoint
     for name, shape in fixture.get("header_shapes", {}).items():
+        name = canonicalize_checkpoint_key(name)
         if not name.startswith("model.mtp.") and not name.endswith(("weight_scale_inv", "weight_scale")):
             assert list(state[name].shape) == shape, name

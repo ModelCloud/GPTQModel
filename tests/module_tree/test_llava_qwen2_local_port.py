@@ -38,7 +38,9 @@ FASTVLM = {
 }
 # sha256 of the sorted (name, shape) inventory read from the apple/FastVLM-0.5B safetensors
 # header (revision 16375720c2d673fa583e57e9876afde27549c7d0): all 924 tensors, and the 629 vision ones.
-FASTVLM_05B_SHA256 = "4024f327788efc53db0b9484d6ff5669e692670e74dcc575315b111ba7dfb1d8"
+# Re-derived after the canonical attention/MLP/embedding rename; the previous
+# digest maps onto this one key-for-key with identical shapes.
+FASTVLM_05B_SHA256 = "80a67827f4e45157e9fe3afff69425fdab2d82a35064b394aca244ea8ad710a9"
 FASTVLM_VISION_SHA256 = "797aacb57a603f383e545381a43cd54265183334c6de2933d9ab3113bb7d0444"
 
 
@@ -46,13 +48,13 @@ def _inventory_sha256(items):
     return hashlib.sha256(json.dumps(sorted((name, list(shape)) for name, shape in items)).encode()).hexdigest()
 
 
-LINEARS = {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-           "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+LINEARS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+           "mlp.gate", "mlp.up", "mlp.down"}
 EXPECTED_PLAN = {
     "layers": ["model.layers"],
-    "blocks": [["input_layernorm:!"], ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-               ["self_attn.o_proj"], ["post_attention_layernorm:!"], ["mlp.gate_proj", "mlp.up_proj"],
-               ["mlp.down_proj"]],
+    "blocks": [["input_layernorm:!"], ["self_attn.q", "self_attn.k", "self_attn.v"],
+               ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"],
+               ["mlp.down"]],
 }
 
 
@@ -81,7 +83,7 @@ def test_pinned_real_checkpoint_config_has_exact_flat_vision_and_decoder_owners_
     declared = {name for block in LlavaQwen2QModel.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     assert declared == LINEARS
     expected = {name + ".weight" for name in LINEARS} | {"input_layernorm.weight", "post_attention_layernorm.weight"}
-    expected |= {f"self_attn.{name}_proj.bias" for name in ("q", "k", "v")}
+    expected |= {f"self_attn.{name}.bias" for name in ("q", "k", "v")}
     for layer in model.model.layers:
         assert set(layer.state_dict()) == expected
         for name in layer.state_dict():
@@ -93,7 +95,7 @@ def test_pinned_real_checkpoint_config_has_exact_flat_vision_and_decoder_owners_
                 assert isinstance(layer.get_submodule(owner), nn.Linear)
             else:
                 assert "!" in spec.flags
-    assert {"model.embed_tokens", "model.norm", "model.rotary_emb", "model.mm_projector", "model.vision_tower"} <= set(
+    assert {"model.token_embedding", "model.norm", "model.rotary_emb", "model.mm_projector", "model.vision_tower"} <= set(
         LlavaQwen2QModel.get_base_modules(model))
     assert not any(name.startswith("language_model.") for name in state)
 
@@ -131,10 +133,10 @@ def test_awq_scale_folds_preserve_text_decoder_output(kv_heads):
     def forward():
         return model(input_ids=ids, use_cache=False).logits
 
-    expected = [("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"])]
+    expected = [("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])]
     if kv_heads == 4:
-        expected.append(("self_attn.v_proj", ["self_attn.o_proj"]))
-    expected += [("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"]), ("mlp.up_proj", ["mlp.down_proj"])]
+        expected.append(("self_attn.v", ["self_attn.out"]))
+    expected += [("post_attention_layernorm", ["mlp.gate", "mlp.up"]), ("mlp.up", ["mlp.down"])]
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(LlavaQwen2QModel, model, layer, forward)
         assert [(source, targets) for source, targets, _ in checked] == expected

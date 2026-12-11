@@ -36,9 +36,9 @@ EXPECTED_PLAN = {
         ["conv.in_proj"],
         ["conv.conv:!"],
         ["conv.out_proj"],
-        ["self_attn.q_proj", "self_attn.q_norm:!", "self_attn.k_proj", "self_attn.k_norm:!",
-         "self_attn.gate_proj:!", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!",
+         "self_attn.gate:!", "self_attn.v"],
+        ["self_attn.out"],
         ["ffn_norm:!"],
         ["post_ffn_norm:!"],
         ["feed_forward.w1", "feed_forward.w3"],
@@ -68,8 +68,8 @@ def test_real_decoder_weight_owners_quantization_and_plan_tags(kv_heads, bias, s
     wrapper = wrapper_for(model)
     plan = ModulePlan.from_tree(wrapper.module_tree)
     declared = {name for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(dynamic=None)) for name in block}
-    assert declared == {"conv.in_proj", "conv.out_proj", "self_attn.q_proj", "self_attn.k_proj",
-                        "self_attn.v_proj", "self_attn.o_proj", "feed_forward.w1", "feed_forward.w3", "feed_forward.w2"}
+    assert declared == {"conv.in_proj", "conv.out_proj", "self_attn.q", "self_attn.k",
+                        "self_attn.v", "self_attn.out", "feed_forward.w1", "feed_forward.w3", "feed_forward.w2"}
     quantized = 0
     for layer in model.model.language_model.layers:
         for key in layer.state_dict():
@@ -84,7 +84,7 @@ def test_real_decoder_weight_owners_quantization_and_plan_tags(kv_heads, bias, s
                 assert set(spec.flags) & {"!", "?"}
     assert quantized == 19
     assert not plan.find("conv.conv").quantize
-    assert not plan.find("self_attn.gate_proj").quantize
+    assert not plan.find("self_attn.gate").quantize
     assert plan.find("conv.conv.undeclared") is None
 
 
@@ -93,7 +93,7 @@ def test_inherited_lfm3_awq_folds_preserve_every_layer_type(kv_heads, bias, sand
     # Omni inherits the LFM3 norm search: ``ffn_norm`` is neutral on every
     # layer and a conv layer also folds ``operator_norm``. An attention
     # layer's ``operator_norm`` feeds the gated q/k/v block, whose
-    # compensation would rewrite the non-quantized ``gate_proj``, so it is
+    # compensation would rewrite the non-quantized ``gate``, so it is
     # left to plain quantization there.
     model = tiny_model(kv_heads=kv_heads, bias=bias, sandwich=sandwich)
     _convert_model_with_defuser(LFM3OmniQModel, model, cleanup_original=False)
@@ -123,8 +123,10 @@ def test_exact_pinned_checkpoint_shapes_and_every_decoder_owner():
     with torch.device("meta"):
         model = Lfm3OmniForConditionalGeneration(config)
     # Canonical sorted {key: shape} of the pinned safetensors headers (665 tensors) plus the tied lm_head alias.
-    assert _layout_sha256(model) == (666, "daa5713ca2ad5297b84bd8d1b36e4c396db012e129461c2ffff13a89348dc2ed")
-    assert model.lm_head.weight is model.model.language_model.embed_tokens.weight
+    # Re-derived after the canonical attention/embedding rename; the previous
+    # digest maps onto this one key-for-key with identical shapes.
+    assert _layout_sha256(model) == (666, "d76536ec1cbdb921e3406d717c412e539f364950b8c7b3cf0b43f2aabe95abd6")
+    assert model.lm_head.weight is model.model.language_model.token_embedding.weight
     plan = ModulePlan.from_tree(LFM3OmniQModel.module_tree)
     wrapper = wrapper_for(model)
     declared = {name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
@@ -146,5 +148,7 @@ def test_exact_pinned_codec_shapes():
     with torch.device("meta"):
         model = LiquidCodecModel(config)
     # Canonical sorted {key: shape} of the pinned codec safetensors header.
-    assert _layout_sha256(model) == (203, "8cf8486423a504c5cc516117179def353093d6398079f3744ce0e604b06b153a")
+    # Re-derived after the canonical attention rename; the previous digest maps
+    # onto this one key-for-key with identical shapes.
+    assert _layout_sha256(model) == (203, "69823cdf78e5b174c3ff3e21b409b97797d31ea4ed347f875dce9f3b3aef434c")
     assert list(model.state_dict()["decoder.istft.window"].shape) == [1280]

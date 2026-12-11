@@ -40,6 +40,7 @@ def test_mimo_v2_flash_is_registered():
 
 def test_mimo_v2_flash_tree_resolves_dense_and_routed_experts():
     from gptqmodel_torch.defusing.modeling.update_module import update_module
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
     model = _tiny_mimo_v2_flash()
     update_module(model, cleanup_original=False)
@@ -54,7 +55,9 @@ def test_mimo_v2_flash_tree_resolves_dense_and_routed_experts():
     )
     resolved = set()
     for layer in layers:
-        resolved.update(find_modules(layer))
+        # The native Transformers shell keeps the released checkpoint spellings;
+        # the definition declares canonical runtime names.
+        resolved.update(canonicalize_checkpoint_key(name) for name in find_modules(layer))
 
     missing = []
     for block in blocks:
@@ -71,7 +74,7 @@ def test_mimo_v2_flash_tree_resolves_dense_and_routed_experts():
                 missing.append(name)
     assert not missing, f"unresolved MiMo-V2-Flash specs: {sorted(set(missing))[:10]}"
 
-    assert "mlp.gate_proj" in resolved  # dense layer
-    assert "mlp.experts.0.gate_proj" in resolved
-    assert "mlp.experts.0.up_proj" in resolved
-    assert "mlp.experts.0.down_proj" in resolved
+    assert "mlp.gate" in resolved  # dense layer
+    assert "mlp.experts.0.gate" in resolved
+    assert "mlp.experts.0.up" in resolved
+    assert "mlp.experts.0.down" in resolved

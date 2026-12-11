@@ -57,7 +57,7 @@ class LlamaQModel(BaseQModel):
             extras.extend(("q_norm:!", "k_norm:!"))
         if getattr(config, "model_type", None) == "stablelm" and getattr(config, "qk_layernorm", False):
             for prefix, heads in (("q", config.num_attention_heads), ("k", config.num_key_value_heads)):
-                extras.extend(f"{prefix}_layernorm.norms.{index}:!" for index in range(heads))
+                extras.extend(f"{prefix}_norm.norms.{index}:!" for index in range(heads))
         if extras:
             tree[-1]["self_attn"] = tuple(dict.fromkeys((*tree[-1]["self_attn"], *extras)))
         return tree

@@ -36,7 +36,7 @@ def test_every_native_checkpoint_owner_has_an_explicit_plan(monkeypatch, kv_head
     for index, layer in enumerate(model.model.language_model.layers):
         expected = {f"feed_forward.w{i}" for i in (1, 2, 3)}
         expected.update({"conv.in_proj", "conv.out_proj"} if index == 0 else
-                        {f"self_attn.{p}_proj" for p in ("q", "k", "v", "o")})
+                        {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"})
         for name in layer.state_dict():
             owner = name.rsplit(".", 1)[0]
             spec = plan.find(owner)
@@ -119,8 +119,8 @@ def test_awq_folds_are_neutral_on_conv_and_attention_layers(kv_heads, bias, gate
             # The per-head sigmoid gate reads the normed input too and is
             # compensated rather than left reading a rescaled tensor.
             consumers = ["self_attn.g_proj"] if gate else []
-            expected["operator_norm"] = (["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], consumers)
+            expected["operator_norm"] = (["self_attn.q", "self_attn.k", "self_attn.v"], consumers)
             if kv_heads == 4:
-                expected["self_attn.v_proj"] = (["self_attn.o_proj"], [])
+                expected["self_attn.v"] = (["self_attn.out"], [])
         # Sandwich post-norms sit after the residual branch and never fold.
         assert groups == expected

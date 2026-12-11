@@ -19,13 +19,13 @@ from tests.test_llama_local_port import NATIVE_TYPES, local_model
 
 
 LINEARS = {
-    "self_attn.q_proj",
-    "self_attn.k_proj",
-    "self_attn.v_proj",
-    "self_attn.o_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
-    "mlp.down_proj",
+    "self_attn.q",
+    "self_attn.k",
+    "self_attn.v",
+    "self_attn.out",
+    "mlp.gate",
+    "mlp.up",
+    "mlp.down",
 }
 CASES = [
     (family, heads, bias)
@@ -93,16 +93,16 @@ def expected_keys(family, heads, bias):
         keys.add("self_attn.rotary_emb.inv_freq")
     if bias:
         if family not in {"mistral", "longllama"}:
-            keys |= {f"self_attn.{name}_proj.bias" for name in ("q", "k", "v")}
+            keys |= {f"self_attn.{name}.bias" for name in ("q", "k", "v")}
         if family in {"cohere", "cohere2", "gemma", "granite", "llama", "olmo", "smollm3", "yi"}:
-            keys.add("self_attn.o_proj.bias")
+            keys.add("self_attn.out.bias")
         if family in {"granite", "helium", "llama", "seed_oss", "smollm3", "yi"}:
-            keys |= {f"mlp.{name}_proj.bias" for name in ("gate", "up", "down")}
+            keys |= {f"mlp.{name}.bias" for name in ("gate", "up", "down")}
         if family == "cohere":
             keys |= {f"self_attn.{name}_norm.weight" for name in ("q", "k")}
         if family == "stablelm":
             keys |= {
-                f"self_attn.{name}_layernorm.norms.{index}.weight"
+                f"self_attn.{name}_norm.norms.{index}.weight"
                 for name, count in (("q", 4), ("k", heads))
                 for index in range(count)
             }
@@ -153,12 +153,13 @@ def test_real_alias_state_owners_and_plan_roles(family, heads, bias, device):
             projection = layer.get_submodule(name)
             assert isinstance(projection, nn.Linear)
             assert plan.find(name + ".undeclared") is None
-            role = name.rsplit(".", 1)[-1].removesuffix("_proj")
+            role = name.rsplit(".", 1)[-1]
+            role = "o" if role == "out" else role
             assert role in plan.find(name).flags
             if role in {"q", "k", "v", "gate", "up"}:
                 assert "in=x" in plan.find(name).flags
-        assert layer.self_attn.k_proj.weight.shape == (heads * 8, 32)
-        assert layer.self_attn.v_proj.weight.shape == (heads * 8, 32)
+        assert layer.self_attn.k.weight.shape == (heads * 8, 32)
+        assert layer.self_attn.v.weight.shape == (heads * 8, 32)
         if family in {"longllama", "stablelm_epoch", "yi"}:
             assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
         if device == "cpu":

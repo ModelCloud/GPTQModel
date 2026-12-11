@@ -21,13 +21,15 @@ from gptqmodel.utils.model import get_layers_with_prefixes
 
 
 FIXTURES = Path(__file__).parents[1] / "fixtures/ports/locateanything"
-RELEASED_INVENTORY_SHA256 = "ad24aadd8935a6853b5cb17c1b0c1daf8a4a895764ab8c44ae34781aba7aeca1"
+# Re-derived after the canonical decoder/vision rename; the previous digest
+# maps onto this one key-for-key with identical shapes.
+RELEASED_INVENTORY_SHA256 = "81790a3b17b57c28c9ab43f6c077ba656b78db9848f3215b7a8df35a4fd2728d"
 
 EXPECTED_PLAN = {
     "layers": ["language_model.model.layers"],
-    "blocks": [["input_layernorm:!"], ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-               ["self_attn.o_proj"], ["post_attention_layernorm:!"], ["mlp.gate_proj", "mlp.up_proj"],
-               ["mlp.down_proj"]],
+    "blocks": [["input_layernorm:!"], ["self_attn.q", "self_attn.k", "self_attn.v"],
+               ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"],
+               ["mlp.down"]],
 }
 
 
@@ -52,8 +54,8 @@ def test_real_plan_covers_every_decoder_weight_and_concrete_consumer(architectur
     plan = wrapper.module_plan()
     layers, prefixes = get_layers_with_prefixes(model, wrapper.extract_layers_node())
     assert len(layers) == 2 and prefixes == [f"language_model.model.layers.{i}" for i in range(2)]
-    expected = {"input_layernorm", "post_attention_layernorm", "self_attn.q_proj", "self_attn.k_proj",
-                "self_attn.v_proj", "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+    expected = {"input_layernorm", "post_attention_layernorm", "self_attn.q", "self_attn.k",
+                "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
     if "3" in architecture:
         expected |= {"self_attn.q_norm", "self_attn.k_norm"}
     for layer in layers:
@@ -64,7 +66,7 @@ def test_real_plan_covers_every_decoder_weight_and_concrete_consumer(architectur
             assert spec is not None, owner
             assert spec.quantize is ("norm" not in owner), owner
             assert layer.get_submodule(owner) is not None
-        for name in ("self_attn.q_proj_extra", "self_attn.extra_q_proj", "mlp.gate_proj_extra"):
+        for name in ("self_attn.q_extra", "self_attn.extra_q", "mlp.gate_extra"):
             assert plan.find(name) is None
     assert wrapper.lm_head == "language_model.lm_head"
     assert {"vision_model", "mlp1"} <= set(wrapper.get_base_modules(model))
@@ -81,8 +83,8 @@ def test_full_released_checkpoint_keys_shapes_and_alias_ownership_on_meta():
     inventory = "\n".join(f"{name}:{','.join(map(str, actual[name].shape))}" for name in sorted(actual))
     assert len(actual) == 770
     assert hashlib.sha256(inventory.encode()).hexdigest() == RELEASED_INVENTORY_SHA256
-    assert tuple(actual["language_model.model.embed_tokens.weight"].shape) == (152681, 2048)
-    assert model.language_model.lm_head.weight is model.language_model.model.embed_tokens.weight
+    assert tuple(actual["language_model.model.token_embedding.weight"].shape) == (152681, 2048)
+    assert model.language_model.lm_head.weight is model.language_model.model.token_embedding.weight
     wrapper = LocateAnythingQModel(model=model, quantized=False, quantize_config=QuantizeConfig())
     plan = wrapper.module_plan()
     for name in actual:
@@ -90,7 +92,7 @@ def test_full_released_checkpoint_keys_shapes_and_alias_ownership_on_meta():
             owner = '.'.join(name.split('.')[4:-1])
             assert plan.find(owner) is not None, name
         else:
-            assert name.startswith(("vision_model.", "mlp1.", "language_model.model.embed_tokens.",
+            assert name.startswith(("vision_model.", "mlp1.", "language_model.model.token_embedding.",
                                     "language_model.model.norm.", "language_model.lm_head.")), name
 
 
@@ -134,7 +136,7 @@ def test_capture_stages_the_decoder_modules_executed_before_layer_zero(monkeypat
     wrapper.pre_quantize_generate_hook_end()
 
     expected = [
-        "language_model.model.embed_tokens",
+        "language_model.model.token_embedding",
         "language_model.model.norm",
         "language_model.model.rotary_emb",
         "vision_model",
