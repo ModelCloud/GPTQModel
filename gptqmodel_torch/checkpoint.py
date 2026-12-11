@@ -307,6 +307,7 @@ def _model_index(index, model, *, fp8_block=None):
         canonicalize_checkpoint_leaf,
         canonicalize_container_key,
         canonicalize_moe_router,
+        checkpoint_leaf_candidates,
     )
 
     def canonical(name):
@@ -327,11 +328,17 @@ def _model_index(index, model, *, fp8_block=None):
         # The dense source names a parameter leaf (`weight`), while a quantized
         # shell owns packed leaves (`qweight`). Accept the first canonical
         # spelling whose owning module exists in the runtime tree.
-        for candidate in (
+        candidates = [
             canonicalize_moe_router(leaf),
             leaf,
             container,
-        ):
+        ]
+        # Some runtimes keep a released leaf spelling (for example a CLIP tower
+        # with ``fc1``/``fc2``) while the source uses the canonical
+        # ``up``/``down`` names. Offer the released spellings last so the
+        # runtime's own module tree always wins.
+        candidates.extend(checkpoint_leaf_candidates(leaf, model))
+        for candidate in candidates:
             if candidate == name:
                 continue
             module_path, _, _ = candidate.rpartition(".")
@@ -341,6 +348,18 @@ def _model_index(index, model, *, fp8_block=None):
 
     index = rename_checkpoint_keys(index, canonical, "canonical vocabulary")
     return index
+
+
+def runtime_checkpoint_key_map(model, names):
+    """Map released checkpoint keys onto `model`'s runtime module tree.
+
+    Applies the same normalization the loader uses (model-specific renames,
+    attention aliases, and the canonical vocabulary) without reading any
+    tensors, so callers can translate an in-memory state dict.
+    """
+    names = list(names)
+    index = _model_index(CheckpointIndexView(dict.fromkeys(names)), model)
+    return dict(zip(names, index.keys()))
 
 
 def auxiliary_checkpoint_keys(index, model):

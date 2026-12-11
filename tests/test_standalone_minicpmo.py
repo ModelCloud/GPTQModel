@@ -8,7 +8,7 @@ import torch
 from datashoal import SafeTensors
 
 from gptqmodel_torch import load_checkpoint
-from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
+from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint, runtime_checkpoint_key_map
 from tests.test_minicpm_o_local_port import MiniCPMO, MiniCPMOConfig, tiny_config
 from tests.test_standalone_beam import unpack_weights
 
@@ -74,7 +74,7 @@ def _rows(version, device):
 
 def _activation_groups(model, rows):
     observed = []
-    projection = model.llm.model.layers[0].self_attn.q_proj
+    projection = model.llm.model.layers[0].self_attn.q
     with projection.register_forward_pre_hook(lambda _, args: observed.append(args[0].flatten(0, 1))):
         for row in rows:
             model(data=row, use_cache=False)
@@ -103,23 +103,34 @@ def test_minicpmo_prepared_media_quantizes_and_dispatches(tmp_path, version, for
         calibration_data=calibration, desc_act=calibrated,
     )
     stored = dict(checkpoint_tensors(packed))
+    model = load_checkpoint(packed, device=device, dtype=torch.float32)
+    key_map = runtime_checkpoint_key_map(model, source_tensors)
+    inverse_map = {runtime: released for released, runtime in key_map.items()}
+    runtime_state = {key_map[name]: tensor for name, tensor in source_tensors.items()}
     if calibrated and device == "cpu":
         expected_groups = _activation_groups(reference, calibration)
         text_groups = _activation_groups(reference, [rows["text"]])
         assert not torch.equal(expected_groups, text_groups)
-        assert stored["llm.model.layers.0.self_attn.q_proj.g_idx"].equal(expected_groups)
+        q_runtime = next(iter(runtime_checkpoint_key_map(model, ["llm.model.layers.0.self_attn.q_proj"]).values()))
+        assert stored[q_runtime + ".g_idx"].equal(expected_groups)
     assert {key for key in stored if key.endswith(".qweight")} == {
-        name.removesuffix(".weight") + ".qweight" for name, tensor in source_tensors.items()
+        name.removesuffix(".weight") + ".qweight" for name, tensor in runtime_state.items()
         if name.startswith("llm.model.layers.") and name.endswith(".weight") and tensor.ndim == 2
     }
     for name, tensor in source_tensors.items():
         if not name.startswith("llm."):
-            assert stored[name].equal(tensor)
-    restored = unpack_weights({key: value for key, value in stored.items() if not key.startswith("tts.")},
-                              checkpoint_format, 16, torch.float32)
+            packed_key = name if name in stored else key_map.get(name)
+            if packed_key is not None:
+                assert stored[packed_key].equal(tensor)
+    restored = {
+        inverse_map.get(key, key): value
+        for key, value in unpack_weights(
+            {key: value for key, value in stored.items() if not key.startswith("tts.")},
+            checkpoint_format, 16, torch.float32,
+        ).items()
+    }
     reference.load_state_dict(restored)
     reference.to(device)
-    model = load_checkpoint(packed, device=device, dtype=torch.float32)
     rows = _rows(version, device)
     tokens, prefills = {}, {}
     for label, row in rows.items():

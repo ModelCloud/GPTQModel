@@ -76,7 +76,7 @@ def test_nemotron_omni_packed_image_video_and_private_dispatch(
     tmp_path, monkeypatch, checkpoint_format, ps_version, pruning, device,
 ):
     reference = tiny_model(audio=False, legacy_radio_layout=True, ps_version=ps_version, video_pruning_rate=pruning)
-    router = reference.language_model.model.layers[-1].mixer.gate
+    router = reference.language_model.model.layers[-1].mixer.router
     router.e_score_correction_bias.copy_(torch.tensor([0.12, -0.3, 0.075, -0.06]))
     weights = legacy_state(reference)
     for key, shape in (

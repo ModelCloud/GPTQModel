@@ -92,6 +92,11 @@ class NemotronHExperts(nn.Module):
         self.act_fn = ACT2FN[config.mlp_hidden_act]
 
     @property
+    def up_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``up_proj``."""
+        return self.up
+
+    @property
     def down_proj(self):
         """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
         return self.down

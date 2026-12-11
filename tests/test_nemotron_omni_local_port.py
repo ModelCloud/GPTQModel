@@ -318,17 +318,35 @@ def legacy_state(model):
                          ("vision_model.embeddings.position_embedding", "vision_model.radio_model.model.patch_generator.pos_embed"),
                          ("vision_model.embeddings.cls_register_token", "vision_model.radio_model.model.patch_generator.cls_token.token"),
                          ("vision_model.encoder.layer.", "vision_model.radio_model.model.blocks."),
-                         (".attention.o_proj.", ".attn.proj.")):
+                         (".attention.o_proj.", ".attn.proj."),
+                         (".self_attn.out.", ".attn.proj.")):
             name = name.replace(old, new)
         if name != "vision_model.summary_idxs":
             state[name] = value.contiguous()
     for name in list(state):
-        if ".attention.q_proj." in name:
-            prefix, suffix = name.split(".attention.q_proj.")
+        if name.startswith("vision_model."):
+            renamed = (
+                name.replace(".input_layernorm.", ".norm1.")
+                .replace(".post_attention_layernorm.", ".norm2.")
+                .replace(".mlp.up.", ".mlp.fc1.")
+                .replace(".mlp.down.", ".mlp.fc2.")
+            )
+            if renamed != name:
+                state[renamed] = state.pop(name)
+    for name in list(state):
+        for marker in (".attention.q_proj.", ".self_attn.q."):
+            if marker not in name:
+                continue
+            prefix, suffix = name.split(marker)
+            stem = ".attention." if marker == ".attention.q_proj." else ".self_attn."
             state[prefix + ".attn.qkv." + suffix] = torch.cat([
-                state.pop(prefix + f".attention.{p}_proj." + suffix) for p in "qkv"
+                state.pop(prefix + f"{stem}{p}" + ("_proj." if stem == ".attention." else ".") + suffix)
+                for p in "qkv"
             ]).contiguous()
-    assert not any(pcre.search(r"\.attention\.[qkv]_proj\.", k) for k in state if k.startswith("vision_model"))
+            break
+    assert not any(
+        pcre.search(r"\.(attention\.[qkv]_proj|self_attn\.[qkv])\.", k) for k in state if k.startswith("vision_model")
+    )
     return state
 
 

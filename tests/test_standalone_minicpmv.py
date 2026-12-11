@@ -8,7 +8,7 @@ import torch
 from datashoal import SafeTensors
 
 from gptqmodel_torch import load_checkpoint
-from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
+from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint, runtime_checkpoint_key_map
 from tests.test_minicpmv_local_port import MiniCPMV, tiny_config
 from tests.test_standalone_beam import unpack_weights
 
@@ -77,7 +77,7 @@ def test_minicpmv_packed_media_and_interleaved_decoding(tmp_path, version, batch
     alt, _ = _sample(version, alternate=True)
     if is_calibrated:
         captured = []
-        projection = dense.llm.model.layers[0].self_attn.q_proj
+        projection = dense.llm.model.layers[0].self_attn.q
         with projection.register_forward_pre_hook(lambda _, args: captured.append(args[0])):
             dense(**rows)
             dense(**alt)
@@ -92,19 +92,28 @@ def test_minicpmv_packed_media_and_interleaved_decoding(tmp_path, version, batch
         assert not torch.equal(groups(captured[:2]), groups(captured[2:]))
     packed = quantize_checkpoint(source, tmp_path / "packed", group_size=16, checkpoint_format=fmt,
                                  calibration_data=[rows, alt] if is_calibrated else None, desc_act=is_calibrated)
+    model = load_checkpoint(packed, device=device, dtype=torch.float32)
+    key_map = runtime_checkpoint_key_map(model, state)
+    runtime_state = {key_map[key]: value for key, value in state.items()}
+    inverse_map = {runtime: released for released, runtime in key_map.items()}
     tensors = dict(checkpoint_tensors(packed))
     if is_calibrated:
-        assert torch.equal(tensors["llm.model.layers.0.self_attn.q_proj.g_idx"], groups(captured[:2]))
+        q_key = runtime_checkpoint_key_map(model, ["llm.model.layers.0.self_attn.q_proj"])
+        q_runtime = next(iter(q_key.values()))
+        assert torch.equal(tensors[q_runtime + ".g_idx"], groups(captured[:2]))
     assert {key for key in tensors if key.endswith(".qweight")} == {
-        key.removesuffix(".weight") + ".qweight" for key, value in state.items()
+        key.removesuffix(".weight") + ".qweight" for key, value in runtime_state.items()
         if key.startswith("llm.model.layers.") and key.endswith(".weight") and value.ndim == 2
     }
     for key, value in state.items():
         if key.startswith(("vpm.", "resampler.")):
-            assert torch.equal(tensors[key], value)
-    dense.load_state_dict(unpack_weights(tensors, fmt, 16, torch.float32), strict=True)
+            packed_key = key if key in tensors else key_map[key]
+            assert torch.equal(tensors[packed_key], value)
+    dense.load_state_dict(
+        {inverse_map.get(key, key): value for key, value in unpack_weights(tensors, fmt, 16, torch.float32).items()},
+        strict=True,
+    )
     dense.to(device)
-    model = load_checkpoint(packed, device=device, dtype=torch.float32)
     generated_tiles = model.prepare_tiles(tiles)
     for original, generated in zip(rows["pixel_values"][0], generated_tiles["pixel_values"][0], strict=True):
         assert torch.equal(original, generated)
