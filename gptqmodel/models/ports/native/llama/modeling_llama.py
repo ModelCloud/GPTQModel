@@ -13,6 +13,7 @@ from transformers.modeling_layers import (
 )
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
@@ -79,6 +80,7 @@ class LlamaAttention(nn.Module):
         self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
+    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         query = split_heads(self.q(hidden_states), self.head_dim).transpose(1, 2)

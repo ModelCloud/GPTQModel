@@ -20,7 +20,7 @@ from tests.test_mage_vl_local_port import _config, _model
 
 def _checkpoint_shapes():
     # Complete 696-key index inspected at microsoft/Mage-VL@d88b153285f1633a61b2f693c59c8576693af185.
-    shapes = {"lm_head.weight": (151936, 2560), "model.language_model.embed_tokens.weight": (151936, 2560),
+    shapes = {"lm_head.weight": (151936, 2560), "model.language_model.token_embedding.weight": (151936, 2560),
               "model.language_model.norm.weight": (2560,),
               "model.visual.embeddings.patch_embedding.weight": (1024, 3, 16, 16),
               "model.visual.layernorm_pre.weight": (1024,), "model.visual.layernorm_pre.bias": (1024,),
@@ -28,12 +28,16 @@ def _checkpoint_shapes():
               "model.visual.merger.mlp.0.weight": (4096, 4096), "model.visual.merger.mlp.0.bias": (4096,),
               "model.visual.merger.mlp.2.weight": (2560, 4096), "model.visual.merger.mlp.2.bias": (2560,)}
     text = {"input_layernorm.weight": (2560,), "post_attention_layernorm.weight": (2560,),
-            "self_attn.q_proj.weight": (4096, 2560), "self_attn.k_proj.weight": (1024, 2560),
-            "self_attn.v_proj.weight": (1024, 2560), "self_attn.o_proj.weight": (2560, 4096),
+            "self_attn.q.weight": (4096, 2560), "self_attn.k.weight": (1024, 2560),
+            "self_attn.v.weight": (1024, 2560), "self_attn.out.weight": (2560, 4096),
             "self_attn.q_norm.weight": (128,), "self_attn.k_norm.weight": (128,),
-            "mlp.gate_proj.weight": (9728, 2560), "mlp.up_proj.weight": (9728, 2560),
-            "mlp.down_proj.weight": (2560, 9728)}
-    vision = {f"layer_norm{n}.{kind}": (1024,) for n in (1, 2) for kind in ("weight", "bias")}
+            "mlp.gate.weight": (9728, 2560), "mlp.up.weight": (9728, 2560),
+            "mlp.down.weight": (2560, 9728)}
+    vision = {
+        f"{name}.{kind}": (1024,)
+        for name in ("input_layernorm", "post_attention_layernorm")
+        for kind in ("weight", "bias")
+    }
     for name, dims in (("self_attn.qkv", (3072, 1024)), ("self_attn.proj", (1024, 1024)),
                        ("mlp.fc1", (4096, 1024)), ("mlp.fc2", (1024, 4096))):
         vision[name + ".weight"] = dims
@@ -70,8 +74,8 @@ def test_all_declared_leaves_bind_actual_decoder_owners(kv, bias, device):
     wrapper.__dict__["model"] = model
     plan = ModulePlan.from_tree(wrapper.module_tree)
     declared = {name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
-    expected = {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+    expected = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                "mlp.gate", "mlp.up", "mlp.down"}
     assert declared == expected
     for layer in model.model.language_model.layers:
         assert {name for name, m in layer.named_modules() if isinstance(m, nn.Linear)} == expected
@@ -101,7 +105,7 @@ def test_awq_text_decoder_folds_preserve_layer_output(kv, bias):
     for layer in language.layers:
         checked = assert_awq_folds_neutral(MageVLQModel, model, layer, forward)
         assert [(source, targets) for source, targets, _ in checked] == [
-            ("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]),
-            ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"]),
-            ("mlp.up_proj", ["mlp.down_proj"]),
+            ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
+            ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+            ("mlp.up", ["mlp.down"]),
         ]

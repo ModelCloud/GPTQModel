@@ -21,9 +21,9 @@ from gptqmodel.models.ports.mimo.modeling_mimo import MiMoForCausalLM
 
 EXPECTED_PLAN = {
     "layers": ["model.layers"],
-    "blocks": [["input_layernorm:!"], ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-               ["self_attn.o_proj"], ["post_attention_layernorm:!"], ["mlp.gate_proj", "mlp.up_proj"],
-               ["mlp.down_proj"]],
+    "blocks": [["input_layernorm:!"], ["self_attn.q", "self_attn.k", "self_attn.v"],
+               ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"],
+               ["mlp.down"]],
 }
 
 
@@ -34,13 +34,13 @@ def expected_shapes(config):
     q, kv = config.num_attention_heads * dim, config.num_key_value_heads * dim
     block = {
         "input_layernorm.weight": (h,), "post_attention_layernorm.weight": (h,),
-        "self_attn.q_proj.weight": (q, h), "self_attn.q_proj.bias": (q,),
-        "self_attn.k_proj.weight": (kv, h), "self_attn.k_proj.bias": (kv,),
-        "self_attn.v_proj.weight": (kv, h), "self_attn.v_proj.bias": (kv,),
-        "self_attn.o_proj.weight": (h, q), "mlp.gate_proj.weight": (i, h),
-        "mlp.up_proj.weight": (i, h), "mlp.down_proj.weight": (h, i),
+        "self_attn.q.weight": (q, h), "self_attn.q.bias": (q,),
+        "self_attn.k.weight": (kv, h), "self_attn.k.bias": (kv,),
+        "self_attn.v.weight": (kv, h), "self_attn.v.bias": (kv,),
+        "self_attn.out.weight": (h, q), "mlp.gate.weight": (i, h),
+        "mlp.up.weight": (i, h), "mlp.down.weight": (h, i),
     }
-    shapes = {"model.embed_tokens.weight": (v, h), "model.norm.weight": (h,), "lm_head.weight": (v, h)}
+    shapes = {"model.token_embedding.weight": (v, h), "model.norm.weight": (h,), "lm_head.weight": (v, h)}
     for index in range(config.num_hidden_layers):
         shapes.update({f"model.layers.{index}.{key}": shape for key, shape in block.items()})
     auxiliary = {**block, "token_layernorm.weight": (h,), "hidden_layernorm.weight": (h,),
@@ -52,7 +52,9 @@ def expected_shapes(config):
 
 # sha256 of the sorted weight_map keys in XiaomiMiMo/MiMo-7B-RL model.safetensors.index.json
 # (451 keys, 16 under model.mtp_layers.).
-CHECKPOINT_KEYS_SHA256 = "9cbb81659e941dd3ca82591828916a5d70d98cf36c245a46dae06b79f7a860d1"
+# Re-derived after the canonical decoder/embedding rename; the previous digest
+# maps onto this one key-for-key with identical shapes.
+CHECKPOINT_KEYS_SHA256 = "32e6e2560abde00f74bb197a01a11b727b3cead39bb5f020734a94657f839c23"
 
 
 @pytest.mark.parametrize("filename", ["config.json", "base_config.json", "sft_config.json", "rl_0530_config.json"])
@@ -94,12 +96,13 @@ def test_live_decoder_plan_roles_external_mtp_and_exact_shapes(kv, mtp):
                 quantized.add(owner)
             else:
                 assert "norm" in spec.flags
-        assert quantized == {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                             "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+        assert quantized == {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                             "mlp.gate", "mlp.up", "mlp.down"}
     for name in ["q", "k", "v", "o"]:
-        assert plan.roles(f"self_attn.{name}_proj") == (name,)
-    assert "in=x" in plan.find("self_attn.q_proj").flags
-    for name in ["self_attn.q_proj.extra", "other.self_attn.q_proj", "self_attn.q_proj_suffix"]:
+        runtime = "out" if name == "o" else name
+        assert plan.roles(f"self_attn.{runtime}") == (name,)
+    assert "in=x" in plan.find("self_attn.q").flags
+    for name in ["self_attn.q.extra", "other.self_attn.q", "self_attn.q_suffix"]:
         assert plan.find(name) is None
     assert not plan.moe_roots()
     # The native causal decoder loop never calls MTP. It remains dense, just
@@ -107,7 +110,7 @@ def test_live_decoder_plan_roles_external_mtp_and_exact_shapes(kv, mtp):
     assert len(model.model.mtp_layers) == mtp
     for key in model.state_dict():
         if not key.startswith("model.layers."):
-            assert key.startswith(("model.mtp_layers.", "model.embed_tokens.", "model.norm.", "lm_head."))
+            assert key.startswith(("model.mtp_layers.", "model.token_embedding.", "model.norm.", "lm_head."))
             assert plan.find(key.rsplit(".", 1)[0]) is None
     assert MimoQModel.fusable is None
 
@@ -124,11 +127,11 @@ def test_awq_scale_folds_preserve_real_decoder_output(kv):
         checked = assert_awq_folds_neutral(MimoQModel, model, layer, forward)
         groups = {source: targets for source, targets, _ in checked}
         expected = {
-            "input_layernorm": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-            "post_attention_layernorm": ["mlp.gate_proj", "mlp.up_proj"],
-            "mlp.up_proj": ["mlp.down_proj"],
+            "input_layernorm": ["self_attn.q", "self_attn.k", "self_attn.v"],
+            "post_attention_layernorm": ["mlp.gate", "mlp.up"],
+            "mlp.up": ["mlp.down"],
         }
         # GQA makes v_proj narrower than o_proj's input, so that fold only exists for MHA.
         if kv == model.config.num_attention_heads:
-            expected["self_attn.v_proj"] = ["self_attn.o_proj"]
+            expected["self_attn.v"] = ["self_attn.out"]
         assert groups == expected

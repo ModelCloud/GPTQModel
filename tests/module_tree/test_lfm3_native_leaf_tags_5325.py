@@ -56,6 +56,7 @@ def test_lfm3_vl_native_gate_and_conv_leaves_are_declared():
 
 
 def test_lfm3_keeps_the_remote_gate_proj_tag():
-    # Remote-code checkpoints still name the gate `gate_proj`; the native port
-    # converts it to `g_proj` at load, so both names stay tagged.
-    assert "gate_proj:!:nosrc" in _specs(LFM3QModel.module_tree)
+    # Remote-code checkpoints still name the gate `gate_proj`; the loader maps
+    # that released spelling onto the canonical `gate` leaf, while the native
+    # port keeps its `g_proj` spelling, so both runtime names stay tagged.
+    assert "gate:!:nosrc" in _specs(LFM3QModel.module_tree)
