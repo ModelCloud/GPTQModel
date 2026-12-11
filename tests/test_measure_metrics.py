@@ -62,6 +62,22 @@ def test_identity_is_exact():
         assert topk_overlap(logits, logits.clone(), k=width) == 1.0
 
 
+def test_kl_divergence_ignores_masked_vocabulary_tokens():
+    # A suppressed token has zero reference mass; ``-inf - -inf`` used to make
+    # the identity case NaN (#7883).
+    x = torch.tensor([[[0.0, -float("inf"), 0.0]]])
+
+    assert kl_divergence(x, x) == 0.0
+    assert kl_divergence_sum(x, x) == (0.0, 1)
+
+
+def test_kl_divergence_keeps_infinite_divergence_for_missing_candidate_mass():
+    reference = torch.tensor([[[0.0, 0.0]]])
+    candidate = torch.tensor([[[0.0, -float("inf")]]])
+
+    assert kl_divergence(reference, candidate) == math.inf
+
+
 def test_negative_log_likelihood_matches_cross_entropy():
     logits = _logits()
     ids = torch.randint(0, logits.shape[-1], (2, 5), generator=torch.Generator().manual_seed(1))
