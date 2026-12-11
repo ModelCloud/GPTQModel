@@ -327,6 +327,22 @@ def _value_limit_like(
     )
 
 
+def finite_grid_steps(
+    scale: torch.Tensor,
+    value_limit: float | torch.Tensor,
+) -> torch.Tensor:
+    """Largest whole step count whose product on ``scale`` fits ``value_limit``.
+
+    Expects positive finite ``scale`` and finite nonnegative ``value_limit``
+    broadcastable to ``scale``. ``value_limit / scale`` can round up by one
+    ULP, admitting a step whose multiply-back reconstruction exceeds the limit;
+    step down whenever ``scale * steps > limit``.
+    """
+    limit = torch.as_tensor(value_limit, dtype=scale.dtype, device=scale.device)
+    steps = torch.floor(limit / scale).clamp_min(0)
+    return torch.where(scale * steps > limit, steps - 1, steps).clamp_min(0)
+
+
 def _finite_code_bounds(
     scale: torch.Tensor,
     zero: torch.Tensor,
@@ -361,14 +377,10 @@ def _finite_code_bounds(
     safe_scale = torch.where(usable, scale, torch.ones_like(scale))
     safe_limit = torch.where(usable, limit, torch.zeros_like(limit))
 
-    steps = torch.floor(safe_limit / safe_scale)
-    # ``limit / scale`` can round up by one ULP, which would admit a code whose
-    # reconstruction (the same product, re-rounded) exceeds the limit. Step
-    # down whenever the product is over the bound.
-    steps = torch.where(safe_scale * steps > safe_limit, steps - 1, steps)
+    steps = finite_grid_steps(safe_scale, safe_limit)
     steps = torch.where(
         usable,
-        steps.clamp_min(0),
+        steps,
         torch.full_like(steps, float(maxq_value)),
     )
 

@@ -17,7 +17,7 @@ from ..utils.logger import setup_logger
 from ..utils.torch import dynamo_is_compiling
 from .peft import LoraConfig
 from .remote import resolve_checkpoint_adapter_path, resolve_path, validate_remote_pin
-from .targeting import module_matches_targets
+from .targeting import module_matches_targets_with_aliases, module_name_candidates
 
 
 log = setup_logger()
@@ -578,7 +578,7 @@ class Lora(Adapter):
         lora_cfg = self.adapter_config()
         if lora_cfg is None:
             return True
-        if module_matches_targets(
+        if module_matches_targets_with_aliases(
             module_name,
             lora_cfg.target_modules,
             lora_cfg.exclude_modules,
@@ -592,7 +592,7 @@ class Lora(Adapter):
         lowered = module_name.lower()
         if lowered == module_name:
             return False
-        if not module_matches_targets(
+        if not module_matches_targets_with_aliases(
             lowered,
             lora_cfg.target_modules,
             lora_cfg.exclude_modules,
@@ -608,7 +608,12 @@ class Lora(Adapter):
         if self.adapter_config() is None:
             return True
         _, lora_weights = self._load_adapter()
-        for key in (module_name, module_name.lower()):
+        keys = []
+        for name in module_name_candidates(module_name):
+            for key in (name, name.lower()):
+                if key not in keys:
+                    keys.append(key)
+        for key in keys:
             found_a = any(
                 name.endswith(f"{key}.lora_A.weight") for name in lora_weights
             )
@@ -674,17 +679,22 @@ class Lora(Adapter):
             return found_a, found_b, found_keys
 
         # HF/PEFT safetensors keys are case-sensitive: MPT's `Wqkv` and
-        # Baichuan's `W_pack` must match the module name exactly.
-        lora_A, lora_B, pop_keys = _extract_lora(weight_key)
-        if lora_A is None or lora_B is None:
-            # Legacy GPT-QModel exports lowercased module names. Retry with the
-            # historical spelling, but keep the canonical case for new exports.
-            legacy_key = weight_key.lower()
-            if legacy_key != weight_key:
-                legacy_a, legacy_b, legacy_keys = _extract_lora(legacy_key)
-                if legacy_a is not None and legacy_b is not None:
-                    lora_A, lora_B, pop_keys = legacy_a, legacy_b, legacy_keys
-                    weight_key = legacy_key
+        # Baichuan's `W_pack` must match the module name exactly. A native
+        # decoder registers the canonical `q`/`v` slot while the PEFT export
+        # stores `q_proj`/`v_proj`, so try every spelling of this module before
+        # giving up (#7845).
+        lookup_keys = []
+        for name in module_name_candidates(weight_key):
+            for key in (name, name.lower()):
+                if key not in lookup_keys:
+                    lookup_keys.append(key)
+        lora_A = lora_B = pop_keys = None
+        for lookup_key in lookup_keys:
+            candidate_a, candidate_b, candidate_keys = _extract_lora(lookup_key)
+            if candidate_a is not None and candidate_b is not None:
+                lora_A, lora_B, pop_keys = candidate_a, candidate_b, candidate_keys
+                weight_key = lookup_key
+                break
 
         if pop_keys:
             # Record consumption instead of deleting the cached tensors. One

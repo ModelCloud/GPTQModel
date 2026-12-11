@@ -156,6 +156,21 @@ def _model_counts(result, family, section, parent, source, checkpoint):
             _move(result, key, name)
 
 
+def _puzzle_block_dimensions(config, checkpoint):
+    published, runtime = "num_experts_per_tok", "experts_per_token"
+    source, target = (runtime, published) if checkpoint else (published, runtime)
+    for name in ("block_configs", "mtp_block_configs"):
+        blocks = config.get(name)
+        if isinstance(blocks, list):
+            normalized = []
+            for block in blocks:
+                if isinstance(block, dict) and block.get("block_type") == "moe":
+                    block = block.copy()
+                    _move(block, source, target)
+                normalized.append(block)
+            config[name] = normalized
+
+
 def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, section_name=None, parent=None):
     result = config.copy()
     family = family or config.get("model_type")
@@ -298,6 +313,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         DSparkConfig.translate(result, "dspark", checkpoint=checkpoint, source=source)
         EngramConfig.translate(result, "engram", checkpoint=checkpoint, source=source)
     _model_counts(result, family, section_name, parent, source, checkpoint)
+    if family == "nemotron_h_puzzle":
+        _puzzle_block_dimensions(result, checkpoint)
     if isinstance(result.get("per_layer_config"), dict):
         declarations = {}
         for layer, overrides in result["per_layer_config"].items():

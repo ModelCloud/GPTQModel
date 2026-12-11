@@ -116,7 +116,8 @@ def _torch_gguf_q4_k_oracle(weight):
     minima = (-blocks.amin(dim=-1)).clamp(min=0)
     scales = (blocks.amax(dim=-1) + minima) / 15.0
     base = scales.amax(dim=-1, keepdim=True) / 63.0
-    min_base = minima.amax(dim=-1, keepdim=True) / 63.0
+    # The stored minimum scale is nonnegative, with a positive-zero header.
+    min_base = minima.amax(dim=-1, keepdim=True).abs() / 63.0
     scale_codes = (
         torch.where(base > 0, torch.round(scales / base), 0)
         .clamp(0, 63)
@@ -155,7 +156,8 @@ def _torch_gguf_q5_k_oracle(weight):
     minima = (-blocks.amin(dim=-1)).clamp(min=0)
     scales = (blocks.amax(dim=-1) + minima) / 31.0
     base = scales.amax(dim=-1, keepdim=True) / 63.0
-    min_base = minima.amax(dim=-1, keepdim=True) / 63.0
+    # The stored minimum scale is nonnegative, with a positive-zero header.
+    min_base = minima.amax(dim=-1, keepdim=True).abs() / 63.0
     scale_codes = torch.where(
         base > 0, torch.round(scales / base), 0
     ).clamp(0, 63).to(torch.uint8)
@@ -196,6 +198,13 @@ def _torch_gguf_q6_k_oracle(weight):
     scale_codes = torch.where(
         base > 0, torch.round(scales / base), 0
     ).clamp(0, 127).to(torch.uint8)
+    underflow = ((base > 0) & (base.half() == 0)).squeeze(-1)
+    if underflow.any():
+        candidates = torch.arange(1, 128, dtype=torch.float32) * (2.0**-24)
+        tiny = blocks[underflow, ..., None]
+        decoded = (tiny / candidates).round().clamp(-32, 31) * candidates
+        scale_codes[underflow] = ((decoded - tiny).abs().sum(dim=-2).argmin(dim=-1) + 1).byte()
+        base[underflow] = 2.0**-24
     steps = base * scale_codes.float()
     codes = torch.where(
         steps[..., None] > 0,
@@ -224,6 +233,7 @@ def _torch_gguf_tq1_0_oracle(weight):
     rows, columns = weight.shape
     blocks = torch.from_numpy(weight).reshape(-1, 256)
     scale = blocks.abs().amax(dim=-1, keepdim=True)
+    scale = torch.where(scale > 0, scale.clamp_min(2.0**-24), scale)
     inverse = torch.where(scale == 0, 0, 1.0 / scale)
     normalized = blocks * inverse
     magnitude = normalized.abs()
@@ -253,6 +263,7 @@ def _torch_gguf_tq2_0_oracle(weight):
     rows, columns = weight.shape
     blocks = torch.from_numpy(weight).reshape(-1, 256)
     scale = blocks.abs().amax(dim=-1, keepdim=True)
+    scale = torch.where(scale > 0, scale.clamp_min(2.0**-24), scale)
     inverse = torch.where(scale == 0, 0, 1.0 / scale)
     normalized = blocks * inverse
     magnitude = normalized.abs()
@@ -1785,3 +1796,22 @@ def test_gguf_processor_keeps_cpu_path_below_mlx_crossover(monkeypatch):
         reject_mlx_quantization,
     )
     kernel.pack_original(linear, None, None)
+
+
+@pytest.mark.parametrize(("qtype", "rows"), [
+    ("TQ1_0", 2), ("TQ1_0", 65536), ("TQ2_0", 2), ("TQ2_0", 65536), ("Q6_K", 2),
+])
+def test_gguf_tiny_signed_blocks_survive_decode(qtype, rows):
+    from gptqmodel.nn_modules.qlinear.gguf import _dequantize_gguf_tensor_numpy, _fallback_gguf_quantize
+
+    peak = np.float32(2.0**-25 * (31 * 127 if qtype == "Q6_K" else 1))
+    weight = np.zeros((rows, 256), dtype=np.float32)
+    weight[0, ::2] = -peak
+    weight[0, 1::2] = peak
+    packed = np.asarray(native.gguf_quantize_weight_mlx(mx.array(weight), qtype))
+
+    np.testing.assert_array_equal(packed[:2], _fallback_gguf_quantize(weight[:2], qtype))
+    decoded = _dequantize_gguf_tensor_numpy(packed[:2], qtype)
+    assert np.all(decoded[0, ::2] < 0)
+    assert np.all(decoded[0, 1::2] > 0)
+    assert not decoded[1].any()

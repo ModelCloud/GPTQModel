@@ -164,12 +164,14 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
 
     def __init__(
         self,
-        root: Path,
+        root: Optional[Path],
         manifest: dict[str, Any],
         devices: Optional[List[torch.device]] = None,
+        path_resolver: Optional[Callable[[str], Path]] = None,
     ):
         self.root = root
         self.manifest = manifest
+        self._path_resolver = path_resolver
         self._shards = list(manifest["shards"])
         self._batch_count = int(manifest["batch_count"])
         self._shard_batches = int(manifest["shard_batches"])
@@ -178,7 +180,7 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
             start = int(shard["start"])
             for offset, shape in enumerate(shard["shapes"]):
                 self._row_counts[start + offset] = int(shape[0])
-        if any(count <= 0 for count in self._row_counts):
+        if any(count < 0 for count in self._row_counts):
             raise ValueError("disk-backed layer output manifest has invalid rows")
         # The device each batch was written from; a reopened sequence reads CPU.
         self._devices = devices or [torch.device("cpu")] * self._batch_count
@@ -194,6 +196,7 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
         *,
         verify_hashes: bool = True,
         devices: Optional[List[torch.device]] = None,
+        path_resolver: Optional[Callable[[str], Path]] = None,
     ):
         """Optionally skip eager hashes; every later batch read still verifies its shard."""
 
@@ -203,6 +206,41 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as error:
             raise ValueError("cannot read disk-backed layer output manifest") from error
+        cls._validate_manifest(
+            manifest,
+            root=root,
+            verify_hashes=verify_hashes,
+            path_resolver=path_resolver,
+        )
+        return cls(root, manifest, devices, path_resolver)
+
+    @classmethod
+    def from_manifest(
+        cls,
+        manifest: dict[str, Any],
+        *,
+        devices: Optional[List[torch.device]] = None,
+        path_resolver: Callable[[str], Path],
+        verify_hashes: bool = False,
+    ):
+        """Reopen a checkpoint-owned manifest whose shards live elsewhere."""
+
+        cls._validate_manifest(
+            manifest,
+            root=None,
+            verify_hashes=verify_hashes,
+            path_resolver=path_resolver,
+        )
+        return cls(None, manifest, devices, path_resolver)
+
+    @staticmethod
+    def _validate_manifest(
+        manifest: dict[str, Any],
+        *,
+        root: Optional[Path],
+        verify_hashes: bool,
+        path_resolver: Optional[Callable[[str], Path]],
+    ) -> None:
         if (
             not isinstance(manifest, dict)
             or manifest.get("schema") != _DISK_BATCH_SCHEMA
@@ -220,12 +258,20 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
             raise ValueError("disk-backed layer output manifest digest differs")
         expected_start = 0
         for shard in manifest["shards"]:
-            try:
-                path = _contained_path(root, shard.get("path"))
-            except ValueError as error:
-                raise ValueError(
-                    "disk-backed layer output shard set is malformed"
-                ) from error
+            if path_resolver is not None:
+                try:
+                    path = path_resolver(shard.get("path"))
+                except (KeyError, TypeError, ValueError) as error:
+                    raise ValueError(
+                        "disk-backed layer output shard set is malformed"
+                    ) from error
+            else:
+                try:
+                    path = _contained_path(root, shard.get("path"))
+                except ValueError as error:
+                    raise ValueError(
+                        "disk-backed layer output shard set is malformed"
+                    ) from error
             shapes = shard.get("shapes")
             if (
                 not path.is_file()
@@ -239,7 +285,6 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
                 raise ValueError("disk-backed layer output shard hash differs")
         if expected_start != manifest.get("batch_count"):
             raise ValueError("disk-backed layer output coverage is incomplete")
-        return cls(root, manifest, devices)
 
     def __len__(self) -> int:
         return self._batch_count
@@ -247,6 +292,15 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
     @property
     def row_counts(self) -> list[int]:
         return list(self._row_counts)
+
+    @property
+    def devices(self) -> list[torch.device]:
+        return list(self._devices)
+
+    def shard_path(self, shard: dict[str, Any]) -> Path:
+        if self._path_resolver is not None:
+            return self._path_resolver(shard["path"])
+        return _contained_path(self.root, shard["path"])
 
     def batch_placement(self, index: int) -> tuple[bool, torch.device]:
         """Return one batch's presence and device without opening its shard.
@@ -260,6 +314,10 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
 
         if not 0 <= index < len(self):
             raise IndexError(index)
+        if self._row_counts[index] == 0:
+            # A legitimate early stop records an explicit empty batch so the
+            # positional contract is preserved without inventing a tensor.
+            return False, None
         return True, self._devices[index]
 
     def __getitem__(self, index: int | slice):
@@ -271,7 +329,7 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
             raise IndexError(index)
         shard_index = index // self._shard_batches
         shard = self._shards[shard_index]
-        path = _contained_path(self.root, shard["path"])
+        path = self.shard_path(shard)
         with safe_open(path, framework="pt", device="cpu") as source:
             tensor = source.get_tensor(
                 "hidden"
@@ -286,6 +344,8 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
         expected_shape = tuple(shard["shapes"][index - int(shard["start"])])
         if tuple(tensor.shape) != expected_shape:
             raise ValueError("disk-backed layer output tensor shape differs")
+        if expected_shape[0] == 0:
+            return []
         return [tensor.to(self._devices[index])]
 
 
@@ -293,6 +353,10 @@ class DiskBackedLayerOutputSequence(Sequence[List[torch.Tensor]]):
 class _StagedLayerOutputBatch:
     path: Path
     xxh3_128: str
+
+
+class _EmptyLayerOutputBatch:
+    """An early-stopped batch: a real slot with no tensor payload."""
 
 
 class DiskBackedLayerOutputWriter:
@@ -326,7 +390,9 @@ class DiskBackedLayerOutputWriter:
         self.provenance = json.loads(json.dumps(provenance, sort_keys=True))
         self.shard_batches = int(shard_batches)
         self.durable = durable
-        self._pending: dict[int, dict[int, torch.Tensor | _StagedLayerOutputBatch]] = {}
+        self._pending: dict[
+            int, dict[int, torch.Tensor | _StagedLayerOutputBatch | _EmptyLayerOutputBatch]
+        ] = {}
         self._shards: dict[int, dict[str, Any]] = {}
         self._committed_indices: set[int] = set()
         self._devices: dict[int, torch.device] = {}
@@ -459,9 +525,14 @@ class DiskBackedLayerOutputWriter:
                 path.unlink()
 
     @staticmethod
-    def _pending_tensor(value: torch.Tensor | _StagedLayerOutputBatch) -> torch.Tensor:
+    def _pending_tensor(
+        value: torch.Tensor | _StagedLayerOutputBatch | _EmptyLayerOutputBatch,
+    ) -> torch.Tensor:
         if isinstance(value, torch.Tensor):
             return value
+        if isinstance(value, _EmptyLayerOutputBatch):
+            # safetensors accepts a zero-row tensor; readers map it back to [].
+            return torch.empty(0)
         with safe_open(value.path, framework="pt", device="cpu") as source:
             tensor = source.get_tensor("hidden")
         if _xxh3_128_file(value.path) != value.xxh3_128:
@@ -516,6 +587,9 @@ class DiskBackedLayerOutputWriter:
                 raise IndexError(index)
             if index in self._committed_indices:
                 return
+            if isinstance(value, list) and not value:
+                self._put_empty_locked(index)
+                return
             if (
                 not isinstance(value, list)
                 or len(value) != 1
@@ -539,6 +613,40 @@ class DiskBackedLayerOutputWriter:
                 pending_value = _StagedLayerOutputBatch(path, _xxh3_128_file(path))
             self._pending.setdefault(shard_index, {})[index] = pending_value
             self._flush_shard(shard_index)
+
+    def _put_empty_locked(self, index: int) -> None:
+        """Record one legitimate early-stopped batch without a tensor payload."""
+
+        shard_index = index // self.shard_batches
+        pending = self._pending.get(shard_index)
+        if pending is not None and index in pending:
+            return
+        self._devices[index] = torch.device("cpu")
+        self._pending.setdefault(shard_index, {})[index] = _EmptyLayerOutputBatch()
+        self._flush_shard(shard_index)
+
+    def put_empty(self, index: int) -> None:
+        """Record an explicit empty batch slot, idempotently."""
+
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("disk-backed output writer is closed")
+            if not 0 <= index < self.expected_batches:
+                raise IndexError(index)
+            if index in self._committed_indices:
+                return
+            self._put_empty_locked(index)
+
+    def fill_missing(self) -> None:
+        """Give every unwritten slot an explicit empty batch before finalize."""
+
+        with self._lock:
+            for index in range(self.expected_batches):
+                if index in self._committed_indices:
+                    continue
+                if index in self._pending.get(index // self.shard_batches, {}):
+                    continue
+                self._put_empty_locked(index)
 
     def append(self, value: List[torch.Tensor]) -> None:
         # Sequential ForwardExecutor compatibility.

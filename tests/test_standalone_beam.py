@@ -209,12 +209,30 @@ def test_beam_gated_mlp_preserves_optional_activation_limit():
 
     layer = _BeamMLP({"hidden_size": 4, "intermediate_size": 6}, None, post_activation_limit=0.3)
     layer.to(torch.bfloat16)
-    layer.gate_proj.weight.fill_(0.5)
-    layer.up_proj.weight.fill_(0.75)
-    layer.down_proj.weight.fill_(0.5)
+    layer.gate.weight.fill_(0.5)
+    layer.up.weight.fill_(0.75)
+    layer.down.weight.fill_(0.5)
     x = torch.tensor([[1, 2, 3, 4], [-1, -2, -3, -4]], dtype=torch.bfloat16)
-    gate = F.silu(F.linear(x, layer.gate_proj.weight).float())
-    up = F.linear(x, layer.up_proj.weight).float()
+    gate = F.silu(F.linear(x, layer.gate.weight).float())
+    up = F.linear(x, layer.up.weight).float()
     assert gate.max() > 0.3 and up.min() < -0.3 and up.max() > 0.3
     hidden = (gate.clamp(max=0.3) * up.clamp(-0.3, 0.3)).to(x.dtype)
-    torch.testing.assert_close(layer(x), F.linear(hidden, layer.down_proj.weight), rtol=0, atol=0)
+    torch.testing.assert_close(layer(x), F.linear(hidden, layer.down.weight), rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_beam_gated_mlp_activation_limit_changes_the_output():
+    from gptqmodel_torch.beam import _BeamMLP
+
+    layer = _BeamMLP({"hidden_size": 4, "intermediate_size": 6}, None, post_activation_limit=0.3)
+    layer.to(torch.bfloat16)
+    layer.gate.weight.fill_(0.5)
+    layer.up.weight.fill_(0.75)
+    layer.down.weight.fill_(0.5)
+    x = torch.tensor([[1, 2, 3, 4], [-1, -2, -3, -4]], dtype=torch.bfloat16)
+
+    limited = layer(x)
+    layer.post_activation_limit = None
+    unlimited = layer(x)
+
+    assert not torch.equal(limited, unlimited)

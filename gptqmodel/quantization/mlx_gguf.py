@@ -7,6 +7,15 @@
 from functools import lru_cache
 
 
+_FP16_SCALE_HEADER = """
+    constant float fp16_min_subnormal = 0x1p-24f;
+
+    inline float gguf_nonzero_fp16_scale(float scale) {
+        return scale > 0.0f ? metal::max(scale, fp16_min_subnormal) : scale;
+    }
+"""
+
+
 @lru_cache(maxsize=1)
 def _gguf_q1_0_kernel():
     import mlx.core as mx
@@ -230,6 +239,7 @@ def _gguf_q6_k_kernel():
 
     return mx.fast.metal_kernel(
         name="gptqmodel_gguf_q6_k_pack",
+        header=_FP16_SCALE_HEADER,
         input_names=["weights"],
         output_names=["packed"],
         source="""
@@ -266,6 +276,8 @@ def _gguf_q6_k_kernel():
             }
             float largest_scale = simd_max(scale);
             float base = largest_scale / 127.0f;
+            bool underflow = base > 0.0f && half(base) == half(0.0f);
+            if (underflow) base = fp16_min_subnormal;
             uint offset = block * 210;
             if (lane < 16) {
                 uint code = base > 0.0f
@@ -273,6 +285,33 @@ def _gguf_q6_k_kernel():
                         int(metal::rint(scales[scale_offset + lane] / base)),
                         0, 127))
                     : 0;
+                if (underflow) {
+                    // Match the CPU search on the stored base. A strict
+                    // comparison keeps the first code when errors tie.
+                    float values[16];
+                    for (uint k = 0; k < 16; ++k) {
+                        values[k] = float(weights[block * 256 + lane * 16 + k]);
+                    }
+                    float best_error = INFINITY;
+                    for (uint candidate = 1; candidate <= 127; ++candidate) {
+                        float step = base * float(candidate);
+                        float error[8];
+                        #pragma unroll
+                        for (uint k = 0; k < 8; ++k) {
+                            float a = values[k];
+                            float b = values[k + 8];
+                            float qa = metal::clamp(metal::rint(a / step), -32.0f, 31.0f);
+                            float qb = metal::clamp(metal::rint(b / step), -32.0f, 31.0f);
+                            error[k] = metal::abs(qa * step - a) + metal::abs(qb * step - b);
+                        }
+                        float total = ((error[0] + error[1]) + (error[2] + error[3]))
+                                    + ((error[4] + error[5]) + (error[6] + error[7]));
+                        if (total < best_error) {
+                            best_error = total;
+                            code = candidate;
+                        }
+                    }
+                }
                 scale_codes[scale_offset + lane] = code;
                 packed[offset + 192 + lane] = uchar(code);
             }
@@ -492,6 +531,7 @@ def _gguf_tq1_0_kernel():
 
     return mx.fast.metal_kernel(
         name="gptqmodel_gguf_tq1_0_pack",
+        header=_FP16_SCALE_HEADER,
         input_names=["weights"],
         output_names=["packed"],
         source="""
@@ -501,6 +541,7 @@ def _gguf_tq1_0_kernel():
                 maximum = metal::max(
                     maximum, metal::abs(float(weights[block * 256 + k])));
             }
+            maximum = gguf_nonzero_fp16_scale(maximum);
             float inverse = maximum == 0.0f ? 0.0f : 1.0f / maximum;
             uint offset = block * 54;
             uint powers[5] = {81, 27, 9, 3, 1};
@@ -553,6 +594,7 @@ def _gguf_tq1_0_parallel_kernel():
 
     return mx.fast.metal_kernel(
         name="gptqmodel_gguf_tq1_0_pack_parallel",
+        header=_FP16_SCALE_HEADER,
         input_names=["weights"],
         output_names=["packed"],
         source="""
@@ -577,6 +619,7 @@ def _gguf_tq1_0_parallel_kernel():
                 maximum = metal::max(maximum, metal::abs(own[g]));
             }
             maximum = simd_max(maximum);
+            maximum = gguf_nonzero_fp16_scale(maximum);
             float inverse = maximum == 0.0f ? 0.0f : 1.0f / maximum;
             // The two tail passes need lane `lane + 16` of sub-blocks 5..7 and
             // lanes 16..31 of sub-block 7, so fetch them with warp shuffles.
@@ -639,6 +682,7 @@ def _gguf_tq2_0_kernel():
 
     return mx.fast.metal_kernel(
         name="gptqmodel_gguf_tq2_0_pack",
+        header=_FP16_SCALE_HEADER,
         input_names=["weights"],
         output_names=["packed"],
         source="""
@@ -648,6 +692,7 @@ def _gguf_tq2_0_kernel():
                 maximum = metal::max(
                     maximum, metal::abs(float(weights[block * 256 + k])));
             }
+            maximum = gguf_nonzero_fp16_scale(maximum);
             float inverse = maximum == 0.0f ? 0.0f : 1.0f / maximum;
             uint offset = block * 66;
             for (uint segment = 0; segment < 2; ++segment) {
@@ -680,6 +725,7 @@ def _gguf_tq2_0_parallel_kernel():
 
     return mx.fast.metal_kernel(
         name="gptqmodel_gguf_tq2_0_pack_parallel",
+        header=_FP16_SCALE_HEADER,
         input_names=["weights"],
         output_names=["packed"],
         source="""
@@ -704,6 +750,7 @@ def _gguf_tq2_0_parallel_kernel():
                 maximum = metal::max(maximum, metal::abs(own[value_lane]));
             }
             maximum = simd_max(maximum);
+            maximum = gguf_nonzero_fp16_scale(maximum);
             float inverse = maximum == 0.0f ? 0.0f : 1.0f / maximum;
             uint offset = block * 66;
             for (uint segment = 0; segment < 2; ++segment) {

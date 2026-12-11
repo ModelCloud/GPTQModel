@@ -46,6 +46,28 @@ def test_eora_covariance_weights_every_batch_uniformly():
     torch.testing.assert_close(actual.double(), oracle, rtol=1e-6, atol=1e-6)
 
 
+def test_eora_process_input_forms_covariance_with_one_flattened_matmul(monkeypatch):
+    torch.manual_seed(0)
+    x = torch.randn(4, 5, 16, dtype=torch.float32)
+    calls = []
+    real_matmul = torch.matmul
+
+    def recording_matmul(left, right):
+        calls.append((tuple(left.shape), tuple(right.shape)))
+        return real_matmul(left, right)
+
+    monkeypatch.setattr(torch, "matmul", recording_matmul)
+
+    batch, covariance, token_count = eora_process_input((x,), "layer.proj", 16, torch.device("cpu"))
+
+    assert batch == 4
+    assert token_count == 20
+    # One [H, B*S] @ [B*S, H] GEMM, not a per-batch-element [B, H, H] stack.
+    assert calls == [((16, 20), (20, 16))]
+    flat = x.reshape(-1, 16)
+    torch.testing.assert_close(covariance, flat.T @ flat, rtol=1e-5, atol=1e-5)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_eora_process_input_preserves_device():
     device = torch.device("cuda", 0)

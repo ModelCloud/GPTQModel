@@ -20,6 +20,7 @@ from module_tree.looper_doubles import ProcessorDouble
 
 from gptqmodel.looper.forward_executor import ForwardExecutor
 from gptqmodel.nn_modules.hooked_linear import StopForward
+from gptqmodel.quantization.config import CalibrationConfig
 
 
 class _ImmediateFuture:
@@ -74,14 +75,22 @@ class _StubLooper:
         del processor, mask, padding_mask
 
 
-def _run_parallel(worker, *, num_batches: int = 2, need_outputs: bool = True, clone_fn=None, module=None):
+def _run_parallel(
+    worker,
+    *,
+    num_batches: int = 2,
+    need_outputs: bool = True,
+    clone_fn=None,
+    module=None,
+    processor=None,
+):
     devices = [torch.device("cpu"), torch.device("meta")]
     if clone_fn is None:
         clone_fn = lambda module, devs, **kwargs: dict.fromkeys(devs, module)  # noqa: E731
     executor = ForwardExecutor(_StubLooper(num_batches))
     return executor.run_parallel(
         module=torch.nn.Identity() if module is None else module,
-        processor=ProcessorDouble(num_batches=num_batches),
+        processor=processor or ProcessorDouble(num_batches=num_batches),
         layer_inputs=[[torch.zeros(1, 4)] for _ in range(num_batches)],
         layer_input_kwargs=[{} for _ in range(num_batches)],
         position_ids=[None for _ in range(num_batches)],
@@ -123,11 +132,13 @@ class _Processor(ProcessorDouble):
         del index
 
 
-def _run_single(module, *, num_batches: int = 4, need_outputs: bool = True):
+def _run_single(
+    module, *, num_batches: int = 4, need_outputs: bool = True, processor=None
+):
     executor = ForwardExecutor(_StubLooper(num_batches))
     return executor.run_single(
         module=module,
-        processor=_Processor(),
+        processor=processor or _Processor(),
         layer_inputs=[
             [torch.full((1, 4), float(index))] for index in range(num_batches)
         ],
@@ -190,6 +201,26 @@ def test_serial_forward_pads_trailing_early_stop_slots():
     assert outputs[3] == []
 
 
+@pytest.mark.parametrize("stop_batches", [{1}, {3}, {1, 3}])
+def test_serial_spill_finalizes_early_stopped_batches(tmp_path, stop_batches):
+    """A legitimate early stop is an empty slot, not an incomplete spill (#7831)."""
+
+    processor = _Processor()
+    processor.calibration = CalibrationConfig(spill_path=str(tmp_path))
+    module = _BatchModule(stop_batches=stop_batches)
+    outputs = _run_single(module, num_batches=4, processor=processor)
+
+    assert module.calls == [0, 1, 2, 3]
+    assert len(outputs) == 4
+    for index in range(4):
+        if index in stop_batches:
+            assert outputs[index] == []
+        else:
+            torch.testing.assert_close(
+                outputs[index][0], torch.full((1, 4), float(index) + 1.0)
+            )
+
+
 def test_parallel_forward_keeps_batch_order_for_real_outputs():
     def worker(module, processor, batch_index, layer_input, *args, **kwargs):
         del module, processor, args, kwargs
@@ -201,6 +232,28 @@ def test_parallel_forward_keeps_batch_order_for_real_outputs():
     for batch_index, batch_output in enumerate(outputs):
         assert len(batch_output) == 1
         torch.testing.assert_close(batch_output[0], torch.full((1, 4), float(batch_index)))
+
+
+def test_parallel_spill_finalizes_early_stopped_batches(tmp_path):
+    """The data-parallel executor records empty slots for an indexed spill."""
+
+    def worker(module, processor, batch_index, layer_input, *args, **kwargs):
+        del module, processor, args, kwargs
+        if batch_index == 1:
+            return batch_index, None, None
+        return batch_index, layer_input[0] + batch_index, None
+
+    processor = ProcessorDouble(num_batches=4)
+    processor.calibration = CalibrationConfig(spill_path=str(tmp_path))
+    outputs = _run_parallel(worker, num_batches=4, processor=processor)
+
+    assert len(outputs) == 4
+    assert outputs[1] == []
+    for batch_index in (0, 2, 3):
+        torch.testing.assert_close(
+            outputs[batch_index][0],
+            torch.full((1, 4), float(batch_index)),
+        )
 
 
 def _self_bound_forward(self, hidden, **kwargs):

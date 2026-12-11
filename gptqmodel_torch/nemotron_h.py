@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import rename_checkpoint_prefixes
+from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
 from .decoder_variants import _TwoProjectionMLP
 from .hybrid_config import nemotron_h_config
 from .hybrid_decoder import HybridDecoder
@@ -18,22 +18,7 @@ from .mla import deepseek_v3_topk
 
 
 _MOE_BLOCK_FIELDS = ("moe_intermediate_size", "experts_per_token")
-_MOE_BLOCK_ALIASES = {"num_experts_per_tok": "experts_per_token"}
-
-
-def _normalize_puzzle_blocks(blocks):
-    """Translate released per-block routing names without flattening layer values."""
-    normalized = []
-    for block in blocks:
-        block = dict(block)
-        for alias, canonical in _MOE_BLOCK_ALIASES.items():
-            if alias not in block:
-                continue
-            if block.get(canonical) is not None and block[canonical] != block[alias]:
-                raise ValueError("Conflicting Nemotron-H Puzzle block options")
-            block[canonical] = block.pop(alias)
-        normalized.append(block)
-    return normalized
+_MIXER_ATTENTION_KEYS = {"q_proj": "q", "k_proj": "k", "v_proj": "v", "o_proj": "out"}
 
 
 def _mlp(config, group, width, intermediate, bias):
@@ -156,6 +141,17 @@ class StandaloneNemotronH(HybridDecoder):
 
     def normalize_checkpoint_index(self, index, *, prefix=""):
         index = rename_checkpoint_prefixes(index, ((f"{prefix}backbone.", f"{prefix}model."),), "Nemotron-H")
+        layers = f"{prefix}model.layers."
+
+        def attention_key(name):
+            if name.startswith(layers):
+                parts = name[len(layers):].split(".", 3)
+                if len(parts) == 4 and parts[1] == "mixer" and parts[2] in _MIXER_ATTENTION_KEYS:
+                    parts[2] = _MIXER_ATTENTION_KEYS[parts[2]]
+                    return layers + ".".join(parts)
+            return name
+
+        index = rename_checkpoint_keys(index, attention_key, "Nemotron-H attention")
         c = self.config
         return normalize_expert_index(
             index,
@@ -201,21 +197,15 @@ class StandaloneNemotronHPuzzle(StandaloneNemotronH):
             for block, kind in zip(draft, ("attention", "moe"))
         )):
             raise ValueError("Nemotron-H Puzzle expects draft attention followed by MoE")
-        if draft:
-            draft = _normalize_puzzle_blocks(draft)
         settings = dict(
             config, nextn_predict_layers=0, use_bias=config.get("attention_bias", config.get("use_bias", False)),
         )
-        if draft:
-            settings["mtp_block_configs"] = draft
         if blocks is not None:
             kinds = ("mamba", "attention", "moe")
             if not isinstance(blocks, list) or not blocks or any(
                 not isinstance(block, dict) or block.get("block_type") not in kinds for block in blocks
             ):
                 raise ValueError("Nemotron-H Puzzle requires an ordered list of Mamba, attention or MoE blocks")
-            blocks = _normalize_puzzle_blocks(blocks)
-            settings["block_configs"] = blocks
             for block in blocks:
                 allowed = {"block_type", *_MOE_BLOCK_FIELDS} if block["block_type"] == "moe" else {"block_type"}
                 if block.keys() - allowed:
