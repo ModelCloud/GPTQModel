@@ -90,9 +90,9 @@ def _reference_kda(attention, hidden):
         result = F.conv1d(signal, conv.weight, groups=signal.size(1), padding=attention.kernel - 1)
         return F.silu(result[..., :hidden.size(1)].transpose(1, 2)).unflatten(-1, (attention.heads, attention.dim))
 
-    q = convolve(attention.q_proj, attention.q_conv1d)
-    k = convolve(attention.k_proj, attention.k_conv1d)
-    v = convolve(attention.v_proj, attention.v_conv1d)
+    q = convolve(attention.q, attention.q_conv1d)
+    k = convolve(attention.k, attention.k_conv1d)
+    v = convolve(attention.v, attention.v_conv1d)
     forget = attention.f_proj(hidden).reshape_as(q)
     beta = attention.b_proj(hidden)
     expected, state = kda_forward(
@@ -101,7 +101,7 @@ def _reference_kda(attention, hidden):
     context = expected.float()
     inv = (context.square().mean(-1, keepdim=True) + attention.o_norm.eps).rsqrt()
     gate = attention.g_proj(hidden).reshape_as(context).float().sigmoid()
-    projected = attention.o_proj((context * inv * attention.o_norm.weight * gate).flatten(2).to(hidden.dtype))
+    projected = attention.out((context * inv * attention.o_norm.weight * gate).flatten(2).to(hidden.dtype))
     return projected, state
 
 
@@ -134,15 +134,15 @@ def test_bailing_v3_packed_state_and_interleaved_tokens(packed_v3, format_, devi
     mla = layer.attention
     context = torch.randn((*h.shape[:2], mla.heads, mla.value_width), dtype=h.dtype, device=h.device)
     gate = mla.g_proj(h).float().sigmoid().to(context.dtype)[..., None]
-    torch.testing.assert_close(mla.project_context(h, context), mla.dense((context * gate).flatten(2)), rtol=0, atol=0)
+    torch.testing.assert_close(mla.project_context(h, context), mla.out((context * gate).flatten(2)), rtol=0, atol=0)
     sparse = layer.mlp
     for mlp, limit in ((sparse.experts[0], 0.02), (sparse.shared_experts, 0.04)):
         assert mlp.post_activation_limit == (None if profile == "3.0" else limit)
-        gate, up = F.silu(mlp.gate_proj(h)), mlp.up_proj(h)
+        gate, up = F.silu(mlp.gate(h)), mlp.up(h)
         if profile == "3.1":
             assert (gate > limit).any() and (up.abs() > limit).any()
             gate, up = gate.clamp(max=limit), up.clamp(-limit, limit)
-        torch.testing.assert_close(mlp(h), mlp.down_proj(gate * up), rtol=0, atol=0)
+        torch.testing.assert_close(mlp(h), mlp.down(gate * up), rtol=0, atol=0)
     dispatch = model.continuous_dispatch(page_size=2)
     prompts = {"a": [3, 11, 5, 9, 13], "b": [3, 11, 5, 17]}
     actual = {name: [] for name in prompts}

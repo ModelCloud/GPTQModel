@@ -128,9 +128,9 @@ def test_afmoe_reverse_load_order_keeps_activations_and_paged_tokens(packed_mode
 
 _INVENTORY = json.loads((Path(__file__).parent / "fixtures/ports/afmoe/checkpoint-schema.json").read_text())
 _RELEASE_SHAPES = {
-    "arcee-ai/Trinity-Nano-Preview": "a8992a90c156a8d8d3851a75d743b214e718966f576f37b7596941bae386e060",
-    "arcee-ai/Trinity-Mini": "6d978fff5ecce3cb4d2cc5138b00dfd3b8d34ba148b719a23e2e95bd0065a637",
-    "arcee-ai/Trinity-Large-Preview": "8d93d20b8eaa35eec9da3aa88d26fb199ed7553d2bbfd85cfeca28405c86ff5c",
+    "arcee-ai/Trinity-Nano-Preview": "6a4defe94930ed97ffbee0ca1c6846082ae8770cd6663c16ea53722ab5da8b64",
+    "arcee-ai/Trinity-Mini": "fb41595a80d2572837caefa5972c479063a6871845b58cbc3ad4fcf6b75157bb",
+    "arcee-ai/Trinity-Large-Preview": "cf0efb0c3ce19f7e337e45f323f44b0bc8a79f26b74c257f3566e68131922495",
 }
 
 
@@ -147,12 +147,20 @@ def test_afmoe_released_inventory(release):
         model = StandaloneAfmoe(config)
     actual, projections = _source_shapes(model)
     layers, dense = config["num_hidden_layers"], config["num_dense_layers"]
-    expected = set(_INVENTORY["global_keys"])
+    # The fixture pins the released checkpoint spelling; the assembled module
+    # exposes canonical runtime slots. Translate the release keys through the
+    # same mapping the loader applies, then compare slots and shapes (#7833).
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    def runtime(key):
+        return canonicalize_checkpoint_key(key)
+
+    expected = {runtime(key) for key in _INVENTORY["global_keys"]}
     for layer in range(layers):
         mlp = _INVENTORY["dense_mlp_keys" if layer < dense else "moe_mlp_keys"]
         for key in (*_INVENTORY["common_layer_keys"], *mlp):
             for i in range(config["num_experts"]) if "#" in key else (0,):
-                expected.add(f"model.layers.{layer}.{key.replace('#', str(i))}")
+                expected.add(runtime(f"model.layers.{layer}.{key.replace('#', str(i))}"))
     assert actual.keys() == expected and len(expected) == release["key_count"]
     assert len(projections) == 5 * layers + 3 * dense + (3 + 3 * config["num_experts"]) * (layers - dense)
     serialized = json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()
