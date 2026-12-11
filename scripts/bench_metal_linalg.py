@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Benchmark the JIT Metal linalg ops against native torch on Apple Silicon.
+
+Example:
+    python scripts/bench_metal_linalg.py --quick
+
+Each case uses the op's primary measured envelope. The script warms up,
+synchronizes the MPS stream, and reports the best-of-N wall time for the Metal
+path and the matching ``torch.linalg`` call. It exits cleanly when MLX or MPS
+is absent, and prints ``opt-out`` instead of timing an op whose predicate is
+always false (currently ``solve``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import torch
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    shape: str
+    supported: Callable[[], bool]
+    metal: Callable[[], object] | None
+    torch: Callable[[], object] | None
+    opt_out: bool = False
+
+
+def _sync() -> None:
+    if torch.backends.mps.is_available():
+        torch.mps.synchronize()
+
+
+def _best_ms(fn: Callable[[], object], warmup: int, repeats: int) -> float:
+    for _ in range(warmup):
+        fn()
+    _sync()
+    best = math.inf
+    for _ in range(repeats):
+        start = time.perf_counter()
+        fn()
+        _sync()
+        best = min(best, time.perf_counter() - start)
+    return best * 1e3
+
+
+def _spd(n: int, *, seed: int = 0) -> torch.Tensor:
+    generator = torch.Generator().manual_seed(seed)
+    a = torch.randn(n, n, generator=generator).to("mps")
+    return a @ a.T + n * torch.eye(n, device="mps")
+
+
+def _triangular(batch: int, n: int, *, seed: int = 0) -> torch.Tensor:
+    generator = torch.Generator().manual_seed(seed)
+    dense = torch.randn(batch, n, n, generator=generator).to("mps")
+    tri = torch.tril(dense) * 0.01
+    diagonal = torch.diagonal(tri, dim1=-2, dim2=-1)
+    diagonal.copy_(1.5 + torch.rand(diagonal.shape, generator=generator).to("mps"))
+    return tri
+
+
+def _build_cases(linalg, *, include_eigh: bool) -> list[Case]:
+    cases: list[Case] = []
+
+    matrix = _spd(512, seed=1)
+    cases.append(
+        Case(
+            "cholesky",
+            "512x512",
+            lambda: linalg.cholesky_supported(matrix),
+            lambda: linalg.cholesky(matrix),
+            lambda: torch.linalg.cholesky(matrix),
+        )
+    )
+
+    hessian = _spd(2048, seed=2)
+    lower = torch.linalg.cholesky(hessian)
+    cases.append(
+        Case(
+            "cholesky_inverse",
+            "2048x2048",
+            lambda: linalg.cholesky_inverse_supported(lower),
+            lambda: linalg.cholesky_inverse(lower),
+            lambda: torch.cholesky_inverse(lower),
+        )
+    )
+    cases.append(
+        Case(
+            "inverse_cholesky_factor",
+            "2048x2048",
+            lambda: linalg.inverse_cholesky_factor_supported(hessian),
+            lambda: linalg.inverse_cholesky_factor(hessian),
+            lambda: torch.linalg.cholesky(
+                torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True
+            ),
+        )
+    )
+
+    n, k, batch = 256, 1024, 8
+    factor = _triangular(batch, n, seed=3)
+    rhs = torch.randn(batch, n, k, device="mps")
+    cases.append(
+        Case(
+            "solve_triangular",
+            f"b={batch}, n={n}, k={k}",
+            lambda: linalg.solve_triangular_supported(factor, rhs),
+            lambda: linalg.solve_triangular(factor, rhs),
+            lambda: torch.linalg.solve_triangular(factor, rhs, upper=False),
+        )
+    )
+
+    norm_input = torch.randn(8192, 8192, device="mps")
+    cases.append(
+        Case(
+            "vector_norm",
+            "8192x8192, ord=3, dim=-1",
+            lambda: linalg.vector_norm_supported(norm_input, ord=3, dim=-1),
+            lambda: linalg.vector_norm(norm_input, ord=3, dim=-1),
+            lambda: torch.linalg.vector_norm(norm_input, ord=3, dim=-1),
+        )
+    )
+
+    tall = torch.randn(4096, 128, device="mps")
+    cases.append(
+        Case(
+            "qr",
+            "4096x128",
+            lambda: linalg.qr_supported(tall),
+            lambda: linalg.qr(tall),
+            lambda: torch.linalg.qr(tall),
+        )
+    )
+
+    small = torch.randn(64, 64, device="mps")
+    cases.append(
+        Case(
+            "svd",
+            "64x64",
+            lambda: linalg.svd_supported(small, full_matrices=False),
+            lambda: linalg.svd(small, full_matrices=False),
+            lambda: torch.linalg.svd(small, full_matrices=False),
+        )
+    )
+    cases.append(
+        Case(
+            "inv",
+            "64x64",
+            lambda: linalg.inv_supported(small),
+            lambda: linalg.inv(small),
+            lambda: torch.linalg.inv(small),
+        )
+    )
+    cases.append(
+        Case(
+            "inv_ex",
+            "64x64",
+            lambda: linalg.inv_ex_supported(small),
+            lambda: linalg.inv_ex(small),
+            lambda: torch.linalg.inv_ex(small),
+        )
+    )
+
+    system = _spd(64, seed=4)
+    rhs8 = torch.randn(64, 8, device="mps")
+    cases.append(
+        Case(
+            "solve_ex",
+            "64x64, k=8",
+            lambda: linalg.solve_ex_supported(system, rhs8),
+            lambda: linalg.solve_ex(system, rhs8),
+            lambda: torch.linalg.solve_ex(system, rhs8),
+        )
+    )
+
+    pinv_input = torch.randn(128, 64, device="mps")
+    cases.append(
+        Case(
+            "pinv",
+            "128x64",
+            lambda: linalg.pinv_supported(pinv_input),
+            lambda: linalg.pinv(pinv_input),
+            lambda: torch.linalg.pinv(pinv_input),
+        )
+    )
+
+    cases.append(
+        Case(
+            "solve",
+            "n=128, k=8, b=4",
+            lambda: False,
+            None,
+            None,
+            opt_out=True,
+        )
+    )
+
+    if include_eigh:
+        eig_input = _spd(128, seed=5)
+        cases.append(
+            Case(
+                "eigh",
+                "128x128",
+                lambda: linalg.eigh_supported(eig_input),
+                lambda: linalg.eigh(eig_input),
+                lambda: torch.linalg.eigh(eig_input),
+            )
+        )
+
+    return cases
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--quick", action="store_true", help="one warmup and three timed repeats")
+    parser.add_argument("--warmup", type=int, default=3, help="warmup calls per arm (default: 3)")
+    parser.add_argument("--repeats", type=int, default=7, help="timed calls per arm (default: 7)")
+    parser.add_argument(
+        "--include-eigh",
+        action="store_true",
+        help="also time the experimental eigh kernel",
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = _parse_args()
+    warmup = 1 if args.quick else args.warmup
+    repeats = 3 if args.quick else args.repeats
+
+    try:
+        import mlx.core as mx  # noqa: F401
+    except ImportError:
+        print("skip: mlx.core is not installed")
+        return 0
+    if not torch.backends.mps.is_available():
+        print("skip: no MPS device")
+        return 0
+
+    try:
+        import gptqmodel_torch.linalg as linalg
+    except ImportError as exc:
+        print(f"skip: cannot import gptqmodel_torch.linalg ({exc})")
+        return 0
+
+    if not linalg.metal_available():
+        print("skip: Metal linear algebra is not available")
+        return 0
+
+    cases = _build_cases(linalg, include_eigh=args.include_eigh)
+    print(f"{'op':<24} {'shape':<28} {'metal ms':>10} {'torch ms':>10} {'speedup':>9}  status")
+    print("-" * 98)
+    for case in cases:
+        if case.opt_out:
+            print(f"{case.name:<24} {case.shape:<28} {'':>10} {'':>10} {'':>9}  opt-out")
+            continue
+        try:
+            supported = case.supported()
+        except Exception as exc:  # a predicate must never abort the table
+            print(f"{case.name:<24} {case.shape:<28} {'':>10} {'':>10} {'':>9}  skip: {exc}")
+            continue
+        if not supported:
+            print(f"{case.name:<24} {case.shape:<28} {'':>10} {'':>10} {'':>9}  skip (outside envelope)")
+            continue
+        try:
+            metal_ms = _best_ms(case.metal, warmup, repeats)
+            torch_ms = _best_ms(case.torch, warmup, repeats)
+        except Exception as exc:  # keep the rest of the table running
+            print(f"{case.name:<24} {case.shape:<28} {'':>10} {'':>10} {' ':>9}  error: {exc}")
+            continue
+        speedup = torch_ms / metal_ms if metal_ms else math.inf
+        print(
+            f"{case.name:<24} {case.shape:<28} {metal_ms:>10.3f} {torch_ms:>10.3f} "
+            f"{speedup:>8.2f}x  ok"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

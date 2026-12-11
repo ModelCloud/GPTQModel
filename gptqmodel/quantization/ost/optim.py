@@ -16,6 +16,8 @@ from typing import Iterable, List, Sequence, Tuple
 
 import torch
 
+from ...utils.metal_linalg import qr as _metal_qr
+
 
 def _symmetrize(matrix: torch.Tensor) -> torch.Tensor:
     return 0.5 * (matrix + matrix.transpose(-1, -2))
@@ -45,7 +47,7 @@ def retract_qr(param: torch.Tensor, step: torch.Tensor) -> torch.Tensor:
     columns at random.
     """
 
-    q, r = torch.linalg.qr(param + step, mode="reduced")
+    q, r = _metal_qr(param + step, mode="reduced")
     diagonal = torch.diagonal(r, dim1=-2, dim2=-1)
     signs = torch.where(diagonal < 0, -torch.ones_like(diagonal), torch.ones_like(diagonal))
     return q * signs.unsqueeze(-2)

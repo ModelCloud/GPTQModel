@@ -22,6 +22,9 @@ from transformers.cache_utils import DynamicCache, LinearAttentionLayer
 from transformers.generation import GenerationMixin
 from transformers.generation.configuration_utils import GenerationMode
 
+from .metal_linalg import cholesky as _metal_cholesky
+from .metal_linalg import eigh as _metal_eigh
+from .metal_linalg import svd as _metal_svd
 from .triangular import solve_triangular as _solve_triangular
 
 
@@ -193,7 +196,7 @@ def _orthonormal_columns(matrix: torch.Tensor) -> torch.Tensor:
     gram = matrix.transpose(-1, -2) @ matrix
     scale = gram.diagonal(dim1=-2, dim2=-1).amax(dim=-1, keepdim=True).clamp_min(_EPS)
     eye = torch.eye(gram.shape[-1], dtype=gram.dtype, device=gram.device)
-    factor = torch.linalg.cholesky(gram + eye * (scale * 1e-6)[..., None])
+    factor = _metal_cholesky(gram + eye * (scale * 1e-6)[..., None])
     return _solve_triangular(factor, matrix.transpose(-1, -2), upper=False).transpose(-1, -2)
 
 
@@ -212,7 +215,7 @@ def _thin_singular_pairs(matrix: torch.Tensor) -> tuple[torch.Tensor, torch.Tens
     scale = gram.diagonal(dim1=-2, dim2=-1).amax(dim=-1, keepdim=True).clamp_min(_EPS)
     normalized = gram / scale.unsqueeze(-1)
     try:
-        values, vectors = torch.linalg.eigh(normalized)
+        values, vectors = _metal_eigh(normalized)
     except torch.linalg.LinAlgError:
         # Some LAPACK backends (NVPL on aarch64) fail instead of returning NaN
         # when a rank-deficient Gram matrix has leading subnormal eigenvalues.
@@ -220,7 +223,7 @@ def _thin_singular_pairs(matrix: torch.Tensor) -> tuple[torch.Tensor, torch.Tens
         # retained directions: for healthy O(1) diagonals it is absorbed by
         # rounding, so batch elements that already converged are unchanged.
         eye = torch.eye(normalized.shape[-1], dtype=normalized.dtype, device=normalized.device)
-        values, vectors = torch.linalg.eigh(normalized + eye * _EIGH_JITTER)
+        values, vectors = _metal_eigh(normalized + eye * _EIGH_JITTER)
     return vectors.flip(-1), (values.flip(-1).clamp_min(0.0) * scale).sqrt()
 
 
@@ -514,7 +517,7 @@ class LeapQuantState:
                 torch.zeros((b, h, v, 0), dtype=torch.float32, device=state.device),
             )
         if r >= min(k, v):
-            u, s, vh = torch.linalg.svd(state, full_matrices=False)
+            u, s, vh = _metal_svd(state, full_matrices=False)
             root = s.clamp_min(0.0).sqrt()
             return u[..., :r] * root[..., None, :], vh[..., :r, :].transpose(-1, -2) * root[..., None, :]
 

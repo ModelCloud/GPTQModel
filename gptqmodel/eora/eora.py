@@ -17,6 +17,7 @@ import torch
 from torch import Tensor
 
 from ..utils.logger import setup_logger
+from ..utils.metal_linalg import svd as _metal_svd
 from ..utils.rocm import IS_ROCM
 from ..utils.torch import TORCH_GTE_210
 
@@ -128,7 +129,7 @@ def eora_compute_lora(
 
     delta_scale = torch.matmul(w_wq_delta, scaling_diag_matrix[:, column_order])
 
-    U, S, V = torch.linalg.svd(delta_scale, full_matrices=False)
+    U, S, V = _metal_svd(delta_scale, full_matrices=False)
     lowrank_r = rank
     truc_s = S[:lowrank_r]
     truc_u = U[:, :lowrank_r]

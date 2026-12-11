@@ -26,6 +26,7 @@ from torch.utils.checkpoint import checkpoint
 
 from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
 
+from ...utils.metal_linalg import eigh as _metal_eigh
 from ..rotation.hadamard_utils import hadamard_supported, matmul_hadU
 from ..rotation.rotation import resolve_head_dim
 from .fake_quant import fake_quantize_weight
@@ -99,7 +100,7 @@ def _womi_matrix(
         centered = row.to(device=device, dtype=torch.float32) - mean
         covariance.addmm_(centered.transpose(0, 1), centered)
     covariance.div_(total - 1)
-    _, eigenvectors = torch.linalg.eigh(covariance)
+    _, eigenvectors = _metal_eigh(covariance)
     orthogonal = _random_orthogonal(width, generator, device, torch.float32)
     return (eigenvectors @ orthogonal).to(dtype=dtype)
 

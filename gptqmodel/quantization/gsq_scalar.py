@@ -24,6 +24,7 @@ import torch
 
 from ..utils.gemv import awq_gemv_codes
 from ..utils.logger import setup_logger
+from ..utils.metal_linalg import cholesky_ex as _metal_cholesky_ex
 from ..utils.packing_math import awq_packed_codes, awq_storage_dtype
 from .config import normalize_gsq_config
 from .quantizer import _finite_code_bounds
@@ -311,7 +312,7 @@ def _metric_factor(hessian: torch.Tensor) -> torch.Tensor:
         h = h.float()
     h = h + h.T
     h.mul_(0.5)
-    factor, info = torch.linalg.cholesky_ex(h)
+    factor, info = _metal_cholesky_ex(h)
     if _cholesky_succeeded(factor, info):
         return factor
     del factor
@@ -323,7 +324,7 @@ def _metric_factor(hessian: torch.Tensor) -> torch.Tensor:
     for _ in range(_DAMP_STEPS):
         h.diagonal().add_(jitter)
         added += jitter
-        factor, info = torch.linalg.cholesky_ex(h)
+        factor, info = _metal_cholesky_ex(h)
         if _cholesky_succeeded(factor, info):
             return factor
         del factor

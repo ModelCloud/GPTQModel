@@ -1,0 +1,170 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Shared torch <-> MLX bridge and JIT kernel registry for Metal linalg.
+
+The standalone ``gptqmodel-torch`` wheel must not import ``gptqmodel``, so
+this module owns the small amount of glue the per-op kernels need:
+
+* lazy ``mlx.core`` import (non-Apple hosts keep working),
+* DLPack transfer in both directions (zero-copy on Apple unified memory),
+* a process-wide, lock-guarded ``mx.fast.metal_kernel`` cache, and
+* operand predicates every dispatcher uses to decide whether to take the
+  Metal path or fall back to ``torch.linalg``.
+
+Metal kernels are compiled at runtime by MLX, which matches the repository's
+source-wheel policy: no binary is built at install time and nothing but
+Python ships.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import threading
+
+import torch
+
+
+try:  # CPU-only hosts must still be able to import the package.
+    import mlx.core as mx
+except ImportError:  # pragma: no cover - non-Apple installs
+    mx = None
+
+
+#: Escape hatches. The first is the new switch; the second is the historical
+#: ``gptqmodel.utils.mlx_linalg`` switch, kept so one setting disables both.
+DISABLE_ENV = "GPTQMODEL_DISABLE_METAL_LINALG"
+LEGACY_DISABLE_ENV = "GPTQMODEL_DISABLE_MLX_LINALG"
+
+_TRUTHY = ("1", "true", "on", "yes")
+
+# MLX's compiler is not free-thread safe; serialize cold compiles and cache the
+# resulting kernel object by logical name. A kernel's Metal source is content
+# addressed in its generated symbol, so a changed source cannot alias an old
+# cached kernel within one process.
+_KERNEL_LOCK = threading.RLock()
+_KERNELS: dict[str, object] = {}
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "0").strip().lower() in _TRUTHY
+
+
+def metal_available() -> bool:
+    """Return whether MLX and an MPS device are both present."""
+
+    return mx is not None and torch.backends.mps.is_available()
+
+
+def metal_enabled() -> bool:
+    """Return whether the Metal linalg path is available and not disabled."""
+
+    if not metal_available():
+        return False
+    if _env_flag(DISABLE_ENV) or _env_flag(LEGACY_DISABLE_ENV):
+        return False
+    return True
+
+
+def require_metal() -> None:
+    """Raise ``RuntimeError`` when the Metal path cannot run here."""
+
+    if not metal_enabled():
+        raise RuntimeError(
+            "Metal linear algebra needs mlx.core and an MPS device, and must not be "
+            f"disabled through {DISABLE_ENV} or {LEGACY_DISABLE_ENV}"
+        )
+
+
+def kernel(name: str, input_names, output_names, source: str):
+    """Return the cached JIT ``mx.fast.metal_kernel`` for ``source``."""
+
+    require_metal()
+    with _KERNEL_LOCK:
+        cached = _KERNELS.get(name)
+        if cached is not None:
+            return cached
+        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
+        compiled = mx.fast.metal_kernel(
+            name=f"gptqmodel_torch_linalg_{name}_{digest}",
+            input_names=list(input_names),
+            output_names=list(output_names),
+            source=source,
+        )
+        _KERNELS[name] = compiled
+        return compiled
+
+
+def to_mx(tensor: torch.Tensor):
+    """Move a torch tensor to MLX without changing its dtype.
+
+    ``mx.array(mps_tensor)`` silently reads the wrong memory, so the MPS path
+    must go through DLPack. The returned view keeps ``tensor`` alive; callers
+    must keep the source in scope until the kernel result has been evaluated.
+    """
+
+    tensor = tensor.detach().contiguous()
+    if tensor.device.type == "mps":
+        # The copy above is asynchronous; ``from_dlpack`` reads the raw buffer.
+        torch.mps.synchronize()
+    try:
+        return mx.from_dlpack(tensor)
+    except Exception:  # pragma: no cover - older MLX without DLPack consumers
+        return mx.array(tensor.cpu().numpy())
+
+
+def to_torch(array, like: torch.Tensor) -> torch.Tensor:
+    """Move an MLX array back to ``like``'s device and dtype."""
+
+    mx.eval(array)
+    mx.synchronize()
+    return torch.from_dlpack(array).to(device=like.device, dtype=like.dtype)
+
+
+def same_float_dtype(*tensors: torch.Tensor) -> bool:
+    """Whether every tensor is floating point and shares one dtype."""
+
+    if not tensors:
+        return False
+    dtype = tensors[0].dtype
+    return dtype.is_floating_point and all(tensor.dtype is dtype for tensor in tensors)
+
+
+def same_device(*tensors: torch.Tensor) -> bool:
+    """Whether every tensor lives on the same device."""
+
+    if not tensors:
+        return False
+    device = tensors[0].device
+    return all(tensor.device == device for tensor in tensors)
+
+
+def matrix_ok(tensor: torch.Tensor, *, dims: int = 2, square: bool = False) -> bool:
+    """Whether ``tensor`` has ``dims`` dimensions and an optional square tail."""
+
+    if tensor.dim() != dims:
+        return False
+    return not square or tensor.shape[-1] == tensor.shape[-2]
+
+
+def aligned(value: int, block: int) -> bool:
+    """Whether ``value`` is a positive multiple of ``block``."""
+
+    return value > 0 and value % block == 0
+
+
+__all__ = [
+    "DISABLE_ENV",
+    "LEGACY_DISABLE_ENV",
+    "aligned",
+    "kernel",
+    "matrix_ok",
+    "metal_available",
+    "metal_enabled",
+    "mx",
+    "require_metal",
+    "same_device",
+    "same_float_dtype",
+    "to_mx",
+    "to_torch",
+]
