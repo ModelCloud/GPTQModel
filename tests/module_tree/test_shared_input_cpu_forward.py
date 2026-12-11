@@ -26,6 +26,7 @@ from gptqmodel.models.ports.spark2_5.configuration_spark import Spark2_5Config
 from gptqmodel.models.ports.spark2_5.modeling_spark import Spark2_5ForCausalLM
 from gptqmodel.models.shared_input import build_shared_input_plan, probe_shared_inputs
 from gptqmodel_torch.defusing import convert_model
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key, canonicalize_moe_router
 
 
 QC = SimpleNamespace(dynamic=None)
@@ -116,9 +117,9 @@ def _spark_cfg():
 
 # name -> (config factory, expected shared (leader, follower) pairs that must be verified in layer 0)
 _DENSE_PAIRS = [
-    ("self_attn.q_proj", "self_attn.k_proj"),
-    ("self_attn.q_proj", "self_attn.v_proj"),
-    ("mlp.gate_proj", "mlp.up_proj"),
+    ("self_attn.q", "self_attn.k"),
+    ("self_attn.q", "self_attn.v"),
+    ("mlp.gate", "mlp.up"),
 ]
 
 CASES = {
@@ -146,7 +147,7 @@ CASES = {
         lambda: _cfg(
             "Qwen3MoeConfig", num_experts=2, num_experts_per_tok=2, moe_intermediate_size=16, decoder_sparse_step=1
         ),
-        [("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj"), ("mlp.experts.1.gate_proj", "mlp.experts.1.up_proj")],
+        [("mlp.experts.0.gate", "mlp.experts.0.up"), ("mlp.experts.1.gate", "mlp.experts.1.up")],
     ),
     "qwen2_moe": (
         lambda: _cfg(
@@ -157,7 +158,7 @@ CASES = {
             shared_expert_intermediate_size=16,
             decoder_sparse_step=1,
         ),
-        [("mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj"), ("mlp.experts.1.gate_proj", "mlp.experts.1.up_proj")],
+        [("mlp.shared_expert.gate", "mlp.shared_expert.up"), ("mlp.experts.1.gate", "mlp.experts.1.up")],
     ),
     "mixtral": (
         lambda: _cfg("MixtralConfig", num_local_experts=2, num_experts_per_tok=2),
@@ -181,9 +182,9 @@ CASES = {
         ),
         [
             ("self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"),
-            ("mlp.gate_proj", "mlp.up_proj"),
-            ("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj"),
-            ("mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"),
+            ("mlp.gate", "mlp.up"),
+            ("mlp.experts.0.gate", "mlp.experts.0.up"),
+            ("mlp.shared_experts.gate", "mlp.shared_experts.up"),
         ],
     ),
     "glm4_moe": (
@@ -199,30 +200,30 @@ CASES = {
             topk_group=1,
         ),
         [
-            ("self_attn.q_proj", "self_attn.v_proj"),
-            ("mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"),
-            ("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj"),
+            ("self_attn.q", "self_attn.v"),
+            ("mlp.shared_experts.gate", "mlp.shared_experts.up"),
+            ("mlp.experts.0.gate", "mlp.experts.0.up"),
         ],
     ),
     "qwen3_5_moe": (
         lambda: _linear_attn_cfg("Qwen3_5MoeTextConfig"),
         [
-            ("mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj"),
+            ("mlp.shared_expert.gate", "mlp.shared_expert.up"),
             ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
+            ("self_attn.q", "self_attn.v"),
         ],
     ),
     "qwen3_5_text": (
         lambda: _linear_attn_cfg("Qwen3_5TextConfig"),
         [
-            ("mlp.gate_proj", "mlp.up_proj"),
+            ("mlp.gate", "mlp.up"),
             ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
+            ("self_attn.q", "self_attn.v"),
         ],
     ),
     "qwen3_next": (
         lambda: _linear_attn_cfg("Qwen3NextConfig"),
-        [("mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj"), ("self_attn.q_proj", "self_attn.v_proj")],
+        [("mlp.shared_expert.gate", "mlp.shared_expert.up"), ("self_attn.q", "self_attn.v")],
     ),
     "gpt_oss": (
         lambda: _cfg(
@@ -259,7 +260,7 @@ CASES = {
     "apertus": (
         lambda: _cfg("ApertusConfig"),
         # Apertus' MLP has no gate projection.
-        [("self_attn.q_proj", "self_attn.k_proj"), ("self_attn.q_proj", "self_attn.v_proj")],
+        [("self_attn.q", "self_attn.k"), ("self_attn.q", "self_attn.v")],
     ),
     "gemma4_text": (lambda: _cfg("Gemma4TextConfig", head_dim=16), _DENSE_PAIRS),
     # Issue #4041 item 3: dense siblings that read one activation but carried
@@ -267,39 +268,39 @@ CASES = {
     "opt": (
         lambda: _cfg("OPTConfig", ffn_dim=48),
         [
-            ("self_attn.q_proj", "self_attn.k_proj"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
+            ("self_attn.q", "self_attn.k"),
+            ("self_attn.q", "self_attn.v"),
         ],
     ),
     "starcoder2": (
         lambda: _cfg("Starcoder2Config"),
         [
-            ("self_attn.q_proj", "self_attn.k_proj"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
+            ("self_attn.q", "self_attn.k"),
+            ("self_attn.q", "self_attn.v"),
         ],
     ),
     "gptj": (
         _gptj_cfg,
         [
-            ("attn.q_proj", "attn.k_proj"),
-            ("attn.q_proj", "attn.v_proj"),
+            ("attn.q", "attn.k"),
+            ("attn.q", "attn.v"),
         ],
     ),
     "phi": (
         lambda: _cfg("PhiConfig"),
         [
-            ("self_attn.q_proj", "self_attn.k_proj"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
+            ("self_attn.q", "self_attn.k"),
+            ("self_attn.q", "self_attn.v"),
         ],
     ),
     "jamba": (
         _jamba_cfg,
         [
-            ("self_attn.q_proj", "self_attn.k_proj"),
-            ("self_attn.q_proj", "self_attn.v_proj"),
-            ("feed_forward.gate_proj", "feed_forward.up_proj"),
-            ("feed_forward.experts.0.gate_proj", "feed_forward.experts.0.up_proj"),
-            ("feed_forward.experts.1.gate_proj", "feed_forward.experts.1.up_proj"),
+            ("self_attn.q", "self_attn.k"),
+            ("self_attn.q", "self_attn.v"),
+            ("feed_forward.gate", "feed_forward.up"),
+            ("feed_forward.experts.0.gate", "feed_forward.experts.0.up"),
+            ("feed_forward.experts.1.gate", "feed_forward.experts.1.up"),
         ],
     ),
     "lfm2": (
@@ -454,8 +455,8 @@ def _dots3_note_cfg():
 
 
 _EXPERT_PAIRS = [
-    ("mlp.experts.0.gate_proj", "mlp.experts.0.up_proj"),
-    ("mlp.experts.1.gate_proj", "mlp.experts.1.up_proj"),
+    ("mlp.experts.0.gate", "mlp.experts.0.up"),
+    ("mlp.experts.1.gate", "mlp.experts.1.up"),
 ]
 
 # name -> (config factory, builder, expected expert pairs, first sparse layer)
@@ -502,8 +503,29 @@ def _build_partial(name):
 
 def _probe_layer(model, layer, plan):
     input_ids = torch.randint(0, VOCAB, (2, 6))
+
+    class _CanonicalNames:
+        def named_modules(self):
+            return iter(_canonical_live(layer, plan).items())
+
     with _eager_torch_mamba_kernels():
-        return probe_shared_inputs(layer, plan, lambda: model(input_ids, use_cache=False))
+        return probe_shared_inputs(_CanonicalNames(), plan, lambda: model(input_ids, use_cache=False))
+
+
+def _canonical_live(layer, plan=None):
+    """Map released module spellings onto the canonical plan vocabulary."""
+    live = {}
+    for name, module in layer.named_modules():
+        router = canonicalize_moe_router(name)
+        if router != name:
+            live[router] = module
+            continue
+        canonical = canonicalize_checkpoint_key(name)
+        if canonical != name and plan is not None and name not in plan.modules:
+            live[canonical] = module
+        else:
+            live[name] = module
+    return live
 
 
 def _verified_model_types():
@@ -532,6 +554,10 @@ def test_only_real_forward_verified_definitions_dedup(model_type):
         cfg = InternS1Config(text_config={"model_type": "qwen3"})
     elif model_type == "internvl_chat":
         cfg = InternVLChatConfig(llm_config={"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3"})
+    elif model_type == "jev":
+        from gptqmodel.models.ports.jev import JevConfig
+
+        cfg = JevConfig()
     if isinstance(model_cls.dynamic_expert_index, str):
         setattr(cfg, model_cls.dynamic_expert_index, 2)
     plan = model_cls.shared_input_plan(cfg, QC)
@@ -576,7 +602,7 @@ def test_plan_matches_real_forward_inputs(name):
     assert template_plan.shared_groups
 
     for layer_index, layer in enumerate(layers):
-        live = set(dict(layer.named_modules()))
+        live = _canonical_live(layer, template_plan)
         plan = template_plan.filter_modules(live)
         report = _probe_layer(model, layer, plan)
 
@@ -593,7 +619,7 @@ def test_plan_matches_real_forward_inputs(name):
 
         # Every planned module is a real Linear layer in the tiny model.
         for module in plan.modules:
-            assert isinstance(layer.get_submodule(module), torch.nn.Linear), (name, module)
+            assert isinstance(live[module], torch.nn.Linear), (name, module)
 
         if layer_index == 0:
             for leader, follower in expected_pairs:
@@ -639,9 +665,9 @@ def test_declared_expert_groups_match_real_forward(name):
 def test_plan_covers_every_quantizable_linear(name):
     cfg, qmodel_cls, model, layers, _ = _build(name)
     template_plan = qmodel_cls.shared_input_plan(cfg, QC)
-    non_quantized = {"mlp.gate", "self_attn.q_norm", "self_attn.k_norm"}
+    non_quantized = {"mlp.router", "self_attn.q_norm", "self_attn.k_norm"}
     for layer in layers:
-        live = dict(layer.named_modules())
+        live = _canonical_live(layer, template_plan)
         plan = template_plan.filter_modules(live)
         linears = {n for n, m in live.items() if isinstance(m, torch.nn.Linear)} - non_quantized
         assert linears == set(plan.modules)

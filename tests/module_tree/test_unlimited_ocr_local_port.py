@@ -28,6 +28,8 @@ def test_complete_real_header_native_meta_inventory():
     expected = {}
     for name, tensor in model.state_dict().items():
         key = legacy_key(name)
+        if ".mlp.experts." in key:
+            key = re.sub(r"\.(gate|up|down)\.(weight|bias)$", r".\1_proj.\2", key)
         shape = list(tensor.shape)
         if key.startswith("model.vision_model.") and re.search(r"[qkv]_proj\.(weight|bias)$", key):
             if ".q_proj." not in key:
@@ -55,10 +57,10 @@ def test_live_module_plan_all_layout_owners(layout, kv_heads, bias, device):
             owner = name.rsplit(".", 1)[0]
             spec = plan.find(owner)
             assert spec is not None, owner
-            excluded = owner in {"input_layernorm", "post_attention_layernorm", "mlp.gate"}
+            excluded = owner in {"input_layernorm", "post_attention_layernorm", "mlp.router"}
             assert spec.quantize is not excluded
             assert value.device.type == device
-    assert plan.find("self_attn.q_proj.unknown") is None
+    assert plan.find("self_attn.q.unknown") is None
     assert plan.find("mlp.experts.0.unknown") is None
     assert MODEL_MAP["unlimited_ocr"] is MODEL_MAP["unlimited-ocr"] is UnlimitedOCRQModel
     assert UnlimitedOCRQModel.extract_layers_node() == ["model.language_model.layers"]
@@ -82,27 +84,28 @@ def test_awq_scale_folds_preserve_dense_and_moe_text_layers(layout, kv_heads, bi
         for layer in text.layers:
             layer.input_layernorm.weight.uniform_(0.5, 1.5)
             layer.post_attention_layernorm.weight.uniform_(0.5, 1.5)
-            if hasattr(layer.mlp, "gate"):
-                layer.mlp.gate.weight.normal_()
+            if hasattr(layer.mlp, "router"):
+                layer.mlp.router.weight.normal_()
     ids = torch.randint(4, 60, (1, 16), generator=torch.Generator().manual_seed(1))
+    inputs_embeds = text.token_embedding(ids)
 
     def forward():
-        return model(input_ids=ids, use_cache=False).logits
+        return model(inputs_embeds=inputs_embeds, use_cache=False).logits
 
     for layer in text.layers:
         checked = assert_awq_folds_neutral(UnlimitedOCRQModel, model, layer, forward)
-        expected = [("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"])]
+        expected = [("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])]
         if kv_heads == 4:
-            # Grouped K/V make v_proj narrower than o_proj's input.
-            expected.append(("self_attn.v_proj", ["self_attn.o_proj"]))
-        if hasattr(layer.mlp, "gate"):
+            # Grouped K/V make v narrower than out's input.
+            expected.append(("self_attn.v", ["self_attn.out"]))
+        if hasattr(layer.mlp, "router"):
             owners = ["mlp.shared_experts"] + [f"mlp.experts.{expert}" for expert in range(4)]
             expected.append(("post_attention_layernorm", [f"{owner}.{name}" for owner in owners
-                                                          for name in ("gate_proj", "up_proj")]))
-            expected += [(f"{owner}.up_proj", [f"{owner}.down_proj"]) for owner in owners]
+                                                          for name in ("gate", "up")]))
+            expected += [(f"{owner}.up", [f"{owner}.down"]) for owner in owners]
         else:
-            expected += [("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"]),
-                         ("mlp.up_proj", ["mlp.down_proj"])]
+            expected += [("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+                         ("mlp.up", ["mlp.down"])]
         assert [(source, targets) for source, targets, _ in checked] == expected
         consumers = {source: consumers for source, _, consumers in checked}
-        assert consumers["post_attention_layernorm"] == (["mlp.gate"] if hasattr(layer.mlp, "gate") else [])
+        assert consumers["post_attention_layernorm"] == (["mlp.router"] if hasattr(layer.mlp, "router") else [])

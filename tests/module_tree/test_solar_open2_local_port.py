@@ -10,6 +10,7 @@ from awq_neutrality import assert_awq_folds_neutral
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.solar_open2 import SolarOpen2QModel
 from gptqmodel.models.ports.solar_open2 import SolarOpen2Config, SolarOpen2ForCausalLM
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.port_assets import read_port_json
 from tests.test_solar_open2_local_port import tiny_model, tiny_values
 
@@ -25,7 +26,10 @@ def test_entire_released_checkpoint_inventory_matches_real_meta_model():
     released = read_port_json(PORT / "released_shapes.json")
     actual = {key: list(value.shape) for key, value in model.state_dict().items()}
     assert len(actual) == 47019
-    assert actual == {key: value["shape"] for key, value in released.items()}
+    assert actual == {
+        canonicalize_checkpoint_key(key).replace(".self_attn.gate.", ".self_attn.g_proj."): value["shape"]
+        for key, value in released.items()
+    }
     assert sum(kind == "full_attention" for kind in config.layer_types) == 12
     assert sum(kind == "linear_attention" for kind in config.layer_types) == 36
     del model
@@ -58,9 +62,9 @@ def test_all_live_checkpoint_weight_owners_have_exact_module_plan_tags(device, k
             assert spec is not None, (name, key)
             assert not spec.capture_only
             if owner.startswith("self_attn."):
-                assert spec.quantize == (owner.split(".")[1] in {"q_proj", "k_proj", "v_proj", "g_proj", "o_proj"})
+                assert spec.quantize == (owner.split(".")[1] in {"q", "k", "v", "g_proj", "out"})
             elif owner.startswith("mlp."):
-                assert spec.quantize == ("gate" not in owner.split(".") and "e_score_correction_bias" not in owner)
+                assert spec.quantize == ("router" not in owner.split(".") and "e_score_correction_bias" not in owner)
             else:
                 assert not spec.quantize
             assert plan.find(owner + ".foreign") is None
@@ -96,9 +100,9 @@ def test_awq_folds_are_neutral_on_full_linear_dense_and_moe_layers(kv_heads, ful
         checked = assert_awq_folds_neutral(SolarOpen2QModel, model, layer, forward)
         groups = {(source, tuple(targets)): consumers for source, targets, consumers in checked}
         # The attention output (sigmoid-gated or KDA gated-norm) never reads the
-        # input norm, so o_proj may not join its group on either layer type.
-        assert all("self_attn.o_proj" not in targets for _source, targets in groups)
-        attention = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
+        # input norm, so out may not join its group on either layer type.
+        assert all("self_attn.out" not in targets for _source, targets in groups)
+        attention = ["self_attn.q", "self_attn.k", "self_attn.v"]
         if layer.layer_type == "full_attention":
             if config.use_gqa_gate:
                 attention.append("self_attn.g_proj")
@@ -114,12 +118,12 @@ def test_awq_folds_are_neutral_on_full_linear_dense_and_moe_layers(kv_heads, ful
             assert groups[("input_layernorm", tuple(attention))] == consumers
         assert all(not source.startswith("self_attn.") for source, _targets in groups)
         if hasattr(layer.mlp, "experts"):
-            gate_up = [f"mlp.shared_experts.{p}" for p in ("gate_proj", "up_proj")]
+            gate_up = [f"mlp.shared_experts.{p}" for p in ("gate", "up")]
             norm_groups = [key for key in groups if key[0] == "post_attention_layernorm"]
             assert len(norm_groups) == 1 and list(norm_groups[0][1][:2]) == gate_up
-            assert groups[norm_groups[0]] == ["mlp.gate"]
-            assert ("mlp.shared_experts.up_proj", ("mlp.shared_experts.down_proj",)) in groups
+            assert groups[norm_groups[0]] == ["mlp.router"]
+            assert ("mlp.shared_experts.up", ("mlp.shared_experts.down",)) in groups
             assert any(source.startswith("mlp.experts.") for source, _targets in groups)
         else:
-            assert groups[("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj"))] == []
-            assert ("mlp.up_proj", ("mlp.down_proj",)) in groups
+            assert groups[("post_attention_layernorm", ("mlp.gate", "mlp.up"))] == []
+            assert ("mlp.up", ("mlp.down",)) in groups

@@ -33,11 +33,11 @@ def test_standalone_decoder_plan_exercises_every_content_projection(family, tmp_
     if family == "prophetnet":
         layer = model.prophetnet.decoder.layers[0]
         expected = {"self_attn." + name for name in
-                    ("query_proj", "key_proj", "value_proj", "out_proj", "relative_pos_embeddings")}
+                    ("query_proj", "key_proj", "value_proj", "out", "relative_pos_embeddings")}
         expected.update({"feed_forward.intermediate", "feed_forward.output"})
     else:
         layer = model.model.layers[0] if family == "xglm" else model.model.decoder.layers[0]
-        expected = {"self_attn." + name for name in ("q_proj", "k_proj", "v_proj", "out_proj")}
+        expected = {"self_attn." + name for name in ("q", "k", "v", "out")}
         expected.update({"fc1", "fc2"})
     modules = dict(layer.named_modules())
     assert all(isinstance(modules[name], torch.nn.Linear) and plan.find(name).quantize for name in expected)

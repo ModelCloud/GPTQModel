@@ -17,6 +17,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
 from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconForCausalLM
 from gptqmodel.models.ports.rw import RWConfig
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.port_assets import read_port_json
 
 
@@ -26,8 +27,8 @@ EXPECTED_PLAN = {
     "layers": ["transformer.h"],
     "blocks": [
         ["input_layernorm:!"], ["ln_attn:!"], ["ln_mlp:!"],
-        ["self_attention.query_key_value"], ["self_attention.dense"],
-        ["post_attention_layernorm:!"], ["mlp.dense_h_to_4h"], ["mlp.dense_4h_to_h"],
+        ["self_attention.qkv"], ["self_attention.out"],
+        ["post_attention_layernorm:!"], ["mlp.up"], ["mlp.down"],
     ],
 }
 
@@ -69,9 +70,11 @@ def test_pinned_real_checkpoint_inventory_meta_and_source_layout(release):
         key: list(value.shape) for key, value in state.items()
     }
     if "keys" in fixture:
-        assert sorted(state) == fixture["keys"]
+        assert sorted(state) == sorted(canonicalize_checkpoint_key(key) for key in fixture["keys"])
     if "shapes" in fixture:
-        assert {key: list(val.shape) for key, val in state.items()} == fixture["shapes"]
+        assert {key: list(val.shape) for key, val in state.items()} == {
+            canonicalize_checkpoint_key(key): shape for key, shape in fixture["shapes"].items()
+        }
     assert (config.num_hidden_layers, config.num_attention_heads) == {
         "falcon-rw-1b": (24, 32), "falcon-7b-instruct": (32, 71), "falcon-40b-instruct": (60, 128)
     }[release]
@@ -84,7 +87,7 @@ def test_pinned_real_checkpoint_inventory_meta_and_source_layout(release):
     heads, dim = config.num_attention_heads, config.head_dim
     expected_rows = (heads + 2 * config.num_kv_heads) * dim if config.new_decoder_architecture else (
         (heads + 2) * dim if config.multi_query else 3 * heads * dim)
-    assert state["transformer.h.0.self_attention.query_key_value.weight"].shape == (expected_rows, config.hidden_size)
+    assert state["transformer.h.0.self_attention.qkv.weight"].shape == (expected_rows, config.hidden_size)
 
 
 @pytest.mark.parametrize("grouped,parallel,norms", [(False, False, 1), (False, True, 1), (True, True, 1), (True, True, 2)])
@@ -102,8 +105,8 @@ def test_input_tags_follow_actual_parallel_branch_inputs(grouped, parallel, norm
             captured[name] = args[0].detach().clone()
         return hook
 
-    handles = [layer.self_attention.query_key_value.register_forward_pre_hook(capture("qkv")),
-               layer.mlp.dense_h_to_4h.register_forward_pre_hook(capture("mlp"))]
+    handles = [layer.self_attention.qkv.register_forward_pre_hook(capture("qkv")),
+               layer.mlp.up.register_forward_pre_hook(capture("mlp"))]
     # Make dual norms observably different; at initialization both are identity.
     if norms == 2:
         with torch.no_grad():
@@ -117,9 +120,9 @@ def test_input_tags_follow_actual_parallel_branch_inputs(grouped, parallel, norm
     shared = parallel and norms == 1
     assert torch.equal(captured["qkv"], captured["mlp"]) is shared
     plan = ModulePlan.from_tree(FalconQModel._resolve_effective_module_tree(model, None))
-    for path in ("self_attention.query_key_value", "mlp.dense_h_to_4h"):
+    for path in ("self_attention.qkv", "mlp.up"):
         assert ("in=x" in plan.find(path).flags) is shared
-    assert "nosrc" in plan.find("mlp.dense_h_to_4h").flags
+    assert "nosrc" in plan.find("mlp.up").flags
 
 
 @pytest.mark.parametrize("definition", [RwgQModel, FalconQModel])
@@ -142,11 +145,11 @@ def test_every_native_checkpoint_owner_is_declared(definition, grouped, parallel
             assert owner in declared
         else:
             assert set(spec.flags) & {"!", "?"}
-    assert plan.find("self_attention.query_key_value.undeclared") is None
-    assert plan.find("other.query_key_value") is None
+    assert plan.find("self_attention.qkv.undeclared") is None
+    assert plan.find("other.qkv") is None
 
 
-QKV, MLP_IN = "self_attention.query_key_value", "mlp.dense_h_to_4h"
+QKV, MLP_IN = "self_attention.qkv", "mlp.up"
 
 
 @pytest.mark.parametrize("definition", [RwgQModel, FalconQModel])

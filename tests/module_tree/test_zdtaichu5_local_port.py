@@ -21,9 +21,9 @@ from gptqmodel.models.ports.zdtaichu5.modeling import ZDTaichu5_0_ForConditional
 from tests.test_zdtaichu5_local_port import tiny_config, visual_inputs
 
 
-FULL = {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj"}
+FULL = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"}
 LINEAR = {"linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out_proj"}
-MLP = {"mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+MLP = {"mlp.gate", "mlp.up", "mlp.down"}
 EXCLUDED = {"input_layernorm", "post_attention_layernorm", "self_attn.q_norm", "self_attn.k_norm",
             "linear_attn.in_proj_a", "linear_attn.in_proj_b", "linear_attn.norm", "linear_attn.conv1d"}
 
@@ -78,13 +78,14 @@ def test_awq_scale_folds_preserve_hybrid_layer_output(kv_heads, bias, layout):
     # Run the real wrapper with an injected image so the decoder layer sees
     # the projected visual tokens it is calibrated on.
     inputs = visual_inputs()
+    inputs_embeds = model.language_model.model.token_embedding(inputs["input_ids"])
 
     def forward():
         with eager_torch_ssm_kernels():
-            return model(**inputs, use_cache=False).logits
+            return model(**inputs, inputs_embeds=inputs_embeds, use_cache=False).logits
 
-    mlp = [("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"], []),
-           ("mlp.up_proj", ["mlp.down_proj"], [])]
+    mlp = [("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+           ("mlp.up", ["mlp.down"], [])]
     for index, layer in enumerate(model.language_model.model.layers):
         checked = assert_awq_folds_neutral(ZDTaichu5QModel, model, layer, forward, tree=tree)
         if config_layer_type(model, index) == "linear_attention":
@@ -93,11 +94,11 @@ def test_awq_scale_folds_preserve_hybrid_layer_output(kv_heads, bias, layout):
             attention = [("input_layernorm", ["linear_attn.in_proj_qkv", "linear_attn.in_proj_z"],
                           ["linear_attn.in_proj_b", "linear_attn.in_proj_a"])]
         else:
-            attention = [("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], [])]
+            attention = [("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], [])]
             if kv_heads == 4:
-                # The sigmoid output gate multiplies per channel, so v -> o
-                # stays exact; GQA leaves v_proj narrower than o_proj.
-                attention.append(("self_attn.v_proj", ["self_attn.o_proj"], []))
+                # The sigmoid output gate multiplies per channel, so v -> out
+                # stays exact; GQA leaves v narrower than out.
+                attention.append(("self_attn.v", ["self_attn.out"], []))
         assert checked == attention + mlp
 
 

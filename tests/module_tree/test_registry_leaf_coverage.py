@@ -46,6 +46,12 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.utils.model import get_layers_with_prefixes
+from gptqmodel_torch.attention_keys import attention_checkpoint_key_candidates
+from gptqmodel_torch.checkpoint_keys import (
+    canonicalize_checkpoint_key,
+    checkpoint_leaf_candidates,
+    moe_router_checkpoint_candidates,
+)
 
 
 # Model types whose default config is dispatched by ``auto.py`` to a definition
@@ -292,7 +298,10 @@ def _is_fused_expert_parameter(path: str, module: nn.Module) -> bool:
 
     if "expert" in path.lower() or "expert" in type(module).__name__.lower():
         return False
-    expert_names = {"gate_up_proj", "down_proj", "up_proj", "gate_proj", "w1", "w2", "w3"}
+    expert_names = {
+        "gate_up_proj", "down_proj", "up_proj", "gate_proj", "w1", "w2", "w3",
+        "gate_up", "down", "up", "gate",
+    }
     return any(
         param.dim() >= 3 and name.rsplit(".", 1)[-1] in expert_names
         for name, param in module.named_parameters(recurse=False)
@@ -313,13 +322,18 @@ def _leaf_paths(layer: nn.Module):
 def _declared(plan: ModulePlan, path: str) -> bool:
     """Return whether ``path`` is declared, including a tagged ancestor subtree."""
 
-    if plan.find(path) is not None:
-        return True
-    parts = path.split(".")
-    for end in range(len(parts) - 1, 0, -1):
-        spec = plan.find(".".join(parts[:end]))
-        if spec is not None and any(flag in {"!", "?"} for flag in spec.flags):
+    candidates = {path, canonicalize_checkpoint_key(path)}
+    for resolve in (attention_checkpoint_key_candidates, checkpoint_leaf_candidates,
+                    moe_router_checkpoint_candidates):
+        candidates.update(resolve(path))
+    for candidate in candidates:
+        if plan.find(candidate) is not None:
             return True
+        parts = candidate.split(".")
+        for end in range(len(parts) - 1, 0, -1):
+            spec = plan.find(".".join(parts[:end]))
+            if spec is not None and any(flag in {"!", "?"} for flag in spec.flags):
+                return True
     return False
 
 
@@ -405,5 +419,5 @@ def test_jev_decoder_plan_owns_backbone_leaves(backbone):
         assert not {name for name in leaves if not _declared(plan, name)}
         if routed:
             prefix = "mlp.experts" if backbone == "qwen3_5_moe" else "experts"
-            expected = {f"{prefix}.{i}.{proj}_proj" for i in range(4) for proj in ("gate", "up", "down")}
+            expected = {f"{prefix}.{i}.{proj}" for i in range(4) for proj in ("gate", "up", "down")}
             assert expected <= leaves & planned
