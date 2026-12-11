@@ -58,6 +58,7 @@ DEFAULT_CHECKPOINT_LEAVES = {
     "post_attention_layernorm": "post_attention_layernorm",
     "final_layernorm": "final_layernorm",
     "token_embedding_layernorm": "word_embeddings_layernorm",
+    "mlp_layer_norm": "feed_forward_layer_norm",
     "out_bias": "dense_bias",
 }
 
@@ -157,6 +158,39 @@ CONTAINER_ALIASES = {
     "feed_forward": ("ffn", "mlp"),
     "feedforward": ("ffn", "mlp"),
 }
+
+
+_CONTAINER_CANONICAL_TO_ALIASES: dict[str, tuple[str, ...]] = {}
+for _alias, (_role, _canonical) in CONTAINER_ALIASES.items():
+    _CONTAINER_CANONICAL_TO_ALIASES.setdefault(_canonical, []).append(_alias)
+_CONTAINER_CANONICAL_TO_ALIASES = {
+    canonical: tuple(aliases) for canonical, aliases in _CONTAINER_CANONICAL_TO_ALIASES.items()
+}
+
+
+def checkpoint_container_candidates(name):
+    """External container spellings for one canonical runtime module path.
+
+    The lazy loader resolves a runtime name to a checkpoint key directly, so a
+    container renamed to ``mlp``/``self_attn`` must also be tried with every
+    published spelling (``feed_forward``/``ffn``/``attention``...).
+    """
+
+    parts = name.split(".")
+    candidates: list[str] = []
+    for index, part in enumerate(parts):
+        aliases = _CONTAINER_CANONICAL_TO_ALIASES.get(part)
+        if not aliases:
+            continue
+        for alias in aliases:
+            if alias == part:
+                continue
+            replaced = list(parts)
+            replaced[index] = alias
+            candidate = ".".join(replaced)
+            if candidate not in candidates:
+                candidates.append(candidate)
+    return tuple(candidates)
 
 
 def canonicalize_container_key(name, exists=None):
