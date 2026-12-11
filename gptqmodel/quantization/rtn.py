@@ -63,6 +63,7 @@ def _quantize_rtn_weight_mlx_to_torch(
     bits: int,
     group_size: int,
     sym: bool,
+    value_limit: float | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     import mlx.core as mx
 
@@ -75,6 +76,7 @@ def _quantize_rtn_weight_mlx_to_torch(
         bits=bits,
         group_size=group_size,
         sym=sym,
+        value_limit=value_limit,
     )
     return tuple(_mlx_array_to_torch(value, weight.device) for value in result[:3])
 
@@ -235,6 +237,7 @@ class RTN:
                 bits=self.qcfg.bits,
                 group_size=self.qcfg.group_size,
                 sym=self.qcfg.sym,
+                value_limit=limits.max_abs_value,
             )
         else:
             quantized = torch.empty_like(weights)

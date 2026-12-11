@@ -6,8 +6,8 @@
 from functools import lru_cache
 
 
-@lru_cache(maxsize=3)
-def _rtn_kernel(output_type="float32"):
+@lru_cache(maxsize=6)
+def _rtn_kernel(output_type="float32", value_limit=None):
     import mlx.core as mx
 
     output_cast = {
@@ -15,6 +15,8 @@ def _rtn_kernel(output_type="float32"):
         "float16": "half",
         "bfloat16": "bfloat16_t",
     }[output_type]
+    if value_limit is None:
+        value_limit = mx.finfo(mx.float32).max
     return mx.fast.metal_kernel(
         name="gptqmodel_rtn_group_parallel",
         input_names=["weight"],
@@ -46,30 +48,47 @@ def _rtn_kernel(output_type="float32"):
                 minimum = -1.0f;
                 maximum = 1.0f;
             }
-            float scale = (maximum - minimum) / float(MAXQ);
+            float span = maximum - minimum;
+            bool wide = metal::isfinite(maximum) && metal::isfinite(minimum)
+                && metal::isinf(span);
+            float scale = wide ? maximum / float(MAXQ) - minimum / float(MAXQ)
+                               : span / float(MAXQ);
             float zero = SYMMETRIC ? float((MAXQ + 1) / 2) :
                 metal::rint(-minimum / scale);
             if (lane == 0) {
                 scales[group] = scale;
                 zeros[group] = zero;
             }
+            float lo = 0.0f;
+            float hi = float(MAXQ);
+            // Restrict the integer grid before reconstruction so replay and
+            // later packing still describe the same affine codes.
+            if (metal::isfinite(scale) && scale > 0.0f
+                && scale * max(zero, float(MAXQ) - zero) > VALUE_LIMIT) {
+                float steps = metal::floor(VALUE_LIMIT / scale);
+                // A rounded division can admit one unrepresentable step.
+                if (scale * steps > VALUE_LIMIT) steps -= 1.0f;
+                lo = max(lo, zero - steps);
+                hi = min(hi, zero + steps);
+            }
             for (uint col = start + lane; col < end; col += 32) {
                 float value = float(weight[row * COLS + col]);
                 float code = metal::clamp(metal::rint(value / scale) + zero,
-                                          0.0f, float(MAXQ));
+                                          lo, hi);
                 float dequantized = scale * (code - zero);
                 quantized[row * COLS + col] = OUTPUT_CAST(dequantized);
             }
-        """.replace("OUTPUT_CAST", output_cast),
+        """.replace("OUTPUT_CAST", output_cast).replace("VALUE_LIMIT", f"{value_limit:.9e}f"),
     )
 
 
-def quantize_rtn_weight_mlx(weight, *, bits=4, group_size=128, sym=True):
+def quantize_rtn_weight_mlx(weight, *, bits=4, group_size=128, sym=True, value_limit=None):
     """Return ``(dequantized_weight, scales, zeros, group_indices)``.
 
     The tensors follow Torch ``RTN.quantize`` for a two-dimensional linear
     weight with no smoothing. The caller keeps the weight resident in MLX.
-    ``group_size=-1`` means one group per output row.
+    ``group_size=-1`` means one group per output row. Supply ``value_limit``
+    when the weight is an FP32 working copy that will narrow for replay.
     """
     import mlx.core as mx
 
@@ -96,7 +115,9 @@ def quantize_rtn_weight_mlx(weight, *, bits=4, group_size=128, sym=True):
         mx.bfloat16: "bfloat16",
     }.get(weight.dtype, "float32")
     output_dtype = weight.dtype if direct_input else mx.float32
-    quantized, scales, zeros = _rtn_kernel(output_type)(
+    output_limit = mx.finfo(output_dtype).max
+    value_limit = output_limit if value_limit is None else min(output_limit, value_limit)
+    quantized, scales, zeros = _rtn_kernel(output_type, value_limit)(
         inputs=[kernel_weight],
         template=[
             ("ROWS", rows),
