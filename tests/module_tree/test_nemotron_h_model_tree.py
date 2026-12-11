@@ -51,7 +51,7 @@ def _tiny_nemotron_h_config():
 
 
 def test_nemotron_h_tree_root_matches_native_5_22_model_root():
-    from transformers.models.nemotron_h.modeling_nemotron_h import NemotronHForCausalLM
+    from gptqmodel.models.ports.nemotron_h import NemotronHForCausalLM
 
     assert NemotronHQModel.extract_layers_node() == ["model.layers"]
 
@@ -61,11 +61,11 @@ def test_nemotron_h_tree_root_matches_native_5_22_model_root():
 
 
 def test_nemotron_h_definition_covers_native_mixer_projections():
-    from transformers.models.nemotron_h.modeling_nemotron_h import NemotronHForCausalLM
+    from gptqmodel.models.ports.nemotron_h import NemotronHForCausalLM
 
     model = NemotronHForCausalLM(_tiny_nemotron_h_config())
     plan = ModulePlan.from_tree(NemotronHQModel.module_tree)
-    declared = {"q_proj", "k_proj", "v_proj", "o_proj", "in_proj", "out_proj", "gate_proj", "up_proj", "down_proj"}
+    declared = {"q", "k", "v", "out", "in_proj", "out_proj", "up", "down"}
 
     covered = 0
     for layer in model.model.layers:
@@ -109,8 +109,15 @@ def _omni_language_backbone():
     ``backbone``. Building it from the checkpoint's own modeling file keeps the
     tested names and owner layout identical to inference.
     """
+    import transformers.integrations as integrations
     from transformers import AutoConfig
     from transformers.dynamic_module_utils import get_class_from_dynamic_module
+
+    # The pinned remote modeling file targets an older Transformers kernel API.
+    # These decorators are no-ops without the optional hub kernels, so restore
+    # the plain eager implementations for this offline layout check.
+    integrations.use_kernel_func_from_hub = lambda *args, **kwargs: (lambda fn: fn)
+    integrations.use_kernelized_func = lambda *args, **kwargs: (lambda fn: fn)
 
     checkpoint = _omni_checkpoint()
     if checkpoint is None:
@@ -154,6 +161,54 @@ def _omni_language_backbone():
     return _OmniShell(language_model)
 
 
+def _canonical_module_name(layer, name):
+    """Map a remote checkpoint module name to the canonical runtime tree name."""
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    name = canonicalize_checkpoint_key(name)
+    if layer.block_type == "attention":
+        parts = name.split(".")
+        if "mixer" in parts:
+            index = parts.index("mixer") + 1
+            if index < len(parts):
+                parts[index] = {"q_proj": "q", "k_proj": "k", "v_proj": "v", "o_proj": "out"}.get(
+                    parts[index], parts[index]
+                )
+                name = ".".join(parts)
+    return name
+
+
+def _released_tree(node):
+    """Translate a canonical declaration to the remote checkpoint's spellings."""
+    if isinstance(node, dict):
+        return {_released_spec(key): _released_tree(value) for key, value in node.items()}
+    if isinstance(node, (list, tuple)):
+        return type(node)(_released_tree(item) for item in node)
+    if isinstance(node, str):
+        return _released_spec(node)
+    return node
+
+
+def _released_spec(spec):
+    path, separator, flags = spec.partition(":")
+    parts = path.split(".")
+    for index, part in enumerate(parts):
+        if part == "router":
+            parts[index] = "gate"
+        elif part == "gate":
+            parts[index] = "gate_proj"
+        elif part in ("q", "k", "v"):
+            parts[index] = f"{part}_proj"
+        elif part == "out":
+            parts[index] = "o_proj"
+        elif part == "up":
+            parts[index] = "up_proj"
+        elif part == "down":
+            parts[index] = "down_proj"
+    path = ".".join(parts)
+    return f"{path}:{flags}" if separator else path
+
+
 def test_nemotron_omni_reuses_the_nemotron_h_layer_declaration():
     from gptqmodel.models.definitions.nemotron_h import NEMOTRON_H_LAYER_MODULES
     from gptqmodel.models.definitions.nemotron_omni import NemotronOmniQModel
@@ -172,22 +227,22 @@ def test_nemotron_omni_plan_covers_moe_router_conv_and_experts():
 
     plan = ModulePlan.from_tree(NemotronOmniQModel.module_tree)
     for path in (
-        "mixer.experts.0.up_proj",
-        "mixer.experts.0.down_proj",
-        "mixer.experts.127.up_proj",
-        "mixer.shared_experts.up_proj",
-        "mixer.shared_experts.down_proj",
+        "mixer.experts.0.up",
+        "mixer.experts.0.down",
+        "mixer.experts.127.up",
+        "mixer.shared_experts.up",
+        "mixer.shared_experts.down",
     ):
         spec = plan.find(path)
         assert spec is not None, f"{path} is undeclared"
         assert spec.quantize, (path, spec.flags)
         assert plan.is_expert(path) == (".experts." in path)
-    for path in ("mixer.gate", "mixer.conv1d"):
+    for path in ("mixer.router", "mixer.conv1d"):
         spec = plan.find(path)
         assert spec is not None, f"{path} is undeclared"
         assert not spec.quantize, (path, spec.flags)
-    # `up_proj` output crosses the non-homogeneous `relu2` activation.
-    assert "nosrc" in plan.find("mixer.up_proj").flags
+    # `up` output crosses the non-homogeneous `relu2` activation.
+    assert "nosrc" in plan.find("mixer.up").flags
 
 
 def test_nemotron_omni_real_decoder_leaves_are_declared():
@@ -206,7 +261,8 @@ def test_nemotron_omni_real_decoder_leaves_are_declared():
                 # Parameters/buffers such as `mixer.conv1d.weight` are covered
                 # through their owning module; scalars have no projection role.
                 continue
-            assert plan.find(owner) is not None, (layer_index, owner, type(module).__name__)
+            canonical = _canonical_module_name(layer, owner)
+            assert plan.find(canonical) is not None, (layer_index, owner, canonical, type(module).__name__)
 
     moe_layer = layers[2]
     assert len(moe_layer.mixer.experts) == 4
@@ -214,13 +270,13 @@ def test_nemotron_omni_real_decoder_leaves_are_declared():
         for name, module in expert.named_modules():
             if not name or not isinstance(module, nn.Linear):
                 continue
-            path = f"mixer.experts.{expert_index}.{name}"
+            path = _canonical_module_name(moe_layer, f"mixer.experts.{expert_index}.{name}")
             spec = plan.find(path)
             assert spec is not None and spec.quantize, path
     assert isinstance(moe_layer.mixer.shared_experts.up_proj, nn.Linear)
-    spec = plan.find("mixer.shared_experts.up_proj")
+    spec = plan.find("mixer.shared_experts.up")
     assert spec is not None and spec.quantize
-    for path in ("mixer.gate", "mixer.conv1d"):
+    for path in ("mixer.router", "mixer.conv1d"):
         assert plan.find(path) is not None
 
 
@@ -244,11 +300,11 @@ def test_nemotron_omni_simple_layer_modules_expand_the_routed_experts():
         )
         for name in block
     }
-    assert "mixer.experts.0.up_proj" in entries
-    assert "mixer.experts.2.down_proj" in entries
+    assert "mixer.experts.0.up" in entries
+    assert "mixer.experts.2.down" in entries
     assert not any("expert_index" in entry for entry in entries)
     # The router and conv stay in the checkpoint dtype, not in the quantized set.
-    assert "mixer.gate" not in entries
+    assert "mixer.router" not in entries
     assert "mixer.conv1d" not in entries
 
 
@@ -272,11 +328,12 @@ def test_nemotron_omni_awq_groups_preserve_the_real_decoder_layer_output():
     qmodel = NemotronOmniQModel.__new__(NemotronOmniQModel)
     nn.Module.__init__(qmodel)
     qmodel.__dict__["model"] = shell
-    tree = NemotronOmniQModel._resolve_effective_module_tree(
-        shell, SimpleNamespace(method="gptq")
+    tree = _released_tree(
+        NemotronOmniQModel._resolve_effective_module_tree(shell, SimpleNamespace(method="gptq"))
     )
     qmodel.__dict__["effective_module_tree"] = tree
     qmodel.__dict__["module_tree"] = tree
+    qmodel.__dict__["_module_plan"] = ModulePlan.from_tree(tree)
     plan = ModulePlan.from_tree(tree)
 
     layers = shell.language_model.backbone.layers

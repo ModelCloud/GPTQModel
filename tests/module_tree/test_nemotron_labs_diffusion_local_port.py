@@ -19,9 +19,9 @@ from tests.test_nemotron_labs_diffusion_local_port import tiny_config, tiny_mode
 
 EXPECTED_PLAN = {
     "layers": ["encoder.layers"],
-    "blocks": [["input_layernorm:!"], ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-               ["self_attn.o_proj"], ["post_attention_layernorm:!"], ["mlp.gate_proj", "mlp.up_proj"],
-               ["mlp.down_proj"]],
+    "blocks": [["input_layernorm:!"], ["self_attn.q", "self_attn.k", "self_attn.v"],
+               ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"],
+               ["mlp.down"]],
 }
 
 
@@ -45,7 +45,13 @@ def test_pinned_released_checkpoint_header_has_exact_owners_on_meta():
     cfg = Config(**RELEASED_CONFIG)
     with torch.device("meta"):
         model = Model(cfg)
-    actual = {k: list(v.shape) for k, v in model.state_dict().items()}
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+    actual = {
+        default_checkpoint_leaf(default_checkpoint_attention_key(k)): list(v.shape)
+        for k, v in model.state_dict().items()
+    }
     digest = hashlib.sha256(json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert len(actual) == 237 and digest == RELEASED_SHAPES_SHA256
     assert actual["encoder.layers.0.self_attn.q_proj.weight"] == [4096, 3072]
@@ -60,8 +66,8 @@ def test_real_owner_inventory(paradigm, kv, device):
     with torch.device(device):
         model = Model(cfg)
     plan = ModulePlan.from_tree(Definition.module_tree)
-    names = {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-             "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+    names = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+             "mlp.gate", "mlp.up", "mlp.down"}
     for layer in model.encoder.layers:
         quantized = set()
         for key in layer.state_dict():
@@ -74,8 +80,8 @@ def test_real_owner_inventory(paradigm, kv, device):
             else:
                 assert "!" in spec.flags
         assert quantized == names
-    assert plan.find("self_attn.q_proj.fake") is None
-    assert plan.find("mlp.gate_proj_extra") is None
+    assert plan.find("self_attn.q.fake") is None
+    assert plan.find("mlp.gate_extra") is None
     assert Definition.fusable is None
     assert Definition.build_layer_modules(Definition.module_tree, include_capture_only=True) == EXPECTED_PLAN["blocks"]
     assert Definition.extract_layers_node() == EXPECTED_PLAN["layers"]
@@ -96,13 +102,13 @@ def test_source_ignores_bias_metadata_and_optional_tied_embeddings(bias, tied):
     # Pinned source constructors always use bias=False, regardless of these legacy config fields.
     model = Model(tiny_config(attention_bias=bias, mlp_bias=bias, tie_word_embeddings=tied))
     assert all(not name.endswith("bias") for name in model.state_dict())
-    assert (model.diffusion_head.weight is model.encoder.embed_tokens.weight) == tied
+    assert (model.diffusion_head.weight is model.encoder.token_embedding.weight) == tied
 
 
-ATTENTION_INPUT = ("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"])
-VALUE_OUTPUT = ("self_attn.v_proj", ["self_attn.o_proj"])
-MLP_INPUT = ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"])
-MLP_OUTPUT = ("mlp.up_proj", ["mlp.down_proj"])
+ATTENTION_INPUT = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])
+VALUE_OUTPUT = ("self_attn.v", ["self_attn.out"])
+MLP_INPUT = ("post_attention_layernorm", ["mlp.gate", "mlp.up"])
+MLP_OUTPUT = ("mlp.up", ["mlp.down"])
 
 
 @pytest.mark.parametrize("paradigm", ["bidirectional", "autoregressive", "block_diff"])

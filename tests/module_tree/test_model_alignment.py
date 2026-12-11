@@ -58,7 +58,7 @@ class TestDots1Struct(ModelTest):
             key for key in Dots1QModel.module_tree[3].keys()
             if split_spec(key)[0] == "mlp"
         )
-        self.assertIn("gate_proj:0", Dots1QModel.module_tree[3][mlp_key][""])
+        self.assertIn("gate:0", Dots1QModel.module_tree[3][mlp_key][""])
         self.assertIn("#", Dots1QModel.module_tree[3][mlp_key]["experts"])
         self.assertIn("shared_experts", Dots1QModel.module_tree[3][mlp_key])
 
@@ -126,8 +126,8 @@ class TestQwen2ModuleTree(ModelTest):
         self.assertTrue(hasattr(decoder_layer.self_attn, "o_proj"))
         self.assertFalse(hasattr(decoder_layer.self_attn, "q_norm"))
         self.assertFalse(hasattr(decoder_layer.self_attn, "k_norm"))
-        self.assertIn("q_proj:0:q:in=x", Qwen2QModel.module_tree[3]["self_attn"])
-        self.assertIn("o_proj:1:o", Qwen2QModel.module_tree[3]["self_attn"])
+        self.assertIn("q:0:q:in=x", Qwen2QModel.module_tree[3]["self_attn"])
+        self.assertIn("out:1:o", Qwen2QModel.module_tree[3]["self_attn"])
 
 
 class TestQwen2MoeModuleTree(ModelTest):
@@ -162,7 +162,7 @@ class TestQwen2VLModuleTree(ModelTest):
         self.assertTrue(hasattr(shell.model, "language_model"))
         self.assertTrue(hasattr(shell.model, "visual"))
         self.assertTrue(hasattr(decoder_layer.self_attn, "q_proj"))
-        self.assertIn("q_proj:0", Qwen2VLQModel.module_tree[-1]["self_attn"])
+        self.assertIn("q:0", Qwen2VLQModel.module_tree[-1]["self_attn"])
         self.assertEqual(Qwen2VLQModel.module_tree[:4], ["model", "language_model", "layers", "#"])
 
 
@@ -178,7 +178,7 @@ class TestQwen2_5_VLModuleTree(ModelTest):
         self.assertTrue(hasattr(shell.model, "language_model"))
         self.assertTrue(hasattr(shell.model, "visual"))
         self.assertTrue(hasattr(decoder_layer.self_attn, "q_proj"))
-        self.assertIn("q_proj:0", Qwen2_5_VLQModel.module_tree[-1]["self_attn"])
+        self.assertIn("q:0", Qwen2_5_VLQModel.module_tree[-1]["self_attn"])
         self.assertEqual(Qwen2_5_VLQModel.module_tree[:4], ["model", "language_model", "layers", "#"])
 
 
@@ -199,7 +199,7 @@ class TestQwen2_5_OmniModuleTree(ModelTest):
             ],
         )
         for variant in variants:
-            self.assertIn("q_proj:0", variant[-1]["self_attn"])
+            self.assertIn("q:0", variant[-1]["self_attn"])
 
         layers, layer_names = get_layers_with_prefixes(shell, Qwen2_5_OmniGPTQ.extract_layers_node())
         self.assertIsNotNone(layers)
@@ -301,7 +301,7 @@ class TestQwen3OmniModuleTree(ModelTest):
         self.assertTrue(hasattr(decoder_layer.self_attn, "q_norm"))
         self.assertTrue(hasattr(decoder_layer.self_attn, "k_norm"))
         for variant in Qwen3OmniMoeGPTQ._iter_module_tree_variants():
-            self.assertEqual(variant[-1]["mlp:moe"]["gate"], ("gate:!",))
+            self.assertEqual(variant[-1]["mlp:moe"]["router"], ("router:!",))
             self.assertIn("q_norm:!", variant[-1]["self_attn"])
             self.assertIn("k_norm:!", variant[-1]["self_attn"])
 
@@ -342,9 +342,9 @@ class TestQwen3NextModuleTree(ModelTest):
         blocks = Qwen3NextGPTQ.build_layer_modules(Qwen3NextGPTQ.module_tree)
         linear_in_block = next(block for block in blocks if "linear_attn.in_proj_qkvz" in block)
         linear_out_block = next(block for block in blocks if "linear_attn.out_proj" in block)
-        shared_expert_block = next(block for block in blocks if "mlp.shared_expert.gate_proj" in block)
+        shared_expert_block = next(block for block in blocks if "mlp.shared_expert.gate" in block)
 
         self.assertNotIn("linear_attn.out_proj", linear_in_block)
         self.assertNotIn("linear_attn.in_proj_qkvz", linear_out_block)
-        self.assertIn("mlp.shared_expert.up_proj", shared_expert_block)
-        self.assertNotIn("mlp.shared_expert.down_proj", shared_expert_block)
+        self.assertIn("mlp.shared_expert.up", shared_expert_block)
+        self.assertNotIn("mlp.shared_expert.down", shared_expert_block)

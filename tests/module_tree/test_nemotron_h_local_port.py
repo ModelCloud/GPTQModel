@@ -26,6 +26,22 @@ PORT = Path(__file__).parents[2] / "gptqmodel/models/ports/nemotron_h"
 INVENTORIES = read_port_json(PORT / "checkpoint_shapes.json")
 
 
+def _released_checkpoint_key(name):
+    """Map a canonical runtime tensor name to the released Nemotron-H checkpoint spelling."""
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf, moe_router_checkpoint_candidates
+
+    if name.startswith("model."):
+        name = "backbone." + name[len("model."):]
+    name = name.replace("backbone.final_layernorm.", "backbone.norm_f.")
+    name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    for role in ("q", "k", "v"):
+        name = name.replace(f".mixer.{role}.", f".mixer.{role}_proj.")
+    name = name.replace(".mixer.out.", ".mixer.o_proj.")
+    routed = moe_router_checkpoint_candidates(name)
+    return routed[0] if routed else name
+
+
 def test_inspected_header_inventory_integrity():
     digest = hashlib.sha256(read_port_asset(PORT / "checkpoint_shapes.json")).hexdigest()
     assert digest == "e81db0dcb0fae2ecdbf705deca85836a05bd54d20caa6af71813b818fe459a0e"
@@ -42,14 +58,13 @@ def test_full_released_checkpoint_shapes_equal_exact_native_meta_owners(variant)
     assert model.config.num_hidden_layers == {"8b": 52, "nano": 52, "super": 88}[variant]
     actual = {}
     for key, tensor in model.state_dict().items():
-        if key.endswith((".experts.up_proj", ".experts.down_proj")):
+        if key.endswith((".experts.up", ".experts.down")):
             for index in range(tensor.shape[0]):
                 name = key.replace(".experts.", f".experts.{index}.") + ".weight"
-                actual[name] = list(tensor.shape[1:])
+                actual[_released_checkpoint_key(name)] = list(tensor.shape[1:])
         else:
-            actual[key] = list(tensor.shape)
-    expected = {key.replace("backbone.", "model.", 1): shape for key, shape in inspected["shapes"].items()
-                if not key.startswith("mtp.")}
+            actual[_released_checkpoint_key(key)] = list(tensor.shape)
+    expected = {key: shape for key, shape in inspected["shapes"].items() if not key.startswith("mtp.")}
     assert actual == expected
     mtp = {key: shape for key, shape in inspected["shapes"].items() if key.startswith("mtp.")}
     assert len(mtp) == (1040 if variant == "super" else 0)
@@ -76,10 +91,10 @@ def test_every_live_checkpoint_tensor_has_a_declared_exact_owner_and_policy(devi
     declared = {name for block in actual.simple_layer_modules(cfg, SimpleNamespace(dynamic=None)) for name in block}
     expected_by_type = {
         "linear_attention": {"mixer.in_proj", "mixer.out_proj"},
-        "full_attention": {f"mixer.{name}_proj" for name in ["q", "k", "v", "o"]},
-        "mlp": {"mixer.up_proj", "mixer.down_proj"},
-        "moe": {f"mixer.experts.{index}.{proj}_proj" for index in range(4) for proj in ["up", "down"]}
-               | {"mixer.shared_experts.up_proj", "mixer.shared_experts.down_proj"}
+        "full_attention": {f"mixer.{name}" for name in ["q", "k", "v", "out"]},
+        "mlp": {"mixer.up", "mixer.down"},
+        "moe": {f"mixer.experts.{index}.{proj}" for index in range(4) for proj in ["up", "down"]}
+               | {"mixer.shared_experts.up", "mixer.shared_experts.down"}
                | ({"mixer.fc1_latent_proj", "mixer.fc2_latent_proj"} if latent else set()),
     }
     for layer in model.model.layers:
@@ -88,7 +103,7 @@ def test_every_live_checkpoint_tensor_has_a_declared_exact_owner_and_policy(devi
             owner = key.rsplit(".", 1)[0] if key.endswith((".weight", ".bias")) else key
             # Router buffers are owned by the explicitly excluded router.
             if key.endswith("e_score_correction_bias"):
-                owner = "mixer.gate"
+                owner = "mixer.router"
             spec = plan.find(owner)
             assert spec is not None, key
             if spec.quantize:
@@ -102,9 +117,9 @@ def test_every_live_checkpoint_tensor_has_a_declared_exact_owner_and_policy(devi
         # groups, which the live-activation regression below qualifies.
         if layer.block_type == "moe":
             assert actual.awq_get_modules_for_scaling(layer, {}, {}) == []
-    assert not plan.find("mixer.experts.0.down_proj.undeclared")
-    assert "nosrc" in plan.find("mixer.up_proj").flags
-    assert "nosrc" in plan.find("mixer.experts.0.up_proj").flags
+    assert not plan.find("mixer.experts.0.down.undeclared")
+    assert "nosrc" in plan.find("mixer.up").flags
+    assert "nosrc" in plan.find("mixer.experts.0.up").flags
     assert NemotronHQModel.fusable is None
 
 
@@ -118,12 +133,12 @@ def test_awq_folds_are_neutral_on_every_dense_mixer(heads, latent):
     the `mixer` declaration closed the q/k/v subset: the planner could not
     resolve them as the next source, fell back to the block norm for `o_proj`
     and merged it into the q/k/v group. That fold changed the layer output by
-    8.1e-02 because `o_proj` reads the attention output, not the norm. They
+    8.1e-02 because `out` reads the attention output, not the norm. They
     are declared as their own trailing subsets instead.
 
     The MoE mixer stays plain: its shared-expert fold changed the layer output
     by 2.445e-02, and with `moe_latent_size` the planner emits groups that mix
-    32-wide and 16-wide consumers and fold a `down_proj` into an unrelated
+    32-wide and 16-wide consumers and fold a `down` into an unrelated
     latent projection.
     """
 

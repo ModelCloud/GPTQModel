@@ -5,7 +5,7 @@
 
 OLMo Hybrid interleaves gated-DeltaNet ``linear_attn`` layers with full
 ``self_attn`` layers. The two decoder classes expose different checkpoint
-weights (the DeltaNet branch owns ``q/k/v/g/o_proj`` plus a depthwise ``conv1d``
+weights (the DeltaNet branch owns ``q/k/v/g/out`` plus a depthwise ``conv1d``
 and a gated output norm, and only the full-attention branch owns
 ``post_feedforward_layernorm``). These tests build the actual Transformers
 model on the ``meta`` device and check the compiled plan against every
@@ -34,18 +34,18 @@ MODEL_TYPE = "olmo_hybrid"
 LAYERS_NODE = "model.layers"
 
 QUANTIZED_LEAVES = (
-    "self_attn.q_proj",
-    "self_attn.k_proj",
-    "self_attn.v_proj",
-    "self_attn.o_proj",
-    "linear_attn.q_proj",
-    "linear_attn.k_proj",
-    "linear_attn.v_proj",
+    "self_attn.q",
+    "self_attn.k",
+    "self_attn.v",
+    "self_attn.out",
+    "linear_attn.q",
+    "linear_attn.k",
+    "linear_attn.v",
     "linear_attn.g_proj",
-    "linear_attn.o_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
-    "mlp.down_proj",
+    "linear_attn.out",
+    "mlp.gate",
+    "mlp.up",
+    "mlp.down",
 )
 
 DENSE_LEAVES = (
@@ -69,29 +69,29 @@ LINEAR_LAYER_OWNERS = {
     "linear_attn.b_proj",
     "linear_attn.conv1d",
     "linear_attn.g_proj",
-    "linear_attn.k_proj",
+    "linear_attn.k",
     "linear_attn.o_norm",
-    "linear_attn.o_proj",
-    "linear_attn.q_proj",
-    "linear_attn.v_proj",
-    "mlp.down_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
+    "linear_attn.out",
+    "linear_attn.q",
+    "linear_attn.v",
+    "mlp.down",
+    "mlp.gate",
+    "mlp.up",
     "post_attention_layernorm",
 }
 
 FULL_LAYER_OWNERS = {
-    "mlp.down_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
+    "mlp.down",
+    "mlp.gate",
+    "mlp.up",
     "post_attention_layernorm",
     "post_feedforward_layernorm",
     "self_attn.k_norm",
-    "self_attn.k_proj",
-    "self_attn.o_proj",
+    "self_attn.k",
+    "self_attn.out",
     "self_attn.q_norm",
-    "self_attn.q_proj",
-    "self_attn.v_proj",
+    "self_attn.q",
+    "self_attn.v",
 }
 
 
@@ -263,17 +263,17 @@ def test_dense_leaves_are_declared_and_rejected_when_undeclared(hybrid_case):
 def test_hybrid_roles_resolve_for_both_token_mixers(hybrid_case):
     plan = hybrid_case.plan
     expected = {
-        "self_attn.q_proj": ("q",),
-        "self_attn.k_proj": ("k",),
-        "self_attn.v_proj": ("v",),
-        "self_attn.o_proj": ("o",),
-        "linear_attn.q_proj": ("q",),
-        "linear_attn.k_proj": ("k",),
-        "linear_attn.v_proj": ("v",),
-        "linear_attn.o_proj": ("o",),
-        "mlp.gate_proj": ("gate",),
-        "mlp.up_proj": ("up",),
-        "mlp.down_proj": ("down",),
+        "self_attn.q": ("q",),
+        "self_attn.k": ("k",),
+        "self_attn.v": ("v",),
+        "self_attn.out": ("o",),
+        "linear_attn.q": ("q",),
+        "linear_attn.k": ("k",),
+        "linear_attn.v": ("v",),
+        "linear_attn.out": ("o",),
+        "mlp.gate": ("gate",),
+        "mlp.up": ("up",),
+        "mlp.down": ("down",),
     }
     for path, roles in expected.items():
         assert plan.roles(path) == roles, path

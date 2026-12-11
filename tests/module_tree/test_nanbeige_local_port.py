@@ -18,13 +18,13 @@ from gptqmodel.utils.model import find_modules
 
 
 PROJECTIONS = {
-    "self_attn.q_proj": "q",
-    "self_attn.k_proj": "k",
-    "self_attn.v_proj": "v",
-    "self_attn.o_proj": "o",
-    "mlp.gate_proj": "gate",
-    "mlp.up_proj": "up",
-    "mlp.down_proj": "down",
+    "self_attn.q": "q",
+    "self_attn.k": "k",
+    "self_attn.v": "v",
+    "self_attn.out": "o",
+    "mlp.gate": "gate",
+    "mlp.up": "up",
+    "mlp.down": "down",
 }
 
 
@@ -53,7 +53,14 @@ RELEASED_INVENTORY_SHA256 = "021b2cb33db89272763fc0c539c4bb20fdec7acc01e5d431720
 
 
 def _inventory_sha256(model):
-    lines = (f"{key}:{'x'.join(map(str, value.shape))}" for key, value in sorted(model.state_dict().items()))
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+    # The pinned digest is the released checkpoint spelling, not the runtime tree.
+    lines = sorted(
+        f"{default_checkpoint_leaf(default_checkpoint_attention_key(key))}:{'x'.join(map(str, value.shape))}"
+        for key, value in model.state_dict().items()
+    )
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
@@ -66,8 +73,8 @@ def test_complete_real_checkpoint_headers_match_exact_meta_owners(source):
     assert _inventory_sha256(model) == RELEASED_INVENTORY_SHA256
     assert len(model.model.layers) == 22
     assert config.num_attention_heads * config.head_dim != config.hidden_size
-    assert model.model.layers[0].self_attn.q_proj.weight.shape == (6144, 3072)
-    assert model.model.layers[0].self_attn.o_proj.weight.shape == (3072, 6144)
+    assert model.model.layers[0].self_attn.q.weight.shape == (6144, 3072)
+    assert model.model.layers[0].self_attn.out.weight.shape == (3072, 6144)
 
 
 @pytest.mark.parametrize("source", ["Nanbeige/Nanbeige4.2-3B-FP8", "Nanbeige/Nanbeige4.2-3B-GPTQ-Int8"])
@@ -122,12 +129,12 @@ def test_real_layouts_have_complete_owned_weight_plan(device, kv_heads, bias, va
                 assert not spec.quantize, key
         assert quantized == set(PROJECTIONS)
         assert set(find_modules(layer)) >= set(PROJECTIONS)
-    for bad in ["self_attn.q_proj_extra", "self_attn.q_proj.weight", "self_attn.unknown", "mlp.down_proj.extra"]:
+    for bad in ["self_attn.q_extra", "self_attn.q.weight", "self_attn.unknown", "mlp.down.extra"]:
         assert plan.find(bad) is None
     if variant == "plain":
         assert NanbeigeQModel.simple_layer_modules(model.config, SimpleNamespace(dynamic=None)) == [
-            ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-            ["self_attn.o_proj"],
-            ["mlp.gate_proj", "mlp.up_proj"],
-            ["mlp.down_proj"],
+            ["self_attn.q", "self_attn.k", "self_attn.v"],
+            ["self_attn.out"],
+            ["mlp.gate", "mlp.up"],
+            ["mlp.down"],
         ]

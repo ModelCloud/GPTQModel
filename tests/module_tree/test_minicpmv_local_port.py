@@ -29,10 +29,30 @@ class PlanOnlyMiniCPMV(MiniCPMVQModel):
 EXPECTED_PLAN = {
     "layers": ["llm.model.layers"],
     "blocks": [["input_layernorm:!"],
-               ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-               ["self_attn.o_proj"],
-               ["post_attention_layernorm:!"], ["mlp.gate_proj", "mlp.up_proj"], ["mlp.down_proj"]],
+               ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
+               ["self_attn.out"],
+               ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]],
 }
+
+
+def _released_checkpoint_key(name):
+    """Map a canonical runtime tensor name to the pinned released checkpoint spelling."""
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+    name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    if name.startswith("vpm."):
+        name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
+        name = name.replace(".attn.qkv_proj.", ".attn.qkv.")
+        if ".blocks." in name:
+            name = name.replace(".input_layernorm.", ".norm1.")
+            name = name.replace(".post_attention_layernorm.", ".norm2.")
+        elif ".layers." in name:
+            name = name.replace(".input_layernorm.", ".layer_norm1.")
+            name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
+        else:
+            name = name.replace(".post_attention_layernorm.", ".post_layernorm.")
+    return name
 
 
 @pytest.mark.parametrize("name", sorted(RELEASES))
@@ -41,7 +61,7 @@ def test_every_released_checkpoint_key_and_shape(name):
     entry = RELEASES[name]
     with torch.device("meta"):
         model = MiniCPMV(MiniCPMVConfig(**entry["config"]))
-    rows = sorted([key, list(value.shape)] for key, value in model.state_dict().items())
+    rows = sorted([_released_checkpoint_key(key), list(value.shape)] for key, value in model.state_dict().items())
     assert len(rows) == entry["tensors"]
     assert hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest() == entry["sha256"]
 
@@ -58,7 +78,7 @@ def test_every_released_standalone_checkpoint_key_and_shape(name):
     with torch.device("meta"):
         model = StandaloneMiniCPMV(config)
     shapes, projections = _source_shapes(model)
-    rows = sorted([model.checkpoint_export_key(key), list(shape)] for key, shape in shapes.items())
+    rows = sorted([_released_checkpoint_key(model.checkpoint_export_key(key)), list(shape)] for key, shape in shapes.items())
     assert len(rows) == entry["tensors"]
     assert hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest() == entry["sha256"]
     assert len(projections) == 7 * config["num_hidden_layers"]
@@ -89,7 +109,7 @@ def test_live_owners_all_attention_layouts(version, device, kv, bias):
                 assert "!" in spec.flags, key
         assert len(quantized) == 7
     assert MiniCPMVQModel.fusable is None
-    for key in ["self_attn.q_norm.child", "self_attn.q_projection", "mlp.down_proj_extra"]:
+    for key in ["self_attn.q_norm.child", "self_attn.q_projection", "mlp.down_extra"]:
         assert plan.find(key) is None
 
 
@@ -100,8 +120,8 @@ def test_exact_declared_subset_order_and_native_46_separation():
     assert MODEL_MAP["minicpmv"] is MiniCPMVQModel
     assert MODEL_MAP["minicpmv4_6"] is MiniCPMV4_6QModel
     assert MiniCPMVQModel.simple_layer_modules(tiny_config(), SimpleNamespace(dynamic=None)) == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"], ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"], ["self_attn.out"],
+        ["mlp.gate", "mlp.up"], ["mlp.down"],
     ]
     assert MiniCPMVQModel.build_layer_modules(MiniCPMVQModel.module_tree, include_capture_only=True) == EXPECTED_PLAN["blocks"]
     assert not MiniCPMVQModel.require_trust_remote_code

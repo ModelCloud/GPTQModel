@@ -30,7 +30,17 @@ def source_to_runtime_shapes(source):
                             "sound_encoder.encoder.feature_extractor.")):
             continue  # Preprocessing is external; preserved by the quantized writer.
         shape = tuple(metadata["shape"])
-        name = name.replace("language_model.backbone.", "language_model.model.")
+        if name.startswith("language_model.backbone."):
+            name = name.replace("language_model.backbone.", "language_model.model.")
+            name = name.replace(".norm_f.", ".final_layernorm.")
+            for old, new in (
+                (".mixer.q_proj.", ".mixer.q."), (".mixer.k_proj.", ".mixer.k."),
+                (".mixer.v_proj.", ".mixer.v."), (".mixer.o_proj.", ".mixer.out."),
+                (".mixer.gate.", ".mixer.router."),
+                (".mixer.up_proj.", ".mixer.up."), (".mixer.down_proj.", ".mixer.down."),
+                (".up_proj.", ".up."), (".down_proj.", ".down."),
+            ):
+                name = name.replace(old, new)
         for old, new in (("mlp1.0.", "multi_modal_projector.layer_norm."),
                          ("mlp1.1.", "multi_modal_projector.linear_1."),
                          ("mlp1.3.", "multi_modal_projector.linear_2."),
@@ -43,10 +53,19 @@ def source_to_runtime_shapes(source):
                          ("vision_model.radio_model.model.patch_generator.pos_embed", "vision_model.embeddings.position_embedding"),
                          ("vision_model.radio_model.model.patch_generator.cls_token.token", "vision_model.embeddings.cls_register_token"),
                          ("vision_model.radio_model.model.blocks.", "vision_model.encoder.layer."),
-                         (".attn.proj.", ".attention.o_proj.")):
+                         (".attn.proj.", ".attention.out.")):
             name = name.replace(old, new)
+        if name.startswith("vision_model."):
+            name = name.replace(".norm1.", ".input_layernorm.")
+            name = name.replace(".norm2.", ".post_attention_layernorm.")
+        elif name.startswith("audio_tower."):
+            for old, new in (
+                (".self_attn.q_proj.", ".self_attn.q."), (".self_attn.k_proj.", ".self_attn.k."),
+                (".self_attn.v_proj.", ".self_attn.v."), (".self_attn.o_proj.", ".self_attn.out."),
+            ):
+                name = name.replace(old, new)
         if ".attn.qkv." in name:
-            for projection in ("q_proj", "k_proj", "v_proj"):
+            for projection in ("q", "k", "v"):
                 result[name.replace(".attn.qkv.", f".attention.{projection}.")] = (shape[0] // 3, *shape[1:])
         else:
             result[name] = shape
@@ -78,7 +97,7 @@ def test_every_live_decoder_linear_and_checkpoint_tensor_has_a_plan(kv, bias):
     assert NemotronOmniQModel._resolve_effective_module_tree(model, None) == tree
     plan = ModulePlan.from_tree(tree)
     assert NemotronOmniQModel.extract_layers_node() == ["language_model.model.layers"]
-    assert NemotronOmniQModel.pre_lm_head_norm_module == "language_model.model.norm_f"
+    assert NemotronOmniQModel.pre_lm_head_norm_module == "language_model.model.final_layernorm"
     assert NemotronHQModel.extract_layers_node() == ["model.layers"]
     covered = set()
     for index, layer in enumerate(model.language_model.model.layers):
@@ -87,12 +106,12 @@ def test_every_live_decoder_linear_and_checkpoint_tensor_has_a_plan(kv, bias):
                 owner = name.rsplit(".", 1)[0]
             else:
                 owner = name
-            if owner == "mixer.gate.e_score_correction_bias":
-                owner = "mixer.gate"
+            if owner == "mixer.router.e_score_correction_bias":
+                owner = "mixer.router"
             spec = plan.find(owner)
             assert spec is not None, (index, name)
             if isinstance(layer.get_submodule(owner) if owner in dict(layer.named_modules()) else None, nn.Linear):
-                excluded = owner == "mixer.gate"
+                excluded = owner == "mixer.router"
                 assert spec.quantize is not excluded, owner
                 if not excluded:
                     covered.add((index, owner))
@@ -109,7 +128,7 @@ def test_ssm_parameters_stay_in_the_in_proj_stage():
     blocks = wrapper.full_layer_modules(model.config, is_awq_quantize=True, include_capture_only=True)
     # Untagged, the SSM parameters joined the attention q/k/v stage and hid
     # `v_proj` as the `o_proj` source on attention layers.
-    assert ["mixer.q_proj", "mixer.k_proj", "mixer.v_proj"] in blocks
+    assert ["mixer.q", "mixer.k", "mixer.v"] in blocks
     assert ["mixer.in_proj", "mixer.A_log:!", "mixer.D:!", "mixer.dt_bias:!"] in blocks
 
 
@@ -148,23 +167,23 @@ def test_awq_folds_are_neutral_on_every_mixer(kv, latent):
     # `o_proj` reads the attention output, never the input norm; with GQA
     # (kv=2) `v_proj`'s width differs from `o_proj`'s input and the group is
     # filtered.
-    assert attention["norm"] == (["mixer.q_proj", "mixer.k_proj", "mixer.v_proj"], [])
-    assert ("mixer.v_proj" in attention) is (kv == 4)
+    assert attention["norm"] == (["mixer.q", "mixer.k", "mixer.v"], [])
+    assert ("mixer.v" in attention) is (kv == 4)
     if kv == 4:
-        assert attention["mixer.v_proj"] == (["mixer.o_proj"], [])
-    # relu2 is not homogeneous, so `up_proj` never folds into `down_proj`.
-    assert mlp == {"norm": (["mixer.up_proj"], [])}
-    routed = [f"mixer.experts.{index}.up_proj" for index in range(4)]
+        assert attention["mixer.v"] == (["mixer.out"], [])
+    # relu2 is not homogeneous, so `up` never folds into `down`.
+    assert mlp == {"norm": (["mixer.up"], [])}
+    routed = [f"mixer.experts.{index}.up" for index in range(4)]
     if latent is None:
-        assert moe == {"norm": (["mixer.shared_experts.up_proj", *routed], ["mixer.gate"])}
+        assert moe == {"norm": (["mixer.shared_experts.up", *routed], ["mixer.router"])}
         # The search input is the MoE block input, not a member's own capture,
         # so the processor may score only the experts this sample routes to.
         wrapper = _wrapper(NemotronOmniQModel, model, tree)
-        features = {"mixer.shared_experts.up_proj": torch.randn(1, 8, 32)}
+        features = {"mixer.shared_experts.up": torch.randn(1, 8, 32)}
         features.update({name: torch.randn(1, 2, 32) for name in routed})
         (node,) = wrapper.awq_get_modules_for_scaling(layers[3], features, {})
         assert node["_input_feature_name"] == "mixer"
     else:
         # Routed experts read `fc1_latent_proj`'s output; the norm feeds the
         # router, the shared expert and `fc1_latent_proj`.
-        assert moe == {"norm": (["mixer.shared_experts.up_proj", "mixer.fc1_latent_proj"], ["mixer.gate"])}
+        assert moe == {"norm": (["mixer.shared_experts.up", "mixer.fc1_latent_proj"], ["mixer.router"])}
