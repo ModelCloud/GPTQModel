@@ -64,6 +64,8 @@ import torch
 
 from ..quantization.quantizer import _neutralize_dead_columns
 from .calibration import iter_calibration_windows
+from .metal_linalg import inv as _metal_inv
+from .metal_linalg import pinv as _metal_pinv
 from .torch_linalg import cholesky_upper
 
 
@@ -505,9 +507,9 @@ def _inverse_upper_factor(h: torch.Tensor) -> torch.Tensor:
         pass
 
     try:
-        hinv = torch.linalg.inv(h)
+        hinv = _metal_inv(h)
     except Exception:  # pragma: no cover - singular Hessian
-        hinv = torch.linalg.pinv(h)
+        hinv = _metal_pinv(h)
     try:
         return cholesky_upper(hinv)
     except Exception:

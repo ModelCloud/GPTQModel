@@ -16,6 +16,7 @@ from ..exllamav3.modules.quant.exl3_lib.quantize import (
     EXL3_HESSIAN_NUMERICAL_CONTRACT,
     EXL3_HESSIAN_SYMMETRY_CONTRACT,
 )
+from .metal_linalg import cholesky_ex as _metal_cholesky_ex
 
 
 EXL3_HESSIAN_CAPTURE_CONTRACT = "raw-xtx-sum-fp32-v1"
@@ -88,7 +89,7 @@ def _symmetrized_cholesky_diagnostics(hessian: torch.Tensor) -> dict[str, Any]:
     diagnostics["attempted"] = True
     try:
         symmetric = (hessian + hessian.transpose(0, 1)) * 0.5
-        factor, info = torch.linalg.cholesky_ex(symmetric, check_errors=False)
+        factor, info = _metal_cholesky_ex(symmetric, check_errors=False)
         info_value = int(info.item())
         diagnostics["succeeded"] = info_value == 0
         diagnostics["leading_minor"] = info_value or None

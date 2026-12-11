@@ -48,6 +48,16 @@ def solve_triangular(
             # An older gptqmodel-torch without the general op, or a host where
             # the JIT build failed: keep the library solve.
             pass
+    if not needs_grad and not torch.compiler.is_compiling():
+        from . import metal_linalg
+
+        if metal_linalg.available():
+            try:
+                return metal_linalg.solve_triangular(
+                    system, rhs, upper=upper, unitriangular=unit_diagonal
+                )
+            except (RuntimeError, ValueError):  # pragma: no cover - JIT dependent
+                pass
     return torch.linalg.solve_triangular(system, rhs, upper=upper, unitriangular=unit_diagonal)
 
 

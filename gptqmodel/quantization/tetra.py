@@ -25,6 +25,7 @@ from ..looper.named_module import NamedModule
 from ..quantization.config import TetraConfig
 from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
+from ..utils.metal_linalg import qr as _metal_qr
 from ..utils.p2p import safe_move_to
 from ..utils.triangular import solve_triangular as _solve_triangular
 from .gptq import recover_damped_hessian_factor
@@ -86,7 +87,7 @@ class TetraRotation:
         signs = torch.where(torch.randn(self.n, generator=generator) < 0, -1.0, 1.0)
         if self.k > 1:
             gaussian = torch.randn(self.k, self.k, generator=generator)
-            q, r = torch.linalg.qr(gaussian)
+            q, r = _metal_qr(gaussian)
             diagonal = torch.diagonal(r)
             q = q * torch.where(diagonal >= 0, 1.0, -1.0).unsqueeze(0)
             small = q
