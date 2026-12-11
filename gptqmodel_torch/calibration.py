@@ -940,7 +940,7 @@ _CALIBRATION_PLANS.update({
         "model.decoder.layers", ("model.decoder.project_in", "model.decoder.embed_positions"),
     ),
     "persimmon": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP)),
-    "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.out",), ("mlp.fc2",))),
+    "phi": CalibrationPlan(((*_GROUPS[0], "mlp.up"), ("self_attn.out",), ("mlp.down",))),
     "internlm2": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), ("mlp.gate", "mlp.up"), ("mlp.down",))),
     "jetmoe": _JetMoePlan(),
     "phi3": CalibrationPlan((("self_attn.fused_qkv",), *_GROUPS[1:])),

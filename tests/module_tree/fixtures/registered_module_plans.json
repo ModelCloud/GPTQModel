@@ -2766,8 +2766,8 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["mlp.fc1"],
-        ["mlp.fc2"]
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "Phi3QModel/gptq": {
