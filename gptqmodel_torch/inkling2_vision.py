@@ -102,11 +102,11 @@ class Inkling2LoopVisionMLP(nn.Module):
     def __init__(self, config: Any):
         super().__init__()
         self.act_fn = ACT2FN[config.hidden_act]
-        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self.fc2(self.act_fn(self.fc1(hidden_states)))
+        return self.down(self.act_fn(self.up(hidden_states)))
 
 
 class Inkling2LoopVisionLayer(nn.Module):

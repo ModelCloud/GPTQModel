@@ -90,11 +90,11 @@ class RadioMLP(nn.Module):
         super().__init__()
         self.activation_fn = ACT2FN[c.hidden_act]
         inner = int(c.hidden_size * c.mlp_ratio)
-        self.fc1 = nn.Linear(c.hidden_size, inner)
-        self.fc2 = nn.Linear(inner, c.hidden_size)
+        self.up = nn.Linear(c.hidden_size, inner)
+        self.down = nn.Linear(inner, c.hidden_size)
 
     def forward(self, x):
-        return self.fc2(self.activation_fn(self.fc1(x)))
+        return self.down(self.activation_fn(self.up(x)))
 
 
 class RadioSwiGLUFFN(nn.Module):
