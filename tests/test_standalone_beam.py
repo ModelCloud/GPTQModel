@@ -90,6 +90,28 @@ def beam_checkpoint(request, tmp_path_factory):
     from gptqmodel_torch.checkpoint import checkpoint_tensors
 
     packed_weights = dict(checkpoint_tensors(packed))
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_moe_router
+
+    shell_keys = set(_source_shapes(load_checkpoint(packed, device="cpu"))[0])
+
+    def canonical(name):
+        attention = canonicalize_attention_key(name)
+        for candidate in (
+            canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
+            canonicalize_checkpoint_leaf(attention),
+            attention,
+            name,
+        ):
+            if candidate in shell_keys:
+                return candidate
+        return name
+
+    canonical_physical = {canonical(key): value for key, value in physical.items()}
+    canonical_projections = {canonical(key) for key in projections}
+    released_of = {canonical(key): key for key in physical}
     if mode == "fp8":
         from gptqmodel_torch.checkpoint import _checkpoint_index
         from gptqmodel_torch.fp8_checkpoint import dequantize_channel_fp8_index
@@ -100,13 +122,34 @@ def beam_checkpoint(request, tmp_path_factory):
             weight = (physical[key].float() * physical[key + "_scale"].float()).bfloat16()
             torch.testing.assert_close(index.refs[key].load(rows=(1, 3)), weight[1:3], rtol=0, atol=0)
             expected = quantize_gptq_weight(weight, group_size=32, checkpoint_format=kind)
-            owner = key.removesuffix(".weight")
+            owner = canonical(key).removesuffix(".weight")
             for suffix, tensor in expected.items():
                 assert torch.equal(packed_weights[f"{owner}.{suffix}"], tensor)
     assert len({name for name in packed_weights if name.endswith(".qweight")}) == len(projections) == 25
-    assert all(torch.equal(packed_weights[key], value) for key, value in physical.items()
-               if key not in projections and not key.endswith("_scale"))
-    save_file(unpack_weights(packed_weights, kind, 32, torch.bfloat16), oracle_dir / "model.safetensors")
+    assert all(torch.equal(packed_weights[key], value) for key, value in canonical_physical.items()
+               if key not in canonical_projections and not key.endswith("_scale"))
+    oracle_weights = {
+        released_of.get(name, name): value
+        for name, value in unpack_weights(packed_weights, kind, 32, torch.bfloat16).items()
+    }
+    # The stock oracle stacks each expert's gate/up rows into a fused bank.
+    import re as _re
+
+    expert_keys = {}
+    for name in list(oracle_weights):
+        match = _re.match(
+            r"(model\.layers\.\d+\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj|down_proj)\.weight$", name,
+        )
+        if match is not None:
+            base, index, projection = match.groups()
+            expert_keys.setdefault(base, {}).setdefault(int(index), {})[projection] = oracle_weights.pop(name)
+    for base, experts in expert_keys.items():
+        indices = sorted(experts)
+        oracle_weights[base + ".gate_up_proj"] = torch.stack([
+            torch.cat((experts[index]["gate_proj"], experts[index]["up_proj"])) for index in indices
+        ])
+        oracle_weights[base + ".down_proj"] = torch.stack([experts[index]["down_proj"] for index in indices])
+    save_file(oracle_weights, oracle_dir / "model.safetensors")
     return packed, oracle_dir
 
 
@@ -134,7 +177,7 @@ def test_beam_packed_mixed_windows_and_radix(beam_checkpoint, device):
     model = load_checkpoint(packed, device=device)
     reference = BeamForCausalLM.from_pretrained(oracle, dtype=torch.bfloat16, attn_implementation="eager").to(device).eval()
     assert model.layer_windows == (3, None)
-    route = model.model.layers[1].mlp.gate
+    route = model.model.layers[1].mlp.router
     assert route.weight.dtype == route.e_score_correction_bias.dtype == torch.float32
     ids = torch.tensor([[3, 5, 7, 11, 13, 17], [2, 19, 7, 11, 23, 29]], device=device)
     positions = torch.arange(ids.size(1), device=device) + 4096
@@ -191,14 +234,14 @@ def test_beam_release_tensor_inventory():
     inventory = {key: (shape, "F32" if key in model.keep_in_fp32 or key.endswith(".e_score_correction_bias") else "BF16")
                  for key, shape in shapes.items()}
     data = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()
-    assert hashlib.sha256(data).hexdigest() == "9e255d0b255b16826ad3be5407a218bb4bdd91960d05818f1b1566825542b458"
+    assert hashlib.sha256(data).hexdigest() == "3469cc42aec23d5a706d23b1b38f0b2c08afe71b9f85c5f7815fca28d3988f50"
     for key in projections:
         shape, _ = inventory[key]
         inventory[key] = (shape, "F8_E4M3")
         inventory[key + "_scale"] = ((shape[0], 1), "BF16")
     data = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()
     assert len(inventory) == 76_267
-    assert hashlib.sha256(data).hexdigest() == "395bbe6828e01a88d71595d1dec7fea8becf025c7a6e11dbfbd4f550b7bf8e7e"
+    assert hashlib.sha256(data).hexdigest() == "064c4dedb175b12a1ccc71fb81d11756ceac18b0cedc99f19df6b08d9250cea4"
 
 
 @torch.inference_mode()
