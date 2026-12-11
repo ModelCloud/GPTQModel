@@ -17,7 +17,12 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
 from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconForCausalLM
 from gptqmodel.models.ports.rw import RWConfig
-from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.checkpoint_keys import (
+    canonicalize_checkpoint_leaf,
+    canonicalize_container_key,
+    canonicalize_moe_router,
+)
 from tests.port_assets import read_port_json
 
 
@@ -31,6 +36,26 @@ EXPECTED_PLAN = {
         ["post_attention_layernorm:!"], ["mlp.up"], ["mlp.down"],
     ],
 }
+
+
+def _runtime_checkpoint_key(name, runtime_names):
+    """Map a released key onto the live runtime spelling.
+
+    RW/Falcon keeps ``self_attention`` as its block-level attention container,
+    so the container rename must be validated against the live module tree
+    exactly as the loader does instead of unconditionally becoming
+    ``self_attn``.
+    """
+
+    def has_module(path):
+        prefix = path + "."
+        return any(runtime.startswith(prefix) for runtime in runtime_names)
+
+    leaf = canonicalize_checkpoint_leaf(
+        canonicalize_attention_key(canonicalize_container_key(name, exists=has_module))
+    )
+    routed = canonicalize_moe_router(leaf)
+    return routed if routed in runtime_names else leaf
 
 
 @pytest.mark.parametrize("alias", ["falcon", "refinedweb", "refinedwebmodel"])
@@ -69,11 +94,12 @@ def test_pinned_real_checkpoint_inventory_meta_and_source_layout(release):
     assert {key: list(value.shape) for key, value in canonical.state_dict().items()} == {
         key: list(value.shape) for key, value in state.items()
     }
+    runtime_names = frozenset(state)
     if "keys" in fixture:
-        assert sorted(state) == sorted(canonicalize_checkpoint_key(key) for key in fixture["keys"])
+        assert sorted(state) == sorted(_runtime_checkpoint_key(key, runtime_names) for key in fixture["keys"])
     if "shapes" in fixture:
         assert {key: list(val.shape) for key, val in state.items()} == {
-            canonicalize_checkpoint_key(key): shape for key, shape in fixture["shapes"].items()
+            _runtime_checkpoint_key(key, runtime_names): shape for key, shape in fixture["shapes"].items()
         }
     assert (config.num_hidden_layers, config.num_attention_heads) == {
         "falcon-rw-1b": (24, 32), "falcon-7b-instruct": (32, 71), "falcon-40b-instruct": (60, 128)
