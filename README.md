@@ -3,12 +3,11 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Contact: qubitium@modelcloud.ai, x.com/qubitium -->
 
-<p align=center>
-<div align=center>
-<img src="https://github.com/user-attachments/assets/ab70eb1e-06e7-4dc9-83e5-bd562e1a78b2" width=500>
-</div>
-<h1 align="center">GPT-QModel ⚡</h1>
+<p align="center">
+    <img src="docs/assets/gptqmodel-banner.png" alt="GPT-QModel — LLM quantization">
 </p>
+
+<h1 align="center">GPT-QModel ⚡</h1>
 <p align="center"><strong>An extensible platform for LLM quantization.</strong><br>Compress, evaluate, and run models across supported GPUs, accelerators, and CPUs.</p>
 <p align="center">
     <a href="https://github.com/ModelCloud/GPTQModel/releases" style="text-decoration:none;"><img alt="GitHub release" src="https://img.shields.io/github/release/ModelCloud/GPTQModel.svg"></a>
