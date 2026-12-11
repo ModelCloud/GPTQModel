@@ -58,17 +58,36 @@ except ImportError:  # pragma: no cover - non-Apple installs
 # with the standalone ``gptqmodel_torch`` distribution.  Only the recursion and
 # the Hessian-factor orchestration stay here: their constants are patched by
 # the tests and their padding/error behaviour is part of this module's API.
-from gptqmodel_torch.linalg import gemm as _gemm
-from gptqmodel_torch.linalg.gemm import (
-    BLOCK,
-    INVERSE_BLOCK,
-    _assemble_batched,
-    _assemble_blocks,
-    _batched_gemm,
-    _index,
-    fp32_gemm,
-    inverse_diagonal_blocks,
-)
+#
+# The import is optional: a CUDA/ROCm/NPU host imports this module from
+# ``gptq.py`` but never calls the Metal primitives (``mx`` is ``None`` and
+# ``metal_factor_supported`` returns ``False``), so a missing or older
+# standalone package must not break the quantization import.
+try:
+    from gptqmodel_torch.linalg import gemm as _gemm
+    from gptqmodel_torch.linalg.gemm import (
+        BLOCK,
+        INVERSE_BLOCK,
+        _assemble_batched,
+        _assemble_blocks,
+        _batched_gemm,
+        _index,
+        fp32_gemm,
+        inverse_diagonal_blocks,
+    )
+except ImportError:  # pragma: no cover - non-Apple host without the package
+    _gemm = None
+    BLOCK = 32
+    INVERSE_BLOCK = 64
+
+    def _shared_gemm_unavailable(*args, **kwargs):
+        raise RuntimeError(
+            "the Metal linalg primitives need a gptqmodel-torch build that "
+            "ships gptqmodel_torch.linalg.gemm"
+        )
+
+    _assemble_batched = _assemble_blocks = _batched_gemm = _index = _shared_gemm_unavailable
+    fp32_gemm = inverse_diagonal_blocks = _shared_gemm_unavailable
 
 
 #: Smallest Hessian side length where the Metal path beats the torch MPS chain.
