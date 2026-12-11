@@ -125,13 +125,13 @@ def source_checkpoint(model):
                 result[f"{prefix}{index}.w1.weight"] = gate.clone()
                 result[f"{prefix}{index}.w3.weight"] = up.clone()
             continue
-        if key.endswith(".experts.down_proj"):
-            prefix = key.removesuffix("down_proj").replace(".mlp.", ".ffn.")
+        if key.endswith(".experts.down_proj") or key.endswith(".experts.down"):
+            prefix = key.removesuffix("down_proj").removesuffix("down").replace(".mlp.", ".ffn.")
             for index, expert in enumerate(value):
                 result[f"{prefix}{index}.w2.weight"] = expert.clone()
             continue
         key = {
-            "embed_tokens.weight": "embed.weight", "lm_head.weight": "head.weight",
+            "token_embedding.weight": "embed.weight", "lm_head.weight": "head.weight",
             "hc_head.hc_fn": "hc_head_fn", "hc_head.hc_base": "hc_head_base", "hc_head.hc_scale": "hc_head_scale",
         }.get(key, key)
         for old, new in (
@@ -146,11 +146,13 @@ def source_checkpoint(model):
             (".q_a_norm.", ".q_norm."), (".kv_proj.", ".wkv."),
             (".o_a_proj.", ".wo_a."), (".o_b_proj.", ".wo_b."),
             (".compressor.kv_norm.", ".compressor.norm."), (".position_bias", ".ape"),
-            (".compressor.gate_proj.", ".compressor.wgate."),
-            (".gate.e_score_correction_bias", ".gate.bias"),
-            (".shared_experts.gate_proj.", ".shared_experts.w1."),
-            (".shared_experts.up_proj.", ".shared_experts.w3."),
-            (".shared_experts.down_proj.", ".shared_experts.w2."),
+            (".compressor.gate.", ".compressor.wgate."),
+            (".indexer.gate.", ".indexer.wgate."),
+            (".router.e_score_correction_bias", ".gate.bias"),
+            (".router.", ".gate."),
+            (".shared_experts.gate.", ".shared_experts.w1."),
+            (".shared_experts.up.", ".shared_experts.w3."),
+            (".shared_experts.down.", ".shared_experts.w2."),
         ):
             key = key.replace(old, new)
         assert key not in result
