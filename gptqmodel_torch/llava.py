@@ -12,7 +12,7 @@ from torch.utils._pytree import tree_leaves, tree_map
 
 from .activations import ACT2FN
 from .attention import _AttentionProjections
-from .checkpoint import rename_checkpoint_prefixes
+from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
 from .dimensions import StandaloneConfigBoundary
 from .dispatch import ContinuousBatcher
 from .llama import _LlamaBackbone
@@ -352,7 +352,16 @@ def _normalize_image_checkpoint_index(index):
         ("vision_tower.", "model.vision_tower."),
         ("multi_modal_projector.", "model.multi_modal_projector."),
     )
-    return rename_checkpoint_prefixes(index, aliases, "image")
+    index = rename_checkpoint_prefixes(index, aliases, "image")
+
+    def vision_mlp(name):
+        # Newer InternVL vision towers spell the patch-merger MLP ``up``/``down``;
+        # the shared CLIP runtime keeps the released ``fc1``/``fc2`` names.
+        if ".vision_tower." in name or "vision_model." in name:
+            return name.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+        return name
+
+    return rename_checkpoint_keys(index, vision_mlp, "image")
 
 
 class StandaloneLlava(_ImageTokenDecoder):

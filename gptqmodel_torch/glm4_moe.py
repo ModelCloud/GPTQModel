@@ -65,7 +65,10 @@ class _FusedGroupedQueryExpertDecoder(StandaloneGlm4Moe):
             prefix = f"model.layers.{i}.self_attn."
             for suffix, tail in ((".weight", (self.config["hidden_size"],)), (".bias", ())):
                 targets = [(prefix + projection + suffix, width) for projection, width in rows]
-                split_checkpoint_rows(refs, prefix + "qkv" + suffix, targets, tail)
+                # Released Sarvam/Param2MoE checkpoints spell the fused rows
+                # ``query_key_value``; the runtime keeps ``qkv``.
+                for fused in ("qkv", "query_key_value"):
+                    split_checkpoint_rows(refs, prefix + fused + suffix, targets, tail)
         if refs.keys() != index.refs.keys():
             index = CheckpointIndexView(refs)
         return super().normalize_checkpoint_index(index)

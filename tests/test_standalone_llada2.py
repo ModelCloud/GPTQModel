@@ -21,7 +21,8 @@ _AWQ = {"quant_method": "awq", "bits": 4, "version": "gemm", "group_size": 128}
 def _audited_key(name):
     """Map the canonical runtime attention slot to the audited inventory spelling."""
     return (
-        name.replace(".self_attn.fused_qkv.", ".attention.qkv.")
+        name.replace(".mlp.router.", ".mlp.gate.")
+        .replace(".self_attn.fused_qkv.", ".attention.qkv.")
         .replace(".self_attn.out.", ".attention.out.")
         .replace(".self_attn.", ".attention.")
     )
@@ -62,8 +63,14 @@ def test_packed_generation_parity_and_committed_prefix(tmp_path, version, kind):
     quantize_checkpoint(source, packed, group_size=16, checkpoint_format=kind, calibration_data=rows, desc_act=bool(rows))
     tensors = dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in tensors) == 22
-    assert torch.equal(tensors["model.layers.1.mlp.gate.expert_bias"], state["model.layers.1.mlp.gate.expert_bias"])
-    reference.load_state_dict(unpack_weights(tensors, kind, 16, torch.float32))
+    assert torch.equal(
+        tensors["model.layers.1.mlp.router.expert_bias"], state["model.layers.1.mlp.router.expert_bias"],
+    )
+    from tests.test_standalone_llama import released_state_dict
+
+    reference.load_state_dict(
+        released_state_dict(reference, unpack_weights(tensors, kind, 16, torch.float32)), strict=True,
+    )
     model = load_checkpoint(packed, dtype=torch.float32)
     ids = torch.tensor([[3, 7, 2, 9, 35, 35]])
     positions = torch.arange(6)[None]
