@@ -1229,6 +1229,18 @@ class CheckpointTranslator:
         rel_name: str,
     ) -> tuple[Optional[str], Optional[int], Optional[int], Optional[int]]:
         combined_name = self._join_tensor_name(module_path, rel_name)
+        # The vendored ERNIE-VL decoder names its per-modality routers
+        # `router`, while the released conversion map still spells the
+        # per-modality score-correction statics under `gate`
+        # (`text_moe.gate.moe_statics`). Retry the conversion with the
+        # released spelling so the statics do not stay on meta.
+        if ".router.moe_statics." in combined_name:
+            released = combined_name.replace(".router.moe_statics.", ".gate.moe_statics.")
+            released_module, _, released_rel = released.rpartition(".")
+            if released_module:
+                resolved = self._resolve_converter_tensor_source(released_module, released_rel)
+                if resolved[0] is not None:
+                    return resolved
         for converter in self._runtime_to_checkpoint_converters:
             if not converter.is_ernie_text_vision_experts:
                 continue
@@ -1255,19 +1267,20 @@ class CheckpointTranslator:
 
                 runtime_expert_index = int(expert_index_text)
                 source_pattern = None
-                if leaf_name.startswith("gate_proj."):
+                # The canonical runtime leaves are `gate`/`up`/`down`; older
+                # shells used the released `gate_proj`/`up_proj`/`down_proj`
+                # spelling. Accept both so the fused expert tensors resolve.
+                leaf = leaf_name.partition(".")[0]
+                released_leaf = {"gate": "gate_proj", "up": "up_proj", "down": "down_proj"}.get(
+                    leaf, leaf
+                )
+                if released_leaf in ("gate_proj", "up_proj", "down_proj"):
                     source_pattern = next(
-                        (pattern for pattern in converter.target_patterns if ".gate_proj." in pattern),
-                        None,
-                    )
-                elif leaf_name.startswith("up_proj."):
-                    source_pattern = next(
-                        (pattern for pattern in converter.target_patterns if ".up_proj." in pattern),
-                        None,
-                    )
-                elif leaf_name.startswith("down_proj."):
-                    source_pattern = next(
-                        (pattern for pattern in converter.target_patterns if ".down_proj." in pattern),
+                        (
+                            pattern
+                            for pattern in converter.target_patterns
+                            if f".{released_leaf}." in pattern
+                        ),
                         None,
                     )
                 if source_pattern is None or "*" not in source_pattern:
