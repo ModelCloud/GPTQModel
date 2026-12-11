@@ -218,7 +218,7 @@ class KimiLinearDecoderLayer(GradientCheckpointingLayer):
 
 class KimiLinearPreTrainedModel(DeepseekV3PreTrainedModel):
     config_class = KimiLinearConfig
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "gate.weight", "dt_bias"]
+    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight", "dt_bias"]
 
     @classmethod
     def _can_set_attn_implementation(cls):
