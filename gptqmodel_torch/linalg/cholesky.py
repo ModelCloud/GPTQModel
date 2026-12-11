@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import torch
 
 from ._bridge import (
@@ -45,7 +46,6 @@ from ._bridge import (
     mx,
     same_float_dtype,
     to_mx,
-    to_torch,
 )
 
 
@@ -76,29 +76,58 @@ def cholesky_supported(matrix: torch.Tensor, *, upper: bool = False) -> bool:
     return MIN_DIM <= n <= MAX_DIM and aligned(n, DIM_STEP)
 
 
-def _factorize(matrix: torch.Tensor, *, upper: bool):
-    """Return ``(factor, info)`` with ``factor`` in ``matrix``'s layout."""
+def _factorize(matrix: torch.Tensor, *, upper: bool, need_info: bool = True):
+    """Return ``(factor, info)`` with ``factor`` in ``matrix``'s layout.
+
+    ``info`` is only meaningful for :func:`cholesky_ex`.  The plain
+    :func:`cholesky` entry point only needs a yes/no validity gate, so
+    ``need_info=False`` avoids the O(n) Python scan and, more importantly, the
+    ``.tolist()`` host round-trip that forced a synchronisation on the
+    critical path.
+    """
 
     a = to_mx(matrix)
     # The CPU stream avoids MLX's ~0.2 ms GPU evaluation/synchronisation
-    # floor; LAPACK on the CPU is also simply faster at these sizes.  The
-    # stream context is essential: reading the diagonal *outside* it would
-    # schedule the read on the GPU stream and pay that sync again.
-    with mx.stream(mx.cpu):
-        factor_mx = mx.linalg.cholesky(a)
-        mx.eval(factor_mx)
+    # floor; LAPACK on the CPU is also simply faster at these sizes.  Pass the
+    # CPU stream explicitly instead of opening a stream context: the
+    # factorization runs on the CPU and the eval is synchronous, so the
+    # context manager only adds Python overhead on this hot path.
+    factor_mx = mx.linalg.cholesky(a, stream=mx.cpu)
 
+    # The factor already lives on the CPU (LAPACK stream).  ``__array__`` is a
+    # zero-copy view that also materialises the lazy array, so the tiny
+    # diagonal reduction below costs microseconds instead of an extra MLX
+    # dispatch plus a scalar ``.item()`` sync.
+    diag = np.diagonal(np.asarray(factor_mx))
+    info = 0
+    if need_info:
         # LAPACK reports the 1-based order of the first leading minor that is
-        # not positive definite, which is exactly the first non-positive (or
-        # non-finite) diagonal entry of the factor.  Reading only the
-        # diagonal keeps the info probe O(n) instead of copying the factor.
-        info = 0
-        for index, value in enumerate(mx.diagonal(factor_mx).tolist()):
-            if not math.isfinite(value) or value <= 0.0:
-                info = index + 1
-                break
+        # not positive definite, i.e. the first non-positive (or non-finite)
+        # diagonal entry of the factor.
+        bad = ~np.isfinite(diag) | (diag <= 0.0)
+        if bool(bad.any()):
+            info = int(np.argmax(bad)) + 1
+    else:
+        # ``cholesky`` only needs to know whether to raise, not *where*.  The
+        # detailed index is recomputed only on the rare failure path.  A
+        # finite min and max is equivalent to "every entry finite and > 0"
+        # (min catches NaN/negatives, max catches +inf) without allocating a
+        # full boolean mask.
+        smallest = float(diag.min())
+        largest = float(diag.max())
+        if (
+            not math.isfinite(smallest)
+            or smallest <= 0.0
+            or not math.isfinite(largest)
+        ):
+            bad = ~np.isfinite(diag) | (diag <= 0.0)
+            info = int(np.argmax(bad)) + 1
 
-    factor = to_torch(factor_mx, like=matrix)
+    # The numpy view above already materialised ``factor_mx``, so a second
+    # ``mx.eval`` + ``mx.synchronize`` (what ``to_torch`` does) is redundant
+    # here and would add a stream round-trip.  DLPack then hands the buffer to
+    # torch, which moves it to the caller's MPS device in one copy.
+    factor = torch.from_dlpack(factor_mx).to(device=matrix.device, dtype=matrix.dtype)
     if upper:
         factor = factor.transpose(-1, -2)
     return factor, info
@@ -112,7 +141,7 @@ def cholesky(matrix: torch.Tensor, *, upper: bool = False) -> torch.Tensor:
             "MLX cholesky needs a square FP32 MPS matrix with a dimension that "
             f"is between {MIN_DIM} and {MAX_DIM} and a multiple of {DIM_STEP}"
         )
-    factor, info = _factorize(matrix, upper=upper)
+    factor, info = _factorize(matrix, upper=upper, need_info=False)
     if info:
         raise torch.linalg.LinAlgError(
             "torch.linalg.cholesky: The factorization could not be completed because "

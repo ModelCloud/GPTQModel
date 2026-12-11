@@ -1,170 +1,265 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Batched FP32 matrix inverse on Metal by pivoted Gauss-Jordan elimination.
+"""Batched FP32 matrix inverse on Metal by pivoted-LU factorization.
 
-``inv(A)`` augments ``A`` with the identity, then eliminates with partial
-(row) pivoting.  One threadgroup owns one matrix, so a whole batch of
-independent inverses runs as one launch.  At step ``k`` the pivot column is
-staged in threadgroup memory, the pivot row is normalised, and every other
-row is updated by the rank-one product ``col_k @ row_k``; each thread applies
-that update to a 4x4 tile of the augmented matrix with ``float4`` accesses,
-which keeps the inner loop coalesced and free of long dependency chains.
-Only the pivot row is skipped in the update, so the Gauss-Jordan invariant
-holds exactly and no second pass is needed.
+``inv(A)`` factors ``A`` with right-looking LU and partial pivoting (the
+algorithm LAPACK's ``getrf`` implements), then solves ``A X = I`` with one
+forward and one back substitution per identity column.  The whole 64x64 factor
+lives in threadgroup memory, so the caller's tensor is never written and the
+factorization, interchanges and substitutions all run on chip.
 
-The algorithm is the classic partial-pivoting elimination described in
+One threadgroup owns one matrix, so a whole batch of independent inverses runs
+as one launch.  Warp 0 owns the pivot search and the row interchange (a
+shuffle reduction followed by a 32-lane swap), which leaves two threadgroup
+barriers per pivot step and no scan/swap race.  Eight threads then share each
+trailing row, so the rank-one update runs across the whole threadgroup.  The
+substitutions are eight-lane cooperative: lane ``q`` owns the rows with
+``row % 8 == q``, keeps only 8 values in registers, and combines the partial
+dot products with three warp shuffles.
 
-* N. Galoppo, N. K. Govindaraju, M. Henson, D. Manocha, "LU-GPU: Efficient
-  Algorithms for Solving Dense Linear Systems on Graphics Hardware",
-  Proc. SC'05, https://doi.org/10.1109/SC.2005.42
+The kernel is clean-room, written from the algorithm description:
 
-with the augmented right-hand side and the tile-per-thread layout used by
-MAGMA (T. Tomov, J. Dongarra, M. Baboulin, "Towards dense linear algebra for
-hybrid GPU accelerated manycore systems", Parallel Computing 36(5-6), 2010,
-https://doi.org/10.1016/j.parco.2009.12.005, https://icl.utk.edu/magma/).
-The Metal kernel is clean-room, written from that math; no third-party source
-was copied.
+* LAPACK ``dgetrf`` (partial-pivoted LU):
+  https://github.com/Reference-LAPACK/lapack/blob/master/SRC/dgetrf.f
+* NVIDIA ``cuSOLVER`` ``getrf`` samples (pivoted LU on a GPU):
+  https://github.com/NVIDIA/CUDALibrarySamples/tree/master/cuSOLVER/getrf
 
 Envelope: square FP32 matrices with side exactly 64 (the one size where the
 kernel was measured to beat ``torch.linalg.inv`` on MPS), optionally batched
 over any leading dimensions.  The cost is one JIT launch per call, and MLX's
-launch overhead is ~0.19 ms, so below 64 rows the dispatch dominates while
-above it a single threadgroup cannot fill the GPU; outside this envelope the
-caller falls back to ``torch.linalg.inv``.
+launch overhead dominates at this size, so outside the envelope the caller
+falls back to ``torch.linalg.inv``.
 """
 
 from __future__ import annotations
 
 import torch
 
-from ._bridge import kernel, metal_enabled, mx, to_mx, to_torch
+from ._bridge import kernel, metal_enabled, mx, to_mx
 
 
 #: Side length of the single validated shape (see the module docstring).
 INV_DIM = 64
 
-#: Threadgroup width.  ``NT / 16`` row groups of four rows each cover the
-#: 64-row tile in one pass, and 16 column groups cover 64 columns per tile.
+#: Threadgroup width.  The eight-lane substitution phase needs ``N * 8`` lanes,
+#: and the trailing update uses eight threads per row.
 NT = 512
 
-#: Rows and columns each threadgroup pass covers.
-ROWS = (NT // 16) * 4
-COLS = 64
 
-
-_INV_SOURCE = r"""
-    uint tid = thread_position_in_threadgroup.x;
-    uint tx = tid & 15u, ty = tid >> 4;
+_LU_BODY = r"""
     uint batch = threadgroup_position_in_grid.z;
-    const device float* Ab = A + ulong(batch) * N * N;
-    device float* Wb = Out + ulong(batch) * N * W;
-    threadgroup float rowk[MAXW];
-    threadgroup float colk[MAXN];
-    threadgroup uint pivot;
-    threadgroup float pinv;
-    threadgroup float wmax[32];
-    threadgroup uint warg[32];
+    uint tid = thread_position_in_threadgroup.x;
+    uint lane = tid & 31u;
+    uint warp = tid >> 5u;
+    const device float* a = A + ulong(batch) * N * N;
+    device float* out = Out + ulong(batch) * N * N;
 
-    // Augment in place: [A | I].
-    for (uint e = tid; e < N * W; e += NT) {
-        uint r = e / W, c = e % W;
-        Wb[e] = (c < N) ? Ab[r * N + c] : ((int(c) - int(N) == int(r)) ? 1.0f : 0.0f);
+    // Padded row stride of 68 floats: 16-byte aligned for vectorised accesses
+    // and still spread across banks for the column walks.
+    threadgroup float lu[N][N + 4];
+    threadgroup uint swap[N];
+    threadgroup uint firstzero;
+
+    if (NEED_INFO && tid == 0u) firstzero = 0u;
+    for (uint i = tid; i < N * N; i += THREADS) {
+        lu[i / N][i % N] = a[i];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
+    // Right-looking LU with partial pivoting.  Warp 0 owns the pivot search
+    // and the row interchange; eight threads then share each trailing row so
+    // the rank-one update runs across the whole threadgroup.  Two threadgroup
+    // barriers per pivot step are enough, and none of them is redundant.
     for (uint k = 0; k < N; ++k) {
-        // --- partial pivoting: argmax |W[i][k]| over i >= k ---
-        float v = 0.0f;
-        uint ix = N;
-        for (uint i = tid; i < N; i += NT) {
-            if (i >= k) {
-                float a = fabs(Wb[i * W + k]);
-                if (a > v) { v = a; ix = i; }
-            }
-        }
-        float gm = simd_max(v);
-        uint ga = simd_min((v == gm) ? ix : N);
-        uint lane = tid & 31u, warp = tid >> 5;
-        if (lane == 0u) { wmax[warp] = gm; warg[warp] = ga; }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
         if (warp == 0u) {
-            float vv = (lane < NWARPS) ? wmax[lane] : 0.0f;
-            uint ii = (lane < NWARPS) ? warg[lane] : N;
-            float vm = simd_max(vv);
-            uint im = simd_min((vv == vm) ? ii : N);
-            if (lane == 0u) pivot = im;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        // --- swap pivot row in, publish the reciprocal ---
-        // A zero column leaves the reduction's sentinel in ``pivot``; clamping
-        // to ``k`` keeps the access in bounds and lets the division surface
-        // the singularity as inf/nan instead of a status code.
-        uint p = (pivot < N) ? pivot : k;
-        if (p != k) {
-            for (uint c = tid; c < W; c += NT) {
-                float t = Wb[k * W + c];
-                Wb[k * W + c] = Wb[p * W + c];
-                Wb[p * W + c] = t;
+            // Partial pivot search.  Every lane ends the shuffle reduction
+            // with the same row, so the interchange needs no broadcast.  Ties
+            // keep the smaller row index (LAPACK's first-maximum rule).
+            float best = 0.0f;
+            uint best_row = k;
+            for (uint r = k + lane; r < N; r += 32u) {
+                float v = fabs(lu[r][k]);
+                if (v > best) {
+                    best = v;
+                    best_row = r;
+                }
+            }
+            for (uint off = 16u; off > 0u; off >>= 1u) {
+                float ov = simd_shuffle_xor(best, off);
+                uint orow = simd_shuffle_xor(best_row, off);
+                if (ov > best || (ov == best && orow < best_row)) {
+                    best = ov;
+                    best_row = orow;
+                }
+            }
+            if (lane == 0u) {
+                swap[k] = best_row;
+                if (NEED_INFO && lu[best_row][k] == 0.0f && firstzero == 0u) {
+                    firstzero = k + 1u;
+                }
+            }
+            if (best_row != k) {
+                for (uint c = lane; c < N; c += 32u) {
+                    float t = lu[k][c];
+                    lu[k][c] = lu[best_row][c];
+                    lu[best_row][c] = t;
+                }
             }
         }
-        if (tid == k) pinv = 1.0f / Wb[k * W + k];
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        // --- stage the pivot column, normalise and stage the pivot row ---
-        for (uint i = tid; i < N; i += NT) {
-            colk[i] = (i == k) ? 1.0f : Wb[i * W + k];
-        }
-        for (uint c = tid; c < W; c += NT) {
-            float s = Wb[k * W + c] * pinv;
-            Wb[k * W + c] = s;
-            rowk[c] = s;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        // --- rank-one update of every row except the pivot row ---
-        for (uint rb = 0; rb < N; rb += ROWS) {
-            uint r = rb + ty * 4u;
-            if (r < N) {
-                for (uint cb = 0; cb < W; cb += COLS) {
-                    uint c = cb + tx * 4u;
-                    float4 rv = *(threadgroup float4*)&rowk[c];
-                    float b0 = colk[r + 0u], b1 = colk[r + 1u];
-                    float b2 = colk[r + 2u], b3 = colk[r + 3u];
-                    if (r + 0u != k) {
-                        device float4* q = (device float4*)&Wb[(r + 0u) * W + c];
-                        float4 a = *q;
-                        *q = float4{a.x - b0 * rv.x, a.y - b0 * rv.y,
-                                    a.z - b0 * rv.z, a.w - b0 * rv.w};
-                    }
-                    if (r + 1u != k) {
-                        device float4* q = (device float4*)&Wb[(r + 1u) * W + c];
-                        float4 a = *q;
-                        *q = float4{a.x - b1 * rv.x, a.y - b1 * rv.y,
-                                    a.z - b1 * rv.z, a.w - b1 * rv.w};
-                    }
-                    if (r + 2u != k) {
-                        device float4* q = (device float4*)&Wb[(r + 2u) * W + c];
-                        float4 a = *q;
-                        *q = float4{a.x - b2 * rv.x, a.y - b2 * rv.y,
-                                    a.z - b2 * rv.z, a.w - b2 * rv.w};
-                    }
-                    if (r + 3u != k) {
-                        device float4* q = (device float4*)&Wb[(r + 3u) * W + c];
-                        float4 a = *q;
-                        *q = float4{a.x - b3 * rv.x, a.y - b3 * rv.y,
-                                    a.z - b3 * rv.z, a.w - b3 * rv.w};
-                    }
+        // Multipliers below the pivot and the rank-one update of the trailing
+        // block.  Eight threads per row, each covering 8 columns; the
+        // multiplier is read before anything writes column k, and only the
+        // first thread of the row stores it afterwards.
+        float pinv = 1.0f / lu[k][k];
+        {
+            uint i = k + 1u + (tid >> 3u);
+            uint cq = tid & 7u;
+            if (i < N) {
+                float lik = lu[i][k] * pinv;
+                uint j0 = k + 1u + cq * 8u;
+                uint j1 = min(j0 + 8u, uint(N));
+                for (uint j = j0; j < j1; ++j) {
+                    lu[i][j] -= lik * lu[k][j];
+                }
+                if (cq == 0u) {
+                    lu[i][k] = lik;
                 }
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
+
+    // Solve A X = I.  Eight lanes share one identity column: lane q owns the
+    // rows with ``row % 8 == q``, so each lane keeps only 8 of the 64
+    // substitution values in registers and the eight partial dot products are
+    // combined with three shuffles.  The sequential dependency stays inside an
+    // eight-lane group, which is warp-synchronous, so no barrier is needed.
+    {
+        uint j = tid >> 3u;
+        uint q = tid & 7u;
+        uint base = lane & ~7u;
+        float yq[N / 8u];
+        uint pos = j;
+        for (uint k = 0; k < N; ++k) {
+            uint t = swap[k];
+            if (pos == k) {
+                pos = t;
+            } else if (pos == t) {
+                pos = k;
+            }
+        }
+        // Forward substitution, unit diagonal on L.
+#pragma clang loop unroll(full)
+        for (uint i = 0; i < N; ++i) {
+            // Exactly one lane contributes the identity term, otherwise the
+            // eight-lane reduction would count it eight times.
+            float s = ((i == pos) && (q == 0u)) ? 1.0f : 0.0f;
+#pragma clang loop unroll(full)
+            for (uint r = 0; r < N / 8u; ++r) {
+                uint k = 8u * r + q;
+                if (k < i) {
+                    s -= lu[i][k] * yq[r];
+                }
+            }
+            s += simd_shuffle_xor(s, 1u);
+            s += simd_shuffle_xor(s, 2u);
+            s += simd_shuffle_xor(s, 4u);
+            if ((i & 7u) == q) {
+                yq[i >> 3u] = s;
+            }
+        }
+        // Backward substitution on U.  The forward result stays in registers
+        // (no intermediate write to ``Out``); the starting value belongs to
+        // another lane, so it is fetched with a shuffle before the partials.
+#pragma clang loop unroll(full)
+        for (uint rr = 0; rr < N; ++rr) {
+            uint i = N - 1u - rr;
+            float start = simd_shuffle(yq[i >> 3u], base | (i & 7u));
+            float s = (q == 0u) ? start : 0.0f;
+#pragma clang loop unroll(full)
+            for (uint r = 0; r < N / 8u; ++r) {
+                uint k = 8u * r + q;
+                if (k > i) {
+                    s -= lu[i][k] * yq[r];
+                }
+            }
+            s += simd_shuffle_xor(s, 1u);
+            s += simd_shuffle_xor(s, 2u);
+            s += simd_shuffle_xor(s, 4u);
+            s /= lu[i][i];
+            if ((i & 7u) == q) {
+                yq[i >> 3u] = s;
+            }
+        }
+#pragma clang loop unroll(full)
+        for (uint r = 0; r < N / 8u; ++r) {
+            out[(8u * r + q) * N + j] = yq[r];
+        }
+    }
 """
 
 
-def _inv_kernel():
-    return kernel("inv_gauss_jordan_v1", ["A"], ["Out"], _INV_SOURCE)
+#: ``info`` is the 1-based first exactly zero pivot, read off the diagonal of
+#: U (pivoting makes it the largest magnitude of its column).
+_INFO_CODE = r"""
+    if (tid == 0u) {
+        Info[batch] = int(firstzero);
+    }
+"""
+
+
+def _source(need_info: bool) -> str:
+    """The shared LU source, with the optional ``info`` epilogue."""
+
+    return _LU_BODY + (_INFO_CODE if need_info else "")
+
+
+def _kernel(need_info: bool):
+    if need_info:
+        return kernel("inv_ex_lu_v11", ["A"], ["Out", "Info"], _source(True))
+    return kernel("inv_lu_v11", ["A"], ["Out"], _source(False))
+
+
+def _launch(A: torch.Tensor, *, need_info: bool):
+    """Run the shared core, returning the MLX outputs."""
+
+    n = INV_DIM
+    # A 2-D matrix is the common case: one threadgroup, no batch arithmetic.
+    batch = 1 if A.dim() == 2 else A.numel() // (n * n)
+    # ``to_mx`` already detaches and makes the operand contiguous, so do not
+    # repeat that work here.  ``NEED_INFO`` is folded at compile time: the
+    # default ``inv`` path carries no zero-pivot tracking at all.
+    operand = to_mx(A)
+    template = [("N", n), ("THREADS", NT), ("NEED_INFO", 1 if need_info else 0)]
+    if need_info:
+        out, info = _kernel(True)(
+            inputs=[operand],
+            template=template,
+            grid=(NT, 1, batch),
+            threadgroup=(NT, 1, 1),
+            output_shapes=[(batch, n, n), (batch,)],
+            output_dtypes=[mx.float32, mx.int32],
+        )
+        # ``mx.eval`` blocks until the arrays are materialised; the extra
+        # ``mx.synchronize`` the bridge uses is redundant here.
+        mx.eval(out, info)
+        return out, info
+    out = _kernel(False)(
+        inputs=[operand],
+        template=template,
+        grid=(NT, 1, batch),
+        threadgroup=(NT, 1, 1),
+        output_shapes=[(batch, n, n)],
+        output_dtypes=[mx.float32],
+    )[0]
+    mx.eval(out)
+    return out
+
+
+def _to_torch(array, like: torch.Tensor) -> torch.Tensor:
+    return torch.from_dlpack(array).to(device=like.device, dtype=like.dtype)
 
 
 def inv_supported(A) -> bool:
@@ -188,7 +283,7 @@ def inv_supported(A) -> bool:
 
 
 def inv(A: torch.Tensor) -> torch.Tensor:
-    """Return ``A``-inverse with the Metal pivoted Gauss-Jordan kernel.
+    """Return ``A``-inverse with the Metal pivoted-LU kernel.
 
     ``A`` must be a square FP32 tensor with side 64; leading batch dimensions
     are supported.  The input is never mutated and the result lives on the
@@ -200,29 +295,8 @@ def inv(A: torch.Tensor) -> torch.Tensor:
             "Metal inv supports square FP32 tensors with side 64 only; "
             "fall back to torch.linalg.inv outside that envelope"
         )
-
-    n = INV_DIM
-    batch = A.numel() // (n * n)
-    source = to_mx(A)
-    inverse = _inv_kernel()(
-        inputs=[source],
-        template=[
-            ("N", n),
-            ("W", 2 * n),
-            ("MAXN", n),
-            ("MAXW", 2 * n),
-            ("NT", NT),
-            ("ROWS", ROWS),
-            ("COLS", COLS),
-            ("NWARPS", NT // 32),
-        ],
-        grid=(NT, 1, batch),
-        threadgroup=(NT, 1, 1),
-        output_shapes=[(batch, n, 2 * n)],
-        output_dtypes=[mx.float32],
-    )[0]
-    # The inverse is the right half of the augmented result.
-    return to_torch(inverse[..., n:], like=A).reshape(A.shape)
+    out = _launch(A, need_info=False)
+    return _to_torch(out, like=A).reshape(A.shape)
 
 
 def inv_ex(A: torch.Tensor):

@@ -126,3 +126,25 @@ def test_pinv_beats_torch_on_documented_shape(shape):
         f"Metal pinv {shape} was {speedup:.2f}x torch "
         f"({metal_ms:.3f} ms vs {torch_ms:.3f} ms)"
     )
+
+
+@requires_metal
+def test_pinv_meets_25pct_target_on_128x64():
+    """The fused kernel must be at least 25% faster than the 1.332 ms baseline."""
+
+    torch.manual_seed(2026)
+    matrix = torch.randn(128, 64, device="mps")
+
+    metal_ms = _best_ms(lambda: pinv(matrix), warmup=8, repeats=25)
+    torch_ms = _best_ms(lambda: torch.linalg.pinv(matrix), warmup=8, repeats=25)
+
+    # 25% faster than the pre-optimization 1.332 ms baseline.
+    target_ms = 1.332 * 0.75
+    assert metal_ms <= target_ms, (
+        f"Metal pinv 128x64 was {metal_ms:.3f} ms, target <= {target_ms:.3f} ms "
+        f"(torch {torch_ms:.3f} ms)"
+    )
+    assert torch_ms / metal_ms >= 1.5, (
+        f"Metal pinv 128x64 was {torch_ms / metal_ms:.2f}x torch "
+        f"({metal_ms:.3f} ms vs {torch_ms:.3f} ms)"
+    )

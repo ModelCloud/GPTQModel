@@ -11,7 +11,7 @@ from gptqmodel_torch.linalg.solve_triangular import (
     solve_triangular,
     solve_triangular_supported,
 )
-from tests.metal_linalg_helpers import rel, requires_metal
+from tests.metal_linalg_helpers import SPEED_TOLERANCE, rel, requires_metal
 
 
 def factor(n, *, upper=False, unit=False, batch=(), seed=0):
@@ -174,7 +174,8 @@ def test_outside_envelope_raises():
 
 @requires_metal
 def test_beats_native_torch_on_documented_shape():
-    # Documented measured shape: n=256, k=1024, batch=8.
+    # Documented measured shape: n=256, k=1024, batch=8.  The perf branch
+    # targets at least 6.36x over native torch here (<= 0.358 ms vs 2.275 ms).
     n, k, batch = 256, 1024, 8
     a = factor(n, batch=(batch,), seed=1)
     b = torch.randn(batch, n, k, device="mps")
@@ -184,4 +185,9 @@ def test_beats_native_torch_on_documented_shape():
     metal = _best_ms(lambda: solve_triangular(a, b, upper=False))
     assert metal <= native, (
         f"Metal solve {metal:.3f} ms is slower than torch {native:.3f} ms"
+    )
+    speedup = native / metal
+    assert speedup >= 6.36 * SPEED_TOLERANCE, (
+        f"Metal solve {metal:.3f} ms is only {speedup:.2f}x faster than torch "
+        f"{native:.3f} ms; the target is 6.36x (<= 0.358 ms)"
     )

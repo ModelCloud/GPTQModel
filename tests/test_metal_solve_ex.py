@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from gptqmodel_torch.linalg.solve_ex import solve_ex, solve_ex_supported
-from tests.metal_linalg_helpers import rel, requires_metal
+from tests.metal_linalg_helpers import SPEED_TOLERANCE, rel, requires_metal
 
 
 N = 64
@@ -126,19 +126,25 @@ def test_outside_envelope_raises():
         solve_ex(torch.randn(128, 128, device="mps"), torch.randn(128, 4, device="mps"))
 
 
-def _best_of(fn, reps: int) -> float:
-    best = float("inf")
+def _best_of_pair(fn_a, fn_b, reps: int) -> tuple[float, float]:
+    """Interleave two timed arms so GPU state cannot bias one of them."""
+
+    best_a = best_b = float("inf")
     for _ in range(reps):
         start = time.perf_counter()
-        fn()
+        fn_a()
         torch.mps.synchronize()
-        best = min(best, time.perf_counter() - start)
-    return best
+        best_a = min(best_a, time.perf_counter() - start)
+        start = time.perf_counter()
+        fn_b()
+        torch.mps.synchronize()
+        best_b = min(best_b, time.perf_counter() - start)
+    return best_a, best_b
 
 
 @requires_metal
 def test_metal_solve_ex_beats_torch():
-    """Documented winning shape: one 64x64 system with eight right-hand sides."""
+    """The documented 64x64, k=8 shape must clear the 1.51x target."""
 
     batch, columns = 1, 8
     a, b = _system(batch, columns, seed=23)
@@ -155,10 +161,13 @@ def test_metal_solve_ex_beats_torch():
         solve_ex(a, b)
     torch.mps.synchronize()
 
-    torch_best = _best_of(lambda: torch.linalg.solve_ex(a, b), 40)
-    metal_best = _best_of(lambda: solve_ex(a, b), 40)
+    torch_best, metal_best = _best_of_pair(
+        lambda: torch.linalg.solve_ex(a, b),
+        lambda: solve_ex(a, b),
+        50,
+    )
     speedup = torch_best / metal_best
-    assert speedup >= 1.0, (
+    assert speedup >= 1.51 * SPEED_TOLERANCE, (
         f"Metal solve_ex {metal_best * 1e3:.3f} ms vs torch "
-        f"{torch_best * 1e3:.3f} ms ({speedup:.2f}x)"
+        f"{torch_best * 1e3:.3f} ms ({speedup:.2f}x); target is 1.51x"
     )

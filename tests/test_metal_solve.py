@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Parity and performance-gate tests for the JIT Metal ``solve`` kernel.
 
-The kernel is correct but slower than ``torch.linalg.solve`` on MPS, so
-``solve_supported`` opts out for every shape.  The parity tests therefore call
-the private ``_solve_metal`` entry point directly; the gate test pins the
-opt-out and records the measured ratio.
+``solve_supported`` is enabled only for the fused 64x64, ``k <= 8``,
+``batch <= 16`` envelope where the kernel beats ``torch.linalg.solve``.  The
+parity tests for larger shapes call the private ``_solve_metal`` entry point
+directly, and the gate test pins the larger-shape opt-out.
 """
 
 import time
@@ -87,7 +87,7 @@ def test_solve_preserves_mps_device_and_dtype():
     assert (actual - expected).norm() / expected.norm() < 1e-5
 
 
-def test_solve_supported_is_opted_out():
+def test_solve_supported_narrow_envelope():
     a = _well_conditioned(64)
     b = torch.randn(64, 1)
     assert solve_supported(a, b) is False
@@ -96,8 +96,27 @@ def test_solve_supported_is_opted_out():
 
 
 @requires_metal
-def test_solve_speedup_gate_records_opt_out():
-    """The measured Metal path is slower, so the predicate must stay False."""
+def test_solve_enabled_for_fused_64x64_envelope():
+    a = _well_conditioned(64).to("mps")
+    b = torch.randn(64, 8, device="mps")
+    assert solve_supported(a, b) is True
+    assert solve_supported(a, b, left=False) is False
+    actual = solve(a, b)
+    expected = torch.linalg.solve(a, b)
+    torch.mps.synchronize()
+    assert actual.shape == expected.shape
+    assert actual.dtype is torch.float32
+    assert torch.linalg.norm(actual - expected) / torch.linalg.norm(expected) < 1e-5
+
+    # Outside the fused envelope the predicate stays off.
+    assert solve_supported(a, torch.randn(64, 9, device="mps")) is False
+    assert solve_supported(_well_conditioned(64, batch=17).to("mps"), torch.randn(17, 64, 1, device="mps")) is False
+    assert solve_supported(_well_conditioned(128).to("mps"), torch.randn(128, 8, device="mps")) is False
+
+
+@requires_metal
+def test_solve_large_shape_gate_stays_on_torch():
+    """The general blocked path is slower, so the predicate stays False."""
 
     n, k, batch = 128, 8, 4
     a = _well_conditioning_metal(n, batch)

@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import math
 import sys
+import threading
 from typing import Optional
 
 import torch
@@ -50,6 +51,19 @@ from ._bridge import kernel, metal_enabled, mx, to_mx
 #: Threads per reduction threadgroup.  A power of two keeps the tree reduction
 #: a plain halving loop.
 THREADS = 256
+
+#: Threads per threadgroup for the last-axis (row) reduction.  Wider groups
+#: give each row more in-flight ``float4`` loads, which is what the 8192-wide
+#: benchmark row is limited by; the generic tree reduction still uses
+#: :data:`THREADS` because the strided kernel is laid out for eight warps.
+ROW_THREADS = 512
+
+#: Threads per threadgroup for the vectorised FP32 p-norm row kernel.  Eight
+#: warps leave room for four adjacent ``float4`` loads per thread per step
+#: (64 contiguous bytes each) while keeping the block small enough that every
+#: threadgroup issues its loads early; measured fastest of the row layouts on
+#: the 8192-wide benchmark row.
+ROW_VEC_THREADS = 256
 
 #: Elements reduced per threadgroup by the full-tensor (two-stage) path.
 CHUNK = 1 << 16
@@ -106,7 +120,9 @@ _ACCUMULATE = r"""
             } else if (MODE == 4) {
                 acc += (v != 0.0f) ? 1.0f : 0.0f;
             } else {
-                acc += metal::pow(a, p);
+                /* ``ord=3`` is the hot path; repeated multiply beats the
+                   generic pow and the branch is warp-uniform. */
+                acc += (p == 3.0f) ? a * a * a : metal::pow(a, p);
             }
 """
 
@@ -156,6 +172,56 @@ _ROW_SOURCE = (
 """
     + _FINISH % {"store": "Out[row] = T(value);"}
 )
+
+#: FP32 ``ord=p`` row reduction with 128-bit loads and a two-level
+#: (simdgroup then threadgroup) reduction.  Only instantiated for contiguous
+#: last-axis reductions whose length is a multiple of four, which lets each
+#: thread read ``float4`` values.  Four *adjacent* vectors are loaded per
+#: thread per step: that is 64 contiguous bytes and four independent loads in
+#: flight, so a warp covers a 2 KiB run and the memory pipeline stays full
+#: with fewer threadgroups.  ``CUBIC`` selects the multiply form of ``|x|**3``
+#: at compile time; every other exponent uses ``metal::pow``.
+_ROW_VEC_SOURCE = r"""
+    const uint tid = thread_position_in_threadgroup.x;
+    const uint row = threadgroup_position_in_grid.x;
+    const uint lane = tid & 31u;
+    const uint warp = tid >> 5u;
+    const uint n4 = uint(K) / 4u;
+    const uint base = row * n4;
+    const device float4* X4 = reinterpret_cast<const device float4*>(X);
+    const float p = P[0];
+    float acc = 0.0f;
+    for (uint k = tid * 4u; k < n4; k += uint(THREADS) * 4u) {
+        #pragma unroll
+        for (uint u = 0u; u < 4u; ++u) {
+            const uint idx = k + u;
+            if (idx < n4) {
+                const float4 v = X4[base + idx];
+                const float4 a = metal::fabs(v);
+                if (CUBIC == 1) {
+                    acc += a.x * a.x * a.x + a.y * a.y * a.y
+                         + a.z * a.z * a.z + a.w * a.w * a.w;
+                } else {
+                    acc += metal::pow(a.x, p) + metal::pow(a.y, p)
+                         + metal::pow(a.z, p) + metal::pow(a.w, p);
+                }
+            }
+        }
+    }
+    acc = simd_sum(acc);
+    threadgroup float warps[THREADS / 32];
+    if (lane == 0u) {
+        warps[warp] = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0u) {
+        float value = 0.0f;
+        for (uint w = 0u; w < uint(THREADS) / 32u; ++w) {
+            value += warps[w];
+        }
+        Out[row] = T(metal::pow(value, 1.0f / p));
+    }
+"""
 
 #: One threadgroup per block of 32 outputs when the reduced axis is not the
 #: last one.  Lane ``l`` owns output ``l`` of the block, so a load covers 32
@@ -289,6 +355,50 @@ _FULL_STAGE2_SOURCE = r"""
 
 def _row_kernel():
     return kernel("vector_norm_row_v2", ["X", "P"], ["Out"], _ROW_SOURCE)
+
+
+_ROW_VEC_LOCK = threading.Lock()
+_ROW_VEC_KERNEL = None
+#: ``p`` is a kernel argument, not a template value, so one tiny immutable
+#: array per distinct exponent can be shared by every call.
+_EXPONENT_CACHE: dict[float, object] = {}
+
+
+def _exponent(p: float):
+    cached = _EXPONENT_CACHE.get(p)
+    if cached is None:
+        cached = mx.array([p], dtype=mx.float32)
+        _EXPONENT_CACHE[p] = cached
+    return cached
+
+
+def _row_vec_kernel():
+    """Return the cached FP32 vectorised row kernel.
+
+    Built directly instead of through :func:`_bridge.kernel` so it can request
+    Metal's ``fast`` math mode (the reduction itself is exact enough: FP32
+    accumulation plus a single multiply or ``pow`` per element).  The source is
+    fixed, so one compiled kernel per process is enough; the lock mirrors the
+    bridge's compile serialisation.
+    """
+
+    global _ROW_VEC_KERNEL
+    if _ROW_VEC_KERNEL is not None:
+        return _ROW_VEC_KERNEL
+    with _ROW_VEC_LOCK:
+        if _ROW_VEC_KERNEL is None:
+            import hashlib
+
+            digest = hashlib.sha256(_ROW_VEC_SOURCE.encode("utf-8")).hexdigest()[:16]
+            _ROW_VEC_KERNEL = mx.fast.metal_kernel(
+                name=f"gptqmodel_torch_linalg_vector_norm_row_vec_{digest}",
+                input_names=["X", "P"],
+                output_names=["Out"],
+                source=_ROW_VEC_SOURCE,
+                compile_options={"math_mode": "fast"},
+                ensure_row_contiguous=False,
+            )
+    return _ROW_VEC_KERNEL
 
 
 def _strided_kernel():
@@ -446,7 +556,7 @@ def _vector_norm_metal(
     mx_dtype = _TORCH_TO_MX[out_dtype]
 
     source = to_mx(x)
-    exponent = mx.array([p], dtype=mx.float32)
+    exponent = _exponent(p)
     template = [
         ("MODE", int(mode)),
         ("THREADS", int(THREADS)),
@@ -472,14 +582,38 @@ def _vector_norm_metal(
             output_dtypes=[mx_dtype],
         )[0]
     elif inner == 1:
-        output = _row_kernel()(
-            inputs=[source, exponent],
-            template=template + [("K", int(length))],
-            grid=(outer * THREADS, 1, 1),
-            threadgroup=(THREADS, 1, 1),
-            output_shapes=[(outer,)],
-            output_dtypes=[mx_dtype],
-        )[0]
+        if (
+            mode == _MODE_P
+            and x.dtype is torch.float32
+            and length % 4 == 0
+        ):
+            output = _row_vec_kernel()(
+                inputs=[source, exponent],
+                template=[
+                    ("THREADS", int(ROW_VEC_THREADS)),
+                    ("T", mx_dtype),
+                    ("K", int(length)),
+                    ("CUBIC", 1 if p == 3.0 else 0),
+                ],
+                grid=(outer * ROW_VEC_THREADS, 1, 1),
+                threadgroup=(ROW_VEC_THREADS, 1, 1),
+                output_shapes=[(outer,)],
+                output_dtypes=[mx_dtype],
+            )[0]
+        else:
+            output = _row_kernel()(
+                inputs=[source, exponent],
+                template=[
+                    ("MODE", int(mode)),
+                    ("THREADS", int(ROW_THREADS)),
+                    ("T", mx_dtype),
+                    ("K", int(length)),
+                ],
+                grid=(outer * ROW_THREADS, 1, 1),
+                threadgroup=(ROW_THREADS, 1, 1),
+                output_shapes=[(outer,)],
+                output_dtypes=[mx_dtype],
+            )[0]
     else:
         blocks = (inner + 31) // 32
         output = _strided_kernel()(
@@ -493,7 +627,9 @@ def _vector_norm_metal(
         )[0]
 
     mx.eval(output)
-    result = torch.from_dlpack(output).to(device=x.device, dtype=out_dtype)
+    result = torch.from_dlpack(output)
+    if result.device != x.device or result.dtype != out_dtype:
+        result = result.to(device=x.device, dtype=out_dtype)
     if axis is None:
         return result.reshape((1,) * x.dim()) if keepdim else result.reshape(())
     if keepdim:
@@ -540,6 +676,8 @@ __all__ = [
     "MIN_ROWS",
     "MIN_STRIDED_GROUPS",
     "MIN_STRIDED_INNER",
+    "ROW_THREADS",
+    "ROW_VEC_THREADS",
     "SUPPORTED_MIN_NUMEL",
     "THREADS",
     "vector_norm",

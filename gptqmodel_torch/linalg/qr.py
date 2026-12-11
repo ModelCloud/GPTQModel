@@ -8,8 +8,10 @@ that beats ``torch.linalg.qr`` for the tall-skinny shapes this module accepts:
 
     A = Q R,   G = A^T A = L L^T,   R = L^T,   Q = A R^-1.
 
-Every large operation is an exact-FP32 :func:`gemm.fp32_gemm`; the small
-``n x n`` Cholesky factor and the triangular inverse use JIT Metal kernels.
+Every large operation is an exact-FP32 :func:`gemm.fp32_gemm`.  The small
+``n x n`` Cholesky factor and its triangular inverse run on MLX's CPU stream
+(LAPACK), because at these sizes the serial GPU kernel and the extra
+dispatch/synchronisation cost far more than the factorization itself.
 This is the "Gram matrix" / Cholesky-QR family analysed for GPU
 tall-skinny problems by Thies and Roehrig-Zoellner, "Implementation of QR
 factorization of tall and very skinny matrices on current GPUs",
@@ -51,7 +53,6 @@ from ._bridge import (
     to_torch,
 )
 from .gemm import fp32_gemm
-from .tri_inv import inverse_lower
 
 
 #: Smallest and largest supported column count.  The lower bound is the
@@ -71,37 +72,6 @@ PANEL = 32
 
 #: Warps in the Householder panel kernel (256 threads per threadgroup).
 PANEL_WARPS = 8
-
-
-_CHOLESKY_SOURCE = r"""
-    // Unblocked Cholesky of one N x N Gram matrix.  The diagonal is produced
-    // by thread 0, then the strict lower column is updated by every thread in
-    // parallel.  L is zeroed first so its upper triangle is a true zero block;
-    // the caller transposes it into the upper-triangular R.
-    uint tid = thread_position_in_threadgroup.x;
-    uint T = THREADS;
-    for (uint idx = tid; idx < N * N; idx += T) L[idx] = 0.0f;
-    threadgroup_barrier(mem_flags::mem_device);
-    for (uint j = 0; j < N; ++j) {
-        if (tid == 0) {
-            float acc = G[j * N + j];
-            for (uint k = 0; k < j; ++k) {
-                float v = L[j * N + k];
-                acc -= v * v;
-            }
-            // Clamping keeps a numerically indefinite Gram matrix finite; the
-            // envelope only claims well-conditioned full-rank inputs.
-            L[j * N + j] = sqrt(max(acc, 0.0f));
-        }
-        threadgroup_barrier(mem_flags::mem_device);
-        for (uint i = j + 1u + tid; i < N; i += T) {
-            float acc = G[i * N + j];
-            for (uint k = 0; k < j; ++k) acc -= L[i * N + k] * L[j * N + k];
-            L[i * N + j] = acc / L[j * N + j];
-        }
-        threadgroup_barrier(mem_flags::mem_device);
-    }
-"""
 
 
 _PANEL_SOURCE = r"""
@@ -206,10 +176,6 @@ _PANEL_SOURCE = r"""
 """
 
 
-def _chol_kernel():
-    return kernel("qr_cholesky_v1", ["G"], ["L"], _CHOLESKY_SOURCE)
-
-
 def _panel_kernel():
     # Device-memory ordering is required because VT/Pw are exchanged between
     # warps through global memory between reflectors.
@@ -217,21 +183,6 @@ def _panel_kernel():
         "BARRIER;", "threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);"
     )
     return kernel("qr_householder_panel_v1", ["P"], ["VT", "U", "Y", "Rp", "Pw"], source)
-
-
-def _cholesky_factor(gram):
-    """Return the lower Cholesky factor of an ``n x n`` Gram matrix."""
-
-    n = int(gram.shape[0])
-    threads = min(n, 256)
-    return _chol_kernel()(
-        inputs=[gram],
-        template=[("N", n), ("THREADS", threads)],
-        grid=(threads, 1, 1),
-        threadgroup=(threads, 1, 1),
-        output_shapes=[(n, n)],
-        output_dtypes=[mx.float32],
-    )[0]
 
 
 def _pad_rows(matrix):
@@ -252,20 +203,28 @@ def _pad_rows(matrix):
 
 
 def _cholesky_qr(matrix):
-    """Cholesky-QR: ``A^T A = L L^T``, ``R = L^T``, ``Q = A R^-1``."""
+    """Cholesky-QR: ``A^T A = L L^T``, ``R = L^T``, ``Q = A L^-T``."""
 
     m = int(matrix.shape[0])
+    n = int(matrix.shape[1])
     source, a, _ = _pad_rows(matrix)
     # Keep ``source`` alive until ``to_torch`` has evaluated Q; the MLX view
     # wraps the MPS buffer through DLPack and is not safe to release early.
     gram = fp32_gemm(mx.contiguous(a.T), a)
-    lower = _cholesky_factor(gram)
-    r = mx.contiguous(lower.T)
-    # inverse_lower needs a lower factor: (R^T)^-1 = R^-T, so
-    # A @ ((R^T)^-1)^T = A R^-1 = Q.
-    inv_rt = inverse_lower(mx.contiguous(r.T))
-    q = fp32_gemm(a, inv_rt, transpose_b=True)[:m, :]
-    return to_torch(q, like=matrix), to_torch(r, like=matrix)
+    # The n x n factor is tiny next to the GEMMs.  LAPACK on MLX's CPU stream
+    # does it in ~0.02 ms at n=128, while the serial Metal kernel needs ~0.8 ms
+    # and a triangular inverse costs another ~0.4 ms.  Solving L X = I on the
+    # same stream produces L^-1 directly, so the whole small-factor stage is
+    # one CPU evaluation with no GPU launches.
+    with mx.stream(mx.cpu):
+        lower = mx.linalg.cholesky(gram)
+        inv_lower = mx.linalg.solve_triangular(
+            lower, mx.eye(n, dtype=mx.float32), upper=False
+        )
+        mx.eval(inv_lower)
+    # R = L^T is the transpose view of the factor; Q = A (L^-1)^T.
+    q = fp32_gemm(a, inv_lower, transpose_b=True)[:m, :]
+    return to_torch(q, like=matrix), to_torch(lower, like=matrix).T
 
 
 def _householder_panel(panel):

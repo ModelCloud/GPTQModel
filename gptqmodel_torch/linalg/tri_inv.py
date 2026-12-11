@@ -18,7 +18,6 @@ from __future__ import annotations
 from ._bridge import mx
 from .gemm import (
     BLOCK,
-    INVERSE_BLOCK,
     _assemble_batched,
     _assemble_blocks,
     _batched_gemm,
@@ -31,8 +30,17 @@ from .gemm import (
 #: Smallest factor where retiring the recursion's sub-levels early pays.
 ROOT_EVAL_MIN_DIM = 4096
 
-#: Widest level merged into batched launches.
-BATCH_SWITCH = 512
+#: Width of the diagonal blocks inverted by the base case.  The block-inverse
+#: kernel needs a ``B x (B+1)`` threadgroup buffer, so 32 keeps two warps'
+#: worth of work per launch while leaving the 64-wide shared-memory budget for
+#: the GEMMs.  At 2048 rows this measured faster than the 64-wide base because
+#: the extra level is batched and the narrower inverse kernel is cheaper.
+BASE_BLOCK = 32
+
+#: Widest level merged into batched launches.  Merging through 1024 rows keeps
+#: the whole tree to a handful of batched levels; batching the 2048-row root
+#: instead costs a full-size ``contiguous`` copy on the way out.
+BATCH_SWITCH = 1024
 
 
 def inverse_lower(lower, *, reverse: bool = False, transposed: bool = False):
@@ -64,7 +72,7 @@ def inverse_lower(lower, *, reverse: bool = False, transposed: bool = False):
     n = lower.shape[0]
     if n % BLOCK:
         raise ValueError(f"matrix size must be a multiple of {BLOCK}, got {n}")
-    base = INVERSE_BLOCK if n % INVERSE_BLOCK == 0 else BLOCK
+    base = BASE_BLOCK if n % BASE_BLOCK == 0 else BLOCK
     diag = inverse_diagonal_blocks(lower, width=base, transposed=transposed)
 
     if n == base:

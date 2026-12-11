@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from gptqmodel_torch.linalg.svd import svd, svd_supported
-from tests.metal_linalg_helpers import rel, requires_metal
+from tests.metal_linalg_helpers import SPEED_TOLERANCE, rel, requires_metal
 
 
 def _mps(matrix: torch.Tensor) -> torch.Tensor:
@@ -108,3 +108,20 @@ def test_svd_is_faster_than_torch_on_small_square():
     native = _best_of(lambda: torch.linalg.svd(matrix, full_matrices=False))
 
     assert native / ours >= 1.0, f"Metal SVD {ours * 1e3:.3f} ms vs torch {native * 1e3:.3f} ms"
+
+
+@requires_metal
+def test_svd_meets_speedup_target_on_small_square():
+    """The optimized 64x64 kernel must beat the pre-optimization 1.25x path."""
+
+    torch.manual_seed(4321)
+    matrix = _mps(torch.randn(64, 64))
+
+    ours = _best_of(lambda: svd(matrix, full_matrices=False), warmup=8, iters=25)
+    native = _best_of(lambda: torch.linalg.svd(matrix, full_matrices=False), warmup=8, iters=25)
+
+    speedup = native / ours
+    assert speedup >= 1.56 * SPEED_TOLERANCE, (
+        f"Metal SVD {ours * 1e3:.3f} ms vs torch {native * 1e3:.3f} ms "
+        f"({speedup:.2f}x, target >= 1.56x)"
+    )
