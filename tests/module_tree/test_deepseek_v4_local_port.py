@@ -27,11 +27,11 @@ COMMON_KEYS = {
     "ffn_hc.fn", "ffn_hc.base", "ffn_hc.scale",
     "input_layernorm.weight", "post_attention_layernorm.weight",
     "self_attn.sinks", "self_attn.q_a_norm.weight", "self_attn.kv_norm.weight",
-    "mlp.gate.weight",
+    "mlp.router.weight",
     *(f"self_attn.{name}.weight" for name in ("q_a_proj", "q_b_proj", "kv_proj", "o_a_proj", "o_b_proj")),
-    *(f"mlp.shared_experts.{name}_proj.weight" for name in ("gate", "up", "down")),
+    *(f"mlp.shared_experts.{name}.weight" for name in ("gate", "up", "down")),
 }
-COMPRESSOR_KEYS = {"position_bias", "kv_proj.weight", "gate_proj.weight", "kv_norm.weight"}
+COMPRESSOR_KEYS = {"position_bias", "kv_proj.weight", "gate.weight", "kv_norm.weight"}
 INDEXER_KEYS = {*COMPRESSOR_KEYS, "q_b_proj.weight", "scorer.weights_proj.weight"}
 
 
@@ -63,7 +63,7 @@ def test_full_native_meta_inventory_matches_pinned_flash_checkpoint():
 def test_exact_native_and_defused_checkpoint_owners(device, attention, mlp):
     with torch.device(device):
         model = DeepSeekV4QModel.loader.from_config(tiny_config(attention, mlp))
-    expected = COMMON_KEYS | {"mlp.gate." + ("tid2eid" if mlp == "hash_moe" else "e_score_correction_bias")}
+    expected = COMMON_KEYS | {"mlp.router." + ("tid2eid" if mlp == "hash_moe" else "e_score_correction_bias")}
     if attention != "sliding_attention":
         expected |= {"self_attn.compressor." + name for name in COMPRESSOR_KEYS}
     if attention == "compressed_sparse_attention":
@@ -71,18 +71,18 @@ def test_exact_native_and_defused_checkpoint_owners(device, attention, mlp):
     fused = {"mlp.experts.gate_up_proj", "mlp.experts.down"}
     assert set(model.model.layers[0].state_dict()) == expected | fused
     assert set(model.state_dict()) - {"model.layers.0." + name for name in expected | fused} == {
-        "model.embed_tokens.weight", "model.norm.weight", "model.hc_head.hc_fn",
+        "model.token_embedding.weight", "model.norm.weight", "model.hc_head.hc_fn",
         "model.hc_head.hc_base", "model.hc_head.hc_scale", "lm_head.weight",
     }
     assert _convert_model_with_defuser(DeepSeekV4QModel, model, cleanup_original=True)
-    experts = {f"mlp.experts.{expert}.{proj}_proj.weight" for expert in range(3) for proj in ("gate", "up", "down")}
+    experts = {f"mlp.experts.{expert}.{proj}.weight" for expert in range(3) for proj in ("gate", "up", "down")}
     assert set(model.model.layers[0].state_dict()) == expected | experts
     wrapper = DeepSeekV4QModel(model=model, quantized=False, quantize_config=None)
     plan = wrapper.module_plan()
     simple = {name for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(dynamic=None)) for name in block}
     quantized = {
         "self_attn.q_a_proj", "self_attn.q_b_proj", "self_attn.kv_proj", "self_attn.o_b_proj",
-        *(f"mlp.shared_experts.{proj}_proj" for proj in ("gate", "up", "down")),
+        *(f"mlp.shared_experts.{proj}" for proj in ("gate", "up", "down")),
         *(key.removesuffix(".weight") for key in experts),
     }
     assert simple == quantized
@@ -100,7 +100,7 @@ def test_exact_native_and_defused_checkpoint_owners(device, attention, mlp):
     looper.gptq_model = wrapper
     for expert in range(3):
         for proj in ("gate", "up", "down"):
-            name = f"mlp.experts.{expert}.{proj}_proj"
+            name = f"mlp.experts.{expert}.{proj}"
             assert plan.is_expert(name)
             assert looper._extract_moe_group_key(name) == f"mlp.experts.{expert}"
     assert wrapper.moe_lifecycle_hooks.module_plan is plan

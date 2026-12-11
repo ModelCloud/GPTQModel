@@ -51,7 +51,7 @@ def native_model(attention="sliding_attention", mlp="moe", **overrides):
     model = DeepseekV4ForCausalLM(tiny_config(attention, mlp, **overrides)).eval()
     with torch.no_grad():
         for layer in model.model.layers:
-            gate = layer.mlp.gate
+            gate = layer.mlp.router
             if hasattr(gate, "tid2eid"):
                 gate.tid2eid.copy_(torch.arange(64).reshape(32, 2) % 3)
             else:
@@ -90,7 +90,7 @@ def test_public_fp16_awq_with_fp32_compressor(tmp_path, offload):
     layer = wrapper.model.model.layers[0]
     assert layer.self_attn.compressor.kv_proj.weight.dtype == torch.float32
     assert layer.self_attn.compressor.indexer.scorer.weights_proj.weight.dtype == torch.float32
-    assert layer.mlp.experts[0].gate_proj.qweight.numel() > 0
+    assert layer.mlp.experts[0].gate.qweight.numel() > 0
 
     input_ids = torch.tensor([ids])
     with torch.inference_mode():
@@ -107,7 +107,7 @@ def test_public_fp16_awq_with_fp32_compressor(tmp_path, offload):
             reloaded_layer.get_submodule(name).weight, layer.get_submodule(name).weight, rtol=0, atol=0,
         )
     torch.testing.assert_close(
-        reloaded_layer.mlp.experts[0].gate_proj.qweight, layer.mlp.experts[0].gate_proj.qweight, rtol=0, atol=0,
+        reloaded_layer.mlp.experts[0].gate.qweight, layer.mlp.experts[0].gate.qweight, rtol=0, atol=0,
     )
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(input_ids, use_cache=False).logits, expected, rtol=0, atol=0)
@@ -283,10 +283,10 @@ def test_native_and_defused_moe_match_source_routing_and_clamping(mlp):
     hidden = torch.randn(2, 5, 16) * 2
     ids = torch.tensor([[2, 4, 5, 7, 8], [6, 9, 10, 11, 12]])
     with torch.no_grad():
-        block.gate.weight.normal_(std=0.3)
+        block.router.weight.normal_(std=0.3)
         block.experts.gate_up_proj.normal_(std=3)
-        block.shared_experts.gate_proj.weight.normal_(std=3)
-        block.shared_experts.up_proj.weight.normal_(std=3)
+        block.shared_experts.gate.weight.normal_(std=3)
+        block.shared_experts.up.weight.normal_(std=3)
     source = source_checkpoint(model)
     flat = hidden.flatten(0, 1)
     scores = F.softplus(F.linear(flat, source["layers.0.ffn.gate.weight"])).sqrt()
