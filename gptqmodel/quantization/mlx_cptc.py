@@ -32,6 +32,30 @@ _GEMV_LANES = 4
 _DECODE_THREADS = 256
 
 
+def _scale_kernel_input(scales):
+    """Bind a CPTC scale anchor to the Metal kernel input.
+
+    In-stream log8 payloads store a scalar anchor.  MLX lowers a rank-zero
+    argument to a Metal scalar, but the kernels index the anchor as
+    ``scales[0]``, so bind it as a one-element vector instead.
+    """
+    if scales is None:
+        return None, False
+    instream = scales.ndim == 0
+    return (scales.reshape(1) if instream else scales), instream
+
+
+def _prefill_matmul_mode(scales):
+    """Select the compensated prefill matmul for compact codebooks.
+
+    Compact codebooks (absolute BF16 tables and scalar in-stream anchors)
+    need FP32-accurate operands.  A BF16 table already holds exact values,
+    so only the activation needs a residual split.
+    """
+    compact = scales is None or scales.ndim == 0
+    return compact, scales is None
+
+
 _DECODE_HELPERS = r"""
 inline float cptc_e2m5(uint code) {
     uint exponent = (code >> 5) & 3u;
@@ -235,9 +259,10 @@ def cptc_gemv_mlx(x, packed, table, coeffs, scales, *, bits, trellis_depth,
     out_features, nblocks = packed.shape[:2]
     block_bytes = packed.shape[2]
     shift = 16 - min(table_q, trellis_depth)
+    scale_input, instream_scales = _scale_kernel_input(scales)
     return _gemv_kernel()(
         inputs=[
-            packed, table, coeffs, scales if scales is not None else table,
+            packed, table, coeffs, scale_input if scale_input is not None else table,
             bias if bias is not None else table,
             x,
         ],
@@ -249,7 +274,7 @@ def cptc_gemv_mlx(x, packed, table, coeffs, scales, *, bits, trellis_depth,
             ("STATE_MASK", (1 << int(trellis_depth)) - 1),
             ("TABLE_SIZE", 1 << int(table_q)),
             ("ABSOLUTE_TABLE", scales is None),
-            ("INSTREAM_SCALES", scales is not None and scales.ndim == 0),
+            ("INSTREAM_SCALES", instream_scales),
             ("HAS_BIAS", bias is not None),
         ],
         grid=(
@@ -271,8 +296,9 @@ def cptc_decode_mlx(packed, table, coeffs, scales, *, bits, trellis_depth,
 
     out_features, nblocks, block_bytes = packed.shape
     shift = 16 - min(table_q, trellis_depth)
+    scale_input, instream_scales = _scale_kernel_input(scales)
     return _decode_kernel()(
-        inputs=[packed, table, coeffs, scales if scales is not None else table],
+        inputs=[packed, table, coeffs, scale_input if scale_input is not None else table],
         template=[
             ("K", int(in_features)), ("NB", int(nblocks)),
             ("BLOCK", int(block_size)), ("BLOCK_BYTES", int(block_bytes)),
@@ -280,7 +306,7 @@ def cptc_decode_mlx(packed, table, coeffs, scales, *, bits, trellis_depth,
             ("STATE_MASK", (1 << int(trellis_depth)) - 1),
             ("TABLE_SIZE", 1 << int(table_q)),
             ("ABSOLUTE_TABLE", scales is None),
-            ("INSTREAM_SCALES", scales is not None and scales.ndim == 0),
+            ("INSTREAM_SCALES", instream_scales),
             ("TOTAL", int(out_features * nblocks)),
         ],
         grid=(out_features * nblocks, 1, 1),
@@ -355,6 +381,8 @@ __all__ = [
     "GEMV_MAX_TOKENS_WIDE",
     "GEMV_MIN_OUT_RATIO",
     "gemv_applies",
+    "_prefill_matmul_mode",
+    "_scale_kernel_input",
     "cptc_decode_mlx",
     "cptc_decode_yaqa_mlx",
     "cptc_gemv_mlx",

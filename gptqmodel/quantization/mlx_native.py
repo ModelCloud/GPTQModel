@@ -103,13 +103,17 @@ def _hessian_partial_mlx(activations):
     return high.T @ high + cross + cross.T + low.T @ low
 
 
-def _accurate_matmul_mlx(left, right):
+def _accurate_matmul_mlx(left, right, *, right_is_bf16=False):
     """Multiply float32 arrays on the GPU with BF16 residual correction."""
     import mlx.core as mx
 
     left_high = left.astype(mx.bfloat16).astype(mx.float32)
-    right_high = right.astype(mx.bfloat16).astype(mx.float32)
     left_low = left - left_high
+    if right_is_bf16:
+        # The right operand already holds exact BF16 values, so it needs no
+        # residual term; only the activation is split.
+        return left_high @ right + left_low @ right
+    right_high = right.astype(mx.bfloat16).astype(mx.float32)
     right_low = right - right_high
     return (
         left_high @ right_high

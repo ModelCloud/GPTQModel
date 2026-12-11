@@ -4,16 +4,20 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import mlx.core as mx
 from mlx import nn
 
 from ...quantization.mlx_cptc import (
+    _prefill_matmul_mode,
     cptc_decode_mlx,
     cptc_decode_yaqa_mlx,
     cptc_gemv_mlx,
     gemv_applies,
     hadamard_mlx,
 )
+from ...quantization.mlx_native import _accurate_matmul_mlx
 
 
 # Each tile costs one forced evaluation, so wide layers want wide tiles: a
@@ -116,7 +120,17 @@ class MlxCPTCLinear(nn.Module):
         )
 
     def _prefill(self, x):
-        if self.in_features * self.out_features <= _FULL_DECODE_VALUES:
+        compact, right_is_bf16 = _prefill_matmul_mode(self.scales)
+        # Compact codebooks need FP32-accurate operands.  Bound the decoded
+        # weights and residual operands to one row tile for large layers.
+        if compact:
+            matmul = partial(_accurate_matmul_mlx, right_is_bf16=right_is_bf16)
+        else:
+            matmul = mx.matmul
+        if (
+            self.in_features * self.out_features <= _FULL_DECODE_VALUES
+            and (not compact or self.out_features <= _PREFILL_ROWS)
+        ):
             weight = cptc_decode_mlx(
                 self.packed,
                 self.table,
@@ -128,7 +142,7 @@ class MlxCPTCLinear(nn.Module):
                 block_size=self.block_size,
                 in_features=self.in_features,
             )
-            return mx.matmul(x, weight.transpose())
+            return matmul(x, weight.transpose())
         output = mx.zeros((x.shape[0], self.out_features), dtype=mx.float32)
         for start in range(0, self.out_features, _PREFILL_ROWS):
             end = min(start + _PREFILL_ROWS, self.out_features)
@@ -143,7 +157,7 @@ class MlxCPTCLinear(nn.Module):
                 block_size=self.block_size,
                 in_features=self.in_features,
             )
-            output[:, start:end] = mx.matmul(x, weight.transpose())
+            output[:, start:end] = matmul(x, weight.transpose())
             mx.eval(output)
         return output
 
