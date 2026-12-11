@@ -44,9 +44,9 @@ def test_minicpm5_midtrain_checkpoint_shapes(tmp_path):
         model = definition.loader.from_config(definition.loader.load_config(tmp_path))
         _convert_model_with_defuser(definition, model, cleanup_original=False)
     physical = {
-        name.replace(".self_attn.q_gate_proj.", ".self_attn.q_proj."): list(weight.shape)
+        name.replace(".self_attn.q_gate_proj.", ".self_attn.q."): list(weight.shape)
         for name, weight in model.state_dict().items()
     }
     digest = hashlib.sha256(json.dumps(physical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert len(physical) == 13269
-    assert digest == "3f5313c42037e86d36cd8e29dd96ca0771402fd9a72d0a85944f47ffde9efcec"
+    assert digest == "7ff30fbfad9c7450cd905da68ec457b3bd6852633111ecdc7eacc6422300837e"

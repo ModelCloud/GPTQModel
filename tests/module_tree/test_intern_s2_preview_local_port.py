@@ -29,7 +29,7 @@ from tests.test_intern_s2_preview_local_port import tiny_config
 
 
 FIXTURES = Path(__file__).parents[1] / "fixtures/ports/intern_s2_preview"
-RELEASED_NON_MTP_KEYS_SHA256 = "9a3ddb41f442b04e68c0aaa764975bf8e4dab758c1a6890a749f816c5a50e1f3"
+RELEASED_NON_MTP_KEYS_SHA256 = "9d5063c0460f5074ebdda9053cc8ca5c2cf885951b8adee9b68b9586405896b6"
 LAYOUTS = [
     ["linear_attention", "full_attention"], ["full_attention", "linear_attention"],
     ["linear_attention"] * 2, ["full_attention"] * 2,
@@ -83,16 +83,16 @@ def test_live_decoder_owners_defuser_and_plan_consumers(layout, bias):
     assert wrapper.extract_layers_node() == ["model.language_model.layers"]
     declared = {name for block in wrapper.simple_layer_modules(model.config, None) for name in block}
     experts = {f"mlp.{branch}.{projection}" for branch in ["shared_expert", "experts.0", "experts.1", "experts.2"]
-               for projection in ["gate_proj", "up_proj", "down_proj"]}
+               for projection in ["gate", "up", "down"]}
     common = {name + ".weight" for name in experts} | {
-        "input_layernorm.weight", "post_attention_layernorm.weight", "mlp.gate.weight", "mlp.shared_expert_gate.weight"}
+        "input_layernorm.weight", "post_attention_layernorm.weight", "mlp.router.weight", "mlp.shared_expert_gate.weight"}
     for kind, layer in zip(layout, model.model.language_model.layers):
         if kind == "linear_attention":
             linears = {"linear_attn." + name for name in ("in_proj_qkv", "in_proj_z", "out_proj")}
             extra = {"linear_attn." + name for name in ("norm.weight", "conv1d.weight", "dt_bias", "A_log",
                                                        "in_proj_a.weight", "in_proj_b.weight")}
         else:
-            linears = {"self_attn." + name + "_proj" for name in ("q", "k", "v", "o")}
+            linears = {"self_attn." + name for name in ("q", "k", "v", "out")}
             extra = {"self_attn.q_norm.weight", "self_attn.k_norm.weight"}
             if bias:
                 extra |= {name + ".bias" for name in linears}
@@ -108,11 +108,11 @@ def test_live_decoder_owners_defuser_and_plan_consumers(layout, bias):
             else:
                 assert set(spec.flags) & {"!", "?"}
     assert plan.find("linear_attn").flags == ("!",)
-    for path, role in [("self_attn.q_proj", "q"), ("self_attn.o_proj", "o"),
-                       ("mlp.experts.1.gate_proj", "gate"), ("mlp.shared_expert.down_proj", "down")]:
+    for path, role in [("self_attn.q", "q"), ("self_attn.out", "o"),
+                       ("mlp.experts.1.gate", "gate"), ("mlp.shared_expert.down", "down")]:
         assert role in plan.find(path).roles
     assert plan.find("mlp").is_moe
-    for path in ("linear_attn.undeclared", "self_attn.q_proj_extra", "mlp.experts.1.undeclared"):
+    for path in ("linear_attn.undeclared", "self_attn.q_extra", "mlp.experts.1.undeclared"):
         assert plan.find(path) is None
     assert wrapper.moe_lifecycle_hooks is not None
 
@@ -203,7 +203,7 @@ def test_deltanet_input_group_searches_on_in_proj_qkv_capture(excluded):
 
 
 EXPERT_GATE_UP = [f"mlp.{branch}.{projection}" for branch in ("shared_expert", "experts.0", "experts.1", "experts.2")
-                  for projection in ("gate_proj", "up_proj")]
+                  for projection in ("gate", "up")]
 
 
 @pytest.mark.parametrize("layout", LAYOUTS)
@@ -229,9 +229,9 @@ def test_awq_folds_preserve_hybrid_model_output(layout):
             )
             assert not any(source.startswith("linear_attn.") for source in groups)
         else:
-            assert groups["input_layernorm"] == (["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], [])
+            assert groups["input_layernorm"] == (["self_attn.q", "self_attn.k", "self_attn.v"], [])
         # Router and shared-expert gate read the same norm output as every expert.
-        assert groups["post_attention_layernorm"] == (EXPERT_GATE_UP, ["mlp.gate", "mlp.shared_expert_gate"])
+        assert groups["post_attention_layernorm"] == (EXPERT_GATE_UP, ["mlp.router", "mlp.shared_expert_gate"])
         for branch in ("shared_expert", "experts.0", "experts.1", "experts.2"):
-            assert groups[f"mlp.{branch}.up_proj"] == ([f"mlp.{branch}.down_proj"], [])
+            assert groups[f"mlp.{branch}.up"] == ([f"mlp.{branch}.down"], [])
         assert len(groups) == len(checked) == 6

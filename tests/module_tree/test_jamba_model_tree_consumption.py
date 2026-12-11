@@ -30,8 +30,8 @@ from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
 QC = SimpleNamespace(dynamic=None)
-PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
-ROLES = {"gate_proj": "gate", "up_proj": "up", "down_proj": "down"}
+PROJECTIONS = ("gate", "up", "down")
+ROLES = {"gate": "gate", "up": "up", "down": "down"}
 
 
 def _mixed_jamba_config():
@@ -147,15 +147,15 @@ def test_jamba_tree_declares_both_feed_forward_shapes(jamba_case):
         assert expert is not None and expert.quantize
         assert expert.roles == (ROLES[projection],)
 
-    assert plan.is_expert("feed_forward.experts.1.gate_proj")
-    assert plan.expert_root("feed_forward.experts.1.down_proj") == "feed_forward.experts.1"
+    assert plan.is_expert("feed_forward.experts.1.gate")
+    assert plan.expert_root("feed_forward.experts.1.down") == "feed_forward.experts.1"
     assert plan.same_moe_family(
-        "feed_forward.experts.1.gate_proj",
-        "feed_forward.experts.1.down_proj",
+        "feed_forward.experts.1.gate",
+        "feed_forward.experts.1.down",
     )
     assert not plan.same_moe_family(
-        "feed_forward.experts.0.gate_proj",
-        "feed_forward.experts.1.down_proj",
+        "feed_forward.experts.0.gate",
+        "feed_forward.experts.1.down",
     )
 
 
@@ -195,7 +195,7 @@ def test_jamba_expert_owners_are_checkpoint_weights(jamba_case):
 
     # The dense layer keeps the projections directly on `feed_forward`.
     assert _expert_owners(dense_layer) == []
-    assert "feed_forward.gate_proj.weight" in dense_layer.state_dict()
+    assert "feed_forward.gate.weight" in dense_layer.state_dict()
 
     # The router is checkpoint-owned but intentionally kept in the source dtype.
     assert "feed_forward.router.weight" in moe_layer.state_dict()
@@ -244,10 +244,10 @@ def test_jamba_is_moe_module_uses_exact_tree_paths(jamba_case):
     dense_prefix = jamba_case.layer_names[0]
 
     assert definition.is_moe_module(f"{moe_prefix}.feed_forward")
-    assert definition.is_moe_module(f"{moe_prefix}.feed_forward.experts.0.gate_proj")
-    assert definition.is_moe_module("layers.1.feed_forward.experts.0.gate_proj")
-    assert not definition.is_moe_module(f"{moe_prefix}.self_attn.q_proj")
-    assert not definition.is_moe_module(f"{dense_prefix}.feed_forward.gate_proj.undeclared")
+    assert definition.is_moe_module(f"{moe_prefix}.feed_forward.experts.0.gate")
+    assert definition.is_moe_module("layers.1.feed_forward.experts.0.gate")
+    assert not definition.is_moe_module(f"{moe_prefix}.self_attn.q")
+    assert not definition.is_moe_module(f"{dense_prefix}.feed_forward.gate.undeclared")
 
 
 def test_jamba_moe_hooks_follow_the_declared_containers(jamba_case):
@@ -269,6 +269,6 @@ def test_jamba_moe_hooks_follow_the_declared_containers(jamba_case):
 def test_jamba_looper_groups_expert_paths_by_declared_family(jamba_case):
     looper = _looper(jamba_case.plan)
 
-    assert looper._extract_moe_group_key("feed_forward.experts.0.gate_proj") == "feed_forward.experts.0"
-    assert looper._extract_moe_group_key("feed_forward.experts.1.down_proj") == "feed_forward.experts.1"
-    assert looper._extract_moe_group_key("feed_forward.gate_proj") is None
+    assert looper._extract_moe_group_key("feed_forward.experts.0.gate") == "feed_forward.experts.0"
+    assert looper._extract_moe_group_key("feed_forward.experts.1.down") == "feed_forward.experts.1"
+    assert looper._extract_moe_group_key("feed_forward.gate") is None

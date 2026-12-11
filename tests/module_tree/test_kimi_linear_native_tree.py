@@ -11,12 +11,13 @@ from gptqmodel.models import auto
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.kimi_k3 import KimiLinearQModel
 from gptqmodel.models.definitions.kimi_linear import KimiLinearNativeQModel
+from gptqmodel.models.ports.native.kimi_linear.configuration_kimi_linear import KimiLinearConfig
+from gptqmodel.models.ports.native.kimi_linear.modeling_kimi_linear import KimiLinearForCausalLM
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 
 def _tiny_native_kimi_linear():
-    transformers = pytest.importorskip("transformers")
-    config = transformers.KimiLinearConfig(
+    config = KimiLinearConfig(
         vocab_size=64,
         hidden_size=32,
         intermediate_size=48,
@@ -42,7 +43,7 @@ def _tiny_native_kimi_linear():
         bos_token_id=1,
         eos_token_id=2,
     )
-    return transformers.KimiLinearForCausalLM(config).eval()
+    return KimiLinearForCausalLM(config).eval()
 
 
 def test_kimi_linear_registry_still_names_the_k3_definition():
@@ -109,10 +110,10 @@ def test_native_kimi_linear_tree_resolves_every_declared_spec():
     assert not missing, f"unresolved Kimi-Linear specs: {sorted(set(missing))[:10]}"
 
     # Routed and shared experts must both be quantizable after the generic pass.
-    assert "mlp.experts.0.gate_proj" in resolved
-    assert "mlp.experts.0.up_proj" in resolved
-    assert "mlp.experts.0.down_proj" in resolved
-    assert "mlp.shared_experts.down_proj" in resolved
+    assert "mlp.experts.0.gate" in resolved
+    assert "mlp.experts.0.up" in resolved
+    assert "mlp.experts.0.down" in resolved
+    assert "mlp.shared_experts.down" in resolved
 
 
 def test_native_kimi_linear_definition_builds_the_vendored_model(tmp_path):

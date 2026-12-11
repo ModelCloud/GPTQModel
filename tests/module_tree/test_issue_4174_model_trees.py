@@ -91,13 +91,13 @@ def test_voxtral_tree_uses_the_5_22_language_model_root():
     _assert_plan_resolves(
         plan,
         (
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
         ),
         quantize=True,
     )
@@ -121,30 +121,30 @@ def test_nemotron_h_moe_declares_routed_shared_and_router_leaves():
     _assert_plan_resolves(
         plan,
         (
-            "mixer.experts.0.up_proj",
-            "mixer.experts.0.down_proj",
-            "mixer.shared_experts.up_proj",
-            "mixer.shared_experts.down_proj",
+            "mixer.experts.0.up",
+            "mixer.experts.0.down",
+            "mixer.shared_experts.up",
+            "mixer.shared_experts.down",
         ),
         quantize=True,
     )
-    _assert_plan_resolves(plan, ("mixer.conv1d", "mixer.gate"), quantize=False)
+    _assert_plan_resolves(plan, ("mixer.conv1d", "mixer.router"), quantize=False)
 
     specs = {
         name.split(":", 1)[0]
         for block in definition.simple_layer_modules(model_config=config, quantize_config=QC)
         for name in block
     }
-    assert "mixer.experts.0.up_proj" in specs
-    assert "mixer.shared_experts.up_proj" in specs
+    assert "mixer.experts.0.up" in specs
+    assert "mixer.shared_experts.up" in specs
 
 
 def test_bailing_moe_keeps_the_remote_attention_layout():
     """`bailing_moe` is remote-code only and still uses attention.qkv/dense."""
 
     plan = ModulePlan.from_tree(BailingMoeQModel.module_tree)
-    _assert_plan_resolves(plan, ("attention.query_key_value", "attention.dense"), quantize=True)
-    _assert_plan_resolves(plan, ("self_attn.q_proj", "self_attn.conv1d"), quantize=None)
+    _assert_plan_resolves(plan, ("attention.qkv", "attention.out"), quantize=True)
+    _assert_plan_resolves(plan, ("self_attn.q", "self_attn.conv1d"), quantize=None)
 
     # The same definition also serves native `bailing_hybrid`, which keeps
     # `self_attn`. Both branches must be emitted with strict resolution off.
@@ -156,9 +156,9 @@ def test_bailing_moe_keeps_the_remote_attention_layout():
         )
         for name in block
     }
-    assert "attention.query_key_value" in specs
-    assert "attention.dense" in specs
-    assert "self_attn.q_proj" in specs
+    assert "attention.qkv" in specs
+    assert "attention.out" in specs
+    assert "self_attn.q" in specs
 
     declared = {
         name.split(":", 1)[0]
@@ -191,10 +191,10 @@ def test_llama4_dense_layers_are_declared_next_to_moe():
     _assert_plan_resolves(
         plan,
         (
-            "feed_forward.gate_proj",
-            "feed_forward.up_proj",
-            "feed_forward.down_proj",
-            "feed_forward.experts.0.gate_proj",
+            "feed_forward.gate",
+            "feed_forward.up",
+            "feed_forward.down",
+            "feed_forward.experts.0.gate",
         ),
         quantize=True,
     )
@@ -224,18 +224,18 @@ def test_llama4_scout_declares_no_dense_feed_forward_branch():
     ]
 
     # The class tree still declares the dense branch for Maverick.
-    assert ModulePlan.from_tree(Llama4TextQModel.module_tree).find("feed_forward.gate_proj") is not None
+    assert ModulePlan.from_tree(Llama4TextQModel.module_tree).find("feed_forward.gate") is not None
 
     # A Scout checkpoint resolves an effective tree without it, so a strict
     # `create_named_modules` never asks for `feed_forward.gate_proj`.
     tree = definition._resolve_effective_module_tree(model, QC)
     plan = ModulePlan.from_tree(tree)
-    assert plan.find("feed_forward.gate_proj") is None
+    assert plan.find("feed_forward.gate") is None
     _assert_plan_resolves(
         plan,
         (
-            "feed_forward.experts.0.gate_proj",
-            "feed_forward.shared_expert.gate_proj",
+            "feed_forward.experts.0.gate",
+            "feed_forward.shared_expert.gate",
         ),
         quantize=True,
     )
@@ -243,8 +243,8 @@ def test_llama4_scout_declares_no_dense_feed_forward_branch():
     with definition._module_tree_context(tree):
         modules = definition.simple_layer_modules(config, QC)
     names = {name.split(":", 1)[0] for block in modules for name in block}
-    assert "feed_forward.experts.0.gate_proj" in names
-    assert "feed_forward.gate_proj" not in names
+    assert "feed_forward.experts.0.gate" in names
+    assert "feed_forward.gate" not in names
 
 
 def _gemma4_moe_config():
@@ -272,20 +272,20 @@ def test_gemma4_moe_splits_and_declares_3d_expert_parameters():
     assert experts.down_proj.dim() == 3
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
-    assert isinstance(layers[0].experts[0].gate_proj, nn.Linear)
+    assert isinstance(layers[0].experts[0].gate, nn.Linear)
 
     plan = ModulePlan.from_tree(definition.module_tree)
     _assert_plan_resolves(
         plan,
         (
-            "experts.0.gate_proj",
-            "experts.0.up_proj",
-            "experts.0.down_proj",
+            "experts.0.gate",
+            "experts.0.up",
+            "experts.0.down",
             "router.proj",
         ),
         quantize=None,
     )
-    assert plan.find("experts.0.gate_proj").quantize
+    assert plan.find("experts.0.gate").quantize
     assert not plan.find("router.proj").quantize
 
 
@@ -308,10 +308,10 @@ def test_phi3_longrope_uses_the_same_gate_up_split_as_native():
     assert layers
     _assert_plan_resolves(
         plan,
-        ("mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"),
+        ("mlp.gate", "mlp.up", "mlp.down"),
         quantize=True,
     )
-    assert plan.find("mlp.gate_up_proj") is None
+    assert plan.find("mlp.gate_up") is None
 
 
 def test_phi3_vendored_fused_mlp_is_split_with_the_native_forward():
@@ -332,17 +332,17 @@ def test_phi3_vendored_fused_mlp_is_split_with_the_native_forward():
     plan = ModulePlan.from_tree(Phi3QModel.module_tree)
     # The vendored layout exposes only `gate_up_proj`; the declared gate/up
     # specs miss and strict resolution would raise during quantization.
-    assert plan.find("mlp.gate_up_proj") is None
+    assert plan.find("mlp.gate_up") is None
 
     _convert_model_with_defuser(Phi3QModel, model, cleanup_original=False)
     mlp = model.model.layers[0].mlp
     assert not hasattr(mlp, "gate_up_proj")
-    assert mlp.gate_proj.weight.shape == mlp.up_proj.weight.shape == (32, 16)
+    assert mlp.gate.weight.shape == mlp.up.weight.shape == (32, 16)
     with torch.no_grad():
         assert torch.equal(model(ids).logits, reference)
     _assert_plan_resolves(
         plan,
-        ("mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"),
+        ("mlp.gate", "mlp.up", "mlp.down"),
         quantize=True,
     )
 
@@ -352,7 +352,7 @@ def test_phi3_vendored_fused_mlp_is_split_with_the_native_forward():
     [
         ("phimoe", "model.norm"),
         ("falcon_h1", "model.final_layernorm"),
-        ("nemotron_h", "model.norm_f"),
+        ("nemotron_h", "model.final_layernorm"),
         ("hrm_text", "model.H_module.final_norm"),
         ("zamba", "model.final_layernorm"),
         ("zamba2", "model.final_layernorm"),
@@ -378,8 +378,8 @@ def test_zamba_family_declares_conv_and_shared_subtree():
         definition = MODEL_MAP[model_type]
         plan = ModulePlan.from_tree(definition.module_tree)
         _assert_plan_resolves(plan, ("mamba.conv1d", "mamba_decoder.mamba.conv1d"), quantize=False)
-        assert _covered(plan, f"{shared}.self_attn.q_proj")
-        assert _covered(plan, f"{shared}.feed_forward.down_proj")
+        assert _covered(plan, f"{shared}.self_attn.q")
+        assert _covered(plan, f"{shared}.feed_forward.down")
         assert not plan.find("mamba.conv1d").quantize
         assert not plan.find(shared).quantize
 
@@ -397,7 +397,7 @@ class _GrinMoeBlock(nn.Module):
 
 def test_grin_moe_declares_the_block_sparse_gate():
     plan = ModulePlan.from_tree(GrinMoeQModel.module_tree)
-    spec = plan.find("block_sparse_moe.gate")
+    spec = plan.find("block_sparse_moe.router")
     assert spec is not None
     assert not spec.quantize
     assert isinstance(_GrinMoeBlock().gate, nn.Linear)
@@ -418,8 +418,8 @@ def test_kimi_linear_native_has_no_phantom_rotary_path():
         plan,
         (
             "self_attn.conv1d",
-            "mlp.experts.0.gate_proj",
-            "mlp.experts.0.down_proj",
+            "mlp.experts.0.gate",
+            "mlp.experts.0.down",
         ),
         quantize=None,
     )

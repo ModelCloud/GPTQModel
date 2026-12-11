@@ -25,7 +25,38 @@ from gptqmodel.models.definitions.kimi_k25 import KimiK25QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.test_kimi_k25_local_port import released_state, save_processor, split_expert_state, tiny_config
+
+
+class _ReleasedSpellingModel:
+    """Expose the live model under the released checkpoint spellings."""
+
+    def __init__(self, model):
+        self.model = model
+        self.config = model.config
+
+    def state_dict(self):
+        released = {}
+        for key, value in self.model.state_dict().items():
+            if ".mlp.router." in key:
+                key = key.replace(".mlp.router.", ".mlp.gate.")
+            elif ".mlp.shared_experts." in key:
+                key = (key.replace(".mlp.shared_experts.gate.", ".mlp.shared_experts.gate_proj.")
+                       .replace(".mlp.shared_experts.up.", ".mlp.shared_experts.up_proj.")
+                       .replace(".mlp.shared_experts.down.", ".mlp.shared_experts.down_proj."))
+            elif ".mlp.gate." in key:
+                key = key.replace(".mlp.gate.", ".mlp.gate_proj.")
+            elif ".mlp.up." in key:
+                key = key.replace(".mlp.up.", ".mlp.up_proj.")
+            elif ".mlp.down." in key:
+                key = key.replace(".mlp.down.", ".mlp.down_proj.")
+            elif key.endswith(".self_attn.out.weight"):
+                key = key.replace(".self_attn.out.weight", ".self_attn.o_proj.weight")
+            elif ".token_embedding." in key:
+                key = key.replace(".token_embedding.", ".embed_tokens.")
+            released[key] = value
+        return released
 
 
 def test_pinned_checkpoint_inventory_matches_real_released_layout(tmp_path):
@@ -54,7 +85,7 @@ def test_pinned_checkpoint_inventory_matches_real_released_layout(tmp_path):
         expected.add(key)
     with torch.device("meta"):
         model = KimiK25QModel.loader.from_config(tiny_config())
-    assert set(released_state(model)) == expected
+    assert set(released_state(_ReleasedSpellingModel(model))) == expected
     (tmp_path / "config.json").write_bytes(upstream.read_bytes())
     config = KimiK25QModel.loader.load_config(tmp_path)
     assert config.text_config.model_type == "deepseek_v3"
@@ -67,18 +98,18 @@ def test_explicit_central_registry_case_for_integrator():
     assert KimiK25QModel.extract_layers_node() == ["model.language_model.layers"]
     assert KimiK25QModel.build_layer_modules(KimiK25QModel.module_tree, include_capture_only=True) == [
         ["input_layernorm:!"],
-        ["self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "self_attn.q_proj", "self_attn.q_a_proj",
+        ["self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "self_attn.q", "self_attn.q_a_proj",
          "self_attn.kv_a_proj_with_mqa"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
-        ["mlp.gate:!"],
-        ["mlp.experts.{expert_index}.gate_proj", "mlp.experts.{expert_index}.up_proj"],
-        ["mlp.experts.{expert_index}.down_proj"],
-        ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"],
-        ["mlp.shared_experts.down_proj"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
     ]
     assert KimiK25QModel.fusable is None
 
@@ -90,7 +121,17 @@ def test_every_real_checkpoint_owner_and_moe_consumer(tmp_path, q_lora_rank, fir
     config = tiny_config(q_lora_rank, first_k_dense_replace)
     with torch.device("meta"):
         model = KimiK25QModel.loader.from_config(config)
-    expected_keys = set(split_expert_state(model))
+    moe_layers = {
+        int(match.group(1))
+        for key in model.state_dict()
+        if (match := pcre.search(r"\.layers\.(\d+)\.mlp\.experts\.", key))
+    }
+    expected_keys = set()
+    for key in split_expert_state(model):
+        dense_gate = pcre.match(r"model\.language_model\.layers\.(\d+)\.mlp\.gate\.", key)
+        if not (dense_gate and int(dense_gate.group(1)) not in moe_layers):
+            key = canonicalize_checkpoint_key(key)
+        expected_keys.add(key)
     assert _convert_model_with_defuser(KimiK25QModel, model, cleanup_original=True)
     assert set(model.state_dict()) == expected_keys
     media = save_processor(tmp_path)
@@ -101,14 +142,14 @@ def test_every_real_checkpoint_owner_and_moe_consumer(tmp_path, q_lora_rank, fir
     simple = {
         name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block
     }
-    attention = {"self_attn.kv_a_proj_with_mqa", "self_attn.kv_b_proj", "self_attn.o_proj"}
-    attention |= {"self_attn.q_proj"} if q_lora_rank is None else {"self_attn.q_a_proj", "self_attn.q_b_proj"}
+    attention = {"self_attn.kv_a_proj_with_mqa", "self_attn.kv_b_proj", "self_attn.out"}
+    attention |= {"self_attn.q"} if q_lora_rank is None else {"self_attn.q_a_proj", "self_attn.q_b_proj"}
     for i, layer in enumerate(model.model.language_model.layers):
         mlp = (
-            {f"mlp.{leaf}" for leaf in ("gate_proj", "up_proj", "down_proj")}
+            {f"mlp.{leaf}" for leaf in ("gate", "up", "down")}
             if i < first_k_dense_replace else
-            {f"mlp.experts.{e}.{leaf}" for e in range(4) for leaf in ("gate_proj", "up_proj", "down_proj")}
-            | {f"mlp.shared_experts.{leaf}" for leaf in ("gate_proj", "up_proj", "down_proj")}
+            {f"mlp.experts.{e}.{leaf}" for e in range(4) for leaf in ("gate", "up", "down")}
+            | {f"mlp.shared_experts.{leaf}" for leaf in ("gate", "up", "down")}
         )
         found = set()
         for key in layer.state_dict():
@@ -123,25 +164,25 @@ def test_every_real_checkpoint_owner_and_moe_consumer(tmp_path, q_lora_rank, fir
         assert found == attention | mlp
     assert wrapper.extract_layers_node() == ["model.language_model.layers"]
     assert set(wrapper.get_base_modules(model)) >= {
-        "model.language_model.embed_tokens", "model.language_model.norm", "model.language_model.rotary_emb",
+        "model.language_model.token_embedding", "model.language_model.norm", "model.language_model.rotary_emb",
         "model.vision_tower", "model.mm_projector",
     }
     assert wrapper.pre_lm_head_norm_module == "model.language_model.norm"
-    for name in ("self_attn.q_a_layernorm", "self_attn.kv_a_layernorm", "mlp.gate"):
+    for name in ("self_attn.q_a_layernorm", "self_attn.kv_a_layernorm", "mlp.router"):
         assert not plan.find(name).quantize
         assert name not in simple
         assert plan.find(name + ".undeclared") is None
     assert plan.find("self_attn.q_a_proj_suffix") is None
     assert plan.roles("self_attn.q_b_proj") == ("q",)
     assert plan.roles("self_attn.kv_b_proj") == ("k", "v")
-    assert plan.roles("mlp.experts.3.gate_proj") == ("gate",)
-    assert plan.roles("mlp.shared_experts.up_proj") == ("up",)
+    assert plan.roles("mlp.experts.3.gate") == ("gate",)
+    assert plan.roles("mlp.shared_experts.up") == ("up",)
     assert plan.expert_containers() == ("mlp.experts",)
     assert plan.shared_expert_containers() == ("mlp.shared_experts",)
     looper = object.__new__(ModuleLooper)
     looper.gptq_model = wrapper
-    assert looper._extract_moe_group_key("mlp.experts.2.up_proj") == "mlp.experts.2"
-    assert looper._extract_moe_group_key("mlp.shared_experts.up_proj") is None
+    assert looper._extract_moe_group_key("mlp.experts.2.up") == "mlp.experts.2"
+    assert looper._extract_moe_group_key("mlp.shared_experts.up") is None
     assert wrapper.fusable is None
 
 
