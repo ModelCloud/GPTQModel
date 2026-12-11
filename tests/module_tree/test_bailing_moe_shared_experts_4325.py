@@ -46,13 +46,13 @@ def _plain_blocks():
 def test_shared_expert_down_proj_is_its_own_subset():
     blocks = _plain_blocks()
 
-    assert ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"] in blocks
-    assert ["mlp.shared_experts.down_proj"] in blocks
+    assert ["mlp.shared_experts.gate", "mlp.shared_experts.up"] in blocks
+    assert ["mlp.shared_experts.down"] in blocks
     # Regression guard for the rest of the declaration.
     assert [
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
         "self_attn.g_proj",
         "self_attn.kv_a_proj_with_mqa",
         "self_attn.forget_gate.f_proj",
@@ -61,28 +61,28 @@ def test_shared_expert_down_proj_is_its_own_subset():
     # `o_proj` consumes the gated attention output built from `kv_b_proj`, so
     # it must not share the producer's subset (issue #4372).
     assert ["self_attn.kv_b_proj"] in blocks
-    assert ["self_attn.o_proj"] in blocks
-    assert blocks.index(["self_attn.kv_b_proj"]) < blocks.index(["self_attn.o_proj"])
+    assert ["self_attn.out"] in blocks
+    assert blocks.index(["self_attn.kv_b_proj"]) < blocks.index(["self_attn.out"])
     # Remote-code Ling-2.6-flash MLA branch (issue #4373): q_a/kv_a/g_proj
     # produce the low-rank latents, q_b/kv_b consume them, and `dense` follows.
     assert [
-        "attention.q_proj",
-        "attention.query_key_value",
+        "attention.q",
+        "attention.qkv",
         "attention.q_a_proj",
         "attention.kv_a_proj_with_mqa",
         "attention.g_proj",
     ] in blocks
     assert ["attention.q_b_proj", "attention.kv_b_proj"] in blocks
-    assert ["attention.dense"] in blocks
-    assert ["mlp.gate_proj", "mlp.up_proj"] in blocks
-    assert ["mlp.down_proj"] in blocks
+    assert ["attention.out"] in blocks
+    assert ["mlp.gate", "mlp.up"] in blocks
+    assert ["mlp.down"] in blocks
     assert [
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.1.gate_proj",
-        "mlp.experts.0.up_proj",
-        "mlp.experts.1.up_proj",
+        "mlp.experts.0.gate",
+        "mlp.experts.1.gate",
+        "mlp.experts.0.up",
+        "mlp.experts.1.up",
     ] in blocks
-    assert ["mlp.experts.0.down_proj", "mlp.experts.1.down_proj"] in blocks
+    assert ["mlp.experts.0.down", "mlp.experts.1.down"] in blocks
 
 
 def _tiny_bailing_hybrid(*, moe_intermediate_size):
@@ -148,8 +148,8 @@ def test_bailing_moe_shared_expert_folds_are_neutral(moe_intermediate_size):
 
     # `down_proj` now has its own fold from the gate/up stage.
     assert (
-        "mlp.shared_experts.up_proj",
-        ("mlp.shared_experts.down_proj",),
+        "mlp.shared_experts.up",
+        ("mlp.shared_experts.down",),
     ) in flat
     # The post-attention norm still folds into the shared gate/up pair, but
     # never into `down_proj`.
@@ -160,15 +160,15 @@ def test_bailing_moe_shared_expert_folds_are_neutral(moe_intermediate_size):
     ]
     assert norm_folds, "post_attention_layernorm did not fold"
     for targets in norm_folds:
-        assert "mlp.shared_experts.down_proj" not in targets
+        assert "mlp.shared_experts.down" not in targets
     assert any(
-        "mlp.shared_experts.gate_proj" in targets
-        and "mlp.shared_experts.up_proj" in targets
+        "mlp.shared_experts.gate" in targets
+        and "mlp.shared_experts.up" in targets
         for targets in norm_folds
     )
     # Dense/attention declarations in the same file still fold neutrally.
-    assert ("input_layernorm", ("self_attn.q_proj", "self_attn.g_proj", "self_attn.kv_a_proj_with_mqa")) in flat
+    assert ("input_layernorm", ("self_attn.q", "self_attn.g_proj", "self_attn.kv_a_proj_with_mqa")) in flat
     assert (
-        "mlp.experts.0.up_proj",
-        ("mlp.experts.0.down_proj",),
+        "mlp.experts.0.up",
+        ("mlp.experts.0.down",),
     ) in flat

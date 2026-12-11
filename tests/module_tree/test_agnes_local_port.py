@@ -35,14 +35,14 @@ RELEASED_CONFIG = {
     "vision_config": {"out_hidden_size": 5120},
 }
 # sha256 of the sorted non-MTP tensor names of the released safetensors index.
-RELEASED_KEYS_SHA256 = "21ba3094422ebda2670d892c502a7778aff4b8650c67c8f1c47b2b5ed22340d1"
+RELEASED_KEYS_SHA256 = "31e75019a8194d5d134e8c9df4e84389df22ae0da876897367b7d91f645c6802"
 LAYER_KEYS = {
     "delta_attn": {f"delta_attn.{name}" for name in (
         "A_log", "conv1d.weight", "dt_bias", "in_proj_a.weight", "in_proj_b.weight", "in_proj_qkv.weight",
-        "in_proj_z.weight", "norm.weight", "out_proj.weight")},
-    "global_attn": {f"global_attn.{name}.weight" for name in ("k_norm", "k_proj", "o_proj", "q_norm", "q_proj", "v_proj")},
+        "in_proj_z.weight", "norm.weight", "out.weight")},
+    "global_attn": {f"global_attn.{name}.weight" for name in ("k_norm", "k", "out", "q_norm", "q", "v")},
     "common": {"input_layernorm.weight", "post_attention_layernorm.weight",
-               *(f"mlp.{p}{name}.weight" for p in ("", "parallel_ffn.") for name in ("gate_proj", "up_proj", "down_proj"))},
+               *(f"mlp.{p}{name}.weight" for p in ("", "parallel_ffn.") for name in ("gate", "up", "down"))},
 }
 
 
@@ -83,7 +83,7 @@ def test_all_live_decoder_weight_owners_and_quantization_consumers(parallel, bia
         assert {k for k in actual if not k.endswith(".bias")} == expected
         if bias and index == 1:
             assert {k for k in actual if k.endswith(".bias")} == {
-                f"{kind}.{projection}.bias" for projection in ("q_proj", "k_proj", "v_proj", "o_proj")}
+                f"{kind}.{projection}.bias" for projection in ("q", "k", "v", "out")}
         for name in actual:
             owner = name.rsplit(".", 1)[0]
             spec = plan.find(owner)
@@ -98,8 +98,8 @@ def test_all_live_decoder_weight_owners_and_quantization_consumers(parallel, bia
         assert not plan.find("delta_attn.undeclared")
         assert not plan.find("global_attn.q_proj_extra")
     assert plan.find("delta_attn").flags == ("!",)
-    for path, role in [("global_attn.q_proj", "q"), ("global_attn.o_proj", "o"),
-                       ("mlp.gate_proj", "gate"), ("mlp.parallel_ffn.down_proj", "down")]:
+    for path, role in [("global_attn.q", "q"), ("global_attn.out", "o"),
+                       ("mlp.gate", "gate"), ("mlp.parallel_ffn.down", "down")]:
         assert role in plan.find(path).roles
 
 
@@ -131,7 +131,7 @@ EXPECTED_GROUPS = {
          ["delta_attn.in_proj_b", "delta_attn.in_proj_a"]),
     ],
     "agnes_global_attention": [
-        ("input_layernorm", ["global_attn.q_proj", "global_attn.k_proj", "global_attn.v_proj"], []),
+        ("input_layernorm", ["global_attn.q", "global_attn.k", "global_attn.v"], []),
     ],
 }
 
@@ -146,18 +146,18 @@ def test_awq_folds_preserve_delta_and_global_layer_output(parallel, kv_heads):
     def forward():
         return model(input_ids=ids, use_cache=False).logits
 
-    mlp = [("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"]
-            + (["mlp.parallel_ffn.gate_proj", "mlp.parallel_ffn.up_proj"] if parallel else []), [])]
-    mlp.append(("mlp.up_proj", ["mlp.down_proj"], []))
+    mlp = [("post_attention_layernorm", ["mlp.gate", "mlp.up"]
+            + (["mlp.parallel_ffn.gate", "mlp.parallel_ffn.up"] if parallel else []), [])]
+    mlp.append(("mlp.up", ["mlp.down"], []))
     if parallel:
-        mlp.append(("mlp.parallel_ffn.up_proj", ["mlp.parallel_ffn.down_proj"], []))
+        mlp.append(("mlp.parallel_ffn.up", ["mlp.parallel_ffn.down"], []))
     for layer in model.model.language_model.layers:
         checked = assert_awq_folds_neutral(AgnesQModel, model, layer, forward, tree=tree)
         expected = list(EXPECTED_GROUPS[layer.layer_type])
         if layer.layer_type == "agnes_global_attention" and kv_heads == 2:
             # Without GQA `v_proj` feeds `o_proj` through softmax(QK)V and the
             # per-channel sigmoid output gate, both linear in V's channels.
-            expected.append(("global_attn.v_proj", ["global_attn.o_proj"], []))
+            expected.append(("global_attn.v", ["global_attn.out"], []))
         expected += mlp
         assert [(s, t, list(c)) for s, t, c in checked] == expected
 

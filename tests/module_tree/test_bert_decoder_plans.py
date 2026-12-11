@@ -70,7 +70,7 @@ def test_decoder_quantization_plan(definition_name):
         (
             modeling.ElectraForCausalLM,
             {"vocab_size": 32000, "embedding_size": 768},
-            "acbd39af180f3cdf33f9685aefe649097fda7c6169e50f3df5dfdcc37789d2dd",
+                "a7478275d86086fa03407b58a6c2f73483227dbd68c7332505a05b9bc87f415a",
         ),
         (
             modeling.CamembertForCausalLM,
@@ -82,7 +82,7 @@ def test_decoder_quantization_plan(definition_name):
                 "bos_token_id": 5,
                 "eos_token_id": 6,
             },
-            "0880d8b3e1f65a3da852b536beaddb1725b67dd978cc52144d1e229ccab3ceaf",
+                "ee3386e589c06a76d890e3d420a398b96c5705233906c39f7d38875a6e914ad8",
         ),
     ],
 )

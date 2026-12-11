@@ -23,6 +23,23 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.awq.fold_rules import FALLBACK, RAISE, check_layer, check_replay
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+
+def _runtime(plan, name):
+    """Resolve a published Hugging Face leaf through the loader rename table."""
+
+    candidates = [canonicalize_checkpoint_key(name)]
+    parts = name.split(".")
+    leaf = parts[-1]
+    if leaf.endswith("_proj"):
+        candidates.append(".".join(parts[:-1] + [leaf[:-5]]))
+    if leaf in {"fc_in", "fc_out"}:
+        candidates.append(".".join(parts[:-1] + [{"fc_in": "up", "fc_out": "down"}[leaf]]))
+    for candidate in candidates:
+        if plan.find(candidate) is not None:
+            return candidate
+    return name
 
 
 class _InklingTextFixture(nn.Module):
@@ -117,10 +134,11 @@ def test_real_model_weight_owners_are_declared(case):
     for layer in case.layers:
         for name in layer.state_dict():
             owner = name.rsplit(".", 1)[0]
-            spec = case.plan.find(owner)
+            runtime = _runtime(case.plan, owner)
+            spec = case.plan.find(runtime)
             assert spec is not None, (case.family, name)
             if spec.quantize:
-                assert owner in declared or spec.template in declared, (case.family, name)
+                assert runtime in declared or spec.template in declared, (case.family, name)
             else:
                 assert set(spec.flags) & {"!", "?"}, (case.family, name)
 
@@ -139,12 +157,12 @@ def test_real_model_weight_owners_are_declared(case):
 def test_nonlinear_and_residual_boundaries_are_not_fold_sources(family, paths):
     plan = ModulePlan.from_tree(MODEL_MAP[family].module_tree)
     for path in paths:
-        assert "nosrc" in plan.find(path).flags
+        assert "nosrc" in plan.find(_runtime(plan, path)).flags
 
 
 @pytest.mark.parametrize("family,expected", [
-    ("internlm2", [["attention.wqkv"], ["attention.wo"]]),
-    ("minicpm", [["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], ["self_attn.o_proj"], ["mlp.gate_proj", "mlp.up_proj"], ["mlp.down_proj"]]),
+    ("internlm2", [["attention.qkv"], ["attention.out"]]),
+    ("minicpm", [["self_attn.q", "self_attn.k", "self_attn.v"], ["self_attn.out"], ["mlp.gate", "mlp.up"], ["mlp.down"]]),
 ])
 def test_parallel_projections_are_not_declared_as_sequential(family, expected):
     blocks = MODEL_MAP[family].simple_layer_modules(None, None)
@@ -260,7 +278,7 @@ def test_native_branched_decoders(family, kv_heads):
         wrapper.__dict__["module_tree"] = definition.module_tree
         plan = ModulePlan.from_tree(definition.module_tree)
         for name in layer.state_dict():
-            assert plan.find(name.rsplit(".", 1)[0]) is not None, name
+            assert plan.find(_runtime(plan, name.rsplit(".", 1)[0])) is not None, name
         reference, features = _capture_forward(layer, forward)
         nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
         assert all(verdict.kind != RAISE for verdict in check_layer(layer, nodes))
