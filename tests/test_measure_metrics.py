@@ -460,3 +460,32 @@ def test_markdown_stays_a_github_table():
     assert markdown[2] == "| PPL | 22.85 | 22.22 | - |"
     assert markdown[3] == "| TOP_K@1 | 0.8242 | - | FAIL |"
     assert markdown[-1] == "result: fail"
+
+
+def test_left_padding_does_not_score_the_padding_to_token_step():
+    """Only a real-token -> real-token transition is a scored target (#7816)."""
+
+    logits = torch.zeros(1, 3, 3)
+    ids = torch.tensor([[0, 1, 2]])
+    mask = torch.tensor([[0, 1, 1]])
+    total, count = mean_negative_log_likelihood(logits, ids, attention_mask=mask)
+    sliced_total, sliced_count = mean_negative_log_likelihood(logits[:, 1:], ids[:, 1:])
+    assert (total, count) == (sliced_total, sliced_count)
+    assert count == 1
+
+
+def test_topk_overlap_workspace_is_bounded_by_the_vocabulary():
+    """Overlap must not allocate a positions x k x k comparison tensor (#7815)."""
+
+    logits = torch.rand(1, 8, 512)
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
+    ) as profile:
+        assert topk_overlap(logits, logits, k=256) == 1.0
+    allocated = sum(
+        entry.cpu_memory_usage
+        for entry in profile.key_averages()
+        if entry.key in ("aten::eq", "aten::scatter_", "aten::gather")
+    )
+    # 8 positions x 256 x 256 float compares would be 2 MiB.
+    assert allocated < 8 * 512 * 4

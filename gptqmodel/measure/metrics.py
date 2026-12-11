@@ -129,9 +129,12 @@ def mean_negative_log_likelihood(
             if ignore_index is not None:
                 keep &= tile_targets != ignore_index
             if attention_mask is not None:
-                # A padded position predicts nothing: its target is a pad id, and
-                # counting it would drag the perplexity toward whatever pad happens to
-                # look like.
+                # A transition is scored only when both its source and its target
+                # are real tokens. Checking the target alone still scores the
+                # padding-to-first-token step of a left-padded row (#7816).
+                keep &= attention_mask[
+                    batch_start:batch_end, sequence_start:sequence_end
+                ].bool()
                 keep &= attention_mask[
                     batch_start:batch_end, 1 + sequence_start:1 + sequence_end
                 ].bool()
@@ -250,8 +253,15 @@ def _topk_overlap_per_position(
 ) -> torch.Tensor:
     reference_top = reference_logits.topk(k, dim=-1).indices
     candidate_top = candidate_logits.topk(k, dim=-1).indices
-    matches = (reference_top.unsqueeze(-1) == candidate_top.unsqueeze(-2)).any(-1)
-    return matches.float().sum(dim=-1).div(k)
+    # Membership mask instead of a positions x k x k broadcast (#7815): the
+    # workspace is one bool per vocabulary entry, not one per index pair.
+    vocab = reference_logits.shape[-1]
+    membership = torch.zeros(
+        (*reference_top.shape[:-1], vocab), dtype=torch.bool, device=reference_top.device,
+    )
+    membership.scatter_(-1, reference_top, True)
+    matches = membership.gather(-1, candidate_top)
+    return matches.sum(dim=-1).to(torch.float32).div(k)
 
 
 def topk_overlap_sum(
