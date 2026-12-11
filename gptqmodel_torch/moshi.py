@@ -38,8 +38,8 @@ class _MoshiAttention(_Attention):
 
 
 class _MoshiMLP(FusedSwiGLU):
-    up_name = "fc1"
-    down_name = "fc2"
+    up_name = "up"
+    down_name = "down"
 
     def __init__(self, config, group):
         super().__init__(

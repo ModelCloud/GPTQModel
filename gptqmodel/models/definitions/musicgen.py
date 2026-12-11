@@ -8,6 +8,8 @@ class MusicgenQModel(BaseQModel):
     lazy_checkpoint_aliases = (
         (r"\.cross_attn\.", ".encoder_attn."),
         (r"\.cross_attn_layer_norm\.", ".encoder_attn_layer_norm."),
+        (r"\.up\.", ".fc1."),
+        (r"\.down\.", ".fc2."),
     )
 
     loader = LocalModelLoader(
@@ -24,7 +26,7 @@ class MusicgenQModel(BaseQModel):
         "cross_attn_layer_norm": ("cross_attn_layer_norm:!:nosrc",),
         "cross_attn": ("q:0", "k:0", "v:0", "out:1"),
         "final_layernorm": ("final_layernorm:!:norm",),
-        "fc1": ("fc1",), "fc2": ("fc2",),
+        "up": ("up",), "down": ("down",),
     }
     module_tree = ["model", "decoder", "layers", "#", block_modules]
 

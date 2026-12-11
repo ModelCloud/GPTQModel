@@ -25,6 +25,9 @@ FFN_PROJECTION_ALIASES = {
     "lin2": "down",
     "c_fc": "up",
     "c_proj": "down",
+    # BART/OPT-family feed-forward pair sits directly on the decoder layer.
+    "fc1": "up",
+    "fc2": "down",
     "layer_1": "up",
     "layer_2": "down",
     # ModernBERT publishes its fused gate/up as ``Wi`` and its down as ``Wo``.
@@ -123,7 +126,7 @@ def canonicalize_checkpoint_leaf(name):
     canonical = _ALIAS_TO_CANONICAL.get(leaf)
     if canonical is None:
         return name
-    if canonical in _FFN_PROJECTIONS and not _has_ffn_context(parts, leaf_index):
+    if leaf not in {"fc1", "fc2"} and canonical in _FFN_PROJECTIONS and not _has_ffn_context(parts, leaf_index):
         return name
     return _replace_leaf(parts, leaf_index, canonical)
 

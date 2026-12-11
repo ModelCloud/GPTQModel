@@ -5,6 +5,10 @@ from ..local import LocalModelLoader
 
 
 class BioGptQModel(BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.up\.", ".fc1."),
+        (r"\.down\.", ".fc2."),
+    )
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.biogpt.BioGptConfig",
         model_class="gptqmodel.models.ports.biogpt.BioGptForCausalLM",
@@ -15,8 +19,8 @@ class BioGptQModel(BaseQModel):
         "self_attn_layer_norm": ("self_attn_layer_norm:!:norm",),
         "self_attn": ("q:0", "k:0", "v:0", "out:1"),
         "final_layernorm": ("final_layernorm:!:norm",),
-        "fc1": ("fc1",),
-        "fc2": ("fc2",),
+        "up": ("up",),
+        "down": ("down",),
     }]
 
     def awq_fold_declarations(self, layer):

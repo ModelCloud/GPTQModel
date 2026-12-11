@@ -39,13 +39,13 @@ class MoshiConfig(LlamaConfig):
 class MoshiMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.fc1 = nn.Linear(config.hidden_size, config.ffn_dim, bias=False)
-        self.fc2 = nn.Linear(config.ffn_dim // 2, config.hidden_size, bias=False)
+        self.up = nn.Linear(config.hidden_size, config.ffn_dim, bias=False)
+        self.down = nn.Linear(config.ffn_dim // 2, config.hidden_size, bias=False)
         self.act = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        gate, value = self.fc1(x).chunk(2, dim=-1)
-        return self.fc2(self.act(gate) * value)
+        gate, value = self.up(x).chunk(2, dim=-1)
+        return self.down(self.act(gate) * value)
 
 
 class MoshiDecoderLayer(GradientCheckpointingLayer):

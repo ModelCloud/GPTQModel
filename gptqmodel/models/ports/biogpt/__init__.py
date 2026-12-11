@@ -50,8 +50,8 @@ class BioGptDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = OPTAttention(config, index)
         self.self_attn_layer_norm = nn.LayerNorm(config.hidden_size)
         self.final_layernorm = nn.LayerNorm(config.hidden_size)
-        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
         self.act = ACT2FN[config.hidden_act]
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
         self.act_dropout = nn.Dropout(config.activation_dropout)
@@ -60,8 +60,8 @@ class BioGptDecoderLayer(GradientCheckpointingLayer):
         delta, _ = self.self_attn(self.self_attn_layer_norm(hidden_states), attention_mask=attention_mask,
                                   cache=cache, **kwargs)
         hidden_states = hidden_states + self.dropout(delta)
-        activated = self.act(self.fc1(self.final_layernorm(hidden_states)))
-        return hidden_states + self.dropout(self.fc2(self.act_dropout(activated)))
+        activated = self.act(self.up(self.final_layernorm(hidden_states)))
+        return hidden_states + self.dropout(self.down(self.act_dropout(activated)))
 
 
 class BioGptModel(OPTPreTrainedModel):

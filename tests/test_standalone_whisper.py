@@ -241,6 +241,11 @@ def test_whisper_independent_dense_oracle(request, fixture):
             reference_name = name.replace(".cross_attn.", ".encoder_attn.").replace(
                 ".cross_attn_layer_norm.", ".encoder_attn_layer_norm."
             )
+            for canonical, published in ((".up", ".fc1"), (".down", ".fc2")):
+                if reference_name.endswith(canonical):
+                    reference_name = reference_name[: -len(canonical)] + published
+                else:
+                    reference_name = reference_name.replace(canonical + ".", published + ".")
             for leaf in ("q", "k", "v", "out"):
                 if reference_name.endswith(f".{leaf}"):
                     reference_name = reference_name[: -len(leaf)] + f"{leaf}_proj"
@@ -250,7 +255,7 @@ def test_whisper_independent_dense_oracle(request, fixture):
     features = load_file(root / "source0.safetensors")
     ids = torch.tensor([[1, 8, 9]])
     if causal:
-        embeddings = standalone.decoder.embed_tokens(ids)
+        embeddings = standalone.decoder.token_embedding(ids)
         positions = torch.tensor([[0, 0, 1]])
         mask = torch.tensor([[0, 1, 1]])
         for source in ({}, {"encoder_outputs": (features["encoder_outputs"].float(),)}):

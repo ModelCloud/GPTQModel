@@ -8,6 +8,8 @@ class XGLMQModel(BaseQModel):
     lazy_checkpoint_aliases = (
         (r"\.cross_attn\.", ".encoder_attn."),
         (r"\.cross_attn_layer_norm\.", ".encoder_attn_layer_norm."),
+        (r"\.up\.", ".fc1."),
+        (r"\.down\.", ".fc2."),
     )
 
     loader = LocalModelLoader(
@@ -18,7 +20,7 @@ class XGLMQModel(BaseQModel):
     module_tree = ["model", "layers", "#", {
         "self_attn_layer_norm:!": (), "self_attn": ("q:0", "k:0", "v:0", "out:1"),
         "cross_attn_layer_norm:?": (), "cross_attn:?": (),
-        "final_layernorm:!": (), "fc1": ("fc1",), "fc2": ("fc2",),
+        "final_layernorm:!": (), "up": ("up",), "down": ("down",),
     }]
 
     def awq_fold_declarations(self, layer):

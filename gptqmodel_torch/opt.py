@@ -47,8 +47,8 @@ class _OPTLayer(nn.Module):
         self.self_attn = _OPTAttention(
             config, index, group, key_bias=key_bias, attention_bias=attention_bias, attention=attention,
         )
-        self.fc1 = packed_linear(config, width, inner, group, config.get("enable_bias", True))
-        self.fc2 = packed_linear(config, inner, width, group, config.get("enable_bias", True))
+        self.up = packed_linear(config, width, inner, group, config.get("enable_bias", True))
+        self.down = packed_linear(config, inner, width, group, config.get("enable_bias", True))
         affine = config.get("layer_norm_elementwise_affine", True)
         self.self_attn_layer_norm = nn.LayerNorm(width, elementwise_affine=affine)
         self.final_layernorm = nn.LayerNorm(width, elementwise_affine=affine)
@@ -65,7 +65,7 @@ class _OPTLayer(nn.Module):
     def feed_forward(self, x):
         residual = x
         x = self.final_layernorm(x) if self.before else x
-        x = residual + self.fc2(self.activation(self.fc1(x)))
+        x = residual + self.down(self.activation(self.up(x)))
         return x if self.before else self.final_layernorm(x)
 
 
@@ -73,6 +73,18 @@ class StandaloneOPT(_StandaloneDecoder):
     family = "opt"
     tied_embedding_key = "model.decoder.token_embedding.weight"
     tied_head_key = "lm_head.weight"
+
+    def normalize_checkpoint_index(self, index):
+        from .checkpoint import rename_checkpoint_keys
+
+        def rename(name):
+            if ".fc1." in name:
+                return name.replace(".fc1.", ".up.")
+            if ".fc2." in name:
+                return name.replace(".fc2.", ".down.")
+            return name
+
+        return rename_checkpoint_keys(index, rename, "OPT")
 
     def __init__(self, config):
         nn.Module.__init__(self)

@@ -23,8 +23,8 @@ _PRE_NORM_TREE = [
         "self_attn_layer_norm": ("self_attn_layer_norm:!",),
         "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
         "final_layernorm": ("final_layernorm:!",),
-        "fc1": ("fc1",),
-        "fc2": ("fc2",),
+        "up": ("up",),
+        "down": ("down",),
     }
 ]
 
@@ -40,14 +40,18 @@ _POST_NORM_TREE = [
     {
         "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
         "self_attn_layer_norm": ("self_attn_layer_norm:!:nosrc",),
-        "fc1": ("fc1",),
-        "fc2": ("fc2",),
+        "up": ("up",),
+        "down": ("down",),
         "final_layernorm": ("final_layernorm:!",),
     }
 ]
 
 
 class OptQModel(BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.up\.", ".fc1."),
+        (r"\.down\.", ".fc2."),
+    )
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -59,10 +63,10 @@ class OptQModel(BaseQModel):
     pre_lm_head_norm_module = "model.decoder.final_layernorm"
 
     module_tree = _PRE_NORM_TREE
-    # `out_proj` and `fc2` carry no o/down role; `fc2(relu(fc1(x)))` is exact for positive scales.
+    # `out_proj` carries no o role; `down(relu(up(x)))` is exact for positive scales.
     awq_folds = (
         AWQFoldDeclaration("self_attn.v", "self_attn.out"),
-        AWQFoldDeclaration("fc1", "fc2"),
+        AWQFoldDeclaration("up", "down"),
     )
 
     @classmethod
@@ -70,7 +74,7 @@ class OptQModel(BaseQModel):
         """Select the tree that matches OPT's ``do_layer_norm_before`` layout.
 
         ``do_layer_norm_before=False`` checkpoints (OPT-350m) run the attention
-        norm after the residual add, so it feeds ``fc1`` rather than attention,
+        norm after the residual add, so it feeds ``up`` rather than attention,
         and the final norm is applied to the block output. Tree order must match
         that forward data flow or AWQ folds scales across the residual.
         """

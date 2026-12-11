@@ -72,8 +72,8 @@ class OPTDecoderLayer(GradientCheckpointingLayer):
             return nn.LayerNorm(width, elementwise_affine=config.layer_norm_elementwise_affine)
 
         self.self_attn_layer_norm = norm()
-        self.fc1 = nn.Linear(width, config.ffn_dim, bias=config.enable_bias)
-        self.fc2 = nn.Linear(config.ffn_dim, width, bias=config.enable_bias)
+        self.up = nn.Linear(width, config.ffn_dim, bias=config.enable_bias)
+        self.down = nn.Linear(config.ffn_dim, width, bias=config.enable_bias)
         self.final_layernorm = norm()
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
@@ -85,7 +85,7 @@ class OPTDecoderLayer(GradientCheckpointingLayer):
             x = self.self_attn_layer_norm(x)
         residual = x
         x = self.final_layernorm(x) if before else x
-        x = self.fc2(self.activation_fn(self.fc1(x)))
+        x = self.down(self.activation_fn(self.up(x)))
         x = residual + F.dropout(x, self.dropout, self.training)
         return (x if before else self.final_layernorm(x)), weights
 

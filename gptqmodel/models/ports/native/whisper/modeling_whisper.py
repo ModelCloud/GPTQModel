@@ -110,8 +110,8 @@ class WhisperEncoderLayer(GradientCheckpointingLayer):
                                                 config=config, layer_idx=layer_idx)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         self.activation_fn = ACT2FN[config.activation_function]
-        self.fc1 = nn.Linear(width, inner)
-        self.fc2 = nn.Linear(inner, width)
+        self.up = nn.Linear(width, inner)
+        self.down = nn.Linear(inner, width)
         self.final_layernorm = nn.LayerNorm(width)
         self.dropout = config.dropout
         self.activation_dropout = config.activation_dropout
@@ -120,8 +120,8 @@ class WhisperEncoderLayer(GradientCheckpointingLayer):
         return state + F.dropout(delta, self.dropout, self.training)
 
     def feed_forward(self, state):
-        inner = self.activation_fn(self.fc1(self.final_layernorm(state)))
-        return self.add(state, self.fc2(F.dropout(inner, self.activation_dropout, self.training)))
+        inner = self.activation_fn(self.up(self.final_layernorm(state)))
+        return self.add(state, self.down(F.dropout(inner, self.activation_dropout, self.training)))
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         delta, _ = self.self_attn(self.self_attn_layer_norm(hidden_states), attention_mask=attention_mask, **kwargs)
