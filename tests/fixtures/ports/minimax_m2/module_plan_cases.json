@@ -11,7 +11,7 @@
         "self_attn.q",
         "self_attn.k",
         "self_attn.v",
-        "self_attn.qkv",
+        "self_attn.fused_qkv",
         "self_attn.output_gate",
         "self_attn.norm:!"
       ],

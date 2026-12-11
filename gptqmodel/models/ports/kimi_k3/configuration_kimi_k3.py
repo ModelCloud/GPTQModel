@@ -212,7 +212,7 @@ class KimiK3VisionConfig(ModelingConfig):
         self.text_hidden_size = text_hidden_size
 
         # vision tower parameters
-        self.fused_qkv_hidden_size = qkv_hidden_size
+        self.qkv_hidden_size = qkv_hidden_size
         self.norm_type = norm_type
         self.attn_bias = attn_bias
         self.patch_embed_proj_bias = patch_embed_proj_bias

@@ -101,7 +101,7 @@ class InternVisionConfig(ModelingConfig):
         self.layer_norm_eps = layer_norm_eps
         self.hidden_act = hidden_act
         self.norm_type = norm_type
-        self.fused_qkv_bias = qkv_bias
+        self.qkv_bias = qkv_bias
         self.qk_normalization = qk_normalization
         self.use_flash_attn = use_flash_attn
 

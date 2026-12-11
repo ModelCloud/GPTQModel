@@ -84,9 +84,9 @@ class InternVLChatQModel(BaseQModel):
         if architecture == "InternLM2ForCausalLM":
             tree[-1] = {
                 "attention_norm": ("attention_norm:!",),
-                "attention": ("wqkv:0", "wo:1"),
+                "attention": ("fused_qkv:0", "out:1"),
                 "ffn_norm": ("ffn_norm:!",),
-                "feed_forward": ("w1:0", "w3:0", "w2:1"),
+                "feed_forward": ("gate:0", "up:0", "down:1"),
             }
         elif architecture == "Phi3ForCausalLM":
             blocks["self_attn"] = ("fused_qkv:0", "out:1")
