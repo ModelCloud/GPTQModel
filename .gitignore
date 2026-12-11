@@ -265,3 +265,6 @@ gptqmodel_ext/exllamav2/hip/
 # TT-Metal writes fabric, watcher and inspector dumps here relative to the
 # working directory. They describe the local mesh and are not sources.
 /generated/
+
+# ROCm hipify output for the JIT unit lower solve (staged into the build cache).
+gptqmodel_torch/csrc/*.hip

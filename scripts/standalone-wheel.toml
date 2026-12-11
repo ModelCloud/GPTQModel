@@ -48,3 +48,7 @@ version = {file = "VERSION"}
 
 [tool.setuptools.packages.find]
 include = ["gptqmodel_torch", "gptqmodel_torch.*"]
+
+[tool.setuptools.package-data]
+# JIT source for the compiled unit lower-triangular solve.
+gptqmodel_torch = ["csrc/*.cu", "csrc/*.h"]

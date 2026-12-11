@@ -9,7 +9,18 @@ import torch
 from torch import nn
 
 
-TRIANGULAR_SOLVERS = ("auto", "triton", "torch")
+TRIANGULAR_SOLVERS = ("auto", "cuda", "triton", "torch")
+
+
+@functools.cache
+def _cuda_unit_lower_solve():
+    """Return the compiled CUDA/ROCm solve module, or ``None`` when it is missing."""
+
+    try:
+        from . import unit_lower_solve_cuda
+    except ImportError:
+        return None
+    return unit_lower_solve_cuda
 
 
 @functools.cache
@@ -26,18 +37,34 @@ def _triton_unit_lower_solve():
 def unit_lower_solve(system, rhs, solver="auto"):
     """``solve_triangular(system, rhs, upper=False, unitriangular=True)`` for the chunk rule.
 
-    ``solver="auto"`` uses the Triton forward substitution in
-    ``unit_lower_solve_triton`` for FP32 operands on NVIDIA CUDA with a
-    power-of-two system of at least 16 rows when Triton is installed, and
-    ``torch.linalg.solve_triangular`` otherwise (CPU, ROCm, other dtypes or
-    chunk sizes, missing Triton, or inside ``torch.compile``). ``"torch"``
-    always uses ``torch.linalg.solve_triangular``. ``"triton"`` requires the
-    Triton path and raises when it cannot serve the operands.
+    ``solver="auto"`` prefers the compiled CUDA/ROCm kernel in
+    ``unit_lower_solve_cuda`` for FP32 operands on NVIDIA or AMD GPUs with a
+    system of 16, 32 or 64 rows, then the Triton kernel in
+    ``unit_lower_solve_triton``, and ``torch.linalg.solve_triangular`` otherwise
+    (CPU, other dtypes or chunk sizes, a missing toolchain or Triton install, or
+    inside ``torch.compile``). ``"cuda"`` requires the compiled kernel,
+    ``"triton"`` requires Triton, and ``"torch"`` always uses
+    ``torch.linalg.solve_triangular``.
     """
 
     if solver not in TRIANGULAR_SOLVERS:
         raise ValueError(f"solver must be one of {TRIANGULAR_SOLVERS}, got {solver!r}")
-    if solver != "torch":
+    compiling = torch.compiler.is_compiling()
+    if solver in ("auto", "cuda"):
+        native = _cuda_unit_lower_solve()
+        usable = (
+            native is not None
+            and not compiling
+            and native.unit_lower_solve_supported(system, rhs)
+        )
+        if usable and native.unit_lower_solve_available():
+            return native.unit_lower_solve(system, rhs)
+        if solver == "cuda":
+            raise RuntimeError(
+                "solver='cuda' needs FP32 operands on one CUDA/ROCm device with a 16, 32 or 64 row "
+                "system and a buildable unit lower solve extension"
+            )
+    if solver in ("auto", "triton"):
         triton_solve = _triton_unit_lower_solve()
         if solver == "triton":
             if triton_solve is None:
@@ -45,7 +72,7 @@ def unit_lower_solve(system, rhs, solver="auto"):
             return triton_solve.unit_lower_solve(system, rhs)
         if (
             triton_solve is not None
-            and not torch.compiler.is_compiling()
+            and not compiling
             and triton_solve.unit_lower_solve_supported(system, rhs)
         ):
             return triton_solve.unit_lower_solve(system, rhs)
