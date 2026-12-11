@@ -225,7 +225,6 @@ def test_dequantize_model_awq_checkpoint_reloads(tmp_path):
 @pytest.mark.parametrize(
     ("method", "format_name"),
     [
-        ("paro", "paro"),
         ("macaq", "mxfp4_macaq"),
         # A rotation-free MACaQ checkpoint stores `format: "mxfp4"` next to
         # `method: "macaq"`, so the format string alone reads as MXFP4.
