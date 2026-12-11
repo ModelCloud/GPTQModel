@@ -3,8 +3,53 @@
 """Torch implementation of the chunked gated delta rule and stateful decoding."""
 
 
+import functools
+
 import torch
 from torch import nn
+
+
+TRIANGULAR_SOLVERS = ("auto", "triton", "torch")
+
+
+@functools.cache
+def _triton_unit_lower_solve():
+    """Return the Triton solve module, or ``None`` when Triton is not installed."""
+
+    try:
+        from . import unit_lower_solve_triton
+    except ImportError:
+        return None
+    return unit_lower_solve_triton
+
+
+def unit_lower_solve(system, rhs, solver="auto"):
+    """``solve_triangular(system, rhs, upper=False, unitriangular=True)`` for the chunk rule.
+
+    ``solver="auto"`` uses the Triton forward substitution in
+    ``unit_lower_solve_triton`` for FP32 operands on NVIDIA CUDA with a
+    power-of-two system of at least 16 rows when Triton is installed, and
+    ``torch.linalg.solve_triangular`` otherwise (CPU, ROCm, other dtypes or
+    chunk sizes, missing Triton, or inside ``torch.compile``). ``"torch"``
+    always uses ``torch.linalg.solve_triangular``. ``"triton"`` requires the
+    Triton path and raises when it cannot serve the operands.
+    """
+
+    if solver not in TRIANGULAR_SOLVERS:
+        raise ValueError(f"solver must be one of {TRIANGULAR_SOLVERS}, got {solver!r}")
+    if solver != "torch":
+        triton_solve = _triton_unit_lower_solve()
+        if solver == "triton":
+            if triton_solve is None:
+                raise RuntimeError("solver='triton' needs the triton package")
+            return triton_solve.unit_lower_solve(system, rhs)
+        if (
+            triton_solve is not None
+            and not torch.compiler.is_compiling()
+            and triton_solve.unit_lower_solve_supported(system, rhs)
+        ):
+            return triton_solve.unit_lower_solve(system, rhs)
+    return torch.linalg.solve_triangular(system, rhs, upper=False, unitriangular=True)
 
 
 def l2norm(x, dim=-1, eps=1e-6):
@@ -28,8 +73,10 @@ def torch_chunk_gated_delta_rule(
     initial_state=None,
     output_final_state=False,
     use_qk_l2norm_in_kernel=False,
+    triangular_solver="auto",
     **kwargs,
 ):
+    """Chunked gated delta rule; ``triangular_solver`` selects :func:`unit_lower_solve`'s path."""
     q, k, v, gate, rate = _head_major(query, key, value, g, beta, use_qk_l2norm_in_kernel)
     batch, heads, length, width = q.shape
     pad = (-length) % chunk_size
@@ -46,13 +93,8 @@ def torch_chunk_gated_delta_rule(
     # Solve the within-chunk lower triangular delta-rule recurrence.
     lower = ((weighted_key @ k.transpose(-1, -2)) * decay).tril(-1)
     system = lower + torch.eye(chunk_size, device=q.device)
-    corrections = torch.linalg.solve_triangular(system, v * rate, upper=False, unitriangular=True)
-    history_keys = torch.linalg.solve_triangular(
-        system,
-        weighted_key * gate.exp().unsqueeze(-1),
-        upper=False,
-        unitriangular=True,
-    )
+    corrections = unit_lower_solve(system, v * rate, triangular_solver)
+    history_keys = unit_lower_solve(system, weighted_key * gate.exp().unsqueeze(-1), triangular_solver)
     state = initial_state
     if state is None:
         state = q.new_zeros(batch, heads, width, v.size(-1))

@@ -171,6 +171,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Tenstorrent GPTQ execution](tenstorrent.md)
 - [Torch Fused INT4 transformations](torch_fused_int4_transformations.md)
 - [GPTQ Triton decode and small-M dispatch](triton-dispatch.md)
+- [Gated delta rule: Triton unit lower-triangular solve](gated-delta-triangular-solve.md)
 - [Tenstorrent block floats on CPU (ttbfp)](tt-blockfloat-cpu.md)
 - [Tenstorrent Llama serving: paged KV, chunked prefill and quantized storage](tt-llama-paged-serving.md)
 - [Tenstorrent Blackhole — architecture and measured behaviour](../hw/tenstorrent.md)
