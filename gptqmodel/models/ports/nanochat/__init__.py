@@ -40,12 +40,12 @@ class NanoChatConfig(LlamaConfig):
 class NanoChatMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
         self.activation = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        return self.fc2(self.activation(self.fc1(x)))
+        return self.down(self.activation(self.up(x)))
 
 
 def _norm(size, config):

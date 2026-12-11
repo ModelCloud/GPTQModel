@@ -929,7 +929,7 @@ _CALIBRATION_PLANS.update({
     "mellum": _MellumPlan(),
     "lara_mini": _GatedDeltaPlan(shared_path="mlp.shared_expert"),
     "olmo_hybrid": _OlmoHybridPlan(),
-    "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
+    "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.up",), ("mlp.down",))),
     "modernbert-decoder": CalibrationPlan(
         (("self_attn.q", "self_attn.k", "self_attn.v"), ("self_attn.out",), ("mlp.fused_gate_up",), ("mlp.down",)),
         extra_embeddings=("model.embeddings.norm",),
