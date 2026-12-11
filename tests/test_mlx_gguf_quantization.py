@@ -116,7 +116,8 @@ def _torch_gguf_q4_k_oracle(weight):
     minima = (-blocks.amin(dim=-1)).clamp(min=0)
     scales = (blocks.amax(dim=-1) + minima) / 15.0
     base = scales.amax(dim=-1, keepdim=True) / 63.0
-    min_base = minima.amax(dim=-1, keepdim=True) / 63.0
+    # The stored minimum scale is nonnegative, with a positive-zero header.
+    min_base = minima.amax(dim=-1, keepdim=True).abs() / 63.0
     scale_codes = (
         torch.where(base > 0, torch.round(scales / base), 0)
         .clamp(0, 63)
@@ -155,7 +156,8 @@ def _torch_gguf_q5_k_oracle(weight):
     minima = (-blocks.amin(dim=-1)).clamp(min=0)
     scales = (blocks.amax(dim=-1) + minima) / 31.0
     base = scales.amax(dim=-1, keepdim=True) / 63.0
-    min_base = minima.amax(dim=-1, keepdim=True) / 63.0
+    # The stored minimum scale is nonnegative, with a positive-zero header.
+    min_base = minima.amax(dim=-1, keepdim=True).abs() / 63.0
     scale_codes = torch.where(
         base > 0, torch.round(scales / base), 0
     ).clamp(0, 63).to(torch.uint8)
