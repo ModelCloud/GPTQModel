@@ -489,3 +489,21 @@ def test_topk_overlap_workspace_is_bounded_by_the_vocabulary():
     )
     # 8 positions x 256 x 256 float compares would be 2 MiB.
     assert allocated < 8 * 512 * 4
+
+
+def test_topk_overlap_k1_does_not_allocate_a_vocabulary_mask():
+    """The default top-1 path compares indices directly, not a [..., vocab] mask (#7893)."""
+
+    vocab = 4096
+    logits = torch.rand(1, 8, vocab)
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
+    ) as profile:
+        assert topk_overlap(logits, logits, k=1) == 1.0
+    allocated = sum(
+        entry.cpu_memory_usage
+        for entry in profile.key_averages()
+        if entry.key in ("aten::eq", "aten::scatter_", "aten::gather")
+    )
+    # A vocabulary mask would be 8 positions x 4096 bool entries (32 KiB).
+    assert allocated < vocab
