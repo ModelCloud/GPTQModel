@@ -11,11 +11,18 @@ not depend on the window, so changing window or stride cannot change PPL.
 """
 
 import math
+from unittest.mock import patch
 
 import pytest
 import torch
 
-from gptqmodel.measure import MeasureConfig, PPLConfig, TokenWindow, build_token_rows
+from gptqmodel.measure import (
+    MeasureConfig,
+    PPLConfig,
+    TokenWindow,
+    build_token_rows,
+    capture_reference,
+)
 from gptqmodel.measure.runner import measure_models
 
 
@@ -192,6 +199,58 @@ def test_build_token_rows_accepts_mapping_id_rows():
     )
 
     assert _row_ids(windows) == [[1, 2, 3, 4]]
+
+
+def test_mapping_attention_mask_excludes_padding_from_scoring():
+    class _ZeroLogits(torch.nn.Module):
+        def forward(self, input_ids, attention_mask):
+            return torch.zeros(*input_ids.shape, 8)
+
+    padded = build_token_rows(
+        None,
+        [{"input_ids": [1, 2, 0, 0], "attention_mask": [1, 1, 0, 0]}],
+        window=8,
+    )
+    plain = build_token_rows(
+        None,
+        [{"input_ids": [1, 2], "attention_mask": [1, 1]}],
+        window=8,
+    )
+
+    assert _row_ids(padded) == [[1, 2]]
+    for rows in (padded, plain):
+        capture = capture_reference(
+            _ZeroLogits(), rows, MeasureConfig(metrics=[PPLConfig()])
+        )
+        assert capture.tokens == 1
+        assert capture.batches[0].attention_mask.tolist() == [[1, 1]]
+
+
+def test_build_token_rows_stops_at_max_rows_without_building_extra_windows():
+    tokens = torch.arange(1024)
+    with patch("torch.arange", wraps=torch.arange) as arange:
+        rows = build_token_rows(None, [tokens], window=32, stride=1, max_rows=1)
+
+    assert len(rows) == 1
+    # One window built, not all 993 windows of the row.
+    assert arange.call_count == 1
+
+
+def test_capture_reference_pads_only_rows_within_max_batches():
+    class _ZeroLogits(torch.nn.Module):
+        def forward(self, input_ids, attention_mask):
+            return torch.zeros(*input_ids.shape, 8)
+
+    with patch("torch.full", wraps=torch.full) as full:
+        capture = capture_reference(
+            _ZeroLogits(),
+            [torch.tensor([1, 2])] * 64,
+            MeasureConfig(metrics=[PPLConfig()], batch=1, max_batches=1),
+        )
+
+    assert len(capture.batches) == 1
+    # One padded input batch allocated, not one per supplied row.
+    assert full.call_count == 1
 
 
 def test_build_token_rows_accepts_hf_dataset_rows():

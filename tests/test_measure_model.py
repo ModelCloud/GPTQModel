@@ -481,6 +481,26 @@ def test_positions_budget_is_independent_of_kld(tiny_model):
         assert report.positions == len(ROWS)
 
 
+def test_ppl_only_candidate_does_not_sample_reference_logits():
+    class _ZeroLogits(torch.nn.Module):
+        def forward(self, input_ids, attention_mask):
+            return torch.zeros(*input_ids.shape, 8)
+
+    model = _ZeroLogits()
+    capture = capture_reference(
+        model,
+        [torch.tensor([1, 2])],
+        MeasureConfig(metrics=[PPLConfig(), RMSEConfig()]),
+    )
+    assert capture.positions > 0
+
+    report = measure_against(model, capture, MeasureConfig(metrics=[PPLConfig()]))
+
+    # PPL reads only the scalar NLL and token count; the candidate must not
+    # gather or retain the reference capture's sampled vocabulary logits.
+    assert report.positions == 0
+
+
 def test_positions_must_be_positive():
     with pytest.raises(ValueError, match="MeasureConfig.positions"):
         MeasureConfig(metrics=(RMSEConfig(),), positions=0)
