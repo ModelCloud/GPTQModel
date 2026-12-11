@@ -166,6 +166,31 @@ def test_fused_nf12_solve_matches_float64_oracle(upper, unit):
     assert _relative(fused, oracle) < 1e-2
 
 
+@needs_accelerator
+@pytest.mark.parametrize(
+    "dtype,codec,n,tolerance",
+    [
+        (torch.bfloat16, nf12.codec, 64, 1e-2),
+        (torch.float32, nf28, 24, 1e-6),
+        (torch.float64, nf57, 24, 1e-14),
+    ],
+)
+def test_fused_nfx_solve_handles_escaped_groups(dtype, codec, n, tolerance):
+    """A wide exponent span escapes a group; decode must still be bit exact."""
+
+    system = _triangular_system(n, dtype, upper=False, unit=False)
+    system[0, n - 1] = torch.tensor(1e-30, dtype=dtype, device="cuda")
+    rhs = _rhs(n, 16, dtype)
+    packed, escapes, exp_base = codec.encode(system)
+    assert escapes.shape[0] > 0, "fixture did not force an escaped group"
+    decoded = codec.decode(packed, escapes, exp_base, n=n, k=n)
+    assert torch.equal(decoded, system)
+
+    fused = solve_triangular_nfx(packed, escapes, exp_base, rhs)
+    oracle = torch.linalg.solve_triangular(decoded.double(), rhs.double(), upper=False)
+    assert _relative(fused, oracle) < tolerance
+
+
 def test_fused_nfx_helper_falls_back_on_cpu():
     """The helper decodes and solves on CPU instead of failing the build path."""
 
