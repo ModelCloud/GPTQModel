@@ -25,10 +25,10 @@ from tests.test_baichuan_local_port import tiny_model
 
 
 VARIANTS = [(p, n) for p in ("rope", "alibi") for n in (False, True)]
-QUANTIZED = {"self_attn.W_pack", "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
-EXPECTED_BLOCKS = [["input_layernorm:!"], ["self_attn.W_pack", "self_attn.rotary_emb:!"], ["self_attn.o_proj"],
+QUANTIZED = {"self_attn.W_pack", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
+EXPECTED_BLOCKS = [["input_layernorm:!"], ["self_attn.W_pack", "self_attn.rotary_emb:!"], ["self_attn.out"],
                    ["post_attention_layernorm:!"],
-                   ["mlp.gate_proj", "mlp.up_proj"], ["mlp.down_proj"]]
+                   ["mlp.gate", "mlp.up"], ["mlp.down"]]
 
 
 def build(position, normalized, device="cpu"):
@@ -56,12 +56,12 @@ def test_real_state_dict_owners_match_definition_and_checkpoint_layout(position,
     expected_layer |= {"input_layernorm.weight", "post_attention_layernorm.weight"}
     if position == "rope" and not normalized:
         expected_layer.add("self_attn.rotary_emb.inv_freq")
-    expected_keys = {"model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"}
+    expected_keys = {"model.token_embedding.weight", "model.norm.weight", "lm_head.weight"}
     expected_keys |= {f"model.layers.{i}.{key}" for i in range(2) for key in expected_layer}
     assert set(model.state_dict()) == expected_keys
     assert model.model.layers[0].self_attn.W_pack.weight.shape == (72, 24)
-    for path, roles in {"self_attn.W_pack": ("q", "k", "v"), "self_attn.o_proj": ("o",),
-                        "mlp.gate_proj": ("gate",), "mlp.up_proj": ("up",), "mlp.down_proj": ("down",)}.items():
+    for path, roles in {"self_attn.W_pack": ("q", "k", "v"), "self_attn.out": ("o",),
+                        "mlp.gate": ("gate",), "mlp.up": ("up",), "mlp.down": ("down",)}.items():
         assert plan.roles(path) == roles
     for key in model.state_dict():
         if not key.startswith("model.layers."):
@@ -83,8 +83,8 @@ def test_real_state_dict_owners_match_definition_and_checkpoint_layout(position,
 
 EXPECTED_GROUPS = [
     ("input_layernorm", ["self_attn.W_pack"]),
-    ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"]),
-    ("mlp.up_proj", ["mlp.down_proj"]),
+    ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+    ("mlp.up", ["mlp.down"]),
 ]
 
 
@@ -98,7 +98,7 @@ def test_awq_scale_folds_preserve_rope_and_alibi_layer_output(position, normaliz
 
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(BaiChuanQModel, model, layer, forward)
-        # `o_proj` reads the attention output; neither the input norm (the
+        # `out` reads the attention output; neither the input norm (the
         # stale fallback on ALiBi layers) nor the 3x-wide W_pack may feed it.
         assert [(source, targets) for source, targets, _consumers in checked] == EXPECTED_GROUPS
 
