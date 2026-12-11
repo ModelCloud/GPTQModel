@@ -208,6 +208,14 @@ ALTERNATE_BRANCHES = {
     "bailing_hybrid": {"attention": "self_attn", "eh_proj": "self_attn"},
 }
 
+# Specs that belong to a sibling layout sharing one definition. The native
+# ``bailing_hybrid`` built here keeps ``q_lora_rank=None`` (a non-``None`` rank
+# selects the remote-code ``bailing_moe`` port instead), so it never owns the
+# fused qkv or the MLA low-rank query pair; the remote port owns both.
+ALTERNATE_SPECS = {
+    "bailing_hybrid": {"self_attn.fused_qkv", "self_attn.q_a_proj", "self_attn.q_b_proj"},
+}
+
 
 def _root(name: str) -> str:
     return name.split(".", 1)[0]
@@ -226,8 +234,11 @@ def _missing_specs(specs, resolved, *, model_type=None):
             missing.append(spec)
 
     alternates = ALTERNATE_BRANCHES.get(model_type, {})
+    alternate_specs = ALTERNATE_SPECS.get(model_type, set())
     unresolved = []
     for spec in missing:
+        if spec in alternate_specs:
+            continue
         primary = alternates.get(_root(spec))
         if primary is not None and not any(_root(name) == _root(spec) for name in resolved):
             assert any(_root(name) == primary for name in resolved), (

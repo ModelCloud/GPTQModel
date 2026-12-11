@@ -32,7 +32,12 @@ BLOCKS = [
 
 def _canonicalize_live_key(key, live):
     """Canonicalize a released key, renaming the attention container only where live owns it."""
-    key = canonicalize_container_key(key, exists=live)
+
+    def owns(path):
+        prefix = path + "."
+        return any(name.startswith(prefix) for name in live)
+
+    key = canonicalize_container_key(key, exists=owns)
     key = canonicalize_attention_key(key)
     key = canonicalize_moe_router(key)
     return canonicalize_checkpoint_leaf(key)
@@ -56,11 +61,11 @@ def test_pinned_checkpoint_shapes_and_live_plan_ownership(text):
                 key = "model.language_model." + key.removeprefix("model.")
             elif key.startswith("visual."):
                 key = "model." + key
-            expected[_canonicalize_live_key(key, actual.__contains__)] = value
+            expected[_canonicalize_live_key(key, actual)] = value
         # The official 2B source shares this parameter and omits its head alias.
         expected["lm_head.weight"] = expected["model.language_model.token_embedding.weight"]
     else:
-        expected = {_canonicalize_live_key(key, actual.__contains__): value for key, value in shapes.items()}
+        expected = {_canonicalize_live_key(key, actual): value for key, value in shapes.items()}
         assert not any("lm_head" in key for key in actual)
     assert actual == expected
     definition = Qwen2VLTextQModel if text else Qwen2VLQModel

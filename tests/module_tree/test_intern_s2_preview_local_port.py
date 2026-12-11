@@ -38,6 +38,10 @@ LAYOUTS = [
 
 def _released_key(name):
     """Map the canonical runtime fused projection to the released checkpoint spelling."""
+    if name.startswith("model.time_series.encoder.layers."):
+        name = name.replace(".up.", ".fc1.").replace(".down.", ".fc2.")
+    if name.startswith("model.visual.blocks."):
+        name = name.replace(".self_attn.", ".attn.")
     return name.replace(".attn.fused_qkv.", ".attn.qkv.")
 
 

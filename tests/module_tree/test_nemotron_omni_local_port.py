@@ -53,7 +53,7 @@ def source_to_runtime_shapes(source):
                          ("vision_model.radio_model.model.patch_generator.pos_embed", "vision_model.embeddings.position_embedding"),
                          ("vision_model.radio_model.model.patch_generator.cls_token.token", "vision_model.embeddings.cls_register_token"),
                          ("vision_model.radio_model.model.blocks.", "vision_model.encoder.layer."),
-                         (".attn.proj.", ".attention.out.")):
+                         (".attn.proj.", ".self_attn.out.")):
             name = name.replace(old, new)
         if name.startswith("vision_model."):
             name = name.replace(".norm1.", ".input_layernorm.")
@@ -66,7 +66,7 @@ def source_to_runtime_shapes(source):
                 name = name.replace(old, new)
         if ".attn.qkv." in name:
             for projection in ("q", "k", "v"):
-                result[name.replace(".attn.qkv.", f".attention.{projection}.")] = (shape[0] // 3, *shape[1:])
+                result[name.replace(".attn.qkv.", f".self_attn.{projection}.")] = (shape[0] // 3, *shape[1:])
         else:
             result[name] = shape
     return result

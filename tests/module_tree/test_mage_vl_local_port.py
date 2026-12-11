@@ -50,6 +50,8 @@ def _checkpoint_shapes():
 
 def _released_key(name):
     """Map the canonical runtime fused projection to Mage-VL's released spelling."""
+    if name.startswith("model.visual.encoder.layers."):
+        name = name.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
     return name.replace(".self_attn.fused_qkv.", ".self_attn.qkv.")
 
 

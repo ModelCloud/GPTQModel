@@ -44,7 +44,12 @@ EXPECTED_PLAN = {
 
 def _canonicalize_live_key(key, live):
     """Canonicalize a released key, renaming the attention container only where live owns it."""
-    key = canonicalize_container_key(key, exists=live)
+
+    def owns(path):
+        prefix = path + "."
+        return any(name.startswith(prefix) for name in live)
+
+    key = canonicalize_container_key(key, exists=owns)
     key = canonicalize_attention_key(key)
     key = canonicalize_moe_router(key)
     return canonicalize_checkpoint_leaf(key)
@@ -195,7 +200,7 @@ def test_pinned_complete_checkpoint_key_inventory(tmp_path, variant):
         model = MiMoV2ForCausalLM(MiMoV2Config(**fixture["config"]))
     state = model.state_dict()
     # The fixture records the released checkpoint spelling for omitted owners.
-    omitted = {_canonicalize_live_key(name, state.__contains__) for name in fixture["model_only_keys"]}
+    omitted = {_canonicalize_live_key(name, state) for name in fixture["model_only_keys"]}
     checkpoint = sorted(set(state) - omitted)
     released = sorted(
         name.replace(".self_attn.", ".attn.") if name.startswith("visual.") else name for name in checkpoint
@@ -209,6 +214,6 @@ def test_pinned_complete_checkpoint_key_inventory(tmp_path, variant):
     state = model.state_dict()
     assert sorted(state) == checkpoint
     for name, shape in fixture.get("header_shapes", {}).items():
-        name = _canonicalize_live_key(name, state.__contains__)
+        name = _canonicalize_live_key(name, state)
         if not name.startswith("model.mtp.") and not name.endswith(("weight_scale_inv", "weight_scale")):
             assert list(state[name].shape) == shape, name
