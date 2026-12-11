@@ -174,16 +174,27 @@ def test_mlx_cptc_dense_prefill_path_matches_torch(monkeypatch):
     )
 
 
-def test_mlx_cptc_full_and_tiled_prefill_match(monkeypatch):
+@pytest.mark.parametrize("codebook", (CPTC_CODEBOOK_E2M5, CPTC_CODEBOOK_INSTREAM))
+def test_mlx_cptc_full_and_tiled_prefill_match(monkeypatch, codebook):
     from gptqmodel.nn_modules.qlinear import mlx_cptc
 
-    linear = _linear(512, 33, bits=4, block_size=128, bias=False)
+    linear = _linear(512, 33, bits=4, block_size=128, bias=False, codebook=codebook)
+    if codebook == CPTC_CODEBOOK_INSTREAM:
+        linear.cptc_scale_anchor_bits.view(torch.float32).fill_(0.0025)
     module = _mlx_linear(linear)
-    x = mx.array(torch.randn(96, 512).numpy())
+    source = torch.randn(96, 512)
+    x = mx.array(source.numpy())
     full = np.array(module(x))
     monkeypatch.setattr(mlx_cptc, "_FULL_DECODE_VALUES", 0)
+    if codebook == CPTC_CODEBOOK_INSTREAM:
+        monkeypatch.setattr(mlx_cptc, "_PREFILL_ROWS", 16)
     tiled = np.array(module(x))
-    np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-6)
+    if codebook == CPTC_CODEBOOK_INSTREAM:
+        expected = linear(source).detach().numpy()
+        np.testing.assert_allclose(full, expected, rtol=2e-5, atol=5e-5)
+        np.testing.assert_allclose(tiled, expected, rtol=2e-5, atol=5e-5)
+    else:
+        np.testing.assert_allclose(tiled, full, rtol=0, atol=1e-6)
 
 
 def test_mlx_cptc_wide_tiled_prefill_matches_full(monkeypatch):

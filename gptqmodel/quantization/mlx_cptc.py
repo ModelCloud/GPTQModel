@@ -235,9 +235,12 @@ def cptc_gemv_mlx(x, packed, table, coeffs, scales, *, bits, trellis_depth,
     out_features, nblocks = packed.shape[:2]
     block_bytes = packed.shape[2]
     shift = 16 - min(table_q, trellis_depth)
+    instream_scales = scales is not None and scales.ndim == 0
+    # MLX lowers a rank-zero input to a scalar, but Metal indexes the anchor.
+    scale_input = scales.reshape(1) if instream_scales else scales
     return _gemv_kernel()(
         inputs=[
-            packed, table, coeffs, scales if scales is not None else table,
+            packed, table, coeffs, scale_input if scale_input is not None else table,
             bias if bias is not None else table,
             x,
         ],
@@ -249,7 +252,7 @@ def cptc_gemv_mlx(x, packed, table, coeffs, scales, *, bits, trellis_depth,
             ("STATE_MASK", (1 << int(trellis_depth)) - 1),
             ("TABLE_SIZE", 1 << int(table_q)),
             ("ABSOLUTE_TABLE", scales is None),
-            ("INSTREAM_SCALES", scales is not None and scales.ndim == 0),
+            ("INSTREAM_SCALES", instream_scales),
             ("HAS_BIAS", bias is not None),
         ],
         grid=(
@@ -271,8 +274,10 @@ def cptc_decode_mlx(packed, table, coeffs, scales, *, bits, trellis_depth,
 
     out_features, nblocks, block_bytes = packed.shape
     shift = 16 - min(table_q, trellis_depth)
+    instream_scales = scales is not None and scales.ndim == 0
+    scale_input = scales.reshape(1) if instream_scales else scales
     return _decode_kernel()(
-        inputs=[packed, table, coeffs, scales if scales is not None else table],
+        inputs=[packed, table, coeffs, scale_input if scale_input is not None else table],
         template=[
             ("K", int(in_features)), ("NB", int(nblocks)),
             ("BLOCK", int(block_size)), ("BLOCK_BYTES", int(block_bytes)),
@@ -280,7 +285,7 @@ def cptc_decode_mlx(packed, table, coeffs, scales, *, bits, trellis_depth,
             ("STATE_MASK", (1 << int(trellis_depth)) - 1),
             ("TABLE_SIZE", 1 << int(table_q)),
             ("ABSOLUTE_TABLE", scales is None),
-            ("INSTREAM_SCALES", scales is not None and scales.ndim == 0),
+            ("INSTREAM_SCALES", instream_scales),
             ("TOTAL", int(out_features * nblocks)),
         ],
         grid=(out_features * nblocks, 1, 1),
