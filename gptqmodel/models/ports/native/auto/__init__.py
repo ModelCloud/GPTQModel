@@ -11,10 +11,12 @@ never registers anything with Transformers.
 
 from importlib import import_module
 
+from torch import nn
 from transformers import __version__ as _FRAMEWORK_VERSION
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.configuration_utils import SubConfigSpec as _FrameworkSubConfigSpec
 
+from gptqmodel_torch.checkpoint_keys import TOKEN_EMBEDDING_ALIASES
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
 from ...configuration import ModelingConfig
@@ -32,9 +34,74 @@ class NativePreTrainedModel(TypedPreTrainedModel):
     library's own model code, so they must behave exactly like it.
     """
 
+    # The canonical runtime leaf is ``token_embedding``; the aliases cover the
+    # handful of ports that still keep their released spelling.
+    _INPUT_EMBEDDING_NAMES = ("token_embedding", *TOKEN_EMBEDDING_ALIASES)
+    _INPUT_EMBEDDING_OWNERS = ("embeddings", "model", "language_model", "base_model")
+
     @classmethod
     def is_custom_code(cls) -> bool:
         return cls.is_remote_code()
+
+    def _input_embedding_owners(self):
+        """Yield ``self`` and nested modules that can own an embedding, breadth first.
+
+        Composite VLMs nest the text decoder at ``model.language_model`` (or
+        ``model.model``), so one level of lookup is not enough.
+        """
+
+        seen = {id(self)}
+        queue = [self]
+        while queue:
+            owner = queue.pop(0)
+            yield owner
+            for attribute in self._INPUT_EMBEDDING_OWNERS:
+                child = getattr(owner, attribute, None)
+                if isinstance(child, nn.Module) and id(child) not in seen:
+                    seen.add(id(child))
+                    queue.append(child)
+
+    def _input_embedding_names(self):
+        """Canonical names first, then an explicit ``_input_embed_layer`` override."""
+
+        layer = getattr(self, "_input_embed_layer", None)
+        if layer and layer not in self._INPUT_EMBEDDING_NAMES:
+            return (layer, *self._INPUT_EMBEDDING_NAMES)
+        return self._INPUT_EMBEDDING_NAMES
+
+    def get_input_embeddings(self):
+        """Resolve the token embedding by canonical name with legacy fallbacks.
+
+        Transformers' default only looks for ``_input_embed_layer`` (normally
+        ``embed_tokens``), which the canonical ``token_embedding`` migration no
+        longer matches. Keeping one shared resolver avoids 100+ per-family
+        copies and still supports ports that were never migrated.
+        """
+
+        names = self._input_embedding_names()
+        for owner in self._input_embedding_owners():
+            for name in names:
+                module = getattr(owner, name, None)
+                if isinstance(module, nn.Module):
+                    return module
+        raise NotImplementedError(
+            f"`get_input_embeddings` found no token embedding on {type(self).__name__}; "
+            f"tried {', '.join(names)}."
+        )
+
+    def set_input_embeddings(self, value):
+        """Replace the token embedding wherever ``get_input_embeddings`` found it."""
+
+        names = self._input_embedding_names()
+        for owner in self._input_embedding_owners():
+            for name in names:
+                if isinstance(getattr(owner, name, None), nn.Module):
+                    setattr(owner, name, value)
+                    return
+        raise NotImplementedError(
+            f"`set_input_embeddings` found no token embedding on {type(self).__name__}; "
+            f"tried {', '.join(names)}."
+        )
 
 
 def _resolve(table, model_type, kind):
