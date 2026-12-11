@@ -522,4 +522,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("triangular57", &nfx_triangular57, "Fused NF57 decode + triangular solve",
         py::arg("packed"), py::arg("escapes"), py::arg("exp_base"), py::arg("rhs"),
         py::arg("upper") = false, py::arg("unit_diagonal") = false);
+  m.def("triangular12", &nfx_triangular12, "Fused NF12 decode + triangular solve",
+        py::arg("packed"), py::arg("escapes"), py::arg("exp_base"), py::arg("rhs"),
+        py::arg("upper") = false, py::arg("unit_diagonal") = false);
 }

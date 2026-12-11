@@ -602,6 +602,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
         py::arg("mode") = 0);
   m.def("triangular28", &nfx_triangular28, "Fused NF28 decode + triangular solve");
   m.def("triangular57", &nfx_triangular57, "Fused NF57 decode + triangular solve");
+  m.def("triangular12", &nfx_triangular12, "Fused NF12 decode + triangular solve");
 }
 
 #endif  // defined(__HIP_PLATFORM_AMD__)

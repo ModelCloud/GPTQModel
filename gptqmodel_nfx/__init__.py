@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import torch
 
-from gptqmodel_nfx import nf28, nf57
+from gptqmodel_nfx import nf12, nf28, nf57
 from gptqmodel_nfx.core import NFXSpec
 
 
@@ -28,6 +28,11 @@ NF28: NFXSpec = nf28.SPEC
 NF57: NFXSpec = nf57.SPEC
 FORMATS = {"nf28": nf28, "nf57": nf57}
 _BY_DTYPE = {torch.float32: nf28, torch.float64: nf57}
+_TRIANGULAR_CODECS = {
+    torch.float32: nf28,
+    torch.float64: nf57,
+    torch.bfloat16: nf12.codec,
+}
 
 
 def format_for(dtype: torch.dtype):
@@ -81,17 +86,25 @@ def triangular_solve(
 ) -> torch.Tensor:
     """Fused NFXX decode + triangular solve for a packed square system.
 
-    ``packed``/``escapes`` hold the system ``A`` (NF28 for FP32, NF57 for FP64)
-    with ``n <= 32`` rows; ``rhs`` is the dense ``[n, m]`` right-hand side in
-    the codec dtype. The kernel decodes ``A`` into shared memory and solves
-    ``X = A^-1 B`` without creating a dense global ``A``.
+    ``packed``/``escapes`` hold the system ``A`` (NF12 for BF16, NF28 for FP32,
+    NF57 for FP64); ``rhs`` is the dense ``[n, m]`` right-hand side in the codec
+    dtype. The kernel decodes ``A`` into shared memory and solves ``X = A^-1 B``
+    without creating a dense global ``A``. NF12 decodes and solves in FP32 and
+    rounds once to BF16; its codec requires ``n == 64`` for a square system.
     """
 
-    if rhs.dtype not in _BY_DTYPE:
-        raise TypeError(f"NFXX triangular solve covers float32 and float64, got {rhs.dtype}")
+    if rhs.dtype not in _TRIANGULAR_CODECS:
+        raise TypeError(
+            "NFXX triangular solve covers bfloat16, float32 and float64, "
+            f"got {rhs.dtype}"
+        )
     from gptqmodel_nfx import _ext
 
-    op = "triangular57" if rhs.dtype == torch.float64 else "triangular28"
+    op = {
+        torch.bfloat16: "triangular12",
+        torch.float32: "triangular28",
+        torch.float64: "triangular57",
+    }[rhs.dtype]
     return getattr(_ext.load(), op)(
         packed,
         escapes,

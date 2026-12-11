@@ -30,6 +30,9 @@ keeps its own fully unrolled, differentiable unit-lower kernels.
 - **1 to 32 rows.** Smaller systems are padded to a 16 or 32 row kernel
   instantiation. Larger systems stay on the library solve, because the compact,
   un-unrolled kernel stops winning there (64×64 on ROCm measured 0.85x).
+- **NF12 is the exception at 64 rows.** Its codec requires `K % 64 == 0`, so a
+  square system is at least 64×64; the fused NF12 path supports exactly that
+  size and accumulates in FP32 (see below).
 - **Any right-hand-side width**, split across `blockIdx.y` column tiles so a
   single system with a wide right-hand side still fills the device.
 
@@ -111,23 +114,30 @@ Accuracy, against a float64 oracle over every combination of lower/upper,
 unit/non-unit and 1–32 rows: FP32 relative error 5.3e-8 (tolerance 1e-6), FP64
 relative error 2.8e-16. FP32 agrees with the library FP32 solve to 1.8e-7.
 
-## NF28 and NF57
+## NF12, NF28 and NF57
 
-`gptqmodel_nfx.nf28` is a lossless FP32 codec (1 sign + 4 exponent-delta + 23
-mantissa bits) and `gptqmodel_nfx.nf57` is a lossless FP64 codec (1 + 4 + 52
-bits). They are payload containers, not arithmetic: the package contains no
-`torch.linalg` call, no Cholesky, and no triangular solve. Their decoded payloads
-are ordinary FP32/FP64 tensors, so they feed the dense kernel directly — covered
-by `tests/test_nfx_triangular_solve.py`, which round-trips a triangular system
-and its right-hand side through both codecs bit-exactly and then solves.
+`gptqmodel_nfx.nf12` is a lossless BF16 codec (1 sign + 4 exponent-delta + 7
+mantissa bits), `nf28` is lossless FP32 (1 + 4 + 23 bits) and `nf57` is lossless
+FP64 (1 + 4 + 52 bits). They are payload containers, not arithmetic: the
+package contains no `torch.linalg` call, no Cholesky, and no triangular solve.
+Their decoded payloads are ordinary BF16/FP32/FP64 tensors, so they feed the
+dense kernel directly — covered by `tests/test_nfx_triangular_solve.py`, which
+round-trips a triangular system and its right-hand side through the codecs
+bit-exactly and then solves.
 
 When a caller already holds the system **packed**, `solve_triangular_nfx`
 (`gptqmodel.utils.triangular`) and `gptqmodel_nfx.triangular_solve` decode it
 inside the kernel and solve in one launch. The kernel stages the decoded system
 in shared memory, so no dense global `A` is allocated. `rhs` stays dense: it is
 the wide operand and the solve writes it once. Decoding is bit exact, so the
-fused result is bit-identical to decoding first and calling the dense kernel
-(asserted for FP32/FP64 × lower/upper × unit/non-unit × 8/16/24/32 rows).
+fused FP32/FP64 result is bit-identical to decoding first and calling the dense
+kernel (asserted for lower/upper × unit/non-unit × 8/16/24/32 rows).
+
+NF12 stores BF16 in a tiled super-atom layout, and its codec requires
+`N % 16 == 0` and `K % 64 == 0`, so a square system is 64×64. The fused NF12
+path unpacks that layout in-kernel, converts each BF16 value to FP32, solves in
+FP32, and rounds once to BF16 on output; it never does BF16 arithmetic. It is
+matched against the FP64 oracle of the decoded system within BF16 resolution.
 
 ```python
 from gptqmodel.utils.triangular import solve_triangular_nfx
@@ -143,7 +153,7 @@ launch; use it when the system is already packed, not to avoid a dense batch.
 
 ```mermaid
 flowchart TD
-    A["packed NF28/NF57 system<br/>+ dense rhs"] --> B["solve_triangular_nfx"]
+    A["packed NF12/NF28/NF57 system<br/>+ dense rhs"] --> B["solve_triangular_nfx"]
     B --> C{"gradients or torch.compile?"}
     C -->|"yes"| D["decode system<br/>+ solve_triangular"]
     C -->|"no"| E{"gptqmodel_nfx build<br/>has the triangular op?"}
@@ -167,3 +177,4 @@ side, RTX 4090:
 | 24×24 FP64 | 31.6 µs | 35.6 µs | 21.2 µs | **1.7x** |
 | 32×32 FP32 | 22.3 µs | 22.5 µs | 15.4 µs | **1.5x** |
 | 32×32 FP64 | 37.7 µs | 35.8 µs | 28.7 µs | **1.2x** |
+| 64×64 BF16 (NF12) | — | 28.5 µs (decode + FP32 solve) | 27.6 µs | **1.03x** |

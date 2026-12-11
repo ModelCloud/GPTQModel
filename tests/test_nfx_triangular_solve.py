@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from gptqmodel.utils.triangular import solve_triangular, solve_triangular_nfx
-from gptqmodel_nfx import nf28, nf57
+from gptqmodel_nfx import nf12, nf28, nf57
 from gptqmodel_nfx import triangular_solve as nfx_triangular_solve
 
 
@@ -135,6 +135,35 @@ def test_fused_nfx_solve_validates_operands():
     big_packed, big_escapes, big_base = nf28.encode(big)
     with pytest.raises(RuntimeError, match="1..32"):
         nfx_triangular_solve(big_packed, big_escapes, big_base, _rhs(40, 4, torch.float32))
+
+
+@needs_accelerator
+@pytest.mark.parametrize("upper", [False, True])
+@pytest.mark.parametrize("unit", [False, True])
+def test_fused_nf12_solve_matches_float64_oracle(upper, unit):
+    """NF12 unpacks its tiled BF16 groups, solves in FP32 and rounds once."""
+
+    n = 64  # NF12 requires K % 64 == 0, so this is its smallest square system
+    system = _triangular_system(n, torch.bfloat16, upper=upper, unit=unit)
+    rhs = _rhs(n, 32, torch.bfloat16)
+    packed, escapes, exp_base = nf12.codec.encode(system)
+    decoded = nf12.codec.decode(packed, escapes, exp_base, n=n, k=n)
+    assert torch.equal(decoded, system)
+
+    fused = solve_triangular_nfx(
+        packed, escapes, exp_base, rhs, upper=upper, unit_diagonal=unit
+    )
+    reference = torch.linalg.solve_triangular(
+        decoded.float(), rhs.float(), upper=upper, unitriangular=unit
+    ).to(torch.bfloat16)
+    oracle = torch.linalg.solve_triangular(
+        decoded.double(), rhs.double(), upper=upper, unitriangular=unit
+    )
+
+    assert fused.dtype == torch.bfloat16
+    assert fused.shape == rhs.shape
+    assert _relative(fused, reference) < 1e-2
+    assert _relative(fused, oracle) < 1e-2
 
 
 def test_fused_nfx_helper_falls_back_on_cpu():

@@ -62,11 +62,13 @@ def solve_triangular_nfx(
 ) -> torch.Tensor:
     """Solve a packed NF28/NF57 triangular system without a dense global ``A``.
 
-    ``packed``/``escapes``/``exp_base`` describe the square system (NF28 for
-    FP32, NF57 for FP64); ``rhs`` is dense ``[n, m]`` in the codec dtype. The
-    fused kernel decodes the system into shared memory, so no dense system
-    tensor outlives the call. When the native build or the shape is
-    unsupported, the system is decoded and passed to :func:`solve_triangular`.
+    ``packed``/``escapes``/``exp_base`` describe the square system (NF12 for
+    BF16, NF28 for FP32, NF57 for FP64); ``rhs`` is dense ``[n, m]`` in the
+    codec dtype. The fused kernel decodes the system into shared memory, so no
+    dense system tensor outlives the call. When the native build or the shape
+    is unsupported, the system is decoded and passed to
+    :func:`solve_triangular`; NF12 falls back through FP32 because the library
+    solve has no BF16 kernel.
     """
 
     needs_grad = torch.is_grad_enabled() and (
@@ -89,5 +91,12 @@ def solve_triangular_nfx(
     from gptqmodel_nfx import decode as _nfx_decode
 
     n = rhs.shape[-2]
+    if rhs.dtype == torch.bfloat16:
+        from gptqmodel_nfx import nf12
+
+        system = nf12.codec.decode(packed, escapes, exp_base, n=n, k=n)
+        return solve_triangular(
+            system.float(), rhs.float(), upper=upper, unit_diagonal=unit_diagonal
+        ).to(torch.bfloat16)
     system = _nfx_decode(packed, escapes, exp_base, rhs.dtype, n=n, k=n)
     return solve_triangular(system, rhs, upper=upper, unit_diagonal=unit_diagonal)
