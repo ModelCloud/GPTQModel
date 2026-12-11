@@ -240,6 +240,32 @@ def test_kimi_k25_released_vision_inventory():
     assert {name: value.shape for name, value in mapped.items()} == actual
 
 
+def test_kimi_k25_released_state_fuses_vision_qkv():
+    from tests.test_kimi_k25_local_port import PackagedKimi, released_state
+
+    model = PackagedKimi(_config()).eval()
+    released = released_state(model)
+    heads = model.config.vision_config.num_attention_heads
+
+    def permute(tensor):
+        shape = tensor.shape
+        return tensor.reshape(heads, 2, shape[0] // heads // 2, *shape[1:]).transpose(1, 2).reshape(shape)
+
+    for index, layer in enumerate(model.model.vision_tower.layers):
+        for suffix in ("weight", "bias"):
+            expected = torch.cat([
+                permute(getattr(layer.attn.q, suffix)),
+                permute(getattr(layer.attn.k, suffix)),
+                getattr(layer.attn.v, suffix),
+            ])
+            actual = released[f"vision_tower.encoder.blocks.{index}.wqkv.{suffix}"]
+            torch.testing.assert_close(actual, expected)
+            assert not any(
+                f"vision_tower.encoder.blocks.{index}.attn.{projection}.{suffix}" in released
+                for projection in "qkv"
+            )
+
+
 @torch.inference_mode()
 def _run(mode, source, destination, argument):
     _block_model_dependencies()

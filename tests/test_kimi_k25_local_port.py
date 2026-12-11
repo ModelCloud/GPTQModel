@@ -172,11 +172,16 @@ def released_state(model):
             if ".layers." in name:
                 name = name.replace(".layers.", ".encoder.blocks.")
                 name = name.replace(".norm1.", ".norm0.").replace(".norm2.", ".norm1.")
+                name = name.replace(".input_layernorm.", ".norm0.").replace(
+                    ".post_attention_layernorm.", ".norm1."
+                )
                 name = name.replace(".mlp.fc1.", ".mlp.fc0.").replace(".mlp.fc2.", ".mlp.fc1.")
                 name = name.replace(".attn.proj.", ".wo.")
-                if any(f".attn.{p}_proj." in name for p in "qkv"):
+                for projection in "qkv":
+                    name = name.replace(f".attn.{projection}_proj.", f".attn.{projection}.")
+                if any(f".attn.{p}." in name for p in "qkv"):
                     projection = name.split(".attn.")[1][0]
-                    prefix, suffix = name.split(f".attn.{projection}_proj.")
+                    prefix, suffix = name.split(f".attn.{projection}.")
                     if projection in "qk":
                         heads = model.config.vision_config.num_attention_heads
                         shape = tensor.shape
