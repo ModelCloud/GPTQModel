@@ -52,7 +52,7 @@ class _Decoder(BartPreTrainedModel):
     _can_record_outputs = {
         "hidden_states": [BartDecoderLayer, XGLMDecoderLayer],
         "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(BartAttention, index=1, layer_name="encoder_attn"),
+        "cross_attentions": OutputRecorder(BartAttention, index=1, layer_name="cross_attn"),
     }
 
     def __init__(self, config):
@@ -83,8 +83,8 @@ class _Decoder(BartPreTrainedModel):
                 layer = BartDecoderLayer(config, idx)
             cross_width = config.cross_attention_hidden_size
             if cross_width is not None and cross_width != width:
-                layer.encoder_attn.k = nn.Linear(cross_width, width)
-                layer.encoder_attn.v = nn.Linear(cross_width, width)
+                layer.cross_attn.k = nn.Linear(cross_width, width)
+                layer.cross_attn.v = nn.Linear(cross_width, width)
             self.layers.append(layer)
         self.gradient_checkpointing = False
         self.dropout = nn.Dropout(config.dropout)

@@ -38,7 +38,7 @@ class _CrossAttention(nn.Module):
         self.heads = heads
         self.index = index
         self.attention = attention
-        # Production BART retains encoder_attn in checkpoint precision.
+        # Production BART retains cross_attn in checkpoint precision.
         self.q = linear(width, width, bias=bias)
         self.k = linear(source_width or width, width, bias=key_bias and bias)
         self.v = linear(source_width or width, width, bias=bias)
@@ -74,21 +74,21 @@ class _SourceLayer(_OPTLayer):
         )
         if config["add_cross_attention"]:
             width = config["hidden_size"]
-            self.encoder_attn = _CrossAttention(
+            self.cross_attn = _CrossAttention(
                 width, config["attention_heads"], index, key_bias=key_bias is not False,
                 bias=attention_bias, source_width=config.get("cross_attention_hidden_size"), linear=cross_linear,
                 attention=attention,
             )
-            self.encoder_attn_layer_norm = nn.LayerNorm(width)
+            self.cross_attn_layer_norm = nn.LayerNorm(width)
 
     def forward(self, x, rotations, mask, cache, *, source=None, source_mask=None, reuse_cross=False):
         x = self.attend(x, mask, getattr(cache, "self_attention_cache", cache))
         if source is not None or reuse_cross:
-            normalized = self.encoder_attn_layer_norm(x) if self.before else x
+            normalized = self.cross_attn_layer_norm(x) if self.before else x
             cross_cache = getattr(cache, "cross_attention_cache", None)
-            x = x + self.encoder_attn(normalized, source, source_mask, cross_cache)
+            x = x + self.cross_attn(normalized, source, source_mask, cross_cache)
             if not self.before:
-                x = self.encoder_attn_layer_norm(x)
+                x = self.cross_attn_layer_norm(x)
         return self.feed_forward(x)
 
 

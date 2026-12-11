@@ -137,16 +137,25 @@ _MOE_ROUTER_PARENTS = frozenset({
 })
 
 
-ATTENTION_CONTAINER_ALIASES = {
-    "attention": "self_attn",
-    "attn": "self_attn",
-    "self_att": "self_attn",
-    "self_attention": "self_attn",
-}
-FFN_CONTAINER_ALIASES = {
-    "ffn": "mlp",
-    "feed_forward": "mlp",
-    "feedforward": "mlp",
+CONTAINER_ALIASES = {
+    # Self-attention: queries, keys, and values come from the same sequence.
+    "self_attn": ("self", "self_attn"),
+    "attention": ("self", "self_attn"),
+    "attn": ("self", "self_attn"),
+    "self_att": ("self", "self_attn"),
+    "self_attention": ("self", "self_attn"),
+    # Cross-attention: queries come from the decoder, keys/values from another
+    # sequence (encoder states or a multimodal tower).
+    "cross_attn": ("cross", "cross_attn"),
+    "cross_attention": ("cross", "cross_attn"),
+    "encoder_attn": ("cross", "cross_attn"),
+    "cross_attn_layer_norm": ("cross_norm", "cross_attn_layer_norm"),
+    "encoder_attn_layer_norm": ("cross_norm", "cross_attn_layer_norm"),
+    # Dense feed-forward block.
+    "mlp": ("ffn", "mlp"),
+    "ffn": ("ffn", "mlp"),
+    "feed_forward": ("ffn", "mlp"),
+    "feedforward": ("ffn", "mlp"),
 }
 
 
@@ -164,14 +173,10 @@ def canonicalize_container_key(name, exists=None):
     result = []
     seen = set()
     for part in parts:
-        role = None
-        if part in ATTENTION_CONTAINER_ALIASES:
-            role = "attention"
-        elif part in FFN_CONTAINER_ALIASES:
-            role = "ffn"
-        if role is not None and role not in seen:
-            target = ATTENTION_CONTAINER_ALIASES.get(part) or FFN_CONTAINER_ALIASES[part]
-            if exists is None or exists(".".join((*result, target))):
+        alias = CONTAINER_ALIASES.get(part)
+        if alias is not None:
+            role, target = alias
+            if role not in seen and (exists is None or exists(".".join((*result, target)))):
                 result.append(target)
                 seen.add(role)
                 continue

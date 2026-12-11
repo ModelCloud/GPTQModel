@@ -59,8 +59,8 @@ class XGLMDecoderLayer(GradientCheckpointingLayer):
         if cross_attention is None:
             cross_attention = config.add_cross_attention
         if cross_attention:
-            self.encoder_attn = BartAttention(**options)
-            self.encoder_attn_layer_norm = nn.LayerNorm(width)
+            self.cross_attn = BartAttention(**options)
+            self.cross_attn_layer_norm = nn.LayerNorm(width)
         ffn_dim = config.ffn_dim if ffn_dim is None else ffn_dim
         self.fc1 = nn.Linear(width, ffn_dim)
         self.fc2 = nn.Linear(ffn_dim, width)
@@ -75,7 +75,7 @@ class XGLMDecoderLayer(GradientCheckpointingLayer):
                                   cache=cache, **kwargs)
         hidden_states = hidden_states + self.dropout(delta)
         if encoder_hidden_states is not None:
-            delta, _ = self.encoder_attn(self.encoder_attn_layer_norm(hidden_states),
+            delta, _ = self.cross_attn(self.cross_attn_layer_norm(hidden_states),
                                          key_value_states=encoder_hidden_states, attention_mask=encoder_attention_mask,
                                          cache=cache, **kwargs)
             hidden_states = hidden_states + self.dropout(delta)
@@ -92,7 +92,7 @@ class XGLMPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {
         "hidden_states": XGLMDecoderLayer,
         "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(BartAttention, index=1, layer_name="encoder_attn"),
+        "cross_attentions": OutputRecorder(BartAttention, index=1, layer_name="cross_attn"),
     }
 
 

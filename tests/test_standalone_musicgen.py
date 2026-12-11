@@ -51,7 +51,7 @@ def test_packed_musicgen_conditioning_and_dispatch(tmp_path, melody, fmt, channe
     reference.load_state_dict(unpack_weights(raw, fmt, 16, torch.float32))
     reference.to(device)
     model = load_checkpoint(packed, device=device)
-    assert any(key.endswith("encoder_attn.k_proj.qweight") for key in raw) is (not melody)
+    assert any(key.endswith("cross_attn.k.qweight") for key in raw) is (not melody)
     prompt = torch.tensor([[32, 11], [32, 7], [32, 9], [32, 12]], device=device)
     source = torch.randn(2, 3, 32, device=device)
     mask = torch.tensor([[1, 1, 0]], device=device).expand(2, -1)
@@ -138,7 +138,7 @@ def test_sequential_musicgen_calibration(tmp_path, melody):
         {"input_ids": torch.randint(32, (4, 6)), "encoder_hidden_states": torch.randn(1, 3, 32)},
         {"input_ids": torch.randint(32, (2, 4, 7)), "encoder_hidden_states": torch.randn(2, 5, 32)},
     ]
-    projection = "self_attn.q_proj" if melody else "encoder_attn.k_proj"
+    projection = "self_attn.q" if melody else "cross_attn.k"
     key = "model.decoder.layers.0." + projection
     original = reference.get_submodule(key)
     observations = []

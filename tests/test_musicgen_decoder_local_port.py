@@ -23,7 +23,9 @@ def test_conditioned_codebook_cache(melody, tmp_path):
     reference = tiny_reference(melody)
     reference.save_pretrained(tmp_path)
     local = getattr(musicgen, type(reference).__name__).from_pretrained(tmp_path, attn_implementation="eager")
-    assert local.state_dict().keys() == reference.state_dict().keys()
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    assert set(local.state_dict()) == {canonicalize_checkpoint_key(key) for key in reference.state_dict()}
     codes = torch.randint(0, 32, (4, 5))
     context = torch.randn((2, 3, 32))
     kw = {"encoder_hidden_states": context, "encoder_attention_mask": torch.tensor([[1, 1, 1], [0, 1, 1]])}
@@ -123,8 +125,13 @@ def test_extract_decoder_from_composite_archive(tmp_path, family, sharded):
     dst = tmp_path / "standalone"
     extract(src, dst)
     local = port.from_pretrained(dst)
-    assert set(local.state_dict()) == set(reference.state_dict())
-    for name, value in reference.state_dict().items():
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    reference_state = {
+        canonicalize_checkpoint_key(name): value for name, value in reference.state_dict().items()
+    }
+    assert set(local.state_dict()) == set(reference_state)
+    for name, value in reference_state.items():
         torch.testing.assert_close(local.state_dict()[name], value, atol=0, rtol=0)
 
 

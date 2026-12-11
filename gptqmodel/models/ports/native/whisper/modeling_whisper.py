@@ -106,9 +106,9 @@ class WhisperEncoderLayer(GradientCheckpointingLayer):
                                           is_causal=decoder, config=config, layer_idx=layer_idx)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         if decoder:
-            self.encoder_attn = WhisperAttention(width, heads, config.attention_dropout, is_decoder=True,
+            self.cross_attn = WhisperAttention(width, heads, config.attention_dropout, is_decoder=True,
                                                 config=config, layer_idx=layer_idx)
-            self.encoder_attn_layer_norm = nn.LayerNorm(width)
+            self.cross_attn_layer_norm = nn.LayerNorm(width)
         self.activation_fn = ACT2FN[config.activation_function]
         self.fc1 = nn.Linear(width, inner)
         self.fc2 = nn.Linear(inner, width)
@@ -140,7 +140,7 @@ class WhisperDecoderLayer(WhisperEncoderLayer):
         delta, _ = self.self_attn(self.self_attn_layer_norm(hidden_states), attention_mask=attention_mask, cache=cache, **kwargs)
         state = self.add(hidden_states, delta)
         if encoder_hidden_states is not None:
-            delta, _ = self.encoder_attn(self.encoder_attn_layer_norm(state), key_value_states=encoder_hidden_states,
+            delta, _ = self.cross_attn(self.cross_attn_layer_norm(state), key_value_states=encoder_hidden_states,
                                          cache=cache, **kwargs)
             state = self.add(state, delta)
         return self.feed_forward(state)
@@ -204,7 +204,7 @@ class WhisperDecoder(WhisperPreTrainedModel):
     _can_record_outputs = {
         "hidden_states": WhisperDecoderLayer,
         "attentions": OutputRecorder(WhisperAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(WhisperAttention, index=1, layer_name="encoder_attn"),
+        "cross_attentions": OutputRecorder(WhisperAttention, index=1, layer_name="cross_attn"),
     }
 
     def __init__(self, config):

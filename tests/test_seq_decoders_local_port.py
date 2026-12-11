@@ -23,7 +23,12 @@ def test_standalone_decoder_matches_weights_logits_and_cache(family, cross):
     ref = AutoModelForCausalLM.from_config(source).eval()
     config = getattr(seq_decoders, type(source).__name__)(**spec)
     actual = getattr(seq_decoders, type(ref).__name__)(config).eval()
-    actual.load_state_dict(ref.state_dict(), strict=True)
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    actual.load_state_dict(
+        {canonicalize_checkpoint_key(name): value for name, value in ref.state_dict().items()},
+        strict=True,
+    )
     ids = torch.tensor([[1, 3, 4, 6], [7, 6, 2, 9]])
     mask = ids.ne(1)
     extra = {"encoder_hidden_states": torch.randn(2, 4, spec.get("cross_attention_hidden_size", 32)),

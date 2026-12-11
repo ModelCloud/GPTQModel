@@ -62,8 +62,8 @@ class MusicgenDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = BartAttention(**args, is_causal=True)
         self.self_attn_layer_norm = nn.LayerNorm(config.hidden_size)
         if config.model_type == "musicgen_decoder":
-            self.encoder_attn = BartAttention(**args)
-            self.encoder_attn_layer_norm = nn.LayerNorm(config.hidden_size)
+            self.cross_attn = BartAttention(**args)
+            self.cross_attn_layer_norm = nn.LayerNorm(config.hidden_size)
         self.fc1 = nn.Linear(config.hidden_size, config.ffn_dim, bias=False)
         self.fc2 = nn.Linear(config.ffn_dim, config.hidden_size, bias=False)
         self.final_layernorm = nn.LayerNorm(config.hidden_size)
@@ -76,7 +76,7 @@ class MusicgenDecoderLayer(GradientCheckpointingLayer):
         delta, _ = self.self_attn(self.self_attn_layer_norm(hidden_states), attention_mask=attention_mask, cache=cache)
         x = hidden_states + self.dropout(delta)
         if encoder_hidden_states is not None:
-            delta, _ = self.encoder_attn(self.encoder_attn_layer_norm(x), key_value_states=encoder_hidden_states,
+            delta, _ = self.cross_attn(self.cross_attn_layer_norm(x), key_value_states=encoder_hidden_states,
                                          attention_mask=encoder_attention_mask, cache=cache)
             x = x + self.dropout(delta)
         delta = self.fc2(self.act_dropout(self.activation(self.fc1(self.final_layernorm(x)))))

@@ -168,7 +168,7 @@ def _run(mode, root, device):
         if not causal:
             model.get_encoder().register_forward_hook(counter("encoder"))
         for index, layer in enumerate(model.decoder.layers):
-            layer.encoder_attn.k_proj.register_forward_hook(counter(index))
+            layer.cross_attn.k.register_forward_hook(counter(index))
         engine = model.continuous_dispatch(page_size=2, max_batch_size=len(sources))
         tokens = {i: [] for i in range(len(sources))}
         engine.submit(0, prompts[0], processor_inputs=sources[0], max_new_tokens=4)
@@ -238,7 +238,15 @@ def test_whisper_independent_dense_oracle(request, fixture):
             weight = layer(torch.eye(layer.in_features)).T
             if layer.bias is not None:
                 weight = weight - layer.bias[:, None]
-            reference.get_submodule(name).weight.copy_(weight)
+            reference_name = name.replace(".cross_attn.", ".encoder_attn.").replace(
+                ".cross_attn_layer_norm.", ".encoder_attn_layer_norm."
+            )
+            for leaf in ("q", "k", "v", "out"):
+                if reference_name.endswith(f".{leaf}"):
+                    reference_name = reference_name[: -len(leaf)] + f"{leaf}_proj"
+                else:
+                    reference_name = reference_name.replace(f".{leaf}.", f".{leaf}_proj.")
+            reference.get_submodule(reference_name).weight.copy_(weight)
     features = load_file(root / "source0.safetensors")
     ids = torch.tensor([[1, 8, 9]])
     if causal:

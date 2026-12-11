@@ -5,6 +5,11 @@ from ..local import LocalModelLoader
 
 
 class XGLMQModel(BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.cross_attn\.", ".encoder_attn."),
+        (r"\.cross_attn_layer_norm\.", ".encoder_attn_layer_norm."),
+    )
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.xglm.XGLMConfig",
         model_class="gptqmodel.models.ports.xglm.XGLMForCausalLM",
@@ -12,7 +17,7 @@ class XGLMQModel(BaseQModel):
     pre_lm_head_norm_module = "model.layer_norm"
     module_tree = ["model", "layers", "#", {
         "self_attn_layer_norm:!": (), "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-        "encoder_attn_layer_norm:?": (), "encoder_attn:?": (),
+        "cross_attn_layer_norm:?": (), "cross_attn:?": (),
         "final_layernorm:!": (), "fc1": ("fc1",), "fc2": ("fc2",),
     }]
 

@@ -160,6 +160,7 @@ second container for the same role.
 | Role | Canonical container | Common external containers |
 | --- | --- | --- |
 | Decoder self-attention | `self_attn` | `self_attention`, `attention`, `attn`, and nested `attn.attention` / `attention.self_attention` |
+| Cross-attention | `cross_attn` | `encoder_attn`, `cross_attention`, and `encoder_attn_layer_norm` for its sibling norm |
 | Feed-forward block | `mlp` | `ffn`, `feed_forward`, `feedforward` |
 | Routed expert population | `experts` | A family-qualified population keeps its qualifier, such as `text_experts` |
 | Shared expert population | `shared_experts` | |
@@ -169,7 +170,9 @@ The block-level container of each role is canonical. A nested
 family-specific wrapper keeps its own name, so `attn.attention` becomes
 `self_attn.attention`. An encoder attention block that owns a distinct
 `self`/`output` decomposition (BERT/Roberta) is a different concept and keeps
-`attention` as its container.
+`attention` as its container. Self- and cross-attention are distinct roles:
+`self_attn` never absorbs `encoder_attn`, and `cross_attn` never absorbs
+`self_attn`.
 
 ### Tensor ingress mappings
 
