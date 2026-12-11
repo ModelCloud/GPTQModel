@@ -221,7 +221,9 @@ class CheckpointExtension:
             # resume never depends on a temporary spill directory surviving.
             shard_refs = {}
             for digest, source in shards:
-                stored = self.store.put_file(source)
+                # dump_file already hashed the shard; let put_file reuse a
+                # verified object without rewriting unchanged bytes (#7899).
+                stored = self.store.put_file(source, digest=digest)
                 if stored != digest:
                     raise CheckpointError(
                         "spilled calibration shard changed during checkpoint"

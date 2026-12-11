@@ -267,23 +267,47 @@ class CheckpointStore:
             return path
         return self.object_path(digest)
 
-    def put_file(self, source: Path) -> str:
-        """Stream a quiesced artifact into the store using bounded host memory."""
+    def put_file(self, source: Path, *, digest: str | None = None) -> str:
+        """Stream a quiesced artifact into the store using bounded host memory.
+
+        ``digest`` is an optional caller-computed content digest. When the
+        object it names is already stored and verified, the source is not read,
+        copied, or fsynced again. This is what keeps a checkpoint that
+        references an unchanged spill shard from rewriting it (#7899).
+        """
         self._check_owner()
         source = source.absolute()
         if source.parent == self.root / "objects":
             self.object_path(source.name)
             return source.name
+        if digest is not None:
+            if (
+                not isinstance(digest, str)
+                or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            ):
+                raise CheckpointCorrupt("invalid object reference")
+            destination = self.root / "objects" / digest
+            if destination.exists():
+                try:
+                    self.object_path(digest)
+                    return digest
+                except CheckpointCorrupt:
+                    # Fall through to the repair path below.
+                    pass
         temporary = self.root / "objects" / f".{uuid4().hex}.tmp"
-        digest = hashlib.sha256()
+        computed = hashlib.sha256()
         try:
             with source.open("rb") as reader, temporary.open("xb") as writer:
                 while chunk := reader.read(8 * 1024 * 1024):
-                    digest.update(chunk)
+                    computed.update(chunk)
                     writer.write(chunk)
                 writer.flush()
                 os.fsync(writer.fileno())
-            ref = digest.hexdigest()
+            ref = computed.hexdigest()
+            if digest is not None and ref != digest:
+                raise CheckpointCorrupt(
+                    f"source changed while publishing checkpoint object {digest}"
+                )
             destination = self.root / "objects" / ref
             if destination.exists():
                 try:

@@ -5,9 +5,91 @@
 
 from functools import lru_cache
 
+from .quantizer import SCALE_STORAGE_FLOOR
+
+
+_RTN_SOURCE = """
+    uint lane = thread_position_in_threadgroup.x & 31u;
+    uint group = threadgroup_position_in_grid.y * WARPS
+        + (thread_position_in_threadgroup.x >> 5u);
+    if (group >= TOTAL) return;
+    uint row = group / GROUPS;
+    uint start = (group % GROUPS) * GROUP_SIZE;
+    uint end = min(start + uint(GROUP_SIZE), uint(COLS));
+    float minimum = 0.0f;
+    float maximum = 0.0f;
+    for (uint col = start + lane; col < end; col += 32) {
+        float value = float(weight[row * COLS + col]);
+        minimum = min(minimum, value);
+        maximum = max(maximum, value);
+    }
+    minimum = simd_min(minimum);
+    maximum = simd_max(maximum);
+    if (SYMMETRIC) {
+        // The stored zero point is fixed, so the range is
+        // zero-centered even when the group never goes negative.
+        maximum = max(-minimum, maximum);
+        minimum = -maximum;
+    }
+    if (minimum == 0.0f && maximum == 0.0f) {
+        minimum = -1.0f;
+        maximum = 1.0f;
+    }
+    float span = maximum - minimum;
+    bool wide = metal::isfinite(maximum) && metal::isfinite(minimum)
+        && metal::isinf(span);
+    float scale = wide ? maximum / float(MAXQ) - minimum / float(MAXQ)
+                       : span / float(MAXQ);
+    // _floor_scale_for_storage: a tiny nonzero group must still have a
+    // scale that survives the FP16 checkpoint layout. Apply the floor
+    // before the zero point and codes so they describe the same grid.
+    if (scale >= 0.0f && scale < SCALE_FLOOR) {
+        scale = SCALE_FLOOR;
+    }
+    float zero = SYMMETRIC ? float((MAXQ + 1) / 2) :
+        metal::rint(-minimum / scale);
+    if (lane == 0) {
+        scales[group] = scale;
+        zeros[group] = zero;
+    }
+    float lo = 0.0f;
+    float hi = float(MAXQ);
+    // Restrict the integer grid before reconstruction so replay and
+    // later packing still describe the same affine codes.
+    if (metal::isfinite(scale) && scale > 0.0f
+        && scale * max(zero, float(MAXQ) - zero) > VALUE_LIMIT) {
+        float steps = metal::floor(VALUE_LIMIT / scale);
+        // A rounded division can admit one unrepresentable step.
+        if (scale * steps > VALUE_LIMIT) steps -= 1.0f;
+        lo = max(lo, zero - steps);
+        hi = min(hi, zero + steps);
+    }
+    for (uint col = start + lane; col < end; col += 32) {
+        float value = float(weight[row * COLS + col]);
+        float code = metal::clamp(metal::rint(value / scale) + zero,
+                                  lo, hi);
+        float dequantized = scale * (code - zero);
+        quantized[row * COLS + col] = OUTPUT_CAST(dequantized);
+    }
+"""
+
+
+def _rtn_source(*, output_cast, value_limit, scale_floor):
+    """Render the Metal source with its compile-time constants."""
+
+    return (
+        _RTN_SOURCE.replace("OUTPUT_CAST", output_cast)
+        .replace("VALUE_LIMIT", f"{value_limit:.9e}f")
+        .replace("SCALE_FLOOR", f"{scale_floor:.9e}f")
+    )
+
 
 @lru_cache(maxsize=6)
-def _rtn_kernel(output_type="float32", value_limit=None):
+def _rtn_kernel(
+    output_type="float32",
+    value_limit=None,
+    scale_floor=SCALE_STORAGE_FLOOR,
+):
     import mlx.core as mx
 
     output_cast = {
@@ -21,64 +103,11 @@ def _rtn_kernel(output_type="float32", value_limit=None):
         name="gptqmodel_rtn_group_parallel",
         input_names=["weight"],
         output_names=["quantized", "scales", "zeros"],
-        source="""
-            uint lane = thread_position_in_threadgroup.x & 31u;
-            uint group = threadgroup_position_in_grid.y * WARPS
-                + (thread_position_in_threadgroup.x >> 5u);
-            if (group >= TOTAL) return;
-            uint row = group / GROUPS;
-            uint start = (group % GROUPS) * GROUP_SIZE;
-            uint end = min(start + uint(GROUP_SIZE), uint(COLS));
-            float minimum = 0.0f;
-            float maximum = 0.0f;
-            for (uint col = start + lane; col < end; col += 32) {
-                float value = float(weight[row * COLS + col]);
-                minimum = min(minimum, value);
-                maximum = max(maximum, value);
-            }
-            minimum = simd_min(minimum);
-            maximum = simd_max(maximum);
-            if (SYMMETRIC) {
-                // The stored zero point is fixed, so the range is
-                // zero-centered even when the group never goes negative.
-                maximum = max(-minimum, maximum);
-                minimum = -maximum;
-            }
-            if (minimum == 0.0f && maximum == 0.0f) {
-                minimum = -1.0f;
-                maximum = 1.0f;
-            }
-            float span = maximum - minimum;
-            bool wide = metal::isfinite(maximum) && metal::isfinite(minimum)
-                && metal::isinf(span);
-            float scale = wide ? maximum / float(MAXQ) - minimum / float(MAXQ)
-                               : span / float(MAXQ);
-            float zero = SYMMETRIC ? float((MAXQ + 1) / 2) :
-                metal::rint(-minimum / scale);
-            if (lane == 0) {
-                scales[group] = scale;
-                zeros[group] = zero;
-            }
-            float lo = 0.0f;
-            float hi = float(MAXQ);
-            // Restrict the integer grid before reconstruction so replay and
-            // later packing still describe the same affine codes.
-            if (metal::isfinite(scale) && scale > 0.0f
-                && scale * max(zero, float(MAXQ) - zero) > VALUE_LIMIT) {
-                float steps = metal::floor(VALUE_LIMIT / scale);
-                // A rounded division can admit one unrepresentable step.
-                if (scale * steps > VALUE_LIMIT) steps -= 1.0f;
-                lo = max(lo, zero - steps);
-                hi = min(hi, zero + steps);
-            }
-            for (uint col = start + lane; col < end; col += 32) {
-                float value = float(weight[row * COLS + col]);
-                float code = metal::clamp(metal::rint(value / scale) + zero,
-                                          lo, hi);
-                float dequantized = scale * (code - zero);
-                quantized[row * COLS + col] = OUTPUT_CAST(dequantized);
-            }
-        """.replace("OUTPUT_CAST", output_cast).replace("VALUE_LIMIT", f"{value_limit:.9e}f"),
+        source=_rtn_source(
+            output_cast=output_cast,
+            value_limit=value_limit,
+            scale_floor=scale_floor,
+        ),
     )
 
 

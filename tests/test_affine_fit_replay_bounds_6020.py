@@ -167,6 +167,45 @@ def test_rtn_endpoint_replays_and_unpacks_the_selected_code(
     assert torch.isfinite(decoded).all()
 
 
+def test_rtn_tiny_nonzero_group_keeps_a_storable_fp16_scale():
+    """Issue #7891: finite FP16 groups must pack even when their span is tiny.
+
+    The CPU/Torch fit already applies ``SCALE_STORAGE_FLOOR``; this drives the
+    same tiny nonzero group through RTN and the real GPTQ packer so the shared
+    contract is covered without Metal.
+    """
+
+    width = 512
+    group_size = 128
+    weight = torch.zeros(width, width, dtype=torch.float16)
+    weight[:, 0] = 2.0**-24
+    layer = nn.Linear(width, width, bias=False, dtype=torch.float16)
+    with torch.no_grad():
+        layer.weight.copy_(weight)
+
+    config = RTNConfig(
+        bits=BITS,
+        group_size=group_size,
+        sym=True,
+        format=FORMAT.GPTQ,
+        desc_act=False,
+        mse=None,
+        gsq=None,
+        offload_to_disk=False,
+    )
+    quantized, scale, zero, g_idx, *_rest = RTN(layer, config).quantize()
+
+    assert torch.isfinite(scale).all()
+    assert bool((scale > 0).all())
+    assert bool((scale.to(torch.float16) != 0).all())
+    assert torch.isfinite(quantized).all()
+
+    module = _pack(
+        quantized, scale, zero, g_idx, width=width, group_size=group_size
+    )
+    assert torch.isfinite(module.dequantize_weight(dtype=torch.float32)).all()
+
+
 @pytest.mark.parametrize(
     "magnitude,expected_value,expected_code",
     [(61408.0, -FP16_MAX, 0), (61440.0, -57344.0, 1)],

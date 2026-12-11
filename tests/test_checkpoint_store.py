@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+import torch
 
 import gptqmodel.looper.checkpoint_store as checkpoint_store_module
 from gptqmodel.looper.checkpoint_store import (
@@ -18,6 +19,8 @@ from gptqmodel.looper.checkpoint_store import (
     CheckpointError,
     CheckpointStore,
 )
+from gptqmodel.looper.continuation import ContinuationCodec
+from gptqmodel.looper.input_cache import spill_writer
 
 
 IDENTITY = {"model": "dense", "algorithm": {"bits": 4}}
@@ -154,6 +157,57 @@ def test_streamed_artifact_is_immutable_and_reused(tmp_path):
         source.write_bytes(b"changed speculative weights")
         assert store.get(ref) == b"packed weights"
         assert store.put_file(store.object_path(ref)) == ref
+
+
+def test_stored_spill_shards_are_not_rewritten(tmp_path, monkeypatch):
+    """Issue #7899: an unchanged spill shard must not be copied or fsynced again."""
+
+    writer = spill_writer(tmp_path / "spill", layer_index=0, expected_batches=4)
+    for index in range(4):
+        writer.put(
+            index,
+            [torch.full((256, 256), float(index), dtype=torch.float32)],
+        )
+    sequence = writer.finalize()
+
+    with CheckpointStore(CheckpointConfig(tmp_path / "checkpoint")) as store:
+        shards = ContinuationCodec.dump_file(
+            sequence, tmp_path / "continuation.safetensors"
+        )
+        assert shards
+
+        synced = []
+        real_fsync = os.fsync
+
+        def counting_fsync(descriptor):
+            try:
+                synced.append(os.fstat(descriptor).st_size)
+            except OSError:
+                pass
+            return real_fsync(descriptor)
+
+        monkeypatch.setattr(os, "fsync", counting_fsync)
+        for digest, source in shards:
+            assert store.put_file(source, digest=digest) == digest
+        first_bytes = sum(synced)
+        assert first_bytes >= sum(source.stat().st_size for _, source in shards)
+
+        synced.clear()
+        for digest, source in shards:
+            assert store.put_file(source, digest=digest) == digest
+        assert synced == []
+
+
+def test_digest_hint_repairs_a_corrupt_stored_object(tmp_path):
+    payload = b"spill-shard-payload"
+    digest = hashlib.sha256(payload).hexdigest()
+    source = tmp_path / "shard"
+    source.write_bytes(payload)
+    with CheckpointStore(CheckpointConfig(tmp_path / "checkpoint")) as store:
+        assert store.put_file(source, digest=digest) == digest
+        (tmp_path / "checkpoint" / "objects" / digest).write_bytes(b"corrupt")
+        assert store.put_file(source, digest=digest) == digest
+        assert store.get(digest) == payload
 
 
 def test_commit_hashes_only_new_artifacts(tmp_path, monkeypatch):
