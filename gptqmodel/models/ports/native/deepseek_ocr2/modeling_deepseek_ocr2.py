@@ -156,7 +156,7 @@ class DeepseekOcr2TextDecoderLayer(DeepseekV3DecoderLayer):
 
 
 class DeepseekOcr2TextPreTrainedModel(DeepseekV3PreTrainedModel):
-    _keep_in_fp32_modules_strict = ["gate.weight"]
+    _keep_in_fp32_modules_strict = ["router.weight"]
 
     config_class = DeepseekOcr2TextConfig
     _no_split_modules = ["DeepseekOcr2TextDecoderLayer"]

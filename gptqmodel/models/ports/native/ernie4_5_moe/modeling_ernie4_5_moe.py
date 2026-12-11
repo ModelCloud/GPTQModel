@@ -128,7 +128,7 @@ class Ernie4_5_MoePreTrainedModel(NativePreTrainedModel):
     _no_split_modules = ["Ernie4_5_MoeDecoderLayer"]
     _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
     _can_compile_fullgraph = _supports_attention_backend = True
-    _keep_in_fp32_modules_strict = ["gate.weight", "e_score_correction_bias"]
+    _keep_in_fp32_modules_strict = ["router.weight", "e_score_correction_bias"]
     _keys_to_ignore_on_load_unexpected = ["mtp"]
     _keys_shared_with_mtp = [r"^model\.norm\.weight$"]
 

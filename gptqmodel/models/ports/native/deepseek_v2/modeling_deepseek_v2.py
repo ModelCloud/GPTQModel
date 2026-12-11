@@ -82,7 +82,7 @@ class DeepseekV2DecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class DeepseekV2PreTrainedModel(mla.DeepseekV3PreTrainedModel):
-    _keep_in_fp32_modules_strict = ["gate.weight"]
+    _keep_in_fp32_modules_strict = ["router.weight"]
 
     config_class = DeepseekV2Config
 

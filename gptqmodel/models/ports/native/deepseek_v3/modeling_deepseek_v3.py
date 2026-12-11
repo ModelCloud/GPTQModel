@@ -236,7 +236,7 @@ class DeepseekV3DecoderLayer(mistral.MistralDecoderLayer):
 
 
 class DeepseekV3PreTrainedModel(mistral.MistralPreTrainedModel):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "gate.weight"]
+    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
 
     config_class = DeepseekV3Config
     _no_split_modules = ["DeepseekV3DecoderLayer"]

@@ -185,7 +185,7 @@ class Dots3NoteTextDecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class Dots3NotePreTrainedModel(mla.DeepseekV3PreTrainedModel):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "gate.weight"]
+    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
 
     _supports_flash_attn = False
     _supports_flex_attn = False

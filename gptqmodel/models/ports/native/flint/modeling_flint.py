@@ -117,7 +117,7 @@ class FlintDecoderLayer(mixtral.MixtralDecoderLayer):
 
 
 class FlintPreTrainedModel(mixtral.MixtralPreTrainedModel):
-    _keep_in_fp32_modules_strict = ["gate.weight", "sinks"]
+    _keep_in_fp32_modules_strict = ["router.weight", "sinks"]
 
     config_class = FlintConfig
     _supports_sdpa = False

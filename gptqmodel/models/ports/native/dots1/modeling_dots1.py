@@ -106,7 +106,7 @@ class Dots1DecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class Dots1PreTrainedModel(mla.DeepseekV3PreTrainedModel):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "gate.weight"]
+    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
 
     config_class = Dots1Config
     _no_split_modules = ["Dots1DecoderLayer"]

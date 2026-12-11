@@ -144,7 +144,7 @@ class MiMoV2FlashDecoderLayer(DeepseekV3DecoderLayer):
 
 class MiMoV2FlashPreTrainedModel(DeepseekV3PreTrainedModel):
     # The checkpoint stores the router weight in float32, like the correction bias.
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "mlp.gate.weight"]
+    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
 
     config_class = MiMoV2FlashConfig
     _supports_sdpa = False
