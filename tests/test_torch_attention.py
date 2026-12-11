@@ -91,7 +91,7 @@ def test_standalone_projection_modules_register_canonical_slots():
     from gptqmodel_torch.llama import _CanonicalAttention
 
     class FusedAttention(_CanonicalAttention):
-        fused_qkv = True
+        is_fused_qkv = True
 
     config = {"hidden_size": 16, "model_type": "llama"}
     hidden = torch.randn(1, 3, 16)
@@ -104,9 +104,9 @@ def test_standalone_projection_modules_register_canonical_slots():
     assert list(split.state_dict()) == ["q.weight", "k.weight", "v.weight", "out.weight"]
 
     fused = FusedAttention(config, 0, 2, 1, 8, None)
-    fused.qkv = torch.nn.Linear(16, 32, bias=False)
-    torch.testing.assert_close(torch.cat(fused.project_qkv(hidden), dim=-1), fused.qkv(hidden))
-    assert list(fused.state_dict()) == ["qkv.weight", "out.weight"]
+    fused.fused_qkv = torch.nn.Linear(16, 32, bias=False)
+    torch.testing.assert_close(torch.cat(fused.project_qkv(hidden), dim=-1), fused.fused_qkv(hidden))
+    assert list(fused.state_dict()) == ["fused_qkv.weight", "out.weight"]
 
 
 if __name__ == "__main__":

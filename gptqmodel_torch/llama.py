@@ -243,7 +243,6 @@ class _CanonicalAttention(_Attention):
     query_projection_name = "q"
     key_projection_name = "k"
     value_projection_name = "v"
-    fused_projection_name = "qkv"
 
     def project_qkv(self, hidden):
         if self.is_fused_qkv:
