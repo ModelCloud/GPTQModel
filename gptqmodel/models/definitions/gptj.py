@@ -34,4 +34,4 @@ class GptJQModel(BaseQModel):
         }
     ]
     # `out` carries no o role.
-    awq_folds = (AWQFoldDeclaration("attn.v", "attn.out"),)
+    awq_folds = (AWQFoldDeclaration("self_attn.v", "self_attn.out"),)

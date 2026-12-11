@@ -144,7 +144,7 @@ def test_real_model_weight_owners_are_declared(case):
 
 
 @pytest.mark.parametrize("family,paths", [
-    ("moss", ["attn.out_proj", "mlp.fc_in"]),
+    ("moss", ["self_attn.out_proj", "mlp.fc_in"]),
     ("gemma3n", ["input_layernorm", "self_attn.v_proj", "post_feedforward_layernorm", "per_layer_input_gate"]),
     ("gemma3n_text", ["input_layernorm", "self_attn.v_proj", "post_feedforward_layernorm", "per_layer_input_gate"]),
     ("axk2", ["self_attn.indexer.weights_proj", "self_attn.q_a_proj", "self_attn.kv_b_proj"]),
@@ -161,7 +161,7 @@ def test_nonlinear_and_residual_boundaries_are_not_fold_sources(family, paths):
 
 
 @pytest.mark.parametrize("family,expected", [
-    ("internlm2", [["attention.fused_qkv"], ["attention.out"]]),
+    ("internlm2", [["self_attn.fused_qkv"], ["self_attn.out"]]),
     ("minicpm", [["self_attn.q", "self_attn.k", "self_attn.v"], ["self_attn.out"], ["mlp.gate", "mlp.up"], ["mlp.down"]]),
 ])
 def test_parallel_projections_are_not_declared_as_sequential(family, expected):
