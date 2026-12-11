@@ -71,9 +71,14 @@ def make_gptq_projection(source, spec):
     )
 
 
+def _source_name(model, name):
+    """Return the published checkpoint spelling for one runtime tensor path."""
+    return model.source_key_map.get(name, name)
+
+
 def _source_weight(model, path, device):
-    name = f"{path}.weight"
-    scales = f"{path}.scale"
+    name = _source_name(model, f"{path}.weight")
+    scales = _source_name(model, f"{path}.scale")
     with safe_open(model.source_shards[model.source_weight_map[name]], framework="pt", device="cpu") as handler:
         weight = handler.get_tensor(name).to(device)
     if scales not in model.source_weight_map:
@@ -225,7 +230,10 @@ def quantize_projections(wrapper, calibration, projections):
         if not _quantizable_path(path):
             raise ValueError(f"DeepSeek V4.1 preserves the published weights for {path}")
         module = model.get_submodule(path)
-        if not isinstance(module, _SOURCE_LINEAR_TYPES) or path + ".weight" not in model.source_weight_map:
+        if (
+            not isinstance(module, _SOURCE_LINEAR_TYPES)
+            or _source_name(model, path + ".weight") not in model.source_weight_map
+        ):
             raise ValueError(f"DeepSeek V4.1 projection quantization does not support {path}")
         if use_exl3:
             resolved = clone_exllamav3_config_for_module(config, path, lm_head_name=wrapper.lm_head)
@@ -233,7 +241,7 @@ def quantize_projections(wrapper, calibration, projections):
                 continue
             if resolved.codebook != "q4nx":
                 raise ValueError(f"DeepSeek V4.1 EXL3 requires the q4nx codebook for {path}")
-            if path + ".scale" not in model.source_weight_map:
+            if _source_name(model, path + ".scale") not in model.source_weight_map:
                 raise ValueError(f"Missing source FP4 scales for DeepSeek V4.1 projection {path}")
             _, device = _projection_devices(module, resolved)
             if normalize_device(device) != DEVICE.CUDA or not torch.cuda.is_available():

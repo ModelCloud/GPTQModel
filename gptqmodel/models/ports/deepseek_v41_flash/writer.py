@@ -12,6 +12,7 @@ from ....quantization.config import FORMAT, METHOD
 from ....utils.model import OffloadTensorRef, TensorSource, streaming_state_dict_to_shards
 from ....utils.offload import _read_safetensors_header
 from ...writer import _parse_max_shard_size, _torch_dtype_from_safetensors_name
+from .checkpoint import _runtime_key
 
 
 def _checkpoint_sources(model):
@@ -19,7 +20,7 @@ def _checkpoint_sources(model):
     payload = {}
     headers = {}
     for name, shard in model.source_weight_map.items():
-        owner = name.rpartition(".")[0]
+        owner = _runtime_key(name).rpartition(".")[0]
         if owner in replaced or owner.rpartition(".projections.")[0] in replaced:
             continue
         path = model.source_shards[shard]

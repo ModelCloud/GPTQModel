@@ -81,16 +81,6 @@ class _MaskProbeCache:
 
 class StandaloneXlm(_StandaloneDecoder):
     family = "xlm"
-
-    @staticmethod
-    def checkpoint_export_key(name):
-        """Emit the published per-layer ``attentions`` container."""
-        return pcre.sub(
-            r"^transformer\.layers\.(\d+)\.self_attn\.",
-            lambda match: f"transformer.attentions.{match[1]}.",
-            name,
-        )
-
     token_embedding_name = "embeddings"
     tied_embedding_key = "transformer.embeddings.weight"
     tied_head_key = "pred_layer.proj.weight"
