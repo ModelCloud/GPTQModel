@@ -132,6 +132,11 @@ class LLaDA20Generation:
         num_transfer_tokens[:remainder] += 1
         return num_transfer_tokens
 
+    def _generated_slice(self, canvas, prompt_length, first_eos_offset):
+        """Slice a canvas to the generated answer using the version's prompt convention."""
+        start = 0 if self._generation_setting("llada_version") == "2.0-mini-preview" else prompt_length
+        return canvas[:, start : prompt_length + first_eos_offset + 1]
+
     def refine(
         self,
         inputs: Optional[torch.Tensor] = None,
@@ -181,12 +186,14 @@ class LLaDA20Generation:
                 if transfer_index.any():
                     cur_x[:, -block_length:][transfer_index] = x0[transfer_index]
                 if eos_early_stop and (x0[transfer_index] == eos_id).any():
-                    eos_pos_in_x = (cur_x[0] == eos_id).nonzero(as_tuple=True)
+                    # Only generated positions count; an EOS in the prompt must not
+                    # truncate the answer back to the prompt.
+                    eos_pos_in_x = (cur_x[0, prompt_length:] == eos_id).nonzero(as_tuple=True)
                     if len(eos_pos_in_x[0]) > 0:
-                        eos_pos = eos_pos_in_x[0][0].item()
+                        eos_offset = eos_pos_in_x[0][0].item()
+                        eos_pos = prompt_length + eos_offset
                         if (cur_x[0, prompt_length:eos_pos] != mask_id).all():
-                            final_x = x[:, : eos_pos + 1]
-                            yield final_x
+                            yield self._generated_slice(cur_x, prompt_length, eos_offset)
                             return
                 yield None
             x[:, :current_window_end] = cur_x
@@ -202,8 +209,7 @@ class LLaDA20Generation:
             first_mask_position = mask_positions[0].item()
         else:
             first_mask_position = gen_length
-        start = 0 if self._generation_setting("llada_version") == "2.0-mini-preview" else prompt_length
-        yield generated_answer[:, start : prompt_length + first_mask_position + 1]
+        yield self._generated_slice(generated_answer, prompt_length, first_mask_position)
 
 
 class LLaDA21Generation(LLaDA20Generation):

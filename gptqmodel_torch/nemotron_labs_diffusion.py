@@ -265,7 +265,9 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
                 if eos:
                     terminal = torch.isin(block, terminal_ids)
                     before = ~terminal.cumsum(-1).bool()
-                    if (terminal.any(-1) & ~((block == self.mask_token_id) & before).any(-1)).any():
+                    # Only stop once every row is resolved: no masks before its
+                    # first EOS (or anywhere, for rows that have not emitted EOS).
+                    if not ((block == self.mask_token_id) & before).any():
                         break
             logits = self(block, cache=history, use_cache=True, diffusion_lm=diffuse and not causal_context).logits
             nfe += self.count_block_commits
@@ -309,15 +311,26 @@ class StandaloneNemotronLabsDiffusion(StandaloneMinistral3):
         result = prompt_ids.new_empty(prompt_ids.size(0), max_new_tokens)
         current = prompt_ids
         media = self._processor_inputs(pixel_values, image_sizes)
+        finished = torch.zeros(prompt_ids.size(0), dtype=torch.bool, device=prompt_ids.device)
+        pad_token_id = self.config.get("pad_token_id")
+        if pad_token_id is None:
+            pad_token_id = eos
         for step in range(max_new_tokens):
             logits = self(current, use_cache=True, cache=history, diffusion_lm=False, **media).logits
             media = {}
             current = _next_id(logits[:, -1], temperature)
+            if eos is not None:
+                current = torch.where(
+                    finished[:, None], torch.full_like(current, pad_token_id), current
+                )
             if end_think_token_id is not None and max_thinking_tokens is not None and step >= max_thinking_tokens:
-                current[self._thinking_rows(result[:, :step], end_think_token_id)] = end_think_token_id
+                rows = self._thinking_rows(result[:, :step], end_think_token_id) & ~finished
+                current[rows] = end_think_token_id
             result[:, step : step + 1] = current
-            if eos is not None and (current == eos).all():
-                break
+            if eos is not None:
+                finished |= (current == eos).squeeze(1)
+                if finished.all():
+                    break
         return torch.cat((prompt_ids, result[:, : step + 1]), -1), step + 1
 
     def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, generation_kwargs=None):

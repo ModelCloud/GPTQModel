@@ -195,11 +195,14 @@ class DiffusionGenerationMixin:
                 if eos_token_id is not None:
                     block_tokens = x_accum[:, block_slice]
                     eos_mask = block_tokens == eos_token_id
-                    if eos_mask.any(dim=1).any():
-                        after_eos = eos_mask.cumsum(dim=1).bool()
-                        mask_before = (block_tokens == mask_id) & ~after_eos
-                        if (eos_mask.any(dim=1) & ~mask_before.any(dim=1)).any():
-                            break
+                    after_eos = eos_mask.cumsum(dim=1).bool()
+                    # A row is resolved once it has emitted EOS and every slot
+                    # before that EOS is filled. Keep denoising the remaining
+                    # rows instead of committing their masks when one peer
+                    # finishes early.
+                    unresolved = (block_tokens == mask_id) & ~after_eos
+                    if not unresolved.any():
+                        break
 
             # Post-block: causal forward over the block to update the KV cache
             # and (when causal_context) sample the seed for the next block.
@@ -279,6 +282,10 @@ class DiffusionGenerationMixin:
 
         generated_tokens = []
         nfe = 0
+        finished = torch.zeros(batch_size, dtype=torch.bool, device=device)
+        pad_token_id = getattr(self.config, "pad_token_id", None)
+        if pad_token_id is None:
+            pad_token_id = eos_token_id
 
         for step in range(max_new_tokens):
             nfe += 1
@@ -289,6 +296,13 @@ class DiffusionGenerationMixin:
             else:
                 next_token = torch.argmax(next_logit, dim=-1, keepdim=True)
 
+            # Rows that already emitted EOS keep their slot at a padding token
+            # while the rest of the batch finishes.
+            if eos_token_id is not None:
+                next_token = torch.where(
+                    finished[:, None], torch.full_like(next_token, pad_token_id), next_token
+                )
+
             # ---- thinking budget enforcement ----
             if end_think_token_id is not None and max_thinking_tokens is not None:
                 if step >= max_thinking_tokens:
@@ -298,13 +312,15 @@ class DiffusionGenerationMixin:
                     else:
                         has_end_think = torch.zeros(batch_size, dtype=torch.bool, device=device)
                     for b in range(batch_size):
-                        if not has_end_think[b]:
+                        if not finished[b] and not has_end_think[b]:
                             next_token[b] = end_think_token_id
 
             generated_tokens.append(next_token)
 
-            if eos_token_id is not None and (next_token == eos_token_id).all():
-                break
+            if eos_token_id is not None:
+                finished |= (next_token == eos_token_id).squeeze(1)
+                if finished.all():
+                    break
 
             if step < max_new_tokens - 1:
                 cur_pos = prompt_len + step
