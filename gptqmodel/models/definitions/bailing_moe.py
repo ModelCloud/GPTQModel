@@ -130,7 +130,7 @@ class BailingMoeQModel(BaseQModel):
                 # `layer_modules_strict=False` resolves only the branch a
                 # layer owns. Keep `dense` after the MLA `q_b`/`kv_b` stages
                 # so it is calibrated against their quantized outputs.
-                "qkv:0",
+                "fused_qkv:0",
                 "q_a_proj:0",
                 "kv_a_proj_with_mqa:0",
                 "g_proj:0",

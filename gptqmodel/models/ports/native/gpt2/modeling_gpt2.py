@@ -62,7 +62,7 @@ class GPT2Attention(nn.Module):
         if self.scale_attn_by_inverse_layer_idx:
             self.scaling /= layer_idx + 1
         self.reorder_and_upcast_attn = config.reorder_and_upcast_attn
-        self.qkv = Conv1D(self.embed_dim * (2 if is_cross_attention else 3), self.embed_dim)
+        self.fused_qkv = Conv1D(self.embed_dim * (2 if is_cross_attention else 3), self.embed_dim)
         if is_cross_attention:
             self.q = Conv1D(self.embed_dim, self.embed_dim)
         self.out = Conv1D(self.embed_dim, self.embed_dim)
@@ -82,12 +82,12 @@ class GPT2Attention(nn.Module):
             if store is not None and cache.is_updated.get(self.layer_idx, False):
                 key, value = store.layers[self.layer_idx].keys, store.layers[self.layer_idx].values
             else:
-                key, value = map(heads, self.qkv(encoder_hidden_states).chunk(2, dim=-1))
+                key, value = map(heads, self.fused_qkv(encoder_hidden_states).chunk(2, dim=-1))
                 if store is not None:
                     key, value = store.update(key, value, self.layer_idx)
                     cache.is_updated[self.layer_idx] = True
         else:
-            packed = self.qkv(hidden_states)
+            packed = self.fused_qkv(hidden_states)
             query, key, value = map(heads, packed.chunk(3, dim=-1))
             store = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             if store is not None:

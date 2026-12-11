@@ -71,7 +71,7 @@ class MossAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.num_attention_heads, self.head_dim = config.attention_heads, config.head_dim
-        self.qkv = nn.Linear(config.n_embd, 3 * config.n_embd, bias=False)
+        self.fused_qkv = nn.Linear(config.n_embd, 3 * config.n_embd, bias=False)
         self.out = nn.Linear(config.n_embd, config.n_embd, bias=False)
         # This is a real checkpoint-owned buffer in all three released indices.
         self.register_buffer("causal_mask", torch.ones(
@@ -83,7 +83,7 @@ class MossAttention(nn.Module):
                 position_ids=None, head_mask=None, use_cache=False, output_attentions=False):
         batch, length, width = hidden_states.shape
         # Each of four partitions owns Q, V, K for its own contiguous heads.
-        packed = self.qkv(hidden_states).reshape(batch, length, 4, 3, width // 4)
+        packed = self.fused_qkv(hidden_states).reshape(batch, length, 4, 3, width // 4)
         query, value, key = [packed[:, :, :, part].reshape(
             batch, length, self.num_attention_heads, self.head_dim) for part in range(3)]
         query = _rotary(query, position_ids, self.config.rotary_dim).transpose(1, 2)

@@ -20,11 +20,11 @@ class _VisionAttention(nn.Module):
         super().__init__()
         width = config.hidden_size
         self.heads = config.attention_heads
-        self.qkv = nn.Linear(width, 3 * width, dtype=dtype)
+        self.fused_qkv = nn.Linear(width, 3 * width, dtype=dtype)
         self.out = nn.Linear(width, width, dtype=dtype)
 
     def forward(self, x, cos, sin):
-        q, k, v = (t.unflatten(-1, (self.heads, -1)).transpose(0, 1) for t in self.qkv(x).chunk(3, dim=-1))
+        q, k, v = (t.unflatten(-1, (self.heads, -1)).transpose(0, 1) for t in self.fused_qkv(x).chunk(3, dim=-1))
         q, k = _rotate_2d(q, cos, sin), _rotate_2d(k, cos, sin)
         output = F.scaled_dot_product_attention(q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0))
         return self.out(output.squeeze(0).transpose(0, 1).flatten(-2))
@@ -33,11 +33,11 @@ class _VisionAttention(nn.Module):
 class _VisionMLP(nn.Module):
     def __init__(self, config, dtype):
         super().__init__()
-        self.gate_up = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=False, dtype=dtype)
+        self.fused_gate_up = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=False, dtype=dtype)
         self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False, dtype=dtype)
 
     def forward(self, x):
-        gate, up = self.gate_up(x).chunk(2, dim=-1)
+        gate, up = self.fused_gate_up(x).chunk(2, dim=-1)
         return self.down(F.silu(gate) * up)
 
 

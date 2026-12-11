@@ -130,7 +130,7 @@ class InternLM2Attention(nn.Module):
         self.head_dim = config.hidden_size // self.num_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.qkv = nn.Linear(
+        self.fused_qkv = nn.Linear(
             config.hidden_size, (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim, bias=config.bias,
         )
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.bias)
@@ -142,9 +142,9 @@ class InternLM2Attention(nn.Module):
         tp_eager = tp > 1 and self.config._attn_implementation == "eager"
         if tp_eager:
             width = self.num_key_value_heads * self.head_dim // tp
-            qkv = torch.cat([F.linear(hidden_states, w) for w in self.qkv.weight.split(width, dim=0)], dim=-1)
+            qkv = torch.cat([F.linear(hidden_states, w) for w in self.fused_qkv.weight.split(width, dim=0)], dim=-1)
         else:
-            qkv = self.qkv(hidden_states)
+            qkv = self.fused_qkv(hidden_states)
         qkv = qkv.reshape(batch, length, self.num_key_value_heads, self.num_key_value_groups + 2, self.head_dim)
         query = qkv[..., :self.num_key_value_groups, :].reshape(batch, length, self.num_heads, self.head_dim)
         query = query.transpose(1, 2)

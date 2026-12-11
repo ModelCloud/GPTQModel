@@ -39,7 +39,7 @@ class PersimmonAttention(nn.Module):
         self.head_dim = config.hidden_size // config.attention_heads
         self.num_key_value_groups = 1
         self.is_causal = True
-        self.qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size)
+        self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size)
         self.out = nn.Linear(config.hidden_size, config.hidden_size)
         if config.qk_layernorm:
             self.q_norm = nn.LayerNorm(self.head_dim, eps=config.layer_norm_eps)
@@ -47,7 +47,7 @@ class PersimmonAttention(nn.Module):
 
     def forward(self, hidden_states, attention_mask, position_embeddings, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
-        fused = self.qkv(hidden_states).reshape(batch, length, -1, 3, self.head_dim)
+        fused = self.fused_qkv(hidden_states).reshape(batch, length, -1, 3, self.head_dim)
         query, key, value = fused.transpose(1, 2).unbind(3)
         if self.config.qk_layernorm:
             query, key = self.q_norm(query), self.k_norm(key)

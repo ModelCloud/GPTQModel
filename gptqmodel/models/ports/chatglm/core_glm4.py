@@ -153,7 +153,7 @@ class SelfAttention(core.SelfAttention):
         # =====================
 
         # Attention heads [b, sq, h] --> [b, sq, (np * 3 * hn)]
-        mixed_x_layer = self.qkv(hidden_states)
+        mixed_x_layer = self.fused_qkv(hidden_states)
 
         if self.multi_query_attention:
             (query_layer, key_layer, value_layer) = mixed_x_layer.split(

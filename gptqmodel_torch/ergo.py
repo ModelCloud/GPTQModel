@@ -29,14 +29,14 @@ class _ErgoAttention(_Attention):
         self.widths = tuple(n * head_dim for n in (heads, kv_heads, kv_heads))
         self.local = config["layer_types"][index] == "sliding_attention"
         self.global_scale = config.get("global_attention_scale")
-        self.qkv = packed_linear(config, config["hidden_size"], sum(self.widths), group, False)
+        self.fused_qkv = packed_linear(config, config["hidden_size"], sum(self.widths), group, False)
         self.out = packed_linear(config, self.widths[0], config["hidden_size"], group, False)
         self.per_head_qk_norm = True
         self.q_norm = ErgoRMSNorm(head_dim, config["rms_norm_eps"])
         self.k_norm = ErgoRMSNorm(head_dim, config["rms_norm_eps"])
 
     def project_qkv(self, x):
-        return self.qkv(x).split(self.widths, dim=-1)
+        return self.fused_qkv(x).split(self.widths, dim=-1)
 
     def position_qk(self, q, k, rotations):
         if self.local:

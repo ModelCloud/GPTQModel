@@ -19,12 +19,12 @@ class _Attention(nn.Module):
         if config.get("scale_attn_by_inverse_layer_idx", False):
             self.scale /= index + 1
         self.upcast = config.get("reorder_and_upcast_attn", False)
-        self.qkv = packed_linear(config, width, 3 * width, group, True)
+        self.fused_qkv = packed_linear(config, width, 3 * width, group, True)
         self.out = packed_linear(config, width, width, group, True)
 
     def forward(self, x, mask, cache):
         shape = (*x.shape[:2], -1, self.head_dim)
-        q, k, v = (part.reshape(shape).transpose(1, 2) for part in self.qkv(x).chunk(3, -1))
+        q, k, v = (part.reshape(shape).transpose(1, 2) for part in self.fused_qkv(x).chunk(3, -1))
         if cache is not None:
             k, v = cache.update(k, v, self.index)
         if self.upcast:

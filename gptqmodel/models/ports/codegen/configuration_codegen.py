@@ -26,7 +26,7 @@ class CodeGenConfig(NativeCodeGenConfig):
             if head_dim is None:
                 raise ValueError("CodeGen legacy head_dim is null; specify explicit qkv_layout migration metadata")
             qkv_layout = "qvk_8" if head_dim is not _MISSING else "qvk_4"
-        self.qkv_layout = qkv_layout
+        self.fused_qkv_layout = qkv_layout
         if head_dim is not _MISSING and head_dim is not None:
             self.head_dim = head_dim
         self.validate_layout(full_rotary=full_rotary)
@@ -43,10 +43,10 @@ class CodeGenConfig(NativeCodeGenConfig):
         return super().from_dict(config_dict, **kwargs)
 
     def validate_layout(self, *, full_rotary=False):
-        qkv_layout = self.qkv_layout
+        qkv_layout = self.fused_qkv_layout
         if qkv_layout not in ("qvk_4", "qvk_8"):
             raise ValueError("CodeGen qkv_layout must be 'qvk_4' or 'qvk_8'; migrate ambiguous checkpoints explicitly")
-        partitions = self.qkv_partitions
+        partitions = self.fused_qkv_partitions
         if (type(self.n_head) is not int or type(self.n_embd) is not int or self.n_embd <= 0
                 or self.n_head <= 0 or self.n_embd % self.n_head or self.n_head % partitions):
             raise ValueError(f"CodeGen head geometry must divide hidden size and {partitions} QKV partitions")
@@ -65,4 +65,4 @@ class CodeGenConfig(NativeCodeGenConfig):
 
     @property
     def qkv_partitions(self):
-        return 8 if self.qkv_layout == "qvk_8" else 4
+        return 8 if self.fused_qkv_layout == "qvk_8" else 4

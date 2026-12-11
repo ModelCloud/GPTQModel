@@ -89,7 +89,7 @@ class InternVLChatQModel(BaseQModel):
                 "feed_forward": ("w1:0", "w3:0", "w2:1"),
             }
         elif architecture == "Phi3ForCausalLM":
-            blocks["self_attn"] = ("qkv:0", "out:1")
+            blocks["self_attn"] = ("fused_qkv:0", "out:1")
         elif architecture == "Qwen3MoeForCausalLM" and "mlp:moe:?" not in blocks:
             blocks.pop("mlp", None)
             blocks["mlp:moe:?"] = {

@@ -20,7 +20,7 @@ class _GridAttention(nn.Module):
         self.heads = config["attention_heads"]
         self.head_dim = width // self.heads
         self.scale = self.head_dim ** -0.5
-        self.qkv = nn.Linear(width, 3 * width, bias=config["qkv_bias"])
+        self.fused_qkv = nn.Linear(width, 3 * width, bias=config["qkv_bias"])
         self.proj = nn.Linear(width, width)
         shape = (2 * side - 1, self.head_dim)
         self.rel_pos_h = nn.Parameter(torch.zeros(shape)) if config["use_rel_pos"] else None
@@ -37,7 +37,7 @@ class _GridAttention(nn.Module):
     def forward(self, grid):
         batch, height, width, channels = grid.shape
         count = height * width
-        projections = self.qkv(grid).reshape(batch, count, 3, self.heads, self.head_dim)
+        projections = self.fused_qkv(grid).reshape(batch, count, 3, self.heads, self.head_dim)
         query, key, value = projections.permute(2, 0, 3, 1, 4).unbind()
         keys = key.transpose(-1, -2)
         rows = max(1, _ATTENTION_SCORE_ELEMENTS // (batch * self.heads * count))

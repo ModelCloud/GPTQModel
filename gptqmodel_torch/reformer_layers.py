@@ -86,7 +86,7 @@ class ChunkAttention(nn.Module):
         size = self.heads * self.width
         self.v = linear(config.hidden_size, size, bias=False)
         if kind == "lsh":
-            self.qk = linear(config.hidden_size, size, bias=False)
+            self.fused_qk = linear(config.hidden_size, size, bias=False)
         else:
             self.q = linear(config.hidden_size, size, bias=False)
             self.k = linear(config.hidden_size, size, bias=False)
@@ -145,7 +145,7 @@ class ChunkAttention(nn.Module):
             merged = cache.append_states(layer_idx, x[:, :valid_length])
             if cache.length:
                 return self.cached_step(x, merged, mask, rounds, cache, layer_idx)
-        q = self.project(self.qk if self.kind == "lsh" else self.q, x)
+        q = self.project(self.fused_qk if self.kind == "lsh" else self.q, x)
         v = self.project(self.v, x)
         if self.kind == "lsh":
             k = q * torch.rsqrt(q.square().mean(-1, keepdim=True) + 1e-6) / math.sqrt(self.width)
@@ -201,7 +201,7 @@ class ChunkAttention(nn.Module):
         b, t, _ = all_states.shape
         if current.shape[1] != 1:
             raise ValueError("Cached Reformer attention expects one new token per step")
-        q = self.project(self.qk if self.kind == "lsh" else self.q, current)
+        q = self.project(self.fused_qk if self.kind == "lsh" else self.q, current)
         last = torch.full((b, self.heads, 1), t - 1, device=q.device, dtype=torch.long)
         if self.kind == "local":
             start = max(0, (t - 1) // length - self.chunks.before) * length
@@ -211,7 +211,7 @@ class ChunkAttention(nn.Module):
             positions = torch.arange(start, t, device=q.device).expand(b, self.heads, -1)
             result, _ = self.attend(q, k, v, last, positions, mask[:, None, start:])
         else:
-            k = self.project(self.qk, all_states)
+            k = self.project(self.fused_qk, all_states)
             v = self.project(self.v, all_states)
             normalized = k * torch.rsqrt(k.square().mean(-1, keepdim=True) + 1e-6) / math.sqrt(self.width)
             positions = torch.arange(t, device=q.device).expand(b, self.heads, -1)

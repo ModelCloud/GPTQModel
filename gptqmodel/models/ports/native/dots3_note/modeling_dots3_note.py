@@ -439,7 +439,7 @@ class Dots3NoteVisionAttention(nn.Module):
         self.config = config
         self.num_heads = config.attention_heads
         self.head_dim = config.hidden_size // self.num_heads
-        self.qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size, bias=config.attention_bias)
+        self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size, bias=config.attention_bias)
         self.proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.q_norm = Dots3NoteRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Dots3NoteRMSNorm(self.head_dim, config.rms_norm_eps)
@@ -447,7 +447,7 @@ class Dots3NoteVisionAttention(nn.Module):
         self.is_causal = False
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, **kwargs):
-        q, k, v = self.qkv(hidden_states).reshape(-1, 3, self.num_heads, self.head_dim).unbind(1)
+        q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.num_heads, self.head_dim).unbind(1)
         q, k = self.q_norm(q), self.k_norm(k)
         q, k = mla.apply_rotary_pos_emb(q, k, *position_embeddings, unsqueeze_dim=1)
         streams = torch.arange(cu_seqlens.numel() - 1, device=q.device).repeat_interleave(cu_seqlens.diff())

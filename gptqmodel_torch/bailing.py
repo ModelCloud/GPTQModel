@@ -27,16 +27,16 @@ class _PackedGroupedAttention(_PartialRotaryAttention):
         self.head_dim = head_dim
         self.repeats = heads // kv_heads
         self.scale = head_dim ** -0.5
-        self.qkv_widths = (heads * head_dim, kv_heads * head_dim, kv_heads * head_dim)
+        self.fused_qkv_widths = (heads * head_dim, kv_heads * head_dim, kv_heads * head_dim)
         width = config["hidden_size"]
-        self.qkv = packed_linear(config, width, sum(self.qkv_widths), group, config["use_qkv_bias"])
+        self.fused_qkv = packed_linear(config, width, sum(self.fused_qkv_widths), group, config["use_qkv_bias"])
         self.out = packed_linear(config, heads * head_dim, width, group, config["use_bias"])
         self.per_head_qk_norm = config["use_qk_norm"]
         if self.per_head_qk_norm:
             self._init_qk_norms(head_dim, config["rms_norm_eps"])
 
     def project_qkv(self, x):
-        return self.qkv(x).split(self.qkv_widths, dim=-1)
+        return self.fused_qkv(x).split(self.fused_qkv_widths, dim=-1)
 
 
 class _BailingAttention(_PackedGroupedAttention):

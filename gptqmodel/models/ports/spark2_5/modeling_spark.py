@@ -171,7 +171,7 @@ class Spark2_5Attention(nn.Module):
         self.kv_dim = self.num_key_value_heads * self.head_dim
 
         qkv_out_dim = self.q_dim + 2 * self.kv_dim
-        self.qkv = nn.Linear(self.hidden_size, qkv_out_dim, bias=config.attention_bias)
+        self.fused_qkv = nn.Linear(self.hidden_size, qkv_out_dim, bias=config.attention_bias)
         self.g_proj = (
             nn.Linear(self.hidden_size, self.num_heads, bias=config.attention_bias)
             if self.headwise_attn_output_gate
@@ -191,7 +191,7 @@ class Spark2_5Attention(nn.Module):
         input_shape = hidden_states.shape[:-1]
         bsz, seq_len = input_shape
 
-        qkv = self.qkv(hidden_states)
+        qkv = self.fused_qkv(hidden_states)
         q = qkv[..., : self.q_dim]
         k = qkv[..., self.q_dim : self.q_dim + self.kv_dim]
         v = qkv[..., self.q_dim + self.kv_dim :]

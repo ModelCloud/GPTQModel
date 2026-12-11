@@ -44,11 +44,11 @@ class _TelechatAttention(_Attention):
         self.scale = None
         self.per_head_qk_norm = False
         self.q = packed_linear(cfg, width, width, group, False)
-        self.kv = packed_linear(cfg, width, 2 * kv_heads * head_dim, group, False)
+        self.fused_kv = packed_linear(cfg, width, 2 * kv_heads * head_dim, group, False)
         self.out = packed_linear(cfg, width, width, group, True)
 
     def project_qkv(self, hidden):
-        key, value = self.kv(hidden).unflatten(-1, (-1, 2 * self.head_dim)).chunk(2, dim=-1)
+        key, value = self.fused_kv(hidden).unflatten(-1, (-1, 2 * self.head_dim)).chunk(2, dim=-1)
         return self.q(hidden), key.flatten(-2), value.flatten(-2)
 
     def position_qk(self, q, k, rotations):

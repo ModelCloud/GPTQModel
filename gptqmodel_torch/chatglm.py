@@ -37,15 +37,15 @@ class _ChatGLMAttention(_InterleavedRotaryAttention):
         self.repeats = heads // kv_heads
         self.grouped_qkv = config.get("multi_query_attention", False)
         width, q, kv = config["hidden_size"], heads * head_dim, kv_heads * head_dim
-        self.qkv_widths = (q, kv, kv)
+        self.fused_qkv_widths = (q, kv, kv)
         bias = config.get("add_bias_linear", False)
-        self.qkv = packed_linear(config, width, q + 2 * kv, group, bias or config.get("add_qkv_bias", False))
+        self.fused_qkv = packed_linear(config, width, q + 2 * kv, group, bias or config.get("add_qkv_bias", False))
         self.out = packed_linear(config, q, width, group, bias)
 
     def project_heads(self, hidden):
-        packed = self.qkv(hidden)
+        packed = self.fused_qkv(hidden)
         if self.grouped_qkv:
-            projections = (value.unflatten(-1, (-1, self.head_dim)) for value in packed.split(self.qkv_widths, dim=-1))
+            projections = (value.unflatten(-1, (-1, self.head_dim)) for value in packed.split(self.fused_qkv_widths, dim=-1))
         else:
             projections = packed.unflatten(-1, (-1, 3 * self.head_dim)).chunk(3, dim=-1)
         return tuple(value.transpose(1, 2) for value in projections)

@@ -25,7 +25,7 @@ class _Attention(nn.Module):
         if config["model_type"] == "gpt_neox_japanese" and index == config["layers_hidden"] - 1:
             self.dense_bias = nn.Parameter(torch.zeros(width))
         bias = config["attention_bias"]
-        self.qkv = packed_linear(config, width, 3 * width, group, bias)
+        self.fused_qkv = packed_linear(config, width, 3 * width, group, bias)
         self.out = packed_linear(config, width, width, group, bias)
 
     def normalize_qk(self, query, key):
@@ -34,7 +34,7 @@ class _Attention(nn.Module):
     def forward(self, hidden, rotations, mask, cache):
         batch, length, width = hidden.shape
         # NeoX stores Q, K and V consecutively within each attention head.
-        packed = self.qkv(hidden).reshape(batch, length, -1, 3 * self.head_width)
+        packed = self.fused_qkv(hidden).reshape(batch, length, -1, 3 * self.head_width)
         query, key, value = packed.transpose(1, 2).chunk(3, dim=-1)
         query, key = self.normalize_qk(query, key)
         query, key = apply_rotary_prefix(query, *rotations), apply_rotary_prefix(key, *rotations)

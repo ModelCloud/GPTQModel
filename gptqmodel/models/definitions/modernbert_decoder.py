@@ -15,7 +15,7 @@ class ModernBertDecoderQModel(BaseQModel):
         "attn_norm": ("attn_norm:!:nosrc",),
         "attn": ("q:0", "k:0", "v:0", "out:1"),
         "mlp_norm": ("mlp_norm:!:norm",),
-        "mlp": ("gate_up:0", "down:1"),
+        "mlp": ("fused_gate_up:0", "down:1"),
     }]
 
     @classmethod

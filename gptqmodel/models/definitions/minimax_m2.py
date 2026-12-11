@@ -108,7 +108,7 @@ class MiniMaxQModel(BaseQModel):
                 "v:0",
                 "out:1",
                 # linear-attention ("lightning") layers
-                "qkv:0",
+                "fused_qkv:0",
                 # `output_gate` reads the same normed input as qkv, so it
                 # belongs in that group and receives the folded scale. Its own
                 # output feeds `out` through a sigmoid, so it is a

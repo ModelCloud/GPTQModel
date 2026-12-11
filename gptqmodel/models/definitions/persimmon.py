@@ -12,7 +12,7 @@ class PersimmonQModel(BaseQModel):
     pre_lm_head_norm_module = "model.final_layernorm"
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!:norm",),
-        "self_attn": ("qkv:0", "q_norm:!", "k_norm:!", "out:1"),
+        "self_attn": ("fused_qkv:0", "q_norm:!", "k_norm:!", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
         "mlp": ("up:0", "down:1"),
     }]

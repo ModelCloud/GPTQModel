@@ -267,7 +267,7 @@ class MiMoV2Attention(nn.Module):
 
         attention_bias = config.attention_bias
         if self.projection_layout == "fused_qkv":
-            self.qkv = nn.Linear(
+            self.fused_qkv = nn.Linear(
                 config.hidden_size,
                 self.q_size + self.k_size + self.v_size,
                 bias=attention_bias,
@@ -356,7 +356,7 @@ class MiMoV2Attention(nn.Module):
         input_shape = hidden_states.shape[:-1]
 
         if self.projection_layout == "fused_qkv":
-            qkv_states = self.qkv(hidden_states)
+            qkv_states = self.fused_qkv(hidden_states)
             query_states, key_states, value_states = qkv_states.split([self.q_size, self.k_size, self.v_size], dim=-1)
         else:
             query_states = self.q(hidden_states)
@@ -621,7 +621,7 @@ class MiMoVisionAttention(nn.Module):
         self.window_size = window_size
 
         qkv_dim = (self.num_heads + 2 * self.num_kv_heads) * self.head_dim
-        self.qkv = nn.Linear(dim, qkv_dim, bias=True)
+        self.fused_qkv = nn.Linear(dim, qkv_dim, bias=True)
         self.proj = nn.Linear(self.num_heads * self.head_dim, dim, bias=True)
         self.sinks = nn.Parameter(torch.zeros(self.num_heads)) if use_sinks else None
 
@@ -642,7 +642,7 @@ class MiMoVisionAttention(nn.Module):
         full_attn: bool = False,
     ) -> torch.Tensor:
         seq_len = hidden_states.shape[0]
-        qkv = self.qkv(hidden_states)
+        qkv = self.fused_qkv(hidden_states)
 
         q_dim = self.num_heads * self.head_dim
         kv_dim = self.num_kv_heads * self.head_dim

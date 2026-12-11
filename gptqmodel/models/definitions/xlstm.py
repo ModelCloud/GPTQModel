@@ -13,7 +13,7 @@ class xLSTMQModel(BaseQModel):
     layer_modules_strict = False
     module_tree = ["backbone", "blocks", "#", {
         "norm_mlstm": ("norm_mlstm:!",),
-        "mlstm_layer": ("q:0", "k:0", "v:0", "ogate_preact:0", "qkv_opreact:0", "igate_preact:!",
+        "mlstm_layer": ("q:0", "k:0", "v:0", "ogate_preact:0", "fused_qkv_opreact:0", "igate_preact:!",
                         "fgate_preact:!", "ifgate_preact:!", "multihead_norm:!", "out_proj:1"),
         "norm_ffn": ("norm_ffn:!",),
         "ffn": ("proj_up_gate:0", "proj_up:0", "proj_up_gate_z:0", "proj_down:1"),

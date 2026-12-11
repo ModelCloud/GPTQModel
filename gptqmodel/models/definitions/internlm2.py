@@ -22,7 +22,7 @@ class InternLM2QModel(BaseQModel):
         "#",
         {
             "attention_norm": ("attention_norm:!",),
-            "attention": ("qkv:0", "out:1"),
+            "attention": ("fused_qkv:0", "out:1"),
             "ffn_norm": ("ffn_norm:!",),
             "feed_forward": ("gate:0", "up:0", "down:1"),
         }

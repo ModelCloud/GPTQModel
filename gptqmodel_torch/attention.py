@@ -16,16 +16,16 @@ class _AttentionProjections(nn.Module):
         self.heads = config["attention_heads"]
         if width % self.heads:
             raise ValueError("Attention hidden_size must be divisible by attention_heads")
-        self.qkv = nn.Linear(width, 3 * width, bias=qkv_bias) if fused_qkv else None
-        if self.qkv is None:
+        self.fused_qkv = nn.Linear(width, 3 * width, bias=qkv_bias) if fused_qkv else None
+        if self.fused_qkv is None:
             self.k = nn.Linear(width, width, bias=qkv_bias)
             self.v = nn.Linear(width, width, bias=qkv_bias)
             self.q = nn.Linear(width, width, bias=qkv_bias)
         self.add_module(self.output_projection_name, nn.Linear(width, width, bias=out_bias))
 
     def project_qkv(self, tokens):
-        if self.qkv is not None:
-            return self.qkv(tokens).chunk(3, dim=-1)
+        if self.fused_qkv is not None:
+            return self.fused_qkv(tokens).chunk(3, dim=-1)
         return self.q(tokens), self.k(tokens), self.v(tokens)
 
 

@@ -49,11 +49,11 @@ class CodeGenAttention(nn.Module):
         self.out = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
         self.resid_dropout = nn.Dropout(config.resid_pdrop)
         self.mp_num = 4
-        self.qkv = nn.Linear(self.embed_dim, 3 * self.embed_dim, bias=False)
+        self.fused_qkv = nn.Linear(self.embed_dim, 3 * self.embed_dim, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         batch, length, width = hidden_states.shape
-        packed = self.qkv(hidden_states).reshape(batch, length, self.mp_num, -1)
+        packed = self.fused_qkv(hidden_states).reshape(batch, length, self.mp_num, -1)
         shard_parts = packed.chunk(3, dim=-1)
         query, value, key = [
             part.reshape(batch, length, self.num_attention_heads, self.head_dim) for part in shard_parts

@@ -22,10 +22,17 @@ parameters, buffers, local variables that carry the same concept, and modeling
 operation names.
 
 - Use lowercase `snake_case`. Established short attention names `q`, `k`,
-  `v`, and `qkv` are canonical. Do not expand them into checkpoint spellings.
+  and `v` are canonical for split projections. Fused modules carry the
+  `fused_` prefix: `fused_qkv`, `fused_qk`, `fused_kv`, and
+  `fused_gate_up`. Do not expand them into checkpoint spellings.
+- The suffix after `fused_` is the established fused-concept name, not a
+  character-level join. Attention operand groups use the compact tokens
+  `qkv`, `qk`, and `kv`. A multi-word FFN group keeps its component
+  separator: `fused_gate_up`. Do not write `fused_gateup` or
+  `fused_q_k_v`.
 - Name a module for the concept it owns. Register split attention projections
   as `self.q`, `self.k`, and `self.v`. Register a fused projection as
-  `self.qkv`. Do not use `q_proj`, `proj_q`, `query_key_value`, or another
+  `self.fused_qkv`. Do not use `q_proj`, `proj_q`, `query_key_value`, or another
   synonym as the runtime module name.
 - A parameter path is the registered module path plus its parameter leaf.
   Runtime `q` therefore owns `q.weight`, not a second logical name such as
@@ -124,11 +131,11 @@ forward path use the canonical leaf.
 | Layer stack | `layers`, one `layer` logical segment per physical block | Use the zero-based physical index in `node_path`. |
 | Attention container | `self_attn` | Its logical node name is `attention`. |
 | Split attention projections | `q`, `k`, `v` | Each owns its own `weight` and optional `bias`. |
-| Fused attention projection | `qkv` | Stored row order belongs to the checkpoint mapping. |
+| Fused attention projection | `fused_qkv` | Stored row order belongs to the checkpoint mapping. |
 | Attention output | `out` | Use one output projection leaf inside the attention module. |
 | Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
 | Attention output gate | `gate` inside the attention container | The container scopes the name, so it does not collide with the feed-forward `gate`. |
-| Feed-forward projections | `gate`, `up`, `down` | Use `gate_up` for a fused gate/up module with a defined layout. |
+| Feed-forward projections | `gate`, `up`, `down` | Use `fused_gate_up` for a fused gate/up module with a defined layout. |
 | Block norms | `input_layernorm`, `post_attention_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. |
 | Token embedding | `token_embedding` | The operation name is `embed`. The framework hook remains `get_input_embeddings`. |
 | Position embedding | `position_embedding`, `rotary_embeddings` | Use the first for a learned position table and the second for rotary tables. |
@@ -149,11 +156,11 @@ canonical term.
 | `q.weight` | `q_proj.weight`, `query.weight`, `wq.weight`, `q_lin.weight`, `linear_q.weight`, `to_q.weight` |
 | `k.weight` | `k_proj.weight`, `key.weight`, `wk.weight`, `k_lin.weight`, `linear_k.weight`, `to_k.weight` |
 | `v.weight` | `v_proj.weight`, `value.weight`, `wv.weight`, `v_lin.weight`, `linear_v.weight`, `to_v.weight` |
-| `qkv.weight` | `qkv_proj.weight`, `query_key_value.weight`, `wqkv.weight`, `c_attn.weight`, and `in_proj.weight` when the projection is one fused QKV block |
+| `fused_qkv.weight` | `qkv.weight`, `qkv_proj.weight`, `query_key_value.weight`, `wqkv.weight`, `c_attn.weight`, and `in_proj.weight` when the projection is one fused QKV block |
 | `out.weight` | `o_proj.weight`, `out_proj.weight`, `wo.weight`, `out_lin.weight`, and `to_out.weight` inside attention |
 | `gate.weight`, `up.weight`, `down.weight` | `gate_proj`, `up_proj`, and `down_proj`, or `w1`, `w3`, and `w2` when the family uses SwiGLU semantics |
 | `self_attn.gate.weight` | `self_attn.gate_proj.weight` and `self_attn.g_proj.weight` when the projection gates the attention output |
-| `gate_up.weight` | `gate_up_proj.weight` and equivalent fused gate/up paths with a declared layout |
+| `fused_gate_up.weight` | `gate_up.weight`, `gate_up_proj.weight`, and equivalent fused gate/up paths with a declared layout |
 | `token_embedding.weight` | `embed_tokens.weight`, `word_embeddings.weight`, `wte.weight`, `tok_embeddings.weight`, and `embedding.weight` when they identify the token table |
 | `input_layernorm.weight` | `ln_1.weight`, `norm1.weight`, and `layer_norm1.weight` when they normalize block input |
 | `post_attention_layernorm.weight` | `post_layernorm.weight`, `norm2.weight`, and `layer_norm2.weight` when they normalize the attention/MLP boundary |
@@ -165,7 +172,7 @@ several spellings or inspect whether a module exists.
 ## Module identity
 
 Give each module a `node_name` and a root-relative `node_path` when assembling
-the model tree. The name is the registered leaf, such as `q` or `qkv`.
+the model tree. The name is the registered leaf, such as `q` or `fused_qkv`.
 The path starts with a dot. Use `.` for the model root and `.text` for the
 language-model tower in a composite model. The `text` segment matches the
 normalized `text_config` and names the text modality alongside `vision` and
@@ -251,7 +258,7 @@ external spelling.
 | Identifier | Meaning |
 | --- | --- |
 | `q`, `k`, `v` | Query, key, and value. Use these for split projection modules and projected operands in modeling code. Use qualified forms such as `q_norm`, `k_norm`, `q_rope`, and `k_rope` for distinct operations or components. |
-| `qkv` | A single fused query/key/value projection or its result. `project_qkv` returns the logical `(q, k, v)` tuple in that order. The checkpoint mapping defines stored row order. |
+| `fused_qkv` | A single fused query/key/value projection or its result. `project_qkv` returns the logical `(q, k, v)` tuple in that order. The checkpoint mapping defines stored row order. |
 | `project_heads`, `split_heads` | Project and arrange attention operands for the attention backend, or split the last dimension of one projection into heads and channels. `split_heads` preserves the preceding axes. |
 | `position_qk`, `rotary_embeddings` | Apply position information to Q and K, or build the rotary tables used by that operation. Use `position_ids` for token positions and `cos`, `sin` for rotary tables. |
 | `repeat_kv` | Repeat KV heads for grouped-query attention. Use the existing expansion helpers where their layout contract applies. |
@@ -262,7 +269,7 @@ external spelling.
 | `indexer`, `candidate_selection` | An auxiliary operator that selects attention positions or groups, and the DeepSeek V4.1 policy for reusing selected blocks. |
 
 Register `self.q`, `self.k`, and `self.v` directly for split projections.
-Register `self.qkv` for a fused projection and `self.out` for the attention
+Register `self.fused_qkv` for a fused projection and `self.out` for the attention
 output projection. The registered module is the single owner of its parameters
 and yields the path written on export.
 

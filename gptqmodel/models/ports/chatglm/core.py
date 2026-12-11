@@ -206,13 +206,13 @@ class SelfAttention(torch.nn.Module):
         self.num_attention_heads_per_partition = config.attention_heads
 
         self.multi_query_attention = config.multi_query_attention
-        self.qkv_hidden_size = 3 * self.projection_size
+        self.fused_qkv_hidden_size = 3 * self.projection_size
         if self.multi_query_attention:
             self.num_multi_query_groups_per_partition = config.multi_query_group_num
-            self.qkv_hidden_size = (
+            self.fused_qkv_hidden_size = (
                     self.projection_size + 2 * self.hidden_size_per_attention_head * config.multi_query_group_num
             )
-        self.qkv = nn.Linear(config.hidden_size, self.qkv_hidden_size,
+        self.fused_qkv = nn.Linear(config.hidden_size, self.fused_qkv_hidden_size,
                                          bias=config.add_bias_linear or config.add_qkv_bias,
                                          device=device, **_config_to_kwargs(config)
                                          )
@@ -237,7 +237,7 @@ class SelfAttention(torch.nn.Module):
         # =====================
 
         # Attention heads [sq, b, h] --> [sq, b, (np * 3 * hn)]
-        mixed_x_layer = self.qkv(hidden_states)
+        mixed_x_layer = self.fused_qkv(hidden_states)
 
         if self.multi_query_attention:
             (query_layer, key_layer, value_layer) = mixed_x_layer.split(

@@ -62,14 +62,14 @@ class TelechatAttention(nn.Module):
         self.num_key_value_heads = config.key_value_heads
         self.head_dim = config.hidden_size // config.attention_heads
         self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
-        self.kv = nn.Linear(config.hidden_size, self.head_dim * self.num_key_value_heads * 2, bias=False)
+        self.fused_kv = nn.Linear(config.hidden_size, self.head_dim * self.num_key_value_heads * 2, bias=False)
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=True)
         self.rotary_emb = RotaryEmbedding(self.head_dim, config)
 
     def forward(self, hidden_states, residual, attention_mask, past_key_values=None, **kwargs):
         batch, length, _ = hidden_states.shape
         query = self.q(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
-        kv = self.kv(hidden_states).view(batch, length, self.num_key_value_heads, 2 * self.head_dim)
+        kv = self.fused_kv(hidden_states).view(batch, length, self.num_key_value_heads, 2 * self.head_dim)
         key, value = (part.transpose(1, 2) for part in kv.chunk(2, dim=-1))
         offset = past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0
         cos, sin = self.rotary_emb(value, offset)

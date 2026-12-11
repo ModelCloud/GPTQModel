@@ -14,7 +14,7 @@ from .phi_config import phi3_config
 
 
 class _Phi3Attention(_Attention):
-    fused_qkv = True
+    is_fused_qkv = True
 
     def position_qk(self, q, k, rotations):
         return apply_rotary_prefix(q, *rotations), apply_rotary_prefix(k, *rotations)

@@ -17,9 +17,9 @@ class ZayaQModel(Qwen3MoeQModel):
     module_tree = [
         "model", "layers", "#", {
             "input_layernorm": ("input_layernorm:!:nosrc",),
-            "self_attn": ("qkv.q:0:nosrc", "qkv.k:0:nosrc",
-                          "qkv.v_proj_current:0:nosrc", "qkv.v_proj_delayed:0:nosrc",
-                          "qkv.conv_qk_depthwise:!", "qkv.conv_qk_grouped:!", "qk_norm:!",
+            "self_attn": ("fused_qkv.q:0:nosrc", "fused_qkv.k:0:nosrc",
+                          "fused_qkv.v_proj_current:0:nosrc", "fused_qkv.v_proj_delayed:0:nosrc",
+                          "fused_qkv.conv_qk_depthwise:!", "fused_qkv.conv_qk_grouped:!", "qk_norm:!",
                           "out:1:nosrc"),
             "post_attention_residual_scale": ("post_attention_residual_scale:!",),
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),

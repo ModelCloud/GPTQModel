@@ -17,7 +17,8 @@ FFN_PROJECTION_ALIASES = {
     "w3": "up",
     "down_proj": "down",
     "w2": "down",
-    "gate_up_proj": "gate_up",
+    "gate_up": "fused_gate_up",
+    "gate_up_proj": "fused_gate_up",
     "dense_h_to_4h": "up",
     "dense_4h_to_h": "down",
     "lin1": "up",
@@ -27,7 +28,7 @@ FFN_PROJECTION_ALIASES = {
     "layer_1": "up",
     "layer_2": "down",
     # ModernBERT publishes its fused gate/up as ``Wi`` and its down as ``Wo``.
-    "Wi": "gate_up",
+    "Wi": "fused_gate_up",
     "Wo": "down",
 }
 
@@ -51,7 +52,7 @@ DEFAULT_CHECKPOINT_LEAVES = {
     "gate": "gate_proj",
     "up": "up_proj",
     "down": "down_proj",
-    "gate_up": "gate_up_proj",
+    "fused_gate_up": "gate_up_proj",
     "input_layernorm": "input_layernorm",
     "post_attention_layernorm": "post_attention_layernorm",
     "final_layernorm": "final_layernorm",

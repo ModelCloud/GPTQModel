@@ -434,8 +434,8 @@ class MoonViTEncoderLayer(nn.Module):
         super().__init__()
         self.num_heads = num_heads
         self.hidden_dim = hidden_dim
-        self.qkv_hidden_size = hidden_dim if qkv_hidden_size is None else qkv_hidden_size
-        self.hidden_size_per_attention_head = self.qkv_hidden_size // self.num_heads
+        self.fused_qkv_hidden_size = hidden_dim if qkv_hidden_size is None else qkv_hidden_size
+        self.hidden_size_per_attention_head = self.fused_qkv_hidden_size // self.num_heads
         self.attn_implementation = attn_implementation
         self.use_deterministic_attn = use_deterministic_attn
 
@@ -453,8 +453,8 @@ class MoonViTEncoderLayer(nn.Module):
         else:
             raise NotImplementedError(f"Not support mlp_type: {mlp_type}")
 
-        self.wqkv = nn.Linear(hidden_dim, self.qkv_hidden_size * 3, bias=attn_bias)
-        self.wo = nn.Linear(self.qkv_hidden_size, hidden_dim, bias=attn_bias)
+        self.wqkv = nn.Linear(hidden_dim, self.fused_qkv_hidden_size * 3, bias=attn_bias)
+        self.wo = nn.Linear(self.fused_qkv_hidden_size, hidden_dim, bias=attn_bias)
 
     def attention_qkvpacked(
         self,
@@ -783,7 +783,7 @@ class VisionTowerConfig(ModelingConfig):
         self.merge_kernel_size = config.merge_kernel_size
         self.merge_type = config.merge_type
         self._attn_implementation = config._attn_implementation
-        self.qkv_hidden_size = config.qkv_hidden_size
+        self.fused_qkv_hidden_size = config.qkv_hidden_size
         self.norm_type = config.norm_type
         self.attn_bias = config.attn_bias
         self.patch_embed_proj_bias = config.patch_embed_proj_bias

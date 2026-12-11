@@ -62,7 +62,7 @@ class GotOcr2VisionAttention(nn.Module):
         self.config = config
         self.heads = config.attention_heads
         self.head_dim = config.hidden_size // self.heads
-        self.qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size, bias=config.qkv_bias)
+        self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size, bias=config.qkv_bias)
         self.proj = nn.Linear(config.hidden_size, config.hidden_size)
         size = window_size or config.image_size // config.patch_size
         self.rel_pos_h = nn.Parameter(torch.zeros(2 * size - 1, self.head_dim)) if config.use_rel_pos else None
@@ -90,7 +90,7 @@ class GotOcr2VisionAttention(nn.Module):
 
     def forward(self, hidden_states, output_attentions=None):
         b, h, w, d = hidden_states.shape
-        qkv = self.qkv(hidden_states).reshape(b, h * w, 3, self.heads, self.head_dim).permute(2, 0, 3, 1, 4)
+        qkv = self.fused_qkv(hidden_states).reshape(b, h * w, 3, self.heads, self.head_dim).permute(2, 0, 3, 1, 4)
         q, k, v = qkv.reshape(3, b * self.heads, h * w, self.head_dim).unbind()
         bias = None
         if self.rel_pos_h is not None:

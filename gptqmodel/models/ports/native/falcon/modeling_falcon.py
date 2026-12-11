@@ -69,7 +69,7 @@ class FalconAttention(nn.Module):
         self.num_kv_heads = (
             config.configured_key_value_heads if config.new_decoder_architecture else (1 if config.multi_query else self.num_heads)
         )
-        self.qkv = FalconLinear(
+        self.fused_qkv = FalconLinear(
             config.hidden_size, (self.num_heads + 2 * self.num_kv_heads) * self.head_dim, bias=config.bias
         )
         self.out = FalconLinear(config.hidden_size, config.hidden_size, bias=config.bias)
@@ -87,7 +87,7 @@ class FalconAttention(nn.Module):
     ):
         batch, length, width = hidden_states.shape
         groups = self.num_heads // self.num_kv_heads
-        packed = self.qkv(hidden_states).reshape(
+        packed = self.fused_qkv(hidden_states).reshape(
             batch, length, self.num_kv_heads, groups + 2, self.head_dim
         )
         query = packed[:, :, :, :groups].reshape(batch, length, self.num_heads, self.head_dim).transpose(1, 2)

@@ -35,7 +35,7 @@ class MossQModel(BaseQModel):
             # One LayerNorm feeds attention and the MLP in parallel. The shared
             # `:in=` tag folds it once into both readers.
             "input_layernorm": ("input_layernorm:!",),
-            "attn:!": ("qkv:0:in=x", "out:1:nosrc"),
+            "attn:!": ("fused_qkv:0:in=x", "out:1:nosrc"),
             # GELU between up and down is not positively homogeneous.
             "mlp": ("up:0:in=x:nosrc", "down:1"),
         }

@@ -63,13 +63,13 @@ class BloomAttention(nn.Module):
         self.layer_idx = layer_idx
         self.num_heads = config.attention_heads
         self.head_dim = config.hidden_size // self.num_heads
-        self.qkv = nn.Linear(config.hidden_size, config.hidden_size * 3)
+        self.fused_qkv = nn.Linear(config.hidden_size, config.hidden_size * 3)
         self.out = nn.Linear(config.hidden_size, config.hidden_size)
         self.attention_dropout = nn.Dropout(config.attention_dropout)
 
     def forward(self, hidden_states, residual, alibi, attention_mask, layer_past=None, **kwargs):
         batch, length, width = hidden_states.shape
-        packed = self.qkv(hidden_states).reshape(batch, length, self.num_heads, 3, self.head_dim)
+        packed = self.fused_qkv(hidden_states).reshape(batch, length, self.num_heads, 3, self.head_dim)
         q, k, v = (tensor.transpose(1, 2) for tensor in packed.unbind(dim=3))
         if layer_past is not None:
             k, v = layer_past.update(k, v, self.layer_idx)

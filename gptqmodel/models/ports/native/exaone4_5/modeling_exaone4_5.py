@@ -7,18 +7,16 @@ from torch import nn
 from transformers.generation import GenerationMixin
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import is_flash_attention_requested
+
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from .._qwen2_vision import AxialRotaryEmbedding, PackedVisionModel, VisionBlock, apply_rotary_pos_emb_vision
 from ..dense_mlp import ActivatedGatedMLP
 from ..exaone4.modeling_exaone4 import (
-    Exaone4Model,
-    Exaone4PreTrainedModel,
     Exaone4Attention,
     Exaone4DecoderLayer,
+    Exaone4Model,
+    Exaone4PreTrainedModel,
     Exaone4RMSNorm,
-    apply_rotary_pos_emb,
-    rotate_half,
-    repeat_kv,
     eager_attention_forward,
 )
 from .configuration_exaone4_5 import Exaone4_5_Config, Exaone4_5_VisionConfig
@@ -65,10 +63,10 @@ class Exaone4_5_VisionAttention(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.qkv = nn.Linear(config.hidden_size, self.head_dim * (self.num_heads + 2 * self.num_key_value_heads))
+        self.fused_qkv = nn.Linear(config.hidden_size, self.head_dim * (self.num_heads + 2 * self.num_key_value_heads))
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, max_seqlen=None, **kwargs):
-        qkv = self.qkv(hidden_states).reshape(len(hidden_states), -1, self.head_dim)
+        qkv = self.fused_qkv(hidden_states).reshape(len(hidden_states), -1, self.head_dim)
         q, k, v = qkv.split((self.num_heads, self.num_key_value_heads, self.num_key_value_heads), dim=1)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]

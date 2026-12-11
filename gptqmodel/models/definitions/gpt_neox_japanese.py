@@ -13,7 +13,7 @@ class GPTNeoXJapaneseQModel(BaseQModel):
     pre_lm_head_norm_module = "gpt_neox_japanese.final_layernorm"
     module_tree = ["gpt_neox_japanese", "layers", "#", {
         "input_layernorm": ("input_layernorm:!:norm",),
-        "attention": ("qkv:0", "out_bias:!", "out:1"),
+        "attention": ("fused_qkv:0", "out_bias:!", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
         "mlp": ("up:0", "down:1"),
     }]

@@ -25,7 +25,7 @@ class Phi3QModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("qkv:0", "out:1"),
+            "self_attn": ("fused_qkv:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         }

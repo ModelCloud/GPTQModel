@@ -172,7 +172,7 @@ class _Attention(nn.Module):
             self.k = nn.Linear(width, self.kv_heads * self.head_dim, bias=bias)
             self.v = nn.Linear(width, self.kv_heads * self.head_dim, bias=bias)
         else:
-            self.qkv = nn.Linear(width, self.head_dim * (heads + 2 * self.kv_heads), bias=bias)
+            self.fused_qkv = nn.Linear(width, self.head_dim * (heads + 2 * self.kv_heads), bias=bias)
         self.proj = nn.Linear(width, width, bias=bias)
         self.q_norm = _RMSNorm(self.head_dim, qk_norm_eps) if qk_norm_eps is not None else nn.Identity()
         self.k_norm = _RMSNorm(self.head_dim, qk_norm_eps) if qk_norm_eps is not None else nn.Identity()
@@ -181,7 +181,7 @@ class _Attention(nn.Module):
         if self.split_qkv:
             q, k, v = (projection(x).reshape(x.size(0), -1, self.head_dim) for projection in (self.q, self.k, self.v))
         else:
-            q, k, v = self.qkv(x).reshape(x.size(0), -1, self.head_dim).split(
+            q, k, v = self.fused_qkv(x).reshape(x.size(0), -1, self.head_dim).split(
                 (self.heads, self.kv_heads, self.kv_heads), dim=1,
             )
         q, k = (

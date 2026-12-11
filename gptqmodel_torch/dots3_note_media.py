@@ -68,7 +68,7 @@ def _vision_config(config, text_width):
 
 class _Dots3VisionAttention(_VisionAttention):
     def forward(self, x, tables, lengths):
-        q, k, v = self.qkv(x).unflatten(-1, (3, self.heads, self.head_dim)).unbind(1)
+        q, k, v = self.fused_qkv(x).unflatten(-1, (3, self.heads, self.head_dim)).unbind(1)
         cos, sin = tables
         q, k = (apply_rotary(norm(tensor), cos, sin) for norm, tensor in ((self.q_norm, q), (self.k_norm, k)))
         groups = [item.transpose(0, 1)[None].split(lengths, dim=-2) for item in (q, k, v)]

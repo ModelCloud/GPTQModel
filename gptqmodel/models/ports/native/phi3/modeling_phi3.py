@@ -66,11 +66,11 @@ class Phi3Attention(nn.Module):
         kv_width = self.head_dim * config.key_value_heads
         self.num_key_value_heads = config.key_value_heads
         self.out = nn.Linear(q_width, width, bias=False)
-        self.qkv = nn.Linear(width, q_width + 2 * kv_width, bias=False)
+        self.fused_qkv = nn.Linear(width, q_width + 2 * kv_width, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
-        qkv = self.qkv(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
+        qkv = self.fused_qkv(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
         query, key, value = qkv.split(
             [self.config.attention_heads, self.num_key_value_heads, self.num_key_value_heads], dim=1
         )

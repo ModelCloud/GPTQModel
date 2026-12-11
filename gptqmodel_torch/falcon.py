@@ -39,13 +39,13 @@ class _Attention(nn.Module):
         self.head_dim = width // config["attention_heads"]
         self.group_size = config["attention_heads"] // self.kv_heads
         self.alibi = config["alibi"]
-        self.qkv = packed_linear(
+        self.fused_qkv = packed_linear(
             config, width, (config["attention_heads"] + 2 * self.kv_heads) * self.head_dim, group, config["bias"]
         )
         self.out = packed_linear(config, width, width, group, config["bias"])
 
     def forward(self, x, positions, mask, cache):
-        grouped = self.qkv(x).unflatten(-1, (self.kv_heads, self.group_size + 2, self.head_dim))
+        grouped = self.fused_qkv(x).unflatten(-1, (self.kv_heads, self.group_size + 2, self.head_dim))
         q = grouped[..., : self.group_size, :].flatten(2, 3).transpose(1, 2)
         k, v = (grouped[..., i, :].transpose(1, 2) for i in (-2, -1))
         if not self.alibi:

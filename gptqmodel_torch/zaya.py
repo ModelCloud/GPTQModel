@@ -86,12 +86,12 @@ class _ZayaAttention(_PartialRotaryAttention):
     def __init__(self, config, index, heads, kv_heads, dim, group):
         nn.Module.__init__(self)
         self.index, self.head_dim, self.scale, self.repeats = index, dim, None, heads // kv_heads
-        self.qkv = _CCAProjection(config, index, heads, kv_heads, dim, group)
+        self.fused_qkv = _CCAProjection(config, index, heads, kv_heads, dim, group)
         self.qk_norm = _QKTemperature(dim, kv_heads)
         self.out = packed_linear(config, heads * dim, config["hidden_size"], group, config.get("attention_bias", False))
 
     def forward(self, hidden, rotations, mask, cache, *, padding=None):
-        q, k, v = self.qkv(hidden, padding, cache)
+        q, k, v = self.fused_qkv(hidden, padding, cache)
         q, k = self.qk_norm(q, k)
         q, k, v = (x.transpose(1, 2) for x in (q, k, v))
         q, k, v = self.position_and_cache(q, k, v, rotations, cache)

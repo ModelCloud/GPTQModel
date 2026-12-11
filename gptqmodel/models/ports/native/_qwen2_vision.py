@@ -57,11 +57,11 @@ class VisionAttention(nn.Module):
         self.num_key_value_groups = 1
         self.is_causal = False
         self.scaling = (width // self.num_heads) ** -0.5
-        self.qkv = nn.Linear(width, width * 3)
+        self.fused_qkv = nn.Linear(width, width * 3)
         self.proj = nn.Linear(width, width)
 
     def project(self, hidden_states):
-        return self.qkv(hidden_states).reshape(hidden_states.size(0), 3, self.num_heads, -1).unbind(1)
+        return self.fused_qkv(hidden_states).reshape(hidden_states.size(0), 3, self.num_heads, -1).unbind(1)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, max_seqlen=None, **kwargs):
         n = hidden_states.shape[0]

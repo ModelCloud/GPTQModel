@@ -89,13 +89,13 @@ def _norm(config):
 class ModernBertDecoderMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.gate_up = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=config.mlp_bias)
+        self.fused_gate_up = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=config.mlp_bias)
         self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=config.mlp_bias)
         self.act = ACT2FN[config.hidden_activation]
         self.drop = nn.Dropout(config.mlp_dropout)
 
     def forward(self, x):
-        gate, value = self.gate_up(x).chunk(2, dim=-1)
+        gate, value = self.fused_gate_up(x).chunk(2, dim=-1)
         return self.down(self.drop(self.act(gate) * value))
 
 

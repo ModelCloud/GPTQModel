@@ -113,7 +113,7 @@ class Glm5NextVisionAttention(vision.VisionAttention):
         self.k_norm = Glm5NextRMSNorm(width // self.num_heads, config.rms_norm_eps)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, **kwargs):
-        q, k, v = self.qkv(hidden_states).reshape(-1, 3, self.num_heads, self.q_norm.weight.numel()).unbind(1)
+        q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.num_heads, self.q_norm.weight.numel()).unbind(1)
         q, k = vision.apply_rotary_pos_emb_vision(self.q_norm(q), self.k_norm(k), *position_embeddings)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         lengths = cu_seqlens.diff().tolist()

@@ -406,7 +406,7 @@ class _NemotronDiffusionPlan(CalibrationPlan):
 class _MiniMax01Plan(_RoutedGatedPlan):
     def attention_groups(self, layer):
         if layer.lightning:
-            return (("self_attn.qkv", "self_attn.output_gate"), ("self_attn.out",))
+            return (("self_attn.fused_qkv", "self_attn.output_gate"), ("self_attn.out",))
         return super().attention_groups(layer)
 
     def replay(self, model, layer, hidden, rotations, mask):
@@ -726,9 +726,9 @@ _GRANITE_ROUTED = _RoutedGatedPlan(
     shared_groups=(("input_linear",), ("output_linear",)),
 )
 _TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up",), _GROUPS[3]))
-_FUSED_ATTENTION = (("self_attention.qkv",), ("self_attention.dense",))
+_FUSED_ATTENTION = (("self_attention.fused_qkv",), ("self_attention.out",))
 _FUSED_MLP = (("mlp.up",), ("mlp.down",))
-_NEOX = CalibrationPlan((("attention.qkv",), ("attention.dense",), *_FUSED_MLP), "gpt_neox.layers")
+_NEOX = CalibrationPlan((("attention.fused_qkv",), ("attention.dense",), *_FUSED_MLP), "gpt_neox.layers")
 _NESTED_ATTENTION = (
     ("attn.attention.q", "attn.attention.k", "attn.attention.v"),
     ("attn.attention.out",),
@@ -736,7 +736,7 @@ _NESTED_ATTENTION = (
 _GPTJ_MLP = (("mlp.fc_in",), ("mlp.fc_out",))
 _GPT2_MLP = (("mlp.up",), ("mlp.down",))
 _GPT2 = CalibrationPlan(
-    (("attn.qkv",), ("attn.out",), *_GPT2_MLP),
+    (("attn.fused_qkv",), ("attn.out",), *_GPT2_MLP),
     "transformer.h", ("transformer.wpe",),
 )
 _FALCON = CalibrationPlan((*_FUSED_ATTENTION, *_FUSED_MLP), "transformer.h")
@@ -794,7 +794,7 @@ _CALIBRATION_PLANS["nemotron_labs_diffusion_vlm"] = _NemotronDiffusionPlan(
     extra_embeddings=("model.vision_tower", "model.multi_modal_projector"), prepared_media=True,
 )
 _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
-    (("attention.qkv",), ("attention.out",), *_GROUPS[2:]), shared_path="mlp.shared_experts",
+    (("attention.fused_qkv",), ("attention.out",), *_GROUPS[2:]), shared_path="mlp.shared_experts",
 )
 _CALIBRATION_PLANS["moshi"] = CalibrationPlan(
     (
@@ -806,9 +806,9 @@ _CALIBRATION_PLANS["moshi"] = CalibrationPlan(
 _CALIBRATION_PLANS.update(dict.fromkeys(
     ("musicgen_decoder", "musicgen_melody_decoder"), _MusicgenPlan(layers="model.decoder.layers"),
 ))
-_CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.qkv",), *_GROUPS[1:]))
+_CALIBRATION_PLANS["mimo_v2"] = _RoutedGatedPlan((("self_attn.fused_qkv",), *_GROUPS[1:]))
 _CALIBRATION_PLANS["raon1_mini"] = _RaonPlan(routed_path="moe", shared_path="moe.shared_experts")
-_CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.qkv",), ("self_attn.out",), *_GROUPS[2:]))
+_CALIBRATION_PLANS["spark2_5"] = CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_GROUPS[2:]))
 _CALIBRATION_PLANS.update(dict.fromkeys(("flint", "qwen2_moe"), _RoutedGatedPlan(shared_path="mlp.shared_expert")))
 _QWEN_HYBRID = _QwenHybridPlan(shared_path="mlp.shared_expert")
 _CALIBRATION_PLANS.update(dict.fromkeys(("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text"), _QWEN_HYBRID))
@@ -889,12 +889,12 @@ _CALIBRATION_PLANS["decision_transformer"] = _DecisionTrajectoryPlan(
 )
 _CALIBRATION_PLANS.update({
     "k2_horizon": _K2HorizonPlan(shared_path="mlp.shared_experts"),
-    "baichuan": CalibrationPlan((("self_attn.W_pack",), *_GROUPS[1:])),
+    "baichuan": CalibrationPlan((("self_attn.fused_qkv",), *_GROUPS[1:])),
     "bloom": CalibrationPlan(
         _FALCON.groups, _FALCON.layers, ("transformer.token_embedding_layernorm",),
     ),
     "codegen": CalibrationPlan(
-        (("attn.qkv",), ("attn.out",), *_GPTJ_MLP),
+        (("attn.fused_qkv",), ("attn.out",), *_GPTJ_MLP),
         "transformer.h",
     ),
     "ctrl": CalibrationPlan((
@@ -920,13 +920,13 @@ _CALIBRATION_PLANS.update({
         (("self_attn.q_gate_proj", "self_attn.k", "self_attn.v"), *_GROUPS[1:]),
         shared_path="mlp.shared_experts",
     ),
-    "mpt": CalibrationPlan((("attn.Wqkv",), ("attn.out",), ("ffn.up",), ("ffn.down",)), "transformer.blocks"),
+    "mpt": CalibrationPlan((("attn.fused_qkv",), ("attn.out",), ("ffn.up",), ("ffn.down",)), "transformer.blocks"),
     "mellum": _MellumPlan(),
     "lara_mini": _GatedDeltaPlan(shared_path="mlp.shared_expert"),
     "olmo_hybrid": _OlmoHybridPlan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
-        (("attn.q", "attn.k", "attn.v"), ("attn.out",), ("mlp.gate_up",), ("mlp.down",)),
+        (("attn.q", "attn.k", "attn.v"), ("attn.out",), ("mlp.fused_gate_up",), ("mlp.down",)),
         extra_embeddings=("model.embeddings.norm",),
     ),
     "openai-gpt": CalibrationPlan(_GPT2.groups, _GPT2.layers, ("transformer.positions_embed",)),
@@ -934,16 +934,16 @@ _CALIBRATION_PLANS.update({
         (_GROUPS[0], ("self_attn.out",), ("fc1",), ("fc2",)),
         "model.decoder.layers", ("model.decoder.project_in", "model.decoder.embed_positions"),
     ),
-    "persimmon": CalibrationPlan((("self_attn.qkv",), ("self_attn.out",), *_FUSED_MLP)),
+    "persimmon": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP)),
     "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.out",), ("mlp.fc2",))),
-    "internlm2": CalibrationPlan((("attention.qkv",), ("attention.out",), ("feed_forward.gate", "feed_forward.up"), ("feed_forward.down",))),
+    "internlm2": CalibrationPlan((("attention.fused_qkv",), ("attention.out",), ("feed_forward.gate", "feed_forward.up"), ("feed_forward.down",))),
     "jetmoe": _JetMoePlan(),
-    "phi3": CalibrationPlan((("self_attn.qkv",), *_GROUPS[1:])),
+    "phi3": CalibrationPlan((("self_attn.fused_qkv",), *_GROUPS[1:])),
     "recurrent_gemma": _GriffinPlan(),
     "ricursive": _RicursivePlan(),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
     "telechat": CalibrationPlan(
-        (("self_attention.q", "self_attention.kv"), ("self_attention.out",), *_GROUPS[2:]),
+        (("self_attention.q", "self_attention.fused_kv"), ("self_attention.out",), *_GROUPS[2:]),
         "transformer.h", ("transformer.token_embedding_layernorm",),
     ),
 })

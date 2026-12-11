@@ -21,7 +21,7 @@ class GPT2QModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!:norm",),
-            "attn": ("qkv:0", "out:1"),
+            "attn": ("fused_qkv:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
             "mlp": ("up:0", "down:1"),
         }
