@@ -472,6 +472,12 @@ def _decode_fallback(packed, escapes, exp_base, dtype, n):
     return decode(packed, escapes, exp_base, dtype, n=n, k=n)
 
 
+def decode_calls() -> int:
+    """Number of dense fallback decodes performed so far (diagnostics/tests)."""
+
+    return _DECODE_CALLS
+
+
 def _inv_fallback(packed, escapes, exp_base, dtype, n):
     if dtype is torch.float64:
         a = _decode_fallback(packed.cpu(), escapes.cpu(), exp_base, dtype, n)
@@ -563,4 +569,4 @@ def solve(
     return _solve_fallback(packed, escapes, exp_base, rhs, dtype=dtype, n=n, left=left)
 
 
-__all__ = ["inv", "metal_available", "solve"]
+__all__ = ["decode_calls", "inv", "metal_available", "solve"]

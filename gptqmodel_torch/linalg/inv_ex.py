@@ -46,11 +46,6 @@ _inv = import_module(".inv", __package__)
 
 #: The validated envelope: exactly 64x64, FP32, MPS, any leading batch.
 DIM = _inv.INV_DIM
-THREADS = _inv.NT
-
-#: The shared kernel body (the test asserts it is source-only and uses
-#: warp shuffles).
-_SOURCE = _inv._source(True)
 
 
 def _kernel():

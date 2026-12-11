@@ -183,7 +183,7 @@ def test_fused_path_never_calls_python_decode(monkeypatch):
     packed, escapes, exp_base = nf12.codec.encode(system.bfloat16())
     fused_solve.solve(packed, escapes, exp_base, torch.randn(n, 3).bfloat16())
     fused_solve.inv(packed, escapes, exp_base, torch.bfloat16)
-    assert fused_solve._DECODE_CALLS == 0
+    assert fused_solve.decode_calls() == 0
 
 
 def test_nf57_falls_back_to_cpu_torch():
@@ -213,7 +213,7 @@ def test_without_metal_falls_back_to_decode_and_torch(monkeypatch):
     inverse = fused_solve.inv(packed.cpu(), escapes.cpu(), exp - 0, torch.float32)
     assert torch.allclose(actual, torch.linalg.solve(system, rhs), rtol=0, atol=1e-6)
     assert torch.allclose(inverse, torch.linalg.inv(system), rtol=0, atol=1e-6)
-    assert fused_solve._DECODE_CALLS == 2
+    assert fused_solve.decode_calls() == 2
 
 
 def test_import_is_safe_without_mlx():

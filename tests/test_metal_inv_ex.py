@@ -133,10 +133,12 @@ def test_out_of_envelope_call_raises_value_error():
 def test_kernel_is_jit_and_source_only():
     root = pathlib.Path(inv_ex_module.__file__).parent
     assert not list(root.glob("*.metal")), "the linalg package ships .py files only"
-    assert "mx.fast.metal_kernel" not in inv_ex_module._SOURCE
+    # ``inv_ex`` shares the kernel body with ``inv``; read it from the owner.
+    source = inv_ex_module._inv._source(True)
+    assert "mx.fast.metal_kernel" not in source
     assert "_kernel(" in pathlib.Path(inv_ex_module.__file__).read_text()
     # The source is a plain Python string, so no build step can be involved.
-    assert "simd_shuffle" in inv_ex_module._SOURCE
+    assert "simd_shuffle" in source
 
 
 @requires_metal
