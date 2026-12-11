@@ -137,7 +137,7 @@ def _conditioned(mode, path, device, output):
             def count(_module, _inputs, _output, index=i):
                 calls[index] += 1
 
-            layer.encoder_attn.k.register_forward_hook(count)
+            layer.cross_attn.k.register_forward_hook(count)
         observed = []
         model.register_forward_hook(lambda module, inputs, result: observed.append(result.logits[:, -1].float().cpu()))
         scheduler = model.continuous_dispatch(page_size=2)

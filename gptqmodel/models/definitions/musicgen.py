@@ -5,6 +5,11 @@ from ..local import LocalModelLoader
 
 
 class MusicgenQModel(BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.cross_attn\.", ".encoder_attn."),
+        (r"\.cross_attn_layer_norm\.", ".encoder_attn_layer_norm."),
+    )
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.musicgen.MusicgenDecoderConfig",
         model_class="gptqmodel.models.ports.musicgen.MusicgenForCausalLM",
@@ -16,8 +21,8 @@ class MusicgenQModel(BaseQModel):
     block_modules = {
         "self_attn_layer_norm": ("self_attn_layer_norm:!:norm",),
         "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-        "encoder_attn_layer_norm": ("encoder_attn_layer_norm:!:nosrc",),
-        "encoder_attn": ("q:0", "k:0", "v:0", "out:1"),
+        "cross_attn_layer_norm": ("cross_attn_layer_norm:!:nosrc",),
+        "cross_attn": ("q:0", "k:0", "v:0", "out:1"),
         "final_layernorm": ("final_layernorm:!:norm",),
         "fc1": ("fc1",), "fc2": ("fc2",),
     }
@@ -33,4 +38,4 @@ class MusicgenMelodyQModel(MusicgenQModel):
         model_class="gptqmodel.models.ports.musicgen.MusicgenMelodyForCausalLM",
     )
     module_tree = ["model", "decoder", "layers", "#",
-                   {k: v for k, v in MusicgenQModel.block_modules.items() if not k.startswith("encoder_attn")}]
+                   {k: v for k, v in MusicgenQModel.block_modules.items() if not k.startswith("cross_attn")}]

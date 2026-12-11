@@ -18,11 +18,16 @@ def _loader(family):
 
 
 class BartQModel(BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.cross_attn\.", ".encoder_attn."),
+        (r"\.cross_attn_layer_norm\.", ".encoder_attn_layer_norm."),
+    )
+
     loader = StandaloneDecoderLoader(config_class="gptqmodel.models.ports.native.bart.configuration_bart.BartConfig",
                                      model_class="gptqmodel.models.ports.native.bart.modeling_bart.BartForCausalLM")
     module_tree = ["model", "decoder", "layers", "#", {
         "self_attn_layer_norm:!": (), "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-        "encoder_attn_layer_norm:!": (), "encoder_attn:!": (),
+        "cross_attn_layer_norm:!": (), "cross_attn:!": (),
         "final_layernorm:!": (), "fc1": ("fc1",), "fc2": ("fc2",),
     }]
 
@@ -46,7 +51,7 @@ class WhisperConditionalQModel(WhisperDecoderQModel):
     )
     module_tree = [*WhisperDecoderQModel.module_tree[:-1], {
         **WhisperDecoderQModel.module_tree[-1],
-        "encoder_attn:!": ("q:!", "k:!", "v:!", "out:!"),
+        "cross_attn:!": ("q:!", "k:!", "v:!", "out:!"),
     }]
 
 

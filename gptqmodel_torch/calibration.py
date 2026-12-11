@@ -291,8 +291,8 @@ class _MusicgenPlan(CalibrationPlan):
 
     def layer_groups(self, layer):
         attention = (_GROUPS[0], ("self_attn.out",))
-        cross = (("encoder_attn.q",), ("encoder_attn.k", "encoder_attn.v"), ("encoder_attn.out",))
-        return (*attention, *(cross if hasattr(layer, "encoder_attn") else ()), ("fc1",), ("fc2",))
+        cross = (("cross_attn.q",), ("cross_attn.k", "cross_attn.v"), ("cross_attn.out",))
+        return (*attention, *(cross if hasattr(layer, "cross_attn") else ()), ("fc1",), ("fc2",))
 
     def prepare_batches(self, data, model, decoder, embedding, encode_media):
         hidden, layer_inputs = [], []

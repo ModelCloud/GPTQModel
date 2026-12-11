@@ -8,7 +8,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
-from gptqmodel.utils.safe import safetensors_save_file as save_file
 
 from gptqmodel.models.ports.moshi import MoshiConfig, MoshiForCausalLM
 from gptqmodel.models.ports.musicgen import (
@@ -17,7 +16,9 @@ from gptqmodel.models.ports.musicgen import (
     MusicgenMelodyDecoderConfig,
     MusicgenMelodyForCausalLM,
 )
+from gptqmodel.utils.safe import safetensors_save_file as save_file
 from gptqmodel.weight_loader.reader import CheckpointIndex
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
 _ARCHITECTURES = {
@@ -48,7 +49,11 @@ def extract(source: Path, destination: Path):
             raise ValueError("Unexpected shard filename in checkpoint index.")
         files = [source / name for name in shards]
     index = CheckpointIndex([str(file) for file in files])
-    refs = {key.removeprefix("decoder."): ref for key, ref in index.refs.items() if key.startswith("decoder.")}
+    refs = {
+        canonicalize_checkpoint_key(key.removeprefix("decoder.")): ref
+        for key, ref in index.refs.items()
+        if key.startswith("decoder.")
+    }
     # Historical MusicGen releases persisted this fixed sinusoidal table. The
     # independent decoder computes it exactly for each requested position.
     if family != "moshi":

@@ -15,7 +15,12 @@ def test_decoder_prefill_cache_and_padding(cross):
     torch.manual_seed(194)
     reference = Oracle(OracleConfig(**options)).eval()
     local = XGLMForCausalLM(XGLMConfig(**options)).eval()
-    local.load_state_dict(reference.state_dict(), strict=True)
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    local.load_state_dict(
+        {canonicalize_checkpoint_key(name): value for name, value in reference.state_dict().items()},
+        strict=True,
+    )
     ids = torch.tensor([[1, 3, 4, 5], [9, 8, 7, 6]])
     mask = ids.ne(1)
     extra = {"encoder_hidden_states": torch.randn(2, 3, 32),
