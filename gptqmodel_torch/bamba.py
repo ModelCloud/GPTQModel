@@ -15,7 +15,8 @@ class _BambaLayer(SequentialHybridLayer):
         self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.pre_ff_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.mlp = _MLP(config, group)
-        if index in config["attn_layer_indices"]:
+        self.is_attention = index in config["attn_layer_indices"]
+        if self.is_attention:
             self.self_attn = _PartialRotaryAttention(config, index, heads, kv_heads, head_dim, group)
         else:
             self.mamba = _Mixer(config["mamba_settings"], index, group)

@@ -34,7 +34,8 @@ class _Layer(SequentialHybridLayer):
         size = config["hidden_size"]
         self.input_layernorm = _RMSNorm(size, config["rms_norm_eps"])
         self.pre_ff_layernorm = _RMSNorm(size, config["rms_norm_eps"])
-        if index % config["attn_layer_period"] == config["attn_layer_offset"]:
+        self.is_attention = index % config["attn_layer_period"] == config["attn_layer_offset"]
+        if self.is_attention:
             self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
         else:
             self.mamba = _JambaMixer(config["mamba_settings"], index, group)

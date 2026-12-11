@@ -111,7 +111,8 @@ class Lfm3VlVisionAttention(nn.Module):
 class Lfm3VlVisionLayer(nn.Module):
     def __init__(self, c, index):
         super().__init__()
-        if c.layer_types[index] == "conv":
+        self.is_conv = c.layer_types[index] == "conv"
+        if self.is_conv:
             self.conv = Lfm3VlVisionShortConv(c)
         else:
             self.self_attn = Lfm3VlVisionAttention(c)
@@ -121,7 +122,7 @@ class Lfm3VlVisionLayer(nn.Module):
 
     def forward(self, x, grid, sizes, positions, **kwargs):
         y = self.operator_norm(x)
-        x = x + (self.conv(y, grid) if hasattr(self, "conv") else self.self_attn(y, sizes, positions, **kwargs)[0])
+        x = x + (self.conv(y, grid) if self.is_conv else self.self_attn(y, sizes, positions, **kwargs)[0])
         return x + self.mlp(self.ffn_norm(x))
 
 

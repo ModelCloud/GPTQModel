@@ -209,7 +209,8 @@ class ZambaModel(ZambaPreTrainedModel):
             else:
                 self.layers.append(self.recurrent_class(config, i))
         self.final_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
-        if config.use_mem_rope:
+        self.has_mem_rope = config.use_mem_rope
+        if self.has_mem_rope:
             self.rotary_emb = self.rotary_class(config)
         count = config.mem_blocks
         self._tied_weights_keys = {
@@ -242,7 +243,7 @@ class ZambaModel(ZambaPreTrainedModel):
             position_ids = (torch.arange(x.size(1), device=x.device) + offset).unsqueeze(0)
         causal = create_causal_mask(self.config, x, attention_mask, cache, position_ids)
         recurrent = create_recurrent_attention_mask(self.config, x, attention_mask, cache)
-        rotary = self.rotary_emb(x, position_ids) if hasattr(self, "rotary_emb") else None
+        rotary = self.rotary_emb(x, position_ids) if self.has_mem_rope else None
         original = x
         for idx, layer in enumerate(self.layers):
             x = layer(
