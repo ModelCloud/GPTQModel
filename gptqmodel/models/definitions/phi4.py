@@ -72,8 +72,8 @@ class Phi4MMGPTQ(BaseQModel):
     awq_folds = (
         AWQFoldDeclaration(
             "input_layernorm",
-            "self_attn.qkv.base_layer",
-            consumers=("self_attn.qkv.lora_A.vision", "self_attn.qkv.lora_A.speech"),
+            "self_attn.fused_qkv.base_layer",
+            consumers=("self_attn.fused_qkv.lora_A.vision", "self_attn.fused_qkv.lora_A.speech"),
             partial_replay=True,
         ),
         AWQFoldDeclaration(
