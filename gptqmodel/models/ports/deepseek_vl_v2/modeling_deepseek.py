@@ -469,9 +469,13 @@ class DeepseekV2Model(DeepseekV2PreTrainedModel):
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([DeepseekV2DecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+
         self.rotary_emb = DeepseekV2RotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
+
+    def get_input_embeddings(self):
+        return self.token_embedding
 
     @merge_with_config_defaults
     @capture_outputs
