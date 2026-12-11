@@ -13,6 +13,7 @@ from gptqmodel.models.definitions.qwen_drive import QwenDriveQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.qwen_drive import QwenDriveForConditionalGeneration
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.test_qwen_drive_local_port import tiny_config
 
 
@@ -30,8 +31,8 @@ def test_explicit_released_plan_proposal_and_input_tags():
     model = QwenDriveForConditionalGeneration(tiny_config())
     wrapper = QwenDriveQModel(model, quantized=False, quantize_config=AWQConfig(device="cpu", group_size=16))
     plan = wrapper.module_plan()
-    for path in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "linear_attn.in_proj_qkv",
-                 "linear_attn.in_proj_z", "mlp.gate_proj", "mlp.up_proj"):
+    for path in ("self_attn.q", "self_attn.k", "self_attn.v", "linear_attn.in_proj_qkv",
+                 "linear_attn.in_proj_z", "mlp.gate", "mlp.up"):
         assert "in=x" in plan.find(path).flags
     assert not plan.find("linear_attn").quantize
 
@@ -51,18 +52,19 @@ def test_live_decoder_owners_plan_tags_and_aliases(layout, kv_heads, bias, devic
     for layer in model.vlm.model.language_model.layers:
         for key in layer.state_dict():
             owner = key.rsplit(".", 1)[0] if "." in key else ""
-            spec = plan.find(owner)
+            canonical_owner = owner if plan.find(owner) is not None else canonicalize_checkpoint_key(owner)
+            spec = plan.find(canonical_owner)
             assert spec is not None, key
-            resolved.add(owner)
-            if owner.startswith("linear_attn") and owner not in {
-                "linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out_proj",
+            resolved.add(canonical_owner)
+            if canonical_owner.startswith("linear_attn") and canonical_owner not in {
+                "linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out",
             }:
                 assert not spec.quantize, key
-        for prefix in ("mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+        for prefix in ("mlp.gate", "mlp.up", "mlp.down"):
             assert plan.find(prefix).quantize
-    assert "mlp.gate_proj" in resolved
-    assert plan.find("self_attn.q_proj_extra") is None
-    assert plan.find("mlp.down_proj.extra") is None
+    assert "mlp.gate" in resolved
+    assert plan.find("self_attn.q_extra") is None
+    assert plan.find("mlp.down.extra") is None
     assert plan.find("planning_expert") is None
 
 
@@ -80,14 +82,14 @@ def test_awq_scale_folds_preserve_real_media_decoder_output(layout, kv_heads):
         with eager_torch_ssm_kernels():
             return model(**inputs, use_cache=False).logits
 
-    mlp = {("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")), ("mlp.up_proj", ("mlp.down_proj",))}
+    mlp = {("post_attention_layernorm", ("mlp.gate", "mlp.up")), ("mlp.up", ("mlp.down",))}
     for layer, kind in zip(model.vlm.model.language_model.layers, model.config.vlm_config.text_config.layer_types):
         checked = assert_awq_folds_neutral(QwenDriveQModel, model, layer, forward)
         groups = {(source, tuple(targets)) for source, targets, _ in checked}
         if kind == "full_attention":
-            expected = mlp | {("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"))}
+            expected = mlp | {("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v"))}
             if kv_heads == 4:
-                expected.add(("self_attn.v_proj", ("self_attn.o_proj",)))
+                expected.add(("self_attn.v", ("self_attn.out",)))
         else:
             # Gated DeltaNet keeps its projections unscaled: conv1d, recurrence
             # and the gated norm separate them from any foldable source.

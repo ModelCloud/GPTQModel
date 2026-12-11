@@ -18,15 +18,17 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.ovis2_5.configuration_ovis2_5 import Ovis2_5_Config
 from gptqmodel.models.ports.ovis2_5.modeling_ovis2_5 import Ovis2_5
+from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 from tests.test_ovis2_5_local_port import _config, _inputs, _model
 
 
 EXPECTED_PLAN = {
     "layers": ["llm.model.layers"],
     "blocks": [["input_layernorm:!"],
-               ["self_attn.q_proj", "self_attn.q_norm:!", "self_attn.k_proj", "self_attn.k_norm:!", "self_attn.v_proj"],
-               ["self_attn.o_proj"], ["post_attention_layernorm:!"],
-               ["mlp.gate_proj", "mlp.up_proj"], ["mlp.down_proj"]],
+               ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
+               ["self_attn.out"], ["post_attention_layernorm:!"],
+               ["mlp.gate", "mlp.up"], ["mlp.down"]],
 }
 
 
@@ -35,21 +37,37 @@ _VIT = {"model_type": "siglip2_navit", "hidden_size": 1152, "intermediate_size":
         "num_patches": -1, "preserve_original_pe": True, "use_rope": True, "fullatt_block_indexes": None}
 _LLM = {"model_type": "qwen3", "head_dim": 128, "num_key_value_heads": 8, "vocab_size": 151936,
         "rms_norm_eps": 1e-06, "rope_theta": 1000000, "max_position_embeddings": 40960}
-# Released AIDC-AI/Ovis2.5 config.json decoder dimensions (2B @ 393c932b, 9B @ d73b2283) and the sha256
-# of the sorted (name, shape) inventory of all original safetensors headers. The 2B index omits its tied
-# output alias, which is added to its inventory; the 9B index contains an untied lm_head.
+# Released AIDC-AI/Ovis2.5 config.json decoder dimensions (2B @ 393c932b, 9B @ d73b2283), the sha256
+# of the sorted (name, shape) inventory of all original safetensors headers (legacy spelling), and the
+# same inventory under the canonical runtime names. The 2B index omits its tied output alias, which is
+# added to its inventory; the 9B index contains an untied lm_head.
 RELEASES = {
     "2B": ({"hidden_size": 2048, "intermediate_size": 6144, "num_hidden_layers": 28, "num_attention_heads": 16,
             "tie_word_embeddings": True},
-           "63d2ee343d491840509737266c591998f9fdd1c7b49252b87d90dc9aff9b9c96", 752),
+           "63d2ee343d491840509737266c591998f9fdd1c7b49252b87d90dc9aff9b9c96",
+           "75103d191ee495ae757186ba2b861abdfea9fc5e742ea93c2b4417efcc1b41d3", 752),
     "9B": ({"hidden_size": 4096, "intermediate_size": 12288, "num_hidden_layers": 36, "num_attention_heads": 32},
-           "ff1b33b35e51a37d75cb05e05994fee2cb4b9e91014d22b42e525a7afb3098f6", 840),
+           "ff1b33b35e51a37d75cb05e05994fee2cb4b9e91014d22b42e525a7afb3098f6",
+           "4b6920c8462f0e6fdc95780d81b187eb460a73c6e6b7d9da71a4aa2cba78e91c", 840),
 }
+
+
+def _released_key(name):
+    """Map a canonical runtime key back to the released checkpoint spelling."""
+    name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    vision_layers = "visual_tokenizer.vit.vision_model.encoder.layers."
+    if name.startswith(vision_layers):
+        name = name.replace(".input_layernorm.", ".layer_norm1.")
+        name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
+        name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
+    if name.startswith("visual_tokenizer.vit.vision_model.post_attention_layernorm."):
+        name = name.replace("post_attention_layernorm.", "post_layernorm.")
+    return name
 
 
 @pytest.mark.parametrize("release", ["2B", "9B"])
 def test_exact_released_headers_and_tied_embedding_alias(release):
-    llm, digest, count = RELEASES[release]
+    llm, legacy_digest, canonical_digest, count = RELEASES[release]
     config = Ovis2_5_Config(llm_config={**_LLM, **llm}, vit_config=dict(_VIT), hidden_size=llm["hidden_size"],
                             visual_vocab_size=65536)
     with torch.device("meta"):
@@ -57,8 +75,12 @@ def test_exact_released_headers_and_tied_embedding_alias(release):
     state = model.state_dict()
     assert len(state) == count
     inventory = sorted((name, list(value.shape)) for name, value in state.items())
-    assert hashlib.sha256(json.dumps(inventory).encode()).hexdigest() == digest
-    tied = model.llm.lm_head.weight is model.llm.model.embed_tokens.weight
+    assert hashlib.sha256(json.dumps(inventory).encode()).hexdigest() == canonical_digest
+    # The released header inventory is the same shape map under the published
+    # spellings: only the canonical leaves were renamed.
+    released = sorted((_released_key(name), shape) for name, shape in inventory)
+    assert hashlib.sha256(json.dumps(released).encode()).hexdigest() == legacy_digest
+    tied = model.llm.lm_head.weight is model.llm.model.token_embedding.weight
     assert tied == (release == "2B")
     assert model.config.max_pixels == (1344 * 1792 if release == "2B" else 1792 * 1792)
 
@@ -81,8 +103,8 @@ def test_all_decoder_weight_owners_and_native_head_variants(kv, bias, device):
     wrapper.__dict__["model"] = model
     plan = ModulePlan.from_tree(wrapper.module_tree)
     declared = {p for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for p in block}
-    expected = {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+    expected = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                "mlp.gate", "mlp.up", "mlp.down"}
     assert declared == expected
     for layer in model.llm.model.layers:
         assert {name for name, item in layer.named_modules() if isinstance(item, nn.Linear)} == expected
@@ -113,14 +135,14 @@ def test_awq_scale_folds_preserve_image_decoder_output(kv, bias):
         return model(**inputs, use_cache=False).logits
 
     expected = [
-        ("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]),
-        ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"]),
-        ("mlp.up_proj", ["mlp.down_proj"]),
+        ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
+        ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+        ("mlp.up", ["mlp.down"]),
     ]
     if kv == 4:
         # v_proj feeds o_proj only without GQA; per-head q/k RMSNorm sits
         # after q/k_proj and never reads a folded tensor.
-        expected.insert(1, ("self_attn.v_proj", ["self_attn.o_proj"]))
+        expected.insert(1, ("self_attn.v", ["self_attn.out"]))
     for layer in model.llm.model.layers:
         checked = assert_awq_folds_neutral(Ovis2_5QModel, model, layer, forward)
         assert [(source, targets) for source, targets, _ in checked] == expected

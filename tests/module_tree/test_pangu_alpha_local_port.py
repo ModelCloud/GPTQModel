@@ -12,19 +12,31 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.pangu_alpha import PanguAlphaQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.pangu_alpha import GPTPanguConfig, GPTPanguForCausalLM
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.awq_neutrality import _wrapper
 from tests.port_assets import read_port_json
 
 
 FIXTURES = Path(__file__).parents[2] / "gptqmodel/models/ports/pangu_alpha/fixtures"
 EXPECTED_BLOCKS = [
-    ["ln_1:!"],
-    ["attn:!", "attn.q_proj", "attn.k_proj", "attn.v_proj"],
+    ["input_layernorm:!"],
+    ["attn:!", "attn.q", "attn.k", "attn.v"],
     ["attn.c_proj"],
-    ["ln_2:!"],
+    ["post_attention_layernorm:!"],
     ["mlp.c_fc"],
     ["mlp.c_proj"],
 ]
+
+
+def _runtime_key(name):
+    """Map a released Pangu key to the name the runtime registers.
+
+    The attention projections and norms are canonical; the legacy GPT-2 style
+    ``c_proj``/``c_fc`` MLP leaves keep their published spelling.
+    """
+    mapped = canonicalize_checkpoint_key(name)
+    mapped = mapped.replace(".mlp.up.", ".mlp.c_fc.").replace(".mlp.down.", ".mlp.c_proj.")
+    return mapped.replace(".attn.out.", ".attn.c_proj.")
 
 
 def test_exact_real_582_tensor_checkpoint_keys_shapes_on_meta():
@@ -33,7 +45,9 @@ def test_exact_real_582_tensor_checkpoint_keys_shapes_on_meta():
     assert len(shapes) == 582
     with torch.device("meta"):
         model = GPTPanguForCausalLM(config)
-    assert {name: list(value.shape) for name, value in model.state_dict().items()} == shapes
+    assert {name: list(value.shape) for name, value in model.state_dict().items()} == {
+        _runtime_key(name): shape for name, shape in shapes.items()
+    }
 
 
 @pytest.mark.parametrize("device", ["cpu", "meta"])
@@ -58,13 +72,13 @@ def test_plan_owns_all_state_and_plain_awq_excludes_no_linear(device, layers, he
     for layer in model.transformer.h:
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert owners == {
-            "ln_1",
+            "input_layernorm",
             "attn",
-            "attn.q_proj",
-            "attn.k_proj",
-            "attn.v_proj",
+            "attn.q",
+            "attn.k",
+            "attn.v",
             "attn.c_proj",
-            "ln_2",
+            "post_attention_layernorm",
             "mlp.c_fc",
             "mlp.c_proj",
         }

@@ -10,11 +10,22 @@ import torch
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.port_assets import read_port_json
 from tests.test_ovis2_6_moe_local_port import CASES, FIXTURES, build
 
 
 PORT_FIXTURES = Path(__file__).parents[2] / "gptqmodel/models/ports/ovis2_6_moe/fixtures"
+
+
+def _runtime_key(name):
+    """Map a released header key to the name the runtime registers.
+
+    The gated DeltaNet block keeps its published ``linear_attn.out_proj``
+    spelling; every other attention/FFN leaf is canonical.
+    """
+    mapped = canonicalize_checkpoint_key(name)
+    return mapped.replace(".linear_attn.out.", ".linear_attn.out_proj.")
 
 
 @pytest.mark.parametrize("definition,config_class", CASES)
@@ -58,5 +69,7 @@ def test_every_released_safetensors_header_shape_matches_meta(size, case):
     expected = read_port_json(PORT_FIXTURES / f"{size}_shapes.json")
     actual = {key: list(value.shape) for key, value in model.state_dict().items()}
     assert len(expected) == (19308 if size == "30B" else 74832)
-    assert actual == expected
+    # The fixture is the released header spelling; the runtime registers the
+    # canonical leaves. Only the renamed keys may differ.
+    assert actual == {_runtime_key(key): shape for key, shape in expected.items()}
     assert all(value.device.type == "meta" for value in model.state_dict().values())

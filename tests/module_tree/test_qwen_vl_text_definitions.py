@@ -88,7 +88,7 @@ def test_text_definition_layout_matches_former_text_branches(definition):
     with definition._module_tree_context(tree):
         assert definition.extract_layers_node() == ["layers"]
     # qwen2_5_vl hard-coded this list; qwen2_vl derived it from the root.
-    assert definition.get_base_modules(model) == ["embed_tokens", "norm", "rotary_emb"]
+    assert definition.get_base_modules(model) == ["token_embedding", "norm", "rotary_emb"]
     assert ModulePlan.from_tree(tree).to_json() == ModulePlan.from_tree(COMPOSITE_TREE).to_json()
     # The class declaration is never mutated by resolution.
     assert definition.module_tree == TEXT_TREE

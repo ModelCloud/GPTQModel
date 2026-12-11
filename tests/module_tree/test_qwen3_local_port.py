@@ -11,18 +11,19 @@ from transformers import Qwen3Config, Qwen3ForCausalLM
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.port_assets import read_port_json
 from tests.test_qwen3_local_port import FIXTURES, asset, tiny_config
 
 
 QUANTIZED = {
-    "self_attn.q_proj",
-    "self_attn.k_proj",
-    "self_attn.v_proj",
-    "self_attn.o_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
-    "mlp.down_proj",
+    "self_attn.q",
+    "self_attn.k",
+    "self_attn.v",
+    "self_attn.out",
+    "mlp.gate",
+    "mlp.up",
+    "mlp.down",
 }
 DENSE = {"self_attn.q_norm", "self_attn.k_norm", "input_layernorm", "post_attention_layernorm"}
 
@@ -34,12 +35,15 @@ def test_all_released_header_keys_and_shapes_equal_exact_native_meta(family, cou
     assert len(inventory) == count
     with torch.device("meta"):
         model = Qwen3ForCausalLM(config)
-    actual = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
-    assert actual == {name: info["shape"] for name, info in inventory.items()}
+    actual = {
+        canonicalize_checkpoint_key(name): list(tensor.shape)
+        for name, tensor in model.state_dict().items()
+    }
+    assert actual == {canonicalize_checkpoint_key(name): info["shape"] for name, info in inventory.items()}
     plan = ModulePlan.from_tree(Qwen3QModel.module_tree)
-    for name in inventory:
+    for name in actual:
         if not name.startswith("model.layers."):
-            assert name in {"model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"}
+            assert name in {"model.token_embedding.weight", "model.norm.weight", "lm_head.weight"}
             continue
         owner = name.split(".", 3)[3].rsplit(".", 1)[0]
         spec = plan.find(owner)
@@ -67,13 +71,13 @@ def test_native_layout_live_owners_and_alias_contract(kv_heads, bias, device, he
             assert spec.quantize == (owner in QUANTIZED)
             assert layer.get_submodule(owner).weight.device.type == device
         assert layer.self_attn.q_norm.weight.shape == (head_dim,)
-        assert layer.self_attn.k_proj.weight.shape == (kv_heads * head_dim, 32)
+        assert layer.self_attn.k.weight.shape == (kv_heads * head_dim, 32)
     assert MODEL_MAP["marin"] is MODEL_MAP["qwen3"] is Qwen3QModel
     assert Qwen3QModel.simple_layer_modules(config, None) == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
     assert plan.find("self_attn.q_projection") is None
     assert plan.find("self_attn.q_norm.undeclared") is None
