@@ -53,7 +53,7 @@ class LFM2VLQModel(BaseQModel):
                 "k:0",
                 "k_norm:0:!",
                 "v:0",
-                "out_proj:1",
+                "out:1",
             ),
             "ffn_norm": ("ffn_norm:!",),
             "feed_forward": ("w1:0", "w3:0", "w2:1"),
