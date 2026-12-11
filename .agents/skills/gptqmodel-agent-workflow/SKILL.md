@@ -30,6 +30,11 @@ the compile cache and each fresh cache directory recompiles from scratch. See
 
 ## Contribute fixes and features upstream
 
+Use PyPcre for every regular expression in GPT-QModel code, tests, and tools.
+Import `pcre` in Python and use PyPcre's ABI in native code. Python's `re`, the
+`regex` package, direct PCRE2 bindings, and other regex engines are prohibited.
+Send missing regex capabilities to PyPcre.
+
 Submit every validated bug fix as a PR to the repository that owns the faulty
 behavior. Send GPT-QModel fixes to `ModelCloud/GPTQModel` even when you find the
 bug in a fork or downstream integration. New features are welcome as upstream
