@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import torch
 
+from gptqmodel_torch.attention_keys import resolve_embedding_name, resolve_projection_name
+
 from ...quantization.activation_floatx import (
     fp8_token_qdq,
     nvfp4_block_qdq,
@@ -313,8 +315,28 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
     layers = getattr(decoder, "layers", None)
     if layers is None or not layers or layers[0].__class__.__name__ != "LlamaDecoderLayer":
         raise ValueError("The W4A activation stream currently requires a Llama decoder model.")
-    required = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")
+    def projection_paths(layer):
+        paths = {}
+        for role in ("q", "k", "v", "out"):
+            name = resolve_projection_name(layer.self_attn, role)
+            if name is None:
+                raise ValueError(f"W4A replay cannot resolve the Llama self_attn.{role} projection.")
+            paths[f"self_attn.{name}"] = role
+        for role in ("gate", "up", "down"):
+            name = resolve_projection_name(layer.mlp, role)
+            if name is None:
+                raise ValueError(f"W4A replay cannot resolve the Llama mlp.{role} projection.")
+            paths[f"mlp.{name}"] = role
+        return paths
+
+    layer_paths = projection_paths(layers[0])
+    required = tuple(layer_paths)
+    out_path = next(path for path, role in layer_paths.items() if role == "out")
+    down_path = next(path for path, role in layer_paths.items() if role == "down")
+    norm_preapplied_paths = {
+        path for path, role in layer_paths.items()
+        if role in ("q", "k", "v", "gate", "up")
+    }
     selected = []
     for index, layer in enumerate(layers):
         paths = [f"model.layers.{index}.{name}" for name in required]
@@ -335,7 +357,10 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
                                  recipe=recipe, mlp_fp8_layers=mlp_fp8_layers),
             global_scales,
         )
-    model_dtype = decoder.embed_tokens.weight.dtype
+    embedding_name = resolve_embedding_name(decoder)
+    if embedding_name is None:
+        raise ValueError("W4A replay cannot resolve the Llama token embedding.")
+    model_dtype = getattr(decoder, embedding_name).weight.dtype
     replay_handles = []
     for index, (layer, enabled) in enumerate(zip(layers, selected)):
         if not enabled:
@@ -389,7 +414,7 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
                 else (layer_mlp_mode, layer_mlp_recipe)
             )
             producer_key = f"model.layers.{index}.{path}.input"
-            if (global_scales is not None and path in {"self_attn.o_proj", "mlp.down_proj"}
+            if (global_scales is not None and path in {out_path, down_path}
                     and producer_key in global_scales):
                 # A boundary promoted to FP8 owns no calibrated NVFP4 scale.
                 linear._w4a_activation_global_scale = global_scales[producer_key]
@@ -416,9 +441,7 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
 
             replay_handles.append(linear.register_forward_pre_hook(before))
             linear._w4a_replay_input_hook_active = True
-            linear._w4a_norm_preapplied = path in {
-                "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "mlp.gate_proj", "mlp.up_proj"
-            }
+            linear._w4a_norm_preapplied = path in norm_preapplied_paths
             linear._w4a_stream_replay_mode = linear_mode
             linear._w4a_stream_replay_recipe = linear_recipe
             linear._w4a_replay_model_dtype = model_dtype
@@ -435,7 +458,7 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
             _bind_forward(linear, _replay_linear_forward)
             # The MLP wrapper handles rotation (when enabled) and quantization.
             # Even an identity rotation must not trigger a second input QDQ.
-            if path == "mlp.down_proj":
+            if path == down_path:
                 linear._w4a_rotation_preapplied = True
     if selected[-1]:
         # Runtime's final norm consumes the compute-precision residual through

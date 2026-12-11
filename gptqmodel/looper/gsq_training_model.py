@@ -10,7 +10,7 @@ from pathlib import Path
 
 import torch
 
-from ..quantization.gsq_training import LLAMA_STAGED_PROJECTIONS as STAGED_PROJECTIONS
+from ..quantization.gsq_training import staged_projection_names
 from ..quantization.gsq_training_config import GSQTrainingConfig
 from ..utils.tensor import tensor_buffer
 from .gsq_training_capture import advance_llama_gsq_inputs, capture_llama_gsq_inputs, quantize_llama_gsq_capture
@@ -92,11 +92,14 @@ def _checkpoint_plan(indices, destination, source):
 
 def _checkpoint_prefix_digests(model, layer_indices):
     """Identify the model weights that produced each selected layer's inputs."""
+    from gptqmodel_torch.attention_keys import resolve_embedding_name
+
     requested = set(layer_indices)
     maximum = max(requested)
     digest = hashlib.sha256()
-    digest.update(b'model.embed_tokens\0')
-    digest.update(bytes.fromhex(_checkpoint_module_digest(model.model.embed_tokens)))
+    embedding_name = resolve_embedding_name(model.model) or "embed_tokens"
+    digest.update(f"model.{embedding_name}\0".encode("ascii"))
+    digest.update(bytes.fromhex(_checkpoint_module_digest(getattr(model.model, embedding_name))))
     result = {}
     for index, layer in enumerate(model.model.layers[:maximum+1]):
         digest.update(index.to_bytes(8, 'little'))
@@ -235,7 +238,7 @@ def quantize_llama_gsq_model(model, documents, *, bits, group_size, gsq=None, la
         raise ValueError('Staged model quantization requires nonempty validation documents')
     if validation_documents is not None and not gsq.enabled:
         raise ValueError('Validation documents require enabled staged GSQ')
-    names = tuple(projections or STAGED_PROJECTIONS)
+    names = tuple(projections or staged_projection_names(model.model.layers[0]))
     layers = model.model.layers
     indices = list(range(len(layers))) if layer_indices is None else list(layer_indices)
     if (not indices or any(isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < len(layers) for i in indices)

@@ -24,6 +24,8 @@ import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
 
+from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
+
 from ..rotation.hadamard_utils import hadamard_supported, matmul_hadU
 from ..rotation.rotation import resolve_head_dim
 from .fake_quant import fake_quantize_weight
@@ -135,31 +137,31 @@ class OstLayer:
 
     @property
     def q_weight_name(self) -> str:
-        return f"{self.path}.self_attn.q_proj.weight"
+        return f"{self.path}.self_attn.{resolve_projection_name(self.module.self_attn, 'q')}.weight"
 
     @property
     def k_weight_name(self) -> str:
-        return f"{self.path}.self_attn.k_proj.weight"
+        return f"{self.path}.self_attn.{resolve_projection_name(self.module.self_attn, 'k')}.weight"
 
     @property
     def v_weight_name(self) -> str:
-        return f"{self.path}.self_attn.v_proj.weight"
+        return f"{self.path}.self_attn.{resolve_projection_name(self.module.self_attn, 'v')}.weight"
 
     @property
     def o_weight_name(self) -> str:
-        return f"{self.path}.self_attn.o_proj.weight"
+        return f"{self.path}.self_attn.{resolve_projection_name(self.module.self_attn, 'out')}.weight"
 
     @property
     def gate_weight_name(self) -> str:
-        return f"{self.path}.mlp.gate_proj.weight"
+        return f"{self.path}.mlp.{resolve_projection_name(self.module.mlp, 'gate')}.weight"
 
     @property
     def up_weight_name(self) -> str:
-        return f"{self.path}.mlp.up_proj.weight"
+        return f"{self.path}.mlp.{resolve_projection_name(self.module.mlp, 'up')}.weight"
 
     @property
     def down_weight_name(self) -> str:
-        return f"{self.path}.mlp.down_proj.weight"
+        return f"{self.path}.mlp.{resolve_projection_name(self.module.mlp, 'down')}.weight"
 
 
 @dataclass
@@ -441,18 +443,20 @@ class _LayerBuilder:
         if attention is None or mlp is None:
             raise ValueError(f"OSTQuant: `{path}` has no `self_attn`/`mlp`.")
         projections = {}
-        for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
-            projections[name] = _linear(attention, name, f"{path}.self_attn")
-        for name in ("gate_proj", "up_proj", "down_proj"):
-            projections[name] = _linear(mlp, name, f"{path}.mlp")
+        for role in ("q", "k", "v", "out"):
+            name = resolve_projection_name(attention, role) or PROJECTION_ROLE_NAMES[role][-1]
+            projections[role] = _linear(attention, name, f"{path}.self_attn")
+        for role in ("gate", "up", "down"):
+            name = resolve_projection_name(mlp, role) or PROJECTION_ROLE_NAMES[role][-1]
+            projections[role] = _linear(mlp, name, f"{path}.mlp")
 
-        q_proj = projections["q_proj"]
-        k_proj = projections["k_proj"]
-        v_proj = projections["v_proj"]
-        o_proj = projections["o_proj"]
-        gate_proj = projections["gate_proj"]
-        up_proj = projections["up_proj"]
-        down_proj = projections["down_proj"]
+        q_proj = projections["q"]
+        k_proj = projections["k"]
+        v_proj = projections["v"]
+        o_proj = projections["out"]
+        gate_proj = projections["gate"]
+        up_proj = projections["up"]
+        down_proj = projections["down"]
 
         if q_proj.in_features != self.hidden_size:
             raise ValueError(f"OSTQuant: `{path}` q_proj input width is not hidden_size.")
@@ -834,13 +838,13 @@ def effective_layer_parameters(
     }
     biases = _layer_bias_tensors(layer, state.r_res)
     for module_name, key in (
-        ("self_attn.q_proj", "q_bias"),
-        ("self_attn.k_proj", "k_bias"),
-        ("self_attn.v_proj", "v_bias"),
-        ("self_attn.o_proj", "o_bias"),
-        ("mlp.up_proj", "up_bias"),
-        ("mlp.gate_proj", "gate_bias"),
-        ("mlp.down_proj", "down_bias"),
+        (f"self_attn.{resolve_projection_name(layer.module.self_attn, 'q')}", "q_bias"),
+        (f"self_attn.{resolve_projection_name(layer.module.self_attn, 'k')}", "k_bias"),
+        (f"self_attn.{resolve_projection_name(layer.module.self_attn, 'v')}", "v_bias"),
+        (f"self_attn.{resolve_projection_name(layer.module.self_attn, 'out')}", "o_bias"),
+        (f"mlp.{resolve_projection_name(layer.module.mlp, 'up')}", "up_bias"),
+        (f"mlp.{resolve_projection_name(layer.module.mlp, 'gate')}", "gate_bias"),
+        (f"mlp.{resolve_projection_name(layer.module.mlp, 'down')}", "down_bias"),
     ):
         bias = biases[key]
         if bias is not None:

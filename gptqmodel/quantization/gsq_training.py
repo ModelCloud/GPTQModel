@@ -167,6 +167,30 @@ LLAMA_STAGED_PROJECTIONS = ('self_attn.q_proj', 'self_attn.k_proj', 'self_attn.v
                             'mlp.gate_proj', 'mlp.up_proj', 'mlp.down_proj')
 
 
+def staged_projection_names(layer):
+    """Resolve the seven staged projections to the names ``layer`` registers.
+
+    Package-native Llama uses ``q/k/v/out`` and ``gate/up/down`` while
+    Hugging Face checkpoints keep the legacy ``*_proj`` names. The legacy
+    spelling is retained as a fallback so a malformed layer still fails at the
+    original lookup instead of producing a misleading missing-role error.
+    """
+    from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
+
+    attention = layer.self_attn
+    mlp = layer.mlp
+    names = []
+    for role in ("q", "k", "v", "out"):
+        names.append(
+            f"self_attn.{resolve_projection_name(attention, role) or PROJECTION_ROLE_NAMES[role][-1]}"
+        )
+    for role in ("gate", "up", "down"):
+        names.append(
+            f"mlp.{resolve_projection_name(mlp, role) or PROJECTION_ROLE_NAMES[role][-1]}"
+        )
+    return tuple(names)
+
+
 def resolve_projection_bits(bits, projections=LLAMA_STAGED_PROJECTIONS):
     """Normalize a uniform width or per-projection width map to ``{projection: bits}``.
 
@@ -424,7 +448,12 @@ def reconstruction_cached_llama_mlp_loss(layer, batch, student_weights, *, activ
                                layer.post_attention_layernorm.variance_epsilon)
     if norm_input is None:
         norm_input = layer.post_attention_layernorm(residual)
-    names = ('gate_proj', 'up_proj', 'down_proj')
+    from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
+
+    names = tuple(
+        resolve_projection_name(layer.mlp, role) or PROJECTION_ROLE_NAMES[role][-1]
+        for role in ("gate", "up", "down")
+    )
     if set(student_weights) != {f'mlp.{name}.weight' for name in names}:
         raise ValueError('GSQ cached MLP replacement does not match the layer')
     projections = [getattr(layer.mlp, name) for name in names]
@@ -937,11 +966,11 @@ def fit_llama_stages(layer, initializers, batches, *, bits, group_size, epochs, 
             if len(lengths) != 1 or has_attention_mask:
                 raise ValueError('SDPA staged GSQ requires equal-length documents without explicit attention masks')
     if projections is None and attention_projections is None and mlp_projections is None:
-        names = LLAMA_STAGED_PROJECTIONS
+        names = staged_projection_names(layer)
         attention_projections = names[:4]
         mlp_projections = names[4:]
     else:
-        names = tuple(projections or LLAMA_STAGED_PROJECTIONS)
+        names = tuple(projections or staged_projection_names(layer))
         if attention_projections is None:
             attention_projections = names[:4]
         if mlp_projections is None:
@@ -1152,7 +1181,7 @@ def initialize_llama_gptq(layer, batches, *, bits, group_size, damp_percent=.01,
         raise ValueError('Unknown staged GPTQ initializer')
     working = copy.deepcopy(layer).eval()
     tasks, handles = {}, []
-    names = LLAMA_STAGED_PROJECTIONS
+    names = staged_projection_names(layer)
     if projections is not None:
         if not projections or not set(projections).issubset(names):
             raise ValueError('Unsupported Llama GPTQ projection subset')
@@ -1350,7 +1379,7 @@ def pack_llama_staged_block(fitted, records, *, bits, group_size, projections=No
     from ..utils.backend import BACKEND
 
     exported = copy.deepcopy(fitted).cpu()
-    names = tuple(projections or LLAMA_STAGED_PROJECTIONS)
+    names = tuple(projections or staged_projection_names(fitted))
     attention = tuple(attention_projections or names[:4])
     width = resolve_projection_bits(bits, names)
     for name in names:
@@ -1392,7 +1421,7 @@ def quantize_llama_gsq_block(layer, batches, *, bits, group_size, gsq=None, pack
     if not isinstance(gsq, GSQTrainingConfig):
         raise TypeError('Staged GSQ requires GSQTrainingConfig, a dictionary or None')
     effective = gsq.to_dict()
-    declared = tuple(projections or LLAMA_STAGED_PROJECTIONS)
+    declared = tuple(projections or staged_projection_names(layer))
     width = resolve_projection_bits(bits, declared)
     if isinstance(group_size, bool) or not isinstance(group_size, int) or group_size <= 0:
         raise ValueError('Staged scalar GSQ requires a positive contiguous group size')

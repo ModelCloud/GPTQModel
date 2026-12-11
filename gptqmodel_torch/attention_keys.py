@@ -2,6 +2,54 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint spellings for canonical attention projection modules."""
 
+# Runtime projection roles and the child names a decoder may register for them.
+# Package-native decoders use the short canonical name first; Hugging Face
+# checkpoints keep the legacy ``*_proj`` spelling. Consumers that need the
+# module rather than the checkpoint key resolve through these tuples.
+PROJECTION_ROLE_NAMES = {
+    "q": ("q", "q_proj"),
+    "k": ("k", "k_proj"),
+    "v": ("v", "v_proj"),
+    "out": ("out", "o_proj"),
+    "gate": ("gate", "gate_proj"),
+    "up": ("up", "up_proj"),
+    "down": ("down", "down_proj"),
+}
+
+EMBEDDING_NAMES = ("token_embedding", "embed_tokens")
+
+
+def resolve_projection_name(module, role):
+    """Return the child name ``module`` registers for a projection ``role``.
+
+    ``role`` is the canonical short name (``q``, ``k``, ``v``, ``out``,
+    ``gate``, ``up``, ``down``). The canonical runtime spelling wins when a
+    module exposes both; otherwise the legacy Hugging Face spelling is used.
+    Returns ``None`` when neither is present.
+    """
+    try:
+        names = PROJECTION_ROLE_NAMES[role]
+    except KeyError as exc:
+        raise ValueError(f"Unknown projection role: {role!r}") from exc
+    for name in names:
+        if getattr(module, name, None) is not None:
+            return name
+    return None
+
+
+def resolve_projection(module, role):
+    """Return the projection module registered for ``role``, or ``None``."""
+    name = resolve_projection_name(module, role)
+    return None if name is None else getattr(module, name)
+
+
+def resolve_embedding_name(module):
+    """Return the token embedding child name, canonical first, or ``None``."""
+    for name in EMBEDDING_NAMES:
+        if getattr(module, name, None) is not None:
+            return name
+    return None
+
 SPLIT_PROJECTION_ALIASES = {
     "q_proj": "q",
     "proj_q": "q",
