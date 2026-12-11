@@ -3894,10 +3894,10 @@
         ["input_layernorm:!"],
         ["self_attn:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
-        ["self_attn.c_proj"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.c_fc"],
-        ["mlp.c_proj"]
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "Ernie4_5QModel/gptq": {

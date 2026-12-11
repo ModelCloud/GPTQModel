@@ -912,7 +912,7 @@ _CALIBRATION_PLANS.update({
     ),
     "gpt_neo": CalibrationPlan((*_NESTED_SELF_ATTENTION, *_GPT2_MLP), _GPT2.layers, _GPT2.extra_embeddings),
     "gpt_pangu": _PanguPlan(
-        (("self_attn.q", "self_attn.k", "self_attn.v"), ("self_attn.c_proj",), ("mlp.c_fc",), ("mlp.c_proj",)),
+        (("self_attn.q", "self_attn.k", "self_attn.v"), ("self_attn.out",), ("mlp.up",), ("mlp.down",)),
         _GPT2.layers, _GPT2.extra_embeddings,
     ),
     "gpt_neox": _NEOX,

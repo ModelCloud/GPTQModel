@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import rename_checkpoint_prefixes
+from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
 from .cpmant_layers import CpmAntLayer, build_backbone, decode
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 from .outputs import DecoderOutput
@@ -91,7 +91,18 @@ class StandaloneCpmAnt(_StandaloneDecoder):
         aliases = tuple((prefix, "cpmant." + prefix) for prefix in (
             "encoder.", "segment_embedding.", "input_embedding.", "position_bias.",
         ))
-        return rename_checkpoint_prefixes(index, aliases, "CPM-Ant")
+        index = rename_checkpoint_prefixes(index, aliases, "CPM-Ant")
+        return rename_checkpoint_keys(
+            index,
+            lambda name: name.replace(".self_att.self_attention.", ".self_attn.attention.")
+            .replace(".self_att.", ".self_attn."),
+            "CPM-Ant attention container",
+        )
+
+    @staticmethod
+    def checkpoint_export_key(name):
+        """Emit the released ``self_att.self_attention`` container."""
+        return name.replace(".self_attn.attention.", ".self_att.self_attention.").replace(".self_attn.", ".self_att.")
 
     def project_logits(self, hidden):
         if self.lm_head is None:
