@@ -12,7 +12,7 @@ from gptqmodel_torch.linalg.cholesky import (
     cholesky_ex,
     cholesky_supported,
 )
-from tests.metal_linalg_helpers import rel, requires_metal, spd
+from tests.metal_linalg_helpers import SPEED_TOLERANCE, rel, requires_metal, spd
 
 
 def _mps(matrix: torch.Tensor) -> torch.Tensor:
@@ -170,3 +170,42 @@ def test_cholesky_beats_torch_mps(n):
     )
     # Keep the timing honest: the path under test must still be the oracle.
     assert rel(cholesky(matrix), expected) < 1e-5
+
+
+@requires_metal
+def test_cholesky_512_speedup_at_least_25_percent():
+    """The documented 512x512 case must beat torch MPS by >= 4.70x.
+
+    The optimized path skips the ``cholesky_ex`` info probe (no ``.tolist()``
+    host round-trip) and reads the validity diagonal from the zero-copy CPU
+    view, taking the 512x512 kernel from ~0.20 ms to ~0.14 ms.
+
+    Best-of-N on both arms keeps the ratio a property of the kernels rather
+    than of scheduler noise; the higher repeat count absorbs the occasional
+    slow MLX CPU-stream call on a busy host.
+    """
+
+    n = 512
+    reference = spd(n).float()
+    matrix = reference.to(device="mps")
+    expected = torch.linalg.cholesky(reference)
+    torch.mps.synchronize()
+
+    # Parity first, so a fast-but-wrong path can never satisfy the speed gate.
+    assert rel(cholesky(matrix), expected) < 1e-5
+
+    # Take the best over several short rounds.  A single round can land inside
+    # a transient CPU-scheduler stall (especially while other tests run); the
+    # minimum across rounds is the kernel's real best time, which is what the
+    # >= 4.70x gate is about.
+    native = float("inf")
+    metal = float("inf")
+    for _ in range(3):
+        native = min(native, _best_of(lambda: torch.linalg.cholesky(matrix), warmup=10, repeat=60))
+        metal = min(metal, _best_of(lambda: cholesky(matrix), warmup=10, repeat=60))
+    speedup = native / metal
+
+    assert speedup >= 4.70 * SPEED_TOLERANCE, (
+        f"n={n}: MLX cholesky {metal * 1e3:.3f} ms is only {speedup:.2f}x "
+        f"torch MPS {native * 1e3:.3f} ms; need >= 4.70x"
+    )

@@ -50,23 +50,23 @@ compilation, no `.item()`, no GPU synchronisation.
 Only the shapes below are advertised; everything else returns `False` from
 `<op>_supported` and stays on torch. See
 [`docs/metal-linalg.md`](../../docs/metal-linalg.md) for the full dispatch
-design and per-op notes.
+design, the per-op optimization notes, and the NFX fused kernels.
 
 | Op | Measured envelope | Speedup |
 | --- | --- | --- |
-| `cholesky` | FP32 MPS square, `64 <= n <= 1024`, `n % 32 == 0` | 4.78x at n=128 |
-| `cholesky_inverse` | FP32 CPU/MPS square, `n >= 1024`, `n % 64 == 0` | 1.34x MPS at n=2048 |
-| `solve_triangular` | FP32 contiguous MPS, `256 <= n <= 512`, `batch * rhs >= 1024` | 5.22x at n=256, k=1024, b=8 |
-| `vector_norm` | Generic p-norm, MPS, `numel >= 64 Mi` | 5.31x at 8192x8192 |
-| `qr` | FP32 MPS tall-skinny, `n` in `[64, 256]`, `m >= 2048` | 4.24x at 4096x128 |
-| `svd` | FP32 MPS, `n == 64`, `m in {64, 96, 128}`, thin only | 1.19x at 64x64 |
-| `inv` / `inv_ex` | FP32, 64x64, any leading batch | 2.39x / 1.32x |
-| `solve_ex` | FP32 contiguous MPS, 64x64, `k <= 8`, `batch <= 16` | 1.30x |
-| `pinv` | FP32 MPS, measured shapes in `SUPPORTED_SHAPES` | 1.21x at 128x64 |
+| `cholesky` | FP32 MPS square, `64 <= n <= 1024`, `n % 32 == 0` | 5.3x at n=512 |
+| `cholesky_inverse` | FP32 CPU/MPS square, `n >= 1024`, `n % 64 == 0` | 2.4x MPS at n=2048 |
+| `inverse_cholesky_factor` | FP32 symmetric CPU/MPS, `n >= 512`, `n % 64 == 0` | 2.4x at n=2048 |
+| `solve_triangular` | FP32 contiguous MPS, `256 <= n <= 512`, `batch * rhs >= 1024` | 7.0x at n=256, k=1024, b=8 |
+| `vector_norm` | Generic p-norm, MPS, `numel >= 64 Mi` | 3.7x at 8192x8192 |
+| `qr` | FP32 MPS tall-skinny, `n` in `[64, 256]`, `m >= 2048` | 8.5x at 4096x128 |
+| `svd` | FP32 MPS, `n == 64`, `m in {64, 96, 128}`, thin only | 1.8x at 64x64 |
+| `inv` / `inv_ex` | FP32, 64x64, any leading batch | 1.5-1.8x |
+| `solve_ex` / `solve` | FP32 contiguous MPS, 64x64, `k <= 8`, `batch <= 16` | 1.7-1.9x |
+| `pinv` | FP32 MPS, measured shapes in `SUPPORTED_SHAPES` | 1.8x at 128x64 |
 
-`solve` is opted out (correct but 0.48-0.83x); most `vector_norm` orders
-(`0`, `1`, `2`, `+inf`, `-inf`) also stay on torch. `eigh` is experimental and
-has no finalized measured envelope.
+Most `vector_norm` orders (`0`, `1`, `2`, `+inf`, `-inf`) stay on torch, where
+they are faster. `eigh` is correct but opted out on every shape measured.
 
 ## Testing
 

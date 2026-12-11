@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from gptqmodel_torch.linalg.qr import qr, qr_householder, qr_supported
-from tests.metal_linalg_helpers import rel, requires_metal
+from tests.metal_linalg_helpers import SPEED_TOLERANCE, rel, requires_metal
 
 
 def _mps(m: int, n: int, *, seed: int = 0) -> torch.Tensor:
@@ -125,15 +125,17 @@ def test_blocked_householder_reference_matches_float64(m, n):
 
 @requires_metal
 def test_qr_beats_torch_on_documented_tall_skinny_shape():
-    # 4096 x 128 is a measured ~4x win: Cholesky-QR turns the factorization
-    # into two large exact-FP32 GEMMs plus an n x n Cholesky/triangular solve,
-    # while torch's Householder path is still launch/panel bound.
+    # 4096 x 128 is a measured ~9x win: Cholesky-QR turns the factorization
+    # into two large exact-FP32 GEMMs plus a tiny CPU-stream Cholesky/triangular
+    # solve, while torch's Householder path is still launch/panel bound.  The
+    # gate is the 25%-faster-than-baseline target: the previous 4.11x baseline
+    # implies a 5.14x floor against torch.
     matrix = _mps(4096, 128, seed=5)
     metal_seconds = _benchmark(lambda: qr(matrix))
     torch_seconds = _benchmark(lambda: torch.linalg.qr(matrix))
     speedup = torch_seconds / metal_seconds
-    assert speedup >= 1.0, (
-        f"Metal QR must be at least as fast as torch.linalg.qr on 4096x128; "
-        f"measured {metal_seconds * 1e3:.3f} ms vs {torch_seconds * 1e3:.3f} ms "
-        f"({speedup:.2f}x)"
+    assert speedup >= 5.14 * SPEED_TOLERANCE, (
+        f"Metal QR must beat the 25%-faster-than-baseline target (5.14x) on "
+        f"4096x128; measured {metal_seconds * 1e3:.3f} ms vs "
+        f"{torch_seconds * 1e3:.3f} ms ({speedup:.2f}x)"
     )

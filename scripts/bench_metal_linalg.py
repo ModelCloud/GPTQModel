@@ -41,6 +41,18 @@ class Case:
     opt_out: bool = False
 
 
+@dataclass(frozen=True)
+class _NfxCase:
+    """A packed-input case; ``metal`` reads packed bytes, ``torch`` decodes first."""
+
+    name: str
+    shape: str
+    metal: Callable[[], object]
+    torch: Callable[[], object]
+    packed_bytes: int
+    dense_bytes: int
+
+
 def _sync() -> None:
     if torch.backends.mps.is_available():
         torch.mps.synchronize()
@@ -201,11 +213,10 @@ def _build_cases(linalg, *, include_eigh: bool) -> list[Case]:
     cases.append(
         Case(
             "solve",
-            "n=128, k=8, b=4",
-            lambda: False,
-            None,
-            None,
-            opt_out=True,
+            "64x64, k=8",
+            lambda: linalg.solve_supported(system, rhs8),
+            lambda: linalg.solve(system, rhs8),
+            lambda: torch.linalg.solve(system, rhs8),
         )
     )
 
@@ -234,7 +245,93 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="also time the experimental eigh kernel",
     )
+    parser.add_argument(
+        "--include-nfx",
+        action="store_true",
+        help="also time the fused NF12/NF28 packed-input kernels against decode+torch",
+    )
     return parser.parse_args()
+
+
+def _nfx_cases():
+    """Fused NFX decode+op cases, packed inputs versus decode-then-torch.
+
+    NF28 stores FP32 at 28 bits and NF12 stores BF16 at 12 bits, so the packed
+    operand is 12.5% / 25% smaller than the dense one. Each case compares the
+    fused packed-input kernel against ``decode(packed) -> torch.linalg`` on the
+    same host, and reports the bytes each arm reads.
+    """
+
+    import gptqmodel_nfx as nfx
+    import gptqmodel_nfx.fused_cholesky as fused_cholesky
+    import gptqmodel_nfx.fused_norm as fused_norm
+    import gptqmodel_nfx.fused_solve as fused_solve
+    from gptqmodel_nfx.nf12 import codec as nf12
+
+    cases = []
+
+    fp32 = torch.randn(4096, 4096)
+    p28, e28, b28 = nfx.encode(fp32)
+    cases.append(
+        _NfxCase(
+            "nfx_norm",
+            "nf28 4096x4096",
+            lambda: fused_norm.vector_norm(
+                p28.to("mps"), e28.to("mps"), b28, torch.float32, ord=2, dim=-1
+            ),
+            lambda: torch.linalg.vector_norm(
+                nfx.decode(p28, e28, b28, torch.float32), ord=2, dim=-1
+            ),
+            packed_bytes=p28.numel(),
+            dense_bytes=fp32.numel() * 4,
+        )
+    )
+
+    bf16 = torch.randn(4096, 4096, dtype=torch.bfloat16)
+    p12, e12, b12 = nf12.encode(bf16)
+    cases.append(
+        _NfxCase(
+            "nfx_norm",
+            "nf12 4096x4096",
+            lambda: fused_norm.vector_norm(
+                p12.to("mps"), e12.to("mps"), b12, torch.bfloat16, ord=2, dim=-1
+            ),
+            lambda: torch.linalg.vector_norm(
+                nf12.decode(p12, e12, b12).float(), ord=2, dim=-1
+            ),
+            packed_bytes=p12.numel(),
+            dense_bytes=bf16.numel() * 2,
+        )
+    )
+
+    spd = torch.randn(128, 128)
+    spd = spd @ spd.T + 128 * torch.eye(128)
+    p_chol, e_chol, b_chol = nfx.encode(spd)
+    p_chol_mps, e_chol_mps = p_chol.to("mps"), e_chol.to("mps")
+    cases.append(
+        _NfxCase(
+            "nfx_cholesky",
+            "nf28 128x128",
+            lambda: fused_cholesky.cholesky(p_chol_mps, e_chol_mps, b_chol, torch.float32),
+            lambda: torch.linalg.cholesky(nfx.decode(p_chol, e_chol, b_chol, torch.float32)),
+            packed_bytes=p_chol.numel(),
+            dense_bytes=spd.numel() * 4,
+        )
+    )
+
+    rhs = torch.randn(128, 8)
+    rhs_mps = rhs.to("mps")
+    cases.append(
+        _NfxCase(
+            "nfx_solve",
+            "nf28 128x128, k=8",
+            lambda: fused_solve.solve(p_chol_mps, e_chol_mps, b_chol, rhs_mps),
+            lambda: torch.linalg.solve(nfx.decode(p_chol, e_chol, b_chol, torch.float32), rhs),
+            packed_bytes=p_chol.numel(),
+            dense_bytes=spd.numel() * 4,
+        )
+    )
+    return cases
 
 
 def main() -> int:
@@ -287,6 +384,33 @@ def main() -> int:
             f"{case.name:<24} {case.shape:<28} {metal_ms:>10.3f} {torch_ms:>10.3f} "
             f"{speedup:>8.2f}x  ok"
         )
+
+    if args.include_nfx:
+        try:
+            nfx_cases = _nfx_cases()
+        except Exception as exc:  # the packed codecs are optional
+            print(f"\\nnfx: skip ({type(exc).__name__}: {exc})")
+            return 0
+        print()
+        print(
+            f"{'op':<24} {'shape':<28} {'fused ms':>10} {'dense ms':>10} "
+            f"{'speedup':>9}  {'packed MB':>9} {'dense MB':>8}"
+        )
+        print("-" * 108)
+        for case in nfx_cases:
+            try:
+                fused_ms = _best_ms(case.metal, warmup, repeats)
+                dense_ms = _best_ms(case.torch, warmup, repeats)
+            except Exception as exc:
+                print(f"{case.name:<24} {case.shape:<28} {'':>10} {'':>10} {'':>9}  error: {exc}")
+                continue
+            speedup = dense_ms / fused_ms if fused_ms else math.inf
+            packed_mb = case.packed_bytes / 2**20
+            dense_mb = case.dense_bytes / 2**20
+            print(
+                f"{case.name:<24} {case.shape:<28} {fused_ms:>10.3f} {dense_ms:>10.3f} "
+                f"{speedup:>8.2f}x  {packed_mb:>9.1f} {dense_mb:>8.1f}"
+            )
     return 0
 
 

@@ -19,12 +19,13 @@ schedule described by the MAGMA project (University of Tennessee,
 Metal kernels below were written from that description, not copied from
 MAGMA (BSD-3-Clause) or any GPL/AGPL implementation.
 
-Performance status (M-series, torch 2.17, MLX): the fused kernel measures
-0.3-0.8x of ``torch.linalg.solve`` on MPS across n in {64, 96, 128} and
-k in {1..64}, batches 1..256; the blocked path is slower still.  Because the JIT Metal path never reaches
-parity, :func:`solve_supported` opts out for every shape as required by the
-performance gate; :func:`solve` therefore raises and callers stay on torch.
-:func:`_solve_metal` remains available to tests and for future kernels.
+Performance status (M-series, torch 2.17, MLX): the fused kernel is slower
+than ``torch.linalg.solve`` outside the 64x64 envelope below, and the blocked
+path is slower still.  For ``n == 64`` with at most eight right-hand sides and
+a batch of at most sixteen, :func:`solve` delegates to the faster fused
+``solve_ex`` kernel, which now clears the torch performance gate.  Everything
+else stays on torch.  :func:`_solve_metal` remains available to tests and for
+the larger shapes the dispatcher does not select.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ from ._bridge import (
     to_torch,
 )
 from .gemm import _batched_gemm, _index
+from .solve_ex import solve_ex, solve_ex_supported
 
 
 #: Width of the panel factored by the pivoted-LU kernel, in columns/rows.
@@ -481,28 +483,33 @@ def _solve_metal(A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:
 def solve_supported(A: torch.Tensor, B: torch.Tensor, *, left: bool = True) -> bool:
     """Whether the Metal path should replace ``torch.linalg.solve``.
 
-    Always ``False``: the JIT kernels are correct but measure 0.6-0.7x of
-    ``torch.linalg.solve`` on MPS, so the performance gate keeps the torch
-    path.  This predicate stays cheap and compiles nothing.
+    The only winning envelope is the fused ``solve_ex`` shape: FP32 contiguous
+    MPS operands with a 64x64 ``A``, at most eight right-hand sides, a matching
+    batch of at most sixteen, and ``left=True``.  That kernel now measures
+    faster than ``torch.linalg.solve``; every other shape keeps the torch path.
+    The predicate stays cheap and compiles nothing.
     """
 
-    return False
+    if not left:
+        return False
+    return solve_ex_supported(A, B, left=True)
 
 
 def solve(A: torch.Tensor, B: torch.Tensor, *, left: bool = True) -> torch.Tensor:
     """``torch.linalg.solve`` with the Metal fast path when it wins.
 
-    Raises :class:`ValueError` because the Metal path is outside its validated
-    (empty) envelope: the dispatcher keeps calling torch.
+    Uses the fused ``solve_ex`` kernel inside its narrow 64x64 envelope and
+    raises :class:`ValueError` outside it, where the dispatcher keeps calling
+    torch.
     """
 
     if not solve_supported(A, B, left=left):
         raise ValueError(
-            "Metal solve is opted out: it is correct but slower than "
-            "torch.linalg.solve on MPS, so solve_supported() is False for "
-            "every shape"
+            "Metal solve is only enabled for FP32 contiguous MPS operands with "
+            "a 64x64 A, at most 8 right-hand sides, a matching batch of at "
+            "most 16, and left=True; every other shape stays on torch"
         )
-    return _solve_metal(A, B)
+    return solve_ex(A, B, left=True)[0]
 
 
 __all__ = ["solve", "solve_supported"]

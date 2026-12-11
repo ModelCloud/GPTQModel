@@ -6,7 +6,7 @@
 ``torch.linalg.solve_triangular(A, B, upper=..., left=..., unitriangular=...)``
 for a narrow, validated FP32 envelope.
 
-The factor is split into 64-wide diagonal blocks and solved by the classic
+The factor is split into 16-wide diagonal blocks and solved by the classic
 blocked TRSM recurrence
 
     X_i = A_ii^-1 (B_i - sum_{j<i} A_ij X_j)      (lower)
@@ -52,12 +52,18 @@ from ._bridge import metal_enabled, same_device, same_float_dtype, to_mx, to_tor
 __all__ = ["solve_triangular", "solve_triangular_supported"]
 
 
-#: Width of the diagonal blocks.
-BLOCK = 64
+#: Width of the diagonal blocks.  The serial substitution work grows with the
+#: block width, so a narrow block keeps the 32 active RHS lanes from becoming
+#: the critical path; 16 measured best, with 8 losing to the extra barriers.
+BLOCK = 16
 
-#: Columns each fused threadgroup owns.  Two threadgroup arrays (a 64x64
-#: diagonal block and a 64x33 solved block) must stay inside the 32 KB
-#: threadgroup-memory budget, which fixes this at 32.
+#: Alignment the public envelope still requires.  The kernel only needs the
+#: smaller block alignment, but this keeps the measured winning window exactly
+#: as it was validated.
+ENVELOPE_BLOCK = 64
+
+#: Columns each fused threadgroup owns.  One lane per column runs the
+#: substitution, so this is also the number of active substitution threads.
 FUSED_COLS = 32
 
 #: Threads per fused threadgroup.  Only ``FUSED_COLS`` run the substitution;
@@ -71,8 +77,8 @@ _FUSED_SOLVE_SOURCE = r"""
     // costs ~0.1 ms of command-buffer latency on Metal, which dwarfs the
     // arithmetic for every size this op supports; fusing the diagonal
     // substitution and the trailing GEMM update into one launch removes it.
-    threadgroup float As[64][64];
-    threadgroup float Xs[64][KT + 1];
+    threadgroup float As[B][B];
+    threadgroup float Xs[B][KT];
 
     uint tid = thread_position_in_threadgroup.x;
     uint tile = thread_position_in_grid.x / T;
@@ -83,53 +89,50 @@ _FUSED_SOLVE_SOURCE = r"""
     const device float* Rb = R + ulong(batch) * N * K;
     device float* Yb = Y + ulong(batch) * N * K;
 
-    // Seed the workspace with the caller's RHS; the output buffer is the only
-    // writable one, so the substitution accumulates into it in place.
-    for (uint idx = tid; idx < N * KT; idx += T) {
-        uint r = idx / KT;
-        uint c = idx - r * KT;
-        Yb[r * K + col0 + c] = Rb[r * K + col0 + c];
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
+    const uint kc4 = KT / 4u;
     for (uint step = 0; step < NB; ++step) {
         uint bi = UPPER ? (NB - 1u - step) : step;
-        uint base = bi * 64u;
+        uint base = bi * B;
+        // The first diagonal block still lives in R and the first trailing
+        // update reads R directly; later steps read the workspace.  This
+        // avoids seeding the whole RHS before the loop.
+        const device float* Ysrc = (step == 0u) ? Rb : Yb;
 
-        for (uint idx = tid; idx < 4096u; idx += T) {
-            uint r = idx >> 6;
-            uint c = idx & 63u;
+        for (uint idx = tid; idx < B * B; idx += T) {
+            uint r = idx / B;
+            uint c = idx - r * B;
             As[r][c] = Ab[(base + r) * N + base + c];
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        for (uint idx = tid; idx < 64u * KT; idx += T) {
-            uint r = idx / KT;
-            uint c = idx - r * KT;
-            Xs[r][c] = Yb[(base + r) * K + col0 + c];
+        for (uint idx = tid; idx < B * kc4; idx += T) {
+            uint r = idx / kc4;
+            uint c4 = (idx - r * kc4) * 4u;
+            *(threadgroup float4*)&Xs[r][c4] =
+                *(const device float4*)&Ysrc[(base + r) * K + col0 + c4];
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         if (tid < KT) {
             uint c = tid;
             if (UPPER) {
-                for (int i = 63; i >= 0; --i) {
+                for (int i = B - 1; i >= 0; --i) {
                     float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
                     uint j = uint(i) + 1u;
-                    for (; j + 3u < 64u; j += 4u) {
+                    for (; j + 3u < B; j += 4u) {
                         a0 += As[i][j] * Xs[j][c];
                         a1 += As[i][j + 1u] * Xs[j + 1u][c];
                         a2 += As[i][j + 2u] * Xs[j + 2u][c];
                         a3 += As[i][j + 3u] * Xs[j + 3u][c];
                     }
-                    for (; j < 64u; ++j) {
+                    for (; j < B; ++j) {
                         a0 += As[i][j] * Xs[j][c];
                     }
                     float acc = Xs[i][c] - ((a0 + a1) + (a2 + a3));
                     Xs[i][c] = UNIT ? acc : acc / As[i][i];
                 }
             } else {
-                for (uint i = 0; i < 64u; ++i) {
+                for (uint i = 0; i < B; ++i) {
                     float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
                     uint j = 0;
                     for (; j + 3u < i; j += 4u) {
@@ -148,27 +151,33 @@ _FUSED_SOLVE_SOURCE = r"""
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        for (uint idx = tid; idx < 64u * KT; idx += T) {
-            uint r = idx / KT;
-            uint c = idx - r * KT;
-            Yb[(base + r) * K + col0 + c] = Xs[r][c];
+        for (uint idx = tid; idx < B * kc4; idx += T) {
+            uint r = idx / kc4;
+            uint c4 = (idx - r * kc4) * 4u;
+            *(device float4*)&Yb[(base + r) * K + col0 + c4] =
+                *(const threadgroup float4*)&Xs[r][c4];
         }
 
         // Trailing update: the classic blocked TRSM GEMM, computed in place so
         // the next block reads the already-updated rows.
-        uint rows = UPPER ? base : (N - base - 64u);
-        uint row0 = UPPER ? 0u : (base + 64u);
-        for (uint idx = tid; idx < rows * KT; idx += T) {
-            uint r = idx / KT;
-            uint c = idx - r * KT;
+        uint rows = UPPER ? base : (N - base - B);
+        uint row0 = UPPER ? 0u : (base + B);
+        for (uint idx = tid; ; idx += T) {
+            if (idx >= rows * kc4) break;
+            uint r = idx / kc4;
+            uint c4 = (idx - r * kc4) * 4u;
             uint gr = row0 + r;
             const device float* Ar = Ab + gr * N + base;
-            float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
-            for (uint j = 0; j < 64u; j += 4u) {
-                a0 += Ar[j] * Xs[j][c]; a1 += Ar[j + 1u] * Xs[j + 1u][c];
-                a2 += Ar[j + 2u] * Xs[j + 2u][c]; a3 += Ar[j + 3u] * Xs[j + 3u][c];
+            float4 acc = float4(0.0f);
+            for (uint j = 0; j < B; ++j) {
+                float a = Ar[j];
+                float4 x = *(const threadgroup float4*)&Xs[j][c4];
+                acc.x += a * x.x; acc.y += a * x.y;
+                acc.z += a * x.z; acc.w += a * x.w;
             }
-            Yb[gr * K + col0 + c] -= (a0 + a1) + (a2 + a3);
+            float4 y = *(device float4*)&Ysrc[gr * K + col0 + c4];
+            y -= acc;
+            *(device float4*)&Yb[gr * K + col0 + c4] = y;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -178,7 +187,7 @@ _FUSED_SOLVE_SOURCE = r"""
 def _fused_kernel():
     from ._bridge import kernel
 
-    return kernel("solve_triangular_fused_v1", ["A", "R"], ["Y"], _FUSED_SOLVE_SOURCE)
+    return kernel("solve_triangular_fused_v2", ["A", "R"], ["Y"], _FUSED_SOLVE_SOURCE)
 
 
 def _solve_left(a, b, *, upper: bool, unitriangular: bool):
@@ -201,6 +210,7 @@ def _solve_left(a, b, *, upper: bool, unitriangular: bool):
             ("N", int(n)),
             ("K", int(padded_k)),
             ("NB", int(n // BLOCK)),
+            ("B", int(BLOCK)),
             ("KT", int(FUSED_COLS)),
             ("T", int(FUSED_THREADS)),
             ("UPPER", bool(upper)),
@@ -245,7 +255,7 @@ def solve_triangular_supported(
     if not A.is_contiguous() or not B.is_contiguous():
         return False
     n = A.shape[-1]
-    if A.shape[-2] != n or n < 256 or n > 512 or n % BLOCK:
+    if A.shape[-2] != n or n < 256 or n > 512 or n % ENVELOPE_BLOCK:
         return False
     if A.shape[:-2] != B.shape[:-2]:
         return False

@@ -3,16 +3,19 @@
 """Moore-Penrose pseudoinverse of FP32 matrices on Metal.
 
 The kernel is a one-sided Jacobi SVD.  It orthogonalises the columns of ``A``
-with plane rotations while accumulating the same rotations in ``V``.  If
-``A Q = W`` with orthogonal columns ``W``, then ``W = U S``, ``V = Q`` and
+with plane rotations.  If ``A Q = W`` with orthogonal columns ``W``, then
+``W = U S``, ``V = Q`` and
 
     ``A = W V^T``,   ``A+ = V diag(1 / s^2) W^T``.
 
-The final product is the exact-FP32 Metal GEMM from :mod:`gemm`, so no
-intermediate is copied back to the host until the result is complete.  A
-matrix that is wider than it is tall is transposed first, because one-sided
-Jacobi converges much faster when the number of columns is at most the number
-of rows.
+Tall matrices whose working set fits in 32 KiB of threadgroup memory use a
+fused kernel: ``W`` is staged in threadgroup memory, the right factor is
+recovered from ``W^T A`` in the same launch, and the final product is folded
+in too, so one launch and no intermediate GEMM are paid.  Other shapes
+accumulate ``V`` directly and finish with the exact-FP32 Metal GEMM from
+:mod:`gemm`.  A matrix that is wider than it is tall is transposed first,
+because one-sided Jacobi converges much faster when the number of columns is
+at most the number of rows.
 
 The reciprocal cutoff matches :func:`torch.linalg.pinv`: a singular value is
 kept when ``s > max(atol, rtol * s_max)``, with ``rtol`` defaulting to
@@ -69,6 +72,16 @@ MAX_SWEEPS = 30
 #: resolution and stops the sweep once further rotations would only move
 #: rounding noise.
 TOL = 1e-7
+
+#: Apple GPU threadgroup memory budget.  The fused kernel stages the whole
+#: ``m x n`` working matrix in threadgroup memory, so it is used only while
+#: ``4 * m * n`` fits.
+FUSED_STAGE_BYTES = 32768
+
+#: Fixed sweep count for the fused tall-matrix kernel.  Eight sweeps reach FP32
+#: round-off for the measured shapes, including rank-deficient inputs, and a
+#: fixed count avoids the per-sweep convergence reduction.
+FUSED_SWEEPS = 8
 
 
 #: Shapes (rows, columns) on which the kernel was measured to beat
@@ -256,6 +269,143 @@ def _svd_kernel():
     return kernel("pinv_jacobi_svd_v1", ["A", "Params"], ["W", "V", "S"], _SVD_SOURCE)
 
 
+#: Fused one-sided Jacobi pseudoinverse for tall matrices whose working set
+#: fits in threadgroup memory.  It is the same sweep core as the optimized
+#: :mod:`svd` kernel: ``B = A V`` is staged in threadgroup memory and the
+#: right factor is recovered from ``G = B^T A = S^2 Vh``.  Unlike the SVD
+#: kernel it neither sorts the singular values nor normalizes ``U``; the
+#: pseudoinverse only needs the sum over singular directions, so the
+#: permutation is irrelevant.  It also fuses ``A+ = (G^T S^-4) B^T`` into the
+#: same launch, removing the separate GEMM and its command-buffer hand-off.
+_FUSED_SOURCE = r"""
+    const constant float* Pb = Params;
+    uint tid = thread_position_in_threadgroup.x;
+    uint sg = tid >> 5;
+    uint lane = tid & 31u;
+
+    // B = A V is staged transposed (n rows of m), so a column pair is two
+    // contiguous rows and the strided lane loop below coalesces.
+    threadgroup float Bts[N * M];
+    for (uint idx = tid; idx < N * M; idx += 1024u) {
+        uint j = idx / M;
+        uint i = idx % M;
+        Bts[idx] = A[i * N + j];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    uint rounds = N - 1u;
+    uint pairs = N / 2u;
+    uint chunks = (pairs + 31u) / 32u;
+    for (uint sweep = 0; sweep < SWEEPS; ++sweep) {
+        for (uint r = 0; r < rounds; ++r) {
+            for (uint ck = 0; ck < chunks; ++ck) {
+                uint pid = sg + ck * 32u;
+                if (pid < pairs) {
+                    uint p, q;
+                    if (pid == 0u) {
+                        p = r;
+                        q = N - 1u;
+                    } else {
+                        uint d = pid;
+                        p = (r + d) % (N - 1u);
+                        q = (r + (N - 1u) - d) % (N - 1u);
+                    }
+                    float a = 0.0f, b = 0.0f, g = 0.0f;
+                    for (uint i = lane; i < M; i += 32u) {
+                        float x = Bts[p * M + i];
+                        float y = Bts[q * M + i];
+                        a += x * x;
+                        b += y * y;
+                        g += x * y;
+                    }
+                    a = simd_sum(a);
+                    b = simd_sum(b);
+                    g = simd_sum(g);
+                    float denom = sqrt(a * b);
+                    if (denom > 0.0f && fabs(g) > 1e-6f * denom) {
+                        float zeta = (b - a) / (2.0f * g);
+                        float az = fabs(zeta);
+                        float t = (zeta >= 0.0f)
+                            ? 1.0f / (az + sqrt(1.0f + zeta * zeta))
+                            : -1.0f / (az + sqrt(1.0f + zeta * zeta));
+                        float c = 1.0f / sqrt(1.0f + t * t);
+                        float s = c * t;
+                        for (uint i = lane; i < M; i += 32u) {
+                            float x = Bts[p * M + i];
+                            float y = Bts[q * M + i];
+                            Bts[p * M + i] = c * x - s * y;
+                            Bts[q * M + i] = s * x + c * y;
+                        }
+                    }
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+    }
+
+    // Column norms are the singular values.
+    for (uint base = 0u; base < N; base += 32u) {
+        uint col = base + sg;
+        if (col < N) {
+            float a = 0.0f;
+            for (uint i = lane; i < M; i += 32u) {
+                float x = Bts[col * M + i];
+                a += x * x;
+            }
+            a = simd_sum(a);
+            if (lane == 0u) SV[col] = sqrt(a);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_device);
+
+    // Fold S^-4 into the recovered V^T so the final product is one fused
+    // contraction.  Values at or below the torch cutoff become zero.
+    if (tid == 0u) {
+        float smax = 0.0f;
+        for (uint j = 0u; j < N; ++j) smax = fmax(smax, SV[j]);
+        float threshold = fmax(Pb[1], Pb[0] * smax);
+        for (uint j = 0u; j < N; ++j) {
+            float sv = SV[j];
+            float inv = (sv > threshold) ? 1.0f / (sv * sv) : 0.0f;
+            INV[j] = inv * inv;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_device);
+
+    // L = G^T S^-4, where G = B^T A.  L is the scaled right factor V S^-2.
+    uint rows_per_pass = 1024u / N;
+    uint col = tid % N;
+    for (uint i = tid / N; i < N; i += rows_per_pass) {
+        float acc = 0.0f;
+        for (uint t = 0u; t < M; ++t) {
+            acc += Bts[col * M + t] * A[t * N + i];
+        }
+        L[i * N + col] = acc * INV[col];
+    }
+    threadgroup_barrier(mem_flags::mem_device);
+
+    // A+ = L B^T, still from the threadgroup-resident B.
+    for (uint p = tid; p < N * M; p += 1024u) {
+        uint row = p / M;
+        uint outcol = p % M;
+        float acc = 0.0f;
+        for (uint k = 0u; k < N; ++k) {
+            acc += L[row * N + k] * Bts[k * M + outcol];
+        }
+        AP[p] = acc;
+    }
+"""
+
+
+def _fused_kernel():
+    return kernel(
+        "pinv_jacobi_fused_v2",
+        ["A", "Params"],
+        ["AP", "L", "SV", "INV"],
+        _FUSED_SOURCE,
+    )
+
+
 def _default_rtol(rows: int, cols: int) -> float:
     return float(max(rows, cols) * torch.finfo(torch.float32).eps)
 
@@ -357,6 +507,29 @@ def pinv(
     rt = _default_rtol(rows, cols) if rtol is None else float(rtol)
     at = 0.0 if atol is None else float(atol)
     params = mx.array([rt, at], dtype=mx.float32)
+
+    # Tall matrices that fit the 32 KiB threadgroup budget take the fused
+    # kernel: B is staged once, and both the right factor and the final
+    # pseudoinverse product are produced without an intermediate GEMM launch.
+    # Square inputs keep the rotation-accumulating kernel below, whose
+    # orthogonal V is more accurate for ill-conditioned spectra.
+    if m > n and 4 * m * n <= FUSED_STAGE_BYTES:
+        # Keep the MLX input view alive until the kernel has been evaluated;
+        # a temporary DLPack view can be released before the lazy launch runs.
+        work_mx = to_mx(work)
+        inverse, factor, singular, reciprocal = _fused_kernel()(
+            inputs=[work_mx, params],
+            template=[("M", m), ("N", n), ("SWEEPS", FUSED_SWEEPS)],
+            grid=(1024, 1, 1),
+            threadgroup=(1024, 1, 1),
+            output_shapes=[(n, m), (n, n), (n,), (n,)],
+            output_dtypes=[mx.float32, mx.float32, mx.float32, mx.float32],
+        )
+        # All declared outputs must be materialized; the kernel writes them.
+        mx.eval(inverse, factor, singular, reciprocal)
+        result = to_torch(inverse, like=matrix)
+        return result.T if transposed else result
+
     tpp, threads = _thread_layout(n)
     wc, vc, _ = _svd_kernel()(
         inputs=[to_mx(work), params],
