@@ -46,7 +46,9 @@ FORBIDDEN_ATTENTION = {
     "v_proj",
 }
 FORBIDDEN_FFN = {"down_proj", "gate_proj", "up_proj"}
-FORBIDDEN_FUSED = {"gate_up", "kv", "qk", "qkv"}
+# ``c_attn`` is the GPT-2 Conv1D release spelling and remains a documented
+# checkpoint-boundary exception for the GPT-2 backbone (DecisionTransformer).
+FORBIDDEN_FUSED = {"W_pack", "Wqkv", "gate_up", "kv", "qk", "qkv", "wqkv"}
 FORBIDDEN_ANYWHERE = {
     "embed_tokens",
     "final_layer_norm",

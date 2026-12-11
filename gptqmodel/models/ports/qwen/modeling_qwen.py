@@ -90,8 +90,8 @@ class QWenAttention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.c_attn = nn.Linear(config.hidden_size, 3 * config.hidden_size)  # bias always present
-        self.c_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=not config.no_bias)
+        self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size)  # bias always present
+        self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=not config.no_bias)
         self.attn_dropout = nn.Dropout(config.attn_dropout_prob)
 
     def forward(
@@ -108,7 +108,7 @@ class QWenAttention(nn.Module):
         c = self.config
         q, k, v = [
             x.view(batch, length, c.attention_heads, c.kv_channels).transpose(1, 2)
-            for x in self.c_attn(hidden_states).chunk(3, dim=-1)
+            for x in self.fused_qkv(hidden_states).chunk(3, dim=-1)
         ]
         q = apply_rotary_pos_emb(q, positions, ntk_alpha, c)
         k = apply_rotary_pos_emb(k, positions, ntk_alpha, c)
@@ -152,19 +152,19 @@ class QWenAttention(nn.Module):
                 weights = weights * head_mask
             out = weights @ v
         out = out.transpose(1, 2).reshape(batch, length, c.hidden_size)
-        return self.c_proj(out), weights
+        return self.out(out), weights
 
 
 class QWenMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.intermediate_size // 2
-        self.w1 = nn.Linear(config.hidden_size, width, bias=not config.no_bias)
-        self.w2 = nn.Linear(config.hidden_size, width, bias=not config.no_bias)
-        self.c_proj = nn.Linear(width, config.hidden_size, bias=not config.no_bias)
+        self.gate = nn.Linear(config.hidden_size, width, bias=not config.no_bias)
+        self.up = nn.Linear(config.hidden_size, width, bias=not config.no_bias)
+        self.down = nn.Linear(width, config.hidden_size, bias=not config.no_bias)
 
     def forward(self, hidden_states):
-        return self.c_proj(self.w1(hidden_states) * F.silu(self.w2(hidden_states)))
+        return self.down(self.gate(hidden_states) * F.silu(self.up(hidden_states)))
 
 
 class QWenBlock(nn.Module):

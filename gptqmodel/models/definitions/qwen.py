@@ -14,6 +14,23 @@ from ..local import LocalModelLoader
 class QwenQModel(BaseQModel):
     awq_groups_from_tree_order = True
 
+    @classmethod
+    def checkpoint_key_for_load(cls, name: str) -> str:
+        # Qwen-1 names its FFN up projection ``w2``; the generic FFN aliases
+        # treat ``w2`` as the LLaMA-style down projection.
+        return name.replace(".mlp.w2.", ".mlp.up.").replace(".mlp.w2", ".mlp.up")
+
+    @classmethod
+    def checkpoint_key_for_save(cls, name: str) -> str:
+        # Export the released Qwen-1 spellings; ``w2`` is the up projection.
+        return (
+            name.replace(".mlp.up.", ".mlp.w2.").replace(".mlp.up", ".mlp.w2")
+            .replace(".mlp.gate.", ".mlp.w1.").replace(".mlp.gate", ".mlp.w1")
+            .replace(".mlp.down.", ".mlp.c_proj.").replace(".mlp.down", ".mlp.c_proj")
+            .replace(".attn.fused_qkv.", ".attn.c_attn.").replace(".attn.fused_qkv", ".attn.c_attn")
+            .replace(".attn.out.", ".attn.c_proj.").replace(".attn.out", ".attn.c_proj")
+        )
+
     loader = LocalModelLoader(
         "gptqmodel.models.ports.qwen.configuration_qwen.QWenConfig",
         "gptqmodel.models.ports.qwen.modeling_qwen.QWenLMHeadModel",
@@ -22,24 +39,24 @@ class QwenQModel(BaseQModel):
     fusable = None
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
-        # The fused c_attn emits Q|K|V, so it never folds into c_proj; drop it.
+        # The fused_qkv emits Q|K|V, so it never folds into out; drop it.
         nodes = [
             node for node in super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-            if node["prev_op"] is not module.attn.c_attn
+            if node["prev_op"] is not module.attn.fused_qkv
         ]
-        # The MLP is c_proj(w1(x) * silu(w2(x))). The planner takes the block's
-        # last entry (w2, behind SiLU) as c_proj's producer; the linear w1
+        # The MLP is down(gate(x) * silu(up(x))). The planner takes the block's
+        # last entry (up, behind SiLU) as down's producer; the linear gate
         # branch is the real one, so add that group explicitly.
-        inp = input_feat.get("mlp.c_proj")
-        if inp is not None and inp.numel() and all(node["prev_op"] is not module.mlp.w1 for node in nodes):
+        inp = input_feat.get("mlp.down")
+        if inp is not None and inp.numel() and all(node["prev_op"] is not module.mlp.gate for node in nodes):
             kwargs = module_kwargs
             if isinstance(module_kwargs, dict):
                 kwargs = {key: value for key, value in module_kwargs.items() if key != "_awq_feature_kwargs"}
             node, _ = generate_node_for_awq_scaling(
-                inp=inp, prev_op=module.mlp.w1, module_kwargs=kwargs, nodes_size=len(nodes),
-                subset=[module.mlp.c_proj], module2inspect=None,
+                inp=inp, prev_op=module.mlp.gate, module_kwargs=kwargs, nodes_size=len(nodes),
+                subset=[module.mlp.down], module2inspect=None,
             )
-            node["_input_feature_name"] = "mlp.c_proj"
+            node["_input_feature_name"] = "mlp.down"
             nodes.append(node)
         return nodes
 
@@ -116,10 +133,10 @@ class QwenQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "attn": ("c_attn:0", "c_proj:1"),
+            "attn": ("fused_qkv:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("w1:0", "w2:0:nosrc", "c_proj:1"),
+            "mlp": ("gate:0", "up:0:nosrc", "down:1"),
         },
     ]
-    # `c_proj(w1(x) * silu(w2(x)))` is linear in `w1`, but `w1` carries the gate role by name, not up.
-    awq_folds = (AWQFoldDeclaration("mlp.w1", "mlp.c_proj"),)
+    # `down(gate(x) * silu(up(x)))` is linear in `gate`; the fused gate role is explicit.
+    awq_folds = (AWQFoldDeclaration("mlp.gate", "mlp.down"),)

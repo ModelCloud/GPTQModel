@@ -27,12 +27,12 @@ class _Attention(nn.Module):
         width = config["hidden_size"]
         self.index = index
         self.head_dim = config["kv_channels"]
-        self.c_attn = packed_linear(config, width, 3 * width, group, True)
-        self.c_proj = packed_linear(config, width, width, group, not config.get("no_bias", True))
+        self.fused_qkv = packed_linear(config, width, 3 * width, group, True)
+        self.out = packed_linear(config, width, width, group, not config.get("no_bias", True))
 
     def forward(self, x, tables, gain, mask, cache):
         q, k, v = [
-            part.reshape(*x.shape[:2], -1, self.head_dim).transpose(1, 2) for part in self.c_attn(x).chunk(3, -1)
+            part.reshape(*x.shape[:2], -1, self.head_dim).transpose(1, 2) for part in self.fused_qkv(x).chunk(3, -1)
         ]
         if tables is not None:
             cos, sin = tables
@@ -52,7 +52,7 @@ class _Attention(nn.Module):
         else:
             scores = scores + mask
         result = scores.softmax(-1, dtype=torch.float32).to(v.dtype) @ v
-        return self.c_proj(result.transpose(1, 2).reshape_as(x))
+        return self.out(result.transpose(1, 2).reshape_as(x))
 
 
 class _MLP(nn.Module):
@@ -60,12 +60,12 @@ class _MLP(nn.Module):
         super().__init__()
         width, inner = config["hidden_size"], config["intermediate_size"] // 2
         bias = not config.get("no_bias", True)
-        self.w1 = packed_linear(config, width, inner, group, bias)
-        self.w2 = packed_linear(config, width, inner, group, bias)
-        self.c_proj = packed_linear(config, inner, width, group, bias)
+        self.gate = packed_linear(config, width, inner, group, bias)
+        self.up = packed_linear(config, width, inner, group, bias)
+        self.down = packed_linear(config, inner, width, group, bias)
 
     def forward(self, x):
-        return self.c_proj(self.w1(x) * F.silu(self.w2(x)))
+        return self.down(self.gate(x) * F.silu(self.up(x)))
 
 
 class _Block(nn.Module):
