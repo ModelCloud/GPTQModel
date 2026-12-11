@@ -27,10 +27,10 @@ class PhiQModel(BaseQModel):
         {
             # Phi runs attention and the MLP in parallel from one norm, and has
             # no post-attention norm. The shared norm cannot be a scale source
-            # for either branch alone, and the MLP's GELU separates fc1 from fc2.
+            # for either branch alone, and the MLP's GELU separates up from down.
             "input_layernorm": ("input_layernorm:!:nosrc",),
             "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1:nosrc"),
-            "mlp": ("fc1:0:nosrc", "fc2:1"),
+            "mlp": ("up:0:nosrc", "down:1"),
         }
     ]
     # `dense` carries no o role.

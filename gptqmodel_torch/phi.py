@@ -41,8 +41,8 @@ class _PhiAttention(_QKLayerNorm, _PartialRotaryAttention):
 
 
 class _PhiMLP(TwoProjectionMLP):
-    up_name = "fc1"
-    down_name = "fc2"
+    up_name = "up"
+    down_name = "down"
 
 
 class _PhiLayer(nn.Module):
