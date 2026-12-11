@@ -23,6 +23,7 @@ the extension as optional import this module, ask
 
 from __future__ import annotations
 
+import functools
 import os
 import pathlib
 import sys
@@ -71,54 +72,51 @@ def _staged_source(build_directory: pathlib.Path) -> pathlib.Path:
 
 
 _BUILD_LOCK = threading.Lock()
-_EXTENSION = None
-_BUILD_ERROR = None
-_BUILD_ATTEMPTED = False
+
+
+@functools.cache
+def _build():
+    """Build the extension once and return ``(extension, error_message)``.
+
+    A failure is cached too, so a host without a toolchain does not retry the
+    compile on every call.
+    """
+
+    with _BUILD_LOCK:
+        try:
+            from torch.utils.cpp_extension import load
+
+            build_directory = _build_directory()
+            extension = load(
+                name=_EXTENSION_NAME,
+                sources=[str(_staged_source(build_directory))],
+                build_directory=str(build_directory),
+                extra_cflags=["-O3"],
+                extra_cuda_cflags=["-O3"],
+                verbose=False,
+            )
+            return extension, None
+        except Exception as error:  # pragma: no cover - depends on the toolchain
+            return None, (
+                "the compiled unit lower solve extension could not be built "
+                f"({type(error).__name__}: {error}); install a CUDA/HIP toolchain "
+                "or select triangular_solver='torch'"
+            )
 
 
 def _extension():
     """Return the compiled extension, building it at most once."""
 
-    global _EXTENSION, _BUILD_ERROR, _BUILD_ATTEMPTED
-
-    if _BUILD_ATTEMPTED:
-        if _EXTENSION is None:
-            raise RuntimeError(_BUILD_ERROR)
-        return _EXTENSION
-    with _BUILD_LOCK:
-        if not _BUILD_ATTEMPTED:
-            try:
-                from torch.utils.cpp_extension import load
-
-                build_directory = _build_directory()
-                _EXTENSION = load(
-                    name=_EXTENSION_NAME,
-                    sources=[str(_staged_source(build_directory))],
-                    build_directory=str(build_directory),
-                    extra_cflags=["-O3"],
-                    extra_cuda_cflags=["-O3"],
-                    verbose=False,
-                )
-            except Exception as error:  # pragma: no cover - depends on the toolchain
-                _BUILD_ERROR = (
-                    "the compiled unit lower solve extension could not be built "
-                    f"({type(error).__name__}: {error}); install a CUDA/HIP toolchain "
-                    "or select triangular_solver='torch'"
-                )
-            _BUILD_ATTEMPTED = True
-    if _EXTENSION is None:
-        raise RuntimeError(_BUILD_ERROR)
-    return _EXTENSION
+    extension, error = _build()
+    if extension is None:
+        raise RuntimeError(error)
+    return extension
 
 
 def unit_lower_solve_available() -> bool:
     """Return whether the extension is built (building it if needed)."""
 
-    try:
-        _extension()
-    except RuntimeError:
-        return False
-    return True
+    return _build()[0] is not None
 
 
 def unit_lower_solve_supported(system: torch.Tensor, rhs: torch.Tensor) -> bool:

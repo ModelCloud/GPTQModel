@@ -300,7 +300,7 @@ def test_cuda_unit_lower_solve_matches_float64(batch, chunk, width):
 def test_cuda_solver_accepts_non_contiguous_operands():
     _require_native()
     torch.manual_seed(4)
-    system = system = _gdn_system((2, 3), 32, "cuda")
+    system = _gdn_system((2, 3), 32, "cuda")
     wide_system = torch.zeros(2, 3, 32, 64, device="cuda")
     wide_system[..., :32] = system
     system_view = wide_system[..., :32]
@@ -332,11 +332,11 @@ def test_cuda_solver_rejects_ineligible_operands():
             unit_lower_solve(system.clone(), rhs.clone(), solver="cuda")
 
     # FP64 operands and broadcast batch dimensions are not served by the kernel.
-    system = system = _gdn_system((1, 4), 64, "cuda").double()
-    rhs = torch.randn(1, 4, 64, 8, device="cuda", dtype=torch.float64)
-    assert not module.unit_lower_solve_supported(system, rhs)
+    fp64_system = _gdn_system((1, 4), 64, "cuda").double()
+    fp64_rhs = torch.randn(1, 4, 64, 8, device="cuda", dtype=torch.float64)
+    assert not module.unit_lower_solve_supported(fp64_system, fp64_rhs)
     with pytest.raises(RuntimeError, match="solver='cuda'"):
-        unit_lower_solve(system.clone(), rhs.clone(), solver="cuda")
+        unit_lower_solve(fp64_system.clone(), fp64_rhs.clone(), solver="cuda")
 
     broadcast_system = _gdn_system((1, 4), 16, "cuda")
     broadcast_rhs = torch.randn(2, 4, 16, 8, device="cuda")
@@ -344,16 +344,16 @@ def test_cuda_solver_rejects_ineligible_operands():
 
 
 def test_cuda_solver_rejects_cpu_operands():
-    system = system = _gdn_system((1, 4), 16, "cpu")
-    rhs = torch.randn(1, 4, 16, 5)
+    cpu_system = _gdn_system((1, 4), 16, "cpu")
+    cpu_rhs = torch.randn(1, 4, 16, 5)
     with pytest.raises(RuntimeError, match="solver='cuda'"):
-        unit_lower_solve(system.clone(), rhs.clone(), solver="cuda")
+        unit_lower_solve(cpu_system, cpu_rhs, solver="cuda")
 
 
 @needs_accelerator
 def test_cuda_unit_lower_solve_empty_operands():
     _require_native()
-    system = system = _gdn_system((3,), 32, "cuda").requires_grad_()
+    system = _gdn_system((3,), 32, "cuda").requires_grad_()
     rhs = torch.randn(3, 32, 0, device="cuda", requires_grad=True)
     out = unit_lower_solve(system.clone(), rhs.clone(), solver="cuda")
     assert out.shape == (3, 32, 0)
@@ -372,7 +372,7 @@ def test_auto_prefers_the_compiled_solver():
     if _native() is None:
         pytest.skip("compiled unit lower solve extension unavailable")
     torch.manual_seed(6)
-    system = system = _gdn_system((3,), 64, "cuda")
+    system = _gdn_system((3,), 64, "cuda")
     rhs = torch.randn(3, 64, 32, device="cuda", requires_grad=True)
     auto = unit_lower_solve(system.clone(), rhs)
     assert _native_ran(auto)
