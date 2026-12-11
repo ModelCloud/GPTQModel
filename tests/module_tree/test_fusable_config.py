@@ -9,15 +9,14 @@ from dataclasses import FrozenInstanceError, dataclass, replace
 
 import pytest
 import torch
+from torch.utils.cpp_extension import CUDA_HOME
 
 from gptqmodel import CalibrationConfig, FusableConfig, FusableProfile, LlamaFusableConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
-from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 from gptqmodel.models.fusable import require_fusable_config
 from gptqmodel.models.fusion import FusionPlanner
-from torch.utils.cpp_extension import CUDA_HOME
-
+from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear

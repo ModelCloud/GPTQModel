@@ -29,7 +29,7 @@ def test_complete_real_header_native_meta_inventory():
     for name, tensor in model.state_dict().items():
         key = legacy_key(name)
         if ".mlp.experts." in key:
-            key = re.sub(r"\.(gate|up|down)\.(weight|bias)$", r".\1_proj.\2", key)
+            key = pcre.sub(r"\.(gate|up|down)\.(weight|bias)$", r".\1_proj.\2", key)
         shape = list(tensor.shape)
         if key.startswith("model.vision_model.") and pcre.search(r"[qkv]_proj\.(weight|bias)$", key):
             if ".q_proj." not in key:
