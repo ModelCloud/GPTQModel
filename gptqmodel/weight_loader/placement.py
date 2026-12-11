@@ -90,9 +90,18 @@ def _canonical(device: torch.device) -> torch.device:
     return device
 
 
+def _reject_non_executable(device: torch.device, *, where: str, text=None) -> torch.device:
+    """A storage-only device type can never execute a module."""
+
+    if device.type == "meta":
+        shown = text if text is not None else str(device)
+        raise PlacementError(f"{where}: {shown!r} cannot execute; use 'disk>accel:0' style targets.")
+    return device
+
+
 def _device(value: Union[str, torch.device], *, where: str) -> torch.device:
     if isinstance(value, torch.device):
-        return _canonical(value)
+        return _reject_non_executable(_canonical(value), where=where)
     if isinstance(value, bool) or isinstance(value, int):
         raise PlacementError(
             f"{where}: bare ordinal {value!r} is ambiguous; write the device out, e.g. 'cuda:{value}'."
@@ -117,9 +126,10 @@ def _device(value: Union[str, torch.device], *, where: str) -> torch.device:
         except ValueError as exc:
             raise PlacementError(f"{where}: {exc}") from None
     try:
-        return _canonical(torch.device(text))
+        device = _canonical(torch.device(text))
     except (RuntimeError, ValueError) as exc:
         raise PlacementError(f"{where}: invalid device {value!r}: {exc}") from None
+    return _reject_non_executable(device, where=where, text=text)
 
 
 @dataclass(frozen=True)
@@ -141,8 +151,8 @@ class Target:
         if isinstance(value, Target):
             return value
         if isinstance(value, torch.device):
-            value = _canonical(value)
-            return cls(value, value)
+            device = _device(value, where=where)
+            return cls(device, device)
         if isinstance(value, str) and value.strip() in (ACCEL, f"{ACCEL}:{AUTO}"):
             return AUTO_TARGET
         if isinstance(value, str) and ">" in value:
@@ -397,7 +407,7 @@ class Placement:
             if rule.target.is_budget:
                 if rule.key != "":
                     raise PlacementError(f"A budget policy applies to the whole model ('' rule), not {rule.key!r}.")
-                rules.update(plan_budget(model, dict(rule.target.budgets)).rules)
+                rules.update(plan_budget(model, dict(rule.target.budgets), dtype=dtype).rules)
                 continue
             if not rule.target.is_auto:
                 continue

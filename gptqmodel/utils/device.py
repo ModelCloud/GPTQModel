@@ -24,17 +24,23 @@ def get_cpu_usage_memory():
     return smi.memory_used() / 1024 / 1024 / 1024 #GB
 
 def get_device(obj: torch.Tensor | nn.Module) -> torch.device:
+    """The device of the first registered tensor, without walking the model.
+
+    ``parameters()``/``buffers()`` are lazy generators, so the first element is
+    the whole answer: materializing them into lists traversed and deduplicated
+    every tensor for a single lookup (#7819).
+    """
+
     if isinstance(obj, torch.Tensor):
         return obj.device
 
-    params = list(obj.parameters())
-    buffers = list(obj.buffers())
-    if len(params) > 0:
-        return params[0].device
-    elif len(buffers) > 0:
-        return buffers[0].device
-    else:
-        return CPU
+    param = next(obj.parameters(), None)
+    if param is not None:
+        return param.device
+    buffer = next(obj.buffers(), None)
+    if buffer is not None:
+        return buffer.device
+    return CPU
 
 def get_device_new(
     obj: torch.Tensor | nn.Module,

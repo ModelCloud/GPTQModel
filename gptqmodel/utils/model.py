@@ -8,6 +8,7 @@ from __future__ import annotations
 import collections
 import copy
 import hashlib
+import itertools
 import json
 import math
 import operator
@@ -413,6 +414,15 @@ def install_quant_module(
     return quant_module
 
 
+def _module_all_on_device(module: nn.Module, device: torch.device) -> bool:
+    """Every parameter and buffer already lives on ``device``."""
+
+    for tensor in itertools.chain(module.parameters(), module.buffers()):
+        if tensor.device != device:
+            return False
+    return True
+
+
 def _module_has_meta_tensors(module: nn.Module) -> bool:
     for param in module.parameters(recurse=True):
         if getattr(param, "is_meta", False) or param.device.type == "meta":
@@ -438,13 +448,16 @@ def move_to(obj: torch.Tensor | nn.Module, device: torch.device, dtype: torch.dt
 
         return undo_offload_to_disk(obj, device=device, dtype=dtype)
 
-    if get_device(obj) != device or dtype is not None:
+    if isinstance(obj, nn.Module):
+        # A module is only fully moved when *every* registered tensor matches.
+        # The representative device alone would leave a buffer (or a later
+        # parameter) behind when the first parameter already sat on the target (#7818).
+        if dtype is not None or not _module_all_on_device(obj, device):
+            obj = safe_module_to(obj, device, dtype=dtype)
+    elif obj.device != device or dtype is not None:
         # Cross-device moves must be direction-aware: on an asymmetric ROCm
         # topology a direct peer copy segfaults instead of raising.
-        if isinstance(obj, nn.Module):
-            obj = safe_module_to(obj, device, dtype=dtype)
-        else:
-            obj = safe_move_to(obj, device, dtype=dtype)
+        obj = safe_move_to(obj, device, dtype=dtype)
 
     return obj
 
