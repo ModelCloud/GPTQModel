@@ -87,7 +87,7 @@ class _BeamSparseMLP(_RoutedMLP):
     def route(self, logits):
         config = self.config
         return beam_route(
-            logits, self.gate.e_score_correction_bias, config["n_group"], config["topk_group"],
+            logits, self.router.e_score_correction_bias, config["n_group"], config["topk_group"],
             config["experts_per_token"], config["norm_topk_prob"], stable=True,
         )
 

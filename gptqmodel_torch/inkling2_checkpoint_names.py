@@ -25,18 +25,18 @@ _VISION_RENAMES = [
 
 #: Attention block names.
 _ATTENTION_RENAMES = [
-    (r"\.attn\.wq_du\.", ".self_attn.q_proj.linear."),
-    (r"\.attn\.wk_dv\.", ".self_attn.k_proj.linear."),
-    (r"\.attn\.wv_dv\.", ".self_attn.v_proj.linear."),
-    (r"\.attn\.wo_ud\.", ".self_attn.o_proj.linear."),
-    (r"\.attn\.gate_attn\.", ".self_attn.o_proj.gate_proj."),
+    (r"\.attn\.wq_du\.", ".self_attn.q.linear."),
+    (r"\.attn\.wk_dv\.", ".self_attn.k.linear."),
+    (r"\.attn\.wv_dv\.", ".self_attn.v.linear."),
+    (r"\.attn\.wo_ud\.", ".self_attn.out.linear."),
+    (r"\.attn\.gate_attn\.", ".self_attn.out.gate."),
     (r"\.attn\.wr_du\.", ".self_attn.relative_position_bias.linear."),
     (r"\.attn\.rel_logits_proj\.", ".self_attn.relative_position_bias."),
-    (r"\.attn\.q_l2_clip\.", ".self_attn.q_proj.norm."),
+    (r"\.attn\.q_l2_clip\.", ".self_attn.q.norm."),
     (r"\.attn\.rel_l2_clip\.", ".self_attn.relative_position_bias.norm."),
     (r"\.attn\.attn_sink_proj\.", ".self_attn.sink_proj."),
-    (r"\.attn\.k_sconv\.", ".self_attn.k_proj.sconv."),
-    (r"\.attn\.v_sconv\.", ".self_attn.v_proj.sconv."),
+    (r"\.attn\.k_sconv\.", ".self_attn.k.sconv."),
+    (r"\.attn\.v_sconv\.", ".self_attn.v.sconv."),
     (r"\.attn_sconv\.", ".post_attention_convolution."),
     (r"\.mlp_sconv\.", ".post_mlp_convolution."),
     (r"\.attn_norm\.", ".input_layernorm."),
@@ -59,10 +59,13 @@ _GATE_AND_EXPERT_RENAMES = [
     # must not fire on them. They are spelled out per gate instead of using one
     # alternation because the runtime->checkpoint walker derives its reverse
     # target regex from this pattern and drops non-capturing groups.
-    (r"\.q_message_gate\.down_weight$", ".q_message_gate.down_proj.weight"),
-    (r"\.k_message_gate\.down_weight$", ".k_message_gate.down_proj.weight"),
-    (r"\.v_message_gate\.down_weight$", ".v_message_gate.down_proj.weight"),
-    (r"\.mlp_message_gate\.down_weight$", ".mlp_message_gate.down_proj.weight"),
+    (r"\.q_message_gate\.down_weight$", ".q_message_gate.down.weight"),
+    (r"\.k_message_gate\.down_weight$", ".k_message_gate.down.weight"),
+    (r"\.v_message_gate\.down_weight$", ".v_message_gate.down.weight"),
+    (r"\.mlp_message_gate\.down_weight$", ".mlp_message_gate.down.weight"),
+    # Transformers' released inkling2 modules already spell the gate as
+    # ``down_proj``; the runtime uses the canonical ``down``.
+    (r"\.(q|k|v|mlp)_message_gate\.down_proj\.", r".\1_message_gate.down."),
     (r"\.gain_weight$", ".message_gate_proj.weight"),
     (r"\.forget_weight$", ".forget_gate_proj.weight"),
     (r"\.mlp\.gate\.bias$", ".mlp.gate.e_score_correction_bias"),

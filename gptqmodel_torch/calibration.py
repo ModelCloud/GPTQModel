@@ -633,7 +633,7 @@ class _QwenOmniPlan(_RoutedGatedPlan):
 class _AgnesPlan(_Qwen35MediaPlan):
     def layer_groups(self, layer):
         if layer.linear:
-            attention = (("delta_attn.in_proj_qkv", "delta_attn.in_proj_z"), ("delta_attn.out_proj",))
+            attention = (("delta_attn.in_proj_qkv", "delta_attn.in_proj_z"), ("delta_attn.out",))
         else:
             attention = tuple(tuple(name.replace("self_attn", "global_attn") for name in group) for group in _GROUPS[:2])
         mlp_inputs, output = _GROUPS[2:]

@@ -50,7 +50,7 @@ class _MiMoV2Experts(_RoutedMLP):
         config = self.config
         top_k = config["experts_per_token"]
         return deepseek_v3_topk(
-            logits, self.gate.e_score_correction_bias, config["n_group"], config["topk_group"], top_k,
+            logits, self.router.e_score_correction_bias, config["n_group"], config["topk_group"], top_k,
             top_k > 1 and config["norm_topk_prob"], config["routed_scaling_factor"],
             stable=True, inactive_score=float("-inf"),
         )

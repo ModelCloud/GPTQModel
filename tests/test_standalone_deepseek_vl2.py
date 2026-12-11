@@ -39,7 +39,12 @@ def _reference_config(layout):
 
 def _packed_name(name):
     if name.startswith("vision.blocks."):
-        return name.replace(".attn.", ".self_attn.").replace(".norm1.", ".layer_norm1.").replace(".norm2.", ".layer_norm2.")
+        return (
+            name.replace(".attn.qkv.", ".self_attn.fused_qkv.")
+            .replace(".attn.", ".self_attn.")
+            .replace(".norm1.", ".layer_norm1.")
+            .replace(".norm2.", ".layer_norm2.")
+        )
     return name
 
 
@@ -81,7 +86,7 @@ def test_deepseek_vl2_packed_images_cache_and_dispatch(tmp_path, layout, kind, c
         torch.manual_seed(416)
         source = DeepseekVLV2ForCausalLM(config).eval()
         if layout == "corrected":
-            source.language.model.layers[1].mlp.gate.e_score_correction_bias.copy_(torch.tensor([0.01, 0.09, -0.05]))
+            source.language.model.layers[1].mlp.router.e_score_correction_bias.copy_(torch.tensor([0.01, 0.09, -0.05]))
         text, ids, media = _inputs("cpu")
 
     dense = tmp_path / "dense"
@@ -94,7 +99,7 @@ def test_deepseek_vl2_packed_images_cache_and_dispatch(tmp_path, layout, kind, c
         calibration = torch.arange(64).reshape(4, 16)
     if calibrated == "image":
         calibration = [text[0], {"input_ids": ids, "attention_mask": torch.ones_like(ids), **media}]
-        projection = source.language.model.layers[0].self_attn.q_proj
+        projection = source.language.model.layers[0].self_attn.q
         observed = []
         with projection.register_forward_pre_hook(lambda module, args: observed.append(args[0].flatten(0, 1))):
             source(text, use_cache=False)
@@ -120,11 +125,11 @@ def test_deepseek_vl2_packed_images_cache_and_dispatch(tmp_path, layout, kind, c
     tensors = dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in tensors) == 23
     if calibrated:
-        group_map = tensors["language.model.layers.0.self_attn.q_proj.g_idx"]
+        group_map = tensors["language.model.layers.0.self_attn.q.g_idx"]
         assert not torch.equal(group_map, torch.arange(32, dtype=torch.int32) // 16)
         if calibrated == "image":
             torch.testing.assert_close(group_map, expected_groups, atol=0, rtol=0)
-    assert "vision.blocks.0.self_attn.qkv.weight" in tensors
+    assert "vision.blocks.0.self_attn.fused_qkv.weight" in tensors
     for name, weight in source.state_dict().items():
         if not name.startswith("language."):
             torch.testing.assert_close(tensors[_packed_name(name)], weight, atol=0, rtol=0)

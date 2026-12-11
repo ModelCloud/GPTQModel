@@ -18,15 +18,15 @@ from .mixtral import SparseExpertMLP, apply_experts, normalize_expert_index, sel
 class _KolibriExperts(SparseExpertMLP):
     def __init__(self, config, group):
         super().__init__(config, group, renormalize=config.get("norm_topk_prob", False))
-        self.gate.register_buffer("e_score_correction_bias", torch.zeros(config["local_experts"], dtype=torch.float32))
+        self.router.register_buffer("e_score_correction_bias", torch.zeros(config["local_experts"], dtype=torch.float32))
         self.shared_experts = _MLP(dict(config, intermediate_size=config["shared_expert_intermediate_size"]), group)
 
     def router_logits(self, tokens):
         with torch.autocast(tokens.device.type, enabled=False):
-            return F.linear(tokens.float(), self.gate.weight.float())
+            return F.linear(tokens.float(), self.router.weight.float())
 
     def route(self, logits):
-        selected, experts = select_expert_scores(logits, self.gate.e_score_correction_bias, self.top_k, normalize=False)
+        selected, experts = select_expert_scores(logits, self.router.e_score_correction_bias, self.top_k, normalize=False)
         weights = selected.sigmoid()
         if self.renormalize:
             weights = weights / weights.sum(dim=-1, keepdim=True)

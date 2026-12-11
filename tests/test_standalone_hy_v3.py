@@ -71,7 +71,7 @@ def test_hy_v3_released_causal_inventory():
     assert (len(shapes), len(projections)) == (46545, 46064)
     # All three published Hy3 checkpoint layouts normalize to this causal inventory.
     payload = json.dumps(sorted(shapes.items()), separators=(",", ":")).encode()
-    assert hashlib.sha256(payload).hexdigest() == "20c22c8cafd379d9e8a57bd651e4a5b12f83984223760bd5172bdbe0c0907498"
+    assert hashlib.sha256(payload).hexdigest() == "d4df623dd6d65432f9cfc0e11cde29c5d59e7bdf243eda7b45c36d437a7a67d4"
 
 
 def _release_name(name):
@@ -122,9 +122,9 @@ def _fp8_worker(root):
     assert all(torch.equal(tensor, bf16[name]) for name, tensor in fp8.items())
     packed = load_checkpoint(packed_path, dtype=torch.bfloat16)
     assert packed.lm_head.weight.dtype == torch.float32
-    assert packed.model.layers[1].mlp.gate.weight.dtype == torch.float32
+    assert packed.model.layers[1].mlp.router.weight.dtype == torch.float32
     assert packed(torch.tensor([[1, 11, 2]])).logits.dtype == torch.float32
-    invalid = "model.layers.0.self_attn.q_proj.input_scale"
+    invalid = "model.layers.0.self_attn.q.input_scale"
     raw[invalid] = torch.ones((2,))
     save_file(raw, fp8_source / "model.safetensors")
     with pytest.raises(ValueError, match="expected a single FP32 FP8 input scale"):

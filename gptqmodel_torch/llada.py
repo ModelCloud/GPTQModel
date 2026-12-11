@@ -82,7 +82,7 @@ class _LladaAttention(_PackedGroupedAttention):
 
 
 class _LladaExperts(_RoutedMLP):
-    router_bias_path = "gate.expert_bias"
+    router_bias_path = "router.expert_bias"
     stable_routing = True
     inactive_router_score = -torch.inf
 
@@ -90,7 +90,7 @@ class _LladaExperts(_RoutedMLP):
         if self.config["llada_version"] != "2.2":
             return super().route(logits, **kwargs)
         scores = logits.sigmoid()
-        corrected = (scores + self.gate.expert_bias).unflatten(0, (-1, self.config["block_size"]))
+        corrected = (scores + self.router.expert_bias).unflatten(0, (-1, self.config["block_size"]))
         ranking = corrected.amax(dim=1)
         candidates = ranking.argsort(dim=-1, descending=True, stable=True)[..., : self.config["expert_capacity"]]
         permitted = torch.zeros_like(ranking, dtype=torch.bool).scatter_(1, candidates, True)

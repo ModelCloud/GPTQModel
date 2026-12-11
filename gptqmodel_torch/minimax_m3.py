@@ -41,15 +41,15 @@ class _Experts(SparseExpertMLP):
 
     def __init__(self, config, group):
         super().__init__(config, group)
-        self.gate.register_buffer("e_score_correction_bias", self.gate.weight.new_zeros(config["local_experts"]))
+        self.router.register_buffer("e_score_correction_bias", self.router.weight.new_zeros(config["local_experts"]))
         self.shared_experts = _MLPWithSwiGLU({**config, "intermediate_size": config["shared_intermediate_size"]}, group)
         self.scaling = config["routed_scaling_factor"]
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
         with torch.autocast(tokens.device.type, enabled=False):
-            logits = F.linear(tokens.float(), self.gate.weight)
-        weights, experts = biased_sigmoid_route(logits, self.gate.e_score_correction_bias, self.top_k)
+            logits = F.linear(tokens.float(), self.router.weight)
+        weights, experts = biased_sigmoid_route(logits, self.router.e_score_correction_bias, self.top_k)
         routed = apply_experts(tokens, self.experts, experts, weights)
         return (self.shared_experts(tokens) + self.scaling * routed).reshape_as(hidden)
 

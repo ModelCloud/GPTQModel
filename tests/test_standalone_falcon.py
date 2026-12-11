@@ -136,7 +136,7 @@ def test_falcon_padding_and_cached_key_geometry(packed_falcon):
         visible = mask[:, start:end]
         torch.testing.assert_close(out.logits[visible], expected[:, start:end][visible], atol=1e-3, rtol=2e-3)
         cache = out.cache
-    assert cache.layers[0][0].shape == (2, model.config["kv_heads"], ids.size(1), model.head_dim)
+    assert cache.layers[0][0].shape == (2, model.config["key_value_heads"], ids.size(1), model.head_dim)
 
 
 @pytest.mark.parametrize(

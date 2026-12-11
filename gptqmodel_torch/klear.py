@@ -21,7 +21,7 @@ class _KlearExperts(SparseExpertMLP):
         self.register_buffer("expert_bias", torch.zeros(len(self.experts), dtype=torch.float32))
 
     def router_logits(self, tokens):
-        return F.linear(tokens.float(), self.gate.weight.float())
+        return F.linear(tokens.float(), self.router.weight.float())
 
     def route(self, logits):
         return biased_sigmoid_route(logits, self.expert_bias, self.top_k, normalize=self.renormalize)

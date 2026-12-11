@@ -16,6 +16,12 @@ from tests.test_standalone_inkling2 import _packed_dense_oracle, _reference, _wr
 
 
 _ATTN = ("q_proj.linear", "k_proj.linear", "v_proj.linear", "o_proj.gate_proj")
+_CANONICAL_ATTN = {
+    "q_proj.linear": "q.linear",
+    "k_proj.linear": "k.linear",
+    "v_proj.linear": "v.linear",
+    "o_proj.gate_proj": "out.gate",
+}
 _DAMP = 0.05
 _GROUP = 16
 
@@ -135,11 +141,11 @@ def test_inkling2_calibration_covariance_and_gptq_codes(tmp_path, looped, shared
         assert torch.equal(visits[_ATTN[0]][0], visits[_ATTN[1]][0])
         assert not torch.equal(visits[_ATTN[0]][1], visits[_ATTN[1]][1])
         assert not torch.equal(visits[_ATTN[1]][1], visits[_ATTN[2]][1])
-    q_group = ("self_attn.q_proj.linear", "self_attn.o_proj.gate_proj")
+    q_group = ("self_attn.q.linear", "self_attn.out.gate")
     for name in _ATTN[:3]:
         values = torch.cat(visits[name]).double()
         expected_covariance = values.T @ values / values.size(0)
-        group = q_group if name == _ATTN[0] else ("self_attn." + name,)
+        group = q_group if name == _ATTN[0] else ("self_attn." + _CANONICAL_ATTN[name],)
         actual_covariance, observed_rows = captured[(2, group)]
         assert observed_rows == values.size(0)
         torch.testing.assert_close(actual_covariance, expected_covariance, rtol=5e-4, atol=5e-6)
@@ -159,8 +165,9 @@ def test_inkling2_calibration_covariance_and_gptq_codes(tmp_path, looped, shared
     packed_tensors = dict(checkpoint_tensors(destination))
     inputs = torch.cat(visits[_ATTN[0]]).double()
     expected_codes = _direct_gptq(q_weight, inputs.T @ inputs / inputs.size(0))
+    packed_prefix = backbone + ".layers.2.self_attn.q.linear."
     for key, bytes_or_values in expected_codes.items():
-        assert torch.equal(packed_tensors[prefix + key], bytes_or_values)
+        assert torch.equal(packed_tensors[packed_prefix + key], bytes_or_values)
 
     reloaded = load_checkpoint(destination, dtype=torch.float32)
     sample = samples[-1]

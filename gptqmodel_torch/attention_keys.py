@@ -194,6 +194,10 @@ def rename_attention_projection(name, aliases):
         return name
     parts = list(parts)
     parts[projection_index] = target
+    if projection_index + 1 < len(parts):
+        gate_target = _DEFAULT_CHECKPOINT_PROJECTIONS.get(parts[projection_index + 1])
+        if parts[projection_index + 1] in ATTENTION_GATE_ALIASES.values() and gate_target is not None:
+            parts[projection_index + 1] = gate_target
     return ".".join(parts)
 
 
@@ -209,6 +213,14 @@ def canonicalize_attention_key(name):
     if parts[projection_index] in {"fused_qkv", "fused_qk", "fused_kv"} and projection_index + 1 < len(parts):
         child = parts[projection_index + 1]
         target = SPLIT_PROJECTION_ALIASES.get(child)
+        if target is not None:
+            parts = list(parts)
+            parts[projection_index + 1] = target
+            return ".".join(parts)
+    # An output gate is a child of the projection (``out.gate_proj``), so the
+    # first-projection pass above leaves it behind.
+    if projection_index + 1 < len(parts):
+        target = ATTENTION_GATE_ALIASES.get(parts[projection_index + 1])
         if target is not None:
             parts = list(parts)
             parts[projection_index + 1] = target

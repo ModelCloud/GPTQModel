@@ -84,7 +84,7 @@ def packed(request, tmp_path_factory):
     torch.manual_seed(321)
     model = model_class(cfg)
     if not v2:
-        model.model.layers[1].mlp.gate.e_score_correction_bias.copy_(torch.tensor([0.1, -0.2, 0.3, -0.4]))
+        model.model.layers[1].mlp.router.e_score_correction_bias.copy_(torch.tensor([0.1, -0.2, 0.3, -0.4]))
     source = path / "source"
     if family == "axk1":
         # Reproduce the published stacked banks, per-block norm and absent router offset.

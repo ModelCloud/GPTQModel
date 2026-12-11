@@ -197,6 +197,8 @@ def apply_mask_to_padding_states(hidden_states, attention_mask):
 
 
 class GatedDeltaNet(nn.Module):
+    out_name = "out_proj"
+
     gated_norm_class = GatedRMSNorm
     combined_projections = False
     allow_neg_eigval = False
@@ -235,7 +237,7 @@ class GatedDeltaNet(nn.Module):
             self.in_proj_qkvz = linear("in_proj_qkvz", self.hidden_size, geometry.conv_dim + geometry.value_dim)
             self.in_proj_ba = linear("in_proj_ba", self.hidden_size, geometry.value_heads * 2)
         self.norm = self.gated_norm_class(geometry.value_head_dim, config.rms_norm_eps)
-        self.out_proj = linear("out_proj", geometry.value_dim, self.hidden_size)
+        setattr(self, self.out_name, linear(self.out_name, geometry.value_dim, self.hidden_size))
         if not self.combined_projections:
             self.in_proj_qkv = linear("in_proj_qkv", self.hidden_size, geometry.conv_dim)
             self.in_proj_z = linear("in_proj_z", self.hidden_size, geometry.value_dim)
@@ -333,6 +335,6 @@ class GatedDeltaNet(nn.Module):
             )
             if cache is not None:
                 cache.update_recurrent_state(next_state, index)
-        return self.out_proj(
+        return getattr(self, self.out_name)(
             self.norm(values.reshape(-1, geometry.value_head_dim), z.reshape(-1, geometry.value_head_dim)).reshape(batch, length, -1)
         )

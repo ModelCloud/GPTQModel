@@ -29,7 +29,7 @@ class _LaraExperts(SparseExpertMLP):
         self.shared_expert = _MLP(dict(config, intermediate_size=config["shared_expert_intermediate_size"]), group)
 
     def router_logits(self, tokens):
-        return F.linear(tokens.float(), self.gate.weight.float())
+        return F.linear(tokens.float(), self.router.weight.float())
 
     def forward(self, hidden):
         return super().forward(hidden) + self.shared_expert(hidden)
@@ -68,7 +68,7 @@ class StandaloneLaraMini(HybridDecoder):
 
     def __init__(self, config):
         super().__init__(lara_mini_config(config))
-        self.keep_in_fp32 = {"A_log", "dt_bias"} | {f"model.layers.{i}.mlp.gate.weight" for i in range(self.config["layers_hidden"])}
+        self.keep_in_fp32 = {"A_log", "dt_bias"} | {f"model.layers.{i}.mlp.router.weight" for i in range(self.config["layers_hidden"])}
 
     def normalize_checkpoint_index(self, index):
         index = rename_checkpoint_keys(

@@ -34,7 +34,7 @@ class _FlintMoE(SparseExpertMLP):
         self.shared_expert = _MLP(dict(config, intermediate_size=width), group) if width else None
 
     def router_logits(self, tokens):
-        return F.linear(tokens.float(), self.gate.weight.float())
+        return F.linear(tokens.float(), self.router.weight.float())
 
     def route(self, logits):
         return select_expert_scores(logits.sigmoid(), None, self.top_k, normalize=self.renormalize)

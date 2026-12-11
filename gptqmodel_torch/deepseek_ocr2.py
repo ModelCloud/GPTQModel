@@ -44,6 +44,26 @@ def _checkpoint_key(name):
         layer, child = block.groups()
         child = {"input_layernorm": "input_layernorm", "post_attention_layernorm": "post_attention_layernorm"}.get(child, child)
         return f"{_SAM}.layers.{layer}.{child}." + name[block.end():]
+    # Stock Transformers DeepseekOcr2 registers the SAM encoder directly under
+    # ``vision_tower.sam_encoder`` with the upstream ``attn``/``layer_norm``
+    # spelling; the runtime uses ``self_attn`` and the decoder norm names.
+    stock_block = pcre.match(
+        rf"(?P<prefix>{pcre.escape(_SAM)})\.layers\.(?P<layer>\d+)\.(?P<child>[^.]+)\.", name,
+    )
+    if stock_block is not None:
+        tail = name[stock_block.end():]
+        child = {
+            "attn": "self_attn",
+            "layer_norm1": "input_layernorm",
+            "layer_norm2": "post_attention_layernorm",
+        }.get(stock_block["child"], stock_block["child"])
+        if stock_block["child"] == "attn" and tail.startswith("qkv."):
+            tail = "fused_qkv." + tail[len("qkv."):]
+        return f"{stock_block['prefix']}.layers.{stock_block['layer']}.{child}.{tail}"
+    stock_neck = pcre.match(rf"(?P<prefix>{pcre.escape(_SAM)}\.neck)\.layer_norm([12])\.", name)
+    if stock_neck is not None:
+        child = "input_layernorm" if stock_neck[2] == "1" else "post_attention_layernorm"
+        return f"{stock_neck['prefix']}.{child}." + name[stock_neck.end():]
     for source, target in _ALIASES.items():
         if name == source or (source.endswith(".") and name.startswith(source)):
             return target + name[len(source):]
