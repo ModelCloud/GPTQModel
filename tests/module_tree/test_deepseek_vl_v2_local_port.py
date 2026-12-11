@@ -102,12 +102,20 @@ def test_pinned_checkpoint_key_inventory_matches_actual_meta_model(variant):
     from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf, moe_router_checkpoint_candidates
 
-    keys = sorted(
-        (moe_router_checkpoint_candidates(name) or (name,))[0]
-        for name in (
-            default_checkpoint_leaf(default_checkpoint_attention_key(key)) for key in model.state_dict()
-        )
-    )
+    def released(name):
+        # The vision tower keeps its published ``qkv`` attention and uses
+        # ``norm1``/``norm2`` for the block norms.
+        if name.startswith("vision."):
+            return name.replace(".input_layernorm.", ".norm1.").replace(
+                ".post_attention_layernorm.", ".norm2."
+            )
+        if not name.startswith("language.model."):
+            return name
+        name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        candidates = moe_router_checkpoint_candidates(name)
+        return candidates[0] if candidates else name
+
+    keys = sorted(released(name) for name in model.state_dict())
     assert len(keys) == fixture["key_count"]
     assert hashlib.sha256("\n".join(keys).encode()).hexdigest() == fixture["keys_sha256"]
     assert_owned(model)
