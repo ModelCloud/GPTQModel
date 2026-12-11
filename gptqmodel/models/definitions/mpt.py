@@ -28,7 +28,7 @@ class MptQModel(BaseQModel):
             # to omit both norms, so AWQ could not build a single group. The FFN
             # output projection follows the GELU.
             "norm_1": ("norm_1:!",),
-            "attn": ("Wqkv:0", "out:1"),
+            "attn": ("fused_qkv:0", "out:1"),
             "norm_2": ("norm_2:!",),
             "ffn": ("up:0:nosrc", "down:1"),
         }
