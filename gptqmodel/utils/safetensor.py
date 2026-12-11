@@ -36,15 +36,22 @@ def untie_weights(model):
 
     for weight_group in tied_params:
         for param_name in weight_group:
-            if isinstance(get_module(model, param_name, strict=True), torch.nn.Parameter):
+            original = get_module(model, param_name, strict=True)
+            if isinstance(original, torch.nn.Parameter):
+                # Preserve the frozen/trainable state. A fresh ``Parameter``
+                # defaults to ``requires_grad=True``, which silently unfroze
+                # frozen aliases and raised for integer tensors (#7825).
                 set_module(
                     model,
                     param_name,
-                    torch.nn.Parameter(get_module(model, param_name, strict=True).clone()),
+                    torch.nn.Parameter(
+                        original.detach().clone(),
+                        requires_grad=original.requires_grad,
+                    ),
                 )
             else:
                 set_module(
                     model,
                     param_name,
-                    get_module(model, param_name, strict=True).clone(),
+                    original.clone(),
                 )

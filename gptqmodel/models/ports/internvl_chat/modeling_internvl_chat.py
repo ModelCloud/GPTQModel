@@ -153,6 +153,18 @@ class InternVLChatModel(TypedPreTrainedModel, GenerationMixin):
             num_patches_list = image_counts
             print('Warning: `image_counts` is deprecated. Please use `num_patches_list` instead.')
 
+        if num_patches_list is None:
+            # A text-only batch has no image tiles, but every question still
+            # needs a turn. With images, keep the single-batch default used by
+            # ``chat``. Iterating ``None`` used to fail before tokenization
+            # (#7820).
+            num_patches_list = [0] * len(questions) if pixel_values is None else [pixel_values.shape[0]]
+        if len(num_patches_list) != len(questions):
+            raise ValueError(
+                f"num_patches_list has {len(num_patches_list)} entries but there are "
+                f"{len(questions)} questions."
+            )
+
         img_context_token_id = tokenizer.convert_tokens_to_ids(IMG_CONTEXT_TOKEN)
         self.img_context_token_id = img_context_token_id
 

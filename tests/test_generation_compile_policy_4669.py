@@ -142,6 +142,27 @@ def test_an_explicit_compile_config_is_respected():
     assert config.disable_compile is None
 
 
+def test_a_separate_generation_config_does_not_drop_an_explicit_compile_config():
+    """The two arguments are independent: the keyword still opts in (#7824).
+
+    A plain ``generation_config`` used to short-circuit the top-level
+    ``compile_config`` check because it was an ``elif``, so the policy injected
+    ``disable_compile=True`` and overrode the documented opt-in.
+    """
+
+    harness = _Harness(_GraphBreakingLinear())
+    compile_config = CompileConfig()
+    config = GenerationConfig(max_new_tokens=4)
+    inputs = {"input_ids": torch.zeros(1, 4, dtype=torch.long)}
+
+    harness.generate(inputs, generation_config=config, compile_config=compile_config)
+
+    passed = harness.model.calls[-1]
+    assert passed["compile_config"] is compile_config
+    assert passed["generation_config"] is config
+    assert config.disable_compile is None
+
+
 def test_an_explicit_generation_config_choice_is_respected():
     harness = _Harness(_GraphBreakingLinear())
 

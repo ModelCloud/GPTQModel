@@ -5216,7 +5216,11 @@ class BaseQModel(nn.Module):
                 return kwargs
             if getattr(generation_config, "compile_config", None) is not None:
                 return kwargs
-        elif kwargs.get("compile_config") is not None:
+        # A ``compile_config`` keyword is an explicit opt-in regardless of
+        # whether a separate ``generation_config`` is also supplied. The two
+        # arguments are independent; treating the keyword as an ``elif`` made
+        # a plain generation config silently override the opt-in (#7824).
+        if kwargs.get("compile_config") is not None:
             return kwargs
         if self._kernels_support_compile():
             return kwargs

@@ -246,3 +246,78 @@ def test_early_internvl_chat_released_header():
     assert len(shapes) == 1138
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "7e7bb2b59d5d93dcf6a00a37ee1c7b16f193ab0d311436e4b2af0128a9880d73"
+
+
+class _BatchChatTokenizer:
+    """Minimal tokenizer: one token per character, deterministic decoding."""
+
+    pad_token_id = 0
+
+    def __init__(self):
+        self.padding_side = "right"
+
+    def convert_tokens_to_ids(self, token):
+        return 7 if token == "<IMG_CONTEXT>" else 3
+
+    def __call__(self, queries, return_tensors="pt", padding=True):
+        width = max(len(query) for query in queries)
+        input_ids = torch.zeros(len(queries), width, dtype=torch.long)
+        attention_mask = torch.zeros(len(queries), width, dtype=torch.long)
+        for index, query in enumerate(queries):
+            input_ids[index, : len(query)] = 1
+            attention_mask[index, : len(query)] = 1
+        return {"input_ids": input_ids, "attention_mask": attention_mask}
+
+    def batch_decode(self, output, skip_special_tokens=True):
+        return [f"answer-{index}" for index in range(output.shape[0])]
+
+
+def _batch_chat_harness():
+    from gptqmodel.models.ports.internvl_chat.modeling_internvl_chat import InternVLChatModel
+
+    class _Harness:
+        batch_chat = InternVLChatModel.batch_chat
+
+        def __init__(self):
+            self.num_image_token = 1
+            self.template = "internvl2_5"
+            self.system_message = "system"
+            self.device = torch.device("cpu")
+            self.img_context_token_id = None
+            self.calls = []
+
+        def generate(self, **kwargs):
+            self.calls.append(kwargs)
+            return torch.zeros(kwargs["input_ids"].shape[0], 1, dtype=torch.long)
+
+    return _Harness()
+
+
+def test_batch_chat_text_only_answers_every_question():
+    """A text-only batch must not need an explicit ``num_patches_list`` (#7820)."""
+
+    harness = _batch_chat_harness()
+
+    responses = harness.batch_chat(
+        _BatchChatTokenizer(),
+        pixel_values=None,
+        questions=["Hello", "Hi"],
+        generation_config={},
+    )
+
+    assert responses == ["answer-0", "answer-1"]
+    assert harness.calls[-1]["pixel_values"] is None
+    assert harness.calls[-1]["input_ids"].shape[0] == 2
+
+
+def test_batch_chat_rejects_a_count_mismatch():
+    harness = _batch_chat_harness()
+
+    with pytest.raises(ValueError, match="num_patches_list"):
+        harness.batch_chat(
+            _BatchChatTokenizer(),
+            pixel_values=None,
+            questions=["Hello", "Hi"],
+            generation_config={},
+            num_patches_list=[0],
+        )
