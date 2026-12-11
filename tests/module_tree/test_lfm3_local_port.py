@@ -8,11 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from transformers import Lfm3Config, Lfm3ForCausalLM
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.lfm3 import LFM3QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
+from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
+from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 from tests.test_lfm3_local_port import shell, tiny_config
 
 
@@ -35,7 +38,7 @@ def test_native_state_dict_owners_and_quantization_plan(kv_heads, sandwich, gate
     for layer_index, layer in enumerate(model.model.layers):
         expected = {"feed_forward.w1", "feed_forward.w3", "feed_forward.w2"}
         expected |= ({"conv.in_proj", "conv.out_proj"} if layer_index == 0 else
-                     {f"self_attn.{projection}_proj" for projection in ("q", "k", "v", "o")})
+                     {f"self_attn.{projection}" for projection in ("q", "k", "v", "out")})
         for owner in expected:
             projection = layer.get_submodule(owner)
             expected_bias = (conv_bias if owner.startswith("conv.") else
@@ -60,7 +63,7 @@ def test_native_state_dict_owners_and_quantization_plan(kv_heads, sandwich, gate
     assert plan.find("conv.conv") is not None
     assert not plan.find("conv.conv").quantize
     assert not plan.find("self_attn.g_proj").quantize
-    assert not plan.find("self_attn.gate_proj").quantize
+    assert not plan.find("self_attn.gate").quantize
     assert plan.find("conv.conv.undeclared") is None
     assert plan.find("self_attn.g_proj_suffix") is None
 
@@ -89,20 +92,24 @@ def test_pinned_checkpoint_shapes_and_conversion_owners():
     with torch.device("meta"):
         model = Lfm3ForCausalLM(config)
     wrapper = shell(model)
-    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert model.lm_head.weight is model.model.token_embedding.weight
     # Native g_proj is the checkpoint's self_attn.gate_proj; lm_head is tied and not serialized.
-    released = {key.replace(".g_proj.", ".gate_proj."): list(value.shape)
-                for key, value in model.state_dict().items() if key != "lm_head.weight"}
+    released = {}
+    for key, value in model.state_dict().items():
+        if key == "lm_head.weight":
+            continue
+        key = default_checkpoint_attention_key(key).replace(".g_proj.", ".gate_proj.")
+        released[default_checkpoint_leaf(key)] = list(value.shape)
     assert len(released) == 286
     canonical = json.dumps(sorted(released.items()), separators=(",", ":"))
     assert hashlib.sha256(canonical.encode()).hexdigest() == RELEASED_INVENTORY_SHA256
     assert released["model.layers.0.conv.conv.weight"] == [2048, 1, 7]
     assert released["model.layers.2.self_attn.gate_proj.weight"] == [16, 2048]
     assert released["model.layers.2.self_attn.k_proj.weight"] == [512, 2048]
-    for key in released:
-        if not key.startswith("model.layers."):
+    for key in model.state_dict():
+        if key == "lm_head.weight" or not key.startswith("model.layers."):
             continue
-        owner = key.split(".", 3)[3].rsplit(".", 1)[0].replace(".gate_proj", ".g_proj")
+        owner = key.split(".", 3)[3].rsplit(".", 1)[0]
         spec = wrapper.module_plan().find(owner)
         assert spec is not None, f"unowned checkpoint tensor: {key}"
         if not spec.quantize:

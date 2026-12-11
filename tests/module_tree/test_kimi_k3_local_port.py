@@ -19,7 +19,7 @@ from gptqmodel.quantization.config import AWQConfig
 
 
 # sha256 of the canonical layers/blocks plan of both aliases; the live owner test below checks semantics.
-PLAN_SHA256 = "8855ca5b42c39816b48924f9e7536beb976ce8648b5544557e5fe00acf02598d"
+PLAN_SHA256 = "d5ea95556906ffd441d7c1fb3aaec3ca43e0340debb01d660b05ef79d7ff6d65"
 
 
 def test_port_registry_plan_is_pinned_for_both_aliases():
@@ -61,14 +61,14 @@ def test_live_checkpoint_owners_and_routed_expert_tags(mode, nested, device):
         }
         if layer.is_linear_attn:
             names = (
-                "q_proj",
-                "k_proj",
-                "v_proj",
+                "q",
+                "k",
+                "v",
                 "b_proj",
                 "f_a_proj",
                 "f_b_proj",
                 "g_proj",
-                "o_proj",
+                "out",
                 "q_conv1d",
                 "k_conv1d",
                 "v_conv1d",
@@ -83,27 +83,27 @@ def test_live_checkpoint_owners_and_routed_expert_tags(mode, nested, device):
                 "kv_a_proj_with_mqa",
                 "kv_a_layernorm",
                 "kv_b_proj",
-                "o_proj",
+                "out",
                 "g_proj",
             )
         expected |= {f"self_attn.{name}.weight" for name in names}
         if index == 0:
-            expected |= {f"mlp.{projection}.weight" for projection in ("gate_proj", "up_proj", "down_proj")}
+            expected |= {f"mlp.{projection}.weight" for projection in ("gate", "up", "down")}
         else:
             expected |= {name + ".weight" for name in routed}
             expected |= {
                 f"block_sparse_moe.{name}.weight"
                 for name in (
-                    "gate",
+                    "router",
                     "routed_expert_down_proj",
                     "routed_expert_up_proj",
                     "routed_expert_norm",
-                    "shared_experts.gate_proj",
-                    "shared_experts.up_proj",
-                    "shared_experts.down_proj",
+                    "shared_experts.gate",
+                    "shared_experts.up",
+                    "shared_experts.down",
                 )
             }
-            expected.add("block_sparse_moe.gate.e_score_correction_bias")
+            expected.add("block_sparse_moe.router.e_score_correction_bias")
             expert = layer.block_sparse_moe.experts[0]
             assert expert.w1.weight.shape == (12, 8) and expert.w2.weight.shape == (8, 12)
         assert set(layer.state_dict()) == expected
@@ -123,7 +123,7 @@ def test_live_checkpoint_owners_and_routed_expert_tags(mode, nested, device):
     allowed = {
         prefix + name
         for name in (
-            "model.embed_tokens.weight",
+            "model.token_embedding.weight",
             "model.norm.weight",
             "model.output_attn_res_norm.weight",
             "model.output_attn_res_proj.weight",

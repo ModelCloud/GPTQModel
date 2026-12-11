@@ -4,6 +4,7 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +22,8 @@ from gptqmodel.models.definitions.k2_horizon import K2HorizonGPTQ, K2HorizonQMod
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.k2_horizon import K2HorizonConfig, K2HorizonForCausalLM
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 from tests.test_k2_horizon_local_port import variant_config
 
 
@@ -32,7 +35,21 @@ def test_full_meta_keyset_matches_pinned_upstream_checkpoint(layout):
     config = K2HorizonConfig(**layout["config"])
     with torch.device("meta"):
         model = K2HorizonForCausalLM(config)
-    keys = sorted(model.state_dict())
+    moe_layers = {
+        int(match.group(1))
+        for key in model.state_dict()
+        if (match := re.search(r"\.layers\.(\d+)\.mlp\.experts\.", key))
+    }
+    keys = []
+    for key in model.state_dict():
+        released = default_checkpoint_attention_key(key)
+        layer = re.match(r"model\.layers\.(\d+)\.mlp\.gate\.", released)
+        # A MoE layer's `mlp.gate` is the released router key; only a dense
+        # layer's `mlp.gate` is the published `mlp.gate_proj` projection.
+        if not (layer and int(layer.group(1)) in moe_layers):
+            released = default_checkpoint_leaf(released)
+        keys.append(released)
+    keys.sort()
     assert len(keys) == layout["checkpoint_key_count"]
     assert hashlib.sha256("\n".join(keys).encode()).hexdigest() == layout["checkpoint_keys_sha256"]
     assert all(t.device.type == "meta" for t in model.state_dict().values())
@@ -80,19 +97,19 @@ def test_native_weight_owners_tags_aliases_and_looper_consumers(variant):
             assert isinstance(native, torch.nn.Linear)
             assert plan.find(owner).quantize
         if index and variant in {"moe", "mova", "qknorm"}:
-            assert plan.is_expert("mlp.experts.2.down_proj")
-            assert looper._extract_moe_group_key("mlp.experts.2.down_proj") == "mlp.experts.2"
-            assert weight_only._extract_moe_group_key("mlp.experts.2.down_proj") == "mlp.experts.2"
-    assert {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-            "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"} <= actual_quantized
+            assert plan.is_expert("mlp.experts.2.down")
+            assert looper._extract_moe_group_key("mlp.experts.2.down") == "mlp.experts.2"
+            assert weight_only._extract_moe_group_key("mlp.experts.2.down") == "mlp.experts.2"
+    assert {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+            "mlp.gate", "mlp.up", "mlp.down"} <= actual_quantized
     if variant == "mova":
         assert "self_attn.v_experts.3" in actual_quantized
         assert "self_attn.v_experts.4" not in declared
-        assert "mlp.experts.3.gate_proj" not in declared
+        assert "mlp.experts.3.gate" not in declared
         hooks = wrapper.moe_lifecycle_hooks
         layer = model.model.layers[1]
         assert hooks.get_moe_block_for_subset(layer, K2HorizonQModel, {"self_attn.v_experts.3": object()}) is layer.self_attn
-        assert hooks.get_moe_block_for_subset(layer, K2HorizonQModel, {"mlp.experts.2.down_proj": object()}) is layer.mlp
+        assert hooks.get_moe_block_for_subset(layer, K2HorizonQModel, {"mlp.experts.2.down": object()}) is layer.mlp
     # Fusing this local model is not qualified by structural plan coverage.
     assert K2HorizonQModel.fusable is None
 
@@ -144,10 +161,10 @@ def test_awq_no_group_fallback_quantizes_every_supported_linear_without_mutating
                 owner = key.rsplit(".", 1)[0]
                 if not plan.find(owner).quantize:
                     torch.testing.assert_close(tensor, original[key], rtol=0, atol=0)
-        assert "self_attn.v_proj" in changed
+        assert "self_attn.v" in changed
         if variant == "mova":
             assert "self_attn.v_experts.3" in changed
-            assert "mlp.experts.2.down_proj" in changed
+            assert "mlp.experts.2.down" in changed
         with torch.no_grad():
             assert torch.isfinite(model(torch.tensor([[1, 4, 8]]), use_cache=False).logits).all()
     finally:
@@ -175,19 +192,19 @@ def test_awq_scale_folds_preserve_dense_moe_and_mova_layer_outputs(variant):
             assert "input_layernorm" not in groups
         else:
             # q/k/v/gate read input_layernorm, never the q/k output norms.
-            expected = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
-            assert groups["input_layernorm"] == (expected + (["self_attn.gate_proj"] if gated else []), [])
+            expected = ["self_attn.q", "self_attn.k", "self_attn.v"]
+            assert groups["input_layernorm"] == (expected + (["self_attn.gate"] if gated else []), [])
         assert not {"self_attn.q_norm", "self_attn.k_norm"} & set(groups)
-        assert all("self_attn.o_proj" not in targets for targets, _ in groups.values())
+        assert all("self_attn.out" not in targets for targets, _ in groups.values())
         if hasattr(layer.mlp, "experts"):
             targets, consumers = groups["post_attention_layernorm"]
             assert targets == [
-                f"mlp.experts.{i}.{name}" for i in range(3) for name in ("gate_proj", "up_proj")
-            ] + ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"]
-            # The biased router reads the same norm and is compensated.
-            assert consumers == ["mlp.gate"]
-            assert groups["mlp.shared_experts.up_proj"] == (["mlp.shared_experts.down_proj"], [])
+                f"mlp.experts.{i}.{name}" for i in range(3) for name in ("gate", "up")
+            ] + ["mlp.shared_experts.gate", "mlp.shared_experts.up", "mlp.gate"]
+            # The biased router reads the same norm and is folded as a target.
+            assert consumers == []
+            assert groups["mlp.shared_experts.up"] == (["mlp.shared_experts.down"], [])
             assert any(source.startswith("mlp.experts.") for source in groups)
         else:
-            assert groups["post_attention_layernorm"] == (["mlp.gate_proj", "mlp.up_proj"], [])
-            assert groups["mlp.up_proj"] == (["mlp.down_proj"], [])
+            assert groups["post_attention_layernorm"] == (["mlp.gate", "mlp.up"], [])
+            assert groups["mlp.up"] == (["mlp.down"], [])

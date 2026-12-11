@@ -27,8 +27,8 @@ def test_internlm_real_meta_model_owns_every_declared_decoder_weight(bias):
     nn.Module.__init__(wrapper)
     wrapper.__dict__["model"] = model
     plan = ModulePlan.from_tree(wrapper.module_tree)
-    expected_linears = {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                        "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+    expected_linears = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                        "mlp.gate", "mlp.up", "mlp.down"}
     declared = {name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     assert declared == expected_linears
     # Names independently inspected in internlm/internlm-7b's original
@@ -36,7 +36,7 @@ def test_internlm_real_meta_model_owns_every_declared_decoder_weight(bias):
     expected_keys = {name + ".weight" for name in expected_linears} | {
         "input_layernorm.weight", "post_attention_layernorm.weight", "self_attn.rotary_emb.inv_freq"}
     if bias:
-        expected_keys |= {"self_attn." + name + ".bias" for name in ("q_proj", "k_proj", "v_proj", "o_proj")}
+        expected_keys |= {"self_attn." + name + ".bias" for name in ("q", "k", "v", "out")}
     for layer in model.model.layers:
         assert set(layer.state_dict()) == expected_keys
         for key in layer.state_dict():
@@ -63,8 +63,8 @@ def test_internlm_awq_scale_folds_preserve_layer_output(bias):
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(InternLMQModel, model, layer, forward)
         assert [(source, targets) for source, targets, _ in checked] == [
-            ("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]),
-            ("self_attn.v_proj", ["self_attn.o_proj"]),
-            ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"]),
-            ("mlp.up_proj", ["mlp.down_proj"]),
+            ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
+            ("self_attn.v", ["self_attn.out"]),
+            ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+            ("mlp.up", ["mlp.down"]),
         ]

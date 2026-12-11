@@ -69,21 +69,21 @@ def test_glm4v_fused_mlp_is_split_and_owned_by_the_plan():
 
     assert not hasattr(mlp, "gate_up_proj")
     half = fused_weight.shape[0] // 2
-    assert mlp.gate_proj.weight.shape == mlp.up_proj.weight.shape == (half, fused_weight.shape[1])
-    assert torch.equal(mlp.gate_proj.weight, fused_weight[:half])
-    assert torch.equal(mlp.up_proj.weight, fused_weight[half:])
+    assert mlp.gate.weight.shape == mlp.up.weight.shape == (half, fused_weight.shape[1])
+    assert torch.equal(mlp.gate.weight, fused_weight[:half])
+    assert torch.equal(mlp.up.weight, fused_weight[half:])
     # The fused class forward referenced `gate_up_proj`; the split instance must
     # stay runnable for calibration.
     assert torch.allclose(mlp(hidden), fused_output, atol=1e-6, rtol=1e-5)
 
     plan = ModulePlan.from_tree(Glm4vGPTQ.module_tree)
-    for path in ("mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+    for path in ("mlp.gate", "mlp.up", "mlp.down"):
         spec = plan.find(path)
         assert spec is not None, f"{path} is not declared"
         assert spec.quantize is True, (path, spec.flags)
-    assert plan.find("mlp.gate_up_proj") is None
+    assert plan.find("mlp.gate_up") is None
 
     # A second conversion pass (for example after a later Defuser version
     # already defused the class) must be a no-op.
     _convert_model_with_defuser(Glm4vGPTQ, model, cleanup_original=False)
-    assert torch.equal(mlp.gate_proj.weight, fused_weight[:half])
+    assert torch.equal(mlp.gate.weight, fused_weight[:half])

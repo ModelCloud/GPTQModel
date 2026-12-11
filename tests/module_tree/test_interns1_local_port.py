@@ -21,6 +21,7 @@ from gptqmodel.models.definitions.interns1 import InternS1QModel
 from gptqmodel.models.ports.interns1.configuration_interns1 import InternS1Config
 from gptqmodel.models.ports.interns1.modeling_interns1 import InternS1ForConditionalGeneration
 from gptqmodel.quantization.config import AWQConfig
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.test_interns1_local_port import tiny_config
 from tests.test_interns1_local_port import tokenizer_assets as _tokenizer_assets  # noqa: F401
 
@@ -322,7 +323,8 @@ def test_published_checkpoint_exact_ownership_on_real_meta_model(layout):
         model = InternS1QModel.loader.from_config(config)
     keys = model.state_dict()
     assert len(keys) == observed["key_count"]
-    assert {normalize(name) for name in keys} == set(observed["templates"])
+    expected = {normalize(canonicalize_checkpoint_key(name)) for name in observed["templates"]}
+    assert {normalize(name) for name in keys} == expected
     assert all(tensor.device.type == "meta" for tensor in keys.values())
 
 
@@ -355,7 +357,9 @@ def test_real_wrapper_tree_owns_weights_roles_and_quantizer_consumers(layout, to
     resolved = set()
     for layer in wrapper.model.model.language_model.layers:
         for name, module in layer.named_modules():
-            if isinstance(module, nn.Linear) and name != "mlp.gate":
+            if isinstance(module, nn.Linear) and not (
+                name in {"mlp.gate", "mlp.router"} and hasattr(layer.mlp, "experts")
+            ):
                 assert name in specs
                 assert plan.find(name).quantize
                 expected_group = name.rsplit(".", 1)[0] if ".experts." in name else None
@@ -369,20 +373,20 @@ def test_real_wrapper_tree_owns_weights_roles_and_quantizer_consumers(layout, to
                 assert owner in specs
             else:
                 assert set(spec.flags) & {"!", "?"}
-        for path, role in (("self_attn.q_proj", "q"), ("self_attn.k_proj", "k"),
-                           ("self_attn.v_proj", "v"), ("self_attn.o_proj", "o")):
+        for path, role in (("self_attn.q", "q"), ("self_attn.k", "k"),
+                           ("self_attn.v", "v"), ("self_attn.out", "o")):
             assert plan.roles(path) == (role,)
         if hasattr(layer.mlp, "experts"):
             assert plan.find("mlp").is_moe and plan.find("mlp").capture_only
-            assert plan.find("mlp.gate").quantize is False
+            assert plan.find("mlp.router").quantize is False
             assert wrapper.moe_lifecycle_hooks.module_plan is plan
             for expert in range(config_experts := wrapper.model.config.text_config.num_experts):
-                for leaf, role in (("gate_proj", "gate"), ("up_proj", "up"), ("down_proj", "down")):
+                for leaf, role in (("gate", "gate"), ("up", "up"), ("down", "down")):
                     path = f"mlp.experts.{expert}.{leaf}"
                     assert plan.is_expert(path) and plan.roles(path) == (role,)
             assert config_experts == 3
     assert resolved == specs
-    for invalid in ("self_attn.q_proj_extra", "self_attn.q_proj.child", "other.mlp.down_proj"):
+    for invalid in ("self_attn.q_extra", "self_attn.q.child", "other.mlp.down"):
         assert plan.find(invalid) is None
     assert InternS1QModel.module_tree == declaration
 
@@ -398,7 +402,11 @@ def _layer_features(model, layer):
         return hook
 
     for name, module in layer.named_modules():
-        if (isinstance(module, nn.Linear) and name != "mlp.gate") or (name == "mlp" and hasattr(module, "experts")):
+        if (isinstance(module, nn.Linear) and not (
+            name in {"mlp.gate", "mlp.router"} and hasattr(layer.mlp, "experts")
+        )) or (
+            name == "mlp" and hasattr(module, "experts")
+        ):
             handles.append(module.register_forward_pre_hook(record(name)))
     try:
         with torch.no_grad():
@@ -421,7 +429,7 @@ def test_awq_text_folds_preserve_dense_and_routed_layer_output(layout, tokenizer
     def forward():
         return language(input_ids=ids).last_hidden_state
 
-    attention = ("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], [])
+    attention = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], [])
     for layer in language.layers:
         # Production plans against the effective (MoE-expanded) tree.
         with InternS1QModel._module_tree_context(tree):
@@ -431,15 +439,15 @@ def test_awq_text_folds_preserve_dense_and_routed_layer_output(layout, tokenizer
             expected = [
                 attention,
                 ("post_attention_layernorm",
-                 [f"mlp.experts.{e}.{leaf}" for e in experts for leaf in ("gate_proj", "up_proj")],
-                 ["mlp.gate"]),
-                *((f"mlp.experts.{e}.up_proj", [f"mlp.experts.{e}.down_proj"], []) for e in experts),
+                 [f"mlp.experts.{e}.{leaf}" for e in experts for leaf in ("gate", "up")],
+                 ["mlp.router"]),
+                *((f"mlp.experts.{e}.up", [f"mlp.experts.{e}.down"], []) for e in experts),
             ]
         else:
             expected = [
                 attention,
-                ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"], []),
-                ("mlp.up_proj", ["mlp.down_proj"], []),
+                ("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+                ("mlp.up", ["mlp.down"], []),
             ]
         assert checked == expected
 
@@ -461,7 +469,10 @@ def test_awq_real_consumer_scales_and_quantizes_every_linear_and_retries(layout,
     state = processor._get_layer_state(1)
     state.layer_module = layer
     named = {name: NamedModule(module, name, f"model.language_model.layers.1.{name}", 1)
-             for name, module in layer.named_modules() if isinstance(module, nn.Linear) and name != "mlp.gate"}
+             for name, module in layer.named_modules()
+             if isinstance(module, nn.Linear) and not (
+                 name in {"mlp.gate", "mlp.router"} and hasattr(layer.mlp, "experts")
+             )}
     state.modules.update(named)
     features = _layer_features(model, layer)
     monkeypatch.setattr(processor, "_layer_input_features", lambda state: features)
@@ -482,7 +493,7 @@ def test_awq_real_consumer_scales_and_quantizes_every_linear_and_retries(layout,
     # them leaves only output-neutral rescaling and no quantized weight.
     for key, value in layer.state_dict().items():
         owner = key.rsplit(".", 1)[0]
-        if owner in ("self_attn.q_norm", "self_attn.k_norm", "self_attn.o_proj"):
+        if owner in ("self_attn.q_norm", "self_attn.k_norm", "self_attn.out"):
             torch.testing.assert_close(value, originals[key], rtol=0, atol=0)
     with torch.no_grad():
         torch.testing.assert_close(model(probe_ids).logits, reference, rtol=1e-5, atol=1e-5)
@@ -491,10 +502,11 @@ def test_awq_real_consumer_scales_and_quantizes_every_linear_and_retries(layout,
     assert state.quantized
     assert not state.modules
     assert processor._awq_feature_kwargs == {}
+    excluded = {"input_layernorm", "post_attention_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
+    if hasattr(layer.mlp, "experts"):
+        excluded.update({"mlp.gate", "mlp.router"})
     assert set(named) == {entry.rsplit(".", 1)[0] for entry in originals if entry.endswith(".weight")
-                          and entry.rsplit(".", 1)[0] not in
-                          {"input_layernorm", "post_attention_layernorm", "self_attn.q_norm",
-                           "self_attn.k_norm", "mlp.gate"}}
+                          and entry.rsplit(".", 1)[0] not in excluded}
     for name, module in named.items():
         assert module.state["q_scales"].numel() > 0
         assert module.state["q_zeros"].numel() > 0
@@ -601,7 +613,7 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
     monkeypatch.setattr(wrapper, "awq_get_modules_for_scaling", record)
     routed = wrapper.model.model.language_model.layers[1]
     norm = routed.post_attention_layernorm.weight.detach().clone()
-    experts = [f"mlp.experts.{e}.{leaf}" for e in range(8) for leaf in ("gate_proj", "up_proj")]
+    experts = [f"mlp.experts.{e}.{leaf}" for e in range(8) for leaf in ("gate", "up")]
     wrapper.quantize(
         CalibrationConfig(dataset=["A scientific test about atoms.", "Proteins."], batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -615,7 +627,7 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
     # Unrouted experts stay in the fold (they read the same norm) and are
     # quantized with the fallback after it.
     assert len(gate_up["layers"]) == len(experts)
-    assert gate_up["_scale_consumers"] == ["mlp.gate"]
+    assert gate_up["_scale_consumers"] == ["mlp.router"]
     assert not torch.equal(routed.post_attention_layernorm.weight, norm.to(routed.post_attention_layernorm.weight.dtype))
     assert sum(isinstance(module, AwqTorchLinear) for module in wrapper.model.modules()) == 7 + 4 + 24
     ids = torch.tensor([[1, 17, 18, 19]])
