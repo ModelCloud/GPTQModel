@@ -36,6 +36,8 @@ fastvlm = ["timm>=1.0.22"]
 # The Gemma 3n composite builds its released MobileNetV5 image tower with timm.
 gemma3n = ["timm>=1.0.22"]
 moses = ["sacremoses>=0.2"]
+# Triton unit lower-triangular solve for the chunked gated delta rule on NVIDIA CUDA.
+triton = ["triton>=3.8.0; python_version < \"3.15\""]
 roformer = ["rjieba"]
 
 [project.urls]
