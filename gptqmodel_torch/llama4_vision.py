@@ -98,11 +98,11 @@ class Llama4VisionMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.activation_fn = nn.GELU()
-        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
 
     def forward(self, hidden_states):
-        return self.fc2(self.activation_fn(self.fc1(hidden_states)))
+        return self.down(self.activation_fn(self.up(hidden_states)))
 
 
 class Llama4VisionEncoderLayer(nn.Module):

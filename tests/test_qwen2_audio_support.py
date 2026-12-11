@@ -398,7 +398,7 @@ def test_tiny_qwen2_audio_gptq_quantization_smoke(tmp_path):
     # The audio tower and projector stay dense so audio conditioning is preserved.
     assert isinstance(modules["model.multi_modal_projector.linear"], torch.nn.Linear)
     assert not isinstance(modules["model.audio_tower.layers.0.self_attn.q_proj"], TorchLinear)
-    assert not isinstance(modules["model.audio_tower.layers.0.fc1"], TorchLinear)
+    assert not isinstance(modules["model.audio_tower.layers.0.up"], TorchLinear)
 
     processor = Qwen2AudioProcessor.from_pretrained(quantized_dir)
 

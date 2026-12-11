@@ -102,14 +102,14 @@ class _AudioLayer(nn.Module):
         self.self_attn = _AudioAttention(width, config["encoder_attention_heads"], key_bias=key_bias)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         self.final_layernorm = nn.LayerNorm(width)
-        self.fc1 = nn.Linear(width, inner)
-        self.fc2 = nn.Linear(inner, width)
+        self.up = nn.Linear(width, inner)
+        self.down = nn.Linear(inner, width)
         self.activation = activation
         self.clamp_overflow_only = clamp_overflow_only
 
     def forward(self, x, mask):
         x = x + self.self_attn(self.self_attn_layer_norm(x), mask)
-        x = x + self.fc2(self.activation(self.fc1(self.final_layernorm(x))))
+        x = x + self.down(self.activation(self.up(self.final_layernorm(x))))
         if x.dtype == torch.float16 and (not self.clamp_overflow_only or not torch.isfinite(x).all()):
             limit = torch.finfo(x.dtype).max - 1000
             x = x.clamp(-limit, limit)
