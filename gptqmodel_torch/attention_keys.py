@@ -144,8 +144,11 @@ _DEFAULT_CHECKPOINT_PROJECTIONS = {
     "k": "k_proj",
     "v": "v_proj",
     "qkv": "qkv_proj",
+    "fused_qkv": "qkv_proj",
     "qk": "query_key",
+    "fused_qk": "query_key",
     "kv": "key_value",
+    "fused_kv": "key_value",
     "out": "o_proj",
     "gate": "gate_proj",
     # `q_norm`/`k_norm` are both the canonical runtime names and the published

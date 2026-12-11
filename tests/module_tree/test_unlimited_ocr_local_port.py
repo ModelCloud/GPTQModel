@@ -3,6 +3,7 @@
 """Independent released names/shapes and real decoder ownership."""
 
 import json
+import re
 
 import pcre
 import pytest

@@ -81,7 +81,7 @@ def _subset_indices(blocks) -> dict[str, int]:
         # The gate and QKV read the same input; `out` consumes the gated result.
         (
             "minimax",
-            {"self_attn.qkv": 0, "self_attn.output_gate": 0, "self_attn.out": 1},
+            {"self_attn.fused_qkv": 0, "self_attn.output_gate": 0, "self_attn.out": 1},
         ),
     ],
 )

@@ -39,7 +39,7 @@ HEAD_MODULES = (
     "predict_action",
     "predict_return",
 )
-BLOCK_QUANTIZABLE = {"attn.qkv", "attn.out", "mlp.up", "mlp.down"}
+BLOCK_QUANTIZABLE = {"attn.fused_qkv", "attn.out", "mlp.up", "mlp.down"}
 BLOCK_NORMS = {"input_layernorm", "post_attention_layernorm"}
 
 
