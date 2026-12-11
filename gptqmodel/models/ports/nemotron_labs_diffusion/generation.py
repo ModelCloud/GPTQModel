@@ -405,6 +405,10 @@ class DiffusionGenerationMixin:
         else:
             next_token = torch.argmax(last_logit, dim=-1, keepdim=True)
 
+        # A zero thinking budget forces the terminator as the very first token.
+        if end_think_token_id is not None and max_thinking_tokens is not None and max_thinking_tokens <= 0:
+            next_token = torch.full((1, 1), end_think_token_id, dtype=next_token.dtype, device=device)
+
         if eos_token_id is not None and next_token.item() == eos_token_id:
             return torch.cat([prompt_ids, next_token], dim=1), nfe
 
@@ -454,6 +458,20 @@ class DiffusionGenerationMixin:
                     block[is_mask] = draft_tokens[is_mask]
                     break
 
+            # Thinking-budget enforcement: when the budget boundary falls inside
+            # this block, pin the forced terminator at that exact position before
+            # the causal verify, so the KV cache and the committed sequence agree
+            # on the marker instead of only changing the next seed.
+            forced_think_pos = None
+            if end_think_token_id is not None and max_thinking_tokens is not None:
+                all_gen = torch.cat(generated, dim=1)
+                if not (all_gen == end_think_token_id).any():
+                    # Block index of the token at generated offset max_thinking_tokens.
+                    think_pos = max(1, max_thinking_tokens - total_gen + 1)
+                    if think_pos < block_length and not (block[0, 1:think_pos] == end_think_token_id).any():
+                        block[0, think_pos] = end_think_token_id
+                        forced_think_pos = think_pos
+
             # Verify phase (causal, LoRA OFF).
             diffusion_lm = False
             _toggle_adapters(False)
@@ -476,20 +494,48 @@ class DiffusionGenerationMixin:
                 ar_tokens = verify_logits.argmax(dim=-1)
 
             # Accept consecutive matches; AR also gives one bonus token at the tail.
+            # Stop before a pinned terminator so the bonus token cannot overwrite it.
+            limit = block_length - 1 if forced_think_pos is None else forced_think_pos - 1
             accepted = 0
-            for i in range(block_length - 1):
+            for i in range(limit):
                 if ar_tokens[0, i].item() == block[0, i + 1].item():
                     accepted += 1
                 else:
                     break
-            accepted += 1
+            reached_terminator = forced_think_pos is not None and accepted == forced_think_pos - 1
+            if not reached_terminator:
+                accepted += 1
 
-            accepted_toks = ar_tokens[:, :accepted]
+            # When the thinking boundary lands exactly at the end of this block,
+            # the terminator is pinned at the start of the next one. Cap the
+            # accepted draft there (but keep a naturally predicted terminator).
+            if forced_think_pos is None and end_think_token_id is not None and max_thinking_tokens is not None:
+                if not (torch.cat(generated, dim=1) == end_think_token_id).any():
+                    think_limit = max_thinking_tokens - total_gen
+                    if 0 < think_limit < accepted:
+                        window = ar_tokens[:, : think_limit + 1]
+                        natural = (window[0] == end_think_token_id).nonzero(as_tuple=True)[0]
+                        accepted = natural[0].item() + 1 if len(natural) > 0 else think_limit
+
+            # Never commit more tokens than the caller's remaining budget (#7895).
+            remaining = max_new_tokens - total_gen
+            if reached_terminator:
+                if remaining >= forced_think_pos:
+                    accepted = forced_think_pos
+                    terminator = torch.full((1, 1), end_think_token_id, dtype=ar_tokens.dtype, device=device)
+                    accepted_toks = torch.cat([ar_tokens[:, : forced_think_pos - 1], terminator], dim=1)
+                else:
+                    accepted = min(forced_think_pos - 1, remaining)
+                    accepted_toks = ar_tokens[:, :accepted]
+            else:
+                accepted = min(accepted, remaining)
+                accepted_toks = ar_tokens[:, :accepted]
+
             generated.append(accepted_toks)
             total_gen += accepted
 
             _crop_dynamic_cache(past_key_values, cache_len + accepted)
-            next_token = ar_tokens[:, accepted - 1 : accepted]
+            next_token = accepted_toks[:, accepted - 1 : accepted]
 
             if eos_token_id is not None:
                 eos_pos = (accepted_toks[0] == eos_token_id).nonzero(as_tuple=True)[0]
@@ -498,13 +544,6 @@ class DiffusionGenerationMixin:
                     generated[-1] = accepted_toks[:, : first_eos + 1]
                     total_gen = total_gen - accepted + first_eos + 1
                     break
-
-            # Thinking-budget enforcement: force end-think as next seed if budget exhausted.
-            if end_think_token_id is not None and max_thinking_tokens is not None:
-                if total_gen > max_thinking_tokens:
-                    all_gen = torch.cat(generated, dim=1)
-                    if not (all_gen == end_think_token_id).any():
-                        next_token = torch.tensor([[end_think_token_id]], device=device)
 
             if total_gen >= max_new_tokens:
                 break
