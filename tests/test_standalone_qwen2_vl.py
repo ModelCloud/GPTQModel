@@ -199,7 +199,8 @@ def _source(path, family, *, rope_theta=10000.0, include_mixed=False):
             attention.k_proj.weight.mul_(6)
     if family.endswith("_moe") or family in _QWEN4_ROUTED:
         with torch.no_grad():
-            model.model.language_model.layers[0].mlp.gate.weight.zero_()
+            router = "router" if family in _QWEN4_ROUTED else "gate"
+            getattr(model.model.language_model.layers[0].mlp, router).weight.zero_()
     state = None
     if family in _QWEN4_ROUTED:
         with torch.no_grad():
@@ -522,13 +523,13 @@ def _glm_unpacked_state(path, device):
 
 def _glm_fuse_reference_experts(state, count):
     for name in tuple(state):
-        if name.endswith(".mlp.experts.0.gate_proj.weight"):
-            prefix = name.removesuffix("0.gate_proj.weight")
+        if name.endswith(".mlp.experts.0.gate.weight"):
+            prefix = name.removesuffix("0.gate.weight")
             state[prefix + "gate_up_proj"] = torch.stack([
-                torch.cat([state.pop(f"{prefix}{i}.{kind}_proj.weight") for kind in ("gate", "up")])
+                torch.cat([state.pop(f"{prefix}{i}.{kind}.weight") for kind in ("gate", "up")])
                 for i in range(count)
             ])
-            state[prefix + "down_proj"] = torch.stack([state.pop(f"{prefix}{i}.down_proj.weight") for i in range(count)])
+            state[prefix + "down_proj"] = torch.stack([state.pop(f"{prefix}{i}.down.weight") for i in range(count)])
 
 
 def _glm_vision_packed_reference(path, device, family):
@@ -543,7 +544,7 @@ def _glm_vision_packed_reference(path, device, family):
         for i in range(config.text_config.num_hidden_layers):
             prefix = f"model.language_model.layers.{i}.mlp."
             state[prefix + "gate_up_proj.weight"] = torch.cat([
-                state.pop(prefix + kind + ".weight") for kind in ("gate_proj", "up_proj")
+                state.pop(prefix + kind + ".weight") for kind in ("gate", "up")
             ])
     model = model_class._from_config(config, attn_implementation="eager").to(device, torch.float16)
     if family == "glm4v_moe":
@@ -562,7 +563,7 @@ def _qwen_vl_calibration_rows(root):
 
 
 def _qwen_vl_calibration_projection(family):
-    return "1.self_attn.o_proj" if family.startswith("qwen3_5") else "0.mlp.down_proj"
+    return "1.self_attn.out" if family.startswith("qwen3_5") else "0.mlp.down"
 
 
 def _qwen_vl_group_order(model, rows, path, *, flatten_positions=False):
@@ -740,15 +741,26 @@ def test_calibrated_qwen_vl_media_and_interleaved_decode(tmp_path, family, devic
 
     _source(tmp_path, family, rope_theta=16.0, include_mixed=True)
     _compare_packed(tmp_path, device, calibrate=True)
-    source = {}
+    raw_source = {}
     for file in (tmp_path / "source").glob("model*.safetensors"):
         for name, value in load_file(file).items():
             if name.startswith("visual."):
                 # Published Qwen2-VL puts the vision tower at the checkpoint root.
                 name = f"model.{name}"
             if name.startswith("model.visual."):
-                source[name] = value
+                raw_source[name] = value
     packed = load_file(tmp_path / "packed/model.safetensors")
+    packed_visual = {name for name in packed if name.startswith("model.visual.")}
+    # The packed checkpoint is canonical where the runtime renamed a container,
+    # attention projection or norm (`attn.qkv`, `norm1`, ...). Leaves the
+    # standalone vision tower still registers keep their released spelling
+    # (`mlp.fc1`/`fc2`), so only accept a canonical name that actually exists.
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    source = {}
+    for name, value in raw_source.items():
+        canonical = canonicalize_checkpoint_key(name)
+        source[canonical if canonical in packed_visual else name] = value
     assert source and source.keys() == {name for name in packed if name.startswith("model.visual.")}
     for name, value in source.items():
         assert packed[name].dtype == value.dtype
@@ -933,13 +945,14 @@ def production_qwen3_vl(tmp_path_factory, request):
     for file in (root / "packed").glob("*.safetensors"):
         with safe_open(file, framework="pt") as f:
             keys.update(f.keys())
-    assert any(k.endswith(".self_attn.q_proj.qweight") for k in keys)
+    assert any(k.endswith(".self_attn.q.qweight") for k in keys)
     assert any("deepstack_merger_list" in k for k in keys) == (request.param in {"qwen3_vl", "qwen3_vl_moe"})
     if request.param.startswith("qwen3_5"):
         assert any(k.endswith(".linear_attn.in_proj_qkv.qweight") for k in keys)
     if request.param.endswith("_moe") or request.param in _QWEN4_ROUTED:
         assert any(".mlp.experts." in k and k.endswith(".qweight") for k in keys)
-        assert "model.language_model.layers.0.mlp.gate.weight" in keys
+        router = "router" if request.param in _QWEN4_ROUTED else "gate"
+        assert f"model.language_model.layers.0.mlp.{router}.weight" in keys
     if request.param == "qwen3_5_moe":
         assert any(k.endswith(".mlp.shared_expert.gate_proj.qweight") for k in keys)
     if request.param == "qwen3_vl_moe":

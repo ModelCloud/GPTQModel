@@ -366,6 +366,8 @@ class StandaloneQwen2VL(_ImageTokenDecoder):
         aliases = (
             ("visual.", "model.visual."),
             ("model.layers.", "model.language_model.layers."),
+            # Released checkpoints keep the text embedding on the outer model.
+            ("model.embed_tokens.", "model.language_model.token_embedding."),
             ("model.token_embedding.", "model.language_model.token_embedding."),
             ("model.norm.", "model.language_model.norm."),
         )

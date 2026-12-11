@@ -83,6 +83,8 @@ _FFN_CONTAINERS = {
     "ff",
     "ffn",
     "ffns",
+    # Vision encoders stack their patch merger as a gated MLP.
+    "merger",
     "mlp",
     "shared_experts",
 }
