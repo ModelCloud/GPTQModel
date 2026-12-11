@@ -589,6 +589,8 @@ torch::Tensor nfx_linear57(torch::Tensor x, torch::Tensor packed, torch::Tensor 
 #include "nfx_hip_plane_gemv.h"
 #include "nfx_tiled_gemv.h"
 
+#include "nfx_triangular.h"
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("tiled28_gemv", &nfx_tiled28_gemv, "Single-row tiled NF28 projection");
   m.def("flat28_gemv", &nfx_flat28_gemv, "Single-row flat NF28 projection");
@@ -598,6 +600,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("linear57", &nfx_linear57, "NF57 fp64 linear", py::arg("x"), py::arg("packed"),
         py::arg("escapes"), py::arg("exp_base"), py::arg("bias"), py::arg("mtile") = 8,
         py::arg("mode") = 0);
+  m.def("triangular28", &nfx_triangular28, "Fused NF28 decode + triangular solve");
+  m.def("triangular57", &nfx_triangular57, "Fused NF57 decode + triangular solve");
+  m.def("triangular12", &nfx_triangular12, "Fused NF12 decode + triangular solve");
 }
 
 #endif  // defined(__HIP_PLATFORM_AMD__)

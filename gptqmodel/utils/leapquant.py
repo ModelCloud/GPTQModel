@@ -22,6 +22,8 @@ from transformers.cache_utils import DynamicCache, LinearAttentionLayer
 from transformers.generation import GenerationMixin
 from transformers.generation.configuration_utils import GenerationMode
 
+from .triangular import solve_triangular as _solve_triangular
+
 
 _EPS = 1e-12
 # Relative diagonal jitter used only to recover from a failed float32 ``eigh``
@@ -192,7 +194,7 @@ def _orthonormal_columns(matrix: torch.Tensor) -> torch.Tensor:
     scale = gram.diagonal(dim1=-2, dim2=-1).amax(dim=-1, keepdim=True).clamp_min(_EPS)
     eye = torch.eye(gram.shape[-1], dtype=gram.dtype, device=gram.device)
     factor = torch.linalg.cholesky(gram + eye * (scale * 1e-6)[..., None])
-    return torch.linalg.solve_triangular(factor, matrix.transpose(-1, -2), upper=False).transpose(-1, -2)
+    return _solve_triangular(factor, matrix.transpose(-1, -2), upper=False).transpose(-1, -2)
 
 
 def _thin_singular_pairs(matrix: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

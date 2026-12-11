@@ -13,6 +13,7 @@ import torch
 from ..utils.cptc import encoder_ops
 from ..utils.hadamard import hadamard_available, hadamard_transform
 from ..utils.torch import as_torch_device, tf32_high_precision_guard
+from ..utils.triangular import solve_triangular as _solve_triangular
 from .cptc import (
     CPTC_CODEBOOK_BF16,
     CPTC_CODEBOOK_E2M5,
@@ -80,7 +81,7 @@ def block_feedback(sketch, signs, tile, damping):
     groups = width // tile
     diagonal = chol.reshape(groups, tile, groups, tile).diagonal(dim1=0, dim2=2).movedim(-1, 0)
     columns = chol.reshape(width, groups, tile).permute(1, 2, 0)
-    feedback = torch.linalg.solve_triangular(diagonal.mT, columns, upper=True)
+    feedback = _solve_triangular(diagonal.mT, columns, upper=True)
     feedback = feedback.permute(2, 0, 1).contiguous().view(width, width)
     index = torch.arange(groups, device=feedback.device)
     feedback.view(groups, tile, groups, tile)[index, :, index, :] = 0

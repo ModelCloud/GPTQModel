@@ -499,6 +499,8 @@ torch::Tensor nfx_linear57(torch::Tensor x, torch::Tensor packed, torch::Tensor 
 #include "nfx_tiled_gemv.h"
 #endif
 
+#include "nfx_triangular.h"
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
 #if !defined(__HIP_PLATFORM_AMD__)
   m.def("tiled28_gemv", &nfx_tiled28_gemv, "Single-row tiled NF28 projection");
@@ -514,4 +516,13 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("linear57", &nfx_linear57, "NF57 fp64 linear", py::arg("x"), py::arg("packed"),
         py::arg("escapes"), py::arg("exp_base"), py::arg("bias"), py::arg("mtile"),
         py::arg("threads") = py::none());
+  m.def("triangular28", &nfx_triangular28, "Fused NF28 decode + triangular solve",
+        py::arg("packed"), py::arg("escapes"), py::arg("exp_base"), py::arg("rhs"),
+        py::arg("upper") = false, py::arg("unit_diagonal") = false);
+  m.def("triangular57", &nfx_triangular57, "Fused NF57 decode + triangular solve",
+        py::arg("packed"), py::arg("escapes"), py::arg("exp_base"), py::arg("rhs"),
+        py::arg("upper") = false, py::arg("unit_diagonal") = false);
+  m.def("triangular12", &nfx_triangular12, "Fused NF12 decode + triangular solve",
+        py::arg("packed"), py::arg("escapes"), py::arg("exp_base"), py::arg("rhs"),
+        py::arg("upper") = false, py::arg("unit_diagonal") = false);
 }
