@@ -1852,22 +1852,22 @@
         ["mlp.down"]
       ]
     },
-    "Ernie4_5_MoeQModel/gptq": {
+        "Ernie4_5_MoeQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.gate_proj"],
-        ["mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["mlp.gate"],
+        ["mlp.up"],
+        ["mlp.down"],
         ["mlp.router:!", "mlp.router.moe_statics:!"],
-        ["mlp.shared_experts.gate_proj"],
-        ["mlp.shared_experts.up_proj"],
-        ["mlp.shared_experts.down_proj"],
-        ["mlp.experts.{expert_index}.gate_proj", "mlp.experts.{expert_index}.up_proj"],
-        ["mlp.experts.{expert_index}.down_proj"]
+        ["mlp.shared_experts.gate"],
+        ["mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"]
       ]
     },
     "Ernie4_5_VLMoeQModel/gptq": {
@@ -3059,13 +3059,12 @@
         ["mlp.down"]
       ]
     },
-    "MiniMaxQModel/gptq": {
+        "MiniMaxQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.qkv", "self_attn.output_gate", "self_attn.norm:!"],
         ["self_attn.out"],
-        ["self_attn.out_proj"],
         ["post_attention_layernorm:!"],
         ["shared_mlp.gate", "shared_mlp.up"],
         ["shared_mlp.down"],
