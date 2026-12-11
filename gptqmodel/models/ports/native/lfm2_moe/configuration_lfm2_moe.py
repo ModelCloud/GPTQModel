@@ -59,9 +59,9 @@ class Lfm2MoeConfig(LiquidDecoderConfig, ModelingConfig):
         "layers.*.self_attn.out": "rowwise",
     }
     base_model_ep_plan = {
-        "layers.*.feed_forward.experts.gate_up_proj": "grouped_gemm",
-        "layers.*.feed_forward.experts.down": "grouped_gemm",
-        "layers.*.feed_forward.experts": "ep_dispatch_experts",
+        "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
+        "layers.*.mlp.experts.down": "grouped_gemm",
+        "layers.*.mlp.experts": "ep_dispatch_experts",
     }
     default_theta = 1000000.0
 

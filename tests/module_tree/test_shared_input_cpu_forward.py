@@ -298,9 +298,9 @@ CASES = {
         [
             ("self_attn.q", "self_attn.k"),
             ("self_attn.q", "self_attn.v"),
-            ("feed_forward.gate", "feed_forward.up"),
-            ("feed_forward.experts.0.gate", "feed_forward.experts.0.up"),
-            ("feed_forward.experts.1.gate", "feed_forward.experts.1.up"),
+            ("mlp.gate", "mlp.up"),
+            ("mlp.experts.0.gate", "mlp.experts.0.up"),
+            ("mlp.experts.1.gate", "mlp.experts.1.up"),
         ],
     ),
     "lfm2": (
@@ -308,7 +308,7 @@ CASES = {
         [
             ("self_attn.q_proj", "self_attn.k_proj"),
             ("self_attn.q_proj", "self_attn.v_proj"),
-            ("feed_forward.w1", "feed_forward.w3"),
+            ("mlp.w1", "mlp.w3"),
         ],
     ),
 }

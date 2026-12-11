@@ -4183,11 +4183,11 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["ffn_norm:!"],
-        ["feed_forward.router:!"],
-        ["feed_forward.w1", "feed_forward.w3"],
-        ["feed_forward.w2"],
-        ["feed_forward.experts.{expert_index}.gate", "feed_forward.experts.{expert_index}.up"],
-        ["feed_forward.experts.{expert_index}.down"]
+        ["mlp.router:!"],
+        ["mlp.w1", "mlp.w3"],
+        ["mlp.w2"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"]
       ]
     },
     "LFM2VLQModel/gptq": {

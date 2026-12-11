@@ -17,7 +17,7 @@ from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AWQConfig
 
 
-LINEARS = {"self_attn.fused_qkv", "self_attn.out", "feed_forward.gate", "feed_forward.up", "feed_forward.down"}
+LINEARS = {"self_attn.fused_qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
 NORMS = {"attention_norm", "ffn_norm"}
 
 
@@ -58,7 +58,7 @@ def test_checkpoint_weights_exactly_owned_by_live_plan(heads, bias, device):
     for method in ("gptq", "awq"):
         qcfg = QuantizeConfig() if method == "gptq" else AWQConfig()
         blocks = wrapper.simple_layer_modules(model.config, qcfg)
-        assert blocks == [["self_attn.fused_qkv"], ["self_attn.out"], ["feed_forward.gate", "feed_forward.up"], ["feed_forward.down"]]
+        assert blocks == [["self_attn.fused_qkv"], ["self_attn.out"], ["mlp.gate", "mlp.up"], ["mlp.down"]]
         assert {x for b in blocks for x in b} == LINEARS
     for invalid in ("self_attn.fused_qkv_copy", "self_attn.fused_qkv.undeclared", "not_self_attn.out"):
         assert plan.find(invalid) is None
@@ -123,6 +123,6 @@ def test_awq_scale_folds_preserve_real_layer_output(heads, bias):
         checked = assert_awq_folds_neutral(InternLM2QModel, model, layer, forward)
         assert {source: targets for source, targets, _ in checked} == {
             "attention_norm": ["self_attn.fused_qkv"],
-            "ffn_norm": ["feed_forward.gate", "feed_forward.up"],
-            "feed_forward.up": ["feed_forward.down"],
+            "ffn_norm": ["mlp.gate", "mlp.up"],
+            "mlp.up": ["mlp.down"],
         }

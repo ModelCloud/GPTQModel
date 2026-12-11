@@ -821,7 +821,7 @@
     "default": {
       "layers": {
         "model.layers": [
-        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v", "mamba.in_proj"], "boundary": "self_attn", "feature": "self_attn.q", "search": ["self_attn.q", "self_attn.k", "self_attn.v"], "span_roots": true, "status": "ok"}, {"source": "pre_ff_layernorm", "targets": ["feed_forward.gate", "feed_forward.up"], "boundary": "feed_forward", "feature": "feed_forward.gate", "status": "ok"}, {"source": "feed_forward.up", "targets": ["feed_forward.down"], "boundary": null, "feature": "feed_forward.down", "status": "ok"}]}
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v", "mamba.in_proj"], "boundary": "self_attn", "feature": "self_attn.q", "search": ["self_attn.q", "self_attn.k", "self_attn.v"], "span_roots": true, "status": "ok"}, {"source": "pre_ff_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]}
         ]
       }
     }
@@ -1479,7 +1479,7 @@
     "default": {
       "layers": {
         "model.layers": [
-        {"layers": "0-31", "groups": [{"source": "attention_norm", "targets": ["self_attn.fused_qkv"], "boundary": "self_attn", "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "ffn_norm", "targets": ["feed_forward.gate", "feed_forward.up"], "boundary": "feed_forward", "feature": "feed_forward.gate", "status": "ok"}, {"source": "feed_forward.up", "targets": ["feed_forward.down"], "boundary": null, "feature": "feed_forward.down", "status": "ok"}]}
+        {"layers": "0-31", "groups": [{"source": "attention_norm", "targets": ["self_attn.fused_qkv"], "boundary": "self_attn", "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]}
         ]
       }
     }
@@ -1542,9 +1542,9 @@
     "default": {
       "layers": {
         "model.layers": [
-        {"layers": "0,2,6,8,10,14,16,18,22,24,26,30", "groups": [{"source": "input_layernorm", "targets": ["mamba.in_proj"], "boundary": "mamba", "feature": "mamba.in_proj", "status": "ok"}, {"source": "pre_ff_layernorm", "targets": ["feed_forward.gate", "feed_forward.up"], "boundary": "feed_forward", "feature": "feed_forward.gate", "status": "ok"}, {"source": "feed_forward.up", "targets": ["feed_forward.down"], "boundary": null, "feature": "feed_forward.down", "status": "ok"}]},
-        {"layers": "1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31", "groups": [{"source": "input_layernorm", "targets": ["mamba.in_proj"], "boundary": "mamba", "feature": "mamba.in_proj", "status": "ok"}, {"source": "pre_ff_layernorm", "targets": [{"#": [0, 15], "each": ["feed_forward.experts.#.gate", "feed_forward.experts.#.up"]}], "consumers": ["feed_forward.router"], "boundary": "feed_forward", "feature": "feed_forward", "status": "ok"}, {"#": [0, 15], "each": [{"source": "feed_forward.experts.#.up", "targets": ["feed_forward.experts.#.down"], "boundary": null, "feature": "feed_forward.experts.#.down", "status": "ok"}]}]},
-        {"layers": "4,12,20,28", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "pre_ff_layernorm", "targets": ["feed_forward.gate", "feed_forward.up"], "boundary": "feed_forward", "feature": "feed_forward.gate", "status": "ok"}, {"source": "feed_forward.up", "targets": ["feed_forward.down"], "boundary": null, "feature": "feed_forward.down", "status": "ok"}]}
+        {"layers": "0,2,6,8,10,14,16,18,22,24,26,30", "groups": [{"source": "input_layernorm", "targets": ["mamba.in_proj"], "boundary": "mamba", "feature": "mamba.in_proj", "status": "ok"}, {"source": "pre_ff_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]},
+        {"layers": "1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31", "groups": [{"source": "input_layernorm", "targets": ["mamba.in_proj"], "boundary": "mamba", "feature": "mamba.in_proj", "status": "ok"}, {"source": "pre_ff_layernorm", "targets": [{"#": [0, 15], "each": ["mlp.experts.#.gate", "mlp.experts.#.up"]}], "consumers": ["mlp.router"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"#": [0, 15], "each": [{"source": "mlp.experts.#.up", "targets": ["mlp.experts.#.down"], "boundary": null, "feature": "mlp.experts.#.down", "status": "ok"}]}]},
+        {"layers": "4,12,20,28", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "pre_ff_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]}
         ]
       }
     }
@@ -1746,7 +1746,7 @@
     "default": {
       "layers": {
         "model.layers": [
-        {"layers": "0-31", "groups": [{"source": "operator_norm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "self_attn.v", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "drop:width"}, {"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}, {"source": "feed_forward.w3", "targets": ["feed_forward.w2"], "boundary": null, "feature": "feed_forward.w2", "status": "ok"}]}
+        {"layers": "0-31", "groups": [{"source": "operator_norm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "self_attn.v", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "drop:width"}, {"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}, {"source": "mlp.w3", "targets": ["mlp.w2"], "boundary": null, "feature": "mlp.w2", "status": "ok"}]}
         ]
       }
     }
@@ -1759,8 +1759,8 @@
       "spec": {"fixture": "fixtures/ports/native_parity/lfm2_moe.json", "key": ["config"]},
       "layers": {
         "model.layers": [
-        {"layers": "0", "groups": [{"source": "operator_norm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "self_attn.v", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "ok"}, {"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}, {"source": "feed_forward.w3", "targets": ["feed_forward.w2"], "boundary": null, "feature": "feed_forward.w2", "status": "ok"}]},
-        {"layers": "1", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": [{"#": [0, 7], "each": ["feed_forward.experts.#.gate", "feed_forward.experts.#.up"]}], "consumers": ["feed_forward.router"], "boundary": "feed_forward", "feature": "feed_forward", "status": "ok"}, {"#": [0, 7], "each": [{"source": "feed_forward.experts.#.up", "targets": ["feed_forward.experts.#.down"], "boundary": null, "feature": "feed_forward.experts.#.down", "status": "ok"}]}]}
+        {"layers": "0", "groups": [{"source": "operator_norm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "self_attn.v", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}, {"source": "mlp.w3", "targets": ["mlp.w2"], "boundary": null, "feature": "mlp.w2", "status": "ok"}]},
+        {"layers": "1", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": [{"#": [0, 7], "each": ["mlp.experts.#.gate", "mlp.experts.#.up"]}], "consumers": ["mlp.router"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"#": [0, 7], "each": [{"source": "mlp.experts.#.up", "targets": ["mlp.experts.#.down"], "boundary": null, "feature": "mlp.experts.#.down", "status": "ok"}]}]}
         ]
       }
     }
@@ -1769,7 +1769,7 @@
     "default": {
       "layers": {
         "model.language_model.layers": [
-        {"layers": "0-31", "groups": [{"source": "operator_norm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "self_attn.v", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "drop:width"}, {"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}, {"source": "feed_forward.w3", "targets": ["feed_forward.w2"], "boundary": null, "feature": "feed_forward.w2", "status": "ok"}]}
+        {"layers": "0-31", "groups": [{"source": "operator_norm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "self_attn.v", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "drop:width"}, {"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}, {"source": "mlp.w3", "targets": ["mlp.w2"], "boundary": null, "feature": "mlp.w2", "status": "ok"}]}
         ]
       }
     }
@@ -1778,8 +1778,8 @@
     "default": {
       "layers": {
         "model.layers": [
-        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}]},
-        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}]}
+        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}]},
+        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}]}
         ]
       }
     }
@@ -1788,8 +1788,8 @@
     "default": {
       "layers": {
         "model.language_model.layers": [
-        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}]},
-        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}]}
+        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}]},
+        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}]}
         ]
       }
     }
@@ -1798,8 +1798,8 @@
     "default": {
       "layers": {
         "model.language_model.layers": [
-        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}, {"source": "feed_forward.w3", "targets": ["feed_forward.w2"], "boundary": null, "feature": "feed_forward.w2", "status": "ok"}]},
-        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "operator_norm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "consumers": ["self_attn.g_proj"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}, {"source": "feed_forward.w3", "targets": ["feed_forward.w2"], "boundary": null, "feature": "feed_forward.w2", "status": "ok"}]}
+        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}, {"source": "mlp.w3", "targets": ["mlp.w2"], "boundary": null, "feature": "mlp.w2", "status": "ok"}]},
+        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "operator_norm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "consumers": ["self_attn.g_proj"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}, {"source": "mlp.w3", "targets": ["mlp.w2"], "boundary": null, "feature": "mlp.w2", "status": "ok"}]}
         ]
       }
     },
@@ -1807,8 +1807,8 @@
       "spec": {"fixture": "fixtures/ports/lfm3_vl/checkpoint_config.json"},
       "layers": {
         "model.language_model.layers": [
-        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}, {"source": "feed_forward.w3", "targets": ["feed_forward.w2"], "boundary": null, "feature": "feed_forward.w2", "status": "ok"}]},
-        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "operator_norm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "consumers": ["self_attn.g_proj"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "ffn_norm", "targets": ["feed_forward.w1", "feed_forward.w3"], "boundary": "feed_forward", "feature": "feed_forward.w1", "status": "ok"}, {"source": "feed_forward.w3", "targets": ["feed_forward.w2"], "boundary": null, "feature": "feed_forward.w2", "status": "ok"}]}
+        {"layers": "0-1,3,5,7,9,11,13,15,17,19,21,23", "groups": [{"source": "operator_norm", "targets": ["conv.in_proj"], "boundary": "conv", "feature": "conv.in_proj", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}, {"source": "mlp.w3", "targets": ["mlp.w2"], "boundary": null, "feature": "mlp.w2", "status": "ok"}]},
+        {"layers": "2,4,6,8,10,12,14,16,18,20,22", "groups": [{"source": "operator_norm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "consumers": ["self_attn.g_proj"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.w1", "mlp.w3"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}, {"source": "mlp.w3", "targets": ["mlp.w2"], "boundary": null, "feature": "mlp.w2", "status": "ok"}]}
         ]
       }
     }
@@ -2291,7 +2291,7 @@
     "default": {
       "layers": {
         "transformer.blocks": [
-        {"layers": "0-23", "groups": [{"source": "norm_1", "targets": ["self_attn.fused_qkv"], "boundary": "self_attn", "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "norm_2", "targets": ["ffn.up"], "boundary": "ffn", "feature": "ffn.up", "status": "ok"}]}
+        {"layers": "0-23", "groups": [{"source": "norm_1", "targets": ["self_attn.fused_qkv"], "boundary": "self_attn", "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "norm_2", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
         ]
       }
     }
