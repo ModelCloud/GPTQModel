@@ -67,7 +67,7 @@ class _TelechatLayer(nn.Module):
         width, eps = cfg["hidden_size"], cfg["layer_norm_epsilon"]
         self.input_layernorm = _RMSNorm(width, eps)
         self.post_attention_layernorm = _RMSNorm(width, eps)
-        self.self_attention = _TelechatAttention(cfg, index, head_dim, group)
+        self.self_attn = _TelechatAttention(cfg, index, head_dim, group)
         self.mlp = _FeedForward(
             width, cfg["ffn_hidden_size"], bias=False, down_bias=True, linear=partial(packed_linear, cfg, group_size=group)
         )
@@ -75,7 +75,7 @@ class _TelechatLayer(nn.Module):
 
     def forward(self, hidden, rotations, mask, cache):
         normalized = self.input_layernorm(hidden)
-        hidden = (normalized if self.post_norm_residual else hidden) + self.self_attention(normalized, rotations, mask, cache)
+        hidden = (normalized if self.post_norm_residual else hidden) + self.self_attn(normalized, rotations, mask, cache)
         normalized = self.post_attention_layernorm(hidden)
         return (normalized if self.post_norm_residual else hidden) + self.mlp(normalized)
 

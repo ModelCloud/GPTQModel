@@ -328,7 +328,7 @@ class LLaDA2MoeDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: LLaDA2MoeConfig, layer_idx: int):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.attention = LLaDA2MoeAttention(config=config, layer_idx=layer_idx)
+        self.self_attn = LLaDA2MoeAttention(config=config, layer_idx=layer_idx)
         self.mlp = (
             LLaDA2MoeSparseMoeBlock(config)
             if config.experts is not None and layer_idx >= config.first_k_dense_replace
@@ -349,7 +349,7 @@ class LLaDA2MoeDecoderLayer(GradientCheckpointingLayer):
     ) -> torch.Tensor:
         residual = hidden_states
         hidden_states = self.input_layernorm(hidden_states)
-        hidden_states, _ = self.attention(
+        hidden_states, _ = self.self_attn(
             hidden_states=hidden_states,
             attention_mask=attention_mask,
             past_key_values=past_key_values,

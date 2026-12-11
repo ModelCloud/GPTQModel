@@ -110,7 +110,7 @@ class _JetMoeAttention(nn.Module):
 
 
 class _JetMoeLayer(_Layer):
-    attention_name = "self_attention"
+    attention_name = "self_attn"
     attention_class = _JetMoeAttention
     mlp_class = _JetMoeMLP
 
@@ -128,7 +128,7 @@ class StandaloneJetMoe(_StandaloneDecoder):
         refs = index.refs.copy()
         for i, layer in enumerate(self.model.layers):
             root = f"model.layers.{i}."
-            for name, pair in (("self_attention.experts", layer.self_attention.experts), ("mlp", layer.mlp)):
+            for name, pair in (("self_attn.experts", layer.self_attn.experts), ("mlp", layer.mlp)):
                 for bank_name in ("input_linear", "output_linear"):
                     bank = getattr(pair, bank_name)
                     prefix = root + name + "." + bank_name

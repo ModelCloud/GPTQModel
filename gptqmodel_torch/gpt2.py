@@ -60,12 +60,12 @@ class _Block(nn.Module):
         width = config["hidden_size"]
         eps = config.get("layer_norm_epsilon", 1e-5)
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
-        self.attn = _Attention(config, index, group)
+        self.self_attn = _Attention(config, index, group)
         self.post_attention_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = _MLP(config, group, activation)
 
     def forward(self, x, rotations, mask, cache):
-        x = x + self.attn(self.input_layernorm(x), mask, cache)
+        x = x + self.self_attn(self.input_layernorm(x), mask, cache)
         return x + self.mlp(self.post_attention_layernorm(x))
 
 

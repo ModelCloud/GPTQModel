@@ -28,7 +28,7 @@ class DbrxConvertedQModel(BaseQModel):
         {
             "norm_attn_norm": {
                 "norm_1": ("norm_1:!",),
-                "attn": ("q:0", "k:0", "v:0", "out:1"),
+                "self_attn": ("q:0", "k:0", "v:0", "out:1"),
                 "norm_2": ("norm_2:!",),
             },
             "ffn:moe": {
@@ -49,7 +49,7 @@ class DbrxConvertedQModel(BaseQModel):
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        attention = getattr(getattr(module, "norm_attn_norm", None), "attn", None)
+        attention = getattr(getattr(module, "norm_attn_norm", None), "self_attn", None)
         if getattr(attention, "clip_qkv", None) is None:
             return nodes
         # `clip_qkv` clamps the q/k/v outputs, so dividing `v`'s rows by a

@@ -143,13 +143,13 @@ class _SerialBlock(nn.Module):
         attention = self.attention_class
         if attention is None:
             attention = _NeoAttention if config["model_type"] == "gpt_neo" else _BigCodeAttention
-        self.attn = attention(config, index, group)
+        self.self_attn = attention(config, index, group)
         self.input_layernorm = nn.LayerNorm(width, eps)
         self.post_attention_layernorm = nn.LayerNorm(width, eps)
         self.mlp = _MLP(config, group, _activation(config))
 
     def forward(self, x, rotations, mask, cache, **attention_inputs):
-        x = x + self.attn(self.input_layernorm(x), mask, cache, **attention_inputs)
+        x = x + self.self_attn(self.input_layernorm(x), mask, cache, **attention_inputs)
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
@@ -158,13 +158,13 @@ class _ParallelBlock(nn.Module):
 
     def __init__(self, config, index, group):
         super().__init__()
-        self.attn = self.attention_class(config, index, group)
+        self.self_attn = self.attention_class(config, index, group)
         self.input_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
         self.mlp = _ParallelMLP(config, group)
 
     def forward(self, x, rotations, mask, cache):
         normalized = self.input_layernorm(x)
-        return self.attn(normalized, rotations, mask, cache) + self.mlp(normalized) + x
+        return self.self_attn(normalized, rotations, mask, cache) + self.mlp(normalized) + x
 
 
 class _MossBlock(_ParallelBlock):
@@ -188,13 +188,13 @@ class _PanguBlock(_SerialBlock):
 class _PostNormBlock(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
-        self.attn = _Attention(config, index, group)
+        self.self_attn = _Attention(config, index, group)
         self.mlp = _MLP(config, group, _activation(config))
         self.input_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
         self.post_attention_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
 
     def forward(self, x, rotations, mask, cache):
-        x = self.input_layernorm(x + self.attn(x, mask, cache))
+        x = self.input_layernorm(x + self.self_attn(x, mask, cache))
         return self.post_attention_layernorm(x + self.mlp(x))
 
 

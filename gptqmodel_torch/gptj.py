@@ -66,12 +66,12 @@ class _Block(nn.Module):
     def __init__(self, config, index, group, eps):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config["n_embd"], eps=eps)
-        self.attn = _Attention(config, index, group)
+        self.self_attn = _Attention(config, index, group)
         self.mlp = _MLP(config, group)
 
     def forward(self, hidden, rotations, mask, cache):
         x = self.input_layernorm(hidden)
-        return self.attn(x, rotations, mask, cache) + self.mlp(x) + hidden
+        return self.self_attn(x, rotations, mask, cache) + self.mlp(x) + hidden
 
 
 class _Backbone(nn.Module):

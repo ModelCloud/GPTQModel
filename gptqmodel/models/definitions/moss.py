@@ -21,8 +21,8 @@ class MossQModel(BaseQModel):
     def checkpoint_key_for_save(cls, name: str) -> str:
         """Emit the published ``qkv_proj``/``out_proj``/``fc_in``/``fc_out`` leaves."""
         return (
-            name.replace(".attn.qkv.", ".attn.qkv_proj.")
-            .replace(".attn.out.", ".attn.out_proj.")
+            name.replace(".self_attn.qkv.", ".self_attn.qkv_proj.")
+            .replace(".self_attn.out.", ".self_attn.out_proj.")
             .replace(".mlp.up.", ".mlp.fc_in.")
             .replace(".mlp.down.", ".mlp.fc_out.")
         )
@@ -35,7 +35,7 @@ class MossQModel(BaseQModel):
             # One LayerNorm feeds attention and the MLP in parallel. The shared
             # `:in=` tag folds it once into both readers.
             "input_layernorm": ("input_layernorm:!",),
-            "attn:!": ("fused_qkv:0:in=x", "out:1:nosrc"),
+            "self_attn:!": ("fused_qkv:0:in=x", "out:1:nosrc"),
             # GELU between up and down is not positively homogeneous.
             "mlp": ("up:0:in=x:nosrc", "down:1"),
         }

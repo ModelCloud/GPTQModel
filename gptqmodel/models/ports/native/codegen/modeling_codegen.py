@@ -98,7 +98,7 @@ class CodeGenBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
-        self.attn = CodeGenAttention(config, layer_idx)
+        self.self_attn = CodeGenAttention(config, layer_idx)
         self.mlp = CodeGenMLP(config.n_inner or 4 * config.n_embd, config)
 
     forward = GPTJBlock.forward

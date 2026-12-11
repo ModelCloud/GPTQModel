@@ -155,14 +155,14 @@ class _InternAttention(_Attention):
 class _InternLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.attention = _InternAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _InternAttention(config, index, heads, kv_heads, head_dim, group)
         self.feed_forward = _MLP(config, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.attention_norm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)
 
     def forward(self, x, rotations, mask, cache):
-        x = x + self.attention(self.attention_norm(x), rotations, mask, cache)
+        x = x + self.self_attn(self.attention_norm(x), rotations, mask, cache)
         return x + self.feed_forward(self.ffn_norm(x))
 
 

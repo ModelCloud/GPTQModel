@@ -68,7 +68,7 @@ class _ChatGLMLayer(nn.Module):
         width, eps = config["hidden_size"], config["layernorm_epsilon"]
         self.input_layernorm = norm(width, eps=eps)
         self.post_attention_layernorm = norm(width, eps=eps)
-        self.self_attention = _ChatGLMAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _ChatGLMAttention(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _ChatGLMMLP(config, group)
         self.post_norm_residual = config.get("apply_residual_connection_post_layernorm", False)
         self.wide_residual = config.get("fp32_residual_connection", False)
@@ -79,7 +79,7 @@ class _ChatGLMLayer(nn.Module):
 
     def forward(self, hidden, rotary, mask, cache):
         normalized = self.input_layernorm(hidden.to(self.input_layernorm.weight.dtype))
-        hidden = self.residual(hidden, normalized) + self.self_attention(normalized, rotary, mask, cache)
+        hidden = self.residual(hidden, normalized) + self.self_attn(normalized, rotary, mask, cache)
         normalized = self.post_attention_layernorm(hidden.to(self.post_attention_layernorm.weight.dtype))
         return self.residual(hidden, normalized) + self.mlp(normalized)
 

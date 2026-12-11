@@ -34,6 +34,11 @@ operation names.
   as `self.q`, `self.k`, and `self.v`. Register a fused projection as
   `self.fused_qkv`. Do not use `q_proj`, `proj_q`, `query_key_value`, or another
   synonym as the runtime module name.
+- Container and group names are canonical too. A block registers its
+  self-attention module as `self_attn` and its feed-forward block as `mlp`.
+  Do not keep `self_attention`, `attention`, `attn`, `ffn`, or `feed_forward`
+  as a second runtime spelling for the same role. Translate the external
+  container spelling at the checkpoint boundary.
 - A parameter path is the registered module path plus its parameter leaf.
   Runtime `q` therefore owns `q.weight`, not a second logical name such as
   `q_proj.weight`.
@@ -144,6 +149,27 @@ forward path use the canonical leaf.
 | Vision patch encoder | `patch_embedding` | Use `patch_grid` for grid geometry. |
 | State-space block | `mixer`, `conv`, `dt_proj`, `state` | Qualify the state when more than one recurrence exists. |
 | Quantized linear parameters | `weight`, `bias`, `qweight`, `qzeros`, `scales`, `g_idx` | Parameter leaves describe storage, not a second module identity. |
+
+### Module containers
+
+A container groups child modules. Its registered name is canonical, so the
+same role uses the same container name in every family. An external container
+spelling is translated at the checkpoint boundary; modeling code never keeps a
+second container for the same role.
+
+| Role | Canonical container | Common external containers |
+| --- | --- | --- |
+| Decoder self-attention | `self_attn` | `self_attention`, `attention`, `attn`, and nested `attn.attention` / `attention.self_attention` |
+| Feed-forward block | `mlp` | `ffn`, `feed_forward`, `feedforward` |
+| Routed expert population | `experts` | A family-qualified population keeps its qualifier, such as `text_experts` |
+| Shared expert population | `shared_experts` | |
+| Router | `router` | A published `gate` router normalizes to `router` |
+
+The block-level container of each role is canonical. A nested
+family-specific wrapper keeps its own name, so `attn.attention` becomes
+`self_attn.attention`. An encoder attention block that owns a distinct
+`self`/`output` decomposition (BERT/Roberta) is a different concept and keeps
+`attention` as its container.
 
 ### Tensor ingress mappings
 

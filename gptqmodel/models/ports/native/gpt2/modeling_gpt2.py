@@ -116,7 +116,7 @@ class GPT2Block(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
-        self.attn = GPT2Attention(config, layer_idx=layer_idx)
+        self.self_attn = GPT2Attention(config, layer_idx=layer_idx)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         if config.add_cross_attention:
             self.crossattention = GPT2Attention(config, is_cross_attention=True, layer_idx=layer_idx)
@@ -125,7 +125,7 @@ class GPT2Block(GradientCheckpointingLayer):
 
     def forward(self, hidden_states, cache=None, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,
                 use_cache=False, **kwargs):
-        attended, _ = self.attn(self.input_layernorm(hidden_states), cache, attention_mask, **kwargs)
+        attended, _ = self.self_attn(self.input_layernorm(hidden_states), cache, attention_mask, **kwargs)
         hidden_states = hidden_states + attended
         if encoder_hidden_states is not None:
             cross, _ = self.crossattention(self.ln_cross_attn(hidden_states), cache, attention_mask,
@@ -146,7 +146,7 @@ class GPT2PreTrainedModel(NativePreTrainedModel):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": GPT2Block,
-        "attentions": OutputRecorder(GPT2Attention, index=1, layer_name=".attn"),
+        "attentions": OutputRecorder(GPT2Attention, index=1, layer_name=".self_attn"),
         "cross_attentions": OutputRecorder(GPT2Attention, index=1, layer_name=".crossattention"),
     }
 

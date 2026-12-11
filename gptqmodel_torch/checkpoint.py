@@ -303,20 +303,40 @@ def _model_index(index, model, *, fp8_block=None):
 
         index = rename_checkpoint_keys(index, lambda name: rename_attention_projection(name, aliases), "attention projection")
     from .attention_keys import canonicalize_attention_key
-    from .checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_moe_router
+    from .checkpoint_keys import (
+        canonicalize_checkpoint_leaf,
+        canonicalize_container_key,
+        canonicalize_moe_router,
+    )
 
     def canonical(name):
-        renamed = canonicalize_moe_router(canonicalize_checkpoint_leaf(canonicalize_attention_key(name)))
+        # The container rename is optional: a family that still registers the
+        # external container keeps its own name, and only the leaf tables run.
+        def has_module(path):
+            try:
+                model.get_submodule(path)
+            except AttributeError:
+                return False
+            return True
+
+        renamed = canonicalize_container_key(name, exists=has_module)
+        leaf = canonicalize_checkpoint_leaf(canonicalize_attention_key(renamed))
+        renamed = canonicalize_moe_router(leaf)
         if renamed == name:
             return name
         # The dense source names a parameter leaf (`weight`), while a quantized
         # shell owns packed leaves (`qweight`). Accept the canonical spelling
         # when its owning module exists in the runtime tree.
         module_path, _, _ = renamed.rpartition(".")
-        try:
-            model.get_submodule(module_path)
-        except AttributeError:
-            return name
+        if not has_module(module_path):
+            # A dense ``mlp.gate`` is a router only on routed layers. Fall back
+            # to the leaf-only rename when this layer has no router.
+            if renamed == leaf:
+                return name
+            renamed = leaf
+            module_path, _, _ = renamed.rpartition(".")
+            if not has_module(module_path):
+                return name
         return renamed
 
     index = rename_checkpoint_keys(index, canonical, "canonical vocabulary")

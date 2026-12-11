@@ -736,8 +736,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attn.fused_qkv"],
-        ["attn.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -747,8 +747,8 @@
       "layers": ["gpt_neox_japanese.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attention.fused_qkv", "attention.out_bias:!"],
-        ["attention.out"],
+        ["self_attn.fused_qkv", "self_attn.out_bias:!"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -899,11 +899,11 @@
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attention.kv_proj"],
-        ["self_attention.experts:!"],
-        ["self_attention.experts.router.layer:!"],
-        ["self_attention.experts.input_linear.{expert_index}.linear"],
-        ["self_attention.experts.output_linear.{expert_index}.linear"],
+        ["self_attn.kv_proj"],
+        ["self_attn.experts:!"],
+        ["self_attn.experts.router.layer:!"],
+        ["self_attn.experts.input_linear.{expert_index}.linear"],
+        ["self_attn.experts.output_linear.{expert_index}.linear"],
         ["post_attention_layernorm:!"],
         ["mlp:!"],
         ["mlp.router.layer:!"],
@@ -1035,8 +1035,8 @@
       "layers": ["model.layers"],
       "blocks": [
         ["attn_norm:!"],
-        ["attn.q", "attn.k", "attn.v"],
-        ["attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["mlp_norm:!"],
         ["mlp.fused_gate_up"],
         ["mlp.down"]
@@ -1129,8 +1129,8 @@
     "OpenAIGPTQModel/gptq": {
       "layers": ["transformer.h"],
       "blocks": [
-        ["attn.fused_qkv"],
-        ["attn.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["input_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"],
@@ -1212,12 +1212,12 @@
     "ReformerQModel/gptq": {
       "layers": ["reformer.encoder.layers"],
       "blocks": [
-        ["attention.layer_norm:!"],
-        ["attention.self_attention.q", "attention.self_attention.k", "attention.self_attention.fused_qk", "attention.self_attention.v"],
-        ["attention.output.out"],
-        ["feed_forward.layer_norm:!"],
-        ["feed_forward.dense.up"],
-        ["feed_forward.output.down"]
+        ["self_attn.layer_norm:!"],
+        ["self_attn.self_attention.q", "self_attn.self_attention.k", "self_attn.self_attention.fused_qk", "self_attn.self_attention.v"],
+        ["self_attn.output.out"],
+        ["mlp.layer_norm:!"],
+        ["mlp.dense.up"],
+        ["mlp.output.down"]
       ]
     },
     "RemBertDecoderQModel/gptq": {
@@ -1557,8 +1557,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attention.fused_qkv"],
-        ["self_attention.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -1579,8 +1579,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attn.attention.q", "attn.attention.k", "attn.attention.v"],
-        ["attn.attention.out"],
+        ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
+        ["self_attn.attention.out"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -1702,8 +1702,8 @@
       "layers": ["gpt_neox.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attention.fused_qkv"],
-        ["attention.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -1713,8 +1713,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attn.q", "attn.k", "attn.v"],
-        ["attn.out"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["mlp.fc_in"],
         ["mlp.fc_out"]
       ]
@@ -2058,9 +2058,9 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attn:!"],
-        ["attn.fused_qkv"],
-        ["attn.out"],
+        ["self_attn:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -2069,8 +2069,8 @@
       "layers": ["transformer.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attention.fused_qkv"],
-        ["self_attention.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -2231,8 +2231,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attn.fused_qkv"],
-        ["attn.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -2242,8 +2242,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attn.fused_qkv"],
-        ["attn.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -2334,8 +2334,8 @@
       "layers": ["model.layers"],
       "blocks": [
         ["attention_norm:!"],
-        ["attention.fused_qkv"],
-        ["attention.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["ffn_norm:!"],
         ["feed_forward.gate", "feed_forward.up"],
         ["feed_forward.down"]
@@ -2497,8 +2497,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attn.fused_qkv"],
-        ["attn.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
@@ -2817,8 +2817,8 @@
       "layers": ["transformer.blocks"],
       "blocks": [
         ["norm_1:!"],
-        ["attn.fused_qkv"],
-        ["attn.out"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
         ["norm_2:!"],
         ["ffn.up"],
         ["ffn.down"]
@@ -3249,15 +3249,14 @@
     "DbrxQModel/gptq": {
       "layers": [],
       "blocks": [
-
       ]
     },
     "DbrxConvertedQModel/gptq": {
       "layers": ["transformer.blocks"],
       "blocks": [
         ["norm_attn_norm.norm_1:!"],
-        ["norm_attn_norm.attn.q", "norm_attn_norm.attn.k", "norm_attn_norm.attn.v"],
-        ["norm_attn_norm.attn.out"],
+        ["norm_attn_norm.self_attn.q", "norm_attn_norm.self_attn.k", "norm_attn_norm.self_attn.v"],
+        ["norm_attn_norm.self_attn.out"],
         ["norm_attn_norm.norm_2:!"],
         ["ffn.router.layer:!"],
         ["ffn.experts.mlp.{expert_index}.w1", "ffn.experts.mlp.{expert_index}.v1"],
@@ -3741,8 +3740,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attention.q", "self_attention.fused_kv"],
-        ["self_attention.out"],
+        ["self_attn.q", "self_attn.fused_kv"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
@@ -3893,8 +3892,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attn:!", "attn.q", "attn.k", "attn.v"],
-        ["attn.c_proj"],
+        ["self_attn.attn:!", "self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.c_proj"],
         ["post_attention_layernorm:!"],
         ["mlp.c_fc"],
         ["mlp.c_proj"]
@@ -4256,8 +4255,8 @@
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attention.fused_qkv", "attention.query_layernorm:!", "attention.key_layernorm:!"],
-        ["attention.out"],
+        ["self_attn.fused_qkv", "self_attn.query_layernorm:!", "self_attn.key_layernorm:!"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!", "mlp.router.expert_bias:!"],

@@ -102,14 +102,14 @@ class DbrxNormAttentionNorm(nn.Module):
         super().__init__()
         self.resid_pdrop = config.resid_pdrop
         self.norm_1 = nn.LayerNorm(config.d_model, bias=False)
-        self.attn = DbrxAttention(config, layer_idx)
+        self.self_attn = DbrxAttention(config, layer_idx)
         self.norm_2 = nn.LayerNorm(config.d_model, bias=False)
         # The converted checkpoint implementation freezes both block norms.
         self.norm_1.requires_grad_(False)
         self.norm_2.requires_grad_(False)
 
     def forward(self, hidden_states, **kwargs):
-        attention, _ = self.attn(self.norm_1(hidden_states).to(hidden_states.dtype), **kwargs)
+        attention, _ = self.self_attn(self.norm_1(hidden_states).to(hidden_states.dtype), **kwargs)
         residual = hidden_states + F.dropout(attention, p=self.resid_pdrop, training=self.training)
         return residual, self.norm_2(residual).to(residual.dtype)
 

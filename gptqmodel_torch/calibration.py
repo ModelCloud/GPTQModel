@@ -453,8 +453,8 @@ class _KolibriPlan(_RoutedGatedPlan):
 
 class _JetMoePlan(CalibrationPlan):
     def replay_phases(self, layer):
-        phases = [_CalibrationPhase((("self_attention.kv_proj",),))]
-        for path in ("self_attention.experts", "mlp"):
+        phases = [_CalibrationPhase((("self_attn.kv_proj",),))]
+        for path in ("self_attn.experts", "mlp"):
             pair = layer.get_submodule(path)
             for name in ("input_linear", "output_linear"):
                 groups = tuple((f"{path}.{name}.{i}.linear",) for i in range(len(getattr(pair, name))))
@@ -654,13 +654,13 @@ class _LfmPlan(_HybridPlan):
 
 class _ReformerPlan(CalibrationPlan):
     def layer_groups(self, layer):
-        attention = layer.attention.self_attention
+        attention = layer.self_attn.self_attention
         projections = ("qk", "v") if attention.kind == "lsh" else ("q", "k", "v")
         return (
-            tuple("attention.self_attention." + path for path in projections),
-            ("attention.output.out",),
-            ("feed_forward.dense.up",),
-            ("feed_forward.output.down",),
+            tuple("self_attn.self_attention." + path for path in projections),
+            ("self_attn.output.out",),
+            ("mlp.dense.up",),
+            ("mlp.output.down",),
         )
 
     def replay(self, model, layer, hidden, positions, mask):
@@ -728,18 +728,23 @@ _GRANITE_ROUTED = _RoutedGatedPlan(
 _TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up",), _GROUPS[3]))
 _FUSED_ATTENTION = (("self_attention.fused_qkv",), ("self_attention.out",))
 _FUSED_MLP = (("mlp.up",), ("mlp.down",))
-_NEOX = CalibrationPlan((("attention.fused_qkv",), ("attention.dense",), *_FUSED_MLP), "gpt_neox.layers")
+_NEOX = CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP), "gpt_neox.layers")
 _NESTED_ATTENTION = (
     ("attn.attention.q", "attn.attention.k", "attn.attention.v"),
     ("attn.attention.out",),
 )
+_NESTED_SELF_ATTENTION = (
+    ("self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"),
+    ("self_attn.attention.out",),
+)
 _GPTJ_MLP = (("mlp.fc_in",), ("mlp.fc_out",))
 _GPT2_MLP = (("mlp.up",), ("mlp.down",))
 _GPT2 = CalibrationPlan(
-    (("attn.fused_qkv",), ("attn.out",), *_GPT2_MLP),
+    (("self_attn.fused_qkv",), ("self_attn.out",), *_GPT2_MLP),
     "transformer.h", ("transformer.wpe",),
 )
 _FALCON = CalibrationPlan((*_FUSED_ATTENTION, *_FUSED_MLP), "transformer.h")
+_BLOOM = CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP), "transformer.h")
 _CALIBRATION_PLANS = dict.fromkeys((
     "diffllama", "doge", "dream", "emu3", "emu3_text_model", "glm", "glm4",
     "cohere", "cohere2", "cohere_compass_text", "cwm", "gemma", "gemma2", "gemma3_text", "granite", "granite_swa", "helium",
@@ -769,8 +774,8 @@ _CALIBRATION_PLANS["apertus1p5"] = replace(
 _CALIBRATION_PLANS.update(dict.fromkeys(("mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
 _CALIBRATION_PLANS.update(dict.fromkeys(("dbrx", "dbrx_converted"), _RoutedGatedPlan(
     (
-        ("norm_attn_norm.attn.q", "norm_attn_norm.attn.k", "norm_attn_norm.attn.v"),
-        ("norm_attn_norm.attn.out",),
+        ("norm_attn_norm.self_attn.q", "norm_attn_norm.self_attn.k", "norm_attn_norm.self_attn.v"),
+        ("norm_attn_norm.self_attn.out",),
     ),
     layers="transformer.blocks", routed_path="ffn", expert_path="experts.mlp", expert_groups=(("w1", "v1"), ("w2",)),
 )))
@@ -794,7 +799,7 @@ _CALIBRATION_PLANS["nemotron_labs_diffusion_vlm"] = _NemotronDiffusionPlan(
     extra_embeddings=("model.vision_tower", "model.multi_modal_projector"), prepared_media=True,
 )
 _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
-    (("attention.fused_qkv",), ("attention.out",), *_GROUPS[2:]), shared_path="mlp.shared_experts",
+    (("self_attn.fused_qkv",), ("self_attn.out",), *_GROUPS[2:]), shared_path="mlp.shared_experts",
 )
 _CALIBRATION_PLANS["moshi"] = CalibrationPlan(
     (
@@ -891,10 +896,10 @@ _CALIBRATION_PLANS.update({
     "k2_horizon": _K2HorizonPlan(shared_path="mlp.shared_experts"),
     "baichuan": CalibrationPlan((("self_attn.fused_qkv",), *_GROUPS[1:])),
     "bloom": CalibrationPlan(
-        _FALCON.groups, _FALCON.layers, ("transformer.token_embedding_layernorm",),
+        _BLOOM.groups, _BLOOM.layers, ("transformer.token_embedding_layernorm",),
     ),
     "codegen": CalibrationPlan(
-        (("attn.fused_qkv",), ("attn.out",), *_GPTJ_MLP),
+        (("self_attn.fused_qkv",), ("self_attn.out",), *_GPTJ_MLP),
         "transformer.h",
     ),
     "ctrl": CalibrationPlan((
@@ -905,28 +910,28 @@ _CALIBRATION_PLANS.update({
         (*_NESTED_ATTENTION, ("mlp.c_fc_0", "mlp.c_fc_1"), ("mlp.c_proj",)),
         "transformer.h",
     ),
-    "gpt_neo": CalibrationPlan((*_NESTED_ATTENTION, *_GPT2_MLP), _GPT2.layers, _GPT2.extra_embeddings),
+    "gpt_neo": CalibrationPlan((*_NESTED_SELF_ATTENTION, *_GPT2_MLP), _GPT2.layers, _GPT2.extra_embeddings),
     "gpt_pangu": _PanguPlan(
-        (("attn.q", "attn.k", "attn.v"), ("attn.c_proj",), ("mlp.c_fc",), ("mlp.c_proj",)),
+        (("self_attn.q", "self_attn.k", "self_attn.v"), ("self_attn.c_proj",), ("mlp.c_fc",), ("mlp.c_proj",)),
         _GPT2.layers, _GPT2.extra_embeddings,
     ),
     "gpt_neox": _NEOX,
     "gpt_neox_japanese": CalibrationPlan(_NEOX.groups, "gpt_neox_japanese.layers"),
     "gptj": CalibrationPlan(
-        (("attn.q", "attn.k", "attn.v"), ("attn.out",), *_GPTJ_MLP),
+        (("self_attn.q", "self_attn.k", "self_attn.v"), ("self_attn.out",), *_GPTJ_MLP),
         "transformer.h",
     ),
     "minicpm5_moe": _RoutedGatedPlan(
         (("self_attn.q_gate_proj", "self_attn.k", "self_attn.v"), *_GROUPS[1:]),
         shared_path="mlp.shared_experts",
     ),
-    "mpt": CalibrationPlan((("attn.fused_qkv",), ("attn.out",), ("ffn.up",), ("ffn.down",)), "transformer.blocks"),
+    "mpt": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), ("ffn.up",), ("ffn.down",)), "transformer.blocks"),
     "mellum": _MellumPlan(),
     "lara_mini": _GatedDeltaPlan(shared_path="mlp.shared_expert"),
     "olmo_hybrid": _OlmoHybridPlan(),
     "nanochat": CalibrationPlan((*_GROUPS[:2], ("mlp.fc1",), ("mlp.fc2",))),
     "modernbert-decoder": CalibrationPlan(
-        (("attn.q", "attn.k", "attn.v"), ("attn.out",), ("mlp.fused_gate_up",), ("mlp.down",)),
+        (("self_attn.q", "self_attn.k", "self_attn.v"), ("self_attn.out",), ("mlp.fused_gate_up",), ("mlp.down",)),
         extra_embeddings=("model.embeddings.norm",),
     ),
     "openai-gpt": CalibrationPlan(_GPT2.groups, _GPT2.layers, ("transformer.positions_embed",)),
@@ -936,14 +941,14 @@ _CALIBRATION_PLANS.update({
     ),
     "persimmon": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP)),
     "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.out",), ("mlp.fc2",))),
-    "internlm2": CalibrationPlan((("attention.fused_qkv",), ("attention.out",), ("feed_forward.gate", "feed_forward.up"), ("feed_forward.down",))),
+    "internlm2": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), ("feed_forward.gate", "feed_forward.up"), ("feed_forward.down",))),
     "jetmoe": _JetMoePlan(),
     "phi3": CalibrationPlan((("self_attn.fused_qkv",), *_GROUPS[1:])),
     "recurrent_gemma": _GriffinPlan(),
     "ricursive": _RicursivePlan(),
     "starcoder2": CalibrationPlan((*_GROUPS[:2], ("mlp.c_fc",), ("mlp.c_proj",))),
     "telechat": CalibrationPlan(
-        (("self_attention.q", "self_attention.fused_kv"), ("self_attention.out",), *_GROUPS[2:]),
+        (("self_attn.q", "self_attn.fused_kv"), ("self_attn.out",), *_GROUPS[2:]),
         "transformer.h", ("transformer.token_embedding_layernorm",),
     ),
 })

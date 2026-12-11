@@ -43,7 +43,7 @@ def packed(request, tmp_path_factory):
     assert {key for key in index["weight_map"] if key.endswith(".qweight")} == {
         f"model.layers.{layer}.{projection}.qweight"
         for layer in range(config.num_hidden_layers)
-        for projection in ("attn.q", "attn.k", "attn.v", "attn.Wo", "mlp.Wi", "mlp.Wo")
+        for projection in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.Wo", "mlp.Wi", "mlp.Wo")
     }
     return target
 

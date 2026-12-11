@@ -25,7 +25,7 @@ class OpenAIGPTConfig(GPT2Config):
 class OpenAIGPTBlock(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.attn = GPT2Attention(config, layer_idx=index)
+        self.self_attn = GPT2Attention(config, layer_idx=index)
         self.mlp = GPT2MLP(config.hidden_size * 4, config)
         if config.afn == "gelu":
             self.mlp.act = ACT2FN["gelu_new"]
@@ -33,7 +33,7 @@ class OpenAIGPTBlock(GradientCheckpointingLayer):
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
-        delta, _ = self.attn(hidden_states, attention_mask=attention_mask, cache=cache, **kwargs)
+        delta, _ = self.self_attn(hidden_states, attention_mask=attention_mask, cache=cache, **kwargs)
         x = self.input_layernorm(hidden_states + delta)
         return self.post_attention_layernorm(x + self.mlp(x))
 

@@ -67,7 +67,7 @@ class _Block(nn.Module):
         width, ffn = config["d_model"], config["ffn_config"]
         self.norm_attn_norm = nn.Module()
         self.norm_attn_norm.norm_1 = nn.LayerNorm(width, bias=False)
-        self.norm_attn_norm.attn = _DbrxAttention(config, index, group)
+        self.norm_attn_norm.self_attn = _DbrxAttention(config, index, group)
         self.norm_attn_norm.norm_2 = nn.LayerNorm(width, bias=False)
         self.ffn = nn.Module()
         self.ffn.router = nn.Module()
@@ -80,7 +80,7 @@ class _Block(nn.Module):
 
     def forward(self, x, rotations, mask, cache):
         attn = self.norm_attn_norm
-        x = x + attn.attn(attn.norm_1(x), rotations, mask, cache)
+        x = x + attn.self_attn(attn.norm_1(x), rotations, mask, cache)
         tokens = attn.norm_2(x).flatten(0, 1)
         probabilities = self.ffn.router.layer(tokens).softmax(-1, dtype=torch.float32)
         weights, ids = dbrx_topk(probabilities, self.top_k, self.norm_order, self.uniform)
@@ -197,12 +197,12 @@ class StandaloneDbrx(StandaloneDbrxConverted):
 
         for name, ref in index.refs.items():
             attn = pcre.fullmatch(
-                r"(transformer\.blocks\.\d+\.norm_attn_norm\.attn)\.(?:Wqkv|fused_qkv)\.weight", name
+                r"(transformer\.blocks\.\d+\.norm_attn_norm)\.(?:attn|self_attn)\.(?:Wqkv|fused_qkv)\.weight", name
             )
             expert = pcre.fullmatch(r"(transformer\.blocks\.\d+\.ffn\.experts\.mlp)\.(w1|v1|w2)", name)
             if attn:
                 pieces = [
-                    (f"{attn[1]}.{projection}.weight", rows)
+                    (f"{attn[1]}.self_attn.{projection}.weight", rows)
                     for projection, rows in (("q", width), ("k", kv), ("v", kv))
                 ]
             elif expert:

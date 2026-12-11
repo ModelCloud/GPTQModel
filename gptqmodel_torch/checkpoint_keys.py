@@ -136,6 +136,44 @@ _MOE_ROUTER_PARENTS = frozenset({
 })
 
 
+ATTENTION_CONTAINER_ALIASES = {
+    "attention": "self_attn",
+    "attn": "self_attn",
+    "self_attention": "self_attn",
+}
+# FFN container normalization is enabled with the `mlp` runtime migration.
+FFN_CONTAINER_ALIASES = {}
+
+
+def canonicalize_container_key(name, exists=None):
+    """Map external attention/FFN container segments onto ``self_attn``/``mlp``.
+
+    The first container of each role is the block-level module and becomes
+    canonical; a nested family-specific wrapper keeps its own name, so
+    ``attn.attention.q`` becomes ``self_attn.attention.q``. The loader
+    passes ``exists`` to validate each rename against the runtime tree, so a
+    container that is a different concept keeps its name.
+    """
+
+    parts = name.split(".")
+    result = []
+    seen = set()
+    for part in parts:
+        role = None
+        if part in ATTENTION_CONTAINER_ALIASES:
+            role = "attention"
+        elif part in FFN_CONTAINER_ALIASES:
+            role = "ffn"
+        if role is not None and role not in seen:
+            target = ATTENTION_CONTAINER_ALIASES.get(part) or FFN_CONTAINER_ALIASES[part]
+            if exists is None or exists(".".join((*result, target))):
+                result.append(target)
+                seen.add(role)
+                continue
+        result.append(part)
+    return ".".join(result)
+
+
 def canonicalize_moe_router(name):
     """Map a published ``<moe-root>.gate`` router path onto the canonical ``.router``.
 
@@ -156,15 +194,18 @@ def canonicalize_moe_router(name):
 def canonicalize_checkpoint_key(name):
     """Map one published checkpoint key onto the canonical runtime key.
 
-    Composes the attention, MoE-router, and embedding/FFN/norm leaf tables in
-    the order the loader applies them. The router rename runs before the leaf
-    table so a released ``mlp.gate_proj`` FFN projection is not mistaken for a
-    router ``mlp.gate``.
+    Composes the container, attention, MoE-router, and embedding/FFN/norm leaf
+    tables in the order the loader applies them. The container rename runs
+    first so a released ``attn.attention`` collapses to ``self_attn``. The
+    router rename runs before the leaf table so a released ``mlp.gate_proj``
+    FFN projection is not mistaken for a router ``mlp.gate``.
     """
 
     from .attention_keys import canonicalize_attention_key
 
-    return canonicalize_checkpoint_leaf(canonicalize_moe_router(canonicalize_attention_key(name)))
+    return canonicalize_checkpoint_leaf(
+        canonicalize_moe_router(canonicalize_attention_key(canonicalize_container_key(name)))
+    )
 
 
 def moe_router_checkpoint_candidates(name):
@@ -197,7 +238,7 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
     runtime = set(runtime_names)
     mapping = {}
     for key in checkpoint_keys:
-        attention = canonicalize_attention_key(key)
+        attention = canonicalize_attention_key(canonicalize_container_key(key))
         candidates = (
             canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
             canonicalize_checkpoint_leaf(attention),

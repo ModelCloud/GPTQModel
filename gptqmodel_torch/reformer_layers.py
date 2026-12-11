@@ -273,14 +273,14 @@ class ReformerFeedForward(nn.Module):
 class ReformerLayer(nn.Module):
     def __init__(self, config, kind, linear=nn.Linear):
         super().__init__()
-        self.attention = AttentionBlock(config, kind, linear)
-        self.feed_forward = ReformerFeedForward(config, linear)
+        self.self_attn = AttentionBlock(config, kind, linear)
+        self.mlp = ReformerFeedForward(config, linear)
 
     def forward(self, hidden_states, attention_mask, num_hashes=None, cache=None, layer_idx=0, valid_length=None,
                 hash_seed=None, **kwargs):
         a, b = hidden_states.chunk(2, dim=-1)
-        a = a + self.attention(b, attention_mask, num_hashes, cache, layer_idx, valid_length, hash_seed)
-        b = b + self.feed_forward(a)
+        a = a + self.self_attn(b, attention_mask, num_hashes, cache, layer_idx, valid_length, hash_seed)
+        b = b + self.mlp(a)
         return torch.cat((a, b), -1)
 
 
@@ -292,7 +292,7 @@ class ReformerBackbone:
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(ReformerLayer(config, kind, linear) for kind in config.attn_layers)
         self.encoder.layer_norm = nn.LayerNorm(2 * config.hidden_size, eps=config.layer_norm_eps)
-        chunks = [layer.attention.self_attention.chunks.length for layer in self.encoder.layers]
+        chunks = [layer.self_attn.self_attention.chunks.length for layer in self.encoder.layers]
         self.multiple = math.lcm(*chunks)
         self.min_chunk = min(chunks)
 

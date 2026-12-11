@@ -27,8 +27,8 @@ class QwenQModel(BaseQModel):
             name.replace(".mlp.up.", ".mlp.w2.").replace(".mlp.up", ".mlp.w2")
             .replace(".mlp.gate.", ".mlp.w1.").replace(".mlp.gate", ".mlp.w1")
             .replace(".mlp.down.", ".mlp.c_proj.").replace(".mlp.down", ".mlp.c_proj")
-            .replace(".attn.fused_qkv.", ".attn.c_attn.").replace(".attn.fused_qkv", ".attn.c_attn")
-            .replace(".attn.out.", ".attn.c_proj.").replace(".attn.out", ".attn.c_proj")
+            .replace(".self_attn.fused_qkv.", ".self_attn.c_attn.").replace(".self_attn.fused_qkv", ".self_attn.c_attn")
+            .replace(".self_attn.out.", ".self_attn.c_proj.").replace(".self_attn.out", ".self_attn.c_proj")
         )
 
     loader = LocalModelLoader(
@@ -133,7 +133,7 @@ class QwenQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "attn": ("fused_qkv:0", "out:1"),
+            "self_attn": ("fused_qkv:0", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": ("gate:0", "up:0:nosrc", "down:1"),
         },

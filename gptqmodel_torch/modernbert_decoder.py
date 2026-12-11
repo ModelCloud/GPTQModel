@@ -46,12 +46,12 @@ class _Layer(nn.Module):
         super().__init__()
         self.kind = kind
         self.attn_norm = _norm(config) if index else nn.Identity()
-        self.attn = _ModernAttention(config, index, heads, head_dim, group)
+        self.self_attn = _ModernAttention(config, index, heads, head_dim, group)
         self.mlp_norm = _norm(config)
         self.mlp = _MLP(config, group)
 
     def forward(self, x, rotations, mask, cache):
-        x = x + self.attn(self.attn_norm(x), rotations[self.kind], mask, cache)
+        x = x + self.self_attn(self.attn_norm(x), rotations[self.kind], mask, cache)
         return x + self.mlp(self.mlp_norm(x))
 
 
@@ -73,10 +73,10 @@ class StandaloneModernBertDecoder(_StandaloneDecoder):
     @staticmethod
     def checkpoint_export_key(name):
         """Emit the published ``Wi``/``Wo`` leaves for ModernBERT checkpoints."""
-        if ".attn.out." in name:
-            return name.replace(".attn.out.", ".attn.Wo.")
-        if ".mlp.gate_up." in name:
-            return name.replace(".mlp.gate_up.", ".mlp.Wi.")
+        if ".self_attn.out." in name:
+            return name.replace(".self_attn.out.", ".self_attn.Wo.")
+        if ".mlp.fused_gate_up." in name:
+            return name.replace(".mlp.fused_gate_up.", ".mlp.Wi.")
         if ".mlp.down." in name:
             return name.replace(".mlp.down.", ".mlp.Wo.")
         return name

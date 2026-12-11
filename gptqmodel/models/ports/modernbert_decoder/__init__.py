@@ -107,14 +107,14 @@ class ModernBertDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
         self.attn_norm = _norm(config) if index else nn.Identity()
-        self.attn = ModernBertDecoderAttention(config, index)
+        self.self_attn = ModernBertDecoderAttention(config, index)
         self.mlp_norm = _norm(config)
         self.mlp = ModernBertDecoderMLP(config)
         self.attn_drop = nn.Dropout(config.attention_dropout)
         self.layer_type = config.layer_types[index]
 
     def forward(self, hidden_states, position_embeddings, **kwargs):
-        delta, _ = self.attn(self.attn_norm(hidden_states),
+        delta, _ = self.self_attn(self.attn_norm(hidden_states),
                              position_embeddings=position_embeddings[self.layer_type], **kwargs)
         x = hidden_states + self.attn_drop(delta)
         return x + self.mlp(self.mlp_norm(x))
