@@ -2286,6 +2286,21 @@ def convert_qqq_file(
     return tensors
 
 
+# The dense decoder reconstructs the effective weight from a basis.  Feeding a
+# full FP32 identity to a projection with a wide input allocates
+# ``in_features ** 2 * 4`` bytes (3 GiB for a 28672-wide down projection), so
+# the basis is streamed in row chunks.  This bounds the identity to a fixed
+# budget without changing the per-row result for the common small layers.
+_PARO_DENSE_IDENTITY_BYTES = 64 * 1024 * 1024
+
+
+def _paro_dense_identity_rows(in_features: int) -> int:
+    """Rows of the FP32 basis to materialize per chunk for a Paro export."""
+
+    row_bytes = max(1, int(in_features) * 4)
+    return max(1, min(int(in_features), _PARO_DENSE_IDENTITY_BYTES // row_bytes))
+
+
 def convert_paro_file(
     path: Path,
     target_dtype: torch.dtype,
@@ -2298,14 +2313,20 @@ def convert_paro_file(
     """Decode a Paro shard to dense ``[out, in]`` weights.
 
     Paro stores an AWQ grid plus the Givens rotation (``pairs``/``theta``) and
-    per-channel scales. Reconstruct the effective dense weight by feeding the
-    identity matrix through a ``ParoLinear`` built from those exact buffers:
-    the layer applies the same input rotation the runtime uses.
+    per-channel scales. Reconstruct the effective dense weight by feeding a
+    row-chunked identity basis through a ``ParoLinear`` built from those exact
+    buffers: the layer applies the same input rotation the runtime uses.  The
+    layer is built without its bias, so a large bias can never round away a
+    small weight coefficient; the checkpoint bias is copied through unchanged.
     """
 
     from ..nn_modules.qlinear.paro import ParoLinear
 
-    fields = ("qweight", "qzeros", "scales", "pairs", "theta", "channel_scales", "bias")
+    # ``bias`` is dense state, not a packed Paro buffer.  Treating it as an
+    # ordinary tensor makes the shard that physically holds it the single
+    # emitter, so an indexed checkpoint cannot duplicate the bias (and count
+    # its bytes twice) when the qweight lives in another shard.
+    fields = ("qweight", "qzeros", "scales", "pairs", "theta", "channel_scales")
     tensors: Dict[str, torch.Tensor] = {}
     module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
     with safe_open(path, framework="pt", device=device) as reader:
@@ -2317,23 +2338,25 @@ def convert_paro_file(
                 continue
             if _tensor_key_matches_ignored_layer(key, ignored_layers):
                 continue
+            if key.endswith(".qzeros_format"):
+                # A Paro checkpoint-only marker; a dense projection has no such
+                # buffer and copying it would leave an unexpected state key.
+                continue
             matched = False
             for field in fields:
                 suffix = "." + field
                 if key.endswith(suffix):
                     prefix = key[:-len(suffix)]
                     module_buffers[prefix][field] = tensor
-                    if field == "bias":
-                        tensors[key] = finalize_for_save(tensor, target_dtype)
                     matched = True
                     break
             if not matched:
                 tensors[key] = finalize_for_save(tensor, target_dtype)
 
     defaults = config or {}
-    bits = int(defaults.get("bits", 4))
-    group_size = int(defaults.get("group_size", -1))
-    krot = int(defaults.get("krot", 8))
+    default_bits = int(defaults.get("bits", 4))
+    default_group_size = int(defaults.get("group_size", -1))
+    default_krot = int(defaults.get("krot", 8))
     sym = bool(defaults.get("sym", True))
 
     for prefix, buf in module_buffers.items():
@@ -2346,6 +2369,12 @@ def convert_paro_file(
         if missing:
             raise KeyError(f"Incomplete Paro buffers for module {prefix}: missing {missing}")
 
+        # ``group_size`` and ``krot`` (and the width) are per-module settings
+        # in the quantization config; resolving them before the module is
+        # allocated keeps a checkpoint with dynamic overrides decodable.
+        bits = _awq_module_int(config, prefix, "bits", default_bits)
+        group_size = _awq_module_int(config, prefix, "group_size", default_group_size)
+        krot = _awq_module_int(config, prefix, "krot", default_krot)
         qweight = buf["qweight"]
         in_features = int(qweight.shape[0])
         out_features = int(buf["scales"].shape[1])
@@ -2356,7 +2385,7 @@ def convert_paro_file(
             desc_act=False,
             in_features=in_features,
             out_features=out_features,
-            bias="bias" in buf,
+            bias=False,
             register_buffers=True,
             krot=krot,
         )
@@ -2366,15 +2395,20 @@ def convert_paro_file(
         module.pairs.copy_(buf["pairs"])
         module.theta.copy_(buf["theta"])
         module.channel_scales.copy_(buf["channel_scales"])
-        if "bias" in buf:
-            module.bias.copy_(buf["bias"].to(module.bias.dtype))
 
         module.eval()
-        identity = torch.eye(in_features, dtype=torch.float32)
+        chunk_rows = _paro_dense_identity_rows(in_features)
+        chunks = []
         with torch.inference_mode():
-            effective = module(identity)
-        if "bias" in buf:
-            effective = effective - module.bias.to(effective.dtype)
+            for start in range(0, in_features, chunk_rows):
+                rows = min(chunk_rows, in_features - start)
+                # ``torch.eye(rows, in_features)`` always puts the ones in the
+                # first columns; later chunks must select their own input
+                # columns or every chunk would decode the same basis rows.
+                basis = torch.zeros(rows, in_features, dtype=torch.float32)
+                basis[torch.arange(rows), torch.arange(start, start + rows)] = 1.0
+                chunks.append(module(basis))
+        effective = torch.cat(chunks, dim=0) if len(chunks) > 1 else chunks[0]
         if tuple(effective.shape) != (in_features, out_features):
             raise ValueError(
                 f"Paro module {prefix} decoded {tuple(effective.shape)}; expected "
@@ -2383,10 +2417,6 @@ def convert_paro_file(
         tensors[prefix + ".weight"] = finalize_for_save(
             effective.t().contiguous().to(target_dtype), target_dtype
         )
-        if "bias" in buf:
-            tensors[prefix + ".bias"] = finalize_for_save(
-                buf["bias"].to(target_dtype), target_dtype
-            )
 
     return tensors
 
