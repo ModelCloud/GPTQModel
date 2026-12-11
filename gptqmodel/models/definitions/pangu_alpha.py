@@ -63,13 +63,13 @@ class PanguAlphaQModel(BaseQModel):
         blocks = getattr(transformer, "h", None)
         top_query = bool(blocks) and blocks[-1] is layer
         norm_targets = (
-            ("attn.k", "attn.v")
+            ("self_attn.k", "self_attn.v")
             if top_query
-            else ("attn.q", "attn.k", "attn.v")
+            else ("self_attn.q", "self_attn.k", "self_attn.v")
         )
         return [
             AWQFoldDeclaration(source="input_layernorm", targets=norm_targets),
-            AWQFoldDeclaration(source="attn.v", targets=("attn.c_proj",)),
+            AWQFoldDeclaration(source="self_attn.v", targets=("self_attn.c_proj",)),
             AWQFoldDeclaration(source="post_attention_layernorm", targets=("mlp.c_fc",)),
         ]
 

@@ -20,8 +20,8 @@ from tests.port_assets import read_port_json
 FIXTURES = Path(__file__).parents[2] / "gptqmodel/models/ports/pangu_alpha/fixtures"
 EXPECTED_BLOCKS = [
     ["input_layernorm:!"],
-    ["attn:!", "attn.q", "attn.k", "attn.v"],
-    ["attn.c_proj"],
+    ["self_attn.attn:!", "self_attn.q", "self_attn.k", "self_attn.v"],
+    ["self_attn.c_proj"],
     ["post_attention_layernorm:!"],
     ["mlp.c_fc"],
     ["mlp.c_proj"],
@@ -36,7 +36,7 @@ def _runtime_key(name):
     """
     mapped = canonicalize_checkpoint_key(name)
     mapped = mapped.replace(".mlp.up.", ".mlp.c_fc.").replace(".mlp.down.", ".mlp.c_proj.")
-    return mapped.replace(".attn.out.", ".attn.c_proj.")
+    return mapped.replace(".self_attn.out.", ".self_attn.c_proj.")
 
 
 def test_exact_real_582_tensor_checkpoint_keys_shapes_on_meta():
@@ -73,11 +73,11 @@ def test_plan_owns_all_state_and_plain_awq_excludes_no_linear(device, layers, he
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert owners == {
             "input_layernorm",
-            "attn",
-            "attn.q",
-            "attn.k",
-            "attn.v",
-            "attn.c_proj",
+            "self_attn",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.c_proj",
             "post_attention_layernorm",
             "mlp.c_fc",
             "mlp.c_proj",
@@ -85,6 +85,15 @@ def test_plan_owns_all_state_and_plain_awq_excludes_no_linear(device, layers, he
         for owner in owners:
             spec = plan.find(owner)
             assert spec is not None, owner
+        # Buffers (the persistent causal mask) are owned by the attention
+        # container itself; only parameter owners are quantized leaves.
+        parameter_owners = {name.rsplit(".", 1)[0] for name, _ in layer.named_parameters()}
+        for owner in parameter_owners:
+            spec = plan.find(owner)
             assert spec.quantize == isinstance(layer.get_submodule(owner), torch.nn.Linear)
+        for owner in owners - parameter_owners:
+            module = layer.get_submodule(owner)
+            assert not isinstance(module, torch.nn.Linear)
+            assert any(isinstance(child, torch.nn.Linear) for child in module.modules())
         wrapper = _wrapper(PanguAlphaQModel, model, tree)
         assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []

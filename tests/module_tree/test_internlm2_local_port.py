@@ -17,7 +17,7 @@ from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.config import AWQConfig
 
 
-LINEARS = {"attention.fused_qkv", "attention.out", "feed_forward.gate", "feed_forward.up", "feed_forward.down"}
+LINEARS = {"self_attn.fused_qkv", "self_attn.out", "feed_forward.gate", "feed_forward.up", "feed_forward.down"}
 NORMS = {"attention_norm", "ffn_norm"}
 
 
@@ -43,7 +43,7 @@ def test_checkpoint_weights_exactly_owned_by_live_plan(heads, bias, device):
         prefix = f"model.layers.{i}."
         keys = {name + ".weight" for name in LINEARS | NORMS}
         if bias:
-            keys |= {"attention.fused_qkv.bias", "attention.out.bias"}
+            keys |= {"self_attn.fused_qkv.bias", "self_attn.out.bias"}
         assert set(layer.state_dict()) == keys
         expected |= {prefix + key for key in keys}
         for key in keys:
@@ -53,14 +53,14 @@ def test_checkpoint_weights_exactly_owned_by_live_plan(heads, bias, device):
             assert spec.quantize == (owner in LINEARS)
             if owner in NORMS:
                 assert "!" in spec.flags
-        assert layer.attention.fused_qkv.weight.shape == ((4 + 2 * heads) * 8, 32)
+        assert layer.self_attn.fused_qkv.weight.shape == ((4 + 2 * heads) * 8, 32)
     assert set(model.state_dict()) == expected
     for method in ("gptq", "awq"):
         qcfg = QuantizeConfig() if method == "gptq" else AWQConfig()
         blocks = wrapper.simple_layer_modules(model.config, qcfg)
-        assert blocks == [["attention.fused_qkv"], ["attention.out"], ["feed_forward.gate", "feed_forward.up"], ["feed_forward.down"]]
+        assert blocks == [["self_attn.fused_qkv"], ["self_attn.out"], ["feed_forward.gate", "feed_forward.up"], ["feed_forward.down"]]
         assert {x for b in blocks for x in b} == LINEARS
-    for invalid in ("attention.fused_qkv_copy", "attention.fused_qkv.undeclared", "not_attention.out"):
+    for invalid in ("self_attn.fused_qkv_copy", "self_attn.fused_qkv.undeclared", "not_self_attn.out"):
         assert plan.find(invalid) is None
 
 
@@ -122,7 +122,7 @@ def test_awq_scale_folds_preserve_real_layer_output(heads, bias):
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(InternLM2QModel, model, layer, forward)
         assert {source: targets for source, targets, _ in checked} == {
-            "attention_norm": ["attention.fused_qkv"],
+            "attention_norm": ["self_attn.fused_qkv"],
             "ffn_norm": ["feed_forward.gate", "feed_forward.up"],
             "feed_forward.up": ["feed_forward.down"],
         }
