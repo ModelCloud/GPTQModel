@@ -767,7 +767,8 @@ def _quantize_checkpoint(
         index = musicgen_decoder_index(index)
     index = _model_index(index, model, fp8_block=fp8_block)
     if config.get("model_type") == "jev":
-        index = model.source_checkpoint_index(source, index)
+        # The decision-source rewrite emits the released backbone layout again.
+        index = _model_index(model.source_checkpoint_index(source, index), model)
     if publisher_int4:
         from .kimi_k25_checkpoint import publisher_expert_index
 

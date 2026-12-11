@@ -143,6 +143,14 @@ def test_decision_conversion_and_readout(tmp_path, multimodal, fmt):
     direct = unpack_weights(saved, fmt, 16, torch.bfloat16)
     prefix = "backbone.model."
     state = {key.removeprefix(prefix): value for key, value in direct.items() if key.startswith(prefix)}
+    from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
+
+    released_keys = ["backbone.model." + key for key in reference.state_dict()]
+    inverse = {
+        runtime.removeprefix("backbone.model."): released.removeprefix("backbone.model.")
+        for released, runtime in runtime_checkpoint_key_map(actual, released_keys).items()
+    }
+    state = {inverse.get(key, key): value for key, value in state.items()}
     if not multimodal and fmt == "gemm":
         factors = load_file(source / "adapter/adapter_model.safetensors")
         owner = "model.layers.0.mlp.up_proj"
@@ -151,8 +159,9 @@ def test_decision_conversion_and_readout(tmp_path, multimodal, fmt):
         folded = (base.float() + (factors[adapter + ".lora_B.weight"] @ factors[adapter + ".lora_A.weight"]) * (7 / 3))
         expected_pack = quantize_awq_weight(folded.to(base.dtype), group_size=16)
         assert not torch.equal(expected_pack["qweight"], quantize_awq_weight(base, group_size=16)["qweight"])
+        saved_owner = "backbone." + owner.replace(".up_proj", ".up")
         for key, value in expected_pack.items():
-            torch.testing.assert_close(saved["backbone." + owner + "." + key], value, rtol=0, atol=0)
+            torch.testing.assert_close(saved[saved_owner + "." + key], value, rtol=0, atol=0)
     reference.load_state_dict(state, strict=True, assign=True)
     request = _request(multimodal)
     decoder_args = {key: value for key, value in request.items() if key not in ("marks", "num_options", "question_type_ids")}

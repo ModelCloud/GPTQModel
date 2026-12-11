@@ -37,8 +37,12 @@ def test_locateanything_dense_golden(variant, monkeypatch):
     for decoder in port._DECODERS.values():
         monkeypatch.setattr(decoder, "dense_projections", True)
     source = _FIXTURES / variant
+    from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
+
     model = port.StandaloneLocateAnything(json.loads((source / "config.json").read_text()))
-    missing, unexpected = model.load_state_dict(load_file(source / "model.safetensors"), strict=False)
+    weights = load_file(source / "model.safetensors")
+    key_map = runtime_checkpoint_key_map(model, weights)
+    missing, unexpected = model.load_state_dict({key_map[key]: value for key, value in weights.items()}, strict=False)
     assert not unexpected and set(missing) <= {"language_model.lm_head.weight"}
     fixture = expected(variant)
     media = _media(fixture)
@@ -170,7 +174,7 @@ def test_locateanything_published_runtime_inventory():
         shapes, targets = _source_shapes(StandaloneLocateAnything(config))
     assert len(shapes) == 770 and len(targets) == 252
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "67fc345c4957c37e6208f139cb5ac39cd039cb3e95bf00589d6d1f781b4d81cc"
+    assert digest == "c2070784d5b5965fe2a48f76c13d00d02b39753c6ce202c7e7df4376272967d4"
 
 
 if __name__ == "__main__":
