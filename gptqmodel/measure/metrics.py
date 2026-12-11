@@ -253,14 +253,22 @@ def _topk_overlap_per_position(
 ) -> torch.Tensor:
     reference_top = reference_logits.topk(k, dim=-1).indices
     candidate_top = candidate_logits.topk(k, dim=-1).indices
-    # Membership mask instead of a positions x k x k broadcast (#7815): the
-    # workspace is one bool per vocabulary entry, not one per index pair.
     vocab = reference_logits.shape[-1]
-    membership = torch.zeros(
-        (*reference_top.shape[:-1], vocab), dtype=torch.bool, device=reference_top.device,
-    )
-    membership.scatter_(-1, reference_top, True)
-    matches = membership.gather(-1, candidate_top)
+    # For small k a k x k pairwise comparison is cheaper than a full
+    # vocabulary membership mask. The default k=1 (top-1 accuracy) is just an
+    # index equality, so it never allocates a [..., vocab] tensor (#7893).
+    if k == 1:
+        matches = reference_top == candidate_top
+    elif k * k <= vocab:
+        matches = (reference_top.unsqueeze(-1) == candidate_top.unsqueeze(-2)).any(-1)
+    else:
+        # Membership mask instead of a positions x k x k broadcast (#7815): the
+        # workspace is one bool per vocabulary entry, not one per index pair.
+        membership = torch.zeros(
+            (*reference_top.shape[:-1], vocab), dtype=torch.bool, device=reference_top.device,
+        )
+        membership.scatter_(-1, reference_top, True)
+        matches = membership.gather(-1, candidate_top)
     return matches.sum(dim=-1).to(torch.float32).div(k)
 
 
