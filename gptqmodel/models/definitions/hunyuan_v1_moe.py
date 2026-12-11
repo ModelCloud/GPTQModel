@@ -43,7 +43,7 @@ class HunYuanMoEV1QModel(BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
                 # Router weights are tiny and are not useful weight-only targets.
-                "gate": ("wg:!",),
+                "router": ("wg:!",),
                 # The original forward runs shared_mlp before routed experts.
                 "shared_mlp": ("gate:0", "up:0", "down:1"),
                 "experts:0": {

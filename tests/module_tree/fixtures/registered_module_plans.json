@@ -2422,7 +2422,7 @@
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp:?"],
-        ["mlp.gate.wg:!"],
+        ["mlp.router.wg:!"],
         ["mlp.shared_mlp.gate", "mlp.shared_mlp.up"],
         ["mlp.shared_mlp.down"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],

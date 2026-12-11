@@ -23,10 +23,10 @@ def test_hunyuan_v1_dense_model_type_selects_definition(tmp_path):
 def test_hunyuan_v1_dense_module_tree_skips_qk_norms():
     attn_modules = HunYuanDenseV1QModel.module_tree[-1]["self_attn"]
 
-    assert "q_proj:0:in=x" in attn_modules
-    assert "k_proj:0:in=x" in attn_modules
-    assert "v_proj:0:in=x" in attn_modules
-    assert "o_proj:1" in attn_modules
+    assert "q:0:in=x" in attn_modules
+    assert "k:0:in=x" in attn_modules
+    assert "v:0:in=x" in attn_modules
+    assert "out:1" in attn_modules
     assert "query_layernorm:!" in attn_modules
     assert "key_layernorm:!" in attn_modules
 
@@ -66,9 +66,9 @@ def test_hunyuan_v1_moe_module_tree_matches_defused_experts():
     assert hasattr(layer.self_attn, "query_layernorm")
     assert hasattr(layer.self_attn, "key_layernorm")
     assert hasattr(layer.mlp, "shared_mlp")
-    assert hasattr(expert, "gate_proj")
-    assert hasattr(expert, "up_proj")
-    assert hasattr(expert, "down_proj")
+    assert hasattr(expert, "gate")
+    assert hasattr(expert, "up")
+    assert hasattr(expert, "down")
 
     attn_modules = HunYuanMoEV1QModel.module_tree[-1]["self_attn"]
     mlp_tree = HunYuanMoEV1QModel.module_tree[-1]["mlp:moe:?"]
@@ -81,7 +81,7 @@ def test_hunyuan_v1_moe_module_tree_matches_defused_experts():
     assert "key_layernorm:!" in attn_modules
     assert "shared_mlp" in mlp_tree
     assert "experts:0" in mlp_tree
-    assert ["mlp.shared_mlp.gate_proj", "mlp.shared_mlp.up_proj"] in layer_modules
-    assert ["mlp.shared_mlp.down_proj"] in layer_modules
-    assert any("mlp.experts.0.gate_proj" in block for block in layer_modules)
-    assert any("mlp.experts.0.down_proj" in block for block in layer_modules)
+    assert ["mlp.shared_mlp.gate", "mlp.shared_mlp.up"] in layer_modules
+    assert ["mlp.shared_mlp.down"] in layer_modules
+    assert any("mlp.experts.0.gate" in block for block in layer_modules)
+    assert any("mlp.experts.0.down" in block for block in layer_modules)

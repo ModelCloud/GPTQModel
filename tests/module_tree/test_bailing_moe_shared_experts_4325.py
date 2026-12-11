@@ -18,7 +18,6 @@ layer output by ~1.7e-4.
 
 import pytest
 import torch
-import transformers
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.bailing_moe import BailingMoeQModel
@@ -86,7 +85,13 @@ def test_shared_expert_down_proj_is_its_own_subset():
 
 
 def _tiny_bailing_hybrid(*, moe_intermediate_size):
-    config = transformers.BailingHybridConfig(
+    from gptqmodel.models.ports.native.bailing_hybrid.configuration_bailing_hybrid import BailingHybridConfig
+    from gptqmodel.models.ports.native.bailing_hybrid.modeling_bailing_hybrid import BailingHybridForCausalLM
+
+    # Build the vendored runtime the definition describes; the stock
+    # Transformers class still names its attention leaves `q_proj`/`o_proj`,
+    # which the canonical tree cannot fold or compensate.
+    config = BailingHybridConfig(
         vocab_size=64,
         hidden_size=32,
         intermediate_size=64,
@@ -111,7 +116,7 @@ def _tiny_bailing_hybrid(*, moe_intermediate_size):
     )
     config._attn_implementation = "eager"
     torch.manual_seed(7)
-    model = transformers.BailingHybridForCausalLM(config).eval()
+    model = BailingHybridForCausalLM(config).eval()
     _convert_model_with_defuser(MODEL_MAP["bailing_hybrid"], model, cleanup_original=False)
     return model
 

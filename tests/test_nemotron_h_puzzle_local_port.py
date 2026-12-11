@@ -63,7 +63,7 @@ def varied_model(config=None, dtype=torch.float32, *, seed=271):
     model = NemotronHPuzzleForCausalLM(config or tiny_config()).to(dtype).eval()
     for layer in model.model.layers:
         if layer.block_type == "moe":
-            layer.mixer.gate.e_score_correction_bias = layer.mixer.gate.e_score_correction_bias.float()
+            layer.mixer.router.e_score_correction_bias = layer.mixer.router.e_score_correction_bias.float()
     with torch.no_grad():
         for name, p in model.named_parameters():
             if name.endswith("norm.weight") or name.endswith("norm_f.weight"):
@@ -123,8 +123,8 @@ def _mlp(x, module):
 def _moe(x, module):
     c = module.config
     flat = x.reshape(-1, x.shape[-1]).double()
-    scores = (flat @ module.gate.weight.double().T).sigmoid()
-    choices = scores + module.gate.e_score_correction_bias.double()
+    scores = (flat @ module.router.weight.double().T).sigmoid()
+    choices = scores + module.router.e_score_correction_bias.double()
     selected = []
     for row in choices:
         group_scores = [sum(sorted(row[g:g + c.n_routed_experts // c.n_group].tolist(), reverse=True)[:2])
@@ -396,7 +396,7 @@ def test_public_awq_scaled_pack_infer_and_two_reload_cycles(tmp_path, kv_heads, 
                                         {"block_type": "attention"}], moe_shared_expert_intermediate_size=64)
     source = varied_model(config, torch.float16)
     # Force unsampled experts: they must still be reached and packed through zero-valued dummy calls.
-    source.model.layers[1].mixer.gate.e_score_correction_bias.copy_(torch.tensor([5., -5., -5., -5.]))
+    source.model.layers[1].mixer.router.e_score_correction_bias.copy_(torch.tensor([5., -5., -5., -5.]))
     source.save_pretrained(native)
     tokenizer = save_tokenizer(native)
     dense = {k: v.clone() for k, v in source.state_dict().items()}
@@ -425,7 +425,7 @@ def test_public_awq_scaled_pack_infer_and_two_reload_cycles(tmp_path, kv_heads, 
     assert expected.isfinite().all()
     # Block norms absorb the searched scales; the MoE router is compensated.
     folded = {key for key in dense if key.endswith(".norm.weight") and ".mixer." not in key}
-    folded |= {key for key in dense if key.endswith("mixer.gate.weight")}
+    folded |= {key for key in dense if key.endswith("mixer.router.weight")}
     for cycle in range(2):
         out = tmp_path / f"awq{cycle}"
         wrapped.save(str(out))
@@ -437,7 +437,7 @@ def test_public_awq_scaled_pack_infer_and_two_reload_cycles(tmp_path, kv_heads, 
             if key not in folded and not any(key.startswith(name + ".") for name in packed):
                 torch.testing.assert_close(disk_state[key], value, atol=0, rtol=0)
         assert any(not torch.equal(disk_state[key], dense[key]) for key in folded)
-        router = "model.layers.1.mixer.gate.weight"
+        router = "model.layers.1.mixer.router.weight"
         norm = "model.layers.1.norm.weight"
         # Router columns are multiplied by exactly what its input norm was divided by.
         torch.testing.assert_close((disk_state[router] * disk_state[norm]).float(),

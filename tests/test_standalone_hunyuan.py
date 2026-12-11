@@ -39,8 +39,8 @@ def source(request, tmp_path_factory):
             layer.self_attn.query_layernorm.weight.uniform_(0.4, 1.6)
             layer.self_attn.key_layernorm.weight.uniform_(0.4, 1.6)
             if family.endswith("_moe"):
-                layer.mlp.gate.wg.float()
-                layer.mlp.gate.wg.weight.add_(torch.linspace(-2e-5, 2e-5, settings["hidden_size"]))
+                layer.mlp.router.wg.float()
+                layer.mlp.router.wg.weight.add_(torch.linspace(-2e-5, 2e-5, settings["hidden_size"]))
     path = tmp_path_factory.mktemp(family) / "source"
     model.save_pretrained(path, max_shard_size="40KB", save_original_format=False)
     save_tokenizer(path)
@@ -84,4 +84,4 @@ def test_hunyuan_fixed_alpha_matches_published_rotary_rule(packed):
     torch.testing.assert_close(sin, phase.sin(), atol=1e-6, rtol=1e-6)
     if model.family == "hunyuan_v1_moe":
         assert [layer.mlp.top_k for layer in model.model.layers] == [2, 3]
-        assert all(layer.mlp.gate.wg.weight.dtype == torch.float32 for layer in model.model.layers)
+        assert all(layer.mlp.router.wg.weight.dtype == torch.float32 for layer in model.model.layers)
