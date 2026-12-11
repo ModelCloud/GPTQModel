@@ -213,6 +213,12 @@ Apply this order when choosing a container name:
 5. Only a BERT/Roberta-style `attention.self` / `attention.output`
    decomposition uses `attention` at the block level.
 
+BART-family decoders (BART, mBART, Pegasus, Marian, Blenderbot, M2M-style
+ports), OPT, Whisper, and MusicGen register their two feed-forward projections
+directly on the decoder layer as `up` and `down`, without an `mlp` container.
+That layout is canonical. The published `fc1` / `fc2` spellings stay at the
+checkpoint boundary.
+
 ### Tensor ingress mappings
 
 These are common compatibility spellings. Apply them only when the external
@@ -226,7 +232,7 @@ canonical term.
 | `v.weight` | `v_proj.weight`, `value.weight`, `wv.weight`, `v_lin.weight`, `linear_v.weight`, `to_v.weight` |
 | `fused_qkv.weight` | `qkv.weight`, `qkv_proj.weight`, `query_key_value.weight`, `wqkv.weight`, `c_attn.weight`, and `in_proj.weight` when the projection is one fused QKV block |
 | `out.weight` | `o_proj.weight`, `out_proj.weight`, `wo.weight`, `out_lin.weight`, and `to_out.weight` inside attention |
-| `gate.weight`, `up.weight`, `down.weight` | `gate_proj`, `up_proj`, and `down_proj`, or `w1`, `w3`, and `w2` when the family uses SwiGLU semantics |
+| `gate.weight`, `up.weight`, `down.weight` | `gate_proj`, `up_proj`, and `down_proj`, `w1`, `w3`, and `w2` when the family uses SwiGLU semantics, or layer-direct `fc1` / `fc2` |
 | `self_attn.gate.weight` | `self_attn.gate_proj.weight` and `self_attn.g_proj.weight` when the projection gates the attention output |
 | `fused_gate_up.weight` | `gate_up.weight`, `gate_up_proj.weight`, and equivalent fused gate/up paths with a declared layout |
 | `token_embedding.weight` | `embed_tokens.weight`, `word_embeddings.weight`, `wte.weight`, `tok_embeddings.weight`, and `embedding.weight` when they identify the token table |

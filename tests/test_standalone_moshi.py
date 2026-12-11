@@ -31,7 +31,7 @@ def test_released_hf_moshika_temporal_layout_on_meta():
     shapes, projections = _source_shapes(model)
     canonical = "\n".join(f"{name}:{','.join(map(str, dimensions))}" for name, dimensions in sorted(shapes.items()))
     assert len(shapes) == 259 and len(projections) == 192
-    assert hashlib.sha256(canonical.encode()).hexdigest() == "254fa9f63a6e4a576b96f5dbe5abef02f8963fa88150445cd8b49b5c2f9a6745"
+    assert hashlib.sha256(canonical.encode()).hexdigest() == "93207a01ea5ba8831ad370505a8872db342377d72931f366b3bb399660d56829"
 
 
 @pytest.mark.parametrize("kind", ["gemm", "gptq_v2"])
@@ -67,7 +67,7 @@ def test_moshi_temporal_pack_cache_and_isolated_fused_prompts(tmp_path, kind):
     tensors = dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in tensors) == 12
     assert not any(name.startswith(("audio_encoder.", "decoder.", "depth_decoder.")) for name in tensors)
-    assert torch.equal(tensors["model.embed_tokens.weight"], state["decoder.model.embed_tokens.weight"])
+    assert torch.equal(tensors["model.token_embedding.weight"], state["decoder.model.token_embedding.weight"])
     if rows:
         invalid = tmp_path / "invalid"
         with pytest.raises(ValueError, match="fused embeddings must match"):
@@ -76,7 +76,7 @@ def test_moshi_temporal_pack_cache_and_isolated_fused_prompts(tmp_path, kind):
                 calibration_data=[{"input_ids": ids, "inputs_embeds": embeds[:, 1:]}],
             )
         assert not invalid.exists()
-        path = "model.layers.0.self_attn.q_proj.linear.g_idx"
+        path = "model.layers.0.self_attn.q.linear.g_idx"
         observed = oracle.model.layers[0].input_layernorm(embeds)
         order = observed.flatten(0, 1).square().sum(0).argsort(descending=True, stable=True)
         expected = torch.arange(32, dtype=torch.int32) // 16

@@ -5,6 +5,10 @@ from ..local import DecoderCheckpointLoader
 
 
 class MoshiQModel(BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.up\.", ".fc1."),
+        (r"\.down\.", ".fc2."),
+    )
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.moshi.MoshiConfig",
         model_class="gptqmodel.models.ports.moshi.MoshiForCausalLM",
@@ -14,7 +18,7 @@ class MoshiQModel(BaseQModel):
         "input_layernorm": ("input_layernorm:!:norm",),
         "self_attn": {key: (f"linear:{int(key == 'out')}",) for key in ("q", "k", "v", "out")},
         "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
-        "mlp": ("fc1:0", "fc2:1"),
+        "mlp": ("up:0", "down:1"),
     }]
 
     def awq_fold_declarations(self, layer):

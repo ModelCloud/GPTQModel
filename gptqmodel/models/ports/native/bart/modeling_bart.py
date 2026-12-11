@@ -123,8 +123,8 @@ class BartEncoderLayer(GradientCheckpointingLayer):
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         self.activation_fn = ACT2FN[config.activation_function]
         inner = config.decoder_ffn_dim if decoder else config.encoder_ffn_dim
-        self.fc1 = nn.Linear(width, inner)
-        self.fc2 = nn.Linear(inner, width)
+        self.up = nn.Linear(width, inner)
+        self.down = nn.Linear(inner, width)
         self.final_layernorm = nn.LayerNorm(width)
         self.dropout = config.dropout
         self.activation_dropout = config.activation_dropout
@@ -133,8 +133,8 @@ class BartEncoderLayer(GradientCheckpointingLayer):
         return norm(state + F.dropout(delta, self.dropout, self.training))
 
     def feed_forward(self, state):
-        inner = self.activation_fn(self.fc1(state))
-        delta = self.fc2(F.dropout(inner, self.activation_dropout, self.training))
+        inner = self.activation_fn(self.up(state))
+        delta = self.down(F.dropout(inner, self.activation_dropout, self.training))
         return self.residual(state, delta, self.final_layernorm)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):

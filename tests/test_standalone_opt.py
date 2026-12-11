@@ -65,6 +65,8 @@ def test_opt_checkpoint_generation(tmp_path, fmt, before, projected, tied, devic
                 (".self_attn.k", ".self_attn.k_proj"),
                 (".self_attn.v", ".self_attn.v_proj"),
                 (".self_attn.out", ".self_attn.out_proj"),
+                (".up", ".fc1"),
+                (".down", ".fc2"),
             ):
                 if reference_name.endswith(canonical):
                     reference_name = reference_name.removesuffix(canonical) + published

@@ -38,7 +38,7 @@ def test_standalone_decoder_plan_exercises_every_content_projection(family, tmp_
     else:
         layer = model.model.layers[0] if family == "xglm" else model.model.decoder.layers[0]
         expected = {"self_attn." + name for name in ("q", "k", "v", "out")}
-        expected.update({"fc1", "fc2"})
+        expected.update({"up", "down"})
     modules = dict(layer.named_modules())
     assert all(isinstance(modules[name], torch.nn.Linear) and plan.find(name).quantize for name in expected)
     declared = {name for block in owner.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}

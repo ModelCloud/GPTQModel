@@ -292,7 +292,7 @@ class _MusicgenPlan(CalibrationPlan):
     def layer_groups(self, layer):
         attention = (_GROUPS[0], ("self_attn.out",))
         cross = (("cross_attn.q",), ("cross_attn.k", "cross_attn.v"), ("cross_attn.out",))
-        return (*attention, *(cross if hasattr(layer, "cross_attn") else ()), ("fc1",), ("fc2",))
+        return (*attention, *(cross if hasattr(layer, "cross_attn") else ()), ("up",), ("down",))
 
     def prepare_batches(self, data, model, decoder, embedding, encode_media):
         hidden, layer_inputs = [], []
@@ -804,7 +804,7 @@ _CALIBRATION_PLANS["llada2_moe"] = _RoutedGatedPlan(
 _CALIBRATION_PLANS["moshi"] = CalibrationPlan(
     (
         ("self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear"),
-        ("self_attn.out.linear",), ("mlp.fc1",), ("mlp.fc2",),
+        ("self_attn.out.linear",), ("mlp.up",), ("mlp.down",),
     ),
     prepared_media=True,
 )
@@ -936,7 +936,7 @@ _CALIBRATION_PLANS.update({
     ),
     "openai-gpt": CalibrationPlan(_GPT2.groups, _GPT2.layers, ("transformer.positions_embed",)),
     "opt": CalibrationPlan(
-        (_GROUPS[0], ("self_attn.out",), ("fc1",), ("fc2",)),
+        (_GROUPS[0], ("self_attn.out",), ("up",), ("down",)),
         "model.decoder.layers", ("model.decoder.project_in", "model.decoder.embed_positions"),
     ),
     "persimmon": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP)),

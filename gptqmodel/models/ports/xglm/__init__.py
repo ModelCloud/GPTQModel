@@ -62,8 +62,8 @@ class XGLMDecoderLayer(GradientCheckpointingLayer):
             self.cross_attn = BartAttention(**options)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         ffn_dim = config.ffn_dim if ffn_dim is None else ffn_dim
-        self.fc1 = nn.Linear(width, ffn_dim)
-        self.fc2 = nn.Linear(ffn_dim, width)
+        self.up = nn.Linear(width, ffn_dim)
+        self.down = nn.Linear(ffn_dim, width)
         self.final_layernorm = nn.LayerNorm(width)
         self.activation = ACT2FN[config.activation_function]
         self.activation_dropout = nn.Dropout(config.activation_dropout)
@@ -79,8 +79,8 @@ class XGLMDecoderLayer(GradientCheckpointingLayer):
                                          key_value_states=encoder_hidden_states, attention_mask=encoder_attention_mask,
                                          cache=cache, **kwargs)
             hidden_states = hidden_states + self.dropout(delta)
-        ff = self.activation(self.fc1(self.final_layernorm(hidden_states)))
-        return hidden_states + self.dropout(self.fc2(self.activation_dropout(ff)))
+        ff = self.activation(self.up(self.final_layernorm(hidden_states)))
+        return hidden_states + self.dropout(self.down(self.activation_dropout(ff)))
 
 
 class XGLMPreTrainedModel(NativePreTrainedModel):

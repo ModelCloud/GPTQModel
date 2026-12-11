@@ -404,8 +404,8 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "BeamQModel/gptq": {
@@ -466,8 +466,8 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "BioGptQModel/gptq": {
@@ -477,8 +477,8 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "BitNetQModel/gptq": {
@@ -501,8 +501,8 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "BlenderbotSmallQModel/gptq": {
@@ -514,8 +514,8 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "BltQModel/gptq": {
@@ -958,8 +958,8 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "MBartQModel/gptq": {
@@ -971,8 +971,8 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "MegatronBertDecoderQModel/gptq": {
@@ -1051,8 +1051,8 @@
         ["self_attn.v.linear"],
         ["self_attn.out.linear"],
         ["post_attention_layernorm:!"],
-        ["mlp.fc1"],
-        ["mlp.fc2"]
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "MossTranscribeDiarizeQModel/gptq": {
@@ -1076,8 +1076,8 @@
         ["cross_attn.q", "cross_attn.k", "cross_attn.v"],
         ["cross_attn.out"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "MusicgenMelodyQModel/gptq": {
@@ -1087,8 +1087,8 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "MvpQModel/gptq": {
@@ -1100,8 +1100,8 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "NanoChatQModel/gptq": {
@@ -1146,8 +1146,8 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "PersimmonQModel/gptq": {
@@ -1181,8 +1181,8 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "ProphetNetQModel/gptq": {
@@ -1301,8 +1301,8 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "VaultGemmaQModel/gptq": {
@@ -1325,8 +1325,8 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn:!"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "XGLMQModel/gptq": {
@@ -1338,8 +1338,8 @@
         ["cross_attn_layer_norm:?"],
         ["cross_attn:?"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "XLMDecoderQModel/gptq": {
@@ -2050,8 +2050,8 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["final_layernorm:!"],
-        ["fc1"],
-        ["fc2"]
+        ["up"],
+        ["down"]
       ]
     },
     "MossQModel/gptq": {
