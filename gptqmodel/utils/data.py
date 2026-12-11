@@ -62,7 +62,6 @@ def make_data_block(
     tokenized_labels = tokenizer(labels, truncation=False)["input_ids"]
 
     # filter tokenized samples by length
-    dropped_indices = []
     for idx, (tokenized_prompt, tokenized_label) in enumerate(zip(tokenized_prompts, tokenized_labels)):
         if add_eos_token:
             tokenized_label += [tokenizer.eos_token_id]
@@ -85,12 +84,12 @@ def make_data_block(
                 tokenized_label = tokenized_label[:keep_label]
         tokenized_prompts[idx] = tokenized_prompt
         tokenized_labels[idx] = tokenized_label
-        if not tokenized_label:
-            dropped_indices.append(idx)
 
     # make data blocks of samples
+    # A rejected sample has an empty label after truncation; filtering on that
+    # directly keeps the pass linear (#7809).
     tokenized_samples = sorted(
-        [(p, l) for idx, (p, l) in enumerate(zip(tokenized_prompts, tokenized_labels)) if idx not in dropped_indices],
+        [(p, l) for p, l in zip(tokenized_prompts, tokenized_labels) if l],
         key=lambda x: (len(x[0]) + len(x[1])) if merge_prompt_label else len(x[0]),
     )
     sample_blocks = []
@@ -181,13 +180,18 @@ def collate_data(
     # Flatten rows across all items in the outer batch
     rows_ids = []
     rows_mask = []
+    rows_labels = []
+    has_labels = any("labels" in item for item in batch)
 
     for item in batch:
         ids_list = item["input_ids"]
         msk_list = item["attention_mask"]
+        lbl_list = item.get("labels") if has_labels else None
 
         # sanity check shapes per row
         assert len(ids_list) == len(msk_list), "input_ids and attention_mask row counts must match"
+        if has_labels and len(lbl_list or ()) != len(ids_list):
+            raise ValueError("input_ids and labels row counts must match")
 
         for r in range(len(ids_list)):
             ids = torch.as_tensor(ids_list[r], dtype=torch.long)
@@ -199,6 +203,8 @@ def collate_data(
 
             rows_ids.append(ids)
             rows_mask.append(msk)
+            if has_labels:
+                rows_labels.append(torch.as_tensor(lbl_list[r], dtype=torch.long))
 
     # Compute global max length
     max_len = max(t.numel() for t in rows_ids) if rows_ids else 0
@@ -243,10 +249,26 @@ def collate_data(
     input_ids = torch.stack(padded_ids, dim=0) if padded_ids else torch.empty((0, 0), dtype=torch.long)
     attention_mask = torch.stack(padded_msk, dim=0) if padded_msk else torch.empty((0, 0), dtype=torch.bool)
 
-    return {
+    result = {
         "input_ids": input_ids,
         "attention_mask": attention_mask,
     }
+    if has_labels:
+        # Labels carry their own length: an unmerged prompt's label is shorter
+        # than the row, so pad to the label maximum, not the row maximum (#7808).
+        max_label_len = max(t.numel() for t in rows_labels) if rows_labels else 0
+        padded_labels = [
+            torch.cat(
+                [t, torch.full((max_label_len - t.numel(),), -100, dtype=t.dtype)]
+            )
+            if t.numel() < max_label_len
+            else t
+            for t in rows_labels
+        ]
+        result["labels"] = (
+            torch.stack(padded_labels, dim=0) if padded_labels else torch.empty((0, 0), dtype=torch.long)
+        )
+    return result
 
 
 def get_dataloader(

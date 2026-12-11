@@ -47,3 +47,42 @@ def test_get_dataloader_rejects_streaming_datasets():
             load_fn=load_fn,
             num_samples=1,
         )
+
+
+def test_get_dataloader_keeps_evaluation_labels():
+    """Collation must not drop the target tokens (#7808)."""
+
+    dataloader = get_dataloader(
+        "ignored",
+        "prompt",
+        "label",
+        _Tokenizer(),
+        load_fn=lambda _: Dataset.from_dict({"prompt": ["a"], "label": ["b"]}),
+        num_samples=1,
+    )
+
+    batch = next(iter(dataloader))
+    assert "labels" in batch
+    assert batch["labels"].tolist() == [[ord("b")]]
+    assert batch["labels"].shape[0] == batch["input_ids"].shape[0]
+
+
+def test_make_data_block_filters_rejected_rows_in_one_pass():
+    """A rejected sample must not trigger a linear membership scan (#7809)."""
+
+    from gptqmodel.utils.data import make_data_block
+
+    rows = 4000
+    block = make_data_block(
+        {"prompt": ["a"] * rows, "label": [""] * rows},
+        "prompt",
+        "label",
+        _Tokenizer(),
+        sample_max_len=1024,
+        block_max_len=4096,
+        add_eos_token=False,
+        truncate_prompt=True,
+        merge_prompt_label=False,
+    )
+    assert block["input_ids"] == []
+    assert block["labels"] == []
