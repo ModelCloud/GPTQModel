@@ -163,19 +163,21 @@ class _LMHead(nn.Module):
     def __init__(self, config, transform, activation, embedding_width):
         super().__init__()
         width, vocab = config["hidden_size"], config["vocab"]
-        if config["model_type"] in _ROBERTA_HEADS:
+        self.has_dense = config["model_type"] in _ROBERTA_HEADS
+        self.has_transform = not self.has_dense and transform
+        if self.has_dense:
             self.dense = nn.Linear(width, width)
             self.layer_norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
-        elif transform:
+        elif self.has_transform:
             self.transform = BertPredictionTransform(width, embedding_width, config["layer_norm_eps"], activation)
         separate_bias = config["model_type"] in _ROBERTA_HEADS and not config.get("tie_word_embeddings", True)
         self.decoder = nn.Linear(embedding_width, vocab, bias=separate_bias)
         self.bias = nn.Parameter(torch.zeros(vocab))
 
     def forward(self, x):
-        if hasattr(self, "dense"):
+        if self.has_dense:
             x = self.layer_norm(F.gelu(self.dense(x)))
-        elif hasattr(self, "transform"):
+        elif self.has_transform:
             x = self.transform(x)
         # Production restores the canonical prediction bias even when an older
         # writer also serialized a separate decoder.bias tensor.
@@ -257,9 +259,11 @@ class StandaloneBert(_StandaloneDecoder):
             emb.task_type_embeddings = nn.Embedding(config.get("task_type_vocab_size", 3), width)
         emb.LayerNorm = nn.Identity() if family in {"megatron-bert", "xlm-roberta-xl"} else nn.LayerNorm(embedding_width, eps=eps)
         backbone.encoder = nn.Module()
-        if family == "rembert":
+        backbone.has_embedding_hidden_mapping = family == "rembert"
+        backbone.has_embeddings_project = not backbone.has_embedding_hidden_mapping and embedding_width != width
+        if backbone.has_embedding_hidden_mapping:
             backbone.encoder.embedding_hidden_mapping_in = nn.Linear(embedding_width, width)
-        elif embedding_width != width:
+        elif backbone.has_embeddings_project:
             backbone.embeddings_project = nn.Linear(embedding_width, width)
         if roformer:
             head_dim = width // config["attention_heads"]
@@ -406,9 +410,9 @@ class StandaloneBert(_StandaloneDecoder):
         x = emb.LayerNorm(x)
         if character_features:
             x = emb.combine_character_features(x, character_features)
-        if hasattr(self.backbone, "embeddings_project"):
+        if self.backbone.has_embeddings_project:
             x = self.backbone.embeddings_project(x)
-        if self.family == "rembert":
+        if self.backbone.has_embedding_hidden_mapping:
             x = self.backbone.encoder.embedding_hidden_mapping_in(x)
         mask = attention_mask
         if mask is None or mask.ndim == 2:

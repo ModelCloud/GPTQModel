@@ -81,7 +81,8 @@ class Attention(nn.Module):
         self.head_dim = config.hidden_size // self.num_heads
         self.fused_qkv = linear(config.hidden_size, 3 * config.hidden_size, bias=False)
         self.out = linear(config.hidden_size, config.hidden_size, bias=False)
-        if config.position_embedding_type == "rope":
+        self.has_rotary = config.position_embedding_type == "rope"
+        if self.has_rotary:
             self.rotary_emb = RotaryEmbedding(config)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None,
@@ -91,7 +92,7 @@ class Attention(nn.Module):
         # interleaved per head, and not a Llama split-projection checkpoint).
         q, k, v = [x.view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
                    for x in self.fused_qkv(hidden_states).chunk(3, dim=-1)]
-        if hasattr(self, "rotary_emb"):
+        if self.has_rotary:
             if rotary_seq_len is None:
                 past_length = past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0
                 rotary_seq_len = past_length + length
@@ -102,7 +103,7 @@ class Attention(nn.Module):
         if attention_mask is not None:
             scores = (scores + attention_mask).clamp_min(torch.finfo(scores.dtype).min)
         # Original 7B computes softmax in FP32; 13B retains activation dtype.
-        probs = F.softmax(scores, dim=-1, dtype=(torch.float32 if hasattr(self, "rotary_emb") else None)).to(q.dtype)
+        probs = F.softmax(scores, dim=-1, dtype=(torch.float32 if self.has_rotary else None)).to(q.dtype)
         output = torch.matmul(probs, v).transpose(1, 2).reshape(batch, length, width)
         return self.out(output), probs if output_attentions else None
 

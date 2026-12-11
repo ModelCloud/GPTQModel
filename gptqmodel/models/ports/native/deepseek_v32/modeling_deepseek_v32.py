@@ -80,6 +80,7 @@ def indexed_attention_mask(states, indices, capacity, implementation):
 
 class DeepseekV32Attention(mla.DeepseekV3Attention):
     norm_class = DeepseekV32RMSNorm
+    has_indexer = True
 
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
