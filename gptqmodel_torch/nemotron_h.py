@@ -50,8 +50,8 @@ class _MoE(nn.Module):
         if count % groups or count // groups < 2 or keep > groups or top_k > keep * (count // groups):
             raise ValueError("Nemotron-H MoE router group sizes are inconsistent")
         self.routing = (groups, keep, top_k, c["norm_topk_prob"], c["routed_scaling_factor"])
-        self.gate = nn.Linear(width, count, bias=False)
-        self.gate.register_buffer("e_score_correction_bias", torch.zeros(count))
+        self.router = nn.Linear(width, count, bias=False)
+        self.router.register_buffer("e_score_correction_bias", torch.zeros(count))
         self.experts = nn.ModuleList(
             _mlp(c, group, latent, c["moe_intermediate_size"], bias and self.preserve_expert_bias) for _ in range(count)
         )
@@ -64,7 +64,7 @@ class _MoE(nn.Module):
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
         weights, indices = deepseek_v3_topk(
-            F.linear(tokens.float(), self.gate.weight.float()), self.gate.e_score_correction_bias, *self.routing
+            F.linear(tokens.float(), self.router.weight.float()), self.router.e_score_correction_bias, *self.routing
         )
         latent = self.fc1_latent_proj(tokens)
         accumulation_dtype = weights.dtype if self.wide_expert_sum else None

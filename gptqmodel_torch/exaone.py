@@ -224,7 +224,7 @@ class StandaloneExaoneMoe(_StandaloneDecoder):
         settings = exaone_moe_config(config)
         super().__init__(settings)
         self.keep_in_fp32 = {
-            f"model.layers.{index}.mlp.gate.{name}"
+            f"model.layers.{index}.mlp.router.{name}"
             for index, kind in enumerate(settings["mlp_layer_types"])
             if kind == "sparse"
             for name in ("weight", "e_score_correction_bias")

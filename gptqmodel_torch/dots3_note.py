@@ -289,7 +289,7 @@ class StandaloneDots3Note(_ImageTokenDecoder):
         core = self._attach_decoder(text, StandaloneDots3NoteText)
         self.text_config = core.config
         self.keep_in_fp32 = {_composite_key(name) for name in core.keep_in_fp32} | {
-            f"model.vision_tower.blocks.{index}.mlp.gate.weight"
+            f"model.vision_tower.blocks.{index}.mlp.router.weight"
             for index, layer in enumerate(self.model.vision_tower.blocks) if isinstance(layer.mlp, _Dots3VisionMoE)
         }
         self.unpacked_fp8_projections = {_composite_key(name) for name in core.unpacked_fp8_projections}

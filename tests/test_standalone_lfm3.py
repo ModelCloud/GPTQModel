@@ -63,7 +63,7 @@ def test_lfm3_checkpoint_cache_and_dispatch(packed, device, tmp_path):
     compare_hybrid_checkpoint(packed, device, tmp_path, atol=2e-3, state_atol=5e-3)
     model = load_checkpoint(packed, device=device)
     assert model.layer_windows == (None, None, None, 4)
-    assert model.model.embed_tokens.weight is model.lm_head.weight
+    assert model.model.token_embedding.weight is model.lm_head.weight
     keys = dict(checkpoint_tensors(packed))
     for index in (2, 3):
         prefix = f"model.layers.{index}.self_attn.g_proj."

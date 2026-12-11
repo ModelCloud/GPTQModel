@@ -83,6 +83,11 @@ _FFN_CONTAINERS = {
     "ff",
     "ffn",
     "ffns",
+    # Inkling-2 loop layers wrap an FFN in per-branch message gates.
+    "k_message_gate",
+    "mlp_message_gate",
+    "q_message_gate",
+    "v_message_gate",
     # Vision encoders stack their patch merger as a gated MLP.
     "merger",
     "mlp",
@@ -324,8 +329,13 @@ def is_canonical_checkpoint_leaf_module(name, model):
         parent = model.get_submodule(parent_path)
     except AttributeError:
         return False
-    siblings = {name for name, _ in parent.named_children()}
-    return bool((_FFN_PROJECTIONS - {leaf}) & siblings)
+    siblings = {_ALIAS_TO_CANONICAL.get(name, name) for name, _ in parent.named_children()}
+    if (_FFN_PROJECTIONS - {leaf}) & siblings or "fused_gate_up" in siblings:
+        return True
+    # Shared-expert banks keep the gate/up/down projections as direct
+    # parameters on one module instead of registering three child linears.
+    parameters = {name for name, _ in parent.named_parameters(recurse=False)}
+    return bool((_FFN_PROJECTIONS - {leaf}) & parameters)
 
 
 def checkpoint_leaf_candidates(name, model=None):

@@ -60,7 +60,7 @@ class FusedPatchEncoder(nn.Module):
         return self.norm(self.blocks(grid.flatten(2).transpose(1, 2) + position))
 
 
-_BLOCK_OWNERS = {"attn": "self_attn", "input_layernorm": "input_layernorm", "post_attention_layernorm": "post_attention_layernorm"}
+_BLOCK_OWNERS = {"attn": "self_attn", "norm1": "input_layernorm", "norm2": "post_attention_layernorm"}
 _CHECKPOINT_OWNERS = {value: key for key, value in _BLOCK_OWNERS.items()}
 
 
@@ -73,4 +73,6 @@ def tile_checkpoint_name(name, prefix, *, export=False):
         return name
     index, owner, rest = parts
     names = _CHECKPOINT_OWNERS if export else _BLOCK_OWNERS
+    if export and rest.startswith("fused_qkv"):
+        rest = "qkv" + rest[len("fused_qkv"):]
     return f"{prefix}{index}.{names.get(owner, owner)}.{rest}"
