@@ -7,8 +7,9 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gptqmodel.utils.triangular import solve_triangular
+from gptqmodel.utils.triangular import solve_triangular, solve_triangular_nfx
 from gptqmodel_nfx import nf28, nf57
+from gptqmodel_nfx import triangular_solve as nfx_triangular_solve
 
 
 ACCELERATOR = torch.cuda.is_available()
@@ -70,3 +71,81 @@ def test_nfx_round_trip_composes_with_triangular_solve(dtype, n):
     assert actual.shape == rhs.shape
     assert _relative(actual, library) < TOLERANCE[dtype]
     assert _relative(actual, oracle) < TOLERANCE[dtype]
+
+
+def _triangular_system(n, dtype, *, upper, unit, seed=0):
+    """A well-conditioned triangular system; unit diagonals hold junk."""
+
+    torch.manual_seed(seed)
+    noise = torch.randn(n, n, device="cuda", dtype=dtype) * 0.05
+    strict = torch.triu(noise, 1) if upper else torch.tril(noise, -1)
+    if unit:
+        diagonal = 0.25 + torch.rand(n, device="cuda", dtype=dtype)
+    else:
+        diagonal = torch.full((n,), 2.0, device="cuda", dtype=dtype)
+    return strict + torch.diag(diagonal)
+
+
+@needs_accelerator
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("n", [8, 16, 24, 32])
+@pytest.mark.parametrize("upper", [False, True])
+@pytest.mark.parametrize("unit", [False, True])
+def test_fused_nfx_solve_matches_decode_then_solve(dtype, n, upper, unit):
+    """The fused kernel decodes A in shared memory and is exact against the oracle."""
+
+    codec = CODECS[dtype]
+    system = _triangular_system(n, dtype, upper=upper, unit=unit)
+    rhs = _rhs(n, 48, dtype)
+    packed, escapes, exp_base = codec.encode(system)
+    decoded = codec.decode(packed, escapes, exp_base, n=n, k=n)
+    assert torch.equal(decoded, system)
+
+    fused = solve_triangular_nfx(
+        packed, escapes, exp_base, rhs, upper=upper, unit_diagonal=unit
+    )
+    compiled = solve_triangular(decoded, rhs, upper=upper, unit_diagonal=unit)
+    library = torch.linalg.solve_triangular(
+        decoded, rhs, upper=upper, unitriangular=unit
+    )
+    oracle = torch.linalg.solve_triangular(
+        decoded.double(), rhs.double(), upper=upper, unitriangular=unit
+    )
+
+    assert fused.dtype == dtype
+    assert fused.shape == rhs.shape
+    assert torch.equal(fused, compiled), "fused decode+solve changed the arithmetic"
+    assert _relative(fused, library) < TOLERANCE[dtype]
+    assert _relative(fused, oracle) < TOLERANCE[dtype]
+
+
+@needs_accelerator
+def test_fused_nfx_solve_validates_operands():
+    n = 16
+    system = _triangular_system(n, torch.float32, upper=False, unit=False)
+    rhs = _rhs(n, 8, torch.float32)
+    packed, escapes, exp_base = nf28.encode(system)
+
+    with pytest.raises(RuntimeError, match="expected"):
+        nfx_triangular_solve(packed, escapes, exp_base, rhs[:8])
+    with pytest.raises(RuntimeError, match="dtype|expected"):
+        nfx_triangular_solve(packed, escapes, exp_base, rhs.double())
+
+    big = _triangular_system(40, torch.float32, upper=False, unit=False)
+    big_packed, big_escapes, big_base = nf28.encode(big)
+    with pytest.raises(RuntimeError, match="1..32"):
+        nfx_triangular_solve(big_packed, big_escapes, big_base, _rhs(40, 4, torch.float32))
+
+
+def test_fused_nfx_helper_falls_back_on_cpu():
+    """The helper decodes and solves on CPU instead of failing the build path."""
+
+    n = 16
+    torch.manual_seed(0)
+    system = torch.tril(torch.randn(n, n) * 0.05, -1) + torch.eye(n) * 2.0
+    rhs = torch.randn(n, 8)
+    packed, escapes, exp_base = nf28.encode(system)
+
+    actual = solve_triangular_nfx(packed, escapes, exp_base, rhs)
+    expected = torch.linalg.solve_triangular(system, rhs, upper=False)
+    assert torch.allclose(actual, expected, rtol=0, atol=1e-6)

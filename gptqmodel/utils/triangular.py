@@ -35,7 +35,7 @@ def solve_triangular(
 
     ``system`` is ``[..., n, n]`` and ``rhs`` is ``[..., n, m]``; both operands
     share one dtype (FP32 or FP64) on one CUDA or ROCm device, and ``n`` is at
-    most 64. Larger systems, other dtypes, CPU tensors and gradient-carrying
+    most 32. Larger systems, other dtypes, CPU tensors and gradient-carrying
     calls use the library solve.
     """
 
@@ -49,3 +49,45 @@ def solve_triangular(
             # the JIT build failed: keep the library solve.
             pass
     return torch.linalg.solve_triangular(system, rhs, upper=upper, unitriangular=unit_diagonal)
+
+
+def solve_triangular_nfx(
+    packed: torch.Tensor,
+    escapes: torch.Tensor,
+    exp_base: int,
+    rhs: torch.Tensor,
+    *,
+    upper: bool = False,
+    unit_diagonal: bool = False,
+) -> torch.Tensor:
+    """Solve a packed NF28/NF57 triangular system without a dense global ``A``.
+
+    ``packed``/``escapes``/``exp_base`` describe the square system (NF28 for
+    FP32, NF57 for FP64); ``rhs`` is dense ``[n, m]`` in the codec dtype. The
+    fused kernel decodes the system into shared memory, so no dense system
+    tensor outlives the call. When the native build or the shape is
+    unsupported, the system is decoded and passed to :func:`solve_triangular`.
+    """
+
+    needs_grad = torch.is_grad_enabled() and (
+        packed.requires_grad or escapes.requires_grad or rhs.requires_grad
+    )
+    if not needs_grad and not torch.compiler.is_compiling():
+        try:
+            from gptqmodel_nfx import triangular_solve as _nfx_solve
+
+            return _nfx_solve(
+                packed,
+                escapes,
+                exp_base,
+                rhs,
+                upper=upper,
+                unit_diagonal=unit_diagonal,
+            )
+        except (AttributeError, ImportError, RuntimeError):  # pragma: no cover - install dependent
+            pass
+    from gptqmodel_nfx import decode as _nfx_decode
+
+    n = rhs.shape[-2]
+    system = _nfx_decode(packed, escapes, exp_base, rhs.dtype, n=n, k=n)
+    return solve_triangular(system, rhs, upper=upper, unit_diagonal=unit_diagonal)

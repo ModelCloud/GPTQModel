@@ -70,6 +70,38 @@ def linear(
     return format_for(x.dtype).linear(x, packed, escapes, exp_base, bias=bias)
 
 
+def triangular_solve(
+    packed: torch.Tensor,
+    escapes: torch.Tensor,
+    exp_base: int,
+    rhs: torch.Tensor,
+    *,
+    upper: bool = False,
+    unit_diagonal: bool = False,
+) -> torch.Tensor:
+    """Fused NFXX decode + triangular solve for a packed square system.
+
+    ``packed``/``escapes`` hold the system ``A`` (NF28 for FP32, NF57 for FP64)
+    with ``n <= 32`` rows; ``rhs`` is the dense ``[n, m]`` right-hand side in
+    the codec dtype. The kernel decodes ``A`` into shared memory and solves
+    ``X = A^-1 B`` without creating a dense global ``A``.
+    """
+
+    if rhs.dtype not in _BY_DTYPE:
+        raise TypeError(f"NFXX triangular solve covers float32 and float64, got {rhs.dtype}")
+    from gptqmodel_nfx import _ext
+
+    op = "triangular57" if rhs.dtype == torch.float64 else "triangular28"
+    return getattr(_ext.load(), op)(
+        packed,
+        escapes,
+        exp_base,
+        rhs,
+        upper,
+        unit_diagonal,
+    )
+
+
 def linear_blocked(
     x: torch.Tensor,
     packed: torch.Tensor,
@@ -154,4 +186,5 @@ __all__ = [
     "format_for",
     "linear",
     "linear_blocked",
+    "triangular_solve",
 ]

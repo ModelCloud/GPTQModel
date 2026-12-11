@@ -117,6 +117,53 @@ relative error 2.8e-16. FP32 agrees with the library FP32 solve to 1.8e-7.
 mantissa bits) and `gptqmodel_nfx.nf57` is a lossless FP64 codec (1 + 4 + 52
 bits). They are payload containers, not arithmetic: the package contains no
 `torch.linalg` call, no Cholesky, and no triangular solve. Their decoded payloads
-are ordinary FP32/FP64 tensors, so they feed the kernel directly — covered by
-`tests/test_nfx_triangular_solve.py`, which round-trips a triangular system and
-its right-hand side through both codecs bit-exactly and then solves.
+are ordinary FP32/FP64 tensors, so they feed the dense kernel directly — covered
+by `tests/test_nfx_triangular_solve.py`, which round-trips a triangular system
+and its right-hand side through both codecs bit-exactly and then solves.
+
+When a caller already holds the system **packed**, `solve_triangular_nfx`
+(`gptqmodel.utils.triangular`) and `gptqmodel_nfx.triangular_solve` decode it
+inside the kernel and solve in one launch. The kernel stages the decoded system
+in shared memory, so no dense global `A` is allocated. `rhs` stays dense: it is
+the wide operand and the solve writes it once. Decoding is bit exact, so the
+fused result is bit-identical to decoding first and calling the dense kernel
+(asserted for FP32/FP64 × lower/upper × unit/non-unit × 8/16/24/32 rows).
+
+```python
+from gptqmodel.utils.triangular import solve_triangular_nfx
+from gptqmodel_nfx import nf57
+
+packed, escapes, exp_base = nf57.encode(system)   # [n, n], FP64, n <= 32
+x = solve_triangular_nfx(packed, escapes, exp_base, rhs)  # [n, m]
+```
+
+The fused kernel is single-system. A batch of systems is a Python loop, which
+is slower than the dense batched kernel because each system is a separate
+launch; use it when the system is already packed, not to avoid a dense batch.
+
+```mermaid
+flowchart TD
+    A["packed NF28/NF57 system<br/>+ dense rhs"] --> B["solve_triangular_nfx"]
+    B --> C{"gradients or torch.compile?"}
+    C -->|"yes"| D["decode system<br/>+ solve_triangular"]
+    C -->|"no"| E{"gptqmodel_nfx build<br/>has the triangular op?"}
+    E -->|"no"| D
+    E -->|"yes"| F["fused kernel<br/>decode A into shared memory, solve"]
+```
+
+| Caller state | Before | After |
+| --- | --- | --- |
+| System packed, dense `rhs` | `codec.decode(A)` then `solve_triangular` | one `solve_triangular_nfx` launch |
+| System already dense | `solve_triangular` | unchanged |
+
+Per-call medians of 100 iterations after 20 warmups, one 4096-column right-hand
+side, RTX 4090:
+
+| System | library | native decode + compiled solve | fused | fused vs decode+solve |
+| --- | ---: | ---: | ---: | ---: |
+| 16×16 FP32 | 21.2 µs | 17.3 µs | 10.2 µs | **1.7x** |
+| 16×16 FP64 | 25.6 µs | 24.4 µs | 14.3 µs | **1.7x** |
+| 24×24 FP32 | 20.6 µs | 22.5 µs | 12.3 µs | **1.8x** |
+| 24×24 FP64 | 31.6 µs | 35.6 µs | 21.2 µs | **1.7x** |
+| 32×32 FP32 | 22.3 µs | 22.5 µs | 15.4 µs | **1.5x** |
+| 32×32 FP64 | 37.7 µs | 35.8 µs | 28.7 µs | **1.2x** |
