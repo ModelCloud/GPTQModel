@@ -52,10 +52,10 @@ def test_lfm2_vl_module_tree_covers_conv_attention_and_mlp_paths():
 
     assert "conv.in_proj" in flat_modules
     assert "conv.out_proj" in flat_modules
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.out_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
     assert "feed_forward.w1" in flat_modules
     assert "feed_forward.w3" in flat_modules
     assert "feed_forward.w2" in flat_modules

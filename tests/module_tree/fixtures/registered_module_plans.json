@@ -2747,14 +2747,14 @@
         ["mlp.down"]
       ]
     },
-    "LFM2QModel/gptq": {
+        "LFM2QModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
         ["operator_norm:!"],
         ["conv.in_proj"],
         ["conv.out_proj"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
-        ["self_attn.out_proj"],
+        ["self_attn.out"],
         ["ffn_norm:!"],
         ["feed_forward.w1", "feed_forward.w3"],
         ["feed_forward.w2"]
@@ -2776,14 +2776,14 @@
         ["feed_forward.experts.{expert_index}.down"]
       ]
     },
-    "LFM2VLQModel/gptq": {
+        "LFM2VLQModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
         ["operator_norm:!"],
         ["conv.in_proj"],
         ["conv.out_proj"],
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
-        ["self_attn.out_proj"],
+        ["self_attn.out"],
         ["ffn_norm:!"],
         ["feed_forward.w1", "feed_forward.w3"],
         ["feed_forward.w2"]
