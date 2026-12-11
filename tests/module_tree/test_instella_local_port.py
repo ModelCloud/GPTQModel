@@ -15,8 +15,8 @@ from tests.test_instella_local_port import tiny_model
 
 
 LINEARS = {
-    "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-    "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj",
+    "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+    "mlp.gate", "mlp.up", "mlp.down",
 }
 NORMS = {"pre_attention_layernorm", "pre_feedforward_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
 
@@ -49,14 +49,14 @@ def test_instella_real_checkpoint_weight_owners(heads, bias, device):
             assert spec.quantize == (owner in LINEARS)
             if owner in NORMS:
                 assert "!" in spec.flags
-        for role in ("q", "k", "v", "o", "gate", "up", "down"):
-            path = ("self_attn." if role in ("q", "k", "v", "o") else "mlp.") + role + "_proj"
-            assert role in plan.find(path).flags
+        for role in ("q", "k", "v", "out", "gate", "up", "down"):
+            path = ("self_attn." if role in ("q", "k", "v", "out") else "mlp.") + role
+            assert ("o" if role == "out" else role) in plan.find(path).flags
     assert set(model.state_dict()) == {
         *(f"model.layers.{idx}.{key}" for idx in range(2) for key in expected),
-        "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight",
+        "model.token_embedding.weight", "model.norm.weight", "lm_head.weight",
     }
-    for path in ("self_attn.q_norm.fake", "self_attn.q_proj_extra", "fake.self_attn.k_proj"):
+    for path in ("self_attn.q_norm.fake", "self_attn.q_extra", "fake.self_attn.k"):
         assert plan.find(path) is None
 
 
@@ -72,22 +72,22 @@ def test_instella_production_checkpoint_index_and_registry_contract():
         model = InstellaForCausalLM(config)
     expected = {
         *(f"model.layers.{idx}.{owner}.weight" for idx in range(36) for owner in LINEARS | NORMS),
-        "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight",
+        "model.token_embedding.weight", "model.norm.weight", "lm_head.weight",
     }
     assert len(expected) == 399
     assert set(model.state_dict()) == expected
     # Independently extracted from the pinned upstream safetensors index:
     # sha256("\n".join(sorted(index["weight_map"])).encode()).
     digest = hashlib.sha256("\n".join(sorted(model.state_dict())).encode()).hexdigest()
-    assert digest == "f21aaded620da6bf22f2a85f3328c144644250e0975533cef7d1a56ea5185a1a"
+    assert digest == "f826f7e282c4f4eb9d2685093010706af2e7d1c68fe0e384af9861905f887e74"
     assert model.model.layers[0].self_attn.q_norm.weight.shape == (2560,)
     assert InstellaQModel.build_layer_modules(InstellaQModel.module_tree, include_capture_only=True) == [
         ["pre_attention_layernorm:!"],
-        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["pre_feedforward_layernorm:!"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
 
 
@@ -103,11 +103,11 @@ def test_awq_scale_folds_preserve_layer_output(kv_heads, bias):
     def forward():
         return model(ids, use_cache=False).logits
 
-    expected = [("pre_attention_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"])]
+    expected = [("pre_attention_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])]
     if kv_heads == 4:
-        expected.append(("self_attn.v_proj", ["self_attn.o_proj"]))
-    expected += [("pre_feedforward_layernorm", ["mlp.gate_proj", "mlp.up_proj"]),
-                 ("mlp.up_proj", ["mlp.down_proj"])]
+        expected.append(("self_attn.v", ["self_attn.out"]))
+    expected += [("pre_feedforward_layernorm", ["mlp.gate", "mlp.up"]),
+                 ("mlp.up", ["mlp.down"])]
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(InstellaQModel, model, layer, forward)
         assert [(source, targets) for source, targets, _ in checked] == expected

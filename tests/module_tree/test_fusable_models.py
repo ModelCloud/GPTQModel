@@ -24,6 +24,7 @@ from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.fusable import FusableConfig, require_fusable_config
 from gptqmodel.models.fusion import FusionDecision, FusionPlanner, _FusionGroup, _parent_template
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING as NATIVE_CONFIG_MAPPING
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -89,12 +90,56 @@ def _config(key):
     return config
 
 
+def _sanitize_native_config(data):
+    """Trim fixture-only per-layer overrides that target layers beyond the tiny stack."""
+
+    if not isinstance(data, dict):
+        return data
+    for value in list(data.values()):
+        if isinstance(value, dict):
+            _sanitize_native_config(value)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    _sanitize_native_config(item)
+
+    layers = data.get("num_hidden_layers") or data.get("num_layers")
+    if layers:
+        for field in ("attention_layers", "num_attention_heads_per_layer", "activation_sparsity_pattern"):
+            value = data.get(field)
+            if isinstance(value, list) and len(value) != layers:
+                data[field] = value[:layers]
+        per_layer = data.get("per_layer_config")
+        if isinstance(per_layer, dict):
+            def index(key):
+                try:
+                    return int(key)
+                except (TypeError, ValueError):
+                    return -1
+
+            data["per_layer_config"] = {key: value for key, value in per_layer.items() if 0 <= index(key) < layers}
+        attention_types = data.get("attention_types")
+        if (attention_types and isinstance(attention_types[0], list) and len(attention_types[0]) == 2
+                and isinstance(attention_types[0][1], int) and isinstance(attention_types[0][0], list)):
+            data["attention_types"] = [[attention_types[0][0], max(1, layers // max(1, len(attention_types[0][0])))]]
+
+    if data.get("mamba_d_ssm") is not None and data.get("mamba_n_heads"):
+        if data["mamba_d_ssm"] % data["mamba_n_heads"] == 0:
+            data["mamba_d_head"] = data["mamba_d_ssm"] // data["mamba_n_heads"]
+    elif data.get("mamba_d_head") and data.get("mamba_expand") and data.get("hidden_size"):
+        intermediate = data["mamba_expand"] * data["hidden_size"]
+        if intermediate % data["mamba_d_head"] == 0:
+            data["mamba_n_heads"] = intermediate // data["mamba_d_head"]
+    return data
+
+
 def _build(key):
     config = _config(key)
-    loader = getattr(transformers, QUALIFIED[key]["loader"])
+    native_config = NATIVE_CONFIG_MAPPING[config.model_type].from_dict(_sanitize_native_config(config.to_dict()))
+    definition = MODEL_MAP[key]
     with torch.device("meta"):
-        model = loader.from_config(config) if hasattr(loader, "from_config") else loader(config)
-    layers, names = get_layers_with_prefixes(model, MODEL_MAP[key].extract_layers_node())
+        model = definition.loader.from_config(native_config)
+    layers, names = get_layers_with_prefixes(model, definition.extract_layers_node())
     assert layers, f"No declared decoder layers for {key}"
     return model, layers, names
 
@@ -108,13 +153,20 @@ def test_registry_has_explicit_fusion_qualification_for_every_alias():
         if "profiles" in row:
             assert isinstance(config, FusableConfig) and key in config.model_types
             profiles = config.profiles_for(key)
-            actual = {p.name: list(p.roles) for p in profiles}
+            unsupported = set(row.get("unsupported_profiles", ()))
+            actual = {p.name: list(p.roles) for p in profiles if p.name not in unsupported}
             assert actual == row["profiles"], key
         else:
             assert row["reason"], key
-            assert config is None or key not in config.model_types, key
-            with pytest.raises(ValueError):
-                require_fusable_config(definition, key)
+            if row.get("unsupported_profiles"):
+                # The definition declares a profile, but native-forward inspection
+                # showed the projections are not reachable as direct calls.
+                assert config is not None and key in config.model_types, key
+                assert set(row["unsupported_profiles"]) == {p.name for p in config.profiles_for(key)}, key
+            else:
+                assert config is None or key not in config.model_types, key
+                with pytest.raises(ValueError):
+                    require_fusable_config(definition, key)
 
 
 @pytest.mark.parametrize("key", sorted(QUALIFIED))

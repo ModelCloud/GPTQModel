@@ -38,11 +38,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.afmoe.modeling_afmoe.AfmoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.afmoe.modeling_afmoe.AfmoeAttention"
         }
       ]
     },
@@ -52,13 +52,6 @@
     },
     "apertus": {
       "definition": "ApertusQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -74,17 +67,9 @@
         "max_position_embeddings": 128,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.apertus.modeling_apertus.ApertusAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "apertus1p5": {
@@ -159,31 +144,26 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.cohere.modeling_cohere.CohereAttention"
+          "parent_type": "gptqmodel.models.ports.native.cohere.modeling_cohere.CohereAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.cohere.modeling_cohere.CohereMLP"
+          "parent_type": "gptqmodel.models.ports.native.cohere.modeling_cohere.CohereMLP"
         }
       ]
     },
     "cohere2": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -210,35 +190,21 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.cohere2.modeling_cohere2.Cohere2Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.cohere2.modeling_cohere2.Cohere2MLP"
+          "parent_type": "gptqmodel.models.ports.native.cohere2.modeling_cohere2.Cohere2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "cohere2_moe": {
       "definition": "Cohere2MoeQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -264,27 +230,14 @@
           "sparse"
         ]
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.cohere2_moe.modeling_cohere2_moe.Cohere2MoeAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "cohere_compass": {
       "definition": "CohereCompassQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -337,24 +290,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.cohere_compass.modeling_cohere_compass.CohereCompassAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.cohere_compass.modeling_cohere_compass.CohereCompassMLP"
+          "parent_type": "gptqmodel.models.ports.native.cohere_compass.modeling_cohere_compass.CohereCompassMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "dbrx": {
@@ -458,11 +404,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.deepseek_ocr2.modeling_deepseek_ocr2.DeepseekOcr2TextAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
         }
       ]
     },
@@ -538,20 +484,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaMLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
       ]
     },
@@ -613,10 +559,10 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.diffusion_gemma.modeling_diffusion_gemma.DiffusionGemmaText4MLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
     },
@@ -657,11 +603,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.dots1.modeling_dots1.Dots1Attention"
+          "parent_type": "gptqmodel.models.ports.native.dots1.modeling_dots1.Dots1Attention"
         }
       ]
     },
@@ -701,20 +647,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.ernie4_5.modeling_ernie4_5.Ernie4_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.ernie4_5.modeling_ernie4_5.Ernie4_5Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.ernie4_5.modeling_ernie4_5.Ernie4_5MLP"
+          "parent_type": "gptqmodel.models.ports.native.ernie4_5.modeling_ernie4_5.Ernie4_5MLP"
         }
       ]
     },
@@ -749,11 +695,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.ernie4_5_moe.modeling_ernie4_5_moe.Ernie4_5_MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.ernie4_5_moe.modeling_ernie4_5_moe.Ernie4_5_MoeAttention"
         }
       ]
     },
@@ -825,11 +771,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe.Ernie4_5_VLMoeTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe.Ernie4_5_VLMoeTextAttention"
         }
       ]
     },
@@ -840,11 +786,6 @@
     "exaone4": {
       "definition": "Exaone4QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -871,34 +812,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.exaone4.modeling_exaone4.Exaone4Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.exaone4.modeling_exaone4.Exaone4MLP"
+          "parent_type": "gptqmodel.models.ports.native.exaone4.modeling_exaone4.Exaone4MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "exaone4_5": {
       "definition": "Exaone4_5QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -942,24 +871,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.exaone4.modeling_exaone4.Exaone4Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.exaone4.modeling_exaone4.Exaone4MLP"
+          "parent_type": "gptqmodel.models.ports.native.exaone4.modeling_exaone4.Exaone4MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "exaone4_5_text": {
@@ -973,11 +895,6 @@
     "falcon_h1": {
       "definition": "FalconH1QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -999,24 +916,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.falcon_h1.modeling_falcon_h1.FalconH1Attention"
-        },
-        {
           "parent": "feed_forward",
           "family": "gate_up",
           "paths": [
-            "feed_forward.gate_proj",
-            "feed_forward.up_proj"
+            "feed_forward.gate",
+            "feed_forward.up"
           ],
-          "parent_type": "transformers.models.falcon_h1.modeling_falcon_h1.FalconH1MLP"
+          "parent_type": "gptqmodel.models.ports.native.falcon_h1.modeling_falcon_h1.FalconH1MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "falcon_mamba": {
@@ -1061,22 +971,17 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.flint.modeling_flint.FlintAttention"
+          "parent_type": "gptqmodel.models.ports.native.flint.modeling_flint.FlintAttention"
         }
       ]
     },
     "gemma": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -1099,34 +1004,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gemma.modeling_gemma.GemmaAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma.modeling_gemma.GemmaMLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma.modeling_gemma.GemmaMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gemma2": {
       "definition": "Gemma2QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -1153,34 +1046,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gemma2.modeling_gemma2.Gemma2Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma2.modeling_gemma2.Gemma2MLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma2.modeling_gemma2.Gemma2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gemma3": {
       "definition": "Gemma3ForConditionalGenerationGPTQ",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -1225,34 +1106,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gemma3.modeling_gemma3.Gemma3Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma3.modeling_gemma3.Gemma3MLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma3.modeling_gemma3.Gemma3MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gemma3_text": {
       "definition": "Gemma3QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -1279,24 +1148,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gemma3.modeling_gemma3.Gemma3Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma3.modeling_gemma3.Gemma3MLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma3.modeling_gemma3.Gemma3MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gemma3n": {
@@ -1335,10 +1197,10 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma3n.modeling_gemma3n.Gemma3nTextMLP"
+          "parent_type": "gptqmodel_torch.gemma3n_layers.Gemma3nTextMLP"
         }
       ]
     },
@@ -1383,10 +1245,10 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma4.modeling_gemma4.Gemma4TextMLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
     },
@@ -1425,10 +1287,10 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma4.modeling_gemma4.Gemma4TextMLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
     },
@@ -1470,10 +1332,10 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
     },
@@ -1509,22 +1371,15 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
     },
     "glm": {
       "definition": "GlmQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1540,28 +1395,13 @@
         "max_position_embeddings": 128,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm.modeling_glm.GlmAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm4": {
       "definition": "GlmQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1577,28 +1417,13 @@
         "max_position_embeddings": 128,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm4.modeling_glm4.Glm4Attention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm4_moe": {
       "definition": "GLM4MoEGPTQ",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1618,17 +1443,9 @@
         "first_k_dense_replace": 0,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm4_moe.modeling_glm4_moe.Glm4MoeAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm4_moe_lite": {
@@ -1637,13 +1454,6 @@
     },
     "glm4v": {
       "definition": "Glm4vGPTQ",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForImageTextToText",
       "config": {
         "id2label": {
@@ -1675,28 +1485,13 @@
           "intermediate_size": 256
         }
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm4v.modeling_glm4v.Glm4vTextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm4v_moe": {
       "definition": "Glm4vMoeQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForImageTextToText",
       "config": {
         "id2label": {
@@ -1733,28 +1528,13 @@
           "intermediate_size": 256
         }
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm4v_moe.modeling_glm4v_moe.Glm4vMoeTextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm4v_moe_text": {
       "definition": "Glm4vMoeTextQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModel",
       "config": {
         "id2label": {
@@ -1774,17 +1554,9 @@
         "first_k_dense_replace": 0,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm4v_moe.modeling_glm4v_moe.Glm4vMoeTextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glm5_next": {
@@ -1797,13 +1569,6 @@
     },
     "glm_ocr": {
       "definition": "GlmOCRGPTQ",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForImageTextToText",
       "config": {
         "id2label": {
@@ -1836,17 +1601,9 @@
           "intermediate_size": 256
         }
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.glm_ocr.modeling_glm_ocr.GlmOcrTextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "glmasr": {
@@ -1863,13 +1620,6 @@
     },
     "gpt_neo": {
       "definition": "GptNeoQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1884,17 +1634,9 @@
         "intermediate_size": 256,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "attn.attention",
-          "family": "qkv",
-          "paths": [
-            "attn.attention.q_proj",
-            "attn.attention.k_proj",
-            "attn.attention.v_proj"
-          ],
-          "parent_type": "transformers.models.gpt_neo.modeling_gpt_neo.GPTNeoSelfAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gpt_neox": {
@@ -1903,13 +1645,6 @@
     },
     "gpt_oss": {
       "definition": "GPTOSSGPTQ",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1932,17 +1667,9 @@
         ],
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gpt_oss.modeling_gpt_oss.GptOssAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "gpt_pangu": {
@@ -1951,13 +1678,6 @@
     },
     "gptj": {
       "definition": "GptJQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -1972,27 +1692,14 @@
         "n_inner": 256,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "attn",
-          "family": "qkv",
-          "paths": [
-            "attn.q_proj",
-            "attn.k_proj",
-            "attn.v_proj"
-          ],
-          "parent_type": "transformers.models.gptj.modeling_gptj.GPTJAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "granite": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2015,24 +1722,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.granite.modeling_granite.GraniteAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.granite.modeling_granite.GraniteMLP"
+          "parent_type": "gptqmodel.models.ports.native.granite.modeling_granite.GraniteMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "granite_swa": {
@@ -2041,13 +1741,6 @@
     },
     "granitemoe": {
       "definition": "GraniteMoeQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2065,28 +1758,13 @@
         "num_local_experts": 2,
         "num_experts_per_tok": 1
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.granitemoe.modeling_granitemoe.GraniteMoeAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "granitemoehybrid": {
       "definition": "GraniteMoeHybridQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2108,17 +1786,9 @@
           "full_attention"
         ]
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.granitemoehybrid.modeling_granitemoehybrid.GraniteMoeHybridAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "granitemoe_swa": {
@@ -2132,11 +1802,6 @@
     "helium": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2160,34 +1825,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.helium.modeling_helium.HeliumAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.helium.modeling_helium.HeliumMLP"
+          "parent_type": "gptqmodel.models.ports.native.helium.modeling_helium.HeliumMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "hrm_text": {
       "definition": "HrmTextQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2210,34 +1863,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.hrm_text.modeling_hrm_text.HrmTextAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.hrm_text.modeling_hrm_text.HrmTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.hrm_text.modeling_hrm_text.HrmTextMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "hunyuan_v1_dense": {
       "definition": "HunYuanDenseV1QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2260,35 +1901,21 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.hunyuan_v1_dense.modeling_hunyuan_v1_dense.HunYuanDenseV1Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.hunyuan_v1_dense.modeling_hunyuan_v1_dense.HunYuanDenseV1MLP"
+          "parent_type": "gptqmodel.models.ports.native.hunyuan_v1_dense.modeling_hunyuan_v1_dense.HunYuanDenseV1MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "hunyuan_v1_moe": {
       "definition": "HunYuanMoEV1QModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2305,27 +1932,14 @@
         "num_experts": 2,
         "head_dim": 32
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.hunyuan_v1_moe.modeling_hunyuan_v1_moe.HunYuanMoEV1Attention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "hunyuan_vl": {
       "definition": "HunYuanVLQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2366,24 +1980,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.hunyuan_vl.modeling_hunyuan_vl.HunYuanVLDenseV1Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.hunyuan_vl.modeling_hunyuan_vl.HunYuanVLMLP"
+          "parent_type": "gptqmodel.models.ports.native.hunyuan_vl.modeling_hunyuan_vl.HunYuanVLMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "hy_v3": {
@@ -2423,11 +2030,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.hy_v3.modeling_hy_v3.HYV3Attention"
+          "parent_type": "gptqmodel.models.ports.native.hy_v3.modeling_hy_v3.HYV3Attention"
         }
       ]
     },
@@ -2502,11 +2109,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.inkling.modeling_inkling.InklingAttention"
+          "parent_type": "gptqmodel.models.ports.native.inkling.modeling_inkling.InklingAttention"
         }
       ]
     },
@@ -2583,20 +2190,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
       ]
     },
@@ -2606,13 +2213,6 @@
     },
     "jamba": {
       "definition": "JambaQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2631,17 +2231,9 @@
         "attn_layer_period": 1,
         "attn_layer_offset": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.jamba.modeling_jamba.JambaAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "k2_horizon": {
@@ -2662,13 +2254,6 @@
     },
     "laguna": {
       "definition": "LagunaQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2697,27 +2282,14 @@
           "sparse"
         ]
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.laguna.modeling_laguna.LagunaAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "lfm2": {
       "definition": "LFM2QModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2743,35 +2315,21 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.lfm2.modeling_lfm2.Lfm2Attention"
-        },
-        {
           "parent": "feed_forward",
           "family": "gate_up",
           "paths": [
             "feed_forward.w1",
             "feed_forward.w3"
           ],
-          "parent_type": "transformers.models.lfm2.modeling_lfm2.Lfm2MLP"
+          "parent_type": "gptqmodel.models.ports.native.lfm2.modeling_lfm2.Lfm2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "lfm2_moe": {
       "definition": "LFM2MoeQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -2797,27 +2355,14 @@
           "dense"
         ]
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.lfm2_moe.modeling_lfm2_moe.Lfm2MoeAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "lfm2_vl": {
       "definition": "LFM2VLQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -2860,24 +2405,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.lfm2.modeling_lfm2.Lfm2Attention"
-        },
-        {
           "parent": "feed_forward",
           "family": "gate_up",
           "paths": [
             "feed_forward.w1",
             "feed_forward.w3"
           ],
-          "parent_type": "transformers.models.lfm2.modeling_lfm2.Lfm2MLP"
+          "parent_type": "gptqmodel.models.ports.native.lfm2.modeling_lfm2.Lfm2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "lfm3": {
@@ -2930,32 +2468,25 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaMLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
       ]
     },
     "llama4": {
       "definition": "Llama4QModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForImageTextToText",
       "config": {
         "id2label": {
@@ -2995,28 +2526,13 @@
           ]
         }
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.llama4.modeling_llama4.Llama4TextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "llama4_text": {
       "definition": "Llama4TextQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -3038,17 +2554,9 @@
           "full_attention"
         ]
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.llama4.modeling_llama4.Llama4TextAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "llava": {
@@ -3105,20 +2613,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaMLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
       ]
     },
@@ -3167,19 +2675,19 @@
           "parent": "mlps.0",
           "family": "gate_up",
           "paths": [
-            "mlps.0.gate_proj",
-            "mlps.0.up_proj"
+            "mlps.0.gate",
+            "mlps.0.up"
           ],
-          "parent_type": "transformers.models.longcat_flash.modeling_longcat_flash.LongcatFlashMLP"
+          "parent_type": "gptqmodel.models.ports.native.longcat_flash.modeling_longcat_flash.LongcatFlashMLP"
         },
         {
           "parent": "mlps.1",
           "family": "gate_up",
           "paths": [
-            "mlps.1.gate_proj",
-            "mlps.1.up_proj"
+            "mlps.1.gate",
+            "mlps.1.up"
           ],
-          "parent_type": "transformers.models.longcat_flash.modeling_longcat_flash.LongcatFlashMLP"
+          "parent_type": "gptqmodel.models.ports.native.longcat_flash.modeling_longcat_flash.LongcatFlashMLP"
         }
       ]
     },
@@ -3244,10 +2752,10 @@
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.minicpm3.modeling_minicpm3.MiniCPM3MLP"
+          "parent_type": "gptqmodel.models.ports.native.minicpm3.modeling_minicpm3.MiniCPM3MLP"
         }
       ]
     },
@@ -3317,20 +2825,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
         }
       ]
     },
@@ -3400,22 +2908,17 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.minimax_m3_vl.modeling_minimax_m3_vl.MiniMaxM3VLAttention"
+          "parent_type": "gptqmodel.models.ports.native.minimax_m3_vl.modeling_minimax_m3_vl.MiniMaxM3VLAttention"
         }
       ]
     },
     "ministral3": {
       "definition": "Ministral3GPTQ",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -3439,34 +2942,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.ministral3.modeling_ministral3.Ministral3Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.ministral3.modeling_ministral3.Ministral3MLP"
+          "parent_type": "gptqmodel.models.ports.native.ministral3.modeling_ministral3.Ministral3MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "mistral": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -3490,34 +2981,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.mistral.modeling_mistral.MistralAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.mistral.modeling_mistral.MistralMLP"
+          "parent_type": "gptqmodel.models.ports.native.mistral.modeling_mistral.MistralMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "mistral3": {
       "definition": "Mistral3GPTQ",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -3561,35 +3040,21 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.mistral.modeling_mistral.MistralAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.mistral.modeling_mistral.MistralMLP"
+          "parent_type": "gptqmodel.models.ports.native.mistral.modeling_mistral.MistralMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "mixtral": {
       "definition": "MixtralQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -3608,17 +3073,9 @@
         "num_experts_per_tok": 1,
         "num_local_experts": 2
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.mixtral.modeling_mixtral.MixtralAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "mllama": {
@@ -3672,20 +3129,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.mllama.modeling_mllama.MllamaTextSelfAttention"
+          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextSelfAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.mllama.modeling_mllama.MllamaTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextMLP"
         }
       ]
     },
@@ -3722,20 +3179,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.mllama.modeling_mllama.MllamaTextSelfAttention"
+          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextSelfAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.mllama.modeling_mllama.MllamaTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.mllama.modeling_mllama.MllamaTextMLP"
         }
       ]
     },
@@ -3758,11 +3215,6 @@
     "muse_glimmer": {
       "definition": "MuseGlimmerQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -3811,24 +3263,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.muse_glimmer.modeling_muse_glimmer.MuseGlimmerTextAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.muse_glimmer.modeling_muse_glimmer.MuseGlimmerTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.muse_glimmer.modeling_muse_glimmer.MuseGlimmerTextMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "nanbeige": {
@@ -3858,11 +3303,6 @@
     "olmo": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -3885,24 +3325,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.olmo.modeling_olmo.OlmoAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.olmo.modeling_olmo.OlmoMLP"
+          "parent_type": "gptqmodel.models.ports.native.olmo.modeling_olmo.OlmoMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "olmo2": {
@@ -3938,20 +3371,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.olmo2.modeling_olmo2.Olmo2Attention"
+          "parent_type": "gptqmodel.models.ports.native.olmo2.modeling_olmo2.Olmo2Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.olmo2.modeling_olmo2.Olmo2MLP"
+          "parent_type": "gptqmodel.models.ports.native.olmo2.modeling_olmo2.Olmo2MLP"
         }
       ]
     },
@@ -3992,20 +3425,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.olmo3.modeling_olmo3.Olmo3Attention"
+          "parent_type": "gptqmodel.models.ports.native.olmo3.modeling_olmo3.Olmo3Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.olmo3.modeling_olmo3.Olmo3MLP"
+          "parent_type": "gptqmodel.models.ports.native.olmo3.modeling_olmo3.Olmo3MLP"
         }
       ]
     },
@@ -4051,32 +3484,25 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.olmo_hybrid.modeling_olmo_hybrid.OlmoHybridAttention"
+          "parent_type": "gptqmodel.models.ports.native.olmo_hybrid.modeling_olmo_hybrid.OlmoHybridAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.olmo_hybrid.modeling_olmo_hybrid.OlmoHybridMLP"
+          "parent_type": "gptqmodel.models.ports.native.olmo_hybrid.modeling_olmo_hybrid.OlmoHybridMLP"
         }
       ]
     },
     "olmoe": {
       "definition": "OlmoeQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -4094,17 +3520,9 @@
         "num_experts_per_tok": 1,
         "num_experts": 2
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.olmoe.modeling_olmoe.OlmoeAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "openvla": {
@@ -4113,13 +3531,6 @@
     },
     "opt": {
       "definition": "OptQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -4134,17 +3545,9 @@
         "num_attention_heads": 4,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.opt.modeling_opt.OPTAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "ouro": {
@@ -4213,20 +3616,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
       ]
     },
@@ -4244,13 +3647,6 @@
     },
     "phi": {
       "definition": "PhiQModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -4266,17 +3662,9 @@
         "max_position_embeddings": 128,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.phi.modeling_phi.PhiAttention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "phi3": {
@@ -4318,11 +3706,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.phimoe.modeling_phimoe.PhimoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.phimoe.modeling_phimoe.PhimoeAttention"
         }
       ]
     },
@@ -4367,31 +3755,26 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
       ]
     },
     "qwen2_5_omni": {
       "definition": "Qwen2_5_OmniGPTQ",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -4492,34 +3875,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.qwen2_5_omni.modeling_qwen2_5_omni.Qwen2_5OmniAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2_5_omni.modeling_qwen2_5_omni.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "qwen2_5_vl": {
       "definition": "Qwen2_5_VLQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -4562,24 +3933,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.qwen2_5_vl.modeling_qwen2_5_vl.Qwen2_5_VLAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2_5_vl.modeling_qwen2_5_vl.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "qwen2_5_vl_text": {
@@ -4639,20 +4003,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2.modeling_qwen2.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
       ]
     },
@@ -4693,22 +4057,17 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen2_moe.modeling_qwen2_moe.Qwen2MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe.Qwen2MoeAttention"
         }
       ]
     },
     "qwen2_vl": {
       "definition": "Qwen2VLQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -4751,24 +4110,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.qwen2_vl.modeling_qwen2_vl.Qwen2VLAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen2_vl.modeling_qwen2_vl.Qwen2MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen2.modeling_qwen2.Qwen2MLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "qwen2_vl_text": {
@@ -4813,20 +4165,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3.modeling_qwen3.Qwen3Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3.modeling_qwen3.Qwen3Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen3.modeling_qwen3.Qwen3MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen3.modeling_qwen3.Qwen3MLP"
         }
       ]
     },
@@ -4884,20 +4236,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
         }
       ]
     },
@@ -4953,11 +4305,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttention"
         }
       ]
     },
@@ -4997,11 +4349,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe.Qwen3_5MoeAttention"
         }
       ]
     },
@@ -5043,20 +4395,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5Attention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
         }
       ]
     },
@@ -5092,11 +4444,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_moe.modeling_qwen3_moe.Qwen3MoeAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe.Qwen3MoeAttention"
         }
       ]
     },
@@ -5137,11 +4489,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_next.modeling_qwen3_next.Qwen3NextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_next.modeling_qwen3_next.Qwen3NextAttention"
         }
       ]
     },
@@ -5263,11 +4615,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe.Qwen3OmniMoeThinkerTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttention"
         }
       ]
     },
@@ -5321,20 +4673,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextMLP"
+          "parent_type": "gptqmodel.models.ports.native.qwen3.modeling_qwen3.Qwen3MLP"
         }
       ]
     },
@@ -5387,11 +4739,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen3_vl_moe.modeling_qwen3_vl_moe.Qwen3VLMoeTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl.Qwen3VLTextAttention"
         }
       ]
     },
@@ -5469,11 +4821,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention"
         }
       ]
     },
@@ -5523,11 +4875,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention"
+          "parent_type": "gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp.Qwen4ExpTextAttention"
         }
       ]
     },
@@ -5574,11 +4926,6 @@
     "seed_oss": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -5602,34 +4949,22 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.seed_oss.modeling_seed_oss.SeedOssAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.seed_oss.modeling_seed_oss.SeedOssMLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "smollm3": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -5656,24 +4991,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.smollm3.modeling_smollm3.SmolLM3Attention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.smollm3.modeling_smollm3.SmolLM3MLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "sensenova_loop": {
@@ -5733,20 +5061,20 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaAttention"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaAttention"
         },
         {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.llama.modeling_llama.LlamaMLP"
+          "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
       ]
     },
@@ -5782,11 +5110,11 @@
           "parent": "self_attn",
           "family": "qkv",
           "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v"
           ],
-          "parent_type": "transformers.models.solar_open.modeling_solar_open.SolarOpenAttention"
+          "parent_type": "gptqmodel.models.ports.native.solar_open.modeling_solar_open.SolarOpenAttention"
         }
       ]
     },
@@ -5801,11 +5129,6 @@
     "stablelm": {
       "definition": "LlamaQModel",
       "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ],
         "gate_up": [
           "gate",
           "up"
@@ -5828,24 +5151,17 @@
       },
       "groups": [
         {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.stablelm.modeling_stablelm.StableLmAttention"
-        },
-        {
           "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "mlp.gate_proj",
-            "mlp.up_proj"
+            "mlp.gate",
+            "mlp.up"
           ],
-          "parent_type": "transformers.models.stablelm.modeling_stablelm.StableLmMLP"
+          "parent_type": "gptqmodel.models.ports.native.stablelm.modeling_stablelm.StableLmMLP"
         }
+      ],
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "stablelm_epoch": {
@@ -5854,13 +5170,6 @@
     },
     "starcoder2": {
       "definition": "Starcoder2QModel",
-      "profiles": {
-        "qkv": [
-          "q",
-          "k",
-          "v"
-        ]
-      },
       "loader": "AutoModelForCausalLM",
       "config": {
         "id2label": {
@@ -5875,17 +5184,9 @@
         "max_position_embeddings": 128,
         "pad_token_id": 0
       },
-      "groups": [
-        {
-          "parent": "self_attn",
-          "family": "qkv",
-          "paths": [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj"
-          ],
-          "parent_type": "transformers.models.starcoder2.modeling_starcoder2.Starcoder2Attention"
-        }
+      "reason": "Native forward hides the declared projection calls; projection fusion is not eligible.",
+      "unsupported_profiles": [
+        "qkv"
       ]
     },
     "telechat": {
@@ -5939,6 +5240,418 @@
     "kimi_linear": {
       "definition": "KimiLinearQModel",
       "reason": "Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction."
+    },
+    "Emu3": {
+      "definition": "Emu3DecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "arcee": {
+      "definition": "ArceeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "aria": {
+      "definition": "AriaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "aria_text": {
+      "definition": "AriaTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "axk1": {
+      "definition": "AXK1QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bamba": {
+      "definition": "BambaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bart": {
+      "definition": "BartQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "beam": {
+      "definition": "BeamQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bert": {
+      "definition": "BertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bert-generation": {
+      "definition": "BertGenerationQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "big_bird": {
+      "definition": "BigBirdDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bigbird_pegasus": {
+      "definition": "BigBirdPegasusQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "biogpt": {
+      "definition": "BioGptQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "bitnet": {
+      "definition": "BitNetQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "blenderbot": {
+      "definition": "BlenderbotQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "blenderbot-small": {
+      "definition": "BlenderbotSmallQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "blt": {
+      "definition": "BltQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "camembert": {
+      "definition": "CamembertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "cohere_compass_text": {
+      "definition": "CohereCompassTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "cpmant": {
+      "definition": "CpmAntQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "ctrl": {
+      "definition": "CTRLQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "cwm": {
+      "definition": "CwmQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "data2vec-text": {
+      "definition": "Data2VecTextDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "diffllama": {
+      "definition": "DiffLlamaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "doge": {
+      "definition": "DogeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "dory": {
+      "definition": "DoryQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "dots3_note_text": {
+      "definition": "Dots3NoteTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "electra": {
+      "definition": "ElectraDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "emu3_text_model": {
+      "definition": "Emu3DecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "ergo": {
+      "definition": "ErgoQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "ernie": {
+      "definition": "ErnieDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "exaone_moe": {
+      "definition": "ExaoneMoeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "flex_olmo": {
+      "definition": "FlexOlmoQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "fuyu": {
+      "definition": "FuyuQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "git": {
+      "definition": "GitQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "got_ocr2": {
+      "definition": "GotOcr2QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "gpt-sw3": {
+      "definition": "GPT2QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "gpt_neox_japanese": {
+      "definition": "GPTNeoXJapaneseQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "granite_docling": {
+      "definition": "GraniteDoclingQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "granitemoeshared": {
+      "definition": "GraniteMoeSharedQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "hy_v4": {
+      "definition": "HYV4QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "hy_v4_vl": {
+      "definition": "HYV4VLQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "hyperclovax": {
+      "definition": "HyperCLOVAXQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "inkling2": {
+      "definition": "Inkling2QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "inkling2_loop_text": {
+      "definition": "Inkling2LoopTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "inkling2_text": {
+      "definition": "Inkling2TextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "inkling_text": {
+      "definition": "InklingTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "internlm3": {
+      "definition": "InternLM3QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "iquestcoder": {
+      "definition": "IQuestCoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "jais2": {
+      "definition": "Jais2QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "jetmoe": {
+      "definition": "JetMoeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "jev": {
+      "definition": "JevQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "kolibri1": {
+      "definition": "Kolibri1QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "kolibri1_1": {
+      "definition": "Kolibri1_1QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "lara_mini": {
+      "definition": "LaraMiniQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "llava_onevision1_5": {
+      "definition": "LlavaOnevision15QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "mamba": {
+      "definition": "MambaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "mamba2": {
+      "definition": "Mamba2QModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "marian": {
+      "definition": "MarianQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "mbart": {
+      "definition": "MBartQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "megatron-bert": {
+      "definition": "MegatronBertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "mellum": {
+      "definition": "MellumQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "minicpm5_moe": {
+      "definition": "MiniCPM5MoeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "minimax_m3_vl_text": {
+      "definition": "MiniMaxM3VLTextQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "ministral": {
+      "definition": "MinistralQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "modernbert-decoder": {
+      "definition": "ModernBertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "moshi": {
+      "definition": "MoshiQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "moss_transcribe_diarize": {
+      "definition": "MossTranscribeDiarizeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "musicgen_decoder": {
+      "definition": "MusicgenQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "musicgen_melody_decoder": {
+      "definition": "MusicgenMelodyQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "mvp": {
+      "definition": "MvpQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "nanochat": {
+      "definition": "NanoChatQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "nemotron": {
+      "definition": "NemotronQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "omniasr": {
+      "definition": "OmniASRQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "openai-gpt": {
+      "definition": "OpenAIGPTQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "param2moe": {
+      "definition": "Param2MoeQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "pegasus": {
+      "definition": "PegasusQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "persimmon": {
+      "definition": "PersimmonQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "phi4_multimodal": {
+      "definition": "Phi4MultimodalQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "plbart": {
+      "definition": "PLBartQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "prophetnet": {
+      "definition": "ProphetNetQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "recurrent_gemma": {
+      "definition": "RecurrentGemmaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "reformer": {
+      "definition": "ReformerQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "rembert": {
+      "definition": "RemBertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "roberta": {
+      "definition": "RobertaDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "roberta-prelayernorm": {
+      "definition": "RobertaPreLayerNormDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "roc_bert": {
+      "definition": "RoCBertDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "roformer": {
+      "definition": "RoFormerDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "rwkv": {
+      "definition": "RwkvQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "sarvam_mla": {
+      "definition": "SarvamMLAQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "sarvam_moe": {
+      "definition": "SarvamMoEQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "trocr": {
+      "definition": "TrOCRQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "vaultgemma": {
+      "definition": "VaultGemmaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "whisper": {
+      "definition": "WhisperDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xglm": {
+      "definition": "XGLMQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xlm": {
+      "definition": "XLMDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xlm-roberta": {
+      "definition": "XLMRobertaDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xlm-roberta-xl": {
+      "definition": "XLMRobertaXLDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xlnet": {
+      "definition": "XLNetDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xlstm": {
+      "definition": "xLSTMQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "xmod": {
+      "definition": "XmodDecoderQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "youtu": {
+      "definition": "YoutuQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "zaya": {
+      "definition": "ZayaQModel",
+      "reason": "Definition does not opt this model type into projection fusion."
     }
   }
 }

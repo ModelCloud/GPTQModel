@@ -17,7 +17,7 @@ from tests.benchmark_llama_fusion import (
     assert_greedy_divergence_is_tie_break,
     storage_footprint,
 )
-from tests.module_tree.test_llama_fusion import _wrapper
+from tests.module_tree.test_fusable_config import _wrapper
 
 
 EXECUTORS = {

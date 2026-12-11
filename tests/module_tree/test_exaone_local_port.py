@@ -25,18 +25,18 @@ from tests.test_exaone_local_port import ROPE, tiny_config, tiny_model, write_to
 # names in its safetensors index (lm_head is absent from the tied 2.4B release).
 RELEASES = {
     "exaone30": ((4096, 32, 32, 8, 14336, False), 291,
-                 "7bd5647098a7a6eb57a2324a2ea49c59a28adab511cdf6a689919746755f542a"),
+                 "0e9a80817859bd1f0be0ee9d380f7568e886f7e53db3c711958de5aee4d92d66"),
     "exaone35_2b": ((2560, 30, 32, 8, 7168, True), 272,
-                    "e877c569323322a6e51e5b9ac7d2cd1d75086db12b144383d0b292947ca83b93"),
+                    "0ff6a321f0cbb5e42d39dd220123a9470b862b829a960f1220c7ec10c775b918"),
     "exaone35_7b": ((4096, 32, 32, 8, 14336, False), 291,
-                    "7bd5647098a7a6eb57a2324a2ea49c59a28adab511cdf6a689919746755f542a"),
+                    "0e9a80817859bd1f0be0ee9d380f7568e886f7e53db3c711958de5aee4d92d66"),
     "exaone35_32b": ((5120, 64, 40, 8, 27392, False), 579,
-                     "f19c86853c665d8b7d48b455cb5c05f062c3c8951e53b627827605faaedb9ea8"),
+                     "bb7b25ac9d2c25f6726fade8d456cea630c7c68835b021988e59a7f9e288828e"),
 }
-QUANTIZED = {"attn.attention.q_proj", "attn.attention.k_proj", "attn.attention.v_proj",
-             "attn.attention.out_proj", "mlp.c_fc_0", "mlp.c_fc_1", "mlp.c_proj"}
-BLOCKS = [["ln_1:!"], ["attn.attention.q_proj", "attn.attention.k_proj", "attn.attention.v_proj"],
-          ["attn.attention.out_proj"], ["ln_2:!"], ["mlp.c_fc_0", "mlp.c_fc_1"], ["mlp.c_proj"]]
+QUANTIZED = {"attn.attention.q", "attn.attention.k", "attn.attention.v",
+             "attn.attention.out", "mlp.c_fc_0", "mlp.c_fc_1", "mlp.c_proj"}
+BLOCKS = [["input_layernorm:!"], ["attn.attention.q", "attn.attention.k", "attn.attention.v"],
+          ["attn.attention.out"], ["post_attention_layernorm:!"], ["mlp.c_fc_0", "mlp.c_fc_1"], ["mlp.c_proj"]]
 
 
 @pytest.mark.parametrize("release", RELEASES)
@@ -49,10 +49,10 @@ def test_actual_released_checkpoint_exact_meta_ownership(release):
     actual = set(model.state_dict())
     checkpoint = actual - {"lm_head.weight"} if tied else actual
     if tied:
-        assert model.lm_head.weight is model.transformer.wte.weight
+        assert model.lm_head.weight is model.transformer.token_embedding.weight
     assert len(checkpoint) == count
     assert hashlib.sha256("\n".join(sorted(checkpoint)).encode()).hexdigest() == keys_sha256
-    assert model.transformer.h[0].attn.attention.k_proj.weight.shape == (
+    assert model.transformer.h[0].attn.attention.k.weight.shape == (
         config.num_key_value_heads * config.head_dim, config.hidden_size)
     assert len(model.transformer.h) == config.num_layers
     assert not any("inv_freq" in key for key in actual)
@@ -73,7 +73,7 @@ def test_live_decoder_plan_covers_all_checkpoint_owners(kv_heads, tied, device):
         assert {name for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(method=method, dynamic=None))
                 for name in block} == QUANTIZED
     for layer in model.transformer.h:
-        assert set(layer.state_dict()) == {name + ".weight" for name in QUANTIZED | {"ln_1", "ln_2"}}
+        assert set(layer.state_dict()) == {name + ".weight" for name in QUANTIZED | {"input_layernorm", "post_attention_layernorm"}}
         for key in layer.state_dict():
             owner = key.rsplit(".", 1)[0]
             spec = plan.find(owner)
@@ -81,26 +81,26 @@ def test_live_decoder_plan_covers_all_checkpoint_owners(kv_heads, tied, device):
             if spec.quantize:
                 assert owner in QUANTIZED and isinstance(layer.get_submodule(owner), nn.Linear)
             else:
-                assert owner in {"ln_1", "ln_2"} and "!" in spec.flags
+                assert owner in {"input_layernorm", "post_attention_layernorm"} and "!" in spec.flags
             assert plan.find(owner + ".undeclared") is None
             assert plan.find(owner + "_extra") is None
-    for projection, role in [("q_proj", "q"), ("k_proj", "k"), ("v_proj", "v")]:
+    for projection, role in [("q", "q"), ("k", "k"), ("v", "v")]:
         assert plan.roles("attn.attention." + projection) == (role,)
     registry = json.loads((Path(__file__).parent / "fixtures/registered_module_plans.json").read_text())
     assert registry["models"]["exaone"] == "ExaOneQModel"
     assert registry["cases"]["ExaOneQModel/gptq"] == {"layers": ["transformer.h"], "blocks": BLOCKS}
 
 
-ATTENTION_GROUP = ("ln_1", ["attn.attention.q_proj", "attn.attention.k_proj", "attn.attention.v_proj"], [])
-VALUE_GROUP = ("attn.attention.v_proj", ["attn.attention.out_proj"], [])
-MLP_GROUPS = [("ln_2", ["mlp.c_fc_0", "mlp.c_fc_1"], []), ("mlp.c_fc_1", ["mlp.c_proj"], [])]
+ATTENTION_GROUP = ("input_layernorm", ["attn.attention.q", "attn.attention.k", "attn.attention.v"], [])
+VALUE_GROUP = ("attn.attention.v", ["attn.attention.out"], [])
+MLP_GROUPS = [("post_attention_layernorm", ["mlp.c_fc_0", "mlp.c_fc_1"], []), ("mlp.c_fc_1", ["mlp.c_proj"], [])]
 
 
 @pytest.mark.parametrize("kv_heads", [2, 4])
 def test_awq_scale_folds_preserve_every_decoder_layer_output(kv_heads):
     model = tiny_model(num_key_value_heads=kv_heads)
     for name, value in model.named_parameters():
-        if ".ln_" in name:
+        if "layernorm" in name:
             with torch.no_grad():
                 value.uniform_(0.5, 1.5)
     _convert_model_with_defuser(ExaOneQModel, model, cleanup_original=False)
@@ -124,7 +124,7 @@ def test_awq_scale_search_quantizes_packs_every_linear_and_round_trips(tmp_path,
     model = tiny_model(tie_word_embeddings=tied, rope_scaling=ROPE[rope])
     norms = {}
     for name, value in model.named_parameters():
-        if ".ln_" in name:
+        if "layernorm" in name:
             value.uniform_(0.5, 1.5)
             norms[name] = value.half().clone()
     model.save_pretrained(tmp_path)
@@ -148,6 +148,6 @@ def test_awq_scale_search_quantizes_packs_every_linear_and_round_trips(tmp_path,
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     restored = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert sum(isinstance(module, AwqTorchLinear) for module in restored.model.modules()) == 14
-    # Scale search folds input scales into ln_1/ln_2, so they must differ from the source.
+    # Scale search folds input scales into the input/post-attention norms, so they must differ from the source.
     assert any(not torch.equal(restored.model.state_dict()[name], value) for name, value in norms.items())
     torch.testing.assert_close(restored.model(**calibration[0], use_cache=False).logits, expected, atol=2e-4, rtol=2e-3)

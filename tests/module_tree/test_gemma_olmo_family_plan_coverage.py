@@ -74,15 +74,15 @@ CASES = {
         added_dense=("pre_feedforward_layernorm", "post_feedforward_layernorm"),
         owners=(
             "input_layernorm",
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
             "post_attention_layernorm",
             "pre_feedforward_layernorm",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
             "post_feedforward_layernorm",
         ),
         tagged_norms=("input_layernorm", "post_attention_layernorm"),
@@ -101,16 +101,16 @@ CASES = {
         owners=(
             "input_layernorm",
             "self_attn.q_norm",
-            "self_attn.q_proj",
+            "self_attn.q",
             "self_attn.k_norm",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
             "post_attention_layernorm",
             "pre_feedforward_layernorm",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
             "post_feedforward_layernorm",
         ),
         tagged_norms=("input_layernorm", "post_attention_layernorm"),
@@ -129,16 +129,16 @@ CASES = {
         owners=(
             "input_layernorm",
             "self_attn.q_norm",
-            "self_attn.q_proj",
+            "self_attn.q",
             "self_attn.k_norm",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
             "post_attention_layernorm",
             "pre_feedforward_layernorm",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
             "post_feedforward_layernorm",
         ),
         # The multimodal shell already declared its two layer norms as dense
@@ -156,16 +156,16 @@ CASES = {
             "self_attn.k_norm",
         ),
         owners=(
-            "self_attn.q_proj",
+            "self_attn.q",
             "self_attn.q_norm",
-            "self_attn.k_proj",
+            "self_attn.k",
             "self_attn.k_norm",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
+            "self_attn.v",
+            "self_attn.out",
             "post_attention_layernorm",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
             "post_feedforward_layernorm",
         ),
         # OLMo 2 has no pre-attention `input_layernorm`.
@@ -269,13 +269,13 @@ def test_every_quantizable_spec_resolves_on_the_real_model(family_case):
     assert not missing, f"{case.model_type}: quantizable entries matched no decoder layer: {missing[:8]}"
     # The extra norms are dense helpers, never quantizable leaves.
     assert set(case.added_dense).isdisjoint(family_case.specs)
-    assert family_case.plan.roles("self_attn.q_proj") == ("q",)
-    assert family_case.plan.roles("self_attn.k_proj") == ("k",)
-    assert family_case.plan.roles("self_attn.v_proj") == ("v",)
-    assert family_case.plan.roles("self_attn.o_proj") == ("o",)
-    assert family_case.plan.roles("mlp.gate_proj") == ("gate",)
-    assert family_case.plan.roles("mlp.up_proj") == ("up",)
-    assert family_case.plan.roles("mlp.down_proj") == ("down",)
+    assert family_case.plan.roles("self_attn.q") == ("q",)
+    assert family_case.plan.roles("self_attn.k") == ("k",)
+    assert family_case.plan.roles("self_attn.v") == ("v",)
+    assert family_case.plan.roles("self_attn.out") == ("o",)
+    assert family_case.plan.roles("mlp.gate") == ("gate",)
+    assert family_case.plan.roles("mlp.up") == ("up",)
+    assert family_case.plan.roles("mlp.down") == ("down",)
 
 
 def test_every_checkpoint_weight_owner_is_declared_with_the_right_tag(family_case):
@@ -347,9 +347,9 @@ def test_dense_norm_blocks_keep_the_decoder_forward_order(family_case):
     ]
     flat = [name for block in blocks for name in block]
 
-    gate_up = flat.index("mlp.gate_proj")
-    up = flat.index("mlp.up_proj")
-    down = flat.index("mlp.down_proj")
+    gate_up = flat.index("mlp.gate")
+    up = flat.index("mlp.up")
+    down = flat.index("mlp.down")
     assert (gate_up, up) == (gate_up, gate_up + 1)
     assert down > up
 
@@ -362,16 +362,16 @@ def test_dense_norm_blocks_keep_the_decoder_forward_order(family_case):
     # forward within the block, including the different Gemma 3/OLMo 2 layouts.
     for attention_norm in ("self_attn.q_norm", "self_attn.k_norm"):
         if attention_norm in case.added_dense:
-            assert flat.index(attention_norm) < flat.index("self_attn.o_proj")
+            assert flat.index(attention_norm) < flat.index("self_attn.out")
     if case.model_type in {"gemma3", "gemma3_text"}:
         assert [name for name in flat if name.startswith("self_attn.")][:5] == [
-            "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
+            "self_attn.q", "self_attn.k", "self_attn.v",
             "self_attn.q_norm", "self_attn.k_norm",
         ]
     elif case.model_type == "olmo2":
         assert [name for name in flat if name.startswith("self_attn.")][:5] == [
-            "self_attn.q_proj", "self_attn.q_norm", "self_attn.k_proj",
-            "self_attn.k_norm", "self_attn.v_proj",
+            "self_attn.q", "self_attn.q_norm", "self_attn.k",
+            "self_attn.k_norm", "self_attn.v",
         ]
 
 

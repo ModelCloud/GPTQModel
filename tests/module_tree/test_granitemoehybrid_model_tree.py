@@ -233,9 +233,9 @@ def test_awq_post_attention_norm_is_not_a_scale_source(case):
         nodes = case.wrapper.awq_get_modules_for_scaling(layer, _features(layer), {})
         assert all(node.get("prev_op") is not layer.post_attention_layernorm for node in nodes)
         for name in (
-            "block_sparse_moe.experts.0.gate_proj",
-            "block_sparse_moe.experts.0.up_proj",
-            "block_sparse_moe.experts.0.down_proj",
+            "block_sparse_moe.experts.0.gate",
+            "block_sparse_moe.experts.0.up",
+            "block_sparse_moe.experts.0.down",
             "shared_mlp.input_linear",
             "shared_mlp.output_linear",
         ):
