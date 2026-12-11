@@ -33,7 +33,6 @@ def _reference_forward(model, ids):
     """Run the shared released-key oracle against canonical runtime weights."""
 
     released = {_released_key(name): value for name, value in model.state_dict().items()}
-    original = model.state_dict
     model.state_dict = lambda *args, **kwargs: released
     try:
         return reference_forward(model, ids)

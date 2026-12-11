@@ -455,7 +455,7 @@ def test_linear_speculation_commits_forced_end_think_token(thinking):
     with torch.no_grad():
         model.diffusion_head.weight.zero_()
     ids = torch.tensor([[1, 7, 8]])
-    options = dict(max_new_tokens=9, max_thinking_tokens=thinking, end_think_token_id=46)
+    options = {"max_new_tokens": 9, "max_thinking_tokens": thinking, "end_think_token_id": 46}
     ar, _ = model.ar_generate(ids, **options)
     spec, _ = model.linear_spec_generate(ids, block_length=4, **options)
     assert spec.shape == ar.shape
