@@ -97,7 +97,7 @@ def activated(source):
 
     def record_phase(layer, phase, *args):
         path = phase.groups[0][0]
-        if path not in {"self_attn.q_proj", "self_attn.o_proj", "mlp.shared_experts.down_proj"}:
+        if path not in {"self_attn.q", "self_attn.out", "mlp.shared_experts.down"}:
             yield from phases(layer, phase, *args)
             return
         name = f"model.layers.{layer.self_attn.index}.{path}"
@@ -131,20 +131,33 @@ def packed(source, request):
 
 
 def _oracle(path, config, device):
+    from tests.test_standalone_llama import released_state_dict
+
     model = _upstream(config).to(device)
     weights = _unpack(path, device)
-    state = {}
+    state = released_state_dict(model, weights)
+
+    def pick(*keys):
+        for key in keys:
+            if key in weights:
+                return weights[key]
+        raise KeyError(keys[0])
+
     for name in model.state_dict():
         prefix, _, field = name.rpartition(".")
         if name.endswith(".experts.gate_up_proj"):
             state[name] = torch.stack([
-                torch.cat((weights[f"{prefix}.{i}.gate_proj.weight"], weights[f"{prefix}.{i}.up_proj.weight"]))
+                torch.cat((
+                    pick(f"{prefix}.{i}.gate.weight", f"{prefix}.{i}.gate_proj.weight"),
+                    pick(f"{prefix}.{i}.up.weight", f"{prefix}.{i}.up_proj.weight"),
+                ))
                 for i in range(config["num_experts"])
             ])
         elif name.endswith(".experts.down_proj"):
-            state[name] = torch.stack([weights[f"{prefix}.{i}.{field}.weight"] for i in range(config["num_experts"])])
-        else:
-            state[name] = weights[name]
+            state[name] = torch.stack([
+                pick(f"{prefix}.{i}.down.weight", f"{prefix}.{i}.down_proj.weight")
+                for i in range(config["num_experts"])
+            ])
     model.load_state_dict(state, strict=True)
     return model
 
@@ -217,9 +230,9 @@ def test_kolibri_calibration_observes_downstream_packed_inputs(activated):
     owners = [
         f"model.layers.{i}.self_attn.{projection}"
         for i in range(config["num_hidden_layers"])
-        for projection in ("q_proj", "o_proj")
+        for projection in ("q", "out")
     ]
-    owners.extend(f"model.layers.{i}.mlp.shared_experts.down_proj" for i in range(1, config["num_hidden_layers"]))
+    owners.extend(f"model.layers.{i}.mlp.shared_experts.down" for i in range(1, config["num_hidden_layers"]))
     assert set(owners).issubset(observed)
     inputs = _capture_inputs(model, owners, _CALIBRATION_IDS)
     for name in owners:
@@ -294,8 +307,8 @@ def test_kolibri_index_ties_and_nvfp4_midpoints(device):
 
 
 @pytest.mark.parametrize("indexed,counts,digest", [
-    (False, (58_353, 57_950), "305bb1e809a29eeb783e715d2dd72c16fc06355af6cfa620ad6ba746740daa05"),
-    (True, (56_027, 55_634), "e9e961cc20add146f8a77c834c4880828ba2d09e67a03bddc5a7bd7a140e0ce7"),
+    (False, (58_353, 57_950), "cd618e6d8e3a86e9089af82085c34d26edd2c263098bcaff0874751f554e22ac"),
+    (True, (56_027, 55_634), "b3bdd9108b95ea8fa118a6106384a48f44d84b95332385e32e8f8a7b5ac65d38"),
 ])
 def test_kolibri_published_shapes(indexed, counts, digest):
     from gptqmodel_torch.checkpoint import _source_shapes
