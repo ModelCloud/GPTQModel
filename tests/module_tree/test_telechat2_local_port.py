@@ -24,21 +24,26 @@ def _digest(lines):
 
 
 # Geometry from each pinned release config.json, with the sha256 of the sorted
-# tensor names of its weight index and, for 35B/115B, of "name:shape" read from
-# the real safetensors headers (computed once from the upstream files).
+# canonical runtime tensor names and of "name:shape". The released checkpoint
+# spellings map onto these names via `canonicalize_checkpoint_key`; the pinned
+# values were re-derived from the live meta model and checked against the
+# released headers' shape map.
 RELEASES = {
     "3B": ((3072, 24, 24, 24, 6144, 131072, False), 243,
-           "a234ba91b58ca3ccde2aa556afcfebd5f7524ac20baf686be63fd2f4c861615c", None),
+           "5947ee16f86e4be40c8c84c24b4506218f219ac7cb5b9e6ef6d19e2ec8787937",
+           "02afc64bed56693d6bbaf95594779e2d6abe248b4b2618cdbb487f9785505bfb"),
     "7B-32K": ((4096, 32, 32, 30, 12288, 131072, False), 303,
-               "53283293cabbdecd775818619c7969c5e3b8b29e30c04602302f9d93955bde9f", None),
+               "caab31becc6dd98231959cffc92995927d051b5e656d86d51bd52404607b7e29",
+               "1b6cd8765796f86bf58f58cf36edde2b794bf3da23f6e0712b6d04d4d25cf6e5"),
     "35B-32K": ((6144, 48, 48, 64, 20480, 131072, False), 643,
-                "ef2e2bae9c6c4e9ae6603a8eb1321d1a0d2b0b48fb4cf66bc91bc9901301c39f",
-                "7b825c9b5c0ba1bafcfb729f0a053af7d2b7cf476626bc0863eb9cf8a7e0326a"),
+                "c9913cae28fd7a969254cdaa73f45475e3f5939695b8c180cb78a404a73a4ecc",
+                "ea7930a3794f150c202e23c271797f88a7416c4b2e89c5261d392cf9f6671964"),
     "115B": ((8192, 64, 8, 96, 40960, 131072, False), 963,
-             "6979954d2ba1fe22786c7af5889459ad69d83575d9c7976b2255824b8ac73739",
-             "96f7d78a1fdd9b41157f04eddc8598da1f5912459aec722cdd8983a2e0f6b954"),
+             "f7ec7a5afaeba416d1d2b0e05bacb4326152e00910991d382c7ba2de89f27f5d",
+             "d97a79f4f7ba96dbb6fcd8dcfb992451993f3d1e9f10eabcb4b5f88ae1acfeca"),
     "TeleChat1-7B": ((4096, 32, 32, 30, 12288, 160256, False), 302,
-                     "c43507c317160a5a482b44db1fa030fd81f8d000f0810da752bdb1385d9425a1", None),
+                     "3e792081f12702ab43412ffa9b9a48d34c704821abe4da6d1d23e3f3b02be62f",
+                     "4f3b4ac467d2c11003b23e3cb76f617ab3728d9330a80b0f31789f01b0679fcc"),
 }
 
 
@@ -71,8 +76,8 @@ def test_all_decoder_owners_resolve(kvheads, postnorm, embednorm, device):
     nn.Module.__init__(wrapper)
     wrapper.__dict__["model"] = model
     plan = ModulePlan.from_tree(wrapper.module_tree)
-    expected = {"self_attention.query", "self_attention.key_value", "self_attention.dense",
-                "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+    expected = {"self_attention.q", "self_attention.kv", "self_attention.out",
+                "mlp.gate", "mlp.up", "mlp.down"}
     declared = {name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     assert declared == expected
     assert MODEL_MAP["telechat"] is TeleChat2QModel
@@ -111,10 +116,10 @@ def test_awq_scale_folds_preserve_every_decoder_layer_output(kvheads, postnorm):
     # `key_value` (interleaved K/V rows) is never a source; with post-layernorm
     # residuals the norms feed the residual too, so they are not sources either.
     norm_groups = [
-        ("input_layernorm", ["self_attention.query", "self_attention.key_value"], []),
-        ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"], []),
+        ("input_layernorm", ["self_attention.q", "self_attention.kv"], []),
+        ("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
     ]
-    expected = ([] if postnorm else norm_groups) + [("mlp.up_proj", ["mlp.down_proj"], [])]
+    expected = ([] if postnorm else norm_groups) + [("mlp.up", ["mlp.down"], [])]
     for layer in model.transformer.h:
         checked = assert_awq_folds_neutral(TeleChat2QModel, model, layer, forward)
         assert sorted(checked) == sorted(expected)

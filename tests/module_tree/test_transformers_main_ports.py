@@ -44,7 +44,7 @@ def test_plan_covers_checkpoint_state_after_defusion(definition, config_factory)
         for path in quantized.intersection(dict(layer.named_modules())):
             assert isinstance(layer.get_submodule(path), torch.nn.Linear)
     if definition in (Qwen4MoeQModel, Qwen4MoeTextQModel):
-        assert plan.is_expert("mlp.experts.3.gate_proj")
-        assert not plan.is_expert("mlp.shared_expert.gate_proj")
+            assert plan.is_expert("mlp.experts.3.gate")
+            assert not plan.is_expert("mlp.shared_expert.gate")
     else:
-        assert "mlp.gate_proj" in quantized
+            assert "mlp.gate" in quantized

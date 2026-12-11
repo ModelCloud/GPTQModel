@@ -29,19 +29,21 @@ from gptqmodel.models.definitions.qwen4_exp import Qwen4ExpQModel, Qwen4ExpTextQ
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.utils.model import get_layers_with_prefixes
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
 QC = SimpleNamespace(dynamic=None)
 
 
 def _covered(plan: ModulePlan, path: str) -> bool:
-    if plan.find(path) is not None:
-        return True
-    parts = path.split(".")
-    for end in range(len(parts) - 1, 0, -1):
-        spec = plan.find(".".join(parts[:end]))
-        if spec is not None and any(flag in {"!", "?"} for flag in spec.flags):
+    for candidate in (path, canonicalize_checkpoint_key(path)):
+        if plan.find(candidate) is not None:
             return True
+        parts = candidate.split(".")
+        for end in range(len(parts) - 1, 0, -1):
+            spec = plan.find(".".join(parts[:end]))
+            if spec is not None and any(flag in {"!", "?"} for flag in spec.flags):
+                return True
     return False
 
 
@@ -177,7 +179,7 @@ def test_deepseek_vl_v2_non_mla_k_and_v_projections_are_quantized():
         "mlp.shared_experts.up_proj",
         "mlp.shared_experts.down_proj",
     ):
-        spec = plan.find(path)
+        spec = plan.find(path) or plan.find(canonicalize_checkpoint_key(path))
         assert spec is not None, f"{path} is not declared"
         assert spec.quantize, (path, spec.flags)
 
@@ -188,7 +190,7 @@ def test_deepseek_vl_v2_non_mla_k_and_v_projections_are_quantized():
         "self_attn.kv_a_proj_with_mqa",
         "self_attn.kv_b_proj",
     ):
-        spec = plan.find(path)
+        spec = plan.find(path) or plan.find(canonicalize_checkpoint_key(path))
         assert spec is not None, f"{path} is not declared"
         assert spec.quantize, (path, spec.flags)
 
@@ -246,13 +248,13 @@ def test_nemotron_h_latent_moe_projections_are_declared_and_ordered():
 
     plan = _assert_state_dict_leaves_declared(NemotronHQModel, layers)
     for path in ("mixer.fc1_latent_proj", "mixer.fc2_latent_proj"):
-        spec = plan.find(path)
+        spec = plan.find(path) or plan.find(canonicalize_checkpoint_key(path))
         assert spec is not None, f"{path} is not declared"
         assert spec.quantize, (path, spec.flags)
 
     blocks = NemotronHQModel.simple_layer_modules(model_config=config, quantize_config=QC)
     fc1 = next(i for i, block in enumerate(blocks) if "mixer.fc1_latent_proj" in block)
-    experts = next(i for i, block in enumerate(blocks) if "mixer.experts.0.up_proj" in block)
+    experts = next(i for i, block in enumerate(blocks) if "mixer.experts.0.up" in block)
     fc2 = next(i for i, block in enumerate(blocks) if "mixer.fc2_latent_proj" in block)
     assert fc1 < experts < fc2, blocks
 

@@ -45,6 +45,7 @@ from gptqmodel.nn_modules.hooked_linear import HookedLinear, StopForward, replac
 from gptqmodel.quantization import FORMAT, METHOD, AutoDtypeCast
 from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig, VramStrategy
 from gptqmodel.utils.model import find_modules, get_module_by_name_prefix, restore_moe_topk, set_moe_topk
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key, checkpoint_leaf_candidates
 
 
 # honour the request to bind the test harness to GPU index 5 when CUDA is available
@@ -64,6 +65,16 @@ def _make_quant_config(device: torch.device | str = "cpu") -> QuantizeConfig:
         device=device,
         dense_vram_strategy=VramStrategy.EXCLUSIVE,
     )
+
+
+def _runtime_module_name(name, full):
+    """Resolve a canonical plan leaf to the spelling the live module registers."""
+    if name in full:
+        return name
+    for candidate in checkpoint_leaf_candidates(name):
+        if candidate in full:
+            return candidate
+    return name
 
 
 def test_looper_caster_doubles_match_the_disabled_production_branch():
@@ -156,17 +167,17 @@ def test_mlp_capture_flag_propagates_to_layer_modules():
 def test_qwen2_moe_shared_expert_merges_with_experts():
     blocks = Qwen2MoeQModel.build_layer_modules(Qwen2MoeQModel.module_tree)
 
-    gate_block = next(block for block in blocks if "mlp.shared_expert.gate_proj" in block)
-    assert gate_block.index("mlp.shared_expert.gate_proj") < gate_block.index("mlp.experts.{expert_index}.gate_proj")
-    assert gate_block.index("mlp.shared_expert.up_proj") < gate_block.index("mlp.experts.{expert_index}.up_proj")
-    assert "mlp.experts.{expert_index}.gate_proj" in gate_block
-    assert "mlp.experts.{expert_index}.up_proj" in gate_block
+    gate_block = next(block for block in blocks if "mlp.shared_expert.gate" in block)
+    assert gate_block.index("mlp.shared_expert.gate") < gate_block.index("mlp.experts.{expert_index}.gate")
+    assert gate_block.index("mlp.shared_expert.up") < gate_block.index("mlp.experts.{expert_index}.up")
+    assert "mlp.experts.{expert_index}.gate" in gate_block
+    assert "mlp.experts.{expert_index}.up" in gate_block
 
-    down_block = next(block for block in blocks if "mlp.shared_expert.down_proj" in block)
-    assert down_block.index("mlp.shared_expert.down_proj") < down_block.index("mlp.experts.{expert_index}.down_proj")
-    assert "mlp.experts.{expert_index}.down_proj" in down_block
+    down_block = next(block for block in blocks if "mlp.shared_expert.down" in block)
+    assert down_block.index("mlp.shared_expert.down") < down_block.index("mlp.experts.{expert_index}.down")
+    assert "mlp.experts.{expert_index}.down" in down_block
 
-    expert_gate_blocks = [block for block in blocks if "mlp.experts.{expert_index}.gate_proj" in block]
+    expert_gate_blocks = [block for block in blocks if "mlp.experts.{expert_index}.gate" in block]
     assert len(expert_gate_blocks) == 1
 
 
@@ -183,14 +194,14 @@ def test_phi3_defused_mlp_modules_match_strict_subset_builder():
 
     layer = model.model.layers[0]
     full = find_modules(layer)
-    assert "mlp.gate_up_proj" not in full
-    assert {"mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}.issubset(full)
+    assert "mlp.gate_up" not in full
+    assert {"mlp.gate", "mlp.up", "mlp.down_proj"}.issubset(full)
 
     gate_block = next(
         block for block in Phi3QModel.full_layer_modules(model_config=cfg)
-        if "mlp.gate_proj" in block
+        if "mlp.gate" in block
     )
-    assert gate_block == ["mlp.gate_proj", "mlp.up_proj"]
+    assert gate_block == ["mlp.gate", "mlp.up"]
 
     class _NoOpProcessor:
         def preprocess(self, named_module):
@@ -222,7 +233,7 @@ def test_phi3_defused_mlp_modules_match_strict_subset_builder():
         layer_module=layer,
     )
 
-    assert set(subset) == {"mlp.gate_proj", "mlp.up_proj"}
+    assert set(subset) == {"mlp.gate", "mlp.up"}
 
 
 def test_qwen2_moe_awq_expansion_keeps_shared_expert_before_experts():
@@ -232,36 +243,36 @@ def test_qwen2_moe_awq_expansion_keeps_shared_expert_before_experts():
         is_awq_quantize=True,
     )
 
-    gate_block = next(block for block in blocks if "mlp.shared_expert.gate_proj" in block)
+    gate_block = next(block for block in blocks if "mlp.shared_expert.gate" in block)
     assert gate_block == [
-        "mlp.shared_expert.gate_proj",
-        "mlp.shared_expert.up_proj",
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.0.up_proj",
-        "mlp.experts.1.gate_proj",
-        "mlp.experts.1.up_proj",
+        "mlp.shared_expert.gate",
+        "mlp.shared_expert.up",
+        "mlp.experts.0.gate",
+        "mlp.experts.0.up",
+        "mlp.experts.1.gate",
+        "mlp.experts.1.up",
     ]
-    down_block = next(block for block in blocks if "mlp.shared_expert.down_proj" in block)
+    down_block = next(block for block in blocks if "mlp.shared_expert.down" in block)
     assert down_block == [
-        "mlp.shared_expert.down_proj",
-        "mlp.experts.0.down_proj",
-        "mlp.experts.1.down_proj",
+        "mlp.shared_expert.down",
+        "mlp.experts.0.down",
+        "mlp.experts.1.down",
     ]
 
 def test_qwen3_5_moe_shared_expert_merges_with_experts():
     blocks = Qwen3_5_MoeQModel.build_layer_modules(Qwen3_5_MoeQModel.module_tree)
 
-    gate_block = next(block for block in blocks if "mlp.shared_expert.gate_proj" in block)
-    assert gate_block.index("mlp.shared_expert.gate_proj") < gate_block.index("mlp.experts.{expert_index}.gate_proj")
-    assert gate_block.index("mlp.shared_expert.up_proj") < gate_block.index("mlp.experts.{expert_index}.up_proj")
-    assert "mlp.experts.{expert_index}.gate_proj" in gate_block
-    assert "mlp.experts.{expert_index}.up_proj" in gate_block
+    gate_block = next(block for block in blocks if "mlp.shared_expert.gate" in block)
+    assert gate_block.index("mlp.shared_expert.gate") < gate_block.index("mlp.experts.{expert_index}.gate")
+    assert gate_block.index("mlp.shared_expert.up") < gate_block.index("mlp.experts.{expert_index}.up")
+    assert "mlp.experts.{expert_index}.gate" in gate_block
+    assert "mlp.experts.{expert_index}.up" in gate_block
 
-    down_block = next(block for block in blocks if "mlp.shared_expert.down_proj" in block)
-    assert down_block.index("mlp.shared_expert.down_proj") < down_block.index("mlp.experts.{expert_index}.down_proj")
-    assert "mlp.experts.{expert_index}.down_proj" in down_block
+    down_block = next(block for block in blocks if "mlp.shared_expert.down" in block)
+    assert down_block.index("mlp.shared_expert.down") < down_block.index("mlp.experts.{expert_index}.down")
+    assert "mlp.experts.{expert_index}.down" in down_block
 
-    expert_gate_blocks = [block for block in blocks if "mlp.experts.{expert_index}.gate_proj" in block]
+    expert_gate_blocks = [block for block in blocks if "mlp.experts.{expert_index}.gate" in block]
     assert len(expert_gate_blocks) == 1
 
 
@@ -272,23 +283,23 @@ def test_awq_moe_expansion_preserves_non_expert_segments():
     expanded = _MockOrderedMoEModel.build_moe_modules_if_need(
         SimpleNamespace(num_experts=2),
         [[
-            "mlp.shared_expert.gate_proj",
-            "mlp.shared_expert.up_proj",
-            f"mlp.experts.{EXPERT_INDEX_PLACEHOLDER}.gate_proj",
-            f"mlp.experts.{EXPERT_INDEX_PLACEHOLDER}.up_proj",
-            "mlp.shared_expert.down_proj",
+            "mlp.shared_expert.gate",
+            "mlp.shared_expert.up",
+            f"mlp.experts.{EXPERT_INDEX_PLACEHOLDER}.gate",
+            f"mlp.experts.{EXPERT_INDEX_PLACEHOLDER}.up",
+            "mlp.shared_expert.down",
         ]],
         is_awq_quantize=True,
     )
 
     assert expanded == [[
-        "mlp.shared_expert.gate_proj",
-        "mlp.shared_expert.up_proj",
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.0.up_proj",
-        "mlp.experts.1.gate_proj",
-        "mlp.experts.1.up_proj",
-        "mlp.shared_expert.down_proj",
+        "mlp.shared_expert.gate",
+        "mlp.shared_expert.up",
+        "mlp.experts.0.gate",
+        "mlp.experts.0.up",
+        "mlp.experts.1.gate",
+        "mlp.experts.1.up",
+        "mlp.shared_expert.down",
     ]]
 
 
@@ -297,9 +308,9 @@ def test_moe_lifecycle_execution_order_follows_ordered_module_names():
 
     shared_first = hooks.get_subset_execution_order(
         ordered_module_names=[
-            "mlp.shared_expert.gate_proj",
-            "mlp.shared_expert.up_proj",
-            "mlp.experts.0.gate_proj",
+            "mlp.shared_expert.gate",
+            "mlp.shared_expert.up",
+            "mlp.experts.0.gate",
         ],
         moe_block_prefix="mlp",
         experts_attr_name="experts",
@@ -309,9 +320,9 @@ def test_moe_lifecycle_execution_order_follows_ordered_module_names():
 
     experts_first = hooks.get_subset_execution_order(
         ordered_module_names=[
-            "mlp.experts.0.gate_proj",
-            "mlp.experts.0.up_proj",
-            "mlp.shared_expert.gate_proj",
+            "mlp.experts.0.gate",
+            "mlp.experts.0.up",
+            "mlp.shared_expert.gate",
         ],
         moe_block_prefix="mlp",
         experts_attr_name="experts",
@@ -357,11 +368,11 @@ def test_module_looper_subset_callback_invoked():
         layer_idx=0,
         subset_index=0,
         subset_total=1,
-        module_names=["self_attn.q_proj"],
+        module_names=["self_attn.q"],
         processor="stub",
     )
 
-    assert events and events[0]["module_names"] == ["self_attn.q_proj"]
+    assert events and events[0]["module_names"] == ["self_attn.q"]
 
 
 class _DummyProgress:
@@ -467,24 +478,24 @@ class _StubAWQProcessor(LoopProcessor):
 class _MiniSelfAttn(torch.nn.Module):
     def __init__(self):
         super().__init__()
-        self.q_proj = torch.nn.Linear(4, 4)
-        self.k_proj = torch.nn.Linear(4, 4)
-        self.v_proj = torch.nn.Linear(4, 4)
-        self.o_proj = torch.nn.Linear(4, 4)
+        self.q = torch.nn.Linear(4, 4)
+        self.k = torch.nn.Linear(4, 4)
+        self.v = torch.nn.Linear(4, 4)
+        self.out = torch.nn.Linear(4, 4)
 
 
 class _MiniLayer(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.self_attn = _MiniSelfAttn()
-        self.after_o_proj_called = False
+        self.after_out_called = False
 
     def forward(self, hidden_states, **kwargs):
-        x = self.self_attn.q_proj(hidden_states)
-        x = self.self_attn.k_proj(x)
-        x = self.self_attn.v_proj(x)
-        x = self.self_attn.o_proj(x)
-        self.after_o_proj_called = True
+        x = self.self_attn.q(hidden_states)
+        x = self.self_attn.k(x)
+        x = self.self_attn.v(x)
+        x = self.self_attn.out(x)
+        self.after_out_called = True
         return (x,)
 
 
@@ -542,7 +553,7 @@ def test_stage_subset_early_stop_and_callbacks():
     shared_kv_cache_dict: Dict[int, torch.Tensor] = {}
 
     full_modules = find_modules(mini_layer)
-    subset_names = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
+    subset_names = ["self_attn.q", "self_attn.k", "self_attn.v"]
 
     # Create subset from names
     subset = looper.create_named_modules(
@@ -592,7 +603,7 @@ def test_stage_subset_early_stop_and_callbacks():
         subset_event_cb=looper._subset_event_dispatch,
     )
 
-    assert mini_layer.after_o_proj_called is False
+    assert mini_layer.after_out_called is False
     assert recorder.events and [evt["stage"] for evt in recorder.events] == [
         "forward_start",
         "forward_end",
@@ -689,23 +700,24 @@ def test_qwen3_5_moe_subset_early_stop_follows_module_tree_execution_order():
             quantize_config=SimpleNamespace(dynamic=None),
             is_awq_quantize=True,
         )
-        if "mlp.shared_expert.gate_proj" in block
+        if "mlp.shared_expert.gate" in block
     )
     assert subset_names[:2] == [
-        "mlp.shared_expert.gate_proj",
-        "mlp.shared_expert.up_proj",
+        "mlp.shared_expert.gate",
+        "mlp.shared_expert.up",
     ]
-    assert subset_names[-1] == "mlp.experts.3.up_proj"
+    assert subset_names[-1] == "mlp.experts.3.up"
 
     layer_inputs = [[torch.randn(1, 4, cfg.hidden_size).to(device)]]
     full_modules = find_modules(layer)
+    runtime_names = [_runtime_module_name(name, full_modules) for name in subset_names]
     subset = looper.create_named_modules(
         module=layer,
         full=full_modules,
         is_lm_head_module=False,
         layer_index=0,
         layers_prefix="layers",
-        names=subset_names,
+        names=runtime_names,
         processor=processor,
         fallback=False,
         layer_module=layer,
@@ -745,12 +757,12 @@ def test_qwen3_5_moe_subset_early_stop_follows_module_tree_execution_order():
         subset_event_cb=None,
     )
 
-    assert processor.hook_calls[:2] == [
-        "mlp.shared_expert.gate_proj",
-        "mlp.shared_expert.up_proj",
+    assert [canonicalize_checkpoint_key(name) for name in processor.hook_calls[:2]] == [
+        "mlp.shared_expert.gate",
+        "mlp.shared_expert.up",
     ]
     assert any(name.startswith("mlp.experts.") for name in processor.hook_calls)
-    assert processor.hook_calls[-1] == "mlp.experts.3.up_proj"
+    assert canonicalize_checkpoint_key(processor.hook_calls[-1]) == "mlp.experts.3.up"
 
 
 def test_qwen2_moe_routing_override_all_runs_shared_expert_before_last_expert():
@@ -785,14 +797,14 @@ def test_qwen2_moe_routing_override_all_runs_shared_expert_before_last_expert():
             quantize_config=SimpleNamespace(dynamic=None),
             is_awq_quantize=True,
         )
-        if "mlp.shared_expert.down_proj" in block
+        if "mlp.shared_expert.down" in block
     )
     assert down_block == [
-        "mlp.shared_expert.down_proj",
-        "mlp.experts.0.down_proj",
-        "mlp.experts.1.down_proj",
-        "mlp.experts.2.down_proj",
-        "mlp.experts.3.down_proj",
+        "mlp.shared_expert.down",
+        "mlp.experts.0.down",
+        "mlp.experts.1.down",
+        "mlp.experts.2.down",
+        "mlp.experts.3.down",
     ]
 
     hook_calls: List[str] = []
