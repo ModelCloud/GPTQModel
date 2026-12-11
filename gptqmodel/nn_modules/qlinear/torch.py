@@ -760,7 +760,16 @@ class TorchLinear(PackableQuantLinear):
         # only materializes memory proportional to in_features * out_features
         # (#7834). Preserve the input's batch dimensions and dtype.
         if x.numel() == 0:
-            return empty_linear_output(x, self.out_features)
+            out = empty_linear_output(x, self.out_features)
+            if self.adapter:
+                # The adapter's operands are trainable even when the batch is
+                # empty (an expert that received no tokens). Applying it keeps
+                # them connected so backward yields a zero gradient (#7886).
+                flat = x.reshape(-1, x.shape[-1])
+                out = self.adapter.apply(
+                    x=flat, out=out.reshape(-1, self.out_features),
+                ).reshape(out.shape)
+            return out
 
         out_shape = x.shape[:-1] + (self.out_features,)
         x = x.reshape(-1, x.shape[-1])
