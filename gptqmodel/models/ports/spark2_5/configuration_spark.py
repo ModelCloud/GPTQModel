@@ -24,7 +24,7 @@ class Spark2_5Config(ModelingConfig):
     keys_to_ignore_at_inference = ["cache"]
 
     base_model_tp_plan = {
-        "layers.*.self_attn.qkv": "colwise",
+        "layers.*.self_attn.fused_qkv": "colwise",
         "layers.*.self_attn.g_proj": "colwise",
         "layers.*.self_attn.out": "rowwise",
         "layers.*.mlp.gate": "colwise",

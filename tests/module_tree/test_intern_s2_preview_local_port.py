@@ -36,6 +36,11 @@ LAYOUTS = [
 ]
 
 
+def _released_key(name):
+    """Map the canonical runtime fused projection to the released checkpoint spelling."""
+    return name.replace(".attn.fused_qkv.", ".attn.qkv.")
+
+
 def wrapper_for(model):
     wrapper = Definition.__new__(Definition)
     nn.Module.__init__(wrapper)
@@ -56,7 +61,7 @@ def test_exact_released_checkpoint_meta_ownership_and_aliases():
     config = InternS2PreviewConfig(**json.loads((FIXTURES / "upstream_config.json").read_text()))
     with torch.device("meta"):
         model = InternS2PreviewForConditionalGeneration(config)
-    keys = set(model.state_dict())
+    keys = {_released_key(key) for key in model.state_dict()}
     assert len(keys) == 2098 - 785
     assert hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest() == RELEASED_NON_MTP_KEYS_SHA256
     assert len(model.model.language_model.layers) == 40

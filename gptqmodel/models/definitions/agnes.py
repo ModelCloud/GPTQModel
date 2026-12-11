@@ -58,7 +58,7 @@ class AgnesQModel(BaseQModel):
                 "in_proj_z:1:in=x",
                 "in_proj_b:!:1",
                 "in_proj_a:!:1",
-                "out_proj:2",
+                "out|out_proj:2",
             ),
             # Global attention follows the Qwen3.5 projection grouping.  Q/K
             # RMS norms are helpers rather than quantized Linear modules.

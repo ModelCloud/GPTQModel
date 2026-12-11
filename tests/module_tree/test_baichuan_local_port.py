@@ -25,8 +25,8 @@ from tests.test_baichuan_local_port import tiny_model
 
 
 VARIANTS = [(p, n) for p in ("rope", "alibi") for n in (False, True)]
-QUANTIZED = {"self_attn.qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
-EXPECTED_BLOCKS = [["input_layernorm:!"], ["self_attn.qkv", "self_attn.rotary_emb:!"], ["self_attn.out"],
+QUANTIZED = {"self_attn.fused_qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
+EXPECTED_BLOCKS = [["input_layernorm:!"], ["self_attn.fused_qkv", "self_attn.rotary_emb:!"], ["self_attn.out"],
                    ["post_attention_layernorm:!"],
                    ["mlp.gate", "mlp.up"], ["mlp.down"]]
 
@@ -59,8 +59,8 @@ def test_real_state_dict_owners_match_definition_and_checkpoint_layout(position,
     expected_keys = {"model.token_embedding.weight", "model.norm.weight", "lm_head.weight"}
     expected_keys |= {f"model.layers.{i}.{key}" for i in range(2) for key in expected_layer}
     assert set(model.state_dict()) == expected_keys
-    assert model.model.layers[0].self_attn.qkv.weight.shape == (72, 24)
-    for path, roles in {"self_attn.qkv": ("q", "k", "v"), "self_attn.out": ("o",),
+    assert model.model.layers[0].self_attn.fused_qkv.weight.shape == (72, 24)
+    for path, roles in {"self_attn.fused_qkv": ("q", "k", "v"), "self_attn.out": ("o",),
                         "mlp.gate": ("gate",), "mlp.up": ("up",), "mlp.down": ("down",)}.items():
         assert plan.roles(path) == roles
     for key in model.state_dict():
@@ -82,7 +82,7 @@ def test_real_state_dict_owners_match_definition_and_checkpoint_layout(position,
 
 
 EXPECTED_GROUPS = [
-    ("input_layernorm", ["self_attn.qkv"]),
+    ("input_layernorm", ["self_attn.fused_qkv"]),
     ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
     ("mlp.up", ["mlp.down"]),
 ]
@@ -99,7 +99,7 @@ def test_awq_scale_folds_preserve_rope_and_alibi_layer_output(position, normaliz
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(BaiChuanQModel, model, layer, forward)
         # `out` reads the attention output; neither the input norm (the
-        # stale fallback on ALiBi layers) nor the 3x-wide qkv may feed it.
+        # stale fallback on ALiBi layers) nor the 3x-wide fused_qkv may feed it.
         assert [(source, targets) for source, targets, _consumers in checked] == EXPECTED_GROUPS
 
 

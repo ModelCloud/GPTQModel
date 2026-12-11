@@ -171,7 +171,7 @@ CASES = [
     # Tree-order planner (awq_groups_from_tree_order = True).
     pytest.param("falcon", FALCON, 0, [r"mlp\..*"], id="falcon-mlp"),
     pytest.param("falcon", FALCON, 0, [r"self_attention\..*"], id="falcon-attention"),
-    pytest.param("falcon", FALCON, 0, [r"self_attention\.qkv"], id="falcon-qkv"),
+    pytest.param("falcon", FALCON, 0, [r"self_attention\.fused_qkv"], id="falcon-qkv"),
     pytest.param("qwen3_next", QWEN3_NEXT, 0, [r"mlp\.experts\.0\.gate"], id="qwen3_next-expert"),
     # Fold-declaration planner: already keeps the excluded reader in the group.
     pytest.param("cohere", COHERE, 0, [r"mlp\..*"], id="cohere-mlp"),
@@ -191,7 +191,7 @@ def test_falcon_excluded_mlp_keeps_the_norm_unfolded():
     norm = [members for source, members, _ in groups if source == "input_layernorm"]
     # The norm group still carries the excluded MLP input, so the processor
     # finds a member without features and folds nothing into the norm.
-    assert norm == [["self_attention.qkv", "mlp.up"]]
+    assert norm == [["self_attention.fused_qkv", "mlp.up"]]
 
 
 def test_falcon_excluded_attention_does_not_reroute_the_mlp():

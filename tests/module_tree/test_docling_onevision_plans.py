@@ -52,6 +52,7 @@ def _released_key(name, granite):
             name.replace(".input_layernorm.", ".norm1.")
             .replace(".post_attention_layernorm.", ".norm2.")
             .replace(".attn.out.", ".attn.proj.")
+            .replace(".attn.fused_qkv.", ".attn.qkv.")
         )
     return default_checkpoint_leaf(default_checkpoint_attention_key(name)).replace(
         "token_embedding", "embed_tokens"

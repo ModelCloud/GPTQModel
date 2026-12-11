@@ -27,7 +27,7 @@ EXPECTED_PLAN = {
     "layers": ["transformer.h"],
     "blocks": [
         ["input_layernorm:!"], ["ln_attn:!"], ["ln_mlp:!"],
-        ["self_attention.qkv"], ["self_attention.out"],
+        ["self_attention.fused_qkv"], ["self_attention.out"],
         ["post_attention_layernorm:!"], ["mlp.up"], ["mlp.down"],
     ],
 }
@@ -87,7 +87,7 @@ def test_pinned_real_checkpoint_inventory_meta_and_source_layout(release):
     heads, dim = config.num_attention_heads, config.head_dim
     expected_rows = (heads + 2 * config.num_kv_heads) * dim if config.new_decoder_architecture else (
         (heads + 2) * dim if config.multi_query else 3 * heads * dim)
-    assert state["transformer.h.0.self_attention.qkv.weight"].shape == (expected_rows, config.hidden_size)
+    assert state["transformer.h.0.self_attention.fused_qkv.weight"].shape == (expected_rows, config.hidden_size)
 
 
 @pytest.mark.parametrize("grouped,parallel,norms", [(False, False, 1), (False, True, 1), (True, True, 1), (True, True, 2)])
@@ -105,7 +105,7 @@ def test_input_tags_follow_actual_parallel_branch_inputs(grouped, parallel, norm
             captured[name] = args[0].detach().clone()
         return hook
 
-    handles = [layer.self_attention.qkv.register_forward_pre_hook(capture("qkv")),
+    handles = [layer.self_attention.fused_qkv.register_forward_pre_hook(capture("qkv")),
                layer.mlp.up.register_forward_pre_hook(capture("mlp"))]
     # Make dual norms observably different; at initialization both are identity.
     if norms == 2:
@@ -120,7 +120,7 @@ def test_input_tags_follow_actual_parallel_branch_inputs(grouped, parallel, norm
     shared = parallel and norms == 1
     assert torch.equal(captured["qkv"], captured["mlp"]) is shared
     plan = ModulePlan.from_tree(FalconQModel._resolve_effective_module_tree(model, None))
-    for path in ("self_attention.qkv", "mlp.up"):
+    for path in ("self_attention.fused_qkv", "mlp.up"):
         assert ("in=x" in plan.find(path).flags) is shared
     assert "nosrc" in plan.find("mlp.up").flags
 
@@ -145,11 +145,11 @@ def test_every_native_checkpoint_owner_is_declared(definition, grouped, parallel
             assert owner in declared
         else:
             assert set(spec.flags) & {"!", "?"}
-    assert plan.find("self_attention.qkv.undeclared") is None
-    assert plan.find("other.qkv") is None
+    assert plan.find("self_attention.fused_qkv.undeclared") is None
+    assert plan.find("other.fused_qkv") is None
 
 
-QKV, MLP_IN = "self_attention.qkv", "mlp.up"
+QKV, MLP_IN = "self_attention.fused_qkv", "mlp.up"
 
 
 @pytest.mark.parametrize("definition", [RwgQModel, FalconQModel])

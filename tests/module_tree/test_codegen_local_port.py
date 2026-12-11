@@ -21,8 +21,8 @@ from gptqmodel.quantization.config import AWQConfig
 
 
 CONFIGS = json.loads((Path(__file__).parents[1] / "fixtures/ports/codegen/upstream_configs.json").read_text())
-LINEARS = {"attn.qkv", "attn.out", "mlp.up", "mlp.down"}
-LAYER_KEYS = {"input_layernorm.weight", "input_layernorm.bias", "attn.qkv.weight", "attn.out.weight",
+LINEARS = {"attn.fused_qkv", "attn.out", "mlp.up", "mlp.down"}
+LAYER_KEYS = {"input_layernorm.weight", "input_layernorm.bias", "attn.fused_qkv.weight", "attn.out.weight",
               "mlp.up.weight", "mlp.up.bias", "mlp.down.weight", "mlp.down.bias"}
 
 
@@ -51,10 +51,10 @@ def test_full_official_geometry_meta_ownership(name):
                 assert owner in declared
             else:
                 assert "!" in spec.flags
-        for boundary in ("input_layernorm", "attn.qkv", "attn.out", "mlp.up"):
+        for boundary in ("input_layernorm", "attn.fused_qkv", "attn.out", "mlp.up"):
             assert "nosrc" in plan.find(boundary).flags
     assert set(model.state_dict()) == expected_keys
-    assert plan.find("attn.qkv_fake") is None
+    assert plan.find("attn.fused_qkv_fake") is None
 
 
 @pytest.mark.parametrize("partitions", [4, 8])

@@ -272,7 +272,7 @@ class Spark2_5DecoderLayer(GradientCheckpointingLayer):
         residual = hidden_states
         hidden_states = self.input_layernorm(hidden_states)
         hidden_states = hidden_states.to(
-            projection_input_dtype(self.self_attn.qkv, self.input_layernorm.weight.dtype)
+            projection_input_dtype(self.self_attn.fused_qkv, self.input_layernorm.weight.dtype)
         )
 
         hidden_states, _ = self.self_attn(

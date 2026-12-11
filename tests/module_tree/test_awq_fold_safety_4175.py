@@ -555,16 +555,16 @@ def test_generic_planner_keeps_nemotron_h_mixer_norm_folds():
 def _bailing_attention_inputs(layout):
     """Exact `input_layernorm` fold targets for the two-layer tiny stack."""
     if layout == "hybrid":
-        # Ling 2.5 alternates lightning attention (layer 0, qkv + sigmoid
+        # Ling 2.5 alternates lightning attention (layer 0, fused qkv + sigmoid
         # gate) with MLA (layer 1, low-rank q/kv inputs).
         return [
-            ["attention.qkv", "attention.g_proj"],
+            ["attention.fused_qkv", "attention.g_proj"],
             ["attention.q_a_proj", "attention.kv_a_proj_with_mqa"],
         ]
     if layout == "mla":
         return [["attention.q_a_proj", "attention.kv_a_proj_with_mqa"]] * 2
     # `dense` and `legacy_gqa` both use `DenseAttention`.
-    return [["attention.qkv"]] * 2
+    return [["attention.fused_qkv"]] * 2
 
 
 @pytest.mark.parametrize("layout", ["dense", "mla", "hybrid", "legacy_gqa"])

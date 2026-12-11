@@ -179,7 +179,7 @@ class Phi4MultimodalConfig(InferredHeadDim, ModelingConfig):
 
     model_type = "phi4_multimodal"
     base_model_tp_plan = {
-        "layers.*.self_attn.qkv": "colwise_gather_output",  # we need to replicate here due to the slicing of qkv
+        "layers.*.self_attn.fused_qkv": "colwise_gather_output",  # we need to replicate here due to the slicing of qkv
         "layers.*.self_attn.out": "rowwise_split_input",  # input is replicated due to the slicing of qkv
         "layers.*.mlp.gate_up_proj": "colwise_gather_output",  # we need to replicate here due to the `chunk` operation
         "layers.*.mlp.down": "rowwise_split_input",  # input is replicated due to the `chunk` operation

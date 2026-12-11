@@ -102,7 +102,7 @@ class Phi4MMDecoderLayer(native.Phi4MultimodalDecoderLayer):
         self.hidden_size = config.hidden_size
         for name, module in source.named_children():
             self.add_module(name, module)
-        for parent, names in ((self.self_attn, ("qkv", "out")), (self.mlp, ("gate_up_proj", "down"))):
+        for parent, names in ((self.self_attn, ("fused_qkv", "out")), (self.mlp, ("gate_up_proj", "down"))):
             for name in names:
                 setattr(parent, name, ModalityLinear(getattr(parent, name), config))
 

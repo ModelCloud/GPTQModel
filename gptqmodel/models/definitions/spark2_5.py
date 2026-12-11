@@ -24,7 +24,7 @@ class Spark2_5QModel(BaseQModel):
 
     pre_lm_head_norm_module = "model.norm"
     lazy_checkpoint_aliases = tuple(
-        (r"\.self_attn\.qkv\.", f".self_attn.{legacy}.") for legacy in FUSED_PROJECTION_ALIASES
+        (r"\.self_attn\.fused_qkv\.", f".self_attn.{legacy}.") for legacy in FUSED_PROJECTION_ALIASES
     )
 
     @staticmethod

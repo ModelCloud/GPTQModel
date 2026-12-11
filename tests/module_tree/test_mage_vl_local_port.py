@@ -48,6 +48,11 @@ def _checkpoint_shapes():
     return shapes
 
 
+def _released_key(name):
+    """Map the canonical runtime fused projection to Mage-VL's released spelling."""
+    return name.replace(".self_attn.fused_qkv.", ".self_attn.qkv.")
+
+
 def test_real_pinned_checkpoint_complete_meta_inventory_and_shapes():
     config = MageVLConfig(text_config={"model_type": "qwen3", "hidden_size": 2560, "head_dim": 128,
                                            "intermediate_size": 9728, "num_attention_heads": 32, "num_key_value_heads": 8,
@@ -56,7 +61,7 @@ def test_real_pinned_checkpoint_complete_meta_inventory_and_shapes():
                                              "num_attention_heads": 16, "patch_size": 16, "out_hidden_size": 2560})
     with torch.device("meta"):
         model = MageVLForConditionalGeneration(config)
-    assert {key: tuple(t.shape) for key, t in model.state_dict().items()} == _checkpoint_shapes()
+    assert {_released_key(key): tuple(t.shape) for key, t in model.state_dict().items()} == _checkpoint_shapes()
     assert MageVLQModel.get_base_modules(model) == ["model.visual"]
     assert {k for k, definition in MODEL_MAP.items() if definition is MageVLQModel} == {"mage_vl"}
 

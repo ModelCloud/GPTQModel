@@ -140,10 +140,10 @@ def test_nemotron_h_moe_declares_routed_shared_and_router_leaves():
 
 
 def test_bailing_moe_keeps_the_remote_attention_layout():
-    """`bailing_moe` is remote-code only and still uses attention.qkv/dense."""
+    """`bailing_moe` is remote-code only and still uses attention.fused_qkv/dense."""
 
     plan = ModulePlan.from_tree(BailingMoeQModel.module_tree)
-    _assert_plan_resolves(plan, ("attention.qkv", "attention.out"), quantize=True)
+    _assert_plan_resolves(plan, ("attention.fused_qkv", "attention.out"), quantize=True)
     _assert_plan_resolves(plan, ("self_attn.q", "self_attn.conv1d"), quantize=None)
 
     # The same definition also serves native `bailing_hybrid`, which keeps
@@ -156,7 +156,7 @@ def test_bailing_moe_keeps_the_remote_attention_layout():
         )
         for name in block
     }
-    assert "attention.qkv" in specs
+    assert "attention.fused_qkv" in specs
     assert "attention.out" in specs
     assert "self_attn.q" in specs
 

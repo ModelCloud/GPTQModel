@@ -21,7 +21,7 @@ def test_mtp_envelope_and_mla_variants_have_explicit_ordered_subsets():
         ["input_layernorm:!"], ["enorm:!"], ["hnorm:!"], ["eh_proj"], ["final_layernorm:!"],
     ]
     assert blocks[8] == [
-        "attention.q", "attention.qkv", "attention.q_a_proj", "attention.kv_a_proj_with_mqa",
+        "attention.q", "attention.fused_qkv", "attention.q_a_proj", "attention.kv_a_proj_with_mqa",
         "attention.g_proj", "attention.query_layernorm:!", "attention.key_layernorm:!", "attention.g_norm:!",
         "attention.q_a_layernorm:!", "attention.kv_a_layernorm:!",
     ]
@@ -116,7 +116,7 @@ def _pinned_keys(config):
         names = {"input_layernorm.weight", "post_attention_layernorm.weight", "attention.out.weight"}
         linear = config.model_type == "bailing_hybrid" and idx < 32 and (idx + 1) % 8 != 0
         if config.model_type == "bailing_moe" or linear:
-            names.add("attention.qkv.weight")
+            names.add("attention.fused_qkv.weight")
             if config.use_qk_norm:
                 names |= {f"attention.{p}.weight" for p in ("query_layernorm", "key_layernorm")}
             if linear:
