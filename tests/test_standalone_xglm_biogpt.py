@@ -40,7 +40,7 @@ def packed(request, tmp_path_factory):
             ffn_dim=128,
             add_cross_attention=variant == "xglm_source",
         )
-    with torch.random.fork_rng(), torch.no_grad():
+    with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.manual_seed(886)
         model = AutoModelForCausalLM.from_config(config).half().eval()
         for name, value in model.named_parameters():

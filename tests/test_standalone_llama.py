@@ -26,6 +26,23 @@ def _worker(mode, checkpoint, device, destination):
     )
 
 
+def _run_workers(tasks):
+    """Run independent worker subprocesses concurrently.
+
+    Each worker pays a full interpreter and import cost. Reference and
+    standalone runs are independent, so overlapping them roughly halves the
+    wall time of a parity test.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    if len(tasks) == 1:
+        _worker(*tasks[0])
+        return
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        for future in [pool.submit(_worker, *task) for task in tasks]:
+            future.result()
+
+
 def convert_sharded(dense, packed, mode):
     _worker(f"sharded_{mode}", dense, "cpu", packed)
     assert (dense / "model.safetensors.index.json").is_file()
@@ -464,9 +481,14 @@ def assert_greedy_decoding(actual, reference, *, atol=1e-3, rtol=2e-3):
 def compare_decoding(checkpoint, tmp_path, device, *, atol=1e-3, rtol=2e-3):
     from safetensors.torch import load_file
 
-    reference, actual = tmp_path / "reference.json", tmp_path / "actual.json"
-    _worker("reference", checkpoint, device, reference)
-    _worker("standalone", checkpoint, device, actual)
+    # The reference pass depends only on the checkpoint, so run it once on CPU
+    # and reuse it for every device. The standalone pass still runs on the
+    # requested device.
+    reference = checkpoint.parent / "reference.json"
+    actual = tmp_path / "actual.json"
+    tasks = [] if reference.is_file() else [("reference", checkpoint, "cpu", reference)]
+    tasks.append(("standalone", checkpoint, device, actual))
+    _run_workers(tasks)
     expected = load_file(reference.with_suffix(".safetensors"))
     for name, actual_logits in load_file(actual.with_suffix(".safetensors")).items():
         torch.testing.assert_close(actual_logits, expected.get(name, expected["logits"]), atol=atol, rtol=rtol)
