@@ -1034,6 +1034,14 @@ class CheckpointTranslator:
         for candidate in tuple(candidates):
             for pattern, repl in self._checkpoint_aliases:
                 add(pattern.sub(repl, candidate, count=1))
+
+        # Canonical containers (`mlp`, `self_attn`, `cross_attn`) renamed from a
+        # published spelling must still resolve against the released keys.
+        from gptqmodel_torch.checkpoint_keys import checkpoint_container_candidates
+
+        for candidate in tuple(candidates):
+            for aliased in checkpoint_container_candidates(candidate):
+                add(aliased)
         return candidates
 
     def _converter_direct_alias_candidates(self, name: str) -> list[str]:

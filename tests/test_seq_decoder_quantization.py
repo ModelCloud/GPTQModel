@@ -38,15 +38,19 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
     samples = [{"input_ids": x, "attention_mask": torch.ones_like(x)} for x in (ids, ids.flip(-1))]
     model.quantize(CalibrationConfig(dataset=samples, min_length=1, batch_size=1), backend=BACKEND.TORCH)
     prefix = "model.layers.0." if family == "xglm" else "model.decoder.layers.0."
-    packed = {prefix + name for name in ("fc1", "fc2", "self_attn.q_proj", "self_attn.k_proj",
-                                          "self_attn.v_proj", "self_attn.out_proj")}
+    # Canonical runtime leaves (`q`/`k`/`v`/`out`); `_proj` spellings exist only
+    # at the checkpoint boundary.
+    packed = {prefix + name for name in ("fc1", "fc2", "self_attn.q", "self_attn.k",
+                                          "self_attn.v", "self_attn.out")}
     if family == "prophetnet":
         packed = {"prophetnet.decoder.layers.0." + n for n in ("self_attn.query_proj", "self_attn.key_proj",
-                  "self_attn.value_proj", "self_attn.out_proj", "self_attn.relative_pos_embeddings",
-                  "feed_forward.intermediate", "feed_forward.output")}
+                  "self_attn.value_proj", "self_attn.out", "self_attn.relative_pos_embeddings",
+                  "mlp.intermediate", "mlp.output")}
     if family == "xlm":
-        packed = {"transformer.layers.0." + n for n in ("attentions.q_lin", "attentions.k_lin", "attentions.v_lin",
-                                                        "attentions.out_lin", "ffns.lin1", "ffns.lin2")}
+        # Canonical runtime leaves; the released `q_lin`/`lin1` spellings only
+        # exist at the checkpoint boundary.
+        packed = {"transformer.layers.0." + n for n in ("attentions.q", "attentions.k", "attentions.v",
+                                                        "attentions.out", "ffns.up", "ffns.down")}
     assert {n for n, m in model.model.named_modules() if isinstance(m, BaseQuantLinear)} == packed
     with torch.inference_mode():
         before = model.model(ids, use_cache=False).logits

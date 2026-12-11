@@ -53,18 +53,30 @@ class XLMConfig(ModelingConfig):
 
 
 def release_names(config):
+    """Map canonical runtime names to the released XLM checkpoint layout.
+
+    The released model nests every block inside its own ``ModuleList``:
+    ``transformer.attentions.{i}.q_lin``, ``transformer.ffns.{i}.lin1`` and
+    ``transformer.layer_norm{1,2}.{i}``. The canonical runtime renames the
+    leaves (``q``/``up``) and the norm containers, so the block name must be
+    preserved on the checkpoint side.
+    """
+
     paths = {}
     for i in range(config.layers_hidden):
-        for block, leaves in [
-            ("attentions", (("q", "q_lin"), ("k", "k_lin"), ("v", "v_lin"), ("out", "out_lin"))),
-            ("ffns", (("up", "lin1"), ("down", "lin2"))),
-            ("input_layernorm", (("", "layer_norm1"),)),
-            ("post_attention_layernorm", (("", "layer_norm2"),)),
+        for block, released_block, leaves in [
+            ("attentions", "attentions", (("q", "q_lin"), ("k", "k_lin"), ("v", "v_lin"), ("out", "out_lin"))),
+            ("ffns", "ffns", (("up", "lin1"), ("down", "lin2"))),
+            ("input_layernorm", "layer_norm1", (("", ""),)),
+            ("post_attention_layernorm", "layer_norm2", (("", ""),)),
         ]:
             for leaf, released in leaves:
                 for attr in ("weight", "bias"):
                     suffix = f"{leaf}.{attr}" if leaf else attr
-                    paths[f"transformer.layers.{i}.{block}.{suffix}"] = f"transformer.{released}.{i}.{attr}"
+                    released_suffix = f"{released}.{attr}" if released else attr
+                    paths[f"transformer.layers.{i}.{block}.{suffix}"] = (
+                        f"transformer.{released_block}.{i}.{released_suffix}"
+                    )
     return paths
 
 
