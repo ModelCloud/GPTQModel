@@ -26,10 +26,10 @@ def expected_layer_keys(experts):
 
 
 _RUNTIME_LEAVES = {
-    "attn.q_proj": "attn.q",
-    "attn.k_proj": "attn.k",
-    "attn.v_proj": "attn.v",
-    "attn.out_proj": "attn.out",
+    "attn.q_proj": "self_attn.q",
+    "attn.k_proj": "self_attn.k",
+    "attn.v_proj": "self_attn.v",
+    "attn.out_proj": "self_attn.out",
     "transformer.wte": "transformer.token_embedding",
     "transformer.norm_f": "transformer.final_layernorm",
 }
@@ -60,8 +60,8 @@ def test_documented_checkpoint_layout_has_exact_native_weight_ownership(variant)
     assert hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest() == (
         "6cbda8bf37a5d87aa14c21e72ec5f5a2889e11f9a7267828b7d848ef53036b51"
     )
-    assert model.transformer.blocks[0].norm_attn_norm.attn.q.weight.shape == (6144, 6144)
-    assert model.transformer.blocks[0].norm_attn_norm.attn.k.weight.shape == (1024, 6144)
+    assert model.transformer.blocks[0].norm_attn_norm.self_attn.q.weight.shape == (6144, 6144)
+    assert model.transformer.blocks[0].norm_attn_norm.self_attn.k.weight.shape == (1024, 6144)
     assert model.transformer.blocks[0].ffn.experts.mlp[15].w2.weight.shape == (6144, 10752)
 
 
@@ -131,8 +131,8 @@ def test_awq_scale_folds_preserve_attention_and_routed_expert_output(kv_heads, c
 
     experts = [f"ffn.experts.mlp.{i}" for i in range(3)]
     expected = [
-        ("norm_attn_norm.norm_1", [f"norm_attn_norm.attn.{name}" for name in "qkv"], []),
-        ("norm_attn_norm.attn.v", ["norm_attn_norm.attn.out"], []),
+        ("norm_attn_norm.norm_1", [f"norm_attn_norm.self_attn.{name}" for name in "qkv"], []),
+        ("norm_attn_norm.self_attn.v", ["norm_attn_norm.self_attn.out"], []),
         ("norm_attn_norm.norm_2", [f"{e}.{w}" for e in experts for w in ("w1", "v1")], ["ffn.router.layer"]),
     ] + [(f"{e}.v1", [f"{e}.w2"], []) for e in experts]
     if clip_qkv is not None or kv_heads != 4:

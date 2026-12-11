@@ -42,7 +42,7 @@ class QwenQModel(BaseQModel):
         # The fused_qkv emits Q|K|V, so it never folds into out; drop it.
         nodes = [
             node for node in super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-            if node["prev_op"] is not module.attn.fused_qkv
+            if node["prev_op"] is not module.self_attn.fused_qkv
         ]
         # The MLP is down(gate(x) * silu(up(x))). The planner takes the block's
         # last entry (up, behind SiLU) as down's producer; the linear gate

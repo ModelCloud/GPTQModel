@@ -97,7 +97,7 @@ def test_qwen_awq_replay_rebuilds_positions_and_ntk_alpha(dynamic_ntk):
 
     model = _qwen_model(use_dynamic_ntk=dynamic_ntk)
     definition = _qwen_definition(model)
-    attention = model.transformer.h[0].attn
+    attention = model.transformer.h[0].self_attn
 
     packed_rows = 15
     x = torch.randn(1, packed_rows, model.config.hidden_size)

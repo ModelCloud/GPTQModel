@@ -21,8 +21,8 @@ def test_exact_central_plan_proposal_and_no_fusion_admission():
     assert LLaDA2MoeQModel.extract_layers_node() == ["model.layers"]
     assert LLaDA2MoeQModel.build_layer_modules(LLaDA2MoeQModel.module_tree, include_capture_only=True) == [
         ["input_layernorm:!"],
-        ["attention.fused_qkv", "attention.query_layernorm:!", "attention.key_layernorm:!"],
-        ["attention.out"],
+        ["self_attn.fused_qkv", "self_attn.query_layernorm:!", "self_attn.key_layernorm:!"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!", "mlp.router.expert_bias:!"],
@@ -74,12 +74,12 @@ def test_real_checkpoint_owned_modules_and_aliases(version, kv, bias, shared, de
         if hasattr(layer.mlp, "gate"):
             assert not plan.find("mlp.router").quantize
             assert not plan.find("mlp.router.expert_bias").quantize
-        assert "0" in plan.find("attention.fused_qkv").flags
-        assert "1" in plan.find("attention.out").flags
-        assert not plan.find("attention.query_layernorm").quantize
-        assert not plan.find("attention.key_layernorm").quantize
-    assert plan.find("attention.q_proj") is None
-    assert plan.find("attention.fused_qkv.unknown") is None
+        assert "0" in plan.find("self_attn.fused_qkv").flags
+        assert "1" in plan.find("self_attn.out").flags
+        assert not plan.find("self_attn.query_layernorm").quantize
+        assert not plan.find("self_attn.key_layernorm").quantize
+    assert plan.find("self_attn.q_proj") is None
+    assert plan.find("self_attn.fused_qkv.unknown") is None
 
 
 @pytest.mark.parametrize(
@@ -101,14 +101,14 @@ def test_awq_scale_folds_preserve_dense_and_moe_layer_outputs(version, overrides
     dense = {source: (targets, consumers)
              for source, targets, consumers in assert_awq_folds_neutral(LLaDA2MoeQModel, model, dense_layer, forward)}
     assert dense == {
-        "input_layernorm": (["attention.fused_qkv"], []),
+        "input_layernorm": (["self_attn.fused_qkv"], []),
         "post_attention_layernorm": (["mlp.gate", "mlp.up"], []),
         "mlp.up": (["mlp.down"], []),
     }
 
     checked = assert_awq_folds_neutral(LLaDA2MoeQModel, model, moe_layer, forward)
     moe = {source: (targets, consumers) for source, targets, consumers in checked}
-    assert moe["input_layernorm"] == (["attention.fused_qkv"], [])
+    assert moe["input_layernorm"] == (["self_attn.fused_qkv"], [])
     targets, consumers = moe["post_attention_layernorm"]
     # Shared and every routed gate/up read one norm; the biased sigmoid router
     # reads it too and is compensated, so expert selection is unchanged.
@@ -119,6 +119,6 @@ def test_awq_scale_folds_preserve_dense_and_moe_layer_outputs(version, overrides
     assert moe["mlp.shared_experts.up"] == (["mlp.shared_experts.down"], [])
     routed = [source for source in moe if source.startswith("mlp.experts.")]
     assert routed and all(moe[source][0] == [source.replace("up", "down")] for source in routed)
-    # attention.out reads the attention output and never receives a fold.
+    # self_attn.out reads the attention output and never receives a fold.
     for layer_groups in (dense, moe):
-        assert all("attention.out" not in targets for targets, _ in layer_groups.values())
+        assert all("self_attn.out" not in targets for targets, _ in layer_groups.values())
