@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import rename_checkpoint_prefixes
+from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
 from .decoder_variants import _TwoProjectionMLP
 from .hybrid_config import nemotron_h_config
 from .hybrid_decoder import HybridDecoder
@@ -18,6 +18,7 @@ from .mla import deepseek_v3_topk
 
 
 _MOE_BLOCK_FIELDS = ("moe_intermediate_size", "experts_per_token")
+_MIXER_ATTENTION_KEYS = {"q_proj": "q", "k_proj": "k", "v_proj": "v", "o_proj": "out"}
 
 
 def _mlp(config, group, width, intermediate, bias):
@@ -140,6 +141,17 @@ class StandaloneNemotronH(HybridDecoder):
 
     def normalize_checkpoint_index(self, index, *, prefix=""):
         index = rename_checkpoint_prefixes(index, ((f"{prefix}backbone.", f"{prefix}model."),), "Nemotron-H")
+        layers = f"{prefix}model.layers."
+
+        def attention_key(name):
+            if name.startswith(layers):
+                parts = name[len(layers):].split(".", 3)
+                if len(parts) == 4 and parts[1] == "mixer" and parts[2] in _MIXER_ATTENTION_KEYS:
+                    parts[2] = _MIXER_ATTENTION_KEYS[parts[2]]
+                    return layers + ".".join(parts)
+            return name
+
+        index = rename_checkpoint_keys(index, attention_key, "Nemotron-H attention")
         c = self.config
         return normalize_expert_index(
             index,

@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-import hashlib
 import itertools
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -139,20 +139,66 @@ def test_nemotron_puzzle_checkpoint(packed_puzzle, device, tmp_path):
     compare_hybrid_checkpoint(packed_puzzle, device, tmp_path, atol=4e-3, state_atol=3e-3)
 
 
+def _released_shapes(inventory):
+    for template, dimensions, shape in inventory["tensor_key_ranges"]:
+        ranges = []
+        for dimension in dimensions:
+            values = []
+            for span in dimension.split(","):
+                ends = list(map(int, span.split("-")))
+                values.extend(range(ends[0], ends[-1] + 1))
+            ranges.append(values)
+        for indices in itertools.product(*ranges):
+            yield template.format(*indices), tuple(shape)
+
+
 def test_published_puzzle_inventory():
-    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.checkpoint import CheckpointIndexView, _model_index, _source_shapes
     from gptqmodel_torch.nemotron_h import StandaloneNemotronHPuzzle
 
-    path = _INVENTORIES.parent.parent / "nemotron_h_puzzle/checkpoint_config.json"
-    config = json.loads(path.read_text())
+    root = _INVENTORIES.parent.parent / "nemotron_h_puzzle"
+    config = json.loads((root / "checkpoint_config.json").read_text())
     config["quantization_config"] = {"quant_method": "awq", "bits": 4, "group_size": 128}
     with torch.device("meta"):
-        shapes, _ = _source_shapes(StandaloneNemotronHPuzzle(config))
+        model = StandaloneNemotronHPuzzle(config)
+    inventory = json.loads((root / "checkpoint_shapes.json").read_text())
+    released = dict(_released_shapes(inventory["shapes"]))
+    index = CheckpointIndexView({
+        name: SimpleNamespace(shape=shape) for name, shape in released.items() if name.startswith(("model.", "lm_head."))
+    })
+    normalized = _model_index(index, model)
+    actual, _ = _source_shapes(model)
+    assert len(actual) == 41643
+    assert actual == {name: ref.shape for name, ref in normalized.refs.items()}
+    for index, block in enumerate(config["block_configs"]):
+        if block["block_type"] == "moe":
+            assert model.model.layers[index].mixer.routing[2] == block["num_experts_per_tok"]
 
-    # Canonical main-decoder inventory from all shards at revision 8fe55468.
-    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert len(shapes) == 41643
-    assert digest == "d3b36ba2fe9a94a45ffd23a6c81ec5a22e079331bb0553588ce1f714ac0715a4"
+
+def test_puzzle_layer_routing_config_round_trip():
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    published = {
+        "model_type": "nemotron_h_puzzle",
+        "num_experts_per_tok": 2,
+        "block_configs": [
+            {"block_type": "attention"},
+            {"block_type": "moe", "num_experts_per_tok": 1},
+            {"block_type": "moe", "num_experts_per_tok": 3},
+        ],
+        "mtp_block_configs": [
+            {"block_type": "attention"},
+            {"block_type": "moe", "num_experts_per_tok": 4},
+        ],
+    }
+    runtime = model_dimensions(published)
+    assert runtime["experts_per_token"] == 2
+    assert runtime["block_configs"][1:] == [
+        {"block_type": "moe", "experts_per_token": 1},
+        {"block_type": "moe", "experts_per_token": 3},
+    ]
+    assert runtime["mtp_block_configs"][1]["experts_per_token"] == 4
+    assert checkpoint_dimensions(runtime, source=published) == published
 
 
 @pytest.mark.parametrize("release", ["8b", "nano"])
@@ -164,17 +210,10 @@ def test_published_shape_inventory(release):
     cfg = dict(inventory["config"], quantization_config={"quant_method": "awq", "bits": 4, "group_size": 32})
     with torch.device("meta"):
         actual, _ = _source_shapes(StandaloneNemotronH(cfg))
-    expected = {}
-    for template, dimensions, shape in inventory["shapes"]["tensor_key_ranges"]:
-        ranges = []
-        for dimension in dimensions:
-            values = []
-            for span in dimension.split(","):
-                ends = list(map(int, span.split("-")))
-                values.extend(range(ends[0], ends[-1] + 1))
-            ranges.append(values)
-        for indices in itertools.product(*ranges):
-            expected[template.format(*indices).replace("backbone.", "model.", 1)] = tuple(shape)
+    expected = {
+        name.replace("backbone.", "model.", 1): shape
+        for name, shape in _released_shapes(inventory["shapes"])
+    }
     assert actual == expected
 
 
