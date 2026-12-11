@@ -2497,11 +2497,11 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["attn.c_attn"],
-        ["attn.c_proj"],
+        ["attn.fused_qkv"],
+        ["attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.w1", "mlp.w2"],
-        ["mlp.c_proj"]
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "XverseQModel/gptq": {
@@ -2817,7 +2817,7 @@
       "layers": ["transformer.blocks"],
       "blocks": [
         ["norm_1:!"],
-        ["attn.Wqkv"],
+        ["attn.fused_qkv"],
         ["attn.out"],
         ["norm_2:!"],
         ["ffn.up"],
