@@ -34,7 +34,7 @@ def test_every_native_checkpoint_owner_has_an_explicit_plan(monkeypatch, kv_head
     assert MODEL_MAP["lfm3_vl"] is LFM3VLQModel
     assert LFM3VLQModel.extract_layers_node() == ["model.language_model.layers"]
     for index, layer in enumerate(model.model.language_model.layers):
-        expected = {f"feed_forward.w{i}" for i in (1, 2, 3)}
+        expected = {f"mlp.w{i}" for i in (1, 2, 3)}
         expected.update({"conv.in_proj", "conv.out_proj"} if index == 0 else
                         {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"})
         for name in layer.state_dict():
@@ -106,7 +106,7 @@ def test_awq_folds_are_neutral_on_conv_and_attention_layers(kv_heads, bias, gate
     def forward():
         return text(input_ids=ids).last_hidden_state
 
-    mlp = {"ffn_norm": ["feed_forward.w1", "feed_forward.w3"], "feed_forward.w3": ["feed_forward.w2"]}
+    mlp = {"ffn_norm": ["mlp.w1", "mlp.w3"], "mlp.w3": ["mlp.w2"]}
     for index, layer in enumerate(text.layers):
         checked = assert_awq_folds_neutral(LFM3VLQModel, model, layer, forward)
         groups = {source: (targets, consumers) for source, targets, consumers in checked}

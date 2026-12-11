@@ -18,7 +18,7 @@ class JambaQModel(BaseQModel):
 
     shared_input_verified_model_types = frozenset({"jamba"})
 
-    # `feed_forward` is the MoE root on sparse layers, so the fusion planner
+    # `mlp` is the MoE root on sparse layers, so the fusion planner
     # must not treat it as a dense gate/up parent. Only attention is admitted.
     fusable = FusableConfig("jamba").merge(LlamaFusableConfig(), profiles=("qkv",))
 
@@ -52,8 +52,8 @@ class JambaQModel(BaseQModel):
             # the quantizable projection plan.
             "mamba": ("in_proj:0", "x_proj:1", "out_proj:2", "conv1d:!", "dt_proj:!"),
             "pre_ff_layernorm": ("pre_ff_layernorm:!",),
-            # Expert layers route through `feed_forward.experts`, while dense
-            # layers keep the projections directly on `feed_forward`. The
+            # Expert layers route through `mlp.experts`, while dense
+            # layers keep the projections directly on `mlp`. The
             # `""` entry declares the dense fallback; `layer_modules_strict`
             # stays False because a layer only owns one of the two shapes.
             "mlp:moe": {

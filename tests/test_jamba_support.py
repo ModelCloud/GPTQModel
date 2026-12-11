@@ -143,28 +143,28 @@ def test_jamba_definition_contract_and_module_tree():
     full = JambaQModel.full_layer_modules(_tiny_jamba_config())
 
     assert simple == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["mamba.in_proj"],
         ["mamba.x_proj"],
         ["mamba.out_proj"],
         [
-            "feed_forward.experts.0.gate_proj",
-            "feed_forward.experts.1.gate_proj",
-            "feed_forward.experts.0.up_proj",
-            "feed_forward.experts.1.up_proj",
+            "mlp.experts.0.gate",
+            "mlp.experts.1.gate",
+            "mlp.experts.0.up",
+            "mlp.experts.1.up",
         ],
-        ["feed_forward.experts.0.down_proj", "feed_forward.experts.1.down_proj"],
-        ["feed_forward.gate_proj", "feed_forward.up_proj"],
-        ["feed_forward.down_proj"],
+        ["mlp.experts.0.down", "mlp.experts.1.down"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
 
     full_names = {name for block in full for name in block}
     assert "input_layernorm:!" in full_names
     assert "pre_ff_layernorm:!" in full_names
-    assert "feed_forward.router:!" in full_names
-    assert "feed_forward.experts.0.gate_proj" in full_names
-    assert "feed_forward.experts.0.down_proj" in full_names
+    assert "mlp.router:!" in full_names
+    assert "mlp.experts.0.gate" in full_names
+    assert "mlp.experts.0.down" in full_names
     # ``x_proj`` was declared as a quantizable mixer projection (#4245); the
     # mixer still consumes ``conv1d``/``dt_proj`` directly, so those stay dense.
     assert "mamba.x_proj" in full_names
@@ -175,10 +175,15 @@ def test_jamba_definition_contract_and_module_tree():
 def test_jamba_moe_hooks_replay_every_routed_expert():
     """The declared MoE hooks must forward every routed expert during calibration."""
 
+    from gptqmodel.models.ports.native.jamba.modeling_jamba import (
+        JambaForCausalLM as NativeJambaForCausalLM,
+    )
     from gptqmodel_torch.defusing import convert_model
 
     config = _tiny_jamba_config()
-    model = JambaForCausalLM(config).eval()
+    # The definition tree describes the vendored runtime (`mlp`); the stock
+    # Transformers class still names its FFN `feed_forward`.
+    model = NativeJambaForCausalLM(config).eval()
     layer = model.model.layers[1]
     convert_model(model, cleanup_original=False)
 
@@ -189,9 +194,9 @@ def test_jamba_moe_hooks_replay_every_routed_expert():
     assert hooks.get_experts_module_name(moe_block) == "experts"
 
     names = [
-        f"feed_forward.experts.{index}.{projection}"
+        f"mlp.experts.{index}.{projection}"
         for index in range(config.num_experts)
-        for projection in ("gate_proj", "up_proj", "down_proj")
+        for projection in ("gate", "up", "down")
     ]
     subset = {name: layer.get_submodule(name) for name in names}
 

@@ -400,7 +400,7 @@ class _Lfm3DecoderLayer(nn.Module):
 
     `post_operator_norm` / `post_ffn_norm` run on the block output after the
     residual add, so their output never feeds `conv.in_proj` or
-    `feed_forward.w1` even though the module tree lists them first.
+    `mlp.w1` even though the module tree lists them first.
 
     This is the conv (legacy) layer shape: it owns a `conv` mixer and no
     `self_attn`, and the shipped contract folds both input norms there.
@@ -415,7 +415,7 @@ class _Lfm3DecoderLayer(nn.Module):
         self.conv = _Lfm3Conv(hidden)
         self.ffn_norm = nn.RMSNorm(hidden)
         self.post_ffn_norm = nn.RMSNorm(hidden)
-        self.feed_forward = _Lfm3FeedForward(hidden, intermediate)
+        self.mlp = _Lfm3FeedForward(hidden, intermediate)
 
     def forward(self, hidden_states):
         residual = hidden_states
@@ -423,7 +423,7 @@ class _Lfm3DecoderLayer(nn.Module):
         hidden_states = residual + hidden_states
 
         residual = hidden_states
-        hidden_states = self.post_ffn_norm(self.feed_forward(self.ffn_norm(hidden_states)))
+        hidden_states = self.post_ffn_norm(self.mlp(self.ffn_norm(hidden_states)))
         return residual + hidden_states
 
 
@@ -440,9 +440,9 @@ def _lfm3_features(hidden: int = 32, intermediate: int = 64):
     return {
         "conv.in_proj": torch.randn(4, hidden),
         "conv.out_proj": torch.randn(4, hidden),
-        "feed_forward.w1": torch.randn(4, hidden),
-        "feed_forward.w3": torch.randn(4, hidden),
-        "feed_forward.w2": torch.randn(4, intermediate),
+        "mlp.w1": torch.randn(4, hidden),
+        "mlp.w3": torch.randn(4, hidden),
+        "mlp.w2": torch.randn(4, intermediate),
     }
 
 
@@ -466,14 +466,17 @@ def test_lfm3_sandwich_post_norms_are_not_fold_sources():
 
     nodes = qmodel.awq_get_modules_for_scaling(layer, _lfm3_features(), {})
     conv = next(node for node in nodes if layer.conv.in_proj in node["layers"])
-    ffn = next(node for node in nodes if layer.feed_forward.w1 in node["layers"])
+    ffn = next(node for node in nodes if layer.mlp.w1 in node["layers"])
     assert conv["prev_op"] is layer.operator_norm
     assert ffn["prev_op"] is layer.ffn_norm
 
 
 @pytest.mark.parametrize("layer_type", ["conv", "full_attention", "sliding_attention"])
 def test_lfm3_native_sandwich_norm_fold_is_output_neutral(layer_type):
-    from transformers import Lfm3Config, Lfm3ForCausalLM
+    # The definition tree describes the vendored runtime (`self_attn.q`,
+    # `mlp.w1`); the stock Transformers class still uses the released names.
+    from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
+    from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
 
     torch.manual_seed(0)
     config = Lfm3Config(
@@ -512,6 +515,9 @@ def test_lfm3_native_sandwich_norm_fold_is_output_neutral(layer_type):
 
 
 def _tiny_lfm3_attention_model():
+    from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
+    from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
+
     torch.manual_seed(0)
     config = Lfm3Config(
         vocab_size=128,
@@ -548,13 +554,13 @@ def _tiny_lfm3_attention_model():
 
     handles = []
     for name in (
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "feed_forward.w1",
-        "feed_forward.w3",
-        "feed_forward.w2",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.w1",
+        "mlp.w3",
+        "mlp.w2",
     ):
         handles.append(
             layer.get_submodule(name).register_forward_pre_hook(
@@ -592,8 +598,8 @@ def test_lfm3_attention_operator_norm_fold_is_suppressed():
     assert all(node["prev_op"] is not layer.operator_norm for node in nodes)
     ffn_node = next(node for node in nodes if node["prev_op"] is layer.ffn_norm)
     assert [get_op_name(layer, module) for module in ffn_node["layers"]] == [
-        "feed_forward.w1",
-        "feed_forward.w3",
+        "mlp.w1",
+        "mlp.w3",
     ]
     verdict, _ = check_replay(
         layer,
@@ -605,7 +611,7 @@ def test_lfm3_attention_operator_norm_fold_is_suppressed():
     )
     assert verdict.kind == OK, verdict
 
-    qkv = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
+    qkv = ["self_attn.q", "self_attn.k", "self_attn.v"]
     scales = torch.linspace(0.3, 2.0, 32)
     snapshot = {name: value.clone() for name, value in layer.state_dict().items()}
     try:

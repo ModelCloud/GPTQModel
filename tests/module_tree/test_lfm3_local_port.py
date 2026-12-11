@@ -36,7 +36,7 @@ def test_native_state_dict_owners_and_quantization_plan(kv_heads, sandwich, gate
         model_config=config, quantize_config=SimpleNamespace(dynamic=None)) for name in group}
     assert {name for name, definition in MODEL_MAP.items() if definition is LFM3QModel} == {"lfm3"}
     for layer_index, layer in enumerate(model.model.layers):
-        expected = {"feed_forward.w1", "feed_forward.w3", "feed_forward.w2"}
+        expected = {"mlp.w1", "mlp.w3", "mlp.w2"}
         expected |= ({"conv.in_proj", "conv.out_proj"} if layer_index == 0 else
                      {f"self_attn.{projection}" for projection in ("q", "k", "v", "out")})
         for owner in expected:
@@ -99,6 +99,9 @@ def test_pinned_checkpoint_shapes_and_conversion_owners():
         if key == "lm_head.weight":
             continue
         key = default_checkpoint_attention_key(key).replace(".g_proj.", ".gate_proj.")
+        # Reverse the canonical `mlp` container rename: this inventory is the
+        # released checkpoint layout, which spells the FFN `feed_forward`.
+        key = key.replace(".mlp.", ".feed_forward.")
         released[default_checkpoint_leaf(key)] = list(value.shape)
     assert len(released) == 286
     canonical = json.dumps(sorted(released.items()), separators=(",", ":"))

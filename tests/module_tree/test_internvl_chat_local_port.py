@@ -99,11 +99,11 @@ EXPECTED_AWQ_GROUPS = {
     ("Phi3ForCausalLM", 1): [("input_layernorm", ["self_attn.fused_qkv"]), MLP, DOWN],
     ("Phi3ForCausalLM", 2): [("input_layernorm", ["self_attn.fused_qkv"]), MLP, DOWN],
     ("InternLM2ForCausalLM", 1): [("attention_norm", ["self_attn.fused_qkv"]),
-                                  ("ffn_norm", ["feed_forward.gate", "feed_forward.up"]),
-                                  ("feed_forward.up", ["feed_forward.down"])],
+                                  ("ffn_norm", ["mlp.gate", "mlp.up"]),
+                                  ("mlp.up", ["mlp.down"])],
     ("InternLM2ForCausalLM", 2): [("attention_norm", ["self_attn.fused_qkv"]),
-                                  ("ffn_norm", ["feed_forward.gate", "feed_forward.up"]),
-                                  ("feed_forward.up", ["feed_forward.down"])],
+                                  ("ffn_norm", ["mlp.gate", "mlp.up"]),
+                                  ("mlp.up", ["mlp.down"])],
 }
 
 

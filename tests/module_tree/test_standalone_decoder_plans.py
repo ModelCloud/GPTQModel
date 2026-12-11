@@ -34,7 +34,7 @@ def test_standalone_decoder_plan_exercises_every_content_projection(family, tmp_
         layer = model.prophetnet.decoder.layers[0]
         expected = {"self_attn." + name for name in
                     ("query_proj", "key_proj", "value_proj", "out", "relative_pos_embeddings")}
-        expected.update({"feed_forward.intermediate", "feed_forward.output"})
+        expected.update({"mlp.intermediate", "mlp.output"})
     else:
         layer = model.model.layers[0] if family == "xglm" else model.model.decoder.layers[0]
         expected = {"self_attn." + name for name in ("q", "k", "v", "out")}

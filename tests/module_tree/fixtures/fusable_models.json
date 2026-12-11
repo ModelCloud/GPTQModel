@@ -916,11 +916,11 @@
       },
       "groups": [
         {
-          "parent": "feed_forward",
+          "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "feed_forward.gate",
-            "feed_forward.up"
+            "mlp.gate",
+            "mlp.up"
           ],
           "parent_type": "gptqmodel.models.ports.native.falcon_h1.modeling_falcon_h1.FalconH1MLP"
         }
@@ -2315,11 +2315,11 @@
       },
       "groups": [
         {
-          "parent": "feed_forward",
+          "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "feed_forward.w1",
-            "feed_forward.w3"
+            "mlp.w1",
+            "mlp.w3"
           ],
           "parent_type": "gptqmodel.models.ports.native.lfm2.modeling_lfm2.Lfm2MLP"
         }
@@ -2405,11 +2405,11 @@
       },
       "groups": [
         {
-          "parent": "feed_forward",
+          "parent": "mlp",
           "family": "gate_up",
           "paths": [
-            "feed_forward.w1",
-            "feed_forward.w3"
+            "mlp.w1",
+            "mlp.w3"
           ],
           "parent_type": "gptqmodel.models.ports.native.lfm2.modeling_lfm2.Lfm2MLP"
         }
