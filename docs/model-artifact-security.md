@@ -30,12 +30,12 @@ flowchart TD
 
 | Stage | Previous path | Current path |
 | --- | --- | --- |
-| Checkpoint inspection | `artifact_security._inspect_template` parsed with Jinja2. | `parse_chat_template` returns bounded syntax nodes. GPT-QModel applies its existing screening rules and stops the load on unsupported syntax or a policy rejection. |
-| Calibration prompts | `_message_template` selected the tokenizer's `apply_chat_template` method directly. | `render_chat` accepts the DataShoal compiler for eligible text requests and delegates complex requests to the tokenizer or processor. Model-specific `apply_template` methods keep priority. |
+| Checkpoint inspection | `artifact_security._inspect_template` parsed with Jinja2. | Tokenicer's `parse_chat_template` returns bounded syntax nodes. GPT-QModel applies its existing screening rules and stops the load on unsupported syntax or a policy rejection. |
+| Calibration prompts | `_message_template` selected the tokenizer's `apply_chat_template` method directly. | `render_chat` accepts Tokenicer's compiler for eligible text requests and delegates complex requests to the tokenizer or processor. Model-specific `apply_template` methods keep priority. |
 
 ```mermaid
 flowchart TD
-    A["validate_chat_template"] --> P["DataShoal parse_chat_template"]
+    A["validate_chat_template"] --> P["Tokenicer parse_chat_template"]
     P -->|"syntax tree"| S["GPT-QModel screening rules"]
     P -->|"invalid or unsupported syntax"| E["UnsafeModelArtifactError"]
     S -->|"policy rejection"| E
@@ -43,7 +43,7 @@ flowchart TD
     L --> M["_message_template for calibration"]
     M -->|"model formatter available"| N["apply_template"]
     M -->|"provider chat template available"| T["Shared tokenizer chat rendering"]
-    T -->|"eligible simple text"| D["DataShoal Template"]
+    T -->|"eligible simple text"| D["Tokenicer Template"]
     T -->|"other requests"| H["Provider apply_chat_template"]
     D -->|"unsupported source or data"| H
     N --> O["Rendered prompt"]
@@ -51,7 +51,7 @@ flowchart TD
     H --> O
 ```
 
-The Transformers chat-template extra supplies Jinja2 for the compatibility renderer. PyTorch also installs Jinja2. [DataShoal parser](https://github.com/ModelCloud/DataShoal/wiki/API-Reference#chat-template-syntax)
+Tokenicer's chat-template engine renders the templates; Jinja2 is not a dependency. [Tokenicer chat-template engine](https://github.com/ModelCloud/Tokenicer/blob/main/docs/chat-template-engine.md)
 
 ## Interpreting a rejection
 

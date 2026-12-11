@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-from dataclasses import dataclass
+"""Engine configuration, owned by Tokenicer."""
+
+from tokenicer.engines.config import (
+    EngineConfig,
+    RuntimeConfig,
+    default_threads,
+)
 
 
-@dataclass(frozen=True)
-class EngineConfig:
-    """Execution options for a Tokenicer engine."""
-
-    jit: bool = True
-
-    def __post_init__(self):
-        if not isinstance(self.jit, bool):
-            raise TypeError("jit must be a bool")
+__all__ = ["EngineConfig", "RuntimeConfig", "default_threads"]

@@ -443,7 +443,7 @@ def _cutlass_python_binding_inputs(cutlass_root: Path) -> list[Path]:
 
 
 def _machete_generation_signature(cutlass_root: Path) -> str:
-    from datashoal.templates import renderer_fingerprint
+    from tokenicer.chat_template import renderer_fingerprint
 
     payload = {
         "cache_version": _MACHETE_GENERATION_CACHE_VERSION,
