@@ -18,7 +18,10 @@ from torch import nn
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.adapter.adapter import AdapterCache, Lora
-from gptqmodel.adapter.targeting import module_matches_targets
+from gptqmodel.adapter.targeting import (
+    module_matches_targets,
+    module_matches_targets_with_aliases,
+)
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.utils.model import (
     apply_dense_module_adapters,
@@ -111,6 +114,28 @@ def test_exclude_modules_wins_over_a_target_match():
         "model.layers.1.self_attn.q_proj",
         ["q_proj"],
         r".*\.layers\.0\..*",
+    )
+
+
+def test_canonical_projection_names_match_published_peft_aliases():
+    """Native ``q``/``v`` slots accept PEFT's ``q_proj``/``v_proj`` targets."""
+
+    assert module_matches_targets_with_aliases(
+        "model.layers.0.self_attn.q", ["q_proj", "v_proj"]
+    )
+    assert module_matches_targets_with_aliases(
+        "model.layers.0.self_attn.v", ["q_proj", "v_proj"]
+    )
+    assert not module_matches_targets_with_aliases(
+        "model.layers.0.self_attn.k", ["q_proj", "v_proj"]
+    )
+    # The reverse direction keeps legacy checkpoints that register q_proj.
+    assert module_matches_targets_with_aliases(
+        "model.layers.0.self_attn.q_proj", ["q", "v"]
+    )
+    # Exclusion still wins over any spelling.
+    assert not module_matches_targets_with_aliases(
+        "model.layers.0.self_attn.q", ["q_proj"], ["q_proj"]
     )
 
 
@@ -308,8 +333,8 @@ def _write_tiny_llama_tokenizer(model_dir):
     return fast, texts
 
 
-def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
-    """Quantize a tiny Llama, then load it with the two adapters from #4210."""
+def _quantize_tiny_llama(tmp_path):
+    """Quantize a one-layer Llama and return ``(quantized_dir, hidden, vocab)``."""
 
     from transformers import LlamaConfig, LlamaForCausalLM
 
@@ -353,6 +378,15 @@ def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
         backend=BACKEND.TORCH,
     )
     model.save(quantized)
+    return quantized, hidden, vocab
+
+
+def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
+    """Quantize a tiny Llama, then load it with the two adapters from #4210."""
+
+    from gptqmodel import BACKEND, GPTQModel
+
+    quantized, hidden, vocab = _quantize_tiny_llama(tmp_path)
 
     # (a) PEFT's default Llama target is q_proj/v_proj. Loading used to assert
     # on k_proj/o_proj because the adapter was attached to every quant module.
@@ -374,10 +408,12 @@ def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
         device="cpu",
     )
     modules = dict(loaded.model.named_modules())
-    assert modules["model.layers.0.self_attn.q_proj"].adapter is not None
-    assert modules["model.layers.0.self_attn.v_proj"].adapter is not None
-    assert modules["model.layers.0.self_attn.k_proj"].adapter is None
-    assert modules["model.layers.0.self_attn.o_proj"].adapter is None
+    # The native decoder registers the canonical short names; the PEFT export
+    # still spells them q_proj/v_proj (#7845).
+    assert modules["model.layers.0.self_attn.q"].adapter is not None
+    assert modules["model.layers.0.self_attn.v"].adapter is not None
+    assert modules["model.layers.0.self_attn.k"].adapter is None
+    assert modules["model.layers.0.self_attn.out"].adapter is None
 
     # (b) lm_head stays dense. Its adapter used to be dropped silently; it must
     # now be attached and change the logits.
@@ -407,6 +443,50 @@ def test_partial_lora_and_dense_lm_head_load_end_to_end(tmp_path):
     with torch.inference_mode():
         dense_logits = dense_model.model(input_ids).logits
     assert not torch.allclose(dense_logits, base_logits)
+
+
+def test_peft_projection_aliases_bind_to_canonical_native_slots(tmp_path):
+    """#7845: a PEFT q_proj/v_proj LoRA must change a native Llama's logits.
+
+    The native decoder registers ``self_attn.q``/``v``/``k``/``out``; the PEFT
+    export keeps the Hugging Face ``q_proj``/``v_proj`` spelling. Comparing a
+    forward against the bare model keeps this regression independent of the
+    internal projection names: silently dropping the adapter yields identical
+    logits.
+    """
+
+    from gptqmodel import BACKEND, GPTQModel
+
+    quantized, hidden, vocab = _quantize_tiny_llama(tmp_path)
+    partial = tmp_path / "partial"
+    _write_adapter(
+        partial,
+        target_modules=["q_proj", "v_proj"],
+        module_keys=[
+            "model.layers.0.self_attn.q_proj",
+            "model.layers.0.self_attn.v_proj",
+        ],
+        in_features=hidden,
+        out_features=hidden,
+    )
+
+    AdapterCache.reset()
+    base = GPTQModel.load(str(quantized), backend=BACKEND.TORCH, device="cpu")
+    input_ids = torch.tensor([[1, 2, 3, 4, 5]])
+    with torch.inference_mode():
+        base_logits = base.model(input_ids).logits.clone()
+
+    AdapterCache.reset()
+    loaded = GPTQModel.load(
+        str(quantized),
+        adapter=Lora(rank=2, path=str(partial)),
+        backend=BACKEND.TORCH,
+        device="cpu",
+    )
+    with torch.inference_mode():
+        adapted_logits = loaded.model(input_ids).logits
+
+    assert (adapted_logits - base_logits).abs().max().item() > 0.0
 
 
 def test_legacy_lowercase_targets_attach_when_the_tensors_match(tmp_path):
