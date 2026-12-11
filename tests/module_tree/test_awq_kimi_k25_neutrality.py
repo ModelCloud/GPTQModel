@@ -36,22 +36,22 @@ def test_kimi_k25_awq_folds_preserve_dense_and_moe_layer_output(q_lora_rank):
         return model(input_ids=ids, use_cache=False).logits
 
     dense, moe = model.model.language_model.layers
-    attention = ["self_attn.q_proj" if q_lora_rank is None else "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"]
+    attention = ["self_attn.q" if q_lora_rank is None else "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"]
 
     checked = assert_awq_folds_neutral(KimiK25QModel, model, dense, forward)
     assert checked == [
         ("input_layernorm", attention, []),
-        ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"], []),
-        ("mlp.up_proj", ["mlp.down_proj"], []),
+        ("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+        ("mlp.up", ["mlp.down"], []),
     ]
 
     checked = assert_awq_folds_neutral(KimiK25QModel, model, moe, forward)
-    gate_up = [f"mlp.experts.{e}.{leaf}" for e in range(EXPERTS) for leaf in ("gate_proj", "up_proj")]
-    gate_up += ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"]
+    gate_up = [f"mlp.experts.{e}.{leaf}" for e in range(EXPERTS) for leaf in ("gate", "up")]
+    gate_up += ["mlp.shared_experts.gate", "mlp.shared_experts.up"]
     assert checked == [
         ("input_layernorm", attention, []),
         # The router reads the same normed hidden state and is compensated.
-        ("post_attention_layernorm", gate_up, ["mlp.gate"]),
-        *[(f"mlp.experts.{e}.up_proj", [f"mlp.experts.{e}.down_proj"], []) for e in range(EXPERTS)],
-        ("mlp.shared_experts.up_proj", ["mlp.shared_experts.down_proj"], []),
+        ("post_attention_layernorm", gate_up, ["mlp.router"]),
+        *[(f"mlp.experts.{e}.up", [f"mlp.experts.{e}.down"], []) for e in range(EXPERTS)],
+        ("mlp.shared_experts.up", ["mlp.shared_experts.down"], []),
     ]

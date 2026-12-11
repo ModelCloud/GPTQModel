@@ -24,8 +24,8 @@ def test_bloom_live_weight_owners_remain_in_module_plan(post_layernorm):
     plan = ModulePlan.from_tree(wrapper.module_tree)
     quantizable = {name for block in wrapper.simple_layer_modules(config, None) for name in block}
     assert quantizable == {
-        "self_attention.fused_qkv",
-        "self_attention.out",
+        "self_attn.fused_qkv",
+        "self_attn.out",
         "mlp.up",
         "mlp.down",
     }

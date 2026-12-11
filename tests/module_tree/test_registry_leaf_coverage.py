@@ -323,9 +323,12 @@ def _declared(plan: ModulePlan, path: str) -> bool:
     """Return whether ``path`` is declared, including a tagged ancestor subtree."""
 
     candidates = {path, canonicalize_checkpoint_key(path)}
+    for candidate in tuple(candidates):
+        candidates.update(_attention_container_variants(candidate))
     for resolve in (attention_checkpoint_key_candidates, checkpoint_leaf_candidates,
                     moe_router_checkpoint_candidates):
-        candidates.update(resolve(path))
+        for candidate in tuple(candidates):
+            candidates.update(resolve(candidate))
     for candidate in candidates:
         if plan.find(candidate) is not None:
             return True
@@ -335,6 +338,22 @@ def _declared(plan: ModulePlan, path: str) -> bool:
             if spec is not None and any(flag in {"!", "?"} for flag in spec.flags):
                 return True
     return False
+
+
+def _attention_container_variants(path: str):
+    """Return the same path under every documented attention container."""
+
+    containers = ("attention", "attn", "self_attention", "self_attn")
+    parts = path.split(".")
+    for index, part in enumerate(parts):
+        if part not in containers:
+            continue
+        return {
+            ".".join((*parts[:index], alias, *parts[index + 1 :]))
+            for alias in containers
+            if alias != part
+        }
+    return set()
 
 
 def _undeclared_leaves(definition, layers):
