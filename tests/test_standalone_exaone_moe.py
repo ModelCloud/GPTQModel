@@ -35,7 +35,7 @@ def source(tmp_path_factory):
         for layer in model.model.layers:
             layer.self_attn.q_norm.weight.uniform_(0.6, 1.4)
             layer.self_attn.k_norm.weight.uniform_(0.6, 1.4)
-        gate = model.model.layers[1].mlp.gate.float()
+        gate = model.model.layers[1].mlp.router.float()
         gate.e_score_correction_bias.copy_(torch.linspace(-0.1, 0.15, 4) + 3e-5)
     root = tmp_path_factory.mktemp("k-exaone")
     fused = root / "fused"
@@ -61,7 +61,7 @@ def source(tmp_path_factory):
                 else:
                     weights[f"{prefix}.{index}.down_proj.weight"] = expert.clone()
         else:
-            weights[name.replace(".gate.e_score_correction_bias", ".e_score_correction_bias")] = tensor
+            weights[name.replace(".router.e_score_correction_bias", ".e_score_correction_bias")] = tensor
     weights["mtp.fc.weight"] = torch.randn(64, 128, dtype=torch.bfloat16)
     save_file(weights, path / "model.safetensors")
     return fused, path
@@ -91,7 +91,7 @@ def packed(source, request):
 def test_exaone_moe_packed_paged_parity(packed, tmp_path, device):
     check_packed_moe(packed, tmp_path, device, 4 * 2 + 3 * (1 + 4 + 1), attention="sdpa")
     model = load_checkpoint(packed, device=device)
-    router = model.model.layers[1].mlp.gate
+    router = model.model.layers[1].mlp.router
     assert router.weight.dtype == router.e_score_correction_bias.dtype == torch.float32
     assert model.layer_windows == (3, None)
 
@@ -122,7 +122,7 @@ def packed_v2(source, request):
 
 def reference_v2(model, ids, limit=0.08):
     """Compute full-prefix logits with explicit masks, rotary and clipped expert projections."""
-    x = model.model.embed_tokens(ids)
+    x = model.model.token_embedding(ids)
     positions = torch.arange(ids.shape[-1], device=ids.device)
     dist = positions[:, None] - positions[None, :]
     phase = positions[:, None].float() / 1000000 ** (torch.arange(0, 16, 2, device=ids.device).float() / 16)
@@ -136,7 +136,7 @@ def reference_v2(model, ids, limit=0.08):
         norm = layer.input_layernorm(x)
         attn = layer.self_attn
         q, k, v = [proj(norm).unflatten(-1, (-1, 16)).transpose(1, 2)
-                   for proj in (attn.q_proj, attn.k_proj, attn.v_proj)]
+                   for proj in (attn.q, attn.k, attn.v)]
         q, k = attn.q_norm(q), attn.k_norm(k)
         mask = dist >= 0
         if window is not None:
@@ -144,22 +144,22 @@ def reference_v2(model, ids, limit=0.08):
             q, k = local_position(q), local_position(k)
         context = F.scaled_dot_product_attention(q, k.repeat_interleave(2, dim=1),
                                                 v.repeat_interleave(2, dim=1), attn_mask=mask)
-        x = x + attn.o_proj(context.transpose(1, 2).flatten(2))
+        x = x + attn.out(context.transpose(1, 2).flatten(2))
         hidden = layer.post_attention_layernorm(x)
         if i != 1:
             x = x + layer.mlp(hidden)
             continue
 
         def expert_output(expert, states):
-            gate, up = expert.gate_proj(states), expert.up_proj(states)
+            gate, up = expert.gate(states), expert.up(states)
             gate = torch.where(gate > limit, limit, gate)
             up = torch.where(up > limit, limit, torch.where(up < -limit, -limit, up))
-            return expert.down_proj(F.silu(gate) * up)
+            return expert.down(F.silu(gate) * up)
 
         mlp = layer.mlp
         tokens = hidden.flatten(0, 1)
-        scores = F.linear(tokens.float(), mlp.gate.weight.float()).sigmoid()
-        chosen = (scores + mlp.gate.e_score_correction_bias).topk(2).indices
+        scores = F.linear(tokens.float(), mlp.router.weight.float()).sigmoid()
+        chosen = (scores + mlp.router.e_score_correction_bias).topk(2).indices
         weights = scores.gather(1, chosen)
         weights = 2.5 * weights / weights.sum(dim=-1, keepdim=True)
         routed = torch.zeros_like(tokens)

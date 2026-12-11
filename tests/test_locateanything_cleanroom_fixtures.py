@@ -201,7 +201,7 @@ def _rig(model):
         for name, param in lm.named_parameters():
             if "norm" not in name:
                 param.zero_()
-        lm.model.embed_tokens.weight[:, 0] = 1
+        lm.token_embedding.weight[:, 0] = 1
         lm.lm_head.weight[32, 0] = 1
     return model
 
