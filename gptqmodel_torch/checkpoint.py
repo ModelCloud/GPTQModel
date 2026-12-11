@@ -323,6 +323,16 @@ def _model_index(index, model, *, fp8_block=None):
                 return False
             return True
 
+        def has_attribute(path):
+            # Shared-expert banks store their projections as direct parameters
+            # on one module instead of registering child linears.
+            parent, _, attribute = path.rpartition(".")
+            try:
+                module = model.get_submodule(parent)
+            except AttributeError:
+                return False
+            return hasattr(module, attribute)
+
         container = canonicalize_container_key(name, exists=has_module)
         leaf = canonicalize_checkpoint_leaf(canonicalize_attention_key(container))
         # The dense source names a parameter leaf (`weight`), while a quantized
@@ -340,9 +350,11 @@ def _model_index(index, model, *, fp8_block=None):
         candidates.extend(checkpoint_leaf_candidates(leaf, model))
         for candidate in candidates:
             if candidate == name:
-                continue
+                # The key already uses the canonical spelling; keep it instead
+                # of falling through to a released alias.
+                return candidate
             module_path, _, _ = candidate.rpartition(".")
-            if has_module(module_path):
+            if has_module(module_path) or has_attribute(module_path):
                 return candidate
         return name
 

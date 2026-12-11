@@ -48,7 +48,7 @@ class _Experts(SparseExpertMLP):
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
         with torch.autocast(tokens.device.type, enabled=False):
-            logits = F.linear(tokens.float(), self.router.weight)
+            logits = F.linear(tokens.float(), self.router.weight.float())
         weights, experts = biased_sigmoid_route(logits, self.router.e_score_correction_bias, self.top_k)
         routed = apply_experts(tokens, self.experts, experts, weights)
         return (self.shared_experts(tokens) + self.scaling * routed).reshape_as(hidden)

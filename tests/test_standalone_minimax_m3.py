@@ -56,7 +56,7 @@ def source(tmp_path_factory):
     torch.manual_seed(3241)
     model = _reference(config)
     with torch.no_grad():
-        bias = model.model.layers[1].mlp.gate.e_score_correction_bias
+        bias = model.model.layers[1].mlp.router.e_score_correction_bias
         bias.copy_(torch.tensor([0.02, 0.0, -0.04, 0.03]))
     weights = {"vision_tower.vision_model.embeddings.patch_embedding.weight": torch.ones(2, 2)}
     for name, weight in model.state_dict().items():
@@ -128,17 +128,17 @@ def _dense_reference(packed, config, device):
 def _load_text_reference(model, state, config):
     reference = {}
     for key in model.state_dict():
-        if key.endswith((".experts.gate_up_proj", ".experts.down_proj")):
+        if key.endswith((".experts.gate_up_proj", ".experts.down", ".experts.down_proj")):
             prefix, _, leaf = key.rpartition(".")
-            if leaf == "down_proj":
-                values = [state[f"{prefix}.{e}.down_proj.weight"] for e in range(config["num_local_experts"])]
+            if leaf in ("down", "down_proj"):
+                values = [state[f"{prefix}.{e}.down.weight"] for e in range(config["num_local_experts"])]
             else:
-                values = [torch.cat((state[f"{prefix}.{e}.gate_proj.weight"], state[f"{prefix}.{e}.up_proj.weight"]))
+                values = [torch.cat((state[f"{prefix}.{e}.gate.weight"], state[f"{prefix}.{e}.up.weight"]))
                           for e in range(config["num_local_experts"])]
             reference[key] = torch.stack(values)
         elif key.endswith(".gate_up_proj.weight"):
-            reference[key] = torch.cat((state[key.replace("gate_up_proj", "gate_proj")],
-                                        state[key.replace("gate_up_proj", "up_proj")]))
+            reference[key] = torch.cat((state[key.replace("gate_up_proj", "gate")],
+                                        state[key.replace("gate_up_proj", "up")]))
         else:
             reference[key] = state[key]
     model.load_state_dict(reference, strict=True)
