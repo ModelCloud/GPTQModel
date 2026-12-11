@@ -58,7 +58,7 @@ def tiny_model(**kwargs):
 def oracle(model, ids, *, causal=False, position_ids=None, padding=None, block_training=False):
     """Independent float64 equations; never calls a port layer, mask, rotary or attention helper."""
     c, s = model.config, {k: v.double() for k, v in model.state_dict().items()}
-    x = s["encoder.embed_tokens.weight"][ids]
+    x = s["encoder.token_embedding.weight"][ids]
     n = ids.shape[1]
     if position_ids is None:
         positions = torch.arange(n // 2 if block_training else n).unsqueeze(0)
@@ -104,7 +104,7 @@ def oracle(model, ids, *, causal=False, position_ids=None, padding=None, block_t
     for layer in range(c.num_hidden_layers):
         p = f"encoder.layers.{layer}."
         z = norm(x, s[p + "input_layernorm.weight"])
-        q, k, v = [(z @ s[p + f"self_attn.{name}_proj.weight"].T).reshape(ids.shape[0], n, heads, dim).transpose(1, 2)
+        q, k, v = [(z @ s[p + f"self_attn.{name}.weight"].T).reshape(ids.shape[0], n, heads, dim).transpose(1, 2)
                    for name, heads in [("q", c.num_attention_heads), ("k", c.num_key_value_heads), ("v", c.num_key_value_heads)]]
         q, k = rotate(q), rotate(k)
         physical = torch.arange(n, dtype=torch.float64)
@@ -113,10 +113,10 @@ def oracle(model, ids, *, causal=False, position_ids=None, padding=None, block_t
         score = (q @ k.transpose(-1, -2)) / math.sqrt(dim)
         weights = score.masked_fill(~keep, -torch.inf).softmax(-1).nan_to_num()
         attn = (weights @ v).transpose(1, 2).reshape(ids.shape[0], n, -1)
-        x = x + attn @ s[p + "self_attn.o_proj.weight"].T
+        x = x + attn @ s[p + "self_attn.out.weight"].T
         z = norm(x, s[p + "post_attention_layernorm.weight"])
-        gate = F.silu(z @ s[p + "mlp.gate_proj.weight"].T)
-        x = x + (gate * (z @ s[p + "mlp.up_proj.weight"].T)) @ s[p + "mlp.down_proj.weight"].T
+        gate = F.silu(z @ s[p + "mlp.gate.weight"].T)
+        x = x + (gate * (z @ s[p + "mlp.up.weight"].T)) @ s[p + "mlp.down.weight"].T
     return norm(x, s["encoder.norm.weight"]) @ s["diffusion_head.weight"].T
 
 
@@ -529,8 +529,8 @@ def test_public_awq_pack_infer_two_safetensors_cycles(tmp_path, paradigm, offloa
     assert loaded.quantize_config.fallback is None
     packed = {name: module for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)}
     expected = {f"encoder.layers.{i}.{projection}" for i in range(2) for projection in (
-        "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-        "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")}
+        "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+        "mlp.gate", "mlp.up", "mlp.down")}
     assert set(packed) == expected
     assert all(module.qweight.dtype == torch.int32 for module in packed.values())
     state = {key: value.clone() for key, value in loaded.model.state_dict().items()}

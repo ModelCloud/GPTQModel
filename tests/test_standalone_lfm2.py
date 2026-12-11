@@ -65,6 +65,7 @@ def test_lfm2_sharded_checkpoint_cache_and_dispatch(packed, device, tmp_path):
 
 def test_lfm25_released_dense_schema():
     from gptqmodel_torch.checkpoint import _source_shapes, checkpoint_tied_keys
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
     from gptqmodel_torch.lfm2 import StandaloneLfm2
 
     # LiquidAI/LFM2.5-1.2B-Instruct at b9d816ab510f9a28dca37cb182e9da8b0226e13c.
@@ -86,8 +87,12 @@ def test_lfm25_released_dense_schema():
     with torch.device("meta"):
         model = StandaloneLfm2(config)
     shapes, _ = _source_shapes(model)
-    assert checkpoint_tied_keys(model) == ("model.embed_tokens.weight", "lm_head.weight")
+    tied = checkpoint_tied_keys(model)
+    # The assembled module exposes the canonical runtime slot; the released
+    # checkpoint still publishes the legacy spelling (#7918).
+    assert tied == ("model.token_embedding.weight", "lm_head.weight")
+    assert default_checkpoint_leaf(tied[0]) == "model.embed_tokens.weight"
     del shapes["lm_head.weight"]  # The release stores the tied embedding once.
     assert len(shapes) == 148
     inventory = json.dumps(sorted(shapes.items()), separators=(",", ":")).encode()
-    assert hashlib.sha256(inventory).hexdigest() == "97a7aaa8372f5e4ab12f54d9a4e1130c18172c407d5654ecba0a55c266eda0ff"
+    assert hashlib.sha256(inventory).hexdigest() == "51f6450e13982b69139162ee0848ed6b509975d86898415ea04b8ad5ca32c168"
