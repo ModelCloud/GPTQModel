@@ -28,8 +28,8 @@ def _released_key(name):
 
     for canonical, released in (
         ("transformer.embedding.token_embedding", "transformer.embedding.word_embeddings"),
-        (".self_attention.fused_qkv.", ".self_attention.query_key_value."),
-        (".self_attention.out.", ".self_attention.dense."),
+        (".self_attn.fused_qkv.", ".self_attention.query_key_value."),
+        (".self_attn.out.", ".self_attention.dense."),
         (".mlp.up.", ".mlp.dense_h_to_4h."),
         (".mlp.down.", ".mlp.dense_4h_to_h."),
     ):
@@ -83,7 +83,7 @@ def test_chatglm_real_state_dict_and_live_plan(rope_ratio, mqa, rmsnorm, bias):
     nn.Module.__init__(wrapper)
     wrapper.__dict__["model"] = model
     plan = ModulePlan.from_tree(wrapper.module_tree)
-    linears = {"self_attention.fused_qkv", "self_attention.out",
+    linears = {"self_attn.fused_qkv", "self_attn.out",
                "mlp.up", "mlp.down"}
     declared = {name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     assert declared == linears
@@ -114,7 +114,7 @@ def test_chatglm_real_state_dict_and_live_plan(rope_ratio, mqa, rmsnorm, bias):
         for name in declared:
             assert isinstance(layer.get_submodule(name), nn.Linear)
             assert plan.find(name + ".undeclared") is None
-        qkv = layer.self_attention.fused_qkv
+        qkv = layer.self_attn.fused_qkv
         assert qkv.out_features == config.kv_channels * (
             config.num_attention_heads + 2 * config.num_key_value_heads
         )
@@ -139,7 +139,7 @@ def test_chatglm_awq_scale_folds_preserve_layer_output(rope_ratio, mqa, rmsnorm)
         # The packed QKV output and the packed SwiGLU input are wider than
         # `dense` / `dense_4h_to_h`, so only the two pre-norms fold.
         assert [(source, targets) for source, targets, _consumers in checked] == [
-            ("input_layernorm", ["self_attention.fused_qkv"]),
+            ("input_layernorm", ["self_attn.fused_qkv"]),
             ("post_attention_layernorm", ["mlp.up"]),
         ]
         _reference, features = _capture(layer, forward)
@@ -180,7 +180,7 @@ def test_chatglm_registry_alias_inventory_and_unchanged_plan():
     assert inventory["models"]["chatglm"] == "ChatGLMQModel"
     assert inventory["cases"]["ChatGLMQModel/gptq"] == {
         "layers": ["transformer.encoder.layers"],
-        "blocks": [["input_layernorm:!"], ["self_attention.fused_qkv"],
-                   ["self_attention.out"], ["post_attention_layernorm:!"],
+        "blocks": [["input_layernorm:!"], ["self_attn.fused_qkv"],
+                   ["self_attn.out"], ["post_attention_layernorm:!"],
                    ["mlp.up"], ["mlp.down"]],
     }
