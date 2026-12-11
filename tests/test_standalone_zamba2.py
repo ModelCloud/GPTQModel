@@ -71,7 +71,7 @@ def test_zamba2_shared_memory_and_paged_continuation(packed_zamba2, format_, dev
             identity = torch.eye(block.in_features, device=device, dtype=model.dtype)
             oracle.get_submodule(name).weight.copy_(block(identity).T)
 
-    assert model.model.embed_tokens.weight is model.lm_head.weight
+    assert model.model.token_embedding.weight is model.lm_head.weight
     owners = tuple(i for i, layer in enumerate(model.model.layers) if hasattr(layer, "shared_transformer"))
     assert owners == tuple(range(1, memories + 1))
     for slot, owner in enumerate(owners):

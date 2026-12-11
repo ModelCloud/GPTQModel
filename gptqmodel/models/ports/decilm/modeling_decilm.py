@@ -306,11 +306,13 @@ class DeciLMDecoderLayer(GradientCheckpointingLayer):
         self.config = config
         self.block_config = config.layer_config(layer_idx)
         attn, ffn = self.block_config["attention"], self.block_config["ffn"]
-        if not attn.get("no_op"):
+        self.has_attention = not attn.get("no_op")
+        self.has_mlp = not ffn.get("no_op")
+        if self.has_attention:
             self.input_layernorm = DeciLMRMSNorm(config.hidden_size, config.rms_norm_eps)
             self.self_attn = (DeciLMLinear(config, "linear_attn") if attn.get("replace_with_linear")
                               else DeciLMAttention(config, attn, layer_idx))
-        if not ffn.get("no_op"):
+        if self.has_mlp:
             self.post_attention_layernorm = DeciLMRMSNorm(config.hidden_size, config.rms_norm_eps)
             self.mlp = (DeciLMLinear(config, "linear_mlp") if ffn.get("replace_with_linear")
                         else DeciLMMLP(config, ffn))
@@ -319,7 +321,7 @@ class DeciLMDecoderLayer(GradientCheckpointingLayer):
         attn, ffn = self.block_config["attention"], self.block_config["ffn"]
         if self.training and any(p.get("sparsify") is not None for p in (attn, ffn)):
             raise NotImplementedError("Sparse NAS checkpoints support inference, not training")
-        if hasattr(self, "self_attn"):
+        if self.has_attention:
             value = self.input_layernorm(hidden_states)
             if attn.get("replace_with_linear"):
                 value = self.self_attn(value)
@@ -329,7 +331,7 @@ class DeciLMDecoderLayer(GradientCheckpointingLayer):
                     past_key_values=past_key_values, **kwargs,
                 )
             hidden_states = hidden_states + value
-        if hasattr(self, "mlp"):
+        if self.has_mlp:
             hidden_states = hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
         return hidden_states
 

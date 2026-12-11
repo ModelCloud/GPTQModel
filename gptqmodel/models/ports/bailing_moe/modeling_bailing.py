@@ -163,7 +163,8 @@ class SparseMoeBlock(nn.Module):
         super().__init__()
         self.experts = nn.ModuleList([MLP(config, config.moe_intermediate_size) for _ in range(config.experts)])
         self.router = Gate(config)
-        if config.shared_experts is not None:
+        self.has_shared_experts = config.shared_experts is not None
+        if self.has_shared_experts:
             self.shared_experts = MLP(config, config.moe_intermediate_size * config.shared_experts)
 
     def forward(self, x):
@@ -177,7 +178,7 @@ class SparseMoeBlock(nn.Module):
                 values = expert(flat[tokens]).to(weights.dtype) * weights[tokens, slots, None]
                 out.index_add_(0, tokens, values)
         out = out.to(x.dtype).reshape_as(x)
-        if hasattr(self, "shared_experts"):
+        if self.has_shared_experts:
             out = out + self.shared_experts(x)
         return out, (logits.reshape(*x.shape[:-1], -1), indices.reshape(*x.shape[:-1], -1))
 

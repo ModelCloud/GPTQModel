@@ -99,24 +99,28 @@ class Zamba2Attention(zamba.ZambaAttention):
     def __init__(self, config, block_id=0):
         super().__init__(config)
         self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id :: config.mem_blocks])}
-        if config.use_shared_attention_adapter:
-            for name in ("q", "k", "v"):
-                proj = getattr(self, f"{name}_proj")
-                setattr(
-                    self,
-                    f"linear_{name}_adapter_list",
-                    adapters(len(self.layer_dic), proj.in_features, proj.out_features, config.adapter_rank),
-                )
+        self.has_shared_attention_adapter = config.use_shared_attention_adapter
+        if self.has_shared_attention_adapter:
+            count = len(self.layer_dic)
+            self.linear_q_adapter_list = adapters(count, self.q.in_features, self.q.out_features, config.adapter_rank)
+            self.linear_k_adapter_list = adapters(count, self.k.in_features, self.k.out_features, config.adapter_rank)
+            self.linear_v_adapter_list = adapters(count, self.v.in_features, self.v.out_features, config.adapter_rank)
 
     def forward(self, hidden_states, layer_idx, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
-        if not hasattr(self, "linear_q_adapter_list"):
+        if not self.has_shared_attention_adapter:
             return super().forward(hidden_states, layer_idx, attention_mask, cache, position_embeddings, **kwargs)
         batch, length = hidden_states.shape[:2]
-        projected = []
-        for name in ("q", "k", "v"):
-            base = getattr(self, f"{name}_proj")(hidden_states)
-            adapter = getattr(self, f"linear_{name}_adapter_list")[self.layer_dic[layer_idx]]
-            projected.append((base + adapter(hidden_states)).reshape(batch, length, -1, self.head_dim).transpose(1, 2))
+        adapter_index = self.layer_dic[layer_idx]
+        projected = [
+            (projection(hidden_states) + adapter_list[adapter_index](hidden_states)).reshape(
+                batch, length, -1, self.head_dim
+            ).transpose(1, 2)
+            for projection, adapter_list in (
+                (self.q, self.linear_q_adapter_list),
+                (self.k, self.linear_k_adapter_list),
+                (self.v, self.linear_v_adapter_list),
+            )
+        ]
         q, k, v = projected
         if position_embeddings is not None:
             q, k = apply_rotary_pos_emb(q, k, *position_embeddings)

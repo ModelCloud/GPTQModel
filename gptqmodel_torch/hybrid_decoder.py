@@ -20,9 +20,11 @@ class _HybridCache(_AppendCache, _StateCache):
         return state_idx == 0 and layer_idx in self.recurrent
 
 class SequentialHybridLayer(torch.nn.Module):
+    is_attention: bool
+
     def forward(self, x, rotations, mask, recurrent_mask, cache):
         h = self.input_layernorm(x)
-        if hasattr(self, "self_attn"):
+        if self.is_attention:
             x = x + self.self_attn(h, rotations, mask, cache)
         else:
             x = x + self.mamba(h, recurrent_mask, cache)
