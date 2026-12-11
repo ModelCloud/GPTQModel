@@ -1459,7 +1459,7 @@
         ["delta_attn:!"],
         ["delta_attn.norm:!", "delta_attn.conv1d:!", "delta_attn.in_proj_qkv"],
         ["delta_attn.in_proj_z", "delta_attn.in_proj_b:!", "delta_attn.in_proj_a:!"],
-        ["delta_attn.out_proj"],
+        ["delta_attn.out"],
         ["global_attn.q_norm:!", "global_attn.q", "global_attn.k_norm:!", "global_attn.k", "global_attn.v"],
         ["global_attn.out"],
         ["post_attention_layernorm:!"],
