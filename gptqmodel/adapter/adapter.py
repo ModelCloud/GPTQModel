@@ -164,6 +164,18 @@ def _reject_unsupported_adapter_tensors(weights: Dict[str, torch.Tensor]) -> Non
             raise ValueError(f"Adapter: adapter bias tensors are not supported (`{key}`)")
 
 
+def _module_key_matches(weight_name: str, module_key: str) -> bool:
+    """Whether ``weight_name`` names the tensor for ``module_key``.
+
+    A tensor key may carry a PEFT prefix (``base_model.model.``), so matching
+    the whole key or a dotted suffix is required. A bare ``endswith`` also
+    matches sibling modules whose names merely share a suffix (``q_proj`` vs
+    ``zq_proj``), which silently bound the wrong projection (#7882).
+    """
+
+    return weight_name == module_key or weight_name.endswith(f".{module_key}")
+
+
 class AdapterCache():
     """Caches loaded adapter configs and tensors by source path."""
 
@@ -615,10 +627,12 @@ class Lora(Adapter):
                     keys.append(key)
         for key in keys:
             found_a = any(
-                name.endswith(f"{key}.lora_A.weight") for name in lora_weights
+                _module_key_matches(name, f"{key}.lora_A.weight")
+                for name in lora_weights
             )
             found_b = any(
-                name.endswith(f"{key}.lora_B.weight") for name in lora_weights
+                _module_key_matches(name, f"{key}.lora_B.weight")
+                for name in lora_weights
             )
             if found_a and found_b:
                 return True
@@ -670,10 +684,10 @@ class Lora(Adapter):
             found_a = found_b = None
             found_keys = []
             for k, v in lora_weights.items():
-                if k.endswith(suffix_a):
+                if _module_key_matches(k, suffix_a):
                     found_a = v.T
                     found_keys.append(k)
-                elif k.endswith(suffix_b):
+                elif _module_key_matches(k, suffix_b):
                     found_b = torch.clone(v.T, memory_format=torch.contiguous_format)
                     found_keys.append(k)
             return found_a, found_b, found_keys

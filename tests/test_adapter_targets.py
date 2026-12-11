@@ -203,6 +203,38 @@ def test_targeted_module_without_tensors_gets_no_adapter(tmp_path):
     assert adapter.has_weights("v_proj")
 
 
+def test_sibling_module_suffix_does_not_bind_another_projection(tmp_path):
+    """#7882: ``q_proj`` must not match ``zq_proj``'s tensor keys."""
+
+    (tmp_path / "adapter_config.json").write_text(
+        json.dumps(
+            {"r": 1, "lora_alpha": 1, "target_modules": ["q_proj", "zq_proj"]}
+        ),
+        encoding="utf-8",
+    )
+    weights = {}
+    for name, value in (("q_proj", 2.0), ("zq_proj", 9.0)):
+        for tag in ("A", "B"):
+            weights[f"base_model.model.{name}.lora_{tag}.weight"] = torch.full(
+                (1, 1), value, dtype=torch.float16
+            )
+    save_file(weights, str(tmp_path / "adapter_model.safetensors"))
+
+    adapter = Lora(rank=1, path=str(tmp_path))
+    assert adapter.has_weights("q_proj")
+    assert adapter.has_weights("zq_proj")
+
+    adapter.post_init("q_proj", CPU)
+    assert adapter.lora_A.item() == 2.0
+    assert adapter.lora_B.item() == 2.0
+
+    # The cache still holds every tensor, so the sibling binds its own pair.
+    sibling = Lora(rank=1, path=str(tmp_path))
+    sibling.post_init("zq_proj", CPU)
+    assert sibling.lora_A.item() == 9.0
+    assert sibling.lora_B.item() == 9.0
+
+
 def test_partial_lora_post_init_skips_uncovered_modules(tmp_path):
     """The load path must not assert on modules the adapter does not cover."""
 
