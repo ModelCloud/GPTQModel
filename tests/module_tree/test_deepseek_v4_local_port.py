@@ -68,7 +68,7 @@ def test_exact_native_and_defused_checkpoint_owners(device, attention, mlp):
         expected |= {"self_attn.compressor." + name for name in COMPRESSOR_KEYS}
     if attention == "compressed_sparse_attention":
         expected |= {"self_attn.compressor.indexer." + name for name in INDEXER_KEYS}
-    fused = {"mlp.experts.gate_up_proj", "mlp.experts.down_proj"}
+    fused = {"mlp.experts.gate_up_proj", "mlp.experts.down"}
     assert set(model.model.layers[0].state_dict()) == expected | fused
     assert set(model.state_dict()) - {"model.layers.0." + name for name in expected | fused} == {
         "model.embed_tokens.weight", "model.norm.weight", "model.hc_head.hc_fn",
@@ -104,7 +104,7 @@ def test_exact_native_and_defused_checkpoint_owners(device, attention, mlp):
             assert plan.is_expert(name)
             assert looper._extract_moe_group_key(name) == f"mlp.experts.{expert}"
     assert wrapper.moe_lifecycle_hooks.module_plan is plan
-    assert plan.find("mlp.experts_extra.0.gate_proj") is None
+    assert plan.find("mlp.experts_extra.0.gate") is None
     assert plan.find("self_attn.q_a_proj.undeclared") is None
 
 
@@ -185,11 +185,11 @@ def test_awq_scale_folds_preserve_real_hyper_connected_layer_output(attention, m
     checked = assert_awq_folds_neutral(DeepSeekV4QModel, model, layer, forward)
     compressor = []
     if attention != "sliding_attention":
-        compressor = ["self_attn.compressor.kv_proj", "self_attn.compressor.gate_proj"]
+        compressor = ["self_attn.compressor.kv_proj", "self_attn.compressor.gate"]
     if attention == "compressed_sparse_attention":
         compressor += [
             "self_attn.compressor.indexer.kv_proj",
-            "self_attn.compressor.indexer.gate_proj",
+            "self_attn.compressor.indexer.gate",
             "self_attn.compressor.indexer.scorer.weights_proj",
         ]
     owners = [*(f"mlp.experts.{expert}" for expert in range(3)), "mlp.shared_experts"]
@@ -201,10 +201,10 @@ def test_awq_scale_folds_preserve_real_hyper_connected_layer_output(attention, m
         ("input_layernorm", ["self_attn.q_a_proj", "self_attn.kv_proj"], compressor),
         (
             "post_attention_layernorm",
-            [f"{owner}.{proj}_proj" for owner in owners for proj in ("gate", "up")],
-            ["mlp.gate"],
+            [f"{owner}.{proj}" for owner in owners for proj in ("gate", "up")],
+            ["mlp.router"],
         ),
-        *((f"{owner}.up_proj", [f"{owner}.down_proj"], []) for owner in owners),
+        *((f"{owner}.up", [f"{owner}.down"], []) for owner in owners),
     ]
 
 
@@ -248,11 +248,11 @@ def test_awq_input_layernorm_fold_skips_width_matched_non_readers(attention):
     readers = _native_input_layernorm_readers(layer, forward)
     expected = {"self_attn.q_a_proj", "self_attn.kv_proj"}
     if attention != "sliding_attention":
-        expected |= {"self_attn.compressor.kv_proj", "self_attn.compressor.gate_proj"}
+        expected |= {"self_attn.compressor.kv_proj", "self_attn.compressor.gate"}
     if attention == "compressed_sparse_attention":
         expected |= {
             "self_attn.compressor.indexer.kv_proj",
-            "self_attn.compressor.indexer.gate_proj",
+            "self_attn.compressor.indexer.gate",
             "self_attn.compressor.indexer.scorer.weights_proj",
         }
     assert readers == expected

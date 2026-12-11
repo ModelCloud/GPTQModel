@@ -25,19 +25,19 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "ports" / "deepsee
 EXPECTED_BLOCKS = [
     ["input_layernorm:!"],
     [
-        "self_attn.q_a_proj", "self_attn.q_a_layernorm:!", "self_attn.q_proj", "self_attn.k_proj",
-        "self_attn.v_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.kv_a_layernorm:!",
+        "self_attn.q_a_proj", "self_attn.q_a_layernorm:!", "self_attn.q", "self_attn.k",
+        "self_attn.v", "self_attn.kv_a_proj_with_mqa", "self_attn.kv_a_layernorm:!",
     ],
     ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
-    ["self_attn.o_proj"],
+    ["self_attn.out"],
     ["post_attention_layernorm:!"],
-    ["mlp.gate_proj", "mlp.up_proj"],
-    ["mlp.down_proj"],
-    ["mlp.gate:!"],
-    ["mlp.experts.{expert_index}.gate_proj", "mlp.experts.{expert_index}.up_proj"],
-    ["mlp.experts.{expert_index}.down_proj"],
-    ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"],
-    ["mlp.shared_experts.down_proj"],
+    ["mlp.gate", "mlp.up"],
+    ["mlp.down"],
+    ["mlp.router:!"],
+    ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+    ["mlp.experts.{expert_index}.down"],
+    ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+    ["mlp.shared_experts.down"],
 ]
 
 
@@ -73,7 +73,7 @@ def assert_owned(model):
             assert "!" in spec.flags or "?" in spec.flags, owner
         seen.add(owner)
     assert seen
-    assert plan.find("self_attn.q_proj.undeclared") is None
+    assert plan.find("self_attn.q.undeclared") is None
     return plan
 
 
@@ -90,7 +90,7 @@ def test_real_layout_weight_owners(mla, q_lora, method):
     if mla:
         assert "language.model.layers.0.self_attn.kv_a_layernorm" in names
         assert not plan.find("self_attn.kv_a_layernorm").quantize
-    assert not plan.find("mlp.gate").quantize
+    assert not plan.find("mlp.router").quantize
 
 
 @pytest.mark.parametrize("variant", ["tiny", "small", "base"])
@@ -99,7 +99,15 @@ def test_pinned_checkpoint_key_inventory_matches_actual_meta_model(variant):
     fixture = json.loads((FIXTURES / "checkpoints.json").read_text())[variant]
     with torch.device("meta"):
         model = DeepseekVLV2ForCausalLM(DeepseekVLV2Config(**fixture["config"]))
-    keys = sorted(model.state_dict())
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf, moe_router_checkpoint_candidates
+
+    keys = sorted(
+        (moe_router_checkpoint_candidates(name) or (name,))[0]
+        for name in (
+            default_checkpoint_leaf(default_checkpoint_attention_key(key)) for key in model.state_dict()
+        )
+    )
     assert len(keys) == fixture["key_count"]
     assert hashlib.sha256("\n".join(keys).encode()).hexdigest() == fixture["keys_sha256"]
     assert_owned(model)
@@ -117,13 +125,13 @@ def test_awq_scale_folds_preserve_real_text_decoder_output(mla, q_lora):
         return model(input_ids=ids, use_cache=False).logits
 
     if mla:
-        q_in = "self_attn.q_proj" if q_lora is None else "self_attn.q_a_proj"
+        q_in = "self_attn.q" if q_lora is None else "self_attn.q_a_proj"
         attention = {("input_layernorm", (q_in, "self_attn.kv_a_proj_with_mqa"), ())}
         if q_lora is None:
             # Dense-Q MLA: the kv latent norm feeds only kv_b_proj.
             attention.add(("self_attn.kv_a_layernorm", ("self_attn.kv_b_proj",), ()))
     else:
-        attention = {("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"), ())}
+        attention = {("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v"), ())}
     for index, layer in enumerate(model.language.model.layers):
         # AWQProcessor captures the MoE root input for the routed gate/up group.
         root = {}
@@ -140,17 +148,17 @@ def test_awq_scale_folds_preserve_real_text_decoder_output(mla, q_lora):
         expected = set(attention)
         if index == 0:
             expected |= {
-                ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj"), ()),
-                ("mlp.up_proj", ("mlp.down_proj",), ()),
+                ("post_attention_layernorm", ("mlp.gate", "mlp.up"), ()),
+                ("mlp.up", ("mlp.down",), ()),
             }
         else:
             owners = [*(f"mlp.experts.{e}" for e in range(4)), "mlp.shared_experts"]
             expected.add((
                 "post_attention_layernorm",
-                tuple(f"{owner}.{proj}_proj" for owner in owners for proj in ("gate", "up")),
-                ("mlp.gate",),
+                tuple(f"{owner}.{proj}" for owner in owners for proj in ("gate", "up")),
+                ("mlp.router",),
             ))
-            expected |= {(f"{owner}.up_proj", (f"{owner}.down_proj",), ()) for owner in owners}
+            expected |= {(f"{owner}.up", (f"{owner}.down",), ()) for owner in owners}
         assert groups == expected
 
         if mla and q_lora == 8:

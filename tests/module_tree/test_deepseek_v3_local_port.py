@@ -30,7 +30,10 @@ def test_every_checkpoint_owner_is_declared_and_experts_survive_conversion(tmp_p
     assert isinstance(model, DeepseekV3ForCausalLM)
     expected_keys = set(checkpoint_state_dict(model))
     assert _convert_model_with_defuser(DeepSeekV3QModel, model, cleanup_original=True)
-    assert set(model.state_dict()) == expected_keys
+    from gptqmodel.models.loader import _checkpoint_key_converter
+
+    convert = _checkpoint_key_converter(DeepSeekV3QModel, model, to_runtime=True)
+    assert set(model.state_dict()) == {convert(name) for name in expected_keys}
     wrapper = DeepSeekV3QModel(model=model, quantized=False, quantize_config=None)
     plan = wrapper.module_plan()
     declared = DeepSeekV3QModel.simple_layer_modules(config, SimpleNamespace(dynamic=None))
@@ -46,23 +49,23 @@ def test_every_checkpoint_owner_is_declared_and_experts_survive_conversion(tmp_p
                 assert owner in simple, owner
             else:
                 assert not spec.quantize, owner
-    assert "self_attn.q_proj" in simple
+    assert "self_attn.q" in simple
     assert "self_attn.q_a_proj" in simple
     assert "self_attn.q_b_proj" in simple
-    for name in ("self_attn.q_a_layernorm", "self_attn.kv_a_layernorm", "mlp.gate"):
+    for name in ("self_attn.q_a_layernorm", "self_attn.kv_a_layernorm", "mlp.router"):
         assert not plan.find(name).quantize
         assert name not in simple
         assert plan.find(name + ".undeclared") is None
-    assert plan.roles("mlp.experts.2.gate_proj") == ("gate",)
-    assert plan.roles("mlp.shared_experts.up_proj") == ("up",)
+    assert plan.roles("mlp.experts.2.gate") == ("gate",)
+    assert plan.roles("mlp.shared_experts.up") == ("up",)
     assert plan.roles("self_attn.q_b_proj") == ("q",)
     assert plan.roles("self_attn.kv_b_proj") == ("k", "v")
     assert plan.expert_containers() == ("mlp.experts",)
     assert plan.shared_expert_containers() == ("mlp.shared_experts",)
     looper = object.__new__(ModuleLooper)
     looper.gptq_model = wrapper
-    assert looper._extract_moe_group_key("mlp.experts.2.up_proj") == "mlp.experts.2"
-    assert looper._extract_moe_group_key("mlp.shared_experts.up_proj") is None
+    assert looper._extract_moe_group_key("mlp.experts.2.up") == "mlp.experts.2"
+    assert looper._extract_moe_group_key("mlp.shared_experts.up") is None
 
 
 @pytest.mark.parametrize("model_type", ["deepseek_v3", "kimi_k2"])
@@ -93,7 +96,7 @@ def test_featureless_awq_quantizes_and_packs_every_real_projection(
     processor._awq_feature_kwargs = {}
     protected = {
         name: value.clone() for name, value in model.state_dict().items()
-        if "layernorm" in name or ".gate." in name
+        if "layernorm" in name or ".router.gate." in name
     }
     packed_count = 0
     for i, layer in enumerate(model.model.layers):
@@ -153,7 +156,7 @@ def test_awq_scale_folds_preserve_real_mla_dense_and_moe_layers(tmp_path, model_
     def forward():
         return model(input_ids=ids, use_cache=False).logits
 
-    q_in = "self_attn.q_proj" if q_lora_rank is None else "self_attn.q_a_proj"
+    q_in = "self_attn.q" if q_lora_rank is None else "self_attn.q_a_proj"
     for index, layer in enumerate(model.model.layers):
         checked = assert_awq_folds_neutral(DeepSeekV3QModel, model, layer, forward)
         groups = {(source, tuple(targets), tuple(consumers)) for source, targets, consumers in checked}
@@ -162,8 +165,8 @@ def test_awq_scale_folds_preserve_real_mla_dense_and_moe_layers(tmp_path, model_
         expected = {("input_layernorm", (q_in, "self_attn.kv_a_proj_with_mqa"), ())}
         if index < config.first_k_dense_replace:
             expected |= {
-                ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj"), ()),
-                ("mlp.up_proj", ("mlp.down_proj",), ()),
+                ("post_attention_layernorm", ("mlp.gate", "mlp.up"), ()),
+                ("mlp.up", ("mlp.down",), ()),
             }
         else:
             owners = [*(f"mlp.experts.{e}" for e in range(config.n_routed_experts)), "mlp.shared_experts"]
@@ -171,13 +174,13 @@ def test_awq_scale_folds_preserve_real_mla_dense_and_moe_layers(tmp_path, model_
             # the router reads it too and is compensated.
             expected.add((
                 "post_attention_layernorm",
-                tuple(f"{owner}.{proj}_proj" for owner in owners for proj in ("gate", "up")),
-                ("mlp.gate",),
+                tuple(f"{owner}.{proj}" for owner in owners for proj in ("gate", "up")),
+                ("mlp.router",),
             ))
-            expected |= {(f"{owner}.up_proj", (f"{owner}.down_proj",), ()) for owner in owners}
+            expected |= {(f"{owner}.up", (f"{owner}.down",), ()) for owner in owners}
         assert groups == expected
         folded = {target for _, targets, _ in checked for target in targets}
-        assert not folded & {"self_attn.q_b_proj", "self_attn.kv_b_proj", "self_attn.o_proj"}
+        assert not folded & {"self_attn.q_b_proj", "self_attn.kv_b_proj", "self_attn.out"}
 
 
 def test_public_awq_scale_search_quantizes_mla_and_moe_and_folds_norms(tmp_path):
@@ -205,9 +208,9 @@ def test_public_awq_scale_search_quantizes_mla_and_moe_and_folds_norms(tmp_path)
     wrapper.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     packed = {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)}
     for index in range(2):
-        for name in ("q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj", "o_proj"):
+        for name in ("q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj", "out"):
             assert f"model.layers.{index}.self_attn.{name}" in packed
-    assert {"model.layers.1.mlp.shared_experts.gate_proj", "model.layers.1.mlp.shared_experts.down_proj"} <= packed
+    assert {"model.layers.1.mlp.shared_experts.gate", "model.layers.1.mlp.shared_experts.down"} <= packed
     state = wrapper.model.state_dict()
     changed = {key for key, value in norms.items() if not torch.equal(state[key].half(), value)}
     # The input norm absorbs the q_a/kv_a fold; the MLA latent norms are never fold sources.
