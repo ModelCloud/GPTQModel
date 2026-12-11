@@ -205,8 +205,14 @@ def plan_layers(model: nn.Module, devices: Sequence[DeviceLike]) -> Placement:
     return Placement(rules)
 
 
-def plan_budget(model: nn.Module, budgets: Mapping[DeviceLike, Union[int, str]]) -> Placement:
-    """Pack units in module order into explicit per-device byte budgets (see module docs)."""
+def plan_budget(
+    model: nn.Module, budgets: Mapping[DeviceLike, Union[int, str]], *, dtype=None,
+) -> Placement:
+    """Pack units in module order into explicit per-device byte budgets (see module docs).
+
+    ``dtype`` is the floating dtype the tensors will have after loading, so a
+    meta-built shell is sized at the width it will actually occupy.
+    """
 
     if not budgets:
         raise PlacementError("plan_budget needs at least one device budget.")
@@ -234,20 +240,7 @@ def plan_budget(model: nn.Module, budgets: Mapping[DeviceLike, Union[int, str]])
         return Target(device, device)
 
     units = placement_units(model)
-    sizes: Dict[str, int] = {}
-    for name, _ in units:
-        module = model
-        try:
-            for part in name.split("."):
-                module = getattr(module, part)
-        except AttributeError:
-            module = None
-        if isinstance(module, nn.Module):
-            sizes[name] = _subtree_bytes(module)
-        elif isinstance(module, torch.Tensor):
-            sizes[name] = module.numel() * module.element_size()
-        else:
-            sizes[name] = 0
+    sizes: Dict[str, int] = {name: _unit_bytes(model, name, dtype) for name, _ in units}
 
     rules: "OrderedDict[str, object]" = OrderedDict({"": target_for(devices[0])})
     slot, used = 0, 0
