@@ -1300,7 +1300,7 @@
     "default": {
       "layers": {
         "model.layers": [
-        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "self_attn.v", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "ok"}, {"#": [0, 0], "each": [{"source": "post_attention_layernorm", "targets": ["mlp.shared_mlp.gate", "mlp.shared_mlp.up", "mlp.experts.#.gate", "mlp.experts.#.up"], "boundary": "mlp", "feature": "mlp", "status": "ok"}]}, {"source": "mlp.shared_mlp.up", "targets": ["mlp.shared_mlp.down"], "boundary": null, "feature": "mlp.shared_mlp.down", "status": "ok"}, {"#": [0, 0], "each": [{"source": "mlp.experts.#.up", "targets": ["mlp.experts.#.down"], "boundary": null, "feature": "mlp.experts.#.down", "status": "ok"}]}]}
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "self_attn.v", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "ok"}, {"#": [0, 0], "each": [{"source": "post_attention_layernorm", "targets": ["mlp.shared_mlp.gate", "mlp.shared_mlp.up", "mlp.experts.#.gate", "mlp.experts.#.up"], "consumers": ["mlp.router.wg"], "boundary": "mlp", "feature": "mlp", "status": "ok"}]}, {"source": "mlp.shared_mlp.up", "targets": ["mlp.shared_mlp.down"], "boundary": null, "feature": "mlp.shared_mlp.down", "status": "ok"}, {"#": [0, 0], "each": [{"source": "mlp.experts.#.up", "targets": ["mlp.experts.#.down"], "boundary": null, "feature": "mlp.experts.#.down", "status": "ok"}]}]}
         ]
       }
     },
@@ -1308,7 +1308,7 @@
       "spec": {"fixture": "fixtures/ports/hunyuan_v1_moe/released_config.json"},
       "layers": {
         "model.layers": [
-        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.shared_mlp.gate", "mlp.shared_mlp.up", {"#": [0, 63], "each": ["mlp.experts.#.gate", "mlp.experts.#.up"]}], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"source": "mlp.shared_mlp.up", "targets": ["mlp.shared_mlp.down"], "boundary": null, "feature": "mlp.shared_mlp.down", "status": "ok"}, {"#": [0, 63], "each": [{"source": "mlp.experts.#.up", "targets": ["mlp.experts.#.down"], "boundary": null, "feature": "mlp.experts.#.down", "status": "ok"}]}]}
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.shared_mlp.gate", "mlp.shared_mlp.up", {"#": [0, 63], "each": ["mlp.experts.#.gate", "mlp.experts.#.up"]}], "consumers": ["mlp.router.wg"], "boundary": "mlp", "feature": "mlp", "status": "ok"}, {"source": "mlp.shared_mlp.up", "targets": ["mlp.shared_mlp.down"], "boundary": null, "feature": "mlp.shared_mlp.down", "status": "ok"}, {"#": [0, 63], "each": [{"source": "mlp.experts.#.up", "targets": ["mlp.experts.#.down"], "boundary": null, "feature": "mlp.experts.#.down", "status": "ok"}]}]}
         ]
       }
     }

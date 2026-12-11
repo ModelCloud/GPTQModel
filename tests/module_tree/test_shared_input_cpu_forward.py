@@ -19,6 +19,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels as _eager_torch_mamba_kern
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.ports.configuration import ModelingConfig
 from gptqmodel.models.ports.interns1.configuration_interns1 import InternS1Config
 from gptqmodel.models.ports.internvl_chat.configuration_internvl_chat import InternVLChatConfig
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
@@ -46,6 +47,16 @@ def _cfg(name, **overrides):
     kwargs = dict(_DENSE)
     kwargs.update(overrides)
     return getattr(transformers, name)(**kwargs)
+
+
+def _vendored_cfg(module, name, **overrides):
+    """Build the vendored config whose runtime the definition describes."""
+
+    import importlib
+
+    kwargs = dict(_DENSE)
+    kwargs.update(overrides)
+    return getattr(importlib.import_module(module), name)(**kwargs)
 
 
 def _linear_attn_cfg(name):
@@ -140,7 +151,13 @@ CASES = {
     "gemma2": (lambda: _cfg("Gemma2Config", head_dim=16), _DENSE_PAIRS),
     "gemma3_text": (lambda: _cfg("Gemma3TextConfig", head_dim=16), _DENSE_PAIRS),
     "phi3": (
-        lambda: _cfg("Phi3Config", pad_token_id=0, eos_token_id=1, bos_token_id=2),
+        lambda: _vendored_cfg(
+            "gptqmodel.models.ports.native.phi3.configuration_phi3",
+            "Phi3Config",
+            pad_token_id=0,
+            eos_token_id=1,
+            bos_token_id=2,
+        ),
         [],
     ),
     "qwen3_moe": (
@@ -252,7 +269,13 @@ CASES = {
         [("feed_forward.experts.0.gate_proj", "feed_forward.experts.0.up_proj")],
     ),
     "glm": (
-        lambda: _cfg("GlmConfig", pad_token_id=0, eos_token_id=1, bos_token_id=2),
+        lambda: _vendored_cfg(
+            "gptqmodel.models.ports.native.glm.configuration_glm",
+            "GlmConfig",
+            pad_token_id=0,
+            eos_token_id=1,
+            bos_token_id=2,
+        ),
         _DENSE_PAIRS,
     ),
     "exaone4": (lambda: _cfg("Exaone4Config"), _DENSE_PAIRS),
@@ -460,8 +483,16 @@ _EXPERT_PAIRS = [
 ]
 
 # name -> (config factory, builder, expected expert pairs, first sparse layer)
+def _dots3_note_text_cfg():
+    return _dots3_note_cfg().text_config
+
+
 _PARTIAL_CASES = {
     "deepseek_v4": (_dsv4_cfg, "hf", _EXPERT_PAIRS, 0),
+    # The text backbone is what the composite case above loads; exercise it
+    # directly so its `shared_input_verified_model_types` claim is backed by a
+    # real forward.
+    "dots3_note_text": (_dots3_note_text_cfg, "port", _EXPERT_PAIRS, 1),
     "glm_moe_dsa": (_glm_moe_dsa_cfg, "hf", _EXPERT_PAIRS, 1),
     "glm5_next": (_glm5_next_cfg, "port", _EXPERT_PAIRS, 3),
     "dots3_note": (_dots3_note_cfg, "port", _EXPERT_PAIRS, 1),
@@ -475,9 +506,14 @@ def _build(name):
     qmodel_cls = MODEL_MAP[cfg.model_type]
     if name == "spark2_5":
         model = Spark2_5ForCausalLM(cfg).eval()
+    elif isinstance(cfg, ModelingConfig):
+        # Vendored configs describe the canonical runtime (`mlp.down`); the
+        # stock Transformers classes still use the released `down_proj`.
+        model = qmodel_cls.loader.from_config(cfg).eval()
+        _convert_model_with_defuser(qmodel_cls, model, cleanup_original=False)
     else:
         model = transformers.AutoModelForCausalLM.from_config(cfg).eval()
-    convert_model(model, cleanup_original=False)
+        convert_model(model, cleanup_original=False)
     layers = model
     for part in qmodel_cls.extract_layers_node()[0].split("."):
         layers = getattr(layers, part)

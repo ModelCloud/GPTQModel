@@ -46,14 +46,14 @@ class _HunyuanMoe(nn.Module):
     def __init__(self, config, group, *, index):
         super().__init__()
         self.top_k = config["moe_topk"][index]
-        self.gate = nn.Module()
-        self.gate.wg = nn.Linear(config["hidden_size"], config["experts"], bias=False)
+        self.router = nn.Module()
+        self.router.wg = nn.Linear(config["hidden_size"], config["experts"], bias=False)
         self.experts = nn.ModuleList(_HunyuanMLP(config, group) for _ in range(config["experts"]))
         self.shared_mlp = _HunyuanMLP(config, group)
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, -2)
-        _, weights, indices = hunyuan_route(self.gate.wg, tokens, self.top_k)
+        _, weights, indices = hunyuan_route(self.router.wg, tokens, self.top_k)
         routed = apply_experts(tokens, self.experts, indices, weights)
         return self.shared_mlp(hidden) + routed.reshape_as(hidden)
 
@@ -79,7 +79,7 @@ class StandaloneHunyuanMoe(StandaloneHunyuan):
     def __init__(self, config):
         config = hunyuan_moe_config(config)
         super().__init__(config)
-        self.keep_in_fp32 = {f"model.layers.{index}.mlp.gate.wg.weight" for index in range(config["layers_hidden"])}
+        self.keep_in_fp32 = {f"model.layers.{index}.mlp.router.wg.weight" for index in range(config["layers_hidden"])}
 
     def normalize_checkpoint_index(self, index):
         return normalize_expert_index(

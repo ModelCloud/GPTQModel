@@ -11,15 +11,17 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from test_awq_scaling_groups import _foldable_groups, _tiny_config
 from torch import nn
-from transformers import AutoConfig, AutoModelForCausalLM
-from transformers.models.cohere_compass.configuration_cohere_compass import CohereCompassTextConfig
-from transformers.models.cohere_compass.modeling_cohere_compass import CohereCompassDecoderLayer
-from transformers.models.gemma3n.modeling_gemma3n import Gemma3nTextDecoderLayer
-from transformers.models.inkling.modeling_inkling import InklingTextModel
+from transformers import AutoConfig
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.native.cohere_compass.configuration_cohere_compass import (
+    CohereCompassTextConfig,
+)
+from gptqmodel.models.ports.native.cohere_compass.modeling_cohere_compass import CohereCompassDecoderLayer
+from gptqmodel.models.ports.native.gemma3n.configuration_gemma3n import Gemma3nTextConfig
+from gptqmodel.models.ports.native.gemma3n.modeling_gemma3n import Gemma3nTextDecoderLayer
 from gptqmodel.quantization.awq.fold_rules import FALLBACK, RAISE, check_layer, check_replay
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
@@ -40,19 +42,6 @@ def _runtime(plan, name):
         if plan.find(candidate) is not None:
             return candidate
     return name
-
-
-class _InklingTextFixture(nn.Module):
-    """Native text backbone under its real multimodal checkpoint prefix."""
-
-    def __init__(self, text_config):
-        super().__init__()
-        self.config = AutoConfig.for_model("inkling_mm_model", text_config=text_config)
-        self.model = nn.Module()
-        self.model.language_model = InklingTextModel(text_config)
-
-    def forward(self, ids, use_cache=False):
-        return self.model.language_model(ids, use_cache=use_cache)
 
 
 def _text_output(model, ids):
@@ -88,7 +77,27 @@ def case(request):
             setattr(config, name, value)
         config._attn_implementation = "eager"
         definition = MODEL_MAP[family]
-        model = (_InklingTextFixture(config) if family == "inkling_mm_model" else AutoModelForCausalLM.from_config(config, trust_remote_code=False)).eval()
+        # Build the vendored runtime the definition describes. The stock
+        # Transformers classes still use released leaf names (`q_proj`,
+        # `gate_proj`), which the canonical tree cannot fold or compensate.
+        if family == "inkling_mm_model":
+            from gptqmodel.models.ports.native.inkling.configuration_inkling import InklingConfig
+
+            text_config = dict(config.to_dict())
+            text_config["model_type"] = "inkling_text"
+            vendored = InklingConfig.from_dict({
+                "model_type": "inkling_mm_model",
+                "text_config": text_config,
+                "vision_config": {"patch_size": 4, "temporal_patch_size": 2, "n_layers": 1},
+                "audio_config": {"n_mel_bins": 4, "mel_vocab_size": 8},
+            })
+        else:
+            from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
+
+            vendored = CONFIG_MAPPING[family].from_dict(config.to_dict())
+        vendored._attn_implementation = config._attn_implementation
+        model = definition.loader.from_config(vendored)
+        model = model.eval()
         _convert_model_with_defuser(definition, model, cleanup_original=False)
         wrapper = definition.__new__(definition)
         nn.Module.__init__(wrapper)
@@ -223,8 +232,8 @@ def test_nemotron_h_puzzle_expert_folds_preserve_decoder_output(latent):
     wrapper.effective_module_tree = wrapper.module_tree = tree
     plan = ModulePlan.from_tree(tree)
 
-    routed = {f"mixer.experts.{i}.up_proj" for i in range(len(layer.mixer.experts))}
-    shared = "mixer.shared_experts.up_proj"
+    routed = {f"mixer.experts.{i}.up" for i in range(len(layer.mixer.experts))}
+    shared = "mixer.shared_experts.up"
     for path in routed | {shared}:
         spec = plan.find(path)
         assert spec.quantize and "nosrc" in spec.flags, path
@@ -256,7 +265,9 @@ def test_native_branched_decoders(family, kv_heads):
         config._attn_implementation = "eager"
         positions = (torch.ones(1, 8, 8), torch.zeros(1, 8, 8))
         if family == "gemma3n_text":
+            config = Gemma3nTextConfig.from_dict(config.to_dict())
             config.num_kv_shared_layers = 0
+            config._attn_implementation = "eager"
             layer = Gemma3nTextDecoderLayer(config, 0).eval()
             hidden = torch.randn(config.altup_num_inputs, 1, 8, 32)
             per_layer = torch.randn(1, 8, config.hidden_size_per_layer_input)
@@ -285,7 +296,7 @@ def test_native_branched_decoders(family, kv_heads):
         assert _assert_fold_preservation(layer, nodes, reference, forward)
         if family == "cohere_compass":
             node = next(node for node in nodes if node["prev_op"] is layer.input_layernorm)
-            assert layer.mlp.gate_proj in node["layers"]
+            assert layer.mlp.gate in node["layers"]
             verdict, _ = check_replay(layer, node["prev_op"], node["layers"], node["inp"], node["module2inspect"], node.get("_scale_consumers"))
             assert verdict.kind == FALLBACK and "replay boundary" in verdict.reason
 
