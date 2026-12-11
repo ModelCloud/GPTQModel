@@ -1179,7 +1179,6 @@ def initialize_llama_gptq(layer, batches, *, bits, group_size, damp_percent=.01,
         raise ValueError('Staged Llama GPTQ requires W2/W3/W4 and calibration batches')
     if initializer not in ('gptq', 'rtn'):
         raise ValueError('Unknown staged GPTQ initializer')
-    working = copy.deepcopy(layer).eval()
     tasks, handles = {}, []
     names = staged_projection_names(layer)
     if projections is not None:
@@ -1207,7 +1206,11 @@ def initialize_llama_gptq(layer, batches, *, bits, group_size, damp_percent=.01,
         initializers, metadata = {}, {}
         for name in names:
             nbits = width[name]
-            module = working.get_submodule(name)
+            # RTN only reads the selected projection and quantizes a private
+            # FP32 working copy, so it can use the live source module. Copying
+            # the whole decoder block here would keep a full duplicate resident
+            # for no reason (#7913).
+            module = layer.get_submodule(name)
             config = RTNConfig(
                 bits=nbits,
                 group_size=group_size,
@@ -1225,6 +1228,7 @@ def initialize_llama_gptq(layer, batches, *, bits, group_size, damp_percent=.01,
             initializers[name] = (weight.detach().clone(), scales.detach().clone())
             metadata[name] = {'loss': loss, 'damp': damp, 'samples': samples}
         return initializers, metadata
+    working = copy.deepcopy(layer).eval()
     try:
         for name in names:
             nbits = width[name]
