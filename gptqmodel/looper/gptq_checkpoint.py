@@ -550,9 +550,12 @@ class QuantizationCheckpointAdapter:
         self._artifacts = artifacts
 
     def restore(self, state, artifacts):
+        module_artifacts = {
+            name for name in artifacts if not name.startswith("__spill__/")
+        }
         if (
             state["version"] not in self.SUPPORTED_VERSIONS
-            or set(state["modules"]) != set(artifacts)
+            or set(state["modules"]) != module_artifacts
         ):
             raise CheckpointError("incompatible quantization continuation schema")
         if len(state["processors"]) != len(self.processors):

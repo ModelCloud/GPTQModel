@@ -121,7 +121,8 @@ class CheckpointExtension:
             )
             try:
                 continuation = ContinuationCodec.load_file(
-                    self.store.continuation_path(manifest["continuation"])
+                    self.store.continuation_path(manifest["continuation"]),
+                    object_resolver=self.store.object_path,
                 )
                 artifacts = {
                     name: self.store.object_path(ref)
@@ -209,14 +210,27 @@ class CheckpointExtension:
                 else self.adapter.capture()
             )
             with self.store.stage() as staged:
-                ContinuationCodec.dump_file(continuation, staged)
+                shards = ContinuationCodec.dump_file(continuation, staged)
                 continuation_ref = self.store.put_file(staged)
+            # Spilled calibration shards are checkpoint-owned objects, so a
+            # resume never depends on a temporary spill directory surviving.
+            shard_refs = {}
+            for digest, source in shards:
+                stored = self.store.put_file(source)
+                if stored != digest:
+                    raise CheckpointError(
+                        "spilled calibration shard changed during checkpoint"
+                    )
+                shard_refs[f"__spill__/{digest}"] = digest
             artifact_refs = {
                 name: self.store.put_file(data)
                 if isinstance(data, Path)
                 else self.store.put(data)
                 for name, data in artifacts.items()
             }
+            # Listing the shards as artifacts makes them reachable for the
+            # store's garbage collection and integrity checks.
+            artifact_refs.update(shard_refs)
             self.store.commit(
                 identity=self.identity,
                 cursor=cursor,
