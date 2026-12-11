@@ -111,7 +111,7 @@ def _published_artifact() -> Path | None:
 
     suffix = ".pyd" if os.name == "nt" else ".so"
     try:
-        directory = _cache_directory()
+        directory = _published_directory()
     except Exception:
         return None
     for name in ("gptqmodel_nfx_cpu", "gptqmodel_nfx_cpu_noomp"):
@@ -121,28 +121,59 @@ def _published_artifact() -> Path | None:
     return None
 
 
-def _cache_directory() -> Path:
-    # CPU inference need not initialize torch's accelerator toolchain discovery
-    # on a cache hit. Include the native sources and build ABI in its identity.
+def _cache_root() -> Path:
     from torch._appdirs import user_cache_dir
 
+    cache = os.environ.get("TORCH_EXTENSIONS_DIR") or user_cache_dir(appname="torch_extensions")
+    return Path(cache).expanduser().resolve() / "gptqmodel_nfx_cpu"
+
+
+def _source_digest():
     root = source_root()
     digest = hashlib.sha256()
     for path in (Path(__file__), root / "nfx_cpu.cpp", root / "nfx_format.h"):
         digest.update(path.read_bytes())
-    compiler = os.environ.get("CXX") or "c++"
-    compiler_path = shutil.which(compiler.split()[0])
-    configuration = (
+    return digest
+
+
+def _runtime_configuration() -> tuple:
+    """Identity of the interpreter/Torch runtime a published binary must match.
+
+    The compiler is deliberately absent: it determines how a binary is built,
+    not whether an already-built one can be imported. Keeping it out lets a
+    warm-cache worker find a binary published by a worker that still had a
+    toolchain (#7885).
+    """
+
+    return (
         sysconfig.get_config_var("SOABI"), sysconfig.get_platform(),
         torch.__version__, torch.version.git_version, torch._C.__file__,
         Path(torch._C.__file__).stat().st_mtime_ns, torch._C._GLIBCXX_USE_CXX11_ABI,
+    )
+
+
+def _published_directory() -> Path:
+    """Compiler-independent location for a successfully built CPU extension."""
+
+    digest = _source_digest()
+    digest.update(repr(_runtime_configuration()).encode())
+    return _cache_root() / "published" / digest.hexdigest()
+
+
+def _cache_directory() -> Path:
+    # CPU inference need not initialize torch's accelerator toolchain discovery
+    # on a cache hit. Include the native sources and build ABI in its identity.
+    digest = _source_digest()
+    compiler = os.environ.get("CXX") or "c++"
+    compiler_path = shutil.which(compiler.split()[0])
+    configuration = (
+        *_runtime_configuration(),
         compiler, compiler_path, Path(compiler_path).stat().st_mtime_ns if compiler_path else None,
         *(os.environ.get(key) for key in ("CC", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS",
                                           "CPATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH")),
     )
     digest.update(repr(configuration).encode())
-    cache = os.environ.get("TORCH_EXTENSIONS_DIR") or user_cache_dir(appname="torch_extensions")
-    return Path(cache).expanduser().resolve() / "gptqmodel_nfx_cpu" / digest.hexdigest()
+    return _cache_root() / "build" / digest.hexdigest()
 
 
 def _build(name: str, openmp: bool, directory: Path):
@@ -173,29 +204,32 @@ def _build(name: str, openmp: bool, directory: Path):
 
 
 def _build_module():
-    directory = _cache_directory()
+    build_directory = _cache_directory()
+    published_directory = _published_directory()
     suffix = ".pyd" if os.name == "nt" else ".so"
     names = ("gptqmodel_nfx_cpu", "gptqmodel_nfx_cpu_noomp")
-    for name in names:
-        artifact = directory / (name + suffix)
-        if artifact.is_file():
-            try:
-                spec = importlib.util.spec_from_file_location(name, artifact)
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                return module
-            except (ImportError, OSError):
-                # Use the normal builder to recover a damaged published copy.
-                pass
+    for directory in (published_directory, build_directory):
+        for name in names:
+            artifact = directory / (name + suffix)
+            if artifact.is_file():
+                try:
+                    spec = importlib.util.spec_from_file_location(name, artifact)
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    return module
+                except (ImportError, OSError):
+                    # Use the normal builder to recover a damaged published copy.
+                    pass
 
     # PyTorch and Ninja serialize compilation in the variant's build directory.
     # Publish only a completely linked and successfully imported binary.
     try:
-        module = _build(names[0], True, directory / names[0])
+        module = _build(names[0], True, build_directory / names[0])
     except Exception:
-        module = _build(names[1], False, directory / names[1])
-    artifact = directory / (module.__name__ + suffix)
-    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as output:
+        module = _build(names[1], False, build_directory / names[1])
+    published_directory.mkdir(parents=True, exist_ok=True)
+    artifact = published_directory / (module.__name__ + suffix)
+    with tempfile.NamedTemporaryFile(dir=published_directory, delete=False) as output:
         temp = Path(output.name)
     try:
         shutil.copyfile(module.__file__, temp)

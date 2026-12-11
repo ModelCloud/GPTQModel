@@ -78,11 +78,35 @@ def test_toolchain_reason_accepts_published_binary_without_tools(tmp_path, monke
     monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(cpu.shutil, "which", lambda name: None)
     monkeypatch.setattr(cpu, "_find_ninja", lambda: None)
-    directory = cpu._cache_directory()
+    directory = cpu._published_directory()
     directory.mkdir(parents=True, exist_ok=True)
     suffix = ".pyd" if os.name == "nt" else ".so"
     (directory / ("gptqmodel_nfx_cpu" + suffix)).write_bytes(b"")
     assert cpu._toolchain_reason() is None
+
+
+def test_warm_cache_loads_without_compiler(tmp_path, monkeypatch):
+    """A binary published with a toolchain stays loadable after it disappears (#7885)."""
+
+    _require()
+    monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("CXX", raising=False)
+    monkeypatch.setattr(cpu, "_loader", cpu._ExtensionLoader())
+    assert cpu.load() is not None
+    artifact = cpu._published_artifact()
+    assert artifact is not None and artifact.is_file()
+
+    # A fresh worker on the same cache has neither a compiler nor Ninja.
+    monkeypatch.setattr(cpu.shutil, "which", lambda name: None)
+    monkeypatch.setattr(cpu, "_find_ninja", lambda: None)
+    monkeypatch.setattr(
+        cpu, "_build",
+        lambda *args, **kwargs: pytest.fail("warm cache attempted a rebuild"),
+    )
+    monkeypatch.setattr(cpu, "_loader", cpu._ExtensionLoader())
+
+    assert cpu.available(), cpu.last_error()
+    assert cpu.load() is not None
 
 
 def test_find_ninja_resolves_environment_executable(tmp_path, monkeypatch):
