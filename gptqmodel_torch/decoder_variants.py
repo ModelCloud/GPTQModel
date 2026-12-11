@@ -57,8 +57,8 @@ class _NanoChatAttention(_Attention):
 
 
 class _NanoChatMLP(_TwoProjectionMLP):
-    up_name = "fc1"
-    down_name = "fc2"
+    up_name = "up"
+    down_name = "down"
 
 
 class _NanoChatLayer(_Layer):
