@@ -238,12 +238,12 @@ class MuseGlimmerVisionAttention(nn.Module):
 class MuseGlimmerVisionMLP(nn.Module):
     def __init__(self, h, width, out, act, bias):
         super().__init__()
-        self.fc1 = nn.Linear(h, width, bias=bias)
+        self.up = nn.Linear(h, width, bias=bias)
         self.act = ACT2FN[act]
-        self.fc2 = nn.Linear(width, out, bias=bias)
+        self.down = nn.Linear(width, out, bias=bias)
 
     def forward(self, x):
-        return self.fc2(self.act(self.fc1(x)))
+        return self.down(self.act(self.up(x)))
 
 
 class MuseGlimmerVisionAdapter(MuseGlimmerVisionMLP):

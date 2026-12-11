@@ -175,7 +175,7 @@ def released_state(model):
                 name = name.replace(".input_layernorm.", ".norm0.").replace(
                     ".post_attention_layernorm.", ".norm1."
                 )
-                name = name.replace(".mlp.fc1.", ".mlp.fc0.").replace(".mlp.fc2.", ".mlp.fc1.")
+                name = name.replace(".mlp.up.", ".mlp.fc0.").replace(".mlp.down.", ".mlp.fc1.")
                 name = name.replace(".self_attn.proj.", ".wo.")
                 for projection in "qkv":
                     name = name.replace(f".self_attn.{projection}_proj.", f".attn.{projection}.")

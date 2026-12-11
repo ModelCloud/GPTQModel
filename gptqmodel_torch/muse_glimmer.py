@@ -16,7 +16,11 @@ from .nn import rms_norm, softcap_logits
 from .qwen2_vl import _Block, _vision_grid_sizes, _vision_rotary, _window_groups
 
 
-_VISION_PROJECTIONS = tuple((f".attn.{name}_proj.", f".self_attn.{name}.") for name in ("q", "k", "v"))
+_VISION_PROJECTIONS = (
+    *((f".attn.{name}_proj.", f".self_attn.{name}.") for name in ("q", "k", "v")),
+    (".mlp.fc1.", ".mlp.up."),
+    (".mlp.fc2.", ".mlp.down."),
+)
 
 
 def _vision_key(name, aliases):

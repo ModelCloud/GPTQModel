@@ -20,7 +20,7 @@ def _release_key(name):
         key = "vit." + name.removeprefix("model.vision_tower.")
         for canonical, legacy in (
             (".layer_norm1.", ".input_layernorm."), (".layer_norm2.", ".post_attention_layernorm."),
-            (".mlp.fc1.", ".mlp.dense_h_to_4h."), (".mlp.fc2.", ".mlp.dense_4h_to_h."),
+            (".mlp.up.", ".mlp.dense_h_to_4h."), (".mlp.down.", ".mlp.dense_4h_to_h."),
             (".patch_merger.", ".perceive."), (".proj_conv.", ".proj.0."), (".proj_out.", ".proj.2."),
         ):
             key = key.replace(canonical, legacy)

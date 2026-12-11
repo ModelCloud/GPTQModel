@@ -50,8 +50,8 @@ class Ernie4_5_VLMoeVisionConfig(AxialVisionConfig, ModelingConfig):
     rope_parameters: dict | None = None
 
     base_model_tp_plan = {
-        "blocks.*.mlp.fc1": "colwise",
-        "blocks.*.mlp.fc2": "rowwise",
+        "blocks.*.mlp.up": "colwise",
+        "blocks.*.mlp.down": "rowwise",
     }
     intermediate_size: int = 4 * 1280
     temporal_merge_size: int = 2

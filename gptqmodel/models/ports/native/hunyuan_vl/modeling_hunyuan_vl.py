@@ -136,11 +136,11 @@ class HunYuanVLVisionMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.activation_fn = ACT2FN[config.hidden_act]
-        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
 
     def forward(self, x):
-        return self.fc2(self.activation_fn(self.fc1(x)))
+        return self.down(self.activation_fn(self.up(x)))
 
 
 class HunYuanVLVisionBlock(GradientCheckpointingLayer):
