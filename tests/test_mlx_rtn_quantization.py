@@ -308,3 +308,26 @@ def test_rtn_single_row_multiple_group_sizes(cols):
     for group_size in (32, 64):
         actual, expected = _compare(source, bits=4, group_size=group_size, sym=True)
         assert np.array_equal(actual[0], expected[0])
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("sym", [False, True])
+def test_rtn_processor_keeps_extreme_replay_finite_at_mlx_crossover(dtype, sym):
+    if not rtn_module._mlx_rtn_quantization_available():
+        pytest.skip("requires Apple Silicon MLX")
+    cols = 512
+    rows = rtn_module._MLX_RTN_MIN_ELEMENTS // cols
+    limit = torch.tensor(torch.finfo(dtype).max, dtype=dtype)
+    below_limit = torch.nextafter(limit, torch.zeros_like(limit))
+    layer = torch.nn.Linear(cols, rows, bias=False, dtype=dtype)
+    layer.weight.data.zero_()
+    layer.weight.data[:, :4] = torch.stack((-limit, limit, -below_limit, below_limit))
+    config = RTNConfig(bits=4, group_size=128, sym=sym)
+
+    with mock.patch.object(rtn_module, "_mlx_rtn_quantization_available", return_value=False):
+        expected = RTN(layer, config).quantize()
+    actual = RTN(layer, config).quantize()
+
+    assert torch.isfinite(actual[0]).all()
+    for observed, reference in zip(actual[:4], expected[:4], strict=True):
+        torch.testing.assert_close(observed, reference, rtol=0, atol=0)
