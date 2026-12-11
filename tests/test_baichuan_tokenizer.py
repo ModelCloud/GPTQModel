@@ -325,12 +325,12 @@ def test_real_tokenizer_public_awq_pack_save_reload(real_assets, tmp_path, monke
         backend=BACKEND.TORCH, dtype=torch.float16, trust_remote_code=False,
     )
     expected = {f'model.layers.0.{name}' for name in (
-        'self_attn.W_pack', 'self_attn.o_proj', 'mlp.gate_proj', 'mlp.up_proj', 'mlp.down_proj',
+        'self_attn.qkv', 'self_attn.out', 'mlp.gate', 'mlp.up', 'mlp.down',
     )}
     dense = {key: value.clone() for key, value in model.model.state_dict().items()
              if key.removesuffix('.weight') not in expected}
     # AWQ scale search folds into both pre-norm gains (input_layernorm ->
-    # W_pack, post_attention_layernorm -> gate/up); every other dense tensor
+    # qkv, post_attention_layernorm -> gate/up); every other dense tensor
     # must stay untouched.
     folded = {f'model.layers.0.{name}.weight' for name in ('input_layernorm', 'post_attention_layernorm')}
     assert folded <= dense.keys()

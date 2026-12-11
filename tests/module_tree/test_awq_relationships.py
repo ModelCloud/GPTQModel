@@ -133,7 +133,7 @@ def test_real_model_weight_owners_are_declared(case):
     ("falcon_mamba", ["mixer.in_proj", "mixer.x_proj"]),
     ("longcat_flash", ["self_attn.0.o_proj", "mlps.0.down_proj"]),
     ("glm_moe_dsa", ["input_layernorm", "self_attn.indexer.wk", "self_attn.kv_b_proj"]),
-    ("qwen", ["mlp.w2"]),
+    ("qwen", ["mlp.up"]),
     ("inkling_mm_model", ["post_attention_layernorm"]),
 ])
 def test_nonlinear_and_residual_boundaries_are_not_fold_sources(family, paths):

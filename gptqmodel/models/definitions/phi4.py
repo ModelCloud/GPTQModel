@@ -34,7 +34,7 @@ class Phi4MMGPTQ(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": {
-                "qkv": {
+                "fused_qkv": {
                     "base_layer": ("base_layer",),
                     "lora_A": ("vision:!", "speech:!"),
                     "lora_B": ("vision:!", "speech:!"),

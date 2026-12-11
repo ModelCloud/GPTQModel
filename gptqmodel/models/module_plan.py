@@ -49,6 +49,10 @@ PROJECTION_ROLE_NAMES = {
     "gate": ("gate",),
     "up": ("up",),
     "down": ("down",),
+    "fused_qkv": ("q", "k", "v"),
+    "fused_qk": ("q", "k"),
+    "fused_kv": ("k", "v"),
+    "fused_gate_up": ("gate", "up"),
     # Checkpoint spellings that still appear in module trees whose runtime
     # modules keep a released name.
     "q_proj": ("q",),

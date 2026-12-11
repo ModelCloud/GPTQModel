@@ -193,7 +193,7 @@ class DenseAttention(nn.Module):
         self.num_heads, self.head_dim = config.attention_heads, config.head_dim
         self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
-        self.qkv = nn.Linear(
+        self.fused_qkv = nn.Linear(
             config.hidden_size, (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim,
             bias=config.use_qkv_bias,
         )
@@ -203,7 +203,7 @@ class DenseAttention(nn.Module):
         self.out = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=config.use_bias)
 
     def project(self, x, positions):
-        qkv = self.qkv(x).view(*x.shape[:-1], -1, self.head_dim)
+        qkv = self.fused_qkv(x).view(*x.shape[:-1], -1, self.head_dim)
         q, k, v = qkv.split((self.num_heads, self.num_key_value_heads, self.num_key_value_heads), dim=2)
         q, k, v = (t.transpose(1, 2) for t in (q, k, v))
         if self.config.use_qk_norm:
@@ -291,7 +291,7 @@ class LinearAttention(DenseAttention):
         super().__init__(config, layer_idx)
         self.num_key_value_heads = config.attention_heads
         self.num_key_value_groups = 1
-        self.qkv = nn.Linear(config.hidden_size, self.num_heads * 3 * self.head_dim, bias=config.use_qkv_bias)
+        self.fused_qkv = nn.Linear(config.hidden_size, self.num_heads * 3 * self.head_dim, bias=config.use_qkv_bias)
         self.g_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=False)
         self.g_norm = RMSNorm(self.num_heads * self.head_dim, config.rms_norm_eps, groups=config.group_norm_size)
         # Kept for checkpoint/module compatibility; frequencies are shared by the model.

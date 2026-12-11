@@ -39,7 +39,7 @@ class CodeGenQModel(BaseQModel):
             # crossing, attention QKV rearrangement, and the GELU are declared
             # non-sources below. AWQ uses plain quantization for both layouts.
             "input_layernorm": ("input_layernorm:!:nosrc",),
-            "attn": ("qkv:0:nosrc", "out:1:nosrc"),
+            "attn": ("fused_qkv:0:nosrc", "out:1:nosrc"),
             "mlp": ("up:0:nosrc", "down:1"),
         }
     ]

@@ -43,7 +43,7 @@ class MatrixMemory(nn.Module):
         self.eps = config.eps
         self.fused = config.weight_mode == "fused"
         if self.fused:
-            self.qkv_opreact = linear(d, 2 * (self.qk + self.values), bias=config.use_bias)
+            self.fused_qkv_opreact = linear(d, 2 * (self.qk + self.values), bias=config.use_bias)
             self.ifgate_preact = nn.Linear(d, 2 * self.heads, bias=True)
         else:
             self.q = linear(d, self.qk, bias=config.use_bias)
@@ -57,7 +57,7 @@ class MatrixMemory(nn.Module):
 
     def forward(self, x, state):
         if self.fused:
-            q, k, v, o = self.qkv_opreact(x).split((self.qk, self.qk, self.values, self.values), -1)
+            q, k, v, o = self.fused_qkv_opreact(x).split((self.qk, self.qk, self.values, self.values), -1)
             i, f = self.ifgate_preact(x).chunk(2, dim=-1)
         else:
             q, k, v, o = self.q(x), self.k(x), self.v(x), self.ogate_preact(x)

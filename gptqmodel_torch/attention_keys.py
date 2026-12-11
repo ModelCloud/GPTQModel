@@ -78,18 +78,20 @@ SPLIT_PROJECTION_ALIASES = {
 }
 
 FUSED_PROJECTION_ALIASES = {
-    "qkv_proj": "qkv",
-    "q_k_v_proj": "qkv",
-    "query_key_value": "qkv",
-    "wqkv": "qkv",
-    "Wqkv": "qkv",
-    "c_attn": "qkv",
-    "in_proj": "qkv",
-    "W_pack": "qkv",
+    "qkv": "fused_qkv",
+    "qkv_proj": "fused_qkv",
+    "q_k_v_proj": "fused_qkv",
+    "query_key_value": "fused_qkv",
+    "wqkv": "fused_qkv",
+    "Wqkv": "fused_qkv",
+    "c_attn": "fused_qkv",
+    "in_proj": "fused_qkv",
     # A fused query/key projection owns Q and K without V.
-    "query_key": "qk",
+    "qk": "fused_qk",
+    "query_key": "fused_qk",
     # A fused key/value projection owns K and V without Q.
-    "key_value": "kv",
+    "kv": "fused_kv",
+    "key_value": "fused_kv",
 }
 
 OUTPUT_PROJECTION_ALIASES = {

@@ -46,14 +46,14 @@ def test_real_checkpoint_owners_and_quantization_consumers(architecture):
     if architecture == "Qwen3MoeForCausalLM":
         assert qmodel.get_num_experts(model.config) == 2
         assert plan.moe_roots()
-        assert plan.is_expert("mlp.experts.1.gate_proj")
-        assert not plan.find("mlp.gate").quantize
+        assert plan.is_expert("mlp.experts.1.gate")
+        assert not plan.find("mlp.router").quantize
         # The routed gate/up AWQ group replays the MoE root from its captured input.
         assert qmodel.awq_input_feature_aggregation("mlp") == {"mode": "token_rows", "capture_root": True}
     else:
         assert not plan.moe_roots()
         assert qmodel.awq_input_feature_aggregation("mlp") == {"mode": "token_rows"}
-    assert qmodel.awq_input_feature_aggregation("mlp.experts.0.gate_proj") == {"mode": "token_rows"}
+    assert qmodel.awq_input_feature_aggregation("mlp.experts.0.gate") == {"mode": "token_rows"}
     assert pcre.fullmatch(r"language_model.model.layers", qmodel.extract_layers_node()[0])
 
 
@@ -75,14 +75,14 @@ def test_prequant_hooks_preserve_embedding_and_rotary_owners(architecture, monke
     assert all(model.get_submodule(path) in visited for path in rotary_paths)
 
 
-ATTENTION = ("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"])
-VALUE = ("self_attn.v_proj", ["self_attn.o_proj"])
-MLP = ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"])
-DOWN = ("mlp.up_proj", ["mlp.down_proj"])
+ATTENTION = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])
+VALUE = ("self_attn.v", ["self_attn.out"])
+MLP = ("post_attention_layernorm", ["mlp.gate", "mlp.up"])
+DOWN = ("mlp.up", ["mlp.down"])
 MOE = ("post_attention_layernorm",
-       ["mlp.experts.0.gate_proj", "mlp.experts.0.up_proj", "mlp.experts.1.gate_proj", "mlp.experts.1.up_proj"])
+       ["mlp.experts.0.gate", "mlp.experts.0.up", "mlp.experts.1.gate", "mlp.experts.1.up"])
 # Each routed expert also folds its own up_proj -> down_proj.
-EXPERT_DOWN = [(f"mlp.experts.{index}.up_proj", [f"mlp.experts.{index}.down_proj"]) for index in range(2)]
+EXPERT_DOWN = [(f"mlp.experts.{index}.up", [f"mlp.experts.{index}.down"]) for index in range(2)]
 EXPECTED_AWQ_GROUPS = {
     # kv=1 is GQA (v_proj narrower than o_proj); kv=2 is MHA, where v_proj -> o_proj is exact.
     ("LlamaForCausalLM", 1): [ATTENTION, MLP, DOWN],
@@ -95,15 +95,15 @@ EXPECTED_AWQ_GROUPS = {
     # The router reads the same normed input and is compensated as a scale consumer.
     ("Qwen3MoeForCausalLM", 1): [ATTENTION, MOE, *EXPERT_DOWN],
     ("Qwen3MoeForCausalLM", 2): [ATTENTION, VALUE, MOE, *EXPERT_DOWN],
-    # Fused/interleaved QKV never sources o_proj/wo: its output is not o_proj's input.
-    ("Phi3ForCausalLM", 1): [("input_layernorm", ["self_attn.qkv_proj"]), MLP, DOWN],
-    ("Phi3ForCausalLM", 2): [("input_layernorm", ["self_attn.qkv_proj"]), MLP, DOWN],
-    ("InternLM2ForCausalLM", 1): [("attention_norm", ["attention.wqkv"]),
-                                  ("ffn_norm", ["feed_forward.w1", "feed_forward.w3"]),
-                                  ("feed_forward.w3", ["feed_forward.w2"])],
-    ("InternLM2ForCausalLM", 2): [("attention_norm", ["attention.wqkv"]),
-                                  ("ffn_norm", ["feed_forward.w1", "feed_forward.w3"]),
-                                  ("feed_forward.w3", ["feed_forward.w2"])],
+    # Fused/interleaved QKV never sources out: its output is not out's input.
+    ("Phi3ForCausalLM", 1): [("input_layernorm", ["self_attn.fused_qkv"]), MLP, DOWN],
+    ("Phi3ForCausalLM", 2): [("input_layernorm", ["self_attn.fused_qkv"]), MLP, DOWN],
+    ("InternLM2ForCausalLM", 1): [("attention_norm", ["attention.fused_qkv"]),
+                                  ("ffn_norm", ["feed_forward.gate", "feed_forward.up"]),
+                                  ("feed_forward.up", ["feed_forward.down"])],
+    ("InternLM2ForCausalLM", 2): [("attention_norm", ["attention.fused_qkv"]),
+                                  ("ffn_norm", ["feed_forward.gate", "feed_forward.up"]),
+                                  ("feed_forward.up", ["feed_forward.down"])],
 }
 
 
@@ -129,4 +129,4 @@ def test_awq_scale_folds_preserve_decoder_logits(architecture, kv):
         assert [(source, targets) for source, targets, _ in checked] == EXPECTED_AWQ_GROUPS[architecture, kv]
         consumers = {source: names for source, _, names in checked}
         if architecture == "Qwen3MoeForCausalLM":
-            assert consumers["post_attention_layernorm"] == ["mlp.gate"]
+            assert consumers["post_attention_layernorm"] == ["mlp.router"]

@@ -49,7 +49,7 @@ def upstream_equations(model, ids, mask=None, positions=None):
     No checkpoint Python is executed.
     """
     state, config = model.state_dict(), model.config
-    x = F.embedding(ids, state["model.embed_tokens.weight"])
+    x = F.embedding(ids, state["model.token_embedding.weight"])
     b, s = ids.shape
     d = config.hidden_size // config.num_attention_heads
     positions = torch.arange(s)[None] if positions is None else positions
@@ -64,7 +64,7 @@ def upstream_equations(model, ids, mask=None, positions=None):
     for i in range(config.num_hidden_layers):
         prefix = f"model.layers.{i}."
         a = norm(x, prefix + "input_layernorm.weight")
-        packed = linear(a, prefix + "self_attn.W_pack")
+        packed = linear(a, prefix + "self_attn.fused_qkv")
         # Upstream unflatten/transpose form, independent of port chunking.
         packed = packed.unflatten(-1, (3, config.hidden_size)).unsqueeze(0).transpose(0, -2).squeeze(-2)
         q, k, v = [t.reshape(b, s, config.num_attention_heads, d).transpose(1, 2) for t in packed]
@@ -102,9 +102,9 @@ def upstream_equations(model, ids, mask=None, positions=None):
         scores = (scores + bias).clamp_min(torch.finfo(x.dtype).min)
         weights = F.softmax(scores, dim=-1, dtype=torch.float32 if config.position_embedding_type == "rope" else None).to(v.dtype)
         a = (weights @ v).transpose(1, 2).reshape(b, s, config.hidden_size)
-        x = x + linear(a, prefix + "self_attn.o_proj")
+        x = x + linear(a, prefix + "self_attn.out")
         a = norm(x, prefix + "post_attention_layernorm.weight")
-        x = x + linear(F.silu(linear(a, prefix + "mlp.gate_proj")) * linear(a, prefix + "mlp.up_proj"), prefix + "mlp.down_proj")
+        x = x + linear(F.silu(linear(a, prefix + "mlp.gate")) * linear(a, prefix + "mlp.up"), prefix + "mlp.down")
     x = norm(x, "model.norm.weight")
     head = state["lm_head.weight"]
     return F.linear(x, F.normalize(head) if config.normalize_lm_head else head)
@@ -244,7 +244,7 @@ def test_safetensors_roundtrip_exact_ownership_and_failed_load_retry(tmp_path, p
     assert loaded.config.position_embedding_type == position
     assert loaded.config.normalize_lm_head == normalized
     # Transformers 5's default embedding/decoder accessors resolve the Baichuan layout.
-    assert loaded.get_input_embeddings() is loaded.model.embed_tokens
+    assert loaded.get_input_embeddings() is loaded.model.token_embedding
     assert loaded.get_output_embeddings() is loaded.lm_head
     assert loaded.get_decoder() is loaded.model
     assert set(before) == set(loaded.state_dict())
@@ -292,5 +292,5 @@ def test_training_loss_backward_and_packed_document_mask(position, normalized):
     expected_loss += model.config.z_loss_weight * shifted.max(-1).values.square().mean()
     torch.testing.assert_close(output.loss, expected_loss)
     output.loss.backward()
-    assert torch.isfinite(model.model.layers[0].self_attn.W_pack.weight.grad).all()
+    assert torch.isfinite(model.model.layers[0].self_attn.fused_qkv.weight.grad).all()
     assert isinstance(model.lm_head, NormHead) == normalized

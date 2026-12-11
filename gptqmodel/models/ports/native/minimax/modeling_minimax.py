@@ -82,7 +82,7 @@ class MiniMaxLightningAttention(nn.Module):
         width = self.num_attention_heads * self.head_dim
         self.act_fn = ACT2FN[config.hidden_act]
         self.norm = MiniMaxRMSNorm(width)
-        self.qkv = nn.Linear(config.hidden_size, width * 3, bias=False)
+        self.fused_qkv = nn.Linear(config.hidden_size, width * 3, bias=False)
         self.out = nn.Linear(width, config.hidden_size, bias=False)
         self.output_gate = nn.Linear(config.hidden_size, width, bias=False)
         slope = self.get_slope_rate()
@@ -111,7 +111,7 @@ class MiniMaxLightningAttention(nn.Module):
 
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, seq, _ = hidden_states.shape
-        packed = self.act_fn(self.qkv(hidden_states)).reshape(
+        packed = self.act_fn(self.fused_qkv(hidden_states)).reshape(
             batch, seq, self.num_attention_heads, 3 * self.head_dim
         )
         q, k, v = packed.transpose(1, 2).chunk(3, dim=-1)

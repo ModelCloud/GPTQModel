@@ -142,12 +142,12 @@ class _InternAttention(_Attention):
         self.per_head_qk_norm = False
         self.scale = None
         width = config["hidden_size"]
-        self.qkv = packed_linear(config, width, (heads + 2 * kv_heads) * head_dim, group, config["bias"])
+        self.fused_qkv = packed_linear(config, width, (heads + 2 * kv_heads) * head_dim, group, config["bias"])
         self.out = packed_linear(config, width, width, group, config["bias"])
 
     def project_qkv(self, x):
         # Each KV group stores all its query heads followed by its own key and value.
-        fused = self.qkv(x).reshape(*x.shape[:2], self.kv_heads, self.repeats + 2, self.head_dim)
+        fused = self.fused_qkv(x).reshape(*x.shape[:2], self.kv_heads, self.repeats + 2, self.head_dim)
         query, key, value = fused.split((self.repeats, 1, 1), dim=-2)
         return query.flatten(2), key.flatten(2), value.flatten(2)
 

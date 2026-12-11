@@ -44,7 +44,7 @@ class Phi4MultimodalQModel(_MediaDecoder):
     rotary_embedding = "model.rotary_emb"
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!:norm",),
-        "self_attn": ("qkv:0", "out:1"),
+        "self_attn": ("fused_qkv:0", "out:1"),
         "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
         "mlp": ("gate_up_proj:0", "down:1"),
     }]

@@ -10,8 +10,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention_keys import SPLIT_PROJECTION_ALIASES
 from .attention import repeat_kv, split_heads
+from .attention_keys import SPLIT_PROJECTION_ALIASES
 from .awq import awq_linear
 from .dimensions import StandaloneConfigBoundary, embedding_rows
 from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
@@ -129,8 +129,8 @@ class _Attention(nn.Module):
     key_projection_name = "k"
     value_projection_name = "v"
     query_projection_multiplier = 1
-    fused_qkv = False
-    fused_projection_name = "qkv"
+    is_fused_qkv = False
+    fused_projection_name = "fused_qkv"
     output_projection_name = "out"
     q_norm_name = "q_norm"
     k_norm_name = "k_norm"
@@ -150,9 +150,9 @@ class _Attention(nn.Module):
         query_width = heads * head_dim * self.query_projection_multiplier
         key_width = kv_heads * head_dim
         value_width = kv_heads * self.value_head_dim
-        if self.fused_qkv:
-            self.qkv_sizes = (query_width, key_width, value_width)
-            self.add_module(self.fused_projection_name, packed_linear(config, width, sum(self.qkv_sizes), group, bias))
+        if self.is_fused_qkv:
+            self.fused_qkv_sizes = (query_width, key_width, value_width)
+            self.add_module(self.fused_projection_name, packed_linear(config, width, sum(self.fused_qkv_sizes), group, bias))
         else:
             self.add_module(self.query_projection_name, packed_linear(config, width, query_width, group, bias))
             if owns_kv:
@@ -179,8 +179,8 @@ class _Attention(nn.Module):
         self.add_module(self.k_norm_name, _RMSNorm(head_dim, eps))
 
     def project_qkv(self, hidden):
-        if self.fused_qkv:
-            return self._modules[self.fused_projection_name](hidden).split(self.qkv_sizes, dim=-1)
+        if self.is_fused_qkv:
+            return self._modules[self.fused_projection_name](hidden).split(self.fused_qkv_sizes, dim=-1)
         return self._modules[self.query_projection_name](hidden), self.k(hidden), self.v(hidden)
 
     def position_qk(self, q, k, rotations):
@@ -243,11 +243,10 @@ class _CanonicalAttention(_Attention):
     query_projection_name = "q"
     key_projection_name = "k"
     value_projection_name = "v"
-    fused_projection_name = "qkv"
 
     def project_qkv(self, hidden):
-        if self.fused_qkv:
-            return self.qkv(hidden).split(self.qkv_sizes, dim=-1)
+        if self.is_fused_qkv:
+            return self._modules[self.fused_projection_name](hidden).split(self.fused_qkv_sizes, dim=-1)
         return self.q(hidden), self.k(hidden), self.v(hidden)
 
 

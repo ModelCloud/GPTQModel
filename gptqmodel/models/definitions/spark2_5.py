@@ -40,7 +40,7 @@ class Spark2_5QModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
-                "qkv:0:in=x",
+                "fused_qkv:0:in=x",
                 # The 16-head output gate is small and precision-sensitive.
                 "g_proj:0:!",
                 "out:1",

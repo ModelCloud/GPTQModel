@@ -119,6 +119,6 @@ def test_released_7b_shapes_and_tied_head():
         model = StandaloneMpt(cfg)
     shapes = _source_shapes(model)[0]
     assert len(shapes) == 195
-    assert model.lm_head.weight is model.transformer.wte.weight
-    assert shapes["transformer.blocks.31.attn.Wqkv.weight"] == (12288, 4096)
-    assert shapes["transformer.blocks.31.ffn.up_proj.weight"] == (16384, 4096)
+    assert model.lm_head.weight is model.transformer.token_embedding.weight
+    assert shapes["transformer.blocks.31.attn.fused_qkv.weight"] == (12288, 4096)
+    assert shapes["transformer.blocks.31.ffn.up.weight"] == (16384, 4096)

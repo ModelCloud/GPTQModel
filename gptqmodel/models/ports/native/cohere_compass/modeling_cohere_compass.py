@@ -282,11 +282,11 @@ class CohereCompassVisionAttention(nn.Module):
         self.num_key_value_groups = 1
         self.is_causal = False
         self.attention_dropout = 0.0
-        self.qkv = nn.Linear(self.dim, 3 * self.dim)
+        self.fused_qkv = nn.Linear(self.dim, 3 * self.dim)
         self.proj = nn.Linear(self.dim, self.dim)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, max_seqlen=None, **kwargs):
-        q, k, v = self.qkv(hidden_states).reshape(-1, 3, self.num_heads, self.head_dim).unbind(1)
+        q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.num_heads, self.head_dim).unbind(1)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         q, k, v = [t.transpose(0, 1).unsqueeze(0) for t in (q, k, v)]
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)

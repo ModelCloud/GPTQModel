@@ -32,12 +32,12 @@ class _MLP(nn.Module):
         super().__init__()
         width, inner = config["hidden_size"], config["intermediate_size"]
         bias = config.get("mlp_bias", False)
-        self.gate_up = packed_linear(config, width, 2 * inner, group, bias)
+        self.fused_gate_up = packed_linear(config, width, 2 * inner, group, bias)
         self.down = packed_linear(config, inner, width, group, bias)
         self.act = ACT2FN[config.get("hidden_activation", "gelu")]
 
     def forward(self, x):
-        gate, value = self.gate_up(x).chunk(2, dim=-1)
+        gate, value = self.fused_gate_up(x).chunk(2, dim=-1)
         return self.down(self.act(gate) * value)
 
 

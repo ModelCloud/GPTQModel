@@ -127,14 +127,14 @@ class ZayaAttention(nn.Module):
         self.layer_idx = idx
         self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.out = nn.Linear(config.attention_heads * config.head_dim, config.hidden_size, bias=config.attention_bias)
-        self.qkv = ZayaCCAProjection(config, idx)
+        self.fused_qkv = ZayaCCAProjection(config, idx)
         self.qk_norm = ZayaQKNorm(config)
         self.scaling = config.head_dim**-0.5
         self.is_causal = True
         self.sliding_window = config.sliding_window if config.layer_types[idx] == "hybrid_sliding" else None
 
     def forward(self, x, attention_mask, position_embeddings, cache=None, conv_mask=None, **kwargs):
-        q, k, v = self.qkv(x, conv_mask, cache)
+        q, k, v = self.fused_qkv(x, conv_mask, cache)
         q, k = self.qk_norm(q, k)
         q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
         rotary_width = position_embeddings[0].shape[-1]

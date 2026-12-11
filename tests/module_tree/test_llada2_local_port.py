@@ -21,17 +21,17 @@ def test_exact_central_plan_proposal_and_no_fusion_admission():
     assert LLaDA2MoeQModel.extract_layers_node() == ["model.layers"]
     assert LLaDA2MoeQModel.build_layer_modules(LLaDA2MoeQModel.module_tree, include_capture_only=True) == [
         ["input_layernorm:!"],
-        ["attention.query_key_value", "attention.query_layernorm:!", "attention.key_layernorm:!"],
-        ["attention.dense"],
+        ["attention.fused_qkv", "attention.query_layernorm:!", "attention.key_layernorm:!"],
+        ["attention.out"],
         ["post_attention_layernorm:!"],
         ["mlp:?"],
-        ["mlp.gate:!", "mlp.gate.expert_bias:!"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
-        ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"],
-        ["mlp.shared_experts.down_proj"],
-        ["mlp.experts.{expert_index}.gate_proj", "mlp.experts.{expert_index}.up_proj"],
-        ["mlp.experts.{expert_index}.down_proj"],
+        ["mlp.router:!", "mlp.router.expert_bias:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
     ]
     with pytest.raises(ValueError):
         require_fusable_config(LLaDA2MoeQModel, "llada2_moe")
@@ -72,14 +72,14 @@ def test_real_checkpoint_owned_modules_and_aliases(version, kv, bias, shared, de
                 assert "!" in spec.flags
             assert tensor.is_meta
         if hasattr(layer.mlp, "gate"):
-            assert not plan.find("mlp.gate").quantize
-            assert not plan.find("mlp.gate.expert_bias").quantize
-        assert "0" in plan.find("attention.query_key_value").flags
-        assert "1" in plan.find("attention.dense").flags
+            assert not plan.find("mlp.router").quantize
+            assert not plan.find("mlp.router.expert_bias").quantize
+        assert "0" in plan.find("attention.fused_qkv").flags
+        assert "1" in plan.find("attention.out").flags
         assert not plan.find("attention.query_layernorm").quantize
         assert not plan.find("attention.key_layernorm").quantize
     assert plan.find("attention.q_proj") is None
-    assert plan.find("attention.query_key_value.unknown") is None
+    assert plan.find("attention.fused_qkv.unknown") is None
 
 
 @pytest.mark.parametrize(
@@ -101,24 +101,24 @@ def test_awq_scale_folds_preserve_dense_and_moe_layer_outputs(version, overrides
     dense = {source: (targets, consumers)
              for source, targets, consumers in assert_awq_folds_neutral(LLaDA2MoeQModel, model, dense_layer, forward)}
     assert dense == {
-        "input_layernorm": (["attention.query_key_value"], []),
-        "post_attention_layernorm": (["mlp.gate_proj", "mlp.up_proj"], []),
-        "mlp.up_proj": (["mlp.down_proj"], []),
+        "input_layernorm": (["attention.fused_qkv"], []),
+        "post_attention_layernorm": (["mlp.gate", "mlp.up"], []),
+        "mlp.up": (["mlp.down"], []),
     }
 
     checked = assert_awq_folds_neutral(LLaDA2MoeQModel, model, moe_layer, forward)
     moe = {source: (targets, consumers) for source, targets, consumers in checked}
-    assert moe["input_layernorm"] == (["attention.query_key_value"], [])
+    assert moe["input_layernorm"] == (["attention.fused_qkv"], [])
     targets, consumers = moe["post_attention_layernorm"]
     # Shared and every routed gate/up read one norm; the biased sigmoid router
     # reads it too and is compensated, so expert selection is unchanged.
-    assert targets == ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"] + [
-        f"mlp.experts.{i}.{name}" for i in range(4) for name in ("gate_proj", "up_proj")
+    assert targets == ["mlp.shared_experts.gate", "mlp.shared_experts.up"] + [
+        f"mlp.experts.{i}.{name}" for i in range(4) for name in ("gate", "up")
     ]
-    assert consumers == ["mlp.gate"]
-    assert moe["mlp.shared_experts.up_proj"] == (["mlp.shared_experts.down_proj"], [])
+    assert consumers == ["mlp.router"]
+    assert moe["mlp.shared_experts.up"] == (["mlp.shared_experts.down"], [])
     routed = [source for source in moe if source.startswith("mlp.experts.")]
-    assert routed and all(moe[source][0] == [source.replace("up_proj", "down_proj")] for source in routed)
-    # attention.dense reads the attention output and never receives a fold.
+    assert routed and all(moe[source][0] == [source.replace("up", "down")] for source in routed)
+    # attention.out reads the attention output and never receives a fold.
     for layer_groups in (dense, moe):
-        assert all("attention.dense" not in targets for targets, _ in layer_groups.values())
+        assert all("attention.out" not in targets for targets, _ in layer_groups.values())

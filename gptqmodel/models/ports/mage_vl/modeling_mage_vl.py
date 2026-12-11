@@ -391,7 +391,7 @@ class MageVLVisionAttention(nn.Module):
         self.scaling = self.scale  # alias expected by some attention interfaces
         self.attention_dropout = config.attention_dropout
         self.is_causal = False
-        self.qkv = nn.Linear(self.embed_dim, self.embed_dim * 3)
+        self.fused_qkv = nn.Linear(self.embed_dim, self.embed_dim * 3)
         self.proj = nn.Linear(self.embed_dim, self.embed_dim)
 
     def forward(
@@ -406,7 +406,7 @@ class MageVLVisionAttention(nn.Module):
         batch_size, q_len, _ = hidden_states.size()
         # (B, L, 3*H*D) -> (B, L, 3, H, D) -> 3 x (B, L, H, D) -> 3 x (B, H, L, D)
         q, k, v = (
-            self.qkv(hidden_states)
+            self.fused_qkv(hidden_states)
             .reshape(batch_size, q_len, 3, self.num_heads, self.head_dim)
             .permute(2, 0, 1, 3, 4)
             .unbind(0)

@@ -30,11 +30,11 @@ class MptAttention(nn.Module):
         self.softmax_scale = config.attn_config.softmax_scale or self.head_dim**-0.5
         self.clip_qkv = config.attn_config.clip_qkv
         self.attn_dropout_p = config.attn_config.attn_pdrop
-        self.Wqkv = linear(config.d_model, config.d_model * 3, bias=False)
+        self.fused_qkv = linear(config.d_model, config.d_model * 3, bias=False)
         self.out = linear(config.d_model, config.d_model, bias=False)
 
     def forward(self, hidden_states, position_bias, cache=None, attention_mask=None, **kwargs):
-        packed = self.Wqkv(hidden_states)
+        packed = self.fused_qkv(hidden_states)
         if self.clip_qkv is not None:
             packed = packed.clamp(-self.clip_qkv, self.clip_qkv)
         q, k, v = (

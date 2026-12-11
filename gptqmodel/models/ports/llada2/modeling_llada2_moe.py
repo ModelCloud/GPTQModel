@@ -273,7 +273,7 @@ class LLaDA2MoeAttention(nn.Module):
         self.scaling = self.head_dim ** (-0.5)
         # Diffusion decoding: visibility comes entirely from the prepared (block) mask.
         self.is_causal = False
-        self.qkv = nn.Linear(
+        self.fused_qkv = nn.Linear(
             self.hidden_size, (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim, bias=config.use_qkv_bias
         )
         if self.config.use_qk_norm:
@@ -291,7 +291,7 @@ class LLaDA2MoeAttention(nn.Module):
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
         input_shape = hidden_states.shape[:-1]
         bsz, q_len, _ = hidden_states.size()
-        qkv = self.qkv(hidden_states)
+        qkv = self.fused_qkv(hidden_states)
         qkv = qkv.view(bsz, q_len, self.num_heads + 2 * self.num_key_value_heads, self.head_dim)
         query_states, key_states, value_states = qkv.split(
             [self.num_heads, self.num_key_value_heads, self.num_key_value_heads], dim=-2

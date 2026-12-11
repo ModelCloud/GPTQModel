@@ -4,10 +4,9 @@
 
 The vocabulary allows released spellings only at checkpoint ingress. A
 definition's ``module_tree`` describes the registered runtime modules, so it
-must use ``q``/``k``/``v``/``out``, ``gate``/``up``/``down``,
-``token_embedding``, and the canonical norm names. Families that still
-register a released fused name (``W_pack``, ``c_attn``, ``Wqkv``) are
-explicitly listed; they are the next runtime-rename targets.
+must use ``q``/``k``/``v``/``out``, ``gate``/``up``/``down``, the
+``fused_``-prefixed fused modules, ``token_embedding``, and the canonical
+norm names.
 """
 
 from __future__ import annotations
@@ -47,6 +46,9 @@ FORBIDDEN_ATTENTION = {
     "v_proj",
 }
 FORBIDDEN_FFN = {"down_proj", "gate_proj", "up_proj"}
+# ``c_attn`` is the GPT-2 Conv1D release spelling and remains a documented
+# checkpoint-boundary exception for the GPT-2 backbone (DecisionTransformer).
+FORBIDDEN_FUSED = {"W_pack", "Wqkv", "gate_up", "kv", "qk", "qkv", "wqkv"}
 FORBIDDEN_ANYWHERE = {
     "embed_tokens",
     "final_layer_norm",
@@ -56,11 +58,6 @@ FORBIDDEN_ANYWHERE = {
     "q_layernorm",
     "word_embeddings",
 }
-# Released fused-QKV runtime names. Each entry is a follow-up runtime rename,
-# not a canonical name.
-RELEASED_FUSED_QKV = {"W_pack", "Wqkv", "c_attn"}
-
-
 def _walk(node, path, in_attention, in_ffn):
     if isinstance(node, dict):
         for key, value in node.items():
@@ -97,6 +94,8 @@ def _violations(model_type, definition):
                 found.append((model_type, path, "attention"))
             elif in_ffn and name in FORBIDDEN_FFN:
                 found.append((model_type, path, "ffn"))
+            elif name in FORBIDDEN_FUSED:
+                found.append((model_type, path, "fused"))
             elif name in FORBIDDEN_ANYWHERE:
                 found.append((model_type, path, "global"))
     return found
@@ -106,7 +105,3 @@ def _violations(model_type, definition):
 def test_module_tree_uses_canonical_names(model_type):
     violations = _violations(model_type, MODEL_MAP[model_type])
     assert not violations, violations
-
-
-def test_released_fused_qkv_allowlist_is_explicit():
-    assert RELEASED_FUSED_QKV == {"W_pack", "Wqkv", "c_attn"}

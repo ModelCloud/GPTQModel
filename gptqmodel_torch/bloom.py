@@ -26,12 +26,12 @@ class _Attention(nn.Module):
         width = config["hidden_size"]
         self.heads = config["attention_heads"]
         self.head_dim = width // self.heads
-        self.qkv = packed_linear(config, width, 3 * width, group, True)
+        self.fused_qkv = packed_linear(config, width, 3 * width, group, True)
         self.out = packed_linear(config, width, width, group, True)
 
     def forward(self, x, slopes, mask, cache):
         batch, length, width = x.shape
-        qkv = self.qkv(x).reshape(batch, length, self.heads, 3, self.head_dim)
+        qkv = self.fused_qkv(x).reshape(batch, length, self.heads, 3, self.head_dim)
         q, k, v = (p.transpose(1, 2) for p in qkv.unbind(3))
         if cache is not None:
             k, v = cache.update(k, v, self.index)

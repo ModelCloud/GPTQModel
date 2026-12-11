@@ -25,7 +25,7 @@ class ReformerQModel(BaseQModel):
     module_tree = ["reformer.encoder", "layers", "#", {
         "attention": {
             "layer_norm": ("layer_norm:!",),
-            "self_attention": ("q:0", "k:0", "qk:0", "v:0"),
+            "self_attention": ("q:0", "k:0", "fused_qk:0", "v:0"),
             "output": ("out:1",),
         },
         "feed_forward": {

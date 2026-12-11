@@ -7,7 +7,7 @@ from .mimo_v2_flash import _MiMoV2Attention, _MiMoV2Layer, _MiMoV2TextDecoder
 
 
 class _MiMoV2FusedAttention(_MiMoV2Attention):
-    fused_qkv = True
+    is_fused_qkv = True
 
 
 class _MiMoV2FusedLayer(_MiMoV2Layer):

@@ -79,7 +79,7 @@ class Attention(nn.Module):
         self.layer_idx = layer_idx
         self.num_heads = config.attention_heads
         self.head_dim = config.hidden_size // self.num_heads
-        self.W_pack = linear(config.hidden_size, 3 * config.hidden_size, bias=False)
+        self.fused_qkv = linear(config.hidden_size, 3 * config.hidden_size, bias=False)
         self.out = linear(config.hidden_size, config.hidden_size, bias=False)
         if config.position_embedding_type == "rope":
             self.rotary_emb = RotaryEmbedding(config)
@@ -90,7 +90,7 @@ class Attention(nn.Module):
         # Checkpoint rows are contiguous Q, K, V, each head-major (not QKV
         # interleaved per head, and not a Llama split-projection checkpoint).
         q, k, v = [x.view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
-                   for x in self.W_pack(hidden_states).chunk(3, dim=-1)]
+                   for x in self.fused_qkv(hidden_states).chunk(3, dim=-1)]
         if hasattr(self, "rotary_emb"):
             if rotary_seq_len is None:
                 past_length = past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0

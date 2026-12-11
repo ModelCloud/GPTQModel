@@ -11,6 +11,9 @@ from .configuration import ModelingConfig
 
 
 class TypedPreTrainedModel(PreTrainedModel):
+    # Canonical input embedding module name (see MODELING_VOCABULARY.md).
+    _input_embed_layer = "token_embedding"
+
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         init = cls.__dict__.get("__init__")

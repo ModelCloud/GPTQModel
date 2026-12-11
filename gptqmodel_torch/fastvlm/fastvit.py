@@ -635,7 +635,7 @@ class MHSA(nn.Module):
         self.num_heads = dim // head_dim
         self.scale = head_dim**-0.5
 
-        self.qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
+        self.fused_qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
         self.attn_drop = nn.Dropout(attn_drop)
         self.proj = nn.Linear(dim, dim)
         self.proj_drop = nn.Dropout(proj_drop)
@@ -647,7 +647,7 @@ class MHSA(nn.Module):
         if len(shape) == 4:
             x = torch.flatten(x, start_dim=2).transpose(-2, -1)  # (B, N, C)
         qkv = (
-            self.qkv(x)
+            self.fused_qkv(x)
             .reshape(B, N, 3, self.num_heads, self.head_dim)
             .permute(2, 0, 3, 1, 4)
         )

@@ -77,7 +77,7 @@ def oracle(model, ids, alpha=None, mask=None, attention_bias=None):
         alpha = (2 ** torch.ceil(torch.log2(sizes / c.seq_length) + 1) - 1).clamp_min(1)
         if not c.use_dynamic_ntk:
             alpha.fill_(1)
-    x = s["transformer.wte.weight"][ids]
+    x = s["transformer.token_embedding.weight"][ids]
 
     def norm(x, name):
         return x * torch.rsqrt(x.square().mean(-1, keepdim=True) + c.layer_norm_epsilon) * s[name + ".weight"]
@@ -100,7 +100,7 @@ def oracle(model, ids, alpha=None, mask=None, attention_bias=None):
         p = f"transformer.h.{layer}"
         q, k, v = [
             t.view(batch, length, c.num_attention_heads, c.kv_channels)
-            for t in linear(norm(x, p + ".ln_1"), p + ".attn.c_attn").chunk(3, -1)
+            for t in linear(norm(x, p + ".input_layernorm"), p + ".attn.fused_qkv").chunk(3, -1)
         ]
         q, k = rotate(q), rotate(k)
         caches.append((k.transpose(1, 2), v.transpose(1, 2)))
@@ -115,10 +115,10 @@ def oracle(model, ids, alpha=None, mask=None, attention_bias=None):
         if attention_bias is not None:
             scores = scores + attention_bias.double()
         attn = (scores.softmax(-1) @ v.transpose(1, 2)).transpose(1, 2).reshape(batch, length, c.hidden_size)
-        x = x + linear(attn, p + ".attn.c_proj")
-        n = norm(x, p + ".ln_2")
-        x = x + linear(linear(n, p + ".mlp.w1") * F.silu(linear(n, p + ".mlp.w2")), p + ".mlp.c_proj")
-    return linear(norm(x, "transformer.ln_f"), "lm_head"), caches
+        x = x + linear(attn, p + ".attn.out")
+        n = norm(x, p + ".post_attention_layernorm")
+        x = x + linear(linear(n, p + ".mlp.gate") * F.silu(linear(n, p + ".mlp.up")), p + ".mlp.down")
+    return linear(norm(x, "transformer.final_layernorm"), "lm_head"), caches
 
 
 @pytest.mark.parametrize("implementation", ["eager", "sdpa"])
@@ -334,21 +334,21 @@ def test_public_awq_all_linears_dense_exclusions_two_reloads(tmp_path, no_bias, 
 
     def record_groups(layer, input_feat, module_kwargs):
         nodes = planner(layer, input_feat, module_kwargs)
-        emitted.append({id(node["prev_op"]) for node in nodes} == {id(layer.ln_1), id(layer.ln_2), id(layer.mlp.w1)})
+        emitted.append({id(node["prev_op"]) for node in nodes} == {id(layer.input_layernorm), id(layer.post_attention_layernorm), id(layer.mlp.gate)})
         return nodes
 
     model.awq_get_modules_for_scaling = record_groups
     linears = {
         f"transformer.h.{i}.{name}"
         for i in range(2)
-        for name in ["attn.c_attn", "attn.c_proj", "mlp.w1", "mlp.w2", "mlp.c_proj"]
+        for name in ["attn.fused_qkv", "attn.out", "mlp.gate", "mlp.up", "mlp.down"]
     }
     dense = {
         k: v.to(torch.float16).clone()
         for k, v in source.state_dict().items()
         if (k.rsplit(".", 1)[0] not in linears or k.endswith("bias"))
         # AWQ folds its scales into both norms and the linear MLP branch bias.
-        and ".ln_" not in k and not k.endswith("mlp.w1.bias")
+        and "layernorm" not in k and not k.endswith("mlp.gate.bias")
     }
     rows = [
         {"input_ids": torch.tensor([[2, 3, 5, 8, 7, 4, 6, 9]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)},
@@ -523,17 +523,17 @@ def test_extra_vocabulary_source_tokens_roundtrip_and_collision_policy(tmp_path)
 
 def test_init_weights_uses_tf5_guarded_initializers():
     model = tiny_model()
-    loaded = model.transformer.h[0].attn.c_attn
+    loaded = model.transformer.h[0].attn.fused_qkv
     loaded.weight._is_hf_initialized = True
     loaded.bias._is_hf_initialized = True
-    norm = model.transformer.h[0].ln_1
+    norm = model.transformer.h[0].input_layernorm
     norm.weight._is_hf_initialized = True
     before = [loaded.weight.clone(), loaded.bias.clone(), norm.weight.clone()]
     for module in (loaded, norm):
         model._init_weights(module)
     for tensor, expected in zip((loaded.weight, loaded.bias, norm.weight), before):
         assert torch.equal(tensor, expected)
-    fresh = model.transformer.h[0].attn.c_proj
+    fresh = model.transformer.h[0].attn.out
     with torch.no_grad():
         fresh.weight.zero_()
     model._init_weights(fresh)

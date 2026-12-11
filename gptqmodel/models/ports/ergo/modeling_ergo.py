@@ -38,7 +38,7 @@ class ErgoAttention(nn.Module):
         self.head_dim = c.hidden_size // c.attention_heads
         self.num_key_value_groups = c.attention_heads // c.key_value_heads
         self.kv_width = c.key_value_heads * self.head_dim
-        self.qkv = nn.Linear(c.hidden_size, c.hidden_size + 2 * self.kv_width, bias=False)
+        self.fused_qkv = nn.Linear(c.hidden_size, c.hidden_size + 2 * self.kv_width, bias=False)
         self.out = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
         self.q_norm = ErgoRMSNorm(self.head_dim, c.rms_norm_eps)
         self.k_norm = ErgoRMSNorm(self.head_dim, c.rms_norm_eps)
@@ -46,7 +46,7 @@ class ErgoAttention(nn.Module):
         self.is_causal = True
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
-        packed = self.qkv(hidden_states.to(projection_dtype(self.qkv)))
+        packed = self.fused_qkv(hidden_states.to(projection_dtype(self.fused_qkv)))
         q, k, v = packed.split([self.config.hidden_size, self.kv_width, self.kv_width], -1)
         shape = (*packed.shape[:-1], -1, self.head_dim)
         q = self.q_norm(q.reshape(shape)).transpose(1, 2).to(packed.dtype)

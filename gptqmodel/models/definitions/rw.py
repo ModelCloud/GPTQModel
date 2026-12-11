@@ -26,7 +26,7 @@ class RwgQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "ln_attn": ("ln_attn:!",),
             "ln_mlp": ("ln_mlp:!",),
-            "self_attention": ("qkv:0:in=x", "out:1"),
+            "self_attention": ("fused_qkv:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             # GELU between the two MLP projections is not positively homogeneous.
             "mlp": ("up:0:in=x:nosrc", "down:1"),
@@ -64,7 +64,7 @@ class RwgQModel(BaseQModel):
         # ALiBi (falcon-rw) bakes the bias into the attention mask, which the
         # packed token-row replay of the q/k/v scale search cannot rebuild.
         # Keep the MLP folds and quantize qkv without a fold.
-        qkv = getattr(attention, "qkv", None)
+        qkv = getattr(attention, "fused_qkv", None)
         return [node for node in nodes if not any(layer is qkv for layer in node.get("layers") or [])]
 
 
@@ -79,7 +79,7 @@ _FALCON_TWO_NORM_TREE = [
     "#",
     {
         "ln_attn": ("ln_attn:!",),
-        "self_attention": ("qkv:0", "out:1"),
+        "self_attention": ("fused_qkv:0", "out:1"),
         "ln_mlp": ("ln_mlp:!",),
         "mlp": ("up:0:nosrc", "down:1"),
     },
@@ -110,7 +110,7 @@ class FalconQModel(RwgQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attention": ("qkv:0:in=x", "out:1"),
+            "self_attention": ("fused_qkv:0:in=x", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": ("up:0:in=x:nosrc", "down:1"),
         },

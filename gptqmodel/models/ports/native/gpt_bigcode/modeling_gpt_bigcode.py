@@ -57,7 +57,7 @@ class GPTBigCodeAttention(nn.Module):
         self.attention_softmax_in_fp32 = config.attention_softmax_in_fp32
         self.scale_attention_softmax_in_fp32 = config.scale_attention_softmax_in_fp32
         self.attn_pdrop = self.attn_dropout = config.attn_pdrop
-        self.qkv = nn.Linear(self.embed_dim, 2 * self.kv_dim + (0 if is_cross_attention else self.embed_dim))
+        self.fused_qkv = nn.Linear(self.embed_dim, 2 * self.kv_dim + (0 if is_cross_attention else self.embed_dim))
         if is_cross_attention:
             self.q = nn.Linear(self.embed_dim, self.embed_dim)
         self.out = nn.Linear(self.embed_dim, self.embed_dim)
@@ -77,12 +77,12 @@ class GPTBigCodeAttention(nn.Module):
             if store is not None and cache.is_updated.get(self.layer_idx, False):
                 key, value = store.layers[self.layer_idx].keys, store.layers[self.layer_idx].values
             else:
-                key, value = map(heads, self.qkv(encoder_hidden_states).chunk(2, dim=-1))
+                key, value = map(heads, self.fused_qkv(encoder_hidden_states).chunk(2, dim=-1))
                 if store is not None:
                     key, value = store.update(key, value, self.layer_idx)
                     cache.is_updated[self.layer_idx] = True
         else:
-            packed = self.qkv(hidden_states)
+            packed = self.fused_qkv(hidden_states)
             if self.multi_query:
                 query, key, value = map(heads, packed.split([self.embed_dim, self.kv_dim, self.kv_dim], dim=-1))
             else:

@@ -22,7 +22,7 @@ class BaiChuanQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("W_pack:0:q:k:v", "out:1", "rotary_emb:!"),
+            "self_attn": ("fused_qkv:0:q:k:v", "out:1", "rotary_emb:!"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": ("gate:0", "up:0", "down:1"),
         }

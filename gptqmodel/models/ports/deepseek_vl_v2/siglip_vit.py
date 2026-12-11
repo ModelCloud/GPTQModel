@@ -138,7 +138,7 @@ class Attention(nn.Module):
         self.fused_attn = True
         self.deterministic = deterministic
 
-        self.qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
+        self.fused_qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
         self.q_norm = norm_layer(self.head_dim) if qk_norm else nn.Identity()
         self.k_norm = norm_layer(self.head_dim) if qk_norm else nn.Identity()
         self.attn_drop = nn.Dropout(attn_drop)
@@ -147,7 +147,7 @@ class Attention(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, N, C = x.shape
-        qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, self.head_dim)
+        qkv = self.fused_qkv(x).reshape(B, N, 3, self.num_heads, self.head_dim)
 
         q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
         q, k = self.q_norm(q), self.k_norm(k)

@@ -71,7 +71,7 @@ class MimoV2QModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("qkv:0", "q:0", "k:0", "v:0", "out:1", "attention_sink_bias:!"),
+            "self_attn": ("fused_qkv:0", "q:0", "k:0", "v:0", "out:1", "attention_sink_bias:!"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {
                 "": ("gate:0", "up:0", "down:1"),

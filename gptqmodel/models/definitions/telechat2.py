@@ -33,7 +33,7 @@ class TeleChat2QModel(BaseQModel):
             # claimed every spec matched. `key_value` interleaves K and V per
             # KV head, so its output rows are not `dense`'s input channels even
             # when the widths match: never an AWQ source (`nosrc`).
-            "self_attention": ("q:0", "kv:0:nosrc", "out:1"),
+            "self_attention": ("q:0", "fused_kv:0:nosrc", "out:1"),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp": ("gate:0", "up:0", "down:1"),
         }

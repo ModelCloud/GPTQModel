@@ -36,7 +36,7 @@ class _VisionAttention(nn.Module):
         self.repeats = heads // kv_heads
         self.sections = (heads * self.head_dim, kv_heads * self.head_dim, kv_heads * self.head_dim)
         self.window = window
-        self.qkv = nn.Linear(width, sum(self.sections))
+        self.fused_qkv = nn.Linear(width, sum(self.sections))
         self.proj = nn.Linear(self.sections[0], width)
         self.sinks = nn.Parameter(torch.zeros(heads)) if window is not None and config.get("use_sink") else None
 
@@ -62,7 +62,7 @@ class _VisionAttention(nn.Module):
         return tiles[0] if len(tiles) == 1 else torch.cat(tiles, dim=-2)
 
     def forward(self, hidden, rotary, lengths):
-        q, k, v = (split_heads(part, self.head_dim) for part in self.qkv(hidden).split(self.sections, dim=-1))
+        q, k, v = (split_heads(part, self.head_dim) for part in self.fused_qkv(hidden).split(self.sections, dim=-1))
         q, k = (apply_rotary(tensor.float(), *rotary).to(tensor.dtype) for tensor in (q, k))
         partitions = (tensor.transpose(0, 1).unsqueeze(0).split(lengths, dim=-2) for tensor in (q, k, v))
         context = torch.cat([self._attend_frame(*frame) for frame in zip(*partitions, strict=True)], dim=-2)
