@@ -123,7 +123,7 @@ def _vision_oracle(model, pixels, grids):
         y = torch.einsum("hij,jhd->ihd", probs, v).reshape_as(x)
         x = x + linear(y, p + "self_attn.out_proj")
         y = norm(x, p + "layer_norm2")
-        x = x + linear(F.gelu(linear(y, p + "mlp.fc1"), approximate="tanh"), p + "mlp.fc2")
+        x = x + linear(F.gelu(linear(y, p + "mlp.up"), approximate="tanh"), p + "mlp.down")
     # Source consumes the last intermediate encoder state, BEFORE post_layernorm.
     x = x.reshape(-1, c.hidden_size * c.hidden_stride ** 2)
     logits = F.linear(x, weights["head.0.weight"])

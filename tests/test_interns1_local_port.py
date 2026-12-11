@@ -78,7 +78,7 @@ def test_partially_missing_modules_keep_loaded_tensors_and_attention_is_settable
 
     original = InternS1ForConditionalGeneration(tiny_config()).eval()
     original.save_pretrained(tmp_path, safe_serialization=True)
-    missing = ["model.multi_modal_projector.linear_1.bias", "model.vision_tower.encoder.layer.0.mlp.fc1.bias"]
+    missing = ["model.multi_modal_projector.linear_1.bias", "model.vision_tower.encoder.layer.0.mlp.up.bias"]
     state = load_file(tmp_path / "model.safetensors")
     save_file({k: v for k, v in state.items() if k not in missing}, tmp_path / "model.safetensors", {"format": "pt"})
     loaded, info = InternS1QModel.loader.from_pretrained(tmp_path, output_loading_info=True)
@@ -216,7 +216,7 @@ def vision_reference(vision, pixels):
         attended = (scores.softmax(-1) @ v).transpose(1, 2).reshape_as(source)
         hidden = hidden + weights[path + ".lambda_1"] * linear(attended, path + ".self_attn.projection_layer")
         source = norm(hidden, path + ".layernorm_after")
-        source = linear(F.gelu(linear(source, path + ".mlp.fc1")), path + ".mlp.fc2")
+        source = linear(F.gelu(linear(source, path + ".mlp.up")), path + ".mlp.down")
         hidden = hidden + weights[path + ".lambda_2"] * source
     return hidden
 

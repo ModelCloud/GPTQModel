@@ -154,8 +154,8 @@ class InternS2PreviewTimeSeriesEncoderLayer(GradientCheckpointingLayer):
         self.dropout = config.dropout
         self.activation_fn = ACT2FN[config.activation_function]
         self.activation_dropout = config.activation_dropout
-        self.fc1 = nn.Linear(self.embed_dim, config.encoder_ffn_dim)
-        self.fc2 = nn.Linear(config.encoder_ffn_dim, self.embed_dim)
+        self.up = nn.Linear(self.embed_dim, config.encoder_ffn_dim)
+        self.down = nn.Linear(config.encoder_ffn_dim, self.embed_dim)
         self.final_layernorm = nn.LayerNorm(self.embed_dim)
 
     def forward(
@@ -172,9 +172,9 @@ class InternS2PreviewTimeSeriesEncoderLayer(GradientCheckpointingLayer):
 
         residual = hidden_states
         hidden_states = self.final_layernorm(hidden_states)
-        hidden_states = self.activation_fn(self.fc1(hidden_states))
+        hidden_states = self.activation_fn(self.up(hidden_states))
         hidden_states = nn.functional.dropout(hidden_states, p=self.activation_dropout, training=self.training)
-        hidden_states = self.fc2(hidden_states)
+        hidden_states = self.down(hidden_states)
         hidden_states = nn.functional.dropout(hidden_states, p=self.dropout, training=self.training)
         hidden_states = residual + hidden_states
 
