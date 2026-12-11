@@ -28,7 +28,7 @@ FIXTURES = Path(__file__).parent / "fixtures/ports/internvl_chat"
 TOKENIZER_ASSETS = json.loads((FIXTURES / "tokenizer_assets.json").read_text())
 SOURCE_FAST_REFERENCE = json.loads((FIXTURES / "tokenizer_source_reference.json").read_text())
 # sha256 of sorted "<key> <dim>x<dim>..." lines of the pinned 1B (Qwen3-0.6B decoder) checkpoint index, 657 tensors.
-CHECKPOINT_INVENTORY_SHA256 = "e167115f15f19d5e5569d222ce1847cbac627bdf6b44cf9f7e09627343817394"
+CHECKPOINT_INVENTORY_SHA256 = "e0ae05438acbd31a6c06a7917515d89445be650d7251199d77f32589a3ed87e7"
 
 
 @lru_cache(maxsize=None)
@@ -575,6 +575,8 @@ def test_pinned_1b_checkpoint_parameter_names_and_shapes_on_meta():
                 .replace(".attn.o_proj.", ".attn.proj.")
                 .replace(".input_layernorm.", ".norm1.")
                 .replace(".post_attention_layernorm.", ".norm2.")
+                .replace(".mlp.up.", ".mlp.fc1.")
+                .replace(".mlp.down.", ".mlp.fc2.")
             )
         return key
 
@@ -627,8 +629,8 @@ def _vision_oracle(model, pixels):
         score = ((q * (c // cfg.num_attention_heads) ** -0.5) @ k.transpose(-1, -2)).softmax(-1)
         y = (score @ v).transpose(1, 2).reshape(b, n, c)
         x = x + linear(y, p + ".self_attn.proj") * state[p + ".ls1"]
-        y = F.gelu(linear(norm(x, p + ".post_attention_layernorm"), p + ".mlp.fc1"))
-        x = x + linear(y, p + ".mlp.fc2") * state[p + ".ls2"]
+        y = F.gelu(linear(norm(x, p + ".post_attention_layernorm"), p + ".mlp.up"))
+        x = x + linear(y, p + ".mlp.down") * state[p + ".ls2"]
         states.append(x)
     return states
 

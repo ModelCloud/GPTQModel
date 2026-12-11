@@ -99,14 +99,14 @@ class VisionMLP(nn.Module):
             self.up = nn.Linear(width, config.intermediate_size)
             self.down = nn.Linear(config.intermediate_size, width)
         else:
-            self.fc1 = nn.Linear(width, int(config.mlp_ratio * width))
-            self.fc2 = nn.Linear(self.fc1.out_features, width)
+            self.up = nn.Linear(width, int(config.mlp_ratio * width))
+            self.down = nn.Linear(self.up.out_features, width)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x):
         if self.gated:
             return self.down(self.act_fn(self.gate(x)) * self.up(x))
-        return self.fc2(self.act_fn(self.fc1(x)))
+        return self.down(self.act_fn(self.up(x)))
 
 
 class VisionBlock(GradientCheckpointingLayer):

@@ -204,12 +204,12 @@ class _VisionMLP(nn.Module):
             self.up = nn.Linear(width, inner, bias=bias)
             self.down = nn.Linear(inner, width, bias=bias)
         else:
-            self.fc1 = nn.Linear(width, inner, bias=bias)
-            self.fc2 = nn.Linear(inner, width, bias=bias)
+            self.up = nn.Linear(width, inner, bias=bias)
+            self.down = nn.Linear(inner, width, bias=bias)
 
     def forward(self, x):
         if not self.gated:
-            return self.fc2(self.act(self.fc1(x)))
+            return self.down(self.act(self.up(x)))
         gate, up = self.act(self.gate(x)), self.up(x)
         return self.down(gate_up_product(gate, up, post_activation_limit=self.limit))
 

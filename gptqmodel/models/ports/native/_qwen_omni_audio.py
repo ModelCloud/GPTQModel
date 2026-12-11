@@ -79,13 +79,13 @@ class OmniAudioLayer(GradientCheckpointingLayer):
         self.self_attn = OmniAudioAttention(config)
         self.self_attn_layer_norm = nn.LayerNorm(config.d_model)
         self.activation_fn = ACT2FN[config.activation_function]
-        self.fc1 = nn.Linear(config.d_model, config.encoder_ffn_dim)
-        self.fc2 = nn.Linear(config.encoder_ffn_dim, config.d_model)
+        self.up = nn.Linear(config.d_model, config.encoder_ffn_dim)
+        self.down = nn.Linear(config.encoder_ffn_dim, config.d_model)
         self.final_layernorm = nn.LayerNorm(config.d_model)
 
     def forward(self, hidden_states, cu_seqlens, **kwargs):
         x = hidden_states + self.self_attn(self.self_attn_layer_norm(hidden_states), cu_seqlens, **kwargs)
-        return (x + self.fc2(self.activation_fn(self.fc1(self.final_layernorm(x)))),)
+        return (x + self.down(self.activation_fn(self.up(self.final_layernorm(x)))),)
 
 
 class OmniAudioEncoder(Qwen2PreTrainedModel):
