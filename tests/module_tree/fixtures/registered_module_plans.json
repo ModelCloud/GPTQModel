@@ -3937,6 +3937,7 @@
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.router:!"],
+        ["mlp.gate"],
         ["mlp.up"],
         ["mlp.down"],
         ["mlp.shared_experts.gate"],
