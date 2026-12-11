@@ -17,13 +17,14 @@ _NEW_TOKENS = 5
 _CALIBRATION_IDS = [[1, 7, 4, 6], [1, 9, 6, 3, 7, 5], [2, 5, 9, 8, 7]]
 
 
-def released_state_dict(target, weights):
-    """Map canonical runtime weights onto a released target model's state dict.
+def released_key_map(target, weights):
+    """Map each released target key onto the canonical runtime name it resolves to.
 
     ``weights`` is keyed by canonical runtime names (``self_attn.q``,
     ``mlp.gate``, ``mlp.router``, ...). Each key of ``target.state_dict()`` is
     canonicalized in the same order the loader applies its aliases, and the
-    first candidate present in ``weights`` wins.
+    first candidate present in ``weights`` wins. Keys with no runtime
+    counterpart are omitted.
     """
     from gptqmodel_torch.attention_keys import canonicalize_attention_key
     from gptqmodel_torch.checkpoint_keys import (
@@ -44,10 +45,15 @@ def released_state_dict(target, weights):
         return None
 
     return {
-        name: weights[canonical(name)]
+        name: canonical(name)
         for name in target.state_dict()
         if canonical(name) is not None
     }
+
+
+def released_state_dict(target, weights):
+    """Map canonical runtime weights onto a released target model's state dict."""
+    return {name: weights[key] for name, key in released_key_map(target, weights).items()}
 
 
 def _worker(mode, checkpoint, device, destination):

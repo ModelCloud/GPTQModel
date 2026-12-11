@@ -82,7 +82,7 @@ class _Dots3VisionAttention(_VisionAttention):
 class _Dots3VisionMoE(nn.Module):
     def __init__(self, config, count):
         super().__init__()
-        self.gate = nn.Linear(config["hidden_size"], count, bias=False)
+        self.router = nn.Linear(config["hidden_size"], count, bias=False)
         self.register_buffer("e_score_correction_bias", torch.zeros(count))
         self.top_k = min(config["topk"], count)
         self.scale = config["router_scale"]
@@ -90,7 +90,7 @@ class _Dots3VisionMoE(nn.Module):
         self.experts = nn.ModuleList(_MLP(expert, None) for _ in range(count))
 
     def forward(self, x):
-        logits = F.linear(x.float(), self.gate.weight.float())
+        logits = F.linear(x.float(), self.router.weight.float())
         weights, selected = deepseek_v3_topk(
             logits, self.e_score_correction_bias, 1, 1, self.top_k, True, self.scale, stable=True,
         )
