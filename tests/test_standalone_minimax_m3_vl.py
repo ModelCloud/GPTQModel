@@ -7,7 +7,6 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -135,7 +134,7 @@ def test_minimax_m3_vl_quantization_entry_point(source, packed, tmp_path, device
         from gptqmodel_torch.checkpoint import checkpoint_tensors
 
         raw = dict(checkpoint_tensors(packed))
-        key = "model.language_model.layers.1.self_attn.indexer.q_proj.g_idx"
+        key = "model.language_model.layers.1.self_attn.indexer.q.g_idx"
         assert not torch.equal(raw[key], torch.arange(64, dtype=torch.int32) // 32)
     model = _reference_weights(root, packed, config, device)
     ids, values = _inputs()
@@ -232,7 +231,6 @@ def test_minimax_m3_vl_media_validation(source, packed):
 
 
 def test_minimax_m3_vl_released_vision_manifest(source):
-    from gptqmodel_torch.checkpoint import CheckpointIndexView
     from gptqmodel_torch.minimax_m3_vl import StandaloneMiniMaxM3VL
 
     _, tiny = source
@@ -248,9 +246,11 @@ def test_minimax_m3_vl_released_vision_manifest(source):
                 if k.startswith(("model.vision_tower.", "model.multi_modal_projector."))}
     encoded = json.dumps(released, sort_keys=True, separators=(",", ":")).encode()
     assert len(released) == 523
-    assert hashlib.sha256(encoded).hexdigest() == "7021e5df6ae815c92b0c114530462e8c9e49d47e2d4c057578ebc881a2d022a6"
-    refs = CheckpointIndexView({k: SimpleNamespace(shape=v) for k, v in released.items()})
-    shapes = {k: v.shape for k, v in standalone.normalize_checkpoint_index(refs).refs.items()}
+    assert hashlib.sha256(encoded).hexdigest() == "934d1506c2f95c6c291159ccc53bdb351b2bf6f5509669ba4b72ba81e37bb9ec"
+    from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
+
+    key_map = runtime_checkpoint_key_map(standalone, released)
+    shapes = {key_map[key]: tuple(value) for key, value in released.items()}
     assert shapes == {k: tuple(v.shape) for k, v in standalone.state_dict().items()
                       if k.startswith(("model.vision_tower.", "model.multi_modal_projector.", "model.patch_merge_mlp."))}
 
