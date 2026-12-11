@@ -148,28 +148,40 @@ def _cache_directory() -> Path:
 def _build(name: str, openmp: bool, directory: Path):
     from torch.utils.cpp_extension import load as _load
 
-    # PyTorch runs ``ninja`` from PATH. Make a Ninja installed in this Python's
-    # environment discoverable for the cold build (#7826).
-    ninja = _find_ninja()
-    if ninja is not None and shutil.which("ninja") is None:
-        os.environ["PATH"] = str(Path(ninja).parent) + os.pathsep + os.environ.get("PATH", "")
-
     root = source_root()
     cflags = ["-O3"]
     ldflags: list[str] = []
     if openmp:
         cflags.append("-fopenmp")
         ldflags.append("-fopenmp")
-    directory.mkdir(parents=True, exist_ok=True)
-    return _load(
-        name=name,
-        build_directory=str(directory),
-        sources=[str(root / "nfx_cpu.cpp")],
-        extra_include_paths=[str(root)],
-        extra_cflags=cflags,
-        extra_ldflags=ldflags,
-        verbose=False,
-    )
+
+    # PyTorch runs ``ninja`` from PATH. Make a Ninja installed in this Python's
+    # environment discoverable for the cold build (#7826), but restore PATH
+    # afterwards: a process-wide change also redirects unrelated ``python``
+    # subprocesses launched by the host application later (#7896).
+    ninja = _find_ninja()
+    original_path = os.environ.get("PATH")
+    prepend = None
+    if ninja is not None and shutil.which("ninja") is None:
+        prepend = str(Path(ninja).parent)
+        os.environ["PATH"] = prepend + os.pathsep + (original_path or "")
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        return _load(
+            name=name,
+            build_directory=str(directory),
+            sources=[str(root / "nfx_cpu.cpp")],
+            extra_include_paths=[str(root)],
+            extra_cflags=cflags,
+            extra_ldflags=ldflags,
+            verbose=False,
+        )
+    finally:
+        if prepend is not None:
+            if original_path is None:
+                os.environ.pop("PATH", None)
+            else:
+                os.environ["PATH"] = original_path
 
 
 def _build_module():

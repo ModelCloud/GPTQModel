@@ -101,6 +101,47 @@ def test_find_ninja_resolves_environment_executable(tmp_path, monkeypatch):
     assert cpu._find_ninja() == str(executable)
 
 
+@pytest.mark.parametrize("build_fails", [False, True])
+def test_build_restores_path_after_ninja_discovery(tmp_path, monkeypatch, build_fails):
+    """The Ninja fallback must not leak its PATH override to the host (#7896)."""
+
+    import torch.utils.cpp_extension
+
+    scripts = tmp_path / "bin"
+    scripts.mkdir()
+    executable = scripts / ("ninja.exe" if os.name == "nt" else "ninja")
+    executable.write_text("")
+    original_path = os.environ.get("PATH")
+    monkeypatch.setattr(cpu, "_find_ninja", lambda: str(executable))
+    monkeypatch.setattr(cpu.shutil, "which", lambda name: None)
+
+    seen = {}
+
+    def fake_load(**kwargs):
+        seen["path"] = os.environ.get("PATH")
+        if build_fails:
+            raise RuntimeError("build failed")
+        return object()
+
+    monkeypatch.setattr(torch.utils.cpp_extension, "load", fake_load)
+
+    if build_fails:
+        with pytest.raises(RuntimeError, match="build failed"):
+            cpu._build("gptqmodel_nfx_cpu", True, tmp_path / "build")
+    else:
+        assert cpu._build("gptqmodel_nfx_cpu", True, tmp_path / "build") is not None
+
+    assert seen["path"] == str(scripts) + os.pathsep + (original_path or "")
+    assert os.environ.get("PATH") == original_path
+    # Launch the child with an explicit interpreter instead of resolving
+    # ``python`` through the inherited PATH the build just touched.
+    child = subprocess.run(
+        [sys.executable, "-c", "import os; print(os.environ.get('PATH', ''))"],
+        capture_output=True, text=True, check=True,
+    )
+    assert child.stdout.strip() == (original_path or "")
+
+
 def test_nf28_decode_random_is_bit_exact():
     torch.manual_seed(0)
     weight = torch.randn(16, 64, dtype=torch.float32)
