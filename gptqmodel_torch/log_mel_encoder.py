@@ -122,11 +122,17 @@ class LogMelEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config["d_model"]
-        self.conv1, self.conv2 = log_mel_convolutions(config["mel_bins"], width)
+        mel_bins = config.get("mel_bins", config.get("num_mel_bins"))
+        if mel_bins is None:
+            raise KeyError("Audio config must define mel_bins or num_mel_bins")
+        layers = config.get("layers_hidden", config.get("encoder_layers"))
+        if layers is None:
+            raise KeyError("Audio config must define layers_hidden or encoder_layers")
+        self.conv1, self.conv2 = log_mel_convolutions(mel_bins, width)
         self.embed_positions = nn.Embedding(config["max_source_positions"], width)
         self.layers = nn.ModuleList(
             _AudioLayer(config, self.activation_factory(config["activation_function"]))
-            for _ in range(config["layers_hidden"])
+            for _ in range(layers)
         )
         self.layer_norm = nn.LayerNorm(width)
 

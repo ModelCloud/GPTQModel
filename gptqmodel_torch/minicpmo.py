@@ -77,7 +77,15 @@ class StandaloneMiniCPMO(StandaloneMiniCPMV):
     def __init__(self, config):
         super().__init__(config)
         if config.get("init_audio", True):
-            audio = _AUDIO_DEFAULTS | (config.get("audio_config") or {})
+            released_audio = config.get("audio_config") or {}
+            audio = _AUDIO_DEFAULTS | released_audio
+            # Whisper-style configs publish ``num_mel_bins``/``encoder_layers``.
+            audio["mel_bins"] = released_audio.get(
+                "mel_bins", released_audio.get("num_mel_bins", _AUDIO_DEFAULTS["mel_bins"])
+            )
+            audio["layers_hidden"] = released_audio.get(
+                "layers_hidden", released_audio.get("encoder_layers", _AUDIO_DEFAULTS["layers_hidden"])
+            )
             if audio.get("model_type", "whisper") != "whisper":
                 raise ValueError("MiniCPM-o requires a Whisper acoustic encoder")
             for name in ("d_model", "encoder_ffn_dim", "encoder_attention_heads", "layers_hidden",
