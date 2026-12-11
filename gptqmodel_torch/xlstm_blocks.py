@@ -115,9 +115,9 @@ class xLSTMBlock(nn.Module):
         self.norm_mlstm = Norm(config.embedding_dim, config)
         self.mlstm_layer = MatrixMemory(config, linear)
         self.norm_ffn = Norm(config.embedding_dim, config)
-        self.ffn = FeedForward(config, linear)
+        self.mlp = FeedForward(config, linear)
 
     def forward(self, x, state=None, **kwargs):
         y, state = self.mlstm_layer(self.norm_mlstm(x), state)
         x = x + y
-        return x + self.ffn(self.norm_ffn(x)), state
+        return x + self.mlp(self.norm_ffn(x)), state

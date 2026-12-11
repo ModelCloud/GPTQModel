@@ -18,7 +18,12 @@ def test_content_and_future_streams(cross, ngram):
     torch.manual_seed(401)
     ref = Oracle(OracleConfig(**spec)).eval()
     model = ProphetNetForCausalLM(ProphetNetConfig(**spec)).eval()
-    model.load_state_dict(ref.state_dict(), strict=True)
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    model.load_state_dict(
+        {canonicalize_checkpoint_key(key): value for key, value in ref.state_dict().items()},
+        strict=True,
+    )
     ids = torch.tensor([[3, 4, 7, 0], [9, 3, 8, 1]])
     extra = {"encoder_hidden_states": torch.randn(2, 3, 32),
              "encoder_attention_mask": torch.tensor([[1, 0, 0], [1, 1, 0]])} if cross else {}

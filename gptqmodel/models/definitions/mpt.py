@@ -12,6 +12,13 @@ from ..local import LocalModelLoader
 
 
 class MptQModel(BaseQModel):
+    lazy_checkpoint_aliases = (
+        (r"\.self_attn\.fused_qkv\.", ".attn.Wqkv."),
+        (r"\.self_attn\.out\.", ".attn.out_proj."),
+        (r"\.mlp\.up\.", ".ffn.up_proj."),
+        (r"\.mlp\.down\.", ".ffn.down_proj."),
+    )
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
@@ -30,7 +37,7 @@ class MptQModel(BaseQModel):
             "norm_1": ("norm_1:!",),
             "self_attn": ("fused_qkv:0", "out:1"),
             "norm_2": ("norm_2:!",),
-            "ffn": ("up:0:nosrc", "down:1"),
+            "mlp": ("up:0:nosrc", "down:1"),
         }
     ]
 

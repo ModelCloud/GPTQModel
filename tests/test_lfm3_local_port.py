@@ -257,7 +257,7 @@ def test_public_awq_quantizes_every_linear_and_roundtrips(tmp_path, kv_heads, bi
     expected = {f"model.layers.{i}.{name}" for i in range(3) for name in (
         ["conv.in_proj", "conv.out_proj"] if i == 0 else
         ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj"])}
-    expected |= {f"model.layers.{i}.feed_forward.w{j}" for i in range(3) for j in (1, 2, 3)}
+    expected |= {f"model.layers.{i}.mlp.w{j}" for i in range(3) for j in (1, 2, 3)}
     assert quantized == expected
     scaled_norms = {f"model.layers.{index}.ffn_norm.weight" for index in range(3)}
     scaled_norms.add("model.layers.0.operator_norm.weight")

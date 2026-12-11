@@ -24,6 +24,6 @@ class InternLM2QModel(BaseQModel):
             "attention_norm": ("attention_norm:!",),
             "self_attn": ("fused_qkv:0", "out:1"),
             "ffn_norm": ("ffn_norm:!",),
-            "feed_forward": ("gate:0", "up:0", "down:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]

@@ -68,7 +68,7 @@ class MptBlock(nn.Module):
         self.norm_1 = nn.LayerNorm(config.d_model, bias=False, eps=config.layer_norm_epsilon)
         self.self_attn = MptAttention(config, layer_idx, linear=linear)
         self.norm_2 = nn.LayerNorm(config.d_model, bias=False, eps=config.layer_norm_epsilon)
-        self.ffn = MptMLP(config, linear=linear)
+        self.mlp = MptMLP(config, linear=linear)
         self.resid_attn_dropout = nn.Dropout(config.attn_config.attn_pdrop)
 
     def forward(self, hidden_states, position_bias, attention_mask, layer_past=None, **kwargs):
@@ -76,4 +76,4 @@ class MptBlock(nn.Module):
             self.norm_1(hidden_states), position_bias, cache=layer_past, attention_mask=attention_mask
         )
         residual = hidden_states + self.resid_attn_dropout(attended)
-        return self.ffn(self.norm_2(residual), residual)
+        return self.mlp(self.norm_2(residual), residual)

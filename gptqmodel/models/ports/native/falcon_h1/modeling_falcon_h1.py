@@ -5,7 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import (
@@ -22,6 +21,8 @@ from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import NativePreTrainedModel
 from ..falcon_mamba.modeling_falcon_mamba import causal_conv1d_forward
@@ -224,7 +225,7 @@ class FalconH1DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
         self.config = config
-        self.feed_forward = FalconH1MLP(config)
+        self.mlp = FalconH1MLP(config)
         self.mamba = FalconH1Mixer(config, index)
         self.self_attn = FalconH1Attention(config, index)
         self.input_layernorm = FalconH1RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -247,7 +248,7 @@ class FalconH1DecoderLayer(GradientCheckpointingLayer):
             x * self.config.attention_in_multiplier, position_embeddings, attention_mask, cache, **kwargs
         )
         residual = hidden_states + (ssm * self.config.ssm_out_multiplier + attn * self.config.attention_out_multiplier)
-        return residual + self.feed_forward(self.pre_ff_layernorm(residual))
+        return residual + self.mlp(self.pre_ff_layernorm(residual))
 
 
 class FalconH1PreTrainedModel(NativePreTrainedModel):

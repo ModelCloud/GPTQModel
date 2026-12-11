@@ -45,6 +45,7 @@ NORM_PROJECTION_ALIASES = {
     "final_layer_norm": "final_layernorm",
     "word_embeddings_layernorm": "token_embedding_layernorm",
     "dense_bias": "out_bias",
+    "feed_forward_layer_norm": "mlp_layer_norm",
 }
 
 DEFAULT_CHECKPOINT_LEAVES = {
@@ -139,10 +140,14 @@ _MOE_ROUTER_PARENTS = frozenset({
 ATTENTION_CONTAINER_ALIASES = {
     "attention": "self_attn",
     "attn": "self_attn",
+    "self_att": "self_attn",
     "self_attention": "self_attn",
 }
-# FFN container normalization is enabled with the `mlp` runtime migration.
-FFN_CONTAINER_ALIASES = {}
+FFN_CONTAINER_ALIASES = {
+    "ffn": "mlp",
+    "feed_forward": "mlp",
+    "feedforward": "mlp",
+}
 
 
 def canonicalize_container_key(name, exists=None):

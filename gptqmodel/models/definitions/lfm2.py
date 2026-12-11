@@ -39,6 +39,6 @@ class LFM2QModel(BaseQModel):
                 "out:1",
             ),
             "ffn_norm": ("ffn_norm:!",),
-            "feed_forward": ("w1:0:in=x", "w3:0:in=x", "w2:1"),
+            "mlp": ("w1:0:in=x", "w3:0:in=x", "w2:1"),
         },
     ]

@@ -56,9 +56,9 @@ def test_lfm2_vl_module_tree_covers_conv_attention_and_mlp_paths():
     assert "self_attn.k" in flat_modules
     assert "self_attn.v" in flat_modules
     assert "self_attn.out" in flat_modules
-    assert "feed_forward.w1" in flat_modules
-    assert "feed_forward.w3" in flat_modules
-    assert "feed_forward.w2" in flat_modules
+    assert "mlp.w1" in flat_modules
+    assert "mlp.w3" in flat_modules
+    assert "mlp.w2" in flat_modules
 
 
 def test_lfm2_vl_base_modules_include_non_language_children():

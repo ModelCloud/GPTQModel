@@ -180,7 +180,7 @@ class JambaAttentionDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.self_attn = JambaAttention(config, layer_idx)
-        self.feed_forward = (
+        self.mlp = (
             JambaMLP(config) if config.layers_num_experts[layer_idx] == 1 else JambaSparseMoeBlock(config)
         )
         self.input_layernorm = JambaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -191,14 +191,14 @@ class JambaAttentionDecoderLayer(GradientCheckpointingLayer):
             self.input_layernorm(hidden_states), attention_mask=attention_mask, cache=cache, **kwargs
         )
         x = hidden_states + y
-        return x + self.feed_forward(self.pre_ff_layernorm(x))
+        return x + self.mlp(self.pre_ff_layernorm(x))
 
 
 class JambaMambaDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.mamba = JambaMambaMixer(config, layer_idx)
-        self.feed_forward = (
+        self.mlp = (
             JambaMLP(config) if config.layers_num_experts[layer_idx] == 1 else JambaSparseMoeBlock(config)
         )
         self.input_layernorm = JambaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -206,7 +206,7 @@ class JambaMambaDecoderLayer(GradientCheckpointingLayer):
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
         x = hidden_states + self.mamba(self.input_layernorm(hidden_states), attention_mask=attention_mask, cache=cache)
-        return x + self.feed_forward(self.pre_ff_layernorm(x))
+        return x + self.mlp(self.pre_ff_layernorm(x))
 
 
 class JambaPreTrainedModel(mistral.MistralPreTrainedModel):

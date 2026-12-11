@@ -14,7 +14,7 @@ class _BambaLayer(SequentialHybridLayer):
         super().__init__()
         self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.pre_ff_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
-        self.feed_forward = _MLP(config, group)
+        self.mlp = _MLP(config, group)
         if index in config["attn_layer_indices"]:
             self.self_attn = _PartialRotaryAttention(config, index, heads, kv_heads, head_dim, group)
         else:

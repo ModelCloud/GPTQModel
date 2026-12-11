@@ -58,7 +58,7 @@ class _Lfm2Block(nn.Module):
             self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
         self.operator_norm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)
-        self.feed_forward = self.make_feed_forward(config, index, group)
+        self.mlp = self.make_feed_forward(config, index, group)
         self.sandwich_norm = config["use_sandwich_norm"]
         if self.sandwich_norm:
             self.post_operator_norm = _RMSNorm(width, eps)
@@ -77,7 +77,7 @@ class _Lfm2Block(nn.Module):
         if self.sandwich_norm:
             residual = self.post_operator_norm(residual)
         hidden = hidden + residual
-        output = self.feed_forward(self.ffn_norm(hidden))
+        output = self.mlp(self.ffn_norm(hidden))
         if self.sandwich_norm:
             output = self.post_ffn_norm(output)
         return hidden + output

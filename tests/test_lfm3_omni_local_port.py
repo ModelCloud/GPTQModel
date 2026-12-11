@@ -230,8 +230,8 @@ def reference_text_forward(model, ids, positions, keep):
             operated = norm(operated, prefix + "post_operator_norm")
         hidden = hidden + operated
         normalized = norm(hidden, prefix + "ffn_norm")
-        ffn = linear(F.silu(linear(normalized, prefix + "feed_forward.w1"))
-                     * linear(normalized, prefix + "feed_forward.w3"), prefix + "feed_forward.w2")
+        ffn = linear(F.silu(linear(normalized, prefix + "mlp.w1"))
+                     * linear(normalized, prefix + "mlp.w3"), prefix + "mlp.w2")
         if config.use_sandwich_norm:
             ffn = norm(ffn, prefix + "post_ffn_norm")
         hidden = hidden + ffn

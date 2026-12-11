@@ -95,4 +95,4 @@ def test_lfm25_released_dense_schema():
     del shapes["lm_head.weight"]  # The release stores the tied embedding once.
     assert len(shapes) == 148
     inventory = json.dumps(sorted(shapes.items()), separators=(",", ":")).encode()
-    assert hashlib.sha256(inventory).hexdigest() == "51f6450e13982b69139162ee0848ed6b509975d86898415ea04b8ad5ca32c168"
+    assert hashlib.sha256(inventory).hexdigest() == "a7ec562f4a289e496e265fa832b78c6df3d0a5c91897ecf2586a08f552c13af1"

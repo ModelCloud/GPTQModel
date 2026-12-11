@@ -400,7 +400,7 @@ class Lfm3DecoderLayer(GradientCheckpointingLayer):
             self.self_attn = Lfm3Attention(config, layer_idx)
         else:
             self.conv = Lfm3ShortConv(config, layer_idx)
-        self.feed_forward = Lfm3MLP(config)
+        self.mlp = Lfm3MLP(config)
         self.operator_norm = Lfm3RMSNorm(config.hidden_size, eps=config.norm_eps)
         self.ffn_norm = Lfm3RMSNorm(config.hidden_size, eps=config.norm_eps)
         if self.use_sandwich_norm:
@@ -438,7 +438,7 @@ class Lfm3DecoderLayer(GradientCheckpointingLayer):
             hidden_states = self.post_operator_norm(hidden_states)
         hidden_states = hidden_states + residual
 
-        ffn_out = self.feed_forward(self.ffn_norm(hidden_states))
+        ffn_out = self.mlp(self.ffn_norm(hidden_states))
         if self.use_sandwich_norm:
             ffn_out = self.post_ffn_norm(ffn_out)
         hidden_states = hidden_states + ffn_out

@@ -49,7 +49,7 @@ class _HybridLayer(nn.Module):
         self.self_attn = _FalconAttention(config, index, heads, kv_heads, head_dim, group)
         self.self_attn.key_multiplier = config["key_multiplier"]
         self.mamba = _FalconMixer(config, index, group)
-        self.feed_forward = _MLP(config, group)
+        self.mlp = _MLP(config, group)
         self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.pre_ff_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.attn_in = config["attention_in_multiplier"]
@@ -63,7 +63,7 @@ class _HybridLayer(nn.Module):
         attn = self.self_attn(h * self.attn_in, rotations, mask, cache)
         x = x + (ssm * self.ssm_out + attn * self.attn_out)
         h = self.pre_ff_layernorm(x)
-        mlp = self.feed_forward
+        mlp = self.mlp
         return x + mlp.down(F.silu(mlp.gate(h) * self.mlp_gate) * mlp.up(h)) * self.mlp_out
 
 

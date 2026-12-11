@@ -162,7 +162,7 @@ class Lfm2DecoderLayer(GradientCheckpointingLayer):
             self.conv = Lfm2ShortConv(c, index)
         else:
             self.self_attn = Lfm2Attention(c, index)
-        self.feed_forward = self.make_ffn(c, index)
+        self.mlp = self.make_ffn(c, index)
         self.operator_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
         self.ffn_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
         self.use_sandwich_norm = c.use_sandwich_norm
@@ -180,7 +180,7 @@ class Lfm2DecoderLayer(GradientCheckpointingLayer):
         else:
             y = self.self_attn(y, position_embeddings, attention_mask, cache=cache, **kwargs)[0]
         x = x + (self.post_operator_norm(y) if self.use_sandwich_norm else y)
-        y = self.feed_forward(self.ffn_norm(x))
+        y = self.mlp(self.ffn_norm(x))
         return x + (self.post_ffn_norm(y) if self.use_sandwich_norm else y)
 
 

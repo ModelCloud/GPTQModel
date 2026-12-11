@@ -240,18 +240,18 @@ class _CTRLBlock(nn.Module):
         super().__init__()
         width, inner = config["hidden_size"], config["dff"]
         eps = config["layer_norm_epsilon"]
-        self.multi_head_attention = _CTRLAttention(config, index, group)
+        self.self_attn = _CTRLAttention(config, index, group)
         self.layernorm1 = nn.LayerNorm(width, eps)
         self.layernorm2 = nn.LayerNorm(width, eps)
-        self.ffn = nn.Sequential(
+        self.mlp = nn.Sequential(
             packed_linear(config, width, inner, group, True),
             nn.ReLU(),
             packed_linear(config, inner, width, group, True),
         )
 
     def forward(self, hidden, rotations, mask, cache):
-        hidden = hidden + self.multi_head_attention(self.layernorm1(hidden), mask, cache)
-        return hidden + self.ffn(self.layernorm2(hidden))
+        hidden = hidden + self.self_attn(self.layernorm1(hidden), mask, cache)
+        return hidden + self.mlp(self.layernorm2(hidden))
 
 
 class _ClassicGPT(StandaloneGPTJ):

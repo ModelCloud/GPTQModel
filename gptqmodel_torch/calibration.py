@@ -649,7 +649,7 @@ class _LfmPlan(_HybridPlan):
             operator = (("conv.in_proj",), ("conv.out_proj",))
         else:
             operator = (_GROUPS[0], (f"self_attn.{layer.self_attn.output_projection_name}",))
-        return (*operator, ("feed_forward.w1", "feed_forward.w3"), ("feed_forward.w2",))
+        return (*operator, ("mlp.w1", "mlp.w3"), ("mlp.w2",))
 
 
 class _ReformerPlan(CalibrationPlan):
@@ -903,8 +903,8 @@ _CALIBRATION_PLANS.update({
         "transformer.h",
     ),
     "ctrl": CalibrationPlan((
-        ("multi_head_attention.q", "multi_head_attention.k", "multi_head_attention.v"),
-        ("multi_head_attention.out",), ("ffn.0",), ("ffn.2",),
+        ("self_attn.q", "self_attn.k", "self_attn.v"),
+        ("self_attn.out",), ("mlp.0",), ("mlp.2",),
     ), "transformer.h"),
     "exaone": CalibrationPlan(
         (*_NESTED_ATTENTION, ("mlp.c_fc_0", "mlp.c_fc_1"), ("mlp.c_proj",)),
@@ -925,7 +925,7 @@ _CALIBRATION_PLANS.update({
         (("self_attn.q_gate_proj", "self_attn.k", "self_attn.v"), *_GROUPS[1:]),
         shared_path="mlp.shared_experts",
     ),
-    "mpt": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), ("ffn.up",), ("ffn.down",)), "transformer.blocks"),
+    "mpt": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), ("mlp.up",), ("mlp.down",)), "transformer.blocks"),
     "mellum": _MellumPlan(),
     "lara_mini": _GatedDeltaPlan(shared_path="mlp.shared_expert"),
     "olmo_hybrid": _OlmoHybridPlan(),
@@ -941,7 +941,7 @@ _CALIBRATION_PLANS.update({
     ),
     "persimmon": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP)),
     "phi": CalibrationPlan(((*_GROUPS[0], "mlp.fc1"), ("self_attn.out",), ("mlp.fc2",))),
-    "internlm2": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), ("feed_forward.gate", "feed_forward.up"), ("feed_forward.down",))),
+    "internlm2": CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), ("mlp.gate", "mlp.up"), ("mlp.down",))),
     "jetmoe": _JetMoePlan(),
     "phi3": CalibrationPlan((("self_attn.fused_qkv",), *_GROUPS[1:])),
     "recurrent_gemma": _GriffinPlan(),

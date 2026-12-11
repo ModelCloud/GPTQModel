@@ -40,9 +40,9 @@ def packed(request, tmp_path_factory):
         for i, count in enumerate(cfg.layers_num_experts):
             if count == 1:
                 continue
-            prefix = f"model.layers.{i}.feed_forward.experts"
+            prefix = f"model.layers.{i}.mlp.experts"
             gate_up = weights.pop(prefix + ".gate_up_proj")
-            down = weights.pop(prefix + ".down_proj")
+            down = weights.pop(prefix + ".down")
             for j in range(count):
                 gate, up = gate_up[j].chunk(2, dim=0)
                 for proj, matrix in (("gate_proj", gate), ("up_proj", up), ("down_proj", down[j])):
@@ -76,4 +76,4 @@ def test_published_jamba_v01_headers():
     # Digest of the sorted name-to-shape mapping in all 21 published safetensors headers.
     assert len(shapes) == 1251
     encoded = json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()
-    assert hashlib.sha256(encoded).hexdigest() == "34a1d06c5500d17af2615d7ee8eb888256d688bf9613057eac9e97c8e6702f36"
+    assert hashlib.sha256(encoded).hexdigest() == "872edd994cfd1c205741794de9bb4354b2a23a66458fdab10d02925e8b1caca9"

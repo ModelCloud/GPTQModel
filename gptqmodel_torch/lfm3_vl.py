@@ -88,11 +88,11 @@ class _VisionLayer(nn.Module):
         self.add_module(self.operator, op)
         self.operator_norm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)
-        self.feed_forward = _W1W3W2MLP(config, None, linear=nn.Linear)
+        self.mlp = _W1W3W2MLP(config, None, linear=nn.Linear)
 
     def forward(self, x, grids, positions):
         x = x + getattr(self, self.operator)(self.operator_norm(x), grids, positions)
-        return x + self.feed_forward(self.ffn_norm(x))
+        return x + self.mlp(self.ffn_norm(x))
 
 
 class _VisionTower(nn.Module):

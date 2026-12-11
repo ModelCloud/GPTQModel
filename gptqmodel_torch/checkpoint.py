@@ -319,25 +319,22 @@ def _model_index(index, model, *, fp8_block=None):
                 return False
             return True
 
-        renamed = canonicalize_container_key(name, exists=has_module)
-        leaf = canonicalize_checkpoint_leaf(canonicalize_attention_key(renamed))
-        renamed = canonicalize_moe_router(leaf)
-        if renamed == name:
-            return name
+        container = canonicalize_container_key(name, exists=has_module)
+        leaf = canonicalize_checkpoint_leaf(canonicalize_attention_key(container))
         # The dense source names a parameter leaf (`weight`), while a quantized
-        # shell owns packed leaves (`qweight`). Accept the canonical spelling
-        # when its owning module exists in the runtime tree.
-        module_path, _, _ = renamed.rpartition(".")
-        if not has_module(module_path):
-            # A dense ``mlp.gate`` is a router only on routed layers. Fall back
-            # to the leaf-only rename when this layer has no router.
-            if renamed == leaf:
-                return name
-            renamed = leaf
-            module_path, _, _ = renamed.rpartition(".")
-            if not has_module(module_path):
-                return name
-        return renamed
+        # shell owns packed leaves (`qweight`). Accept the first canonical
+        # spelling whose owning module exists in the runtime tree.
+        for candidate in (
+            canonicalize_moe_router(leaf),
+            leaf,
+            container,
+        ):
+            if candidate == name:
+                continue
+            module_path, _, _ = candidate.rpartition(".")
+            if has_module(module_path):
+                return candidate
+        return name
 
     index = rename_checkpoint_keys(index, canonical, "canonical vocabulary")
     return index

@@ -71,26 +71,26 @@ class CpmAntLayer(nn.Module):
     def __init__(self, config, index, linear=nn.Linear):
         super().__init__()
         width, inner = config.hidden_size, config.dim_ff
-        self.self_att = nn.Module()
-        self.self_att.layernorm_before_attention = LlamaRMSNorm(width, config.eps)
-        self.self_att.self_attention = CpmAntAttention(config, index, linear)
-        self.ffn = nn.Module()
-        self.ffn.layernorm_before_ffn = LlamaRMSNorm(width, config.eps)
-        self.ffn.ffn = nn.Module()
-        self.ffn.ffn.w_in = nn.Module()
-        self.ffn.ffn.w_in.w_0 = linear(width, inner, bias=False)
-        self.ffn.ffn.w_in.w_1 = linear(width, inner, bias=False)
-        self.ffn.ffn.w_out = linear(inner, width, bias=False)
+        self.self_attn = nn.Module()
+        self.self_attn.layernorm_before_attention = LlamaRMSNorm(width, config.eps)
+        self.self_attn.self_attention = CpmAntAttention(config, index, linear)
+        self.mlp = nn.Module()
+        self.mlp.layernorm_before_ffn = LlamaRMSNorm(width, config.eps)
+        self.mlp.ffn = nn.Module()
+        self.mlp.ffn.w_in = nn.Module()
+        self.mlp.ffn.w_in.w_0 = linear(width, inner, bias=False)
+        self.mlp.ffn.w_in.w_1 = linear(width, inner, bias=False)
+        self.mlp.ffn.w_out = linear(inner, width, bias=False)
         self.dropout = nn.Dropout(config.dropout_p)
 
     def forward(self, hidden_states, attention_mask=None, position_bias=None, cache=None, **kwargs):
-        projected = self.self_att.layernorm_before_attention(hidden_states)
-        attention, _ = self.self_att.self_attention(
+        projected = self.self_attn.layernorm_before_attention(hidden_states)
+        attention, _ = self.self_attn.self_attention(
             projected, attention_mask, position_bias, cache,
         )
         hidden = hidden_states + self.dropout(attention)
-        normalized = self.ffn.layernorm_before_ffn(hidden)
-        ffn = self.ffn.ffn
+        normalized = self.mlp.layernorm_before_ffn(hidden)
+        ffn = self.mlp.ffn
         gated = F.gelu(ffn.w_in.w_0(normalized)) * ffn.w_in.w_1(normalized)
         return hidden + self.dropout(ffn.w_out(self.dropout(gated)))
 
