@@ -21,11 +21,11 @@ EXPECTED_PLAN = {
     "layers": ["llm.model.layers"],
     "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q_norm:!", "self_attn.q_proj", "self_attn.k_norm:!", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ],
 }
 
@@ -50,13 +50,13 @@ def test_actual_cpu_meta_owners(version, kv_heads, bias):
         name for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(dynamic=None)) for name in block
     }
     assert declared == {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     }
     count = 0
     for layer in model.llm.model.layers:
@@ -86,13 +86,13 @@ def test_awq_scale_folds_preserve_real_decoder_output(version, kv_heads):
         checked = assert_awq_folds_neutral(MiniCPMOQModel, model, layer, forward)
         groups = {(source, tuple(targets)) for source, targets, _ in checked}
         expected = {
-            ("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")),
-            ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")),
-            ("mlp.up_proj", ("mlp.down_proj",)),
+            ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
+            ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+            ("mlp.up", ("mlp.down",)),
         }
-        # v_proj -> o_proj is only shape-compatible without GQA.
+        # v -> out is only shape-compatible without GQA.
         if kv_heads == 4:
-            expected.add(("self_attn.v_proj", ("self_attn.o_proj",)))
+            expected.add(("self_attn.v", ("self_attn.out",)))
         assert groups == expected
 
 
@@ -112,7 +112,25 @@ def test_every_real_pinned_checkpoint_key_and_header_shape(version):
     config = MiniCPMOConfig(**json.loads(fixture.read_text()))
     with torch.device("meta"):
         model = MiniCPMO(config)
-    actual = {key: list(value.shape) for key, value in model.state_dict().items()}
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+    def released_key(name):
+        # The pinned digest is the released checkpoint spelling, not the runtime tree.
+        name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        if name.startswith("apm."):
+            name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
+            name = name.replace(".final_layernorm.", ".final_layer_norm.")
+        elif name.startswith("vpm."):
+            name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
+            if ".layers." in name:
+                name = name.replace(".input_layernorm.", ".layer_norm1.")
+                name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
+            else:
+                name = name.replace(".post_attention_layernorm.", ".post_layernorm.")
+        return name
+
+    actual = {released_key(key): list(value.shape) for key, value in model.state_dict().items()}
     canonical = "\n".join(f"{key}:{','.join(map(str, shape))}" for key, shape in sorted(actual.items()))
     assert (len(actual), hashlib.sha256(canonical.encode()).hexdigest()) == RELEASED_LAYOUTS[version]
     assert actual["apm.conv1.weight"] == [1024, 80, 3]

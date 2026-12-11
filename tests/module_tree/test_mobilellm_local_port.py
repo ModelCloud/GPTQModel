@@ -17,11 +17,11 @@ from gptqmodel.models.ports.mobilellm import MobileLLMConfig, MobileLLMForCausal
 
 EXPECTED_BLOCKS = [
     ["input_layernorm:!"],
-    ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-    ["self_attn.o_proj"],
+    ["self_attn.q", "self_attn.k", "self_attn.v"],
+    ["self_attn.out"],
     ["post_attention_layernorm:!"],
-    ["mlp.gate_proj", "mlp.up_proj"],
-    ["mlp.down_proj"],
+    ["mlp.gate", "mlp.up"],
+    ["mlp.down"],
 ]
 
 
@@ -37,11 +37,11 @@ def test_live_weight_owners_and_plan(device, kv, bias, sharing, shared_embedding
     _convert_model_with_defuser(MobileLLMQModel, model, cleanup_original=False)
     wrapper = MobileLLMQModel(model=model, quantized=False, quantize_config=None)
     plan = wrapper.module_plan()
-    expected = {"model.embed_tokens.weight", "model.norm.weight"}
+    expected = {"model.token_embedding.weight", "model.norm.weight"}
     if not shared_embedding:
         expected.add("lm_head.weight")
-    linears = {"self_attn.q_proj": "q", "self_attn.k_proj": "k", "self_attn.v_proj": "v",
-               "self_attn.o_proj": "o", "mlp.gate_proj": "gate", "mlp.up_proj": "up", "mlp.down_proj": "down"}
+    linears = {"self_attn.q": "q", "self_attn.k": "k", "self_attn.v": "v",
+               "self_attn.out": "o", "mlp.gate": "gate", "mlp.up": "up", "mlp.down": "down"}
     for index, layer in enumerate(model.model.layers):
         root = f"model.layers.{index}."
         for path, role in linears.items():
@@ -58,8 +58,8 @@ def test_live_weight_owners_and_plan(device, kv, bias, sharing, shared_embedding
             spec = plan.find(path)
             assert spec is not None and not spec.quantize and "norm" in spec.flags
             expected.add(root + path + ".weight")
-        assert layer.self_attn.k_proj.out_features == kv * config.head_dim
-        assert layer.self_attn.v_proj.out_features == kv * config.head_dim
+        assert layer.self_attn.k.out_features == kv * config.head_dim
+        assert layer.self_attn.v.out_features == kv * config.head_dim
     assert set(model.state_dict()) == expected
     assert len(model.model.layers) == 2  # Sharing repeats execution, not checkpoint owners.
     assert MODEL_MAP["mobilellm"] is MobileLLMQModel
@@ -89,11 +89,11 @@ def test_awq_scale_folds_preserve_every_decoder_layer_output(kv, bias, sharing):
         return model(input_ids=ids, use_cache=False).logits
 
     # v_proj -> o_proj is only exact without GQA head repetition.
-    expected = [("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], [])]
+    expected = [("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], [])]
     if kv == 4:
-        expected.append(("self_attn.v_proj", ["self_attn.o_proj"], []))
-    expected += [("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"], []),
-                 ("mlp.up_proj", ["mlp.down_proj"], [])]
+        expected.append(("self_attn.v", ["self_attn.out"], []))
+    expected += [("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+                 ("mlp.up", ["mlp.down"], [])]
     for layer in model.model.layers:
         assert assert_awq_folds_neutral(MobileLLMQModel, model, layer, forward) == expected
 
@@ -110,9 +110,9 @@ def test_official_training_config_geometry_meta(hidden, intermediate, layers, he
                             num_key_value_heads=kv, layer_sharing=sharing)
     with torch.device("meta"):
         model = MobileLLMForCausalLM(config)
-    assert model.model.embed_tokens.weight.shape == (32000, hidden)
+    assert model.model.token_embedding.weight.shape == (32000, hidden)
     assert len(model.state_dict()) == 9 * layers + 2
     for layer in model.model.layers:
-        assert layer.self_attn.q_proj.weight.shape == (hidden, hidden)
-        assert layer.self_attn.k_proj.weight.shape == (kv * 64, hidden)
-        assert layer.mlp.gate_proj.weight.shape == (intermediate, hidden)
+        assert layer.self_attn.q.weight.shape == (hidden, hidden)
+        assert layer.self_attn.k.weight.shape == (kv * 64, hidden)
+        assert layer.mlp.gate.weight.shape == (intermediate, hidden)

@@ -53,13 +53,14 @@ def _registered_moe_model_classes():
             continue
 
         variants = model_cls._iter_module_tree_variants()
-        is_moe = any(
-            (
-                getattr(model_cls, "dynamic_expert_index", None) is not None,
-                getattr(model_cls, "moe_lifecycle_hooks", None) is not None,
-                any(_contains_expert_collection(model_cls, tree) for tree in variants),
-                any("moe" in model_type.lower() for model_type in model_types),
-            )
+        # This contract is about a tree that marks a dynamic `:moe` root. Static
+        # expert collections (Ergo/JetMoe) and definitions whose default tree is
+        # dense (Jev) have no such root to check here.
+        has_dynamic_root = any(_static_moe_root_count(model_cls, tree) for tree in variants)
+        is_moe = (
+            has_dynamic_root
+            or model_cls in EFFECTIVE_TREE_MOE_BUILDERS
+            or getattr(model_cls, "moe_lifecycle_hooks", None) is not None
         )
         if is_moe:
             cases.append((model_cls, tuple(sorted(model_types))))
@@ -208,12 +209,12 @@ def test_registered_moe_model_tree_marks_dynamic_expert_root(model_cls, model_ty
             GPTOSSGPTQ,
             "mlp",
             {
-                "mlp.experts.0.gate_proj",
-                "mlp.experts.0.up_proj",
-                "mlp.experts.0.down_proj",
-                "mlp.experts.1.gate_proj",
-                "mlp.experts.1.up_proj",
-                "mlp.experts.1.down_proj",
+                "mlp.experts.0.gate",
+                "mlp.experts.0.up",
+                "mlp.experts.0.down",
+                "mlp.experts.1.gate",
+                "mlp.experts.1.up",
+                "mlp.experts.1.down",
             },
         ),
         (
@@ -223,12 +224,12 @@ def test_registered_moe_model_tree_marks_dynamic_expert_root(model_cls, model_ty
                 # The router is a checkpoint-owned 2-D weight on the MoE block
                 # input, so it is declared under the same :moe root.
                 "block_sparse_moe.router",
-                "block_sparse_moe.experts.0.gate_proj",
-                "block_sparse_moe.experts.0.up_proj",
-                "block_sparse_moe.experts.0.down_proj",
-                "block_sparse_moe.experts.1.gate_proj",
-                "block_sparse_moe.experts.1.up_proj",
-                "block_sparse_moe.experts.1.down_proj",
+                "block_sparse_moe.experts.0.gate",
+                "block_sparse_moe.experts.0.up",
+                "block_sparse_moe.experts.0.down",
+                "block_sparse_moe.experts.1.gate",
+                "block_sparse_moe.experts.1.up",
+                "block_sparse_moe.experts.1.down",
             },
         ),
     ],
