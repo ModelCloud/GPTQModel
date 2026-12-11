@@ -372,12 +372,34 @@ def test_eos_return_conventions_and_block_mask(version, monkeypatch):
         top_k=1,
         **({"max_post_steps": 0} if version in ("2.1", "2.2") else {}),
     )
-    expected = [[36]] if version in ("2.1", "2.2") else [[1, 2, 3, 36]]
+    expected = [[1, 2, 3, 36]] if version == "2.0-mini-preview" else [[36]]
     assert result.tolist() == expected
     assert seen[0][0].tolist() == [[1, 2, 3, 35]]
     # One block must be bidirectional, not the ordinary causal token triangle.
     assert seen[0][1].shape == (1, 1, 4, 4)
     assert bool((seen[0][1] == (1 if version == "2.1" else 0)).all())
+
+
+@pytest.mark.parametrize("version", ["2.0", "2.0-mini-preview"])
+@pytest.mark.parametrize("prompt", [[7, 8], [7, 2, 8]])
+def test_early_eos_searches_generated_positions_only(version, prompt):
+    model = tiny_model(version)
+
+    def fixed_logits(ids, positions, start, **kwargs):
+        scores = torch.zeros(1, ids.size(1) - start, model.config.vocab)
+        scores[..., 2] = 100
+        return scores
+
+    model.block_logits = fixed_logits
+    outputs = {}
+    for early in (False, True):
+        outputs[early] = model.generate(
+            torch.tensor([prompt]), block_length=2, steps=1, gen_length=2,
+            mask_id=35, eos_id=2, top_k=1, eos_early_stop=early,
+        )
+    expected = [[2]] if version == "2.0" else [[*prompt, 2]]
+    assert outputs[False].tolist() == expected
+    assert outputs[True].tolist() == expected
 
 
 def test_21_edits_non_prompt_tokens_after_denoising(monkeypatch):

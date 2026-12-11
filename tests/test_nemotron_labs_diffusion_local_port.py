@@ -4,6 +4,7 @@
 
 import json
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -14,7 +15,11 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models.definitions.nemotron_labs_diffusion import NemotronLabsDiffusionQModel as Definition
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionConfig as Config
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionModel as Model
-from gptqmodel.models.ports.nemotron_labs_diffusion.generation import _crop_dynamic_cache, _get_transfer_index
+from gptqmodel.models.ports.nemotron_labs_diffusion.generation import (
+    DiffusionGenerationMixin,
+    _crop_dynamic_cache,
+    _get_transfer_index,
+)
 from gptqmodel.models.ports.nemotron_labs_diffusion.modeling_ministral import attention_keep_mask
 from gptqmodel.utils.hf import load_model_config
 
@@ -446,6 +451,53 @@ def test_generation_eos_sampling_and_thinking_budget():
         expected = torch.cat([expected, torch.multinomial(probabilities, num_samples=1)], -1)
     torch.manual_seed(37)
     assert torch.equal(model.ar_generate(ids, max_new_tokens=5, temperature=0.7)[0], expected)
+
+
+def test_ar_generate_stops_when_rows_finish_on_different_steps():
+    class Toy(DiffusionGenerationMixin, torch.nn.Module):
+        config = SimpleNamespace(eos_token_id=2)
+        diffusion_head = torch.nn.Identity()
+
+        def encoder(self, input_ids, past_key_values, **kwargs):
+            table = torch.tensor([0, 2, 3, 3, 5, 2])
+            logits = torch.nn.functional.one_hot(table[input_ids], 6).float()
+            return SimpleNamespace(last_hidden_state=logits, past_key_values=past_key_values)
+
+    model = Toy()
+    first, first_nfe = model.ar_generate(torch.tensor([[1]]), max_new_tokens=5)
+    second, second_nfe = model.ar_generate(torch.tensor([[4]]), max_new_tokens=5)
+    batched, nfe = model.ar_generate(torch.tensor([[1], [4]]), max_new_tokens=5)
+    assert first.tolist() == [[1, 2]] and first_nfe == 1
+    assert second.tolist() == [[4, 5, 2]] and second_nfe == 2
+    assert nfe == 2, "must stop when the last unfinished row emits EOS"
+    assert batched[0, :2].tolist() == [1, 2]
+    assert (batched[0, 2:] == 2).all(), "earlier finishers are EOS-padded"
+    assert batched[1].tolist() == second[0].tolist()
+
+
+def test_diffusion_batch_keeps_denoising_rows_without_eos():
+    class Toy(DiffusionGenerationMixin, torch.nn.Module):
+        config = SimpleNamespace(eos_token_id=2, dlm_paradigm="diffusion")
+        mask_token_id = 9
+
+        def forward(self, input_ids, **kwargs):
+            batch, length = input_ids.shape
+            logits = torch.zeros(batch, length, 10)
+            logits[..., 3] = 5
+            logits[input_ids[:, 0] == 9, 0, 3] = 20
+            if batch == 2:
+                logits[0, 0, 2] = 30
+            return SimpleNamespace(logits=logits, past_key_values=None)
+
+    model = Toy()
+    batched = model.generate(
+        input_ids=torch.tensor([[1], [4]]), max_new_tokens=4, block_length=4, causal_context=False,
+    )[0]
+    alone = model.generate(
+        input_ids=torch.tensor([[4]]), max_new_tokens=4, block_length=4, causal_context=False,
+    )[0]
+    assert batched[1].tolist() == alone[0].tolist() == [4, 3, 3, 3, 3]
+    assert not (batched == model.mask_token_id).any()
 
 
 @pytest.mark.parametrize("paradigm", ["bidirectional", "autoregressive", "block_diff"])
