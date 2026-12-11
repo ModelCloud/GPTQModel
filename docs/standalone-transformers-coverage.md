@@ -15,7 +15,7 @@ python -m venv .venv-standalone
 .venv-standalone/bin/python -I -c 'from gptqmodel_torch import supported_model_types; print(supported_model_types())'
 ```
 
-Use a dedicated environment because the full GPT-QModel distribution ships the same Python package. The standalone distribution includes the shared tokenizer and defusing implementations. It installs PyTorch, DataShoal, and the dependencies that support serialized tokenizers, chat templates, and native tokenizer compilation. Install a PyTorch build appropriate for the target hardware before installing the wheel if needed.
+The standalone and integrated distributions can share an environment. The integrated wheel installs its copy of the shared runtime under a private `gptqmodel/_vendor` path and exposes it through a `.pth` file, so the two distributions never record the same module files. When both are installed, the standalone `gptqmodel_torch` package takes precedence. The standalone distribution includes the shared tokenizer and defusing implementations. It installs PyTorch, DataShoal, and the dependencies that support serialized tokenizers, chat templates, and native tokenizer compilation. Install a PyTorch build appropriate for the target hardware before installing the wheel if needed.
 
 From the GPT-QModel development environment, check a built wheel against the current model registry.
 

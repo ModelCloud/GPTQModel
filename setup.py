@@ -7,9 +7,28 @@ import subprocess
 from pathlib import Path
 
 from setuptools import find_namespace_packages, find_packages, setup
+from setuptools.command.build_py import build_py as _build_py
 
 
 _ROOT = Path(__file__).resolve().parent
+
+# The standalone ``gptqmodel-torch`` distribution owns the top-level
+# ``gptqmodel_torch`` package.  The integrated distribution still needs the
+# same runtime, but installing a second copy at that path makes pip record the
+# files as owned by both distributions: uninstalling either one then deletes
+# files the other still needs.  Install the integrated copy under a private
+# path and add that path to ``sys.path`` with a ``.pth`` file instead.
+_TORCH_VENDOR_PACKAGE = "gptqmodel._vendor.gptqmodel_torch"
+_TORCH_VENDOR_PTH = "gptqmodel_torch_vendor.pth"
+
+
+class _BuildPy(_build_py):
+    """Install the private runtime path before the wheel is assembled."""
+
+    def run(self) -> None:
+        super().run()
+        target = Path(self.build_lib) / _TORCH_VENDOR_PTH
+        target.write_text("gptqmodel/_vendor\n", encoding="utf-8")
 
 
 def _git_commit() -> str | None:
@@ -59,7 +78,27 @@ _stamp_build_commit()
 
 # Keep checkout-only test packages out of regular and namespace discovery.
 test_packages = ("tests", "tests.*", "*.tests", "*.tests.*")
-packages = find_packages(exclude=(*test_packages, "scripts", "scripts.*"))
+packages = find_packages(
+    exclude=(
+        *test_packages,
+        "scripts",
+        "scripts.*",
+        "gptqmodel_torch",
+        "gptqmodel_torch.*",
+    )
+)
+package_dir = {}
+
+# Map the shared runtime sources into the private package path.  The module
+# names inside the package stay ``gptqmodel_torch.*``; only the installed
+# directory changes.
+packages.append(_TORCH_VENDOR_PACKAGE)
+package_dir[_TORCH_VENDOR_PACKAGE] = "gptqmodel_torch"
+for vendor_package in find_packages(where=str(_ROOT / "gptqmodel_torch")):
+    package_name = f"{_TORCH_VENDOR_PACKAGE}.{vendor_package}"
+    package_dir[package_name] = str(Path("gptqmodel_torch") / vendor_package.replace(".", "/"))
+    packages.append(package_name)
+
 for package_name in find_namespace_packages(
     include=("gptqmodel_ext.*",),
     exclude=(*test_packages, "gptqmodel_ext.ttbfp.tools"),
@@ -71,6 +110,8 @@ for package_name in find_namespace_packages(
 setup(
     version=_package_version(),
     packages=packages,
+    package_dir=package_dir,
     py_modules=["gptqmodel_cli"],
     include_package_data=True,
+    cmdclass={"build_py": _BuildPy},
 )
