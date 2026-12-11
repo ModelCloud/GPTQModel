@@ -31,11 +31,17 @@ class ContinuationCodec:
     VERSION = 2
 
     @staticmethod
-    def _encode(state, *, disk_mode="inline", shard_collector=None):
+    def _encode(
+        state, *, disk_mode="inline", shard_collector=None, legacy_disk=False
+    ):
         tensors = {}
         names = {}
         storage_ranges = {}
         active = set()
+        # The pre-#7866 encoder expanded a spilled sequence into the list of
+        # tensors it stood for. Keep those lists alive until encoding ends so
+        # a later tensor cannot reuse an id already recorded in ``names``.
+        spilled = []
 
         def register(value):
             name = names.get(id(value))
@@ -99,14 +105,23 @@ class ContinuationCodec:
                 )
                 return ["device", str(device)]
             if isinstance(value, DiskBackedLayerOutputSequence):
-                # Keep the sequence lazy: a checkpoint references its shards
-                # instead of materializing every spilled batch (#7817).
-                return [
-                    "disk_backed",
-                    ContinuationCodec._encode_disk(
-                        value, disk_mode=disk_mode, shard_collector=shard_collector
-                    ),
-                ]
+                if legacy_disk:
+                    # Reproduce the pre-#7866 byte layout exactly so an old
+                    # calibration digest can be recomputed for verification.
+                    value = list(value)
+                    spilled.append(value)
+                else:
+                    # Keep the sequence lazy: a checkpoint references its
+                    # shards instead of materializing every spilled batch
+                    # (#7817).
+                    return [
+                        "disk_backed",
+                        ContinuationCodec._encode_disk(
+                            value,
+                            disk_mode=disk_mode,
+                            shard_collector=shard_collector,
+                        ),
+                    ]
             if id(value) in active:
                 raise TypeError("cyclic continuation state is unsupported")
             active.add(id(value))
@@ -188,12 +203,35 @@ class ContinuationCodec:
     @staticmethod
     def sha256(state, directory) -> str:
         """Return the digest of the exact bytes :meth:`dumps` would produce."""
+        return ContinuationCodec._staged_sha256(
+            state, directory, legacy_disk=False, disk_mode="object"
+        )
+
+    @staticmethod
+    def sha256_legacy(state, directory) -> str:
+        """Return the pre-#7866 calibration digest for the same live state.
+
+        The continuation format version did not change, but the encoder began
+        referencing spilled shards instead of expanding them into tensors.
+        Recomputing the old layout lets a checkpoint written by an older
+        release verify its calibration identity without weakening the check
+        for current checkpoints.
+        """
+        return ContinuationCodec._staged_sha256(
+            state, directory, legacy_disk=True, disk_mode="inline"
+        )
+
+    @staticmethod
+    def _staged_sha256(state, directory, *, legacy_disk, disk_mode) -> str:
         with tempfile.NamedTemporaryFile(
             dir=directory, prefix=".continuation-", suffix=".tmp", delete=False
         ) as staged:
             path = Path(staged.name)
         try:
-            ContinuationCodec.dump_file(state, path)
+            tensors, metadata = ContinuationCodec._encode(
+                state, disk_mode=disk_mode, legacy_disk=legacy_disk
+            )
+            st.save(path, tensors, metadata=metadata)
             with path.open("rb") as stream:
                 return hashlib.file_digest(stream, "sha256").hexdigest()
         finally:

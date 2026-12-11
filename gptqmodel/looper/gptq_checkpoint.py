@@ -52,6 +52,7 @@ from .loop_processor import CheckpointSupport, checkpoint_chain_supported
 
 
 _CHECKPOINT_IDENTITY_VERSION = 3
+_CALIBRATION_IDENTITY_VERSION = 2
 _IDENTITY_EXCLUDED_CONFIG_FIELDS = {
     "offload_to_disk_path",
     "_offload_temp_dir",
@@ -408,17 +409,23 @@ class QuantizationCheckpointAdapter:
         self._artifacts = {}
         config = _checkpoint_quantization_identity(self.model.quantize_config)
         self._quantization_identity = config
-        return {
+        identity = {
             "adapter_version": self.IDENTITY_VERSION,
             "device_topology": checkpoint_device_topology(
                 self.execution.execution_device_pools()
             ),
             "source": _source_identity(self.model),
             "quantization": config,
-            "calibration": ContinuationCodec.sha256(
-                [processor.inputs_cache.unwrap() for processor in self.processors],
-                self.offload,
-            ),
+            "calibration": {
+                "version": _CALIBRATION_IDENTITY_VERSION,
+                "sha256": ContinuationCodec.sha256(
+                    [
+                        processor.inputs_cache.unwrap()
+                        for processor in self.processors
+                    ],
+                    self.offload,
+                ),
+            },
             "processors": [type(processor).__name__ for processor in self.processors],
             "packed_kernel": str(self.model.qlinear_kernel),
             "runtime": {
@@ -426,6 +433,43 @@ class QuantizationCheckpointAdapter:
                 "transformers": transformers.__version__,
             },
         }
+        self._identity = identity
+        return identity
+
+    def compatible_identity(self, expected, actual):
+        """Return ``actual`` with a legacy calibration digest, if it matches.
+
+        Releases before #7866 stored the calibration fingerprint as a bare
+        digest computed from the expanded tensor list. The encoder now hashes
+        the object-reference layout, so an old manifest cannot match the new
+        digest even when the calibration inputs are identical. Recompute the
+        legacy layout only after the normal comparison fails; current
+        checkpoints never pay for materializing spilled batches.
+        """
+
+        expected_calibration = expected.get("calibration")
+        actual_calibration = actual.get("calibration")
+        if not isinstance(expected_calibration, str) or not isinstance(
+            actual_calibration, dict
+        ):
+            return None
+        if actual_calibration.get("version") != _CALIBRATION_IDENTITY_VERSION:
+            return None
+        if expected_calibration == actual_calibration.get("sha256"):
+            # A checkpoint written after #7866 but before this fingerprint
+            # was versioned already uses the current digest.
+            candidate = dict(actual)
+            candidate["calibration"] = expected_calibration
+            return candidate
+        legacy = ContinuationCodec.sha256_legacy(
+            [processor.inputs_cache.unwrap() for processor in self.processors],
+            self.offload,
+        )
+        if legacy != expected_calibration:
+            return None
+        candidate = dict(actual)
+        candidate["calibration"] = expected_calibration
+        return candidate
 
     def capture(self, pending=None):
         """Capture a quiesced boundary.

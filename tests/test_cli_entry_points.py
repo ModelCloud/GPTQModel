@@ -171,13 +171,30 @@ class _Resolver:
                 # when the package ``__init__`` does not re-export it.
                 try:
                     obj = importlib.import_module(dotted)
-                except Exception:  # noqa: BLE001 - reported below
-                    self.errors.append(
-                        (
-                            "attr",
-                            dotted,
-                            f"AttributeError: module {module_name!r} has no attribute {alias.name!r}",
+                except ModuleNotFoundError as exc:
+                    if exc.name and exc.name.startswith("gptqmodel"):
+                        # The submodule itself is gone, not merely hidden by
+                        # the package ``__init__``.
+                        self.errors.append(
+                            (
+                                "attr",
+                                dotted,
+                                f"AttributeError: module {module_name!r} has no attribute {alias.name!r}",
+                            )
                         )
+                    else:
+                        # The submodule exists but an optional dependency it
+                        # imports is unavailable. Preserve that name so
+                        # ``_optional_dependency`` can skip instead of
+                        # reporting one missing dependency as stale imports.
+                        self.errors.append(
+                            ("module", dotted, f"{type(exc).__name__}: {exc}")
+                        )
+                    self.env[local] = ("unresolved", dotted)
+                    continue
+                except Exception as exc:  # noqa: BLE001 - reported below
+                    self.errors.append(
+                        ("module", dotted, f"{type(exc).__name__}: {exc}")
                     )
                     self.env[local] = ("unresolved", dotted)
                     continue
@@ -397,6 +414,51 @@ def test_inventory_is_complete() -> None:
     assert "dequantize_model.py" in entry_names
     assert "vendor_transformers_ports.py" in entry_names
     assert _SUPPORT_MODULES <= set(_ALL_FILES)
+
+
+def test_resolver_distinguishes_missing_submodule_from_optional_dependency(
+    monkeypatch,
+) -> None:
+    """#7900: one unavailable optional dep must not look like stale imports."""
+
+    package = ModuleType("gptqmodel.fake_package")
+    real_import = importlib.import_module
+
+    def fake_import(name: str, package_name: str | None = None) -> ModuleType:
+        if name == "gptqmodel.fake_package":
+            return package
+        if name == "gptqmodel.fake_package.removed":
+            raise ModuleNotFoundError(
+                "No module named 'gptqmodel.fake_package.removed'",
+                name="gptqmodel.fake_package.removed",
+            )
+        if name == "gptqmodel.fake_package.optional":
+            raise ModuleNotFoundError(
+                "No module named 'triton'", name="triton"
+            )
+        return real_import(name, package_name)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+    resolver = _Resolver()
+    resolver.collect(
+        ast.parse("from gptqmodel.fake_package import removed, optional\n")
+    )
+
+    assert resolver.errors == [
+        (
+            "attr",
+            "gptqmodel.fake_package.removed",
+            "AttributeError: module 'gptqmodel.fake_package' has no attribute 'removed'",
+        ),
+        (
+            "module",
+            "gptqmodel.fake_package.optional",
+            "ModuleNotFoundError: No module named 'triton'",
+        ),
+    ]
+    # The optional dependency is preserved, so the smoke test skips instead of
+    # reporting the seven Triton-backed imports as stale.
+    assert _optional_dependency(resolver.errors) == "triton"
 
 
 @pytest.mark.parametrize("rel_path", _ALL_FILE_PARAMS)

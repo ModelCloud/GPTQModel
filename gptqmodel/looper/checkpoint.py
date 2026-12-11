@@ -85,7 +85,12 @@ class CheckpointExtension:
             device_topology=identity.get("device_topology"),
         )
         try:
-            manifest = self.store.load(self.identity)
+            manifest = self.store.load(
+                self.identity,
+                identity_compat=getattr(
+                    self.adapter, "compatible_identity", None
+                ),
+            )
         except CheckpointError as exc:
             emit_device_telemetry(
                 "checkpoint_prepare_rejected",
