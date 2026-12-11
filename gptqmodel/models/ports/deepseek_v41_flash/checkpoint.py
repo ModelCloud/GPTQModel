@@ -28,9 +28,9 @@ from .layers import V41MarlinLinear, V41NativeMXLinear, V41PackedLinear
 
 
 _VISION_RENAMES = (
-    (".attn.wqkv.", ".attn.qkv."),
+    (".attn.wqkv.", ".attn.fused_qkv."),
     (".attn.wo.", ".attn.out."),
-    (".mlp.w1.", ".mlp.gate_up."),
+    (".mlp.w1.", ".mlp.fused_gate_up."),
     (".mlp.w2.", ".mlp.down."),
     (".norm1.", ".input_layernorm."),
     (".norm2.", ".post_attention_layernorm."),
