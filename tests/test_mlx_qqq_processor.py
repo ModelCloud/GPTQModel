@@ -171,3 +171,23 @@ def test_qqq_processor_rejects_unsupported_mlx_modes(monkeypatch, change):
         static_groups=change.get("static_groups", False),
         blocksize=change.get("blocksize", 128),
     )
+
+
+def test_grouped_qqq_mlx_keeps_fp16_endpoints_finite_at_dispatch_threshold():
+    if not qqq_module._mlx_qqq_quantization_available():
+        pytest.skip("requires Apple Silicon MLX")
+    cols = 256
+    rows = (qqq_module._MLX_QQQ_MIN_ELEMENTS + cols - 1) // cols
+    source = torch.zeros(rows, cols, dtype=torch.float16)
+    limit = torch.finfo(source.dtype).max
+    source[:, :2] = torch.tensor([-limit, limit])
+    calibration = torch.eye(cols, dtype=source.dtype).unsqueeze(0)
+    expected = _quantize(source[:1], calibration, group_size=128)
+    actual = _quantize(source, calibration, group_size=128)
+
+    assert torch.isfinite(actual[0]).all()
+    for index in (0, 1, 2, 7):
+        torch.testing.assert_close(
+            actual[index], expected[index].expand_as(actual[index]), rtol=0, atol=0
+        )
+    torch.testing.assert_close(actual[3], expected[3], rtol=0, atol=0)
