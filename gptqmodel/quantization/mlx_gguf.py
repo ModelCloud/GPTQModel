@@ -99,6 +99,7 @@ def _gguf_q5_k_kernel():
 
     return mx.fast.metal_kernel(
         name="gptqmodel_gguf_q5_k_pack",
+        header=_FP16_SCALE_HEADER,
         input_names=["weights"],
         output_names=["packed"],
         source="""
@@ -152,8 +153,17 @@ def _gguf_q5_k_kernel():
             }
             float max_scale = simd_max(scale);
             float max_minimum = simd_max(minimum);
-            float base = max_scale / 63.0f;
-            float min_base = max_minimum / 63.0f;
+            float base_f32 = max_scale / 63.0f;
+            float min_base_f32 = max_minimum / 63.0f;
+            // A nonzero base below the smallest FP16 subnormal casts to zero
+            // and erases the block. Floor it to 2^-24, then rebuild the scale
+            // codes against the stored base, matching the CPU encoder.
+            bool base_underflow = base_f32 > 0.0f
+                && half(base_f32) == half(0.0f);
+            bool min_underflow = min_base_f32 > 0.0f
+                && half(min_base_f32) == half(0.0f);
+            float base = base_underflow ? fp16_min_subnormal : base_f32;
+            float min_base = min_underflow ? fp16_min_subnormal : min_base_f32;
             uint offset = block * 176;
             if (lane == 0) {
                 ushort d = as_type<ushort>(half(base));
@@ -164,14 +174,40 @@ def _gguf_q5_k_kernel():
                 packed[offset + 3] = uchar(dmin >> 8);
             }
             if (lane < 8) {
-                scale_codes[slot + lane] = base > 0.0f
-                    ? uint(metal::clamp(
-                        int(metal::rint(scales[slot + lane] / base)), 0, 63))
-                    : 0;
-                min_codes[slot + lane] = min_base > 0.0f
+                uint min_code = min_base > 0.0f
                     ? uint(metal::clamp(
                         int(metal::rint(minima[slot + lane] / min_base)), 0, 63))
                     : 0;
+                min_codes[slot + lane] = min_code;
+                uint code = 0;
+                if (base_underflow) {
+                    // The clamped base changes the representable grid, so
+                    // search every scale code for the best reconstruction.
+                    float bias = min_base * float(min_code);
+                    float best_error = INFINITY;
+                    uint best_code = 1;
+                    for (uint candidate = 1; candidate <= 63; ++candidate) {
+                        float step = base * float(candidate);
+                        float error = 0.0f;
+                        for (uint k = 0; k < 32; ++k) {
+                            float value =
+                                values[values_offset + lane * 32 + k];
+                            float q = metal::clamp(
+                                metal::rint((value + bias) / step),
+                                0.0f, 31.0f);
+                            error += metal::abs(q * step - bias - value);
+                        }
+                        if (error < best_error) {
+                            best_error = error;
+                            best_code = candidate;
+                        }
+                    }
+                    code = best_code;
+                } else if (base > 0.0f) {
+                    code = uint(metal::clamp(
+                        int(metal::rint(scales[slot + lane] / base)), 0, 63));
+                }
+                scale_codes[slot + lane] = code;
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if (lane < 4) {
@@ -355,6 +391,7 @@ def _gguf_q4_k_kernel():
 
     return mx.fast.metal_kernel(
         name="gptqmodel_gguf_q4_k_pack",
+        header=_FP16_SCALE_HEADER,
         input_names=["weights"],
         output_names=["packed"],
         source="""
@@ -408,8 +445,17 @@ def _gguf_q4_k_kernel():
             }
             float max_scale = simd_max(scale);
             float max_minimum = simd_max(minimum);
-            float base = max_scale / 63.0f;
-            float min_base = max_minimum / 63.0f;
+            float base_f32 = max_scale / 63.0f;
+            float min_base_f32 = max_minimum / 63.0f;
+            // A nonzero base below the smallest FP16 subnormal casts to zero
+            // and erases the block. Floor it to 2^-24, then rebuild the scale
+            // codes against the stored base, matching the CPU encoder.
+            bool base_underflow = base_f32 > 0.0f
+                && half(base_f32) == half(0.0f);
+            bool min_underflow = min_base_f32 > 0.0f
+                && half(min_base_f32) == half(0.0f);
+            float base = base_underflow ? fp16_min_subnormal : base_f32;
+            float min_base = min_underflow ? fp16_min_subnormal : min_base_f32;
             uint offset = block * 144;
             if (lane == 0) {
                 ushort d = as_type<ushort>(half(base));
@@ -420,14 +466,40 @@ def _gguf_q4_k_kernel():
                 packed[offset + 3] = uchar(dmin >> 8);
             }
             if (lane < 8) {
-                scale_codes[slot + lane] = base > 0.0f
-                    ? uint(metal::clamp(
-                        int(metal::rint(scales[slot + lane] / base)), 0, 63))
-                    : 0;
-                min_codes[slot + lane] = min_base > 0.0f
+                uint min_code = min_base > 0.0f
                     ? uint(metal::clamp(
                         int(metal::rint(minima[slot + lane] / min_base)), 0, 63))
                     : 0;
+                min_codes[slot + lane] = min_code;
+                uint code = 0;
+                if (base_underflow) {
+                    // The clamped base changes the representable grid, so
+                    // search every scale code for the best reconstruction.
+                    float bias = min_base * float(min_code);
+                    float best_error = INFINITY;
+                    uint best_code = 1;
+                    for (uint candidate = 1; candidate <= 63; ++candidate) {
+                        float step = base * float(candidate);
+                        float error = 0.0f;
+                        for (uint k = 0; k < 32; ++k) {
+                            float value =
+                                values[values_offset + lane * 32 + k];
+                            float q = metal::clamp(
+                                metal::rint((value + bias) / step),
+                                0.0f, 15.0f);
+                            error += metal::abs(q * step - bias - value);
+                        }
+                        if (error < best_error) {
+                            best_error = error;
+                            best_code = candidate;
+                        }
+                    }
+                    code = best_code;
+                } else if (base > 0.0f) {
+                    code = uint(metal::clamp(
+                        int(metal::rint(scales[slot + lane] / base)), 0, 63));
+                }
+                scale_codes[slot + lane] = code;
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if (lane < 4) {
@@ -472,6 +544,7 @@ def _gguf_q4_0_kernel():
 
     return mx.fast.metal_kernel(
         name="gptqmodel_gguf_q4_0_pack",
+        header=_FP16_SCALE_HEADER,
         input_names=["weights"],
         output_names=["packed"],
         source="""
@@ -489,6 +562,13 @@ def _gguf_q4_0_kernel():
                 }
             }
             float scale = signed_maximum / -8.0f;
+            // A nonzero signed scale below the smallest FP16 subnormal casts
+            // to zero and erases the block. Floor its magnitude to 2^-24
+            // before deriving the codes, matching the CPU encoder.
+            if (scale != 0.0f && metal::abs(scale) < fp16_min_subnormal) {
+                scale = scale > 0.0f
+                    ? fp16_min_subnormal : -fp16_min_subnormal;
+            }
             float inverse = scale == 0.0f ? 0.0f : 1.0f / scale;
             ushort scale_bits = as_type<ushort>(half(scale));
             uint offset = block * 18;
@@ -960,6 +1040,7 @@ def _gguf_q8_0_kernel():
 
     return mx.fast.metal_kernel(
         name="gptqmodel_gguf_q8_0_pack",
+        header=_FP16_SCALE_HEADER,
         input_names=["weights"],
         output_names=["packed"],
         source="""
@@ -970,6 +1051,10 @@ def _gguf_q8_0_kernel():
                     maximum, metal::abs(float(weights[block * 32 + k])));
             }
             float scale = maximum / 127.0f;
+            // A nonzero scale below the smallest FP16 subnormal casts to zero
+            // and erases the block. Floor it to 2^-24 before deriving the
+            // codes, matching the CPU encoder.
+            scale = gguf_nonzero_fp16_scale(scale);
             float inverse = scale == 0.0f ? 0.0f : 1.0f / scale;
             ushort scale_bits = as_type<ushort>(half(scale));
             uint offset = block * 34;

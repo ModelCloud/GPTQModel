@@ -26,6 +26,12 @@ native = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(native)
 
 from gptqmodel.nn_modules.qlinear import gguf as gguf_linear  # noqa: E402
+from tests.gguf_mlx_oracles import (  # noqa: E402
+    _torch_gguf_q4_0_oracle,
+    _torch_gguf_q4_k_oracle,
+    _torch_gguf_q5_k_oracle,
+    _torch_gguf_q8_0_oracle,
+)
 
 
 GGUF_PROCESSOR_QTYPES = (
@@ -38,33 +44,6 @@ GGUF_PROCESSOR_QTYPES = (
     ("q5_k", "Q5_K"),
     ("q6_k", "Q6_K"),
 )
-
-
-def _torch_gguf_q4_0_oracle(weight):
-    rows, columns = weight.shape
-    blocks = torch.from_numpy(weight).reshape(-1, 32)
-    selected = blocks.gather(1, blocks.abs().argmax(dim=1, keepdim=True))
-    scale = selected / -8.0
-    reciprocal = torch.where(scale == 0, 0, 1.0 / scale)
-    # GGUF's Q4_0 reference multiplies in float64 after float32 scale
-    # selection and reciprocal calculation.
-    codes = torch.trunc(blocks.double() * reciprocal.double() + 8.5)
-    codes = codes.clamp(0, 15).to(torch.uint8)
-    payload = codes[:, :16] | (codes[:, 16:] << 4)
-    scale_bytes = scale.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    packed = np.concatenate((scale_bytes, payload.numpy()), axis=1)
-    return packed.reshape(rows, columns // 32 * packed.shape[1])
-
-
-def _torch_gguf_q8_0_oracle(weight):
-    rows, columns = weight.shape
-    blocks = torch.from_numpy(weight).reshape(-1, 32)
-    scale = blocks.abs().amax(dim=1, keepdim=True) / 127.0
-    reciprocal = torch.where(scale == 0, 0, 1.0 / scale)
-    codes = torch.round(blocks * reciprocal).clamp(-128, 127).to(torch.int8)
-    scale_bytes = scale.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    packed = np.concatenate((scale_bytes, codes.view(torch.uint8).numpy()), axis=1)
-    return packed.reshape(rows, columns // 32 * 34)
 
 
 def _torch_gguf_q1_0_oracle(weight):
@@ -108,86 +87,6 @@ def _torch_gguf_q2_0_oracle(weight):
     scale_bytes = scale.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
     packed = np.concatenate((scale_bytes, payload.numpy()), axis=1)
     return packed.reshape(rows, columns // 64 * 18)
-
-
-def _torch_gguf_q4_k_oracle(weight):
-    rows, columns = weight.shape
-    blocks = torch.from_numpy(weight).reshape(-1, 8, 32)
-    minima = (-blocks.amin(dim=-1)).clamp(min=0)
-    scales = (blocks.amax(dim=-1) + minima) / 15.0
-    base = scales.amax(dim=-1, keepdim=True) / 63.0
-    # The stored minimum scale is nonnegative, with a positive-zero header.
-    min_base = minima.amax(dim=-1, keepdim=True).abs() / 63.0
-    scale_codes = (
-        torch.where(base > 0, torch.round(scales / base), 0)
-        .clamp(0, 63)
-        .to(torch.uint8)
-    )
-    min_codes = (
-        torch.where(min_base > 0, torch.round(minima / min_base), 0)
-        .clamp(0, 63)
-        .to(torch.uint8)
-    )
-    steps = base * scale_codes.float()
-    biases = min_base * min_codes.float()
-    codes = torch.where(
-        steps[..., None] > 0,
-        torch.round((blocks + biases[..., None]) / steps[..., None]),
-        0,
-    ).clamp(0, 15).to(torch.uint8)
-    scale_bytes = base.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    min_bytes = min_base.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    packed_scales = torch.cat(
-        (
-            (scale_codes[:, :4] & 63) | ((scale_codes[:, 4:] & 48) << 2),
-            (min_codes[:, :4] & 63) | ((min_codes[:, 4:] & 48) << 2),
-            (scale_codes[:, 4:] & 15) | ((min_codes[:, 4:] & 15) << 4),
-        ),
-        dim=-1,
-    ).numpy()
-    payload = (codes[:, 0::2] | (codes[:, 1::2] << 4)).reshape(-1, 128).numpy()
-    packed = np.concatenate((scale_bytes, min_bytes, packed_scales, payload), axis=-1)
-    return packed.reshape(rows, columns // 256 * 144)
-
-
-def _torch_gguf_q5_k_oracle(weight):
-    rows, columns = weight.shape
-    blocks = torch.from_numpy(weight).reshape(-1, 8, 32)
-    minima = (-blocks.amin(dim=-1)).clamp(min=0)
-    scales = (blocks.amax(dim=-1) + minima) / 31.0
-    base = scales.amax(dim=-1, keepdim=True) / 63.0
-    # The stored minimum scale is nonnegative, with a positive-zero header.
-    min_base = minima.amax(dim=-1, keepdim=True).abs() / 63.0
-    scale_codes = torch.where(
-        base > 0, torch.round(scales / base), 0
-    ).clamp(0, 63).to(torch.uint8)
-    min_codes = torch.where(
-        min_base > 0, torch.round(minima / min_base), 0
-    ).clamp(0, 63).to(torch.uint8)
-    steps = base * scale_codes.float()
-    biases = min_base * min_codes.float()
-    codes = torch.where(
-        steps[..., None] > 0,
-        torch.round((blocks + biases[..., None]) / steps[..., None]),
-        0,
-    ).clamp(0, 31).to(torch.uint8)
-    scale_bytes = base.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    min_bytes = min_base.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    packed_scales = torch.cat(
-        (
-            (scale_codes[:, :4] & 63) | ((scale_codes[:, 4:] & 48) << 2),
-            (min_codes[:, :4] & 63) | ((min_codes[:, 4:] & 48) << 2),
-            (scale_codes[:, 4:] & 15) | ((min_codes[:, 4:] & 15) << 4),
-        ), dim=-1,
-    ).numpy()
-    bit_positions = torch.arange(8, dtype=torch.uint8).reshape(1, 8, 1)
-    high = (((codes >> 4) & 1) << bit_positions).sum(dim=1).to(torch.uint8).numpy()
-    low = ((codes[:, 0::2] & 15) | ((codes[:, 1::2] & 15) << 4))
-    payload = low.reshape(-1, 128).numpy()
-    packed = np.concatenate(
-        (scale_bytes, min_bytes, packed_scales, high, payload), axis=-1
-    )
-    return packed.reshape(rows, columns // 256 * 176)
 
 
 def _torch_gguf_q6_k_oracle(weight):
@@ -1811,6 +1710,31 @@ def test_gguf_tiny_signed_blocks_survive_decode(qtype, rows):
     packed = np.asarray(native.gguf_quantize_weight_mlx(mx.array(weight), qtype))
 
     np.testing.assert_array_equal(packed[:2], _fallback_gguf_quantize(weight[:2], qtype))
+    decoded = _dequantize_gguf_tensor_numpy(packed[:2], qtype)
+    assert np.all(decoded[0, ::2] < 0)
+    assert np.all(decoded[0, 1::2] > 0)
+    assert not decoded[1].any()
+
+
+@pytest.mark.parametrize("qtype", ["Q4_K", "Q5_K", "Q4_0", "Q8_0"])
+def test_gguf_tiny_alternating_blocks_survive_decode_7901(qtype):
+    from gptqmodel.nn_modules.qlinear.gguf import (
+        _dequantize_gguf_tensor_numpy,
+        _fallback_gguf_quantize,
+    )
+
+    # #7901: every block scale (and the K-quant minimum) underflows FP16, so
+    # an unclamped packer writes zero and erases the block. The CPU encoder
+    # preserves the signs exactly; the Metal packer must emit the same bytes.
+    peak = np.float32(2.0**-24)
+    weight = np.zeros((2, 256), dtype=np.float32)
+    weight[0, ::2] = -peak
+    weight[0, 1::2] = peak
+    packed = np.asarray(native.gguf_quantize_weight_mlx(mx.array(weight), qtype))
+
+    np.testing.assert_array_equal(
+        packed[:2], _fallback_gguf_quantize(weight[:2], qtype)
+    )
     decoded = _dequantize_gguf_tensor_numpy(packed[:2], qtype)
     assert np.all(decoded[0, ::2] < 0)
     assert np.all(decoded[0, 1::2] > 0)
