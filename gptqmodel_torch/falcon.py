@@ -88,12 +88,12 @@ class _Layer(nn.Module):
             self.input_layernorm = nn.LayerNorm(*norm)
             if not config["parallel_attn"]:
                 self.post_attention_layernorm = nn.LayerNorm(*norm)
-        self.self_attention = _Attention(config, index, group)
+        self.self_attn = _Attention(config, index, group)
         self.mlp = _MLP(config, group)
 
     def forward(self, x, positions, mask, cache):
         normalized = self.ln_attn(x) if self.dual_norm else self.input_layernorm(x)
-        attended = self.self_attention(normalized, positions, mask, cache)
+        attended = self.self_attn(normalized, positions, mask, cache)
         if self.parallel:
             mlp_input = self.ln_mlp(x) if self.dual_norm else normalized
             return self.mlp(mlp_input) + attended + x

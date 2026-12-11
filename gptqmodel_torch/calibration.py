@@ -726,7 +726,7 @@ _GRANITE_ROUTED = _RoutedGatedPlan(
     shared_groups=(("input_linear",), ("output_linear",)),
 )
 _TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up",), _GROUPS[3]))
-_FUSED_ATTENTION = (("self_attention.fused_qkv",), ("self_attention.out",))
+_FUSED_ATTENTION = (("self_attn.fused_qkv",), ("self_attn.out",))
 _FUSED_MLP = (("mlp.up",), ("mlp.down",))
 _NEOX = CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP), "gpt_neox.layers")
 _NESTED_ATTENTION = (

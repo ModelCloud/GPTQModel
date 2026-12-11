@@ -128,7 +128,7 @@ class FalconDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
-        self.self_attention = FalconAttention(config, layer_idx)
+        self.self_attn = FalconAttention(config, layer_idx)
         self.mlp = FalconMLP(config)
 
         def norm():
@@ -156,7 +156,7 @@ class FalconDecoderLayer(GradientCheckpointingLayer):
         **kwargs,
     ):
         normalized = self.ln_attn(hidden_states) if hasattr(self, "ln_attn") else self.input_layernorm(hidden_states)
-        attended, _ = self.self_attention(
+        attended, _ = self.self_attn(
             normalized,
             attention_mask,
             layer_past=layer_past,
@@ -233,7 +233,7 @@ class FalconModel(FalconPreTrainedModel):
             )
             bias = build_alibi_tensor(padding, self.config.attention_heads, hidden.dtype)
             mask = (
-                bias.reshape(hidden.size(0), self.config.attention_heads, 1, -1) * self.h[0].self_attention.scaling
+                bias.reshape(hidden.size(0), self.config.attention_heads, 1, -1) * self.h[0].self_attn.scaling
                 + mask
             )
         for layer in self.h:
