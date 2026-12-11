@@ -24,6 +24,16 @@ def test_cuda_entrypoints_guard_device_and_launch(source_path):
     assert "C10_CUDA_KERNEL_LAUNCH_CHECK" in source
 
 
+def test_awq_gemm_dequantize_launches_on_current_stream():
+    source = (ROOT / "gptqmodel_ext/awq/quantization/gemm_cuda_gen.cu").read_text()
+    body = source[source.index("torch::Tensor dequantize_weights_cuda("):]
+    assert "const cudaStream_t stream = at::cuda::getCurrentCUDAStream();" in body
+    assert "dequantize_weights<nv_bfloat16><<<num_blocks, threads_per_block, 0, stream>>>" in body
+    assert "dequantize_weights<half><<<num_blocks, threads_per_block, 0, stream>>>" in body
+    assert "dequantize_weights<nv_bfloat16><<<num_blocks, threads_per_block>>>" not in body
+    assert "dequantize_weights<half><<<num_blocks, threads_per_block>>>" not in body
+
+
 def test_awq_gemv_native_contract_checks_tensor_layout_and_device():
     source = (ROOT / "gptqmodel_ext/awq/quantization/gemv_cuda.cu").read_text()
     for contract in (
