@@ -19,7 +19,22 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.chatglm.modeling_chatglm import ChatGLMForConditionalGeneration
 from gptqmodel.quantization.awq.utils.module import get_op_name
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.test_chatglm_local_port import _config, _model
+
+
+def _released_key(name):
+    """Map a canonical ChatGLM runtime key to its released checkpoint spelling."""
+
+    for canonical, released in (
+        ("transformer.embedding.token_embedding", "transformer.embedding.word_embeddings"),
+        (".self_attention.qkv.", ".self_attention.query_key_value."),
+        (".self_attention.out.", ".self_attention.dense."),
+        (".mlp.up.", ".mlp.dense_h_to_4h."),
+        (".mlp.down.", ".mlp.dense_4h_to_h."),
+    ):
+        name = name.replace(canonical, released)
+    return name
 
 
 @pytest.mark.parametrize("checkpoint", ["THUDM/chatglm2-6b", "THUDM/chatglm3-6b", "THUDM/glm-4-9b-chat"])
@@ -30,20 +45,25 @@ def test_chatglm_pinned_checkpoint_exact_weight_contract(checkpoint):
     config = ChatGLMConfig.from_dict(reference["config"])
     with torch.device("meta"):
         model = ChatGLMQModel.loader.from_config(config)
-    # Digest of the sorted released safetensors key inventory at the pinned revision.
-    keys = sorted(model.state_dict())
-    assert len(keys) == reference["key_count"]
-    assert hashlib.sha256("\n".join(keys).encode()).hexdigest() == reference["keys_sha256"]
+    # Digest of the sorted released safetensors key inventory at the pinned
+    # revision. The runtime registers canonical slots, so map each key back to
+    # its published spelling and verify the rename is lossless.
+    released = sorted(_released_key(name) for name in model.state_dict())
+    assert len(released) == reference["key_count"]
+    assert hashlib.sha256("\n".join(released).encode()).hexdigest() == reference["keys_sha256"]
+    canonical = {canonicalize_checkpoint_key(name) for name in released}
+    assert canonical == set(model.state_dict())
     plan = ModulePlan.from_tree(ChatGLMQModel.module_tree)
     declared = {name for group in ChatGLMQModel.simple_layer_modules(config, SimpleNamespace(dynamic=None))
                 for name in group}
-    for name in keys:
-        if not name.startswith("transformer.encoder.layers."):
+    for name in released:
+        canonical_name = canonicalize_checkpoint_key(name)
+        if not canonical_name.startswith("transformer.encoder.layers."):
             continue
-        relative = ".".join(name.split(".")[4:-1])
+        relative = ".".join(canonical_name.split(".")[4:-1])
         owner = plan.find(relative)
         assert owner is not None, (checkpoint, name)
-        if isinstance(model.get_submodule(".".join(name.split(".")[:-1])), torch.nn.Linear):
+        if isinstance(model.get_submodule(".".join(canonical_name.split(".")[:-1])), torch.nn.Linear):
             assert relative in declared
         else:
             assert set(owner.flags) & {"!", "?"}
@@ -63,8 +83,8 @@ def test_chatglm_real_state_dict_and_live_plan(rope_ratio, mqa, rmsnorm, bias):
     nn.Module.__init__(wrapper)
     wrapper.__dict__["model"] = model
     plan = ModulePlan.from_tree(wrapper.module_tree)
-    linears = {"self_attention.query_key_value", "self_attention.dense",
-               "mlp.dense_h_to_4h", "mlp.dense_4h_to_h"}
+    linears = {"self_attention.qkv", "self_attention.out",
+               "mlp.up", "mlp.down"}
     declared = {name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     assert declared == linears
     # Independently audited against THUDM/chatglm3-6b's original
@@ -76,7 +96,7 @@ def test_chatglm_real_state_dict_and_live_plan(rope_ratio, mqa, rmsnorm, bias):
         expected |= {name + ".bias" for name in linears}
     if not rmsnorm:
         expected |= {"input_layernorm.bias", "post_attention_layernorm.bias"}
-    global_keys = {"transformer.embedding.word_embeddings.weight", "transformer.output_layer.weight",
+    global_keys = {"transformer.embedding.token_embedding.weight", "transformer.output_layer.weight",
                    "transformer.rotary_pos_emb.inv_freq", "transformer.encoder.final_layernorm.weight"}
     if not rmsnorm:
         global_keys.add("transformer.encoder.final_layernorm.bias")
@@ -94,7 +114,7 @@ def test_chatglm_real_state_dict_and_live_plan(rope_ratio, mqa, rmsnorm, bias):
         for name in declared:
             assert isinstance(layer.get_submodule(name), nn.Linear)
             assert plan.find(name + ".undeclared") is None
-        qkv = layer.self_attention.query_key_value
+        qkv = layer.self_attention.qkv
         assert qkv.out_features == config.kv_channels * (
             config.num_attention_heads + 2 * config.num_key_value_heads
         )
@@ -119,8 +139,8 @@ def test_chatglm_awq_scale_folds_preserve_layer_output(rope_ratio, mqa, rmsnorm)
         # The packed QKV output and the packed SwiGLU input are wider than
         # `dense` / `dense_4h_to_h`, so only the two pre-norms fold.
         assert [(source, targets) for source, targets, _consumers in checked] == [
-            ("input_layernorm", ["self_attention.query_key_value"]),
-            ("post_attention_layernorm", ["mlp.dense_h_to_4h"]),
+            ("input_layernorm", ["self_attention.qkv"]),
+            ("post_attention_layernorm", ["mlp.up"]),
         ]
         _reference, features = _capture(layer, forward)
         features = _quantized_features(layer, features, ChatGLMQModel.module_tree)
@@ -160,7 +180,7 @@ def test_chatglm_registry_alias_inventory_and_unchanged_plan():
     assert inventory["models"]["chatglm"] == "ChatGLMQModel"
     assert inventory["cases"]["ChatGLMQModel/gptq"] == {
         "layers": ["transformer.encoder.layers"],
-        "blocks": [["input_layernorm:!"], ["self_attention.query_key_value"],
-                   ["self_attention.dense"], ["post_attention_layernorm:!"],
-                   ["mlp.dense_h_to_4h"], ["mlp.dense_4h_to_h"]],
+        "blocks": [["input_layernorm:!"], ["self_attention.qkv"],
+                   ["self_attention.out"], ["post_attention_layernorm:!"],
+                   ["mlp.up"], ["mlp.down"]],
     }

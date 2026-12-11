@@ -9,6 +9,7 @@ from transformers import BloomConfig, BloomForCausalLM
 
 from gptqmodel.models.definitions.bloom import BloomQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
 @pytest.mark.parametrize("post_layernorm", [False, True])
@@ -23,16 +24,16 @@ def test_bloom_live_weight_owners_remain_in_module_plan(post_layernorm):
     plan = ModulePlan.from_tree(wrapper.module_tree)
     quantizable = {name for block in wrapper.simple_layer_modules(config, None) for name in block}
     assert quantizable == {
-        "self_attention.query_key_value",
-        "self_attention.dense",
-        "mlp.dense_h_to_4h",
-        "mlp.dense_4h_to_h",
+        "self_attention.qkv",
+        "self_attention.out",
+        "mlp.up",
+        "mlp.down",
     }
     for name in model.transformer.h[0].state_dict():
         owner = name.rsplit(".", 1)[0]
-        spec = plan.find(owner)
+        spec = plan.find(canonicalize_checkpoint_key(owner))
         assert spec is not None, name
         if spec.quantize:
-            assert owner in quantizable
+            assert canonicalize_checkpoint_key(owner) in quantizable
         else:
             assert set(spec.flags) & {"!", "?"}

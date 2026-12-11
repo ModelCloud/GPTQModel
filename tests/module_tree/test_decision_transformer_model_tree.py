@@ -19,10 +19,12 @@ import pytest
 import torch
 
 from gptqmodel.models.auto import MODEL_MAP
+from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.decision_transformer.configuration_decision_transformer import (
     DecisionTransformerConfig,
 )
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
 QC = SimpleNamespace(dynamic=None)
@@ -37,8 +39,27 @@ HEAD_MODULES = (
     "predict_action",
     "predict_return",
 )
-BLOCK_QUANTIZABLE = {"attn.c_attn", "attn.c_proj", "mlp.c_fc", "mlp.c_proj"}
-BLOCK_NORMS = {"ln_1", "ln_2"}
+BLOCK_QUANTIZABLE = {"attn.qkv", "attn.out", "mlp.up", "mlp.down"}
+BLOCK_NORMS = {"input_layernorm", "post_attention_layernorm"}
+
+
+def _canonical_spec(spec, context=""):
+    name, *flags = spec.split(":")
+    full = f"{context}.{name}" if context else name
+    canonical = canonicalize_checkpoint_key(full)
+    if context and canonical.startswith(f"{context}."):
+        canonical = canonical[len(context) + 1 :]
+    return ":".join((canonical, *flags))
+
+
+def _canonical_tree(node, context=""):
+    if isinstance(node, dict):
+        return {key: _canonical_tree(value, key) for key, value in node.items()}
+    if isinstance(node, (list, tuple)):
+        return type(node)(_canonical_tree(item, context) for item in node)
+    if isinstance(node, str):
+        return _canonical_spec(node, context)
+    return node
 
 
 @pytest.fixture(scope="module")
@@ -64,7 +85,7 @@ def case():
 
     layers, layer_names = get_layers_with_prefixes(model, definition.extract_layers_node())
     specs = tuple(
-        name.split(":", 1)[0]
+        _canonical_spec(name).split(":", 1)[0]
         for block in definition.simple_layer_modules(config, QC)
         for name in block
     )
@@ -77,7 +98,7 @@ def case():
         layers=layers,
         layer_names=layer_names,
         specs=specs,
-        plan=wrapper.module_plan(),
+        plan=ModulePlan.from_tree(_canonical_tree(definition.module_tree)),
     )
 
 
@@ -85,7 +106,7 @@ def test_decoder_prefix_and_layer_count(case):
     assert case.definition.extract_layers_node() == ["encoder.h"]
     assert len(case.layers) == case.config.n_layer
     assert case.layer_names == ["encoder.h.0", "encoder.h.1"]
-    assert "encoder.wte" in case.definition.get_base_modules(case.model)
+    assert "encoder.token_embedding" in case.definition.get_base_modules(case.model)
 
 
 def test_quantizable_specs_resolve_on_the_real_model(case):
@@ -148,5 +169,5 @@ def test_heads_stay_native_and_out_of_the_block_plan(case):
 def test_undeclared_descendants_are_rejected(case):
     assert case.plan.find("attn.unknown_proj") is None
     assert case.plan.find("mlp.unknown_proj") is None
-    assert case.plan.find("ln_1.extra") is None
+    assert case.plan.find("input_layernorm.extra") is None
     assert case.plan.find("embed_state") is None

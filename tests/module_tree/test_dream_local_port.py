@@ -17,13 +17,13 @@ from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 
 
-QUANTIZED = {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-             "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+QUANTIZED = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+             "mlp.gate", "mlp.up", "mlp.down"}
 NORMS = {"input_layernorm", "post_attention_layernorm"}
 # Audited against all 339 keys of Dream-org/Dream-v0-Instruct-7B's pinned index:
 # 12 tensors/layer * 28 layers + embedding, final norm and head.
 LAYER_KEYS = {name + ".weight" for name in QUANTIZED | NORMS} | {
-    "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias"}
+    "self_attn.q.bias", "self_attn.k.bias", "self_attn.v.bias"}
 
 
 def model_config(kv_heads=2, **kwargs):
@@ -40,7 +40,7 @@ def test_real_state_dict_owners_tags_roles_and_aliases(kv_heads, method):
     _convert_model_with_defuser(DreamQModel, model, cleanup_original=False)
     wrapper = DreamQModel(model=model, quantized=False, quantize_config=None)
     plan = wrapper.module_plan()
-    expected = {"model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"} | {
+    expected = {"model.token_embedding.weight", "model.norm.weight", "lm_head.weight"} | {
         f"model.layers.{index}.{key}" for index in range(2) for key in LAYER_KEYS}
     assert set(model.state_dict()) == expected
     assert len(model.state_dict()) == 27
@@ -53,10 +53,10 @@ def test_real_state_dict_owners_tags_roles_and_aliases(kv_heads, method):
             assert spec is not None, key
             assert spec.quantize is (owner in QUANTIZED)
             assert spec.quantize or "!" in spec.flags
-    for name, role in [("q_proj", "q"), ("k_proj", "k"), ("v_proj", "v"), ("o_proj", "o")]:
+    for name, role in [("q", "q"), ("k", "k"), ("v", "v"), ("out", "o")]:
         assert role in plan.find("self_attn." + name).flags
-    assert plan.find("self_attn.q_proj.undeclared") is None
-    assert plan.find("self_attn.q_proj_extra") is None
+    assert plan.find("self_attn.q.undeclared") is None
+    assert plan.find("self_attn.q_extra") is None
     assert wrapper.support_batch_quantize is False
 
 
@@ -66,10 +66,10 @@ def test_published_checkpoint_meta_geometry_and_complete_key_inventory():
                          rope_theta=1000000.0, max_position_embeddings=131072)
     with torch.device("meta"):
         model = DreamModel(config)
-    assert set(model.state_dict()) == {"model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"} | {
+    assert set(model.state_dict()) == {"model.token_embedding.weight", "model.norm.weight", "lm_head.weight"} | {
         f"model.layers.{index}.{key}" for index in range(28) for key in LAYER_KEYS}
     assert len(model.state_dict()) == 339
-    assert model.model.layers[0].self_attn.k_proj.weight.shape == (512, 3584)
+    assert model.model.layers[0].self_attn.k.weight.shape == (512, 3584)
 
 
 # Dream-v0 ships GQA (4 KV heads for 28 query heads), where v_proj -> o_proj is
@@ -85,10 +85,10 @@ def test_awq_scale_folds_preserve_bidirectional_layer_output(kv_heads):
         # Diffusion denoising attends bidirectionally over masked positions.
         return model(ids, attention_mask=mask).logits
 
-    expected = [("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"])]
+    expected = [("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])]
     if kv_heads == 4:
-        expected.append(("self_attn.v_proj", ["self_attn.o_proj"]))
-    expected += [("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"]), ("mlp.up_proj", ["mlp.down_proj"])]
+        expected.append(("self_attn.v", ["self_attn.out"]))
+    expected += [("post_attention_layernorm", ["mlp.gate", "mlp.up"]), ("mlp.up", ["mlp.down"])]
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(DreamQModel, model, layer, forward)
         assert [(source, targets) for source, targets, _ in checked] == expected
@@ -121,9 +121,9 @@ def test_public_awq_scale_search_packs_every_linear_and_reloads(tmp_path, monkey
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     wrapper.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     assert applied == 2 * [
-        ("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")),
-        ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")),
-        ("mlp.up_proj", ("mlp.down_proj",)),
+        ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
+        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("mlp.up", ("mlp.down",)),
     ]
     assert sum(isinstance(module, AwqTorchLinear) for module in wrapper.model.modules()) == 14
     ids = calibration[0]["input_ids"]

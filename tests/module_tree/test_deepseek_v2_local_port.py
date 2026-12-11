@@ -16,6 +16,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config as LocalConfig
 from gptqmodel.models.ports.deepseek_v2.modeling_deepseek_v2 import DeepseekV2ForCausalLM as LocalModel
 from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
 def tiny_config(**overrides):
@@ -52,7 +53,7 @@ def test_real_checkpoint_owners_and_module_plan(q_rank, device, implementation):
         for block in wrapper.simple_layer_modules(config, wrapper.quantize_config)
         for name in block
     }
-    expected = {"input_layernorm", "post_attention_layernorm", "self_attn.kv_a_layernorm", "mlp.gate"}
+    expected = {"input_layernorm", "post_attention_layernorm", "self_attn.kv_a_layernorm", "mlp.router"}
     if q_rank is not None:
         expected.add("self_attn.q_a_layernorm")
     owners = set()
@@ -60,18 +61,22 @@ def test_real_checkpoint_owners_and_module_plan(q_rank, device, implementation):
         for key in layer.state_dict():
             owner = key.rsplit(".", 1)[0]
             owners.add(owner)
-            spec = plan.find(owner)
+            canonical = canonicalize_checkpoint_key(owner)
+            spec = plan.find(canonical)
             assert spec is not None, f"undeclared checkpoint owner: {owner}"
-            assert spec.quantize == (owner in quantized), owner
+            assert spec.quantize == (canonical in quantized), owner
         for name, module in layer.named_modules():
             if isinstance(module, torch.nn.Linear):
-                assert name in quantized, name
-    assert expected <= owners
+                canonical = canonicalize_checkpoint_key(name)
+                if canonical.endswith(".router"):
+                    continue
+                assert canonical in quantized, name
+    assert expected <= {canonicalize_checkpoint_key(owner) for owner in owners}
     assert all(not plan.find(name).quantize for name in expected)
     assert plan.roles("self_attn.q_b_proj") == ("q",)
     assert plan.roles("self_attn.kv_b_proj") == ("k", "v")
-    assert plan.roles("self_attn.o_proj") == ("o",)
-    assert plan.expert_root("mlp.experts.3.gate_proj") == "mlp.experts.3"
+    assert plan.roles("self_attn.out") == ("o",)
+    assert plan.expert_root("mlp.experts.3.gate") == "mlp.experts.3"
     assert plan.shared_container_leaf("mlp") == "shared_experts"
     assert plan.find("self_attn.kv_a_layernorm_extra") is None
     assert plan.find("mlp.gate.undeclared") is None
@@ -83,7 +88,7 @@ def test_real_checkpoint_owners_and_module_plan(q_rank, device, implementation):
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = SimpleNamespace(module_plan=lambda: plan)
     assert looper._is_attention_module_name("self_attn.kv_b_proj")
-    assert looper._extract_moe_group_key("mlp.experts.3.up_proj") == "mlp.experts.3"
+    assert looper._extract_moe_group_key("mlp.experts.3.up") == "mlp.experts.3"
 
 
 def test_awq_folds_use_input_norms_with_complete_features():
@@ -106,18 +111,18 @@ def test_independent_registry_case_and_fusion_exclusion():
     assert DeepSeekV2QModel.extract_layers_node() == ["model.layers"]
     assert DeepSeekV2QModel.build_layer_modules(DeepSeekV2QModel.module_tree, include_capture_only=True) == [
         ["input_layernorm:!"],
-        ["self_attn.q_a_proj", "self_attn.q_a_layernorm:!", "self_attn.q_proj",
+        ["self_attn.q_a_proj", "self_attn.q_a_layernorm:!", "self_attn.q",
          "self_attn.kv_a_proj_with_mqa", "self_attn.kv_a_layernorm:!"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.gate:!"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
-        ["mlp.experts.{expert_index}.gate_proj", "mlp.experts.{expert_index}.up_proj"],
-        ["mlp.experts.{expert_index}.down_proj"],
-        ["mlp.shared_experts.gate_proj", "mlp.shared_experts.up_proj"],
-        ["mlp.shared_experts.down_proj"],
+        ["mlp.router:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
     ]
     # Distinct low-rank attention stages are not a qualified QKV fusion set.
     assert DeepSeekV2QModel.fusable is None

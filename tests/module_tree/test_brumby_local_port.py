@@ -17,29 +17,29 @@ from gptqmodel.utils.model import get_layers_with_prefixes
 
 
 QUANTIZED = {
-    "self_attn.q_proj",
-    "self_attn.k_proj",
-    "self_attn.v_proj",
-    "self_attn.o_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
-    "mlp.down_proj",
+    "self_attn.q",
+    "self_attn.k",
+    "self_attn.v",
+    "self_attn.out",
+    "mlp.gate",
+    "mlp.up",
+    "mlp.down",
 }
 DENSE = {"input_layernorm", "post_attention_layernorm", "self_attn.g_proj", "self_attn.q_norm", "self_attn.k_norm"}
 BLOCKS = [
     ["input_layernorm:!"],
     [
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
         "self_attn.g_proj:!",
         "self_attn.q_norm:!",
         "self_attn.k_norm:!",
     ],
-    ["self_attn.o_proj"],
+    ["self_attn.out"],
     ["post_attention_layernorm:!"],
-    ["mlp.gate_proj", "mlp.up_proj"],
-    ["mlp.down_proj"],
+    ["mlp.gate", "mlp.up"],
+    ["mlp.down"],
 ]
 
 
@@ -80,14 +80,14 @@ def test_real_checkpoint_weight_owners_and_plan_consumers(layout, method, bias):
     }
     assert simple == QUANTIZED
     owners = QUANTIZED | DENSE
-    expected = {"model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"}
+    expected = {"model.token_embedding.weight", "model.norm.weight", "lm_head.weight"}
     for index, layer in enumerate(model.model.layers):
         actual = layer.state_dict()
         assert {key.rsplit(".", 1)[0] for key in actual} == owners
         expected_keys = {name + ".weight" for name in owners}
         if bias:
             expected_keys |= {
-                "self_attn." + name + ".bias" for name in ("q_proj", "k_proj", "v_proj", "g_proj", "o_proj")
+                "self_attn." + name + ".bias" for name in ("q", "k", "v", "g_proj", "out")
             }
         assert set(actual) == expected_keys
         expected |= {f"model.layers.{index}." + key for key in expected_keys}
@@ -103,13 +103,13 @@ def test_real_checkpoint_weight_owners_and_plan_consumers(layout, method, bias):
                 assert not spec.quantize and not spec.capture_only
     assert set(model.state_dict()) == expected
     for path, role in [
-        ("self_attn.q_proj", "q"),
-        ("self_attn.k_proj", "k"),
-        ("self_attn.v_proj", "v"),
-        ("self_attn.o_proj", "o"),
-        ("mlp.gate_proj", "gate"),
-        ("mlp.up_proj", "up"),
-        ("mlp.down_proj", "down"),
+        ("self_attn.q", "q"),
+        ("self_attn.k", "k"),
+        ("self_attn.v", "v"),
+        ("self_attn.out", "o"),
+        ("mlp.gate", "gate"),
+        ("mlp.up", "up"),
+        ("mlp.down", "down"),
     ]:
         assert role in plan.find(path).roles
     assert BrumbyQModel.fusable is None
@@ -139,12 +139,12 @@ def test_publisher_full_size_meta_checkpoint_inventory(layout, layers, heads, hi
         model = BrumbyForCausalLM(config)
     # Pinned publisher safetensors indexes have these exact keys; no runtime
     # rotary buffers or retention-cache tensors belong to a checkpoint.
-    expected = {"model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"}
+    expected = {"model.token_embedding.weight", "model.norm.weight", "lm_head.weight"}
     expected |= {f"model.layers.{i}.{name}.weight" for i in range(layers) for name in QUANTIZED | DENSE}
     assert set(model.state_dict()) == expected
     assert len(expected) == 3 + layers * 12
-    assert model.model.layers[0].self_attn.q_proj.weight.shape == (heads * 128, hidden)
-    assert model.model.layers[0].self_attn.k_proj.weight.shape == (8 * 128, hidden)
+    assert model.model.layers[0].self_attn.q.weight.shape == (heads * 128, hidden)
+    assert model.model.layers[0].self_attn.k.weight.shape == (8 * 128, hidden)
 
 
 @pytest.mark.parametrize("use_exp", [False, True], ids=["retention", "exp_attention"])
@@ -164,7 +164,7 @@ def test_awq_scale_folds_preserve_real_decoder_output(layout, use_exp):
         # The dense retention gate reads the input norm, so the input-norm fold
         # compensates it. GQA (Hkv < Hq) leaves v_proj -> o_proj shape-incompatible.
         assert checked == [
-            ("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], ["self_attn.g_proj"]),
-            ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"], []),
-            ("mlp.up_proj", ["mlp.down_proj"], []),
+            ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], ["self_attn.g_proj"]),
+            ("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+            ("mlp.up", ["mlp.down"], []),
         ]

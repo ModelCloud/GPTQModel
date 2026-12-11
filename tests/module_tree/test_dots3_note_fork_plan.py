@@ -13,15 +13,15 @@ from gptqmodel.models.module_plan import ModulePlan
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "ports" / "native_parity" / "dots3_note.json"
-ROUTED_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
+ROUTED_PROJECTIONS = ("gate", "up", "down")
 
 
 def test_dots3_note_owns_declared_routed_projection():
     definition = MODEL_MAP["dots3_note"]
     plan = ModulePlan.from_tree(definition.module_tree)
-    spec = plan.find("mlp.experts.7.gate_proj")
+    spec = plan.find("mlp.experts.7.gate")
     assert spec is not None and spec.quantize
-    assert plan.find("mlp.experts.7.gate_proj.undeclared") is None
+    assert plan.find("mlp.experts.7.gate.undeclared") is None
 
 
 def test_dots3_note_load_hook_leaves_port_classes_untouched():
@@ -45,7 +45,7 @@ def _tiny_dots3_note(definition):
 
 def test_dots3_note_routed_experts_split_into_declared_linears():
     """The loader's conversion must expose every routed expert as the declared
-    ``mlp.experts.<id>.{gate,up,down}_proj`` linears without changing the forward.
+    ``mlp.experts.<id>.{gate,up,down}`` linears without changing the forward.
 
     The vendored port stacks routed experts into 3-D ``Dots3NoteExperts``
     parameters. Left fused, the per-expert specs resolve nothing
