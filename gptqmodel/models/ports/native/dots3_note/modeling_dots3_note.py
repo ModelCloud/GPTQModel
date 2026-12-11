@@ -150,13 +150,11 @@ class Dots3NoteExperts(mla.DeepseekV3Experts):
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
         self.gate_up_proj = nn.Parameter(torch.empty(self.num_experts, 2 * self.intermediate_dim, self.hidden_dim))
-        self.down = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
+        # Match the parent storage: the published tensor name is ``down_proj``
+        # and the canonical view is the inherited ``down`` property. Storing it
+        # as ``down`` here made ``down``/``down_proj`` resolve to each other.
+        self.down_proj = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim, self.intermediate_dim))
         self.act_fn = ACT2FN[config.hidden_act]
-
-    @property
-    def down_proj(self):
-        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
-        return self.down
 
 
 class Dots3NoteTextTopkRouter(mla.DeepseekV3TopkRouter):
