@@ -267,6 +267,8 @@ print("ok")
         ((1, 4, 7), 64, 96),  # rhs width is not a power of two
         ((3,), 64, 16),
         ((2, 3), 32, 200),  # several column tiles and a partial last tile
+        ((2,), 16, 5),  # rhs width is not a multiple of four: no aligned float4 row loads
+        ((2,), 32, 7),  # odd width keeps every row 4-byte but not 16-byte aligned
         ((2, 1, 4), 16, 24),
         ((2,), 64, 300),  # wider than one launch tile on NVIDIA
         ((2,), 32, 600),  # wider than one launch tile on both vendors

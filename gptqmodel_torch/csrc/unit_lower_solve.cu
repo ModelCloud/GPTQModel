@@ -168,13 +168,17 @@ __global__ void uls_dl_kernel(const float* __restrict__ GB,
 #pragma unroll
     for (int b = 0; b < TS; ++b) acc[a][b] = 0.f;
 
+  // A row starts at r * D floats, so a 16-byte vector load is aligned only
+  // when the right-hand-side width is a multiple of four. Otherwise the
+  // scalar tail path handles every row.
+  const bool vector_ok = (D & 3) == 0;
   for (int d0 = 0; d0 < D; d0 += 32) {
     for (int idx = threadIdx.x & 63; idx < C * 8; idx += 64) {
       const int r = idx >> 3;
       const int dq = (idx & 7) * 4;
       float g4[4] = {0.f, 0.f, 0.f, 0.f};
       float x4[4] = {0.f, 0.f, 0.f, 0.f};
-      if (d0 + dq + 3 < D) {
+      if (vector_ok && d0 + dq + 3 < D) {
         *reinterpret_cast<float4*>(g4) = *reinterpret_cast<const float4*>(GBn + r * D + d0 + dq);
         *reinterpret_cast<float4*>(x4) = *reinterpret_cast<const float4*>(Xn + r * D + d0 + dq);
       } else {
