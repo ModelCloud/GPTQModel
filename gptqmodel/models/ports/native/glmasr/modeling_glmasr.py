@@ -60,12 +60,12 @@ class GlmAsrAttention(nn.Module):
 class GlmAsrMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, state):
-        return self.fc2(self.act_fn(self.fc1(state)))
+        return self.down(self.act_fn(self.up(state)))
 
 
 class GlmAsrEncoderLayer(GradientCheckpointingLayer):

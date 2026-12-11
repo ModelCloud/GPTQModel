@@ -196,8 +196,8 @@ class MuseGlimmerConfig(ModelingConfig):
         "vision_config": MuseGlimmerVisionConfig,
     }
     base_model_tp_plan = {
-        "vision_adapter.fc1": "colwise",
-        "vision_adapter.fc2": "rowwise",
+        "vision_adapter.up": "colwise",
+        "vision_adapter.down": "rowwise",
         "vision_projection": "colwise_gather_output",
     }
 

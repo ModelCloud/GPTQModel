@@ -153,11 +153,11 @@ class CLIPMLP(nn.Module):
         super().__init__()
         self.config = config
         self.activation_fn = ACT2FN[config.hidden_act]
-        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
 
     def forward(self, hidden_states):
-        return self.fc2(self.activation_fn(self.fc1(hidden_states)))
+        return self.down(self.activation_fn(self.up(hidden_states)))
 
 
 class CLIPEncoderLayer(GradientCheckpointingLayer):
@@ -219,8 +219,8 @@ class CLIPPreTrainedModel(NativePreTrainedModel):
                     init.normal_(linear.weight, std=residual_std)
                 init.normal_(module.out.weight, std=config.hidden_size ** -0.5 * factor)
             else:
-                init.normal_(module.fc1.weight, std=(2 * config.hidden_size) ** -0.5 * factor)
-                init.normal_(module.fc2.weight, std=residual_std)
+                init.normal_(module.up.weight, std=(2 * config.hidden_size) ** -0.5 * factor)
+                init.normal_(module.down.weight, std=residual_std)
         elif isinstance(module, (CLIPModel, CLIPTextModelWithProjection, CLIPVisionModelWithProjection)):
             for name in ("text_projection", "visual_projection"):
                 projection = getattr(module, name, None)

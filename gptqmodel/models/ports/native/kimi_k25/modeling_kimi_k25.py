@@ -97,12 +97,12 @@ class Kimi_K25VisionRotaryEmbedding(nn.Module):
 class Kimi_K25VisionMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
         self.act = ACT2FN[config.hidden_act]
-        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
 
     def forward(self, x):
-        return self.fc2(self.act(self.fc1(x)))
+        return self.down(self.act(self.up(x)))
 
 
 class Kimi_K25VisionAttention(nn.Module):

@@ -101,13 +101,13 @@ class Ernie4_5_VLMoeVisionTransformerPretrainedModel(Ernie4_5_VLMoePreTrainedMod
 class Ernie4_5_VLMoeVisionMLP(nn.Module):
     def __init__(self, input_width, width, eps):
         super().__init__()
-        self.fc1 = nn.Linear(input_width, width)
+        self.up = nn.Linear(input_width, width)
         self.act_fn = nn.GELU()
-        self.fc2 = nn.Linear(width, width)
+        self.down = nn.Linear(width, width)
         self.ln = nn.LayerNorm(width, eps=eps)
 
     def forward(self, x):
-        return self.ln(self.fc2(self.act_fn(self.fc1(x))))
+        return self.ln(self.down(self.act_fn(self.up(x))))
 
 
 class Ernie4_5_VLMoeVariableResolutionResamplerModel(nn.Module):
@@ -122,7 +122,7 @@ class Ernie4_5_VLMoeVariableResolutionResamplerModel(nn.Module):
         self.after_norm = Ernie4_5_VLMoeRMSNorm(t.hidden_size, t.rms_norm_eps)
 
     def forward(self, x, grid_thw):
-        merged = self.spatial_linear(x.reshape(-1, self.spatial_linear.fc1.in_features))
+        merged = self.spatial_linear(x.reshape(-1, self.spatial_linear.up.in_features))
         chunks = []
         sizes = grid_thw.prod(-1) // self.spatial_merge_size**2
         for (frames, h, w), part in zip(grid_thw.tolist(), merged.split(sizes.tolist())):
