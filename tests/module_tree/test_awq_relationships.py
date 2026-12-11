@@ -161,7 +161,7 @@ def test_nonlinear_and_residual_boundaries_are_not_fold_sources(family, paths):
 
 
 @pytest.mark.parametrize("family,expected", [
-    ("internlm2", [["attention.qkv"], ["attention.out"]]),
+    ("internlm2", [["attention.fused_qkv"], ["attention.out"]]),
     ("minicpm", [["self_attn.q", "self_attn.k", "self_attn.v"], ["self_attn.out"], ["mlp.gate", "mlp.up"], ["mlp.down"]]),
 ])
 def test_parallel_projections_are_not_declared_as_sequential(family, expected):
