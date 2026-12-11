@@ -20,7 +20,8 @@ _LANGUAGE = "model.language_model."
 _VISION = "model.vision_tower."
 _PROJECTOR = "model.mm_projector."
 _RELEASE_VISION_LAYERS = {
-    "norm0": "input_layernorm", "input_layernorm": "post_attention_layernorm", "wo": "attn.proj", "mlp.fc0": "mlp.fc1", "mlp.fc1": "mlp.fc2",
+    "norm0": "input_layernorm", "norm1": "post_attention_layernorm", "wo": "attn.proj",
+    "mlp.fc0": "mlp.fc1", "mlp.fc1": "mlp.fc2",
 }
 
 

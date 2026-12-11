@@ -149,10 +149,45 @@ def test_published_puzzle_inventory():
     with torch.device("meta"):
         shapes, _ = _source_shapes(StandaloneNemotronHPuzzle(config))
 
-    # Canonical main-decoder inventory from all shards at revision 8fe55468.
+    # Canonical main-decoder inventory from all shards at revision 8fe55468, with the
+    # module vocabulary canonicalized (q_proj -> q, up_proj -> up, norm_f -> final_layernorm).
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert len(shapes) == 41643
-    assert digest == "d3b36ba2fe9a94a45ffd23a6c81ec5a22e079331bb0553588ce1f714ac0715a4"
+    assert digest == "218c0fb6ba50fbb12dd5f7b4cf102286b5be0ba0399b97095d947ccefdfbeaa6"
+
+
+def test_published_puzzle_accepts_per_block_expert_routing():
+    from gptqmodel_torch.nemotron_h import StandaloneNemotronHPuzzle
+
+    path = _INVENTORIES.parent.parent / "nemotron_h_puzzle/checkpoint_config.json"
+    config = json.loads(path.read_text())
+    config["quantization_config"] = {"quant_method": "awq", "bits": 4, "group_size": 128}
+    with torch.device("meta"):
+        model = StandaloneNemotronHPuzzle(config)
+
+    expected = [
+        block["num_experts_per_tok"] for block in config["block_configs"] if block["block_type"] == "moe"
+    ]
+    actual = [layer.mixer.routing[2] for layer in model.model.layers if layer.block_type == "moe"]
+    assert actual == expected
+    assert len(set(expected)) > 1
+
+
+def test_puzzle_rejects_conflicting_or_unknown_block_options():
+    from gptqmodel_torch.nemotron_h import StandaloneNemotronHPuzzle
+
+    path = _INVENTORIES.parent.parent / "nemotron_h_puzzle/checkpoint_config.json"
+    config = json.loads(path.read_text())
+    config["quantization_config"] = {"quant_method": "awq", "bits": 4, "group_size": 128}
+    block = config["block_configs"][1]
+    block["experts_per_token"] = block["num_experts_per_tok"] + 1
+    with torch.device("meta"), pytest.raises(ValueError, match="Conflicting Nemotron-H Puzzle block options"):
+        StandaloneNemotronHPuzzle(config)
+
+    block.pop("experts_per_token")
+    block["unknown_option"] = 1
+    with torch.device("meta"), pytest.raises(ValueError, match="Unsupported Nemotron-H Puzzle block options"):
+        StandaloneNemotronHPuzzle(config)
 
 
 @pytest.mark.parametrize("release", ["8b", "nano"])
