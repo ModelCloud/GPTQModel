@@ -82,6 +82,7 @@ def _qqq_quantize_weight_mlx_to_torch(
     inverse_hessian: torch.Tensor,
     *,
     group_size: int,
+    value_limit: float | None = None,
 ):
     import mlx.core as mx
 
@@ -93,6 +94,7 @@ def _qqq_quantize_weight_mlx_to_torch(
         mx.from_dlpack(weight.contiguous()),
         mx.from_dlpack(inverse_hessian.contiguous()),
         group_size=group_size,
+        value_limit=value_limit,
     )
     return tuple(
         None if value is None else _mlx_array_to_torch(value, weight.device)
@@ -1235,6 +1237,7 @@ class QQQ:
                     W,
                     Hinv,
                     group_size=groupsize,
+                    value_limit=limits.max_abs_value,
                 )
             )
             scale.append(mlx_scale)

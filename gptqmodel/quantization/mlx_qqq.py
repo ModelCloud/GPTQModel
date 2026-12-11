@@ -45,12 +45,42 @@ def _qqq_group_kernel():
     )
 
 
-@lru_cache(maxsize=1)
-def _qqq_dynamic_group_kernel():
+_DYNAMIC_GRID_HEADER = """
+    inline float qqq_group_scale(float minimum, float maximum) {
+        float span = maximum - minimum;
+        bool wide = metal::isfinite(minimum) && metal::isfinite(maximum)
+            && metal::isinf(span);
+        return wide ? maximum / 15.0f - minimum / 15.0f : span / 15.0f;
+    }
+
+    inline float2 qqq_group_code_bounds(float scale, float limit) {
+        // The zero point is 8, so the negative endpoint is one step wider.
+        if (metal::isfinite(scale) && scale > 0.0f && scale * 8.0f > limit) {
+            float steps = metal::floor(limit / scale);
+            if (scale * steps > limit) steps -= 1.0f;
+            return float2(metal::max(0.0f, 8.0f - steps),
+                          metal::min(15.0f, 8.0f + steps));
+        }
+        return float2(0.0f, 15.0f);
+    }
+"""
+
+
+def _dynamic_grid_header(value_limit):
+    import mlx.core as mx
+
+    maximum = mx.finfo(mx.float32).max
+    limit = maximum if value_limit is None else min(value_limit, maximum)
+    return _DYNAMIC_GRID_HEADER + f"\nconstant float qqq_value_limit = {limit:.9e}f;\n"
+
+
+@lru_cache(maxsize=4)
+def _qqq_dynamic_group_kernel(value_limit=None):
     import mlx.core as mx
 
     return mx.fast.metal_kernel(
         name="gptqmodel_qqq_dynamic_group_update",
+        header=_dynamic_grid_header(value_limit),
         input_names=["weights", "hinv"],
         output_names=["quantized", "errors", "scales", "zeros"],
         source="""
@@ -84,7 +114,7 @@ def _qqq_dynamic_group_kernel():
                     minimum = -1.0f;
                     maximum = 1.0f;
                 }
-                shared_scale[0] = (maximum - minimum) / 15.0f;
+                shared_scale[0] = qqq_group_scale(minimum, maximum);
                 shared_zero[0] = 8.0f;
                 scales[row] = shared_scale[0];
                 zeros[row] = shared_zero[0];
@@ -92,10 +122,11 @@ def _qqq_dynamic_group_kernel():
             threadgroup_barrier(mem_flags::mem_threadgroup);
             float scale = shared_scale[0];
             float zero = shared_zero[0];
+            float2 bounds = qqq_group_code_bounds(scale, qqq_value_limit);
             for (uint k = 0; k < G; ++k) {
                 if (lane == k) {
                     float code = metal::clamp(
-                        metal::rint(value / scale) + zero, 0.0f, 15.0f);
+                        metal::rint(value / scale) + zero, bounds.x, bounds.y);
                     float q = scale * (code - zero);
                     float error = (value - q) / hinv[k * G + k];
                     quantized[row * G + k] = q;
@@ -170,8 +201,9 @@ _WARP_DYNAMIC_SETUP = """
         minimum = -1.0f;
         maximum = 1.0f;
     }
-    float scale = (maximum - minimum) / 15.0f;
+    float scale = qqq_group_scale(minimum, maximum);
     float zero = 8.0f;
+    float2 bounds = qqq_group_code_bounds(scale, qqq_value_limit);
     if (lane == 0u) {
         scales[row] = scale;
         zeros[row] = zero;
@@ -195,18 +227,19 @@ def _qqq_warp_group_kernel():
     )
 
 
-@lru_cache(maxsize=1)
-def _qqq_warp_dynamic_group_kernel():
+@lru_cache(maxsize=4)
+def _qqq_warp_dynamic_group_kernel(value_limit=None):
     import mlx.core as mx
 
     return mx.fast.metal_kernel(
         name="gptqmodel_qqq_dynamic_group_update_warp",
+        header=_dynamic_grid_header(value_limit),
         input_names=["weights", "hinv"],
         output_names=["quantized", "errors", "scales", "zeros"],
         source=_WARP_BODY % {
             "setup": _WARP_DYNAMIC_SETUP,
-            "low": "0.0f",
-            "high": "15.0f",
+            "low": "bounds.x",
+            "high": "bounds.y",
         },
     )
 
@@ -230,6 +263,7 @@ def _qqq_quantize_weight_mlx(
     *,
     group_size=128,
     return_loss,
+    value_limit=None,
 ):
     """Return QQQ pseudo-quantized weights, scales, zeros, and extra scales.
 
@@ -264,12 +298,12 @@ def _qqq_quantize_weight_mlx(
     remaining = original
     quantized, scales, zeros, losses = [], [], [], []
     kernel = (
-        _qqq_group_kernel() if group_size == -1 else _qqq_dynamic_group_kernel()
+        _qqq_group_kernel() if group_size == -1 else _qqq_dynamic_group_kernel(value_limit)
     )
     warp_kernel = (
         _qqq_warp_group_kernel()
         if group_size == -1
-        else _qqq_warp_dynamic_group_kernel()
+        else _qqq_warp_dynamic_group_kernel(value_limit)
     )
     block = 128 if group_size == -1 else group_size
     for start in range(0, columns, block):
@@ -341,14 +375,15 @@ def qqq_quantize_weight_mlx(weight, inverse_hessian, *, group_size=128):
 
 
 def qqq_quantize_weight_mlx_with_loss(
-    weight, inverse_hessian, *, group_size=128
+    weight, inverse_hessian, *, group_size=128, value_limit=None
 ):
-    """Return QQQ outputs plus the aggregate quantization loss."""
+    """Return QQQ outputs and loss, optionally bounding grouped replay values."""
     return _qqq_quantize_weight_mlx(
         weight,
         inverse_hessian,
         group_size=group_size,
         return_loss=True,
+        value_limit=value_limit,
     )
 
 
