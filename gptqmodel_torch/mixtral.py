@@ -138,7 +138,7 @@ def normalize_expert_index(
     bank_path = f"{module}.experts" if module else "experts"
     bank_pattern = pcre.compile(
         rf"(?P<prefix>{pcre.escape(layers)}\.(?P<layer>\d+)\.{pcre.escape(bank_path)})"
-        rf"\.(?P<projection>{up_name}|down)"
+        rf"\.(?P<projection>{up_name}|down_proj|down)"
     )
     for source, ref in index.refs.items():
         name = source
@@ -156,6 +156,8 @@ def normalize_expert_index(
             insert(name, ref)
             continue
         projection = bank["projection"]
+        if projection == "down_proj":
+            projection = "down"
         parts = ("gate", "up") if projection == "gate_up_proj" else (projection,)
         layer = int(bank["layer"])
         layer_inner = inner if inner_by_layer is None else inner_by_layer.get(layer, inner)

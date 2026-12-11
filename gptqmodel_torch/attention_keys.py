@@ -199,7 +199,21 @@ def rename_attention_projection(name, aliases):
 
 def canonicalize_attention_key(name):
     """Map every recognized external attention projection spelling to its runtime name."""
-    return rename_attention_projection(name, ATTENTION_PROJECTION_ALIASES)
+    renamed = rename_attention_projection(name, ATTENTION_PROJECTION_ALIASES)
+    located = _attention_projection_parts(renamed, ATTENTION_PROJECTION_ALIASES)
+    if located is None:
+        return renamed
+    parts, projection_index = located
+    # A fused container may keep released children (`qkv_proj.q_proj`), while
+    # the canonical runtime registers `fused_qkv.q`.
+    if parts[projection_index] in {"fused_qkv", "fused_qk", "fused_kv"} and projection_index + 1 < len(parts):
+        child = parts[projection_index + 1]
+        target = SPLIT_PROJECTION_ALIASES.get(child)
+        if target is not None:
+            parts = list(parts)
+            parts[projection_index + 1] = target
+            return ".".join(parts)
+    return renamed
 
 
 def attention_checkpoint_key_candidates(name):
