@@ -9,14 +9,118 @@ from dataclasses import FrozenInstanceError, dataclass, replace
 
 import pytest
 import torch
-from transformers import Qwen2Config, Qwen2ForCausalLM
 
 from gptqmodel import CalibrationConfig, FusableConfig, FusableProfile, LlamaFusableConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
+from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 from gptqmodel.models.fusable import require_fusable_config
 from gptqmodel.models.fusion import FusionPlanner
-from tests.module_tree.test_llama_fusion import _wrapper
+from torch.utils.cpp_extension import CUDA_HOME
+
+from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
+from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+from gptqmodel.quantization import FORMAT, AWQConfig, QuantizeConfig
+from gptqmodel.quantization.awq.utils.packing_utils import pack_awq
+from gptqmodel.utils.marlin import marlin_runtime_available, marlin_runtime_error
+
+
+CANONICAL_PROJECTIONS = (
+    "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+    "mlp.gate", "mlp.up", "mlp.down",
+)
+LEGACY_PROJECTIONS = (
+    "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+    "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj",
+)
+
+
+def _wrapper(method="gptq", dtype=torch.float16, device="cpu", *, quantized=True, automatic=None, dynamic=None,
+             kv_heads=2, bits=4, native=False, canonical=False, canonical_names=True,
+             definition=LlamaQModel, native_port=False):
+    """Build a quantized Llama shell using the canonical runtime projection names."""
+    if native and CUDA_HOME is None and not marlin_runtime_available(dtype):
+        reason = marlin_runtime_error(dtype).partition(" | ")[0]
+        pytest.skip(f"Native Marlin extension unavailable for {dtype}: {reason}")
+    torch.manual_seed(912)
+    aligned = native or canonical or native_port
+    if canonical_names or native_port:
+        from tests.test_llama_local_port import local_model
+
+        model = local_model(
+            "llama", hidden_size=128 if aligned else 64,
+            intermediate_size=256 if aligned else 128, num_hidden_layers=2,
+            num_attention_heads=4, num_key_value_heads=kv_heads, vocab_size=64,
+            attention_bias=True, mlp_bias=True, head_dim=32, dtype=dtype,
+        )
+        paths = CANONICAL_PROJECTIONS
+    else:
+        from transformers import LlamaConfig, LlamaForCausalLM
+
+        config = LlamaConfig(hidden_size=64, intermediate_size=128, num_hidden_layers=2,
+                             num_attention_heads=4, num_key_value_heads=kv_heads, vocab_size=64,
+                             attention_bias=True, mlp_bias=True)
+        config._attn_implementation = "eager"
+        model = LlamaForCausalLM(config).to(dtype=dtype).eval()
+        paths = LEGACY_PROJECTIONS
+    weights = {}
+    for layer_index, layer in enumerate(model.model.layers):
+        for path in paths:
+            linear = layer.get_submodule(path)
+            size_in, size_out = linear.in_features, linear.out_features
+            group_size = 128 if aligned else 16
+            codes = torch.randint(0, 1 << bits, (size_in, size_out))
+            zeros = torch.full((size_in // group_size, size_out), 1 << (bits - 1), dtype=torch.int32)
+            scales = torch.full(zeros.shape, 1 / (32 * (1 << bits)), dtype=dtype)
+            indices = torch.arange(size_in, dtype=torch.int32) // group_size
+            weight = ((codes - zeros[indices]) * scales[indices]).to(dtype)
+            linear.weight.data.copy_(weight.t())
+            linear.bias.data.uniform_(-0.01, 0.01)
+            cls = TorchLinear if method == "gptq" else AwqTorchLinear
+            kwargs = {"format": FORMAT.GPTQ_V2} if method == "gptq" else {}
+            module = cls(bits=bits, group_size=group_size, sym=aligned, desc_act=False,
+                         in_features=size_in, out_features=size_out, bias=True,
+                         register_buffers=True, dtype=dtype, **kwargs)
+            if method == "gptq":
+                module.pack_block(linear, scales.t(), zeros.t().float(), indices)
+                if canonical:
+                    module.qzero_format(format=2)
+                module._init_wf_unsqueeze_buffers()
+            else:
+                qweight, qzeros = pack_awq(codes, zeros, bits)
+                module.qweight, module.qzeros, module.scales = qweight, qzeros, scales
+                module.bias = linear.bias.detach().clone()
+            module.eval().to(device=device, dtype=dtype)
+            for name in ("qweight", "qzeros", "scales", "bias", "g_idx"):
+                value = getattr(module, name, None)
+                if isinstance(value, torch.Tensor):
+                    setattr(module, name, value.clone())
+            if native:
+                kernel = MarlinLinear if method == "gptq" else AwqMarlinLinear
+                converted = kernel(bits=bits, group_size=group_size, sym=True, desc_act=False,
+                                   in_features=size_in, out_features=size_out, bias=True,
+                                   register_buffers=True, dtype=dtype).to(device)
+                for name in ("qweight", "qzeros", "scales", "bias", "g_idx"):
+                    src, dst = getattr(module, name, None), getattr(converted, name, None)
+                    if isinstance(src, torch.Tensor) and isinstance(dst, torch.Tensor) and src.shape == dst.shape:
+                        dst.data.copy_(src)
+                if method == "gptq":
+                    converted.qzero_format(format=2)
+                converted.post_init()
+                module = converted.eval()
+            parent, leaf = path.rsplit(".", 1)
+            setattr(layer.get_submodule(parent), leaf, module)
+            weights[f"model.layers.{layer_index}.{path}"] = (
+                weight.to(device), linear.bias.detach().to(device=device, dtype=dtype).clone())
+    model.to(device)
+    qcfg = (QuantizeConfig if method == "gptq" else AWQConfig)(bits=bits, group_size=128 if aligned else 16,
+                                                           sym=aligned, dynamic=dynamic)
+    kwargs = {} if automatic is None else {"fusion_enabled": automatic}
+    wrapper = definition(model, quantized=quantized, quantize_config=qcfg, **kwargs)
+    return wrapper, weights
+
 
 
 class NonFusableLlamaQModel(LlamaQModel):
@@ -28,9 +132,9 @@ class IndependentMlp(torch.nn.Module):
 
     def __init__(self, native):
         super().__init__()
-        self.branch_alpha = native.gate_proj
-        self.branch_beta = native.up_proj
-        self.output = native.down_proj
+        self.branch_alpha = native.gate
+        self.branch_beta = native.up
+        self.output = native.down
         self.activation = native.act_fn
 
     def forward(self, x):
@@ -213,11 +317,11 @@ def test_overlapping_profiles_reject_before_installing_execution():
     model, _ = _wrapper(definition=ConflictingLlamaQModel)
     parent = model.model.model.layers[0].self_attn
     forward = parent.forward
-    qweight = parent.q_proj.qweight
+    qweight = parent.q.qweight
     with pytest.raises(ValueError, match="Multiple fusion profiles match"):
         model.fuse()
     assert model._fusion_plan is None
-    assert parent.forward == forward and parent.q_proj.qweight is qweight
+    assert parent.forward == forward and parent.q.qweight is qweight
 
 
 def test_extended_llama_config_consumes_real_qwen2_tree_and_parents():
@@ -225,7 +329,7 @@ def test_extended_llama_config_consumes_real_qwen2_tree_and_parents():
     config = Qwen2Config(hidden_size=64, intermediate_size=128, num_hidden_layers=2,
                          num_attention_heads=4, num_key_value_heads=2, vocab_size=64)
     config._attn_implementation = "eager"
-    actual = Qwen2ForCausalLM(config).half().eval()
+    actual = Qwen2QModel.loader.from_config(config).half().eval()
     for original, layer in zip(source.model.model.layers, actual.model.layers):
         for path in (spec.template for spec in source.module_plan().specs if spec.quantize and spec.roles):
             linear = layer.get_submodule(path)

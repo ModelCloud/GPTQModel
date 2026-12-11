@@ -24,7 +24,7 @@ from gptqmodel.models.ports.hymba.modeling_hymba import HymbaForCausalLM
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/ports/hymba"
 # sha256 of json.dumps(sorted({key: shape}.items()), separators=(",", ":")) over
 # the 611 tensors in the nvidia/Hymba-1.5B-Base safetensors header.
-RELEASED_INVENTORY_SHA256 = "ab32db21e01eee88afb9a11b41ae4d8e9d7a6cd3291a5165f19822f42ece0023"
+RELEASED_INVENTORY_SHA256 = "0008ebb6833095ceb705c3e18f2b148e2cb156c0be9f52b6f50153b978dd81f4"
 KV_PRODUCERS = [0, 1, 3, 5, 7, 9, 11, 13, 15, 16, 19, 21, 23, 25, 27, 29, 31]
 QC = SimpleNamespace(dynamic=None)
 
@@ -69,12 +69,12 @@ def test_published_1_5b_state_dict_matches_every_checkpoint_key_and_shape():
     actual = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     # The official safetensors header stores the tied embedding once. HF's
     # state_dict exposes its lm_head alias too; it is not a missing weight.
-    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert model.lm_head.weight is model.model.token_embedding.weight
     lm_head_shape = actual.pop("lm_head.weight")
-    assert lm_head_shape == actual["model.embed_tokens.weight"] == [32001, 1600]
+    assert lm_head_shape == actual["model.token_embedding.weight"] == [32001, 1600]
     assert actual["model.memory_tokens"] == [128, 1600]
     assert actual["model.layers.0.mamba.x_proj.0.weight"] == [132, 3200]
-    assert actual["model.layers.31.moe.experts.0.down_proj.weight"] == [1600, 5504]
+    assert actual["model.layers.31.moe.experts.0.down.weight"] == [1600, 5504]
     # Only KV producers carry K/V rows in the fused in_proj.
     assert [i for i in range(32) if actual[f"model.layers.{i}.mamba.in_proj.weight"] == [8960, 1600]] == KV_PRODUCERS
     canonical = json.dumps(sorted(actual.items()), separators=(",", ":")).encode()
@@ -106,7 +106,7 @@ def test_all_layout_weight_owners_survive_actual_defuser_conversion(options):
     assert {"mamba.in_proj", "mamba.out_proj"} <= _quantized(config)
     if config.intermediate_size:
         for i in range(config.num_experts):
-            assert {f"moe.experts.{i}.up_proj", f"moe.experts.{i}.down_proj"} <= _quantized(config)
+            assert {f"moe.experts.{i}.up", f"moe.experts.{i}.down"} <= _quantized(config)
 
 
 def test_registry_aliases_moe_hooks_and_looper_consumers():
@@ -114,9 +114,9 @@ def test_registry_aliases_moe_hooks_and_looper_consumers():
     plan = ModulePlan.from_tree(HymbaQModel.module_tree)
     assert [spec.template for spec in plan.moe_roots()] == ["moe"]
     assert plan.expert_container_leaf("moe") == "experts"
-    assert plan.roles("moe.experts.2.gate_proj") == ("gate",)
-    assert plan.roles("moe.experts.2.up_proj") == ("up",)
-    assert plan.roles("moe.experts.2.down_proj") == ("down",)
+    assert plan.roles("moe.experts.2.gate") == ("gate",)
+    assert plan.roles("moe.experts.2.up") == ("up",)
+    assert plan.roles("moe.experts.2.down") == ("down",)
     assert "nosrc" in plan.find("mamba.in_proj").flags
     assert "nosrc" in plan.find("mamba.out_proj").flags
     assert plan.find("moe.router").quantize is False
@@ -131,9 +131,9 @@ def test_registry_aliases_moe_hooks_and_looper_consumers():
     for cls in (ModuleLooper, WeightOnlyLooper):
         consumer = cls.__new__(cls)
         consumer.gptq_model = SimpleNamespace(module_plan=lambda: plan)
-        assert consumer._extract_moe_group_key("moe.experts.2.gate_proj") == "moe.experts.2"
+        assert consumer._extract_moe_group_key("moe.experts.2.gate") == "moe.experts.2"
         assert consumer._extract_moe_group_key("mamba.in_proj") is None
-        assert consumer._extract_moe_group_key("moe.experts.2.gate_proj.extra") is None
+        assert consumer._extract_moe_group_key("moe.experts.2.gate.extra") is None
 
 
 def test_registered_module_plan_blocks():
@@ -143,6 +143,6 @@ def test_registered_module_plan_blocks():
         "pre_avg_layernorm1", "pre_avg_layernorm2", "self_attn.q_norm", "self_attn.k_norm")]
     assert HymbaQModel.build_layer_modules(HymbaQModel.module_tree, include_capture_only=True) == [
         ["input_layernorm:!"], mixer, ["mamba.out_proj"], ["pre_moe_layernorm:!"], ["moe.router:!"],
-        ["moe.experts.{expert_index}.gate_proj", "moe.experts.{expert_index}.up_proj"],
-        ["moe.experts.{expert_index}.down_proj"],
+        ["moe.experts.{expert_index}.gate", "moe.experts.{expert_index}.up"],
+        ["moe.experts.{expert_index}.down"],
     ]

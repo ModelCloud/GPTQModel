@@ -77,22 +77,22 @@ CASES = {
         key_modules=(
             "linear_attn.in_proj_qkv",
             "linear_attn.out_proj",
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
         ),
         roles=(
-            ("self_attn.q_proj", ("q",)),
-            ("self_attn.k_proj", ("k",)),
-            ("self_attn.v_proj", ("v",)),
-            ("self_attn.o_proj", ("o",)),
-            ("mlp.gate_proj", ("gate",)),
-            ("mlp.up_proj", ("up",)),
-            ("mlp.down_proj", ("down",)),
+            ("self_attn.q", ("q",)),
+            ("self_attn.k", ("k",)),
+            ("self_attn.v", ("v",)),
+            ("self_attn.out", ("o",)),
+            ("mlp.gate", ("gate",)),
+            ("mlp.up", ("up",)),
+            ("mlp.down", ("down",)),
         ),
         nonquantized=(
             "input_layernorm",
@@ -122,28 +122,28 @@ CASES = {
         dense_layer=0,
         moe_layer=3,
         key_modules=(
-            "self_attn.q_proj",
+            "self_attn.q",
             "self_attn.q_a_proj",
             "self_attn.q_b_proj",
             "self_attn.kv_b_proj",
-            "self_attn.o_proj",
-            "mlp.experts.0.gate_proj",
-            "mlp.experts.287.down_proj",
-            "mlp.shared_experts.gate_proj",
-            "mlp.shared_experts.up_proj",
-            "mlp.shared_experts.down_proj",
+            "self_attn.out",
+            "mlp.experts.0.gate",
+            "mlp.experts.287.down",
+            "mlp.shared_experts.gate",
+            "mlp.shared_experts.up",
+            "mlp.shared_experts.down",
         ),
         roles=(
-            ("self_attn.q_proj", ("q",)),
-            ("self_attn.k_proj", ("k",)),
-            ("self_attn.v_proj", ("v",)),
+            ("self_attn.q", ("q",)),
+            ("self_attn.k", ("k",)),
+            ("self_attn.v", ("v",)),
             ("self_attn.q_b_proj", ("q",)),
             ("self_attn.kv_b_proj", ("k", "v")),
-            ("self_attn.o_proj", ("o",)),
-            ("mlp.experts.0.gate_proj", ("gate",)),
-            ("mlp.experts.0.up_proj", ("up",)),
-            ("mlp.experts.0.down_proj", ("down",)),
-            ("mlp.shared_experts.gate_proj", ("gate",)),
+            ("self_attn.out", ("o",)),
+            ("mlp.experts.0.gate", ("gate",)),
+            ("mlp.experts.0.up", ("up",)),
+            ("mlp.experts.0.down", ("down",)),
+            ("mlp.shared_experts.gate", ("gate",)),
         ),
         nonquantized=(
             "input_layernorm",
@@ -169,10 +169,10 @@ CASES = {
             "attn_hc.input_norm",
             "ffn_hc",
             "ffn_hc.input_norm",
-            "mlp.gate",
-            "mlp.shared_experts.gate_proj",
-            "mlp.shared_experts.up_proj",
-            "mlp.shared_experts.down_proj",
+            "mlp.router",
+            "mlp.shared_experts.gate",
+            "mlp.shared_experts.up",
+            "mlp.shared_experts.down",
             # Checkpoint-only MTP layer 45 envelope, dense by design.
             "enorm",
             "hnorm",
@@ -194,27 +194,27 @@ CASES = {
         dense_layer=3,
         moe_layer=0,
         key_modules=(
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "self_attn.indexer.q_proj",
-            "self_attn.indexer.k_proj",
-            "mlp.experts.0.gate_proj",
-            "mlp.experts.127.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "self_attn.indexer.q",
+            "self_attn.indexer.k",
+            "mlp.experts.0.gate",
+            "mlp.experts.127.down",
             "mlp.shared_experts.gate_up_proj",
-            "mlp.shared_experts.down_proj",
+            "mlp.shared_experts.down",
         ),
         roles=(
-            ("self_attn.q_proj", ("q",)),
-            ("self_attn.k_proj", ("k",)),
-            ("self_attn.v_proj", ("v",)),
-            ("self_attn.o_proj", ("o",)),
-            ("self_attn.indexer.q_proj", ("q",)),
-            ("self_attn.indexer.k_proj", ("k",)),
-            ("mlp.experts.0.gate_proj", ("gate",)),
-            ("mlp.experts.0.up_proj", ("up",)),
-            ("mlp.experts.0.down_proj", ("down",)),
+            ("self_attn.q", ("q",)),
+            ("self_attn.k", ("k",)),
+            ("self_attn.v", ("v",)),
+            ("self_attn.out", ("o",)),
+            ("self_attn.indexer.q", ("q",)),
+            ("self_attn.indexer.k", ("k",)),
+            ("mlp.experts.0.gate", ("gate",)),
+            ("mlp.experts.0.up", ("up",)),
+            ("mlp.experts.0.down", ("down",)),
             ("mlp.shared_experts.gate_up_proj", ("gate", "up")),
         ),
         nonquantized=(
@@ -224,7 +224,7 @@ CASES = {
             "self_attn.indexer.q_norm",
             "self_attn.indexer.k_norm",
             "post_attention_layernorm",
-            "mlp.gate",
+            "mlp.router",
         ),
     ),
     "deepseek_v4": FlashCase(
@@ -244,21 +244,21 @@ CASES = {
             "self_attn.q_b_proj",
             "self_attn.kv_proj",
             "self_attn.o_b_proj",
-            "mlp.experts.0.gate_proj",
-            "mlp.experts.255.down_proj",
-            "mlp.shared_experts.gate_proj",
-            "mlp.shared_experts.up_proj",
-            "mlp.shared_experts.down_proj",
+            "mlp.experts.0.gate",
+            "mlp.experts.255.down",
+            "mlp.shared_experts.gate",
+            "mlp.shared_experts.up",
+            "mlp.shared_experts.down",
         ),
         roles=(
             ("self_attn.q_a_proj", ("q",)),
             ("self_attn.q_b_proj", ("q",)),
             ("self_attn.kv_proj", ("k", "v")),
             ("self_attn.o_b_proj", ("o",)),
-            ("mlp.experts.0.gate_proj", ("gate",)),
-            ("mlp.experts.0.up_proj", ("up",)),
-            ("mlp.experts.0.down_proj", ("down",)),
-            ("mlp.shared_experts.gate_proj", ("gate",)),
+            ("mlp.experts.0.gate", ("gate",)),
+            ("mlp.experts.0.up", ("up",)),
+            ("mlp.experts.0.down", ("down",)),
+            ("mlp.shared_experts.gate", ("gate",)),
         ),
         nonquantized=(
             "input_layernorm",
@@ -275,16 +275,16 @@ CASES = {
             "self_attn.compressor",
             "self_attn.compressor.kv_norm",
             "self_attn.compressor.kv_proj",
-            "self_attn.compressor.gate_proj",
+            "self_attn.compressor.gate",
             "self_attn.compressor.indexer",
             "self_attn.compressor.indexer.kv_norm",
             "self_attn.compressor.indexer.kv_proj",
             "self_attn.compressor.indexer.q_b_proj",
-            "self_attn.compressor.indexer.gate_proj",
+            "self_attn.compressor.indexer.gate",
             "self_attn.compressor.indexer.scorer.weights_proj",
-            "mlp.gate",
-            "mlp.gate.e_score_correction_bias",
-            "mlp.gate.tid2eid",
+            "mlp.router",
+            "mlp.router.e_score_correction_bias",
+            "mlp.router.tid2eid",
         ),
     ),
 }
@@ -493,22 +493,22 @@ def test_flash_module_plan_resolves_roles_and_moe_families(flash_case):
         assert tuple(spec.template for spec in plan.moe_roots()) == ("mlp",)
         assert plan.expert_container_leaf("mlp") == "experts"
         assert plan.shared_container_leaf("mlp") == "shared_experts"
-        assert plan.is_expert("mlp.experts.0.gate_proj")
-        assert plan.expert_root("mlp.experts.17.down_proj") == "mlp.experts.17"
+        assert plan.is_expert("mlp.experts.0.gate")
+        assert plan.expert_root("mlp.experts.17.down") == "mlp.experts.17"
         assert plan.same_moe_family(
-            "mlp.experts.17.gate_proj",
-            "mlp.experts.17.down_proj",
+            "mlp.experts.17.gate",
+            "mlp.experts.17.down",
         )
         assert not plan.same_moe_family(
-            "mlp.experts.17.gate_proj",
-            "mlp.experts.18.down_proj",
+            "mlp.experts.17.gate",
+            "mlp.experts.18.down",
         )
-        assert plan.is_moe("mlp.experts.17.gate_proj")
+        assert plan.is_moe("mlp.experts.17.gate")
     else:
         assert plan.moe_roots() == ()
         assert plan.expert_containers() == ()
         assert plan.shared_expert_containers() == ()
-        assert not plan.is_moe("mlp.down_proj")
+        assert not plan.is_moe("mlp.down")
 
 
 def test_flash_is_moe_module_uses_exact_tree_paths(flash_case):
@@ -518,12 +518,12 @@ def test_flash_is_moe_module_uses_exact_tree_paths(flash_case):
 
     if case.moe:
         assert definition.is_moe_module(f"{first_layer}.mlp")
-        assert definition.is_moe_module(f"{first_layer}.mlp.experts.0.gate_proj")
-        assert definition.is_moe_module("layers.0.mlp.experts.0.gate_proj")
-        assert not definition.is_moe_module(f"{first_layer}.self_attn.q_proj")
+        assert definition.is_moe_module(f"{first_layer}.mlp.experts.0.gate")
+        assert definition.is_moe_module("layers.0.mlp.experts.0.gate")
+        assert not definition.is_moe_module(f"{first_layer}.self_attn.q")
     else:
         assert not definition.is_moe_module(f"{first_layer}.mlp")
-        assert not definition.is_moe_module(f"{first_layer}.mlp.down_proj")
+        assert not definition.is_moe_module(f"{first_layer}.mlp.down")
 
 
 def test_flash_moe_hooks_follow_the_declared_containers(flash_case):
@@ -561,10 +561,10 @@ def test_flash_looper_consumers_use_the_module_plan(flash_case):
         assert looper._is_attention_module_name(path) == bool({"q", "k", "v"} & set(roles)), path
 
     if case.moe:
-        assert looper._extract_moe_group_key("mlp.experts.17.gate_proj") == "mlp.experts.17"
-        assert looper._extract_moe_group_key("mlp.shared_experts.gate_proj") is None
+        assert looper._extract_moe_group_key("mlp.experts.17.gate") == "mlp.experts.17"
+        assert looper._extract_moe_group_key("mlp.shared_experts.gate") is None
     else:
-        assert looper._extract_moe_group_key("mlp.down_proj") is None
+        assert looper._extract_moe_group_key("mlp.down") is None
 
 
 def test_ricursive_ripple_package_model_matches_declared_tree(tmp_path):
@@ -583,46 +583,46 @@ def test_ricursive_ripple_package_model_matches_declared_tree(tmp_path):
     plan = ModulePlan.from_tree(RicursiveQModel.module_tree)
     assert plan.moe_roots() == ()
     assert plan.expert_containers() == ()
-    assert plan.roles("self_attn.q_proj") == ("q",)
-    assert plan.roles("self_attn.k_proj") == ("k",)
-    assert plan.roles("self_attn.v_proj") == ("v",)
-    assert plan.roles("self_attn.o_proj") == ("o",)
+    assert plan.roles("self_attn.q") == ("q",)
+    assert plan.roles("self_attn.k") == ("k",)
+    assert plan.roles("self_attn.v") == ("v",)
+    assert plan.roles("self_attn.out") == ("o",)
     assert plan.roles("self_attn.g_proj") == ()
-    assert plan.roles("mlp.gate_proj") == ("gate",)
-    assert plan.roles("mlp.up_proj") == ("up",)
-    assert plan.roles("mlp.down_proj") == ("down",)
+    assert plan.roles("mlp.gate") == ("gate",)
+    assert plan.roles("mlp.up") == ("up",)
+    assert plan.roles("mlp.down") == ("down",)
 
     owners = set()
     for layer in layers:
         owners.update(_weight_owners(layer))
     assert {_normalize_owner(owner) for owner in owners} == {
         "input_layernorm",
-        "mlp.down_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
+        "mlp.down",
+        "mlp.gate",
+        "mlp.up",
         "post_attention_layernorm",
         "post_feedforward_layernorm",
         "pre_feedforward_layernorm",
         "self_attn",
         "self_attn.g_proj",
         "self_attn.k_norm",
-        "self_attn.k_proj",
-        "self_attn.o_proj",
+        "self_attn.k",
+        "self_attn.out",
         "self_attn.q_norm",
-        "self_attn.q_proj",
-        "self_attn.v_proj",
+        "self_attn.q",
+        "self_attn.v",
     }
     assert all(plan.find(owner) is not None for owner in owners)
     assert not plan.find("self_attn").quantize
 
-    assert not RicursiveQModel.is_moe_module("mlp.down_proj")
-    assert not RicursiveQModel.is_moe_module("model.layers.0.mlp.down_proj")
+    assert not RicursiveQModel.is_moe_module("mlp.down")
+    assert not RicursiveQModel.is_moe_module("model.layers.0.mlp.down")
 
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = SimpleNamespace(module_plan=lambda: plan)
-    assert looper._is_attention_module_name("self_attn.q_proj")
-    assert looper._is_attention_module_name("self_attn.k_proj")
-    assert looper._is_attention_module_name("self_attn.v_proj")
+    assert looper._is_attention_module_name("self_attn.q")
+    assert looper._is_attention_module_name("self_attn.k")
+    assert looper._is_attention_module_name("self_attn.v")
     assert not looper._is_attention_module_name("self_attn.g_proj")
-    assert not looper._is_attention_module_name("self_attn.o_proj")
-    assert looper._extract_moe_group_key("mlp.down_proj") is None
+    assert not looper._is_attention_module_name("self_attn.out")
+    assert looper._extract_moe_group_key("mlp.down") is None

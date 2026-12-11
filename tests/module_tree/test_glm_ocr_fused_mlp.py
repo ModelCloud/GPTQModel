@@ -27,5 +27,5 @@ def test_glm_ocr_declares_the_fused_decoder_mlp(tmp_path):
     assert fused is not None and fused.quantize
     assert plan.find("mlp.gate_proj") is None
     assert plan.find("mlp.up_proj") is None
-    down = plan.find("mlp.down_proj")
+    down = plan.find("mlp.down")
     assert down is not None and down.quantize

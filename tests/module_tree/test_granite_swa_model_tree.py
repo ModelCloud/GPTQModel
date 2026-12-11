@@ -151,31 +151,31 @@ def test_moe_experts_are_defused_into_quantizable_linears(case):
         assert not any(param.dim() == 3 for param in experts.parameters())
         for expert_idx in range(case.config.num_local_experts):
             expert = experts._modules[str(expert_idx)]
-            assert isinstance(expert.gate_proj, torch.nn.Linear)
-            assert isinstance(expert.up_proj, torch.nn.Linear)
-            assert isinstance(expert.down_proj, torch.nn.Linear)
+            assert isinstance(expert.gate, torch.nn.Linear)
+            assert isinstance(expert.up, torch.nn.Linear)
+            assert isinstance(expert.down, torch.nn.Linear)
 
 
 def test_roles_and_moe_families_reach_the_consumers(case):
     plan = case.plan
-    assert plan.roles("self_attn.q_proj") == ("q",)
-    assert plan.roles("self_attn.k_proj") == ("k",)
-    assert plan.roles("self_attn.v_proj") == ("v",)
-    assert plan.roles("self_attn.o_proj") == ("o",)
+    assert plan.roles("self_attn.q") == ("q",)
+    assert plan.roles("self_attn.k") == ("k",)
+    assert plan.roles("self_attn.v") == ("v",)
+    assert plan.roles("self_attn.out") == ("o",)
 
     if case.model_type == "granitemoe_swa":
         assert tuple(spec.template for spec in plan.moe_roots()) == (MOE_ROOT,)
         assert plan.expert_container_leaf(MOE_ROOT) == "experts"
-        assert plan.is_expert(f"{EXPERTS}.0.gate_proj")
-        assert plan.expert_root(f"{EXPERTS}.3.down_proj") == f"{EXPERTS}.3"
-        assert plan.same_moe_family(f"{EXPERTS}.3.gate_proj", f"{EXPERTS}.3.down_proj")
-        assert not plan.same_moe_family(f"{EXPERTS}.3.gate_proj", f"{EXPERTS}.4.down_proj")
+        assert plan.is_expert(f"{EXPERTS}.0.gate")
+        assert plan.expert_root(f"{EXPERTS}.3.down") == f"{EXPERTS}.3"
+        assert plan.same_moe_family(f"{EXPERTS}.3.gate", f"{EXPERTS}.3.down")
+        assert not plan.same_moe_family(f"{EXPERTS}.3.gate", f"{EXPERTS}.4.down")
         assert plan.find("shared_mlp.input_linear").quantize
         assert plan.find("shared_mlp.output_linear").quantize
     else:
-        assert plan.roles("mlp.gate_proj") == ("gate",)
-        assert plan.roles("mlp.up_proj") == ("up",)
-        assert plan.roles("mlp.down_proj") == ("down",)
+        assert plan.roles("mlp.gate") == ("gate",)
+        assert plan.roles("mlp.up") == ("up",)
+        assert plan.roles("mlp.down") == ("down",)
 
 
 def test_undeclared_descendants_are_rejected(case):
@@ -205,7 +205,7 @@ def test_moe_plan_reaches_live_hooks_and_looper_grouping(case):
         # The shared MLP is a decoder sibling, outside the routed MoE root.
         assert hooks.get_shared_experts_module(block, case.wrapper) is None
         for index in range(case.config.num_local_experts):
-            for projection in ("gate_proj", "up_proj", "down_proj"):
+            for projection in ("gate", "up", "down"):
                 name = f"{EXPERTS}.{index}.{projection}"
                 expected = f"{EXPERTS}.{index}"
                 assert looper._extract_moe_group_key(name) == expected
