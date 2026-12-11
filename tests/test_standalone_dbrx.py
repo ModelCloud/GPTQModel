@@ -41,9 +41,9 @@ def dbrx_sources(tmp_path_factory):
     split = SplitLM(SplitConfig(**settings)).eval()
     weights = {}
     for key, value in original.state_dict().items():
-        if key.endswith("Wqkv.weight"):
-            for part, tensor in zip(("q_proj", "k_proj", "v_proj"), value.split([64, 32, 32])):
-                weights[key.replace("Wqkv", part)] = tensor
+        if key.endswith("fused_qkv.weight"):
+            for part, tensor in zip(("q", "k", "v"), value.split([64, 32, 32])):
+                weights[key.replace("fused_qkv", part)] = tensor
         elif ".experts.mlp." in key:
             base, name = key.rsplit(".", 1)
             for expert, tensor in enumerate(value.split(96)):

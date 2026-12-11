@@ -2290,7 +2290,7 @@
     "default": {
       "layers": {
         "transformer.blocks": [
-        {"layers": "0-23", "groups": [{"source": "norm_1", "targets": ["attn.Wqkv"], "boundary": "attn", "feature": "attn.Wqkv", "status": "ok"}, {"source": "norm_2", "targets": ["ffn.up"], "boundary": "ffn", "feature": "ffn.up", "status": "ok"}]}
+        {"layers": "0-23", "groups": [{"source": "norm_1", "targets": ["attn.fused_qkv"], "boundary": "attn", "feature": "attn.fused_qkv", "status": "ok"}, {"source": "norm_2", "targets": ["ffn.up"], "boundary": "ffn", "feature": "ffn.up", "status": "ok"}]}
         ]
       }
     }
@@ -2714,7 +2714,7 @@
     "default": {
       "layers": {
         "transformer.h": [
-        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["attn.c_attn"], "boundary": "attn", "feature": "attn.c_attn", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.w1", "mlp.w2"], "boundary": "mlp", "feature": "mlp.w1", "status": "ok"}, {"source": "mlp.w1", "targets": ["mlp.c_proj"], "boundary": null, "feature": "mlp.c_proj", "kwargs": null, "status": "ok"}]}
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["attn.fused_qkv"], "boundary": "attn", "feature": "attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.gate", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "kwargs": null, "status": "ok"}]}
         ]
       }
     }

@@ -196,7 +196,9 @@ class StandaloneDbrx(StandaloneDbrxConverted):
             refs[key] = ref
 
         for name, ref in index.refs.items():
-            attn = pcre.fullmatch(r"(transformer\.blocks\.\d+\.norm_attn_norm\.attn)\.Wqkv\.weight", name)
+            attn = pcre.fullmatch(
+                r"(transformer\.blocks\.\d+\.norm_attn_norm\.attn)\.(?:Wqkv|fused_qkv)\.weight", name
+            )
             expert = pcre.fullmatch(r"(transformer\.blocks\.\d+\.ffn\.experts\.mlp)\.(w1|v1|w2)", name)
             if attn:
                 pieces = [

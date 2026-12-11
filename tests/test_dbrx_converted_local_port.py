@@ -149,7 +149,7 @@ def reference_logits(model, ids, mask=None, positions=None):
     dense routing mask; use functional projections and explicit per-head RoPE.
     """
     config, state = model.config, model.state_dict()
-    hidden = F.embedding(ids, state["transformer.wte.weight"])
+    hidden = F.embedding(ids, state["transformer.token_embedding.weight"])
     batch, length = ids.shape
     positions = torch.arange(length)[None] if positions is None else positions
     head_dim = config.d_model // config.n_heads
@@ -158,7 +158,7 @@ def reference_logits(model, ids, mask=None, positions=None):
         def weight(name):
             return state[root + name + ".weight"]
         norm = F.layer_norm(hidden, (config.d_model,), weight("norm_attn_norm.norm_1"), eps=1e-5)
-        projections = [F.linear(norm, weight("norm_attn_norm.attn." + name)) for name in ("q_proj", "k_proj", "v_proj")]
+        projections = [F.linear(norm, weight("norm_attn_norm.attn." + name)) for name in ("q", "k", "v")]
         if config.attn_config.clip_qkv is not None:
             projections = [value.clamp(-config.attn_config.clip_qkv, config.attn_config.clip_qkv) for value in projections]
         q, k, v = [value.reshape(batch, length, -1, head_dim).transpose(1, 2) for value in projections]
@@ -176,7 +176,7 @@ def reference_logits(model, ids, mask=None, positions=None):
             invalid = invalid | ~mask[:, None, None].bool()
         scores = scores.masked_fill(invalid, torch.finfo(scores.dtype).min)
         attention = torch.einsum("bhqk,bhkd->bhqd", scores.float().softmax(-1).to(v.dtype), v)
-        hidden = hidden + F.linear(attention.transpose(1, 2).reshape(batch, length, -1), weight("norm_attn_norm.attn.out_proj"))
+        hidden = hidden + F.linear(attention.transpose(1, 2).reshape(batch, length, -1), weight("norm_attn_norm.attn.out"))
         norm = F.layer_norm(hidden, (config.d_model,), weight("norm_attn_norm.norm_2"), eps=1e-5)
         probabilities = F.linear(norm.reshape(-1, config.d_model), weight("ffn.router.layer")).float().softmax(-1)
         top_weights, top_experts = probabilities.topk(config.ffn_config.moe_top_k, -1)
@@ -194,7 +194,7 @@ def reference_logits(model, ids, mask=None, positions=None):
             expert_output = F.linear(gate * F.linear(norm, weight(prefix + "v1")), weight(prefix + "w2"))
             output += expert_output * routing[:, expert].reshape(batch, length, 1)
         hidden = hidden + output
-    hidden = F.layer_norm(hidden, (config.d_model,), state["transformer.norm_f.weight"], eps=1e-5)
+    hidden = F.layer_norm(hidden, (config.d_model,), state["transformer.final_layernorm.weight"], eps=1e-5)
     return F.linear(hidden, state["lm_head.weight"]).float()
 
 
@@ -227,8 +227,8 @@ def test_real_forward_matches_independent_converted_equations(kv_heads, ffn):
         for weights in actual.router_logits:
             torch.testing.assert_close(weights.sum(-1), torch.ones(weights.shape[0]))
         # Clipping and causal masking are exercised, not just configured.
-        norm = model.transformer.blocks[0].norm_attn_norm.norm_1(model.transformer.wte(ids))
-        assert model.transformer.blocks[0].norm_attn_norm.attn.q_proj(norm).abs().max() > 0.15
+        norm = model.transformer.blocks[0].norm_attn_norm.norm_1(model.transformer.token_embedding(ids))
+        assert model.transformer.blocks[0].norm_attn_norm.attn.q(norm).abs().max() > 0.15
         torch.testing.assert_close(actual.attentions[0][..., -2, -1], torch.zeros(2, 4))
         altered = ids.clone()
         altered[:, -1] = 17
