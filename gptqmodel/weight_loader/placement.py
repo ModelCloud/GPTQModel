@@ -397,7 +397,7 @@ class Placement:
             if rule.target.is_budget:
                 if rule.key != "":
                     raise PlacementError(f"A budget policy applies to the whole model ('' rule), not {rule.key!r}.")
-                rules.update(plan_budget(model, dict(rule.target.budgets)).rules)
+                rules.update(plan_budget(model, dict(rule.target.budgets), dtype=dtype).rules)
                 continue
             if not rule.target.is_auto:
                 continue
