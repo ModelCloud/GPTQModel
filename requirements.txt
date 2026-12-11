@@ -9,9 +9,6 @@ pypcre>=0.6.6
 tokenicer>=0.0.31
 logbar>=0.4.16
 tqdm>=4.60
-# The tokenizer compiles its native kernels on first use.
-Cython>=3.3.2,<4
-setuptools>=84.2.1,<85
 tokenizers>=0.23.1,<0.24
 ninja>=1.13.2
 # Pin DataShoal because its ABI can change between releases.
