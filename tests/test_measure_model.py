@@ -185,6 +185,22 @@ def test_all_four_metrics_share_one_forward_per_batch(tiny_model):
     assert set(report.values) == {"PPL", "KLD", "TOP_K", "RMSE"}
 
 
+def test_out_of_range_perplexity_is_infinite_not_an_exception():
+    """Finite logits with a huge NLL must not abort the report (#7884)."""
+
+    class _HighNll(torch.nn.Module):
+        def forward(self, input_ids, attention_mask):
+            return torch.tensor([0.0, -1000.0]).expand(*input_ids.shape, 2)
+
+    report = measure_models(
+        _HighNll(), _HighNll(), [torch.tensor([0, 1])],
+        MeasureConfig(metrics=[PPLConfig()]),
+    )
+
+    assert report.values["PPL"] == math.inf
+    assert report.reference["PPL"] == math.inf
+
+
 def test_perturbed_weights_move_the_metrics(tiny_model):
     model, _source = tiny_model
 

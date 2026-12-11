@@ -180,7 +180,14 @@ def _kl_per_position(
 
     reference = F.log_softmax(reference_logits.float() / temperature, dim=-1)
     candidate = F.log_softmax(candidate_logits.float() / temperature, dim=-1)
-    return (reference.exp() * (reference - candidate)).sum(dim=-1)
+    reference_mass = reference.exp()
+    # A token the reference suppresses has zero mass, so its term is zero by
+    # definition. Computing it anyway evaluates ``0 * (-inf - -inf)``, which is
+    # NaN; drop those terms instead. A token with positive reference mass but
+    # zero candidate mass still yields ``+inf``, which is the correct divergence.
+    terms = reference_mass * (reference - candidate)
+    terms = torch.where(reference_mass > 0, terms, torch.zeros_like(terms))
+    return terms.sum(dim=-1)
 
 
 def kl_divergence(

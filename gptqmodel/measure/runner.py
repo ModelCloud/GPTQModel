@@ -81,7 +81,23 @@ class _Captures:
     logits: List[torch.Tensor] = field(default_factory=list)
 
     def perplexity(self) -> Optional[float]:
-        return None if self.tokens == 0 else math.exp(self.nll_sum / self.tokens)
+        return None if self.tokens == 0 else _perplexity(self.nll_sum, self.tokens)
+
+
+def _perplexity(nll_sum: float, tokens: int) -> float:
+    """``exp(mean NLL)``, reported as ``inf`` when the exponent is out of range.
+
+    A finite NLL can still have an exponential beyond the Python float range
+    (``math.exp`` raises ``OverflowError`` past ~709.78). A broken candidate
+    with a very low target-token probability is exactly the case a threshold
+    must be able to grade, so saturate to infinity instead of aborting the
+    whole report.
+    """
+
+    try:
+        return math.exp(nll_sum / tokens)
+    except OverflowError:
+        return math.inf
 
 
 @dataclass(frozen=True, eq=False)
@@ -570,7 +586,7 @@ def _evaluate(
     if name is Metric.PPL:
         if candidate_captures.tokens == 0:
             raise ValueError("measurement produced no scored tokens")
-        return math.exp(candidate_captures.nll_sum / candidate_captures.tokens)
+        return _perplexity(candidate_captures.nll_sum, candidate_captures.tokens)
 
     pairs = list(zip(reference_captures.logits, candidate_captures.logits))
     if not pairs:
