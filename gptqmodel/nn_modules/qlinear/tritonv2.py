@@ -105,36 +105,49 @@ class TritonV2Linear(TorchLinear):
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
-        import triton  # noqa: F401  # validate Triton is importable
-        import triton.language as tl  # noqa: F401  # ensure Triton language bindings load
-        from packaging import version
-        from triton import __version__ as triton_version
+        # Probe the runtime here and report a failure instead of raising. The
+        # base ``validate`` consults ``cached_validate_once`` before any shape
+        # checks, so a missing/incompatible Triton must fail closed: otherwise
+        # selection accepts this kernel and the first forward import fails.
+        try:
+            import triton  # noqa: F401  # validate Triton is importable
+            import triton.language as tl  # noqa: F401  # ensure Triton language bindings load
+            from packaging import version
+            from triton import __version__ as triton_version
 
-        from ..triton_utils.dequant import QuantLinearFunction  # noqa: F401  # dependency check for validate_once
-        from ..triton_utils.mixin import TritonModuleMixin  # noqa: F401  # ensure mixin is available at runtime
+            from ..triton_utils.dequant import QuantLinearFunction  # noqa: F401  # dependency check for validate_once
+            from ..triton_utils.mixin import TritonModuleMixin  # noqa: F401
+        except Exception as exc:
+            return False, exc
 
         triton_v = version.parse(triton_version)
 
         if triton_v < version.parse("2.0.0"):
-            raise ImportError(f"triton version must be >= 2.0.0: actual = {triton_version}")
+            return False, ImportError(
+                f"triton version must be >= 2.0.0: actual = {triton_version}"
+            )
 
         # GIL=0 is tested with Triton 3.4.0 and it works
         if has_gil_disabled() and triton_v < version.parse("3.4.0"):
-            raise Exception("GIL is disabled and not compatible with current Triton. Please upgrade to Triton >= 3.4.0")
+            return False, RuntimeError(
+                "GIL is disabled and not compatible with current Triton. "
+                "Please upgrade to Triton >= 3.4.0"
+            )
 
         return True, None
 
     @classmethod
     def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
-        # Unlike BaseQuantLinear.validate, this never consults
-        # cached_validate_once(), so the Triton probe above does not gate
-        # selection. Kept as-is; changing it is a selection change.
         device = args.get('device')
 
         # xpu requires extra runtime checks to see if triton actually works
         if device == DEVICE.XPU and not triton_xpu_available():
             return False, ValueError(
                 "Trying to use the triton backend and xpu device, but it could not be imported. Please install triton by [intel-xpu-backend-for-triton](https://github.com/intel/intel-xpu-backend-for-triton)")
+
+        ok, error = cls.cached_validate_once()
+        if not ok:
+            return False, error
 
         return cls._validate(**args)
 

@@ -1206,6 +1206,11 @@ torch::Tensor dequantize_weights_cuda(
     dbg = dbg && dbg_;
 
     const at::cuda::OptionalCUDAGuard device_guard(device_of(_scaling_factors));
+    // Launch on the caller's current stream. The default stream is not ordered
+    // against a nonblocking PyTorch side stream, so a forward/backward running
+    // there could consume the dequantized weight (or race its reads) before
+    // this kernel finished.
+    const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
 
 	    auto options = torch::TensorOptions().dtype(_scaling_factors.dtype()).device(_scaling_factors.device());
 	    at::Tensor _de_kernel;
@@ -1225,13 +1230,13 @@ torch::Tensor dequantize_weights_cuda(
           validate_bf16_device(_scaling_factors.device());
           auto de_kernel = reinterpret_cast<nv_bfloat16*>(_de_kernel.data_ptr<at::BFloat16>());
           auto scaling_factors = reinterpret_cast<nv_bfloat16*>(_scaling_factors.data_ptr<at::BFloat16>());
-          dequantize_weights<nv_bfloat16><<<num_blocks, threads_per_block>>>(kernel, scaling_factors, zeros, de_kernel, G, in_c, out_c);
+          dequantize_weights<nv_bfloat16><<<num_blocks, threads_per_block, 0, stream>>>(kernel, scaling_factors, zeros, de_kernel, G, in_c, out_c);
         }
         else
         {
           auto de_kernel = reinterpret_cast<half*>(_de_kernel.data_ptr<at::Half>());
           auto scaling_factors = reinterpret_cast<half*>(_scaling_factors.data_ptr<at::Half>());
-          dequantize_weights<half><<<num_blocks, threads_per_block>>>(kernel, scaling_factors, zeros, de_kernel, G, in_c, out_c);
+          dequantize_weights<half><<<num_blocks, threads_per_block, 0, stream>>>(kernel, scaling_factors, zeros, de_kernel, G, in_c, out_c);
         }
 
 	    return _de_kernel;
