@@ -39,8 +39,8 @@ def test_mimo_v2_flash_is_registered():
 
 
 def test_mimo_v2_flash_tree_resolves_dense_and_routed_experts():
-    from gptqmodel_torch.defusing.modeling.update_module import update_module
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+    from gptqmodel_torch.defusing.modeling.update_module import update_module
 
     model = _tiny_mimo_v2_flash()
     update_module(model, cleanup_original=False)

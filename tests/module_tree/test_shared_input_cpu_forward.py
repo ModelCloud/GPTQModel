@@ -25,8 +25,8 @@ from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 from gptqmodel.models.ports.spark2_5.configuration_spark import Spark2_5Config
 from gptqmodel.models.ports.spark2_5.modeling_spark import Spark2_5ForCausalLM
 from gptqmodel.models.shared_input import build_shared_input_plan, probe_shared_inputs
-from gptqmodel_torch.defusing import convert_model
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key, canonicalize_moe_router
+from gptqmodel_torch.defusing import convert_model
 
 
 QC = SimpleNamespace(dynamic=None)

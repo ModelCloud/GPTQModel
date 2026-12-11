@@ -42,12 +42,12 @@ class DbrxAttention(nn.Module):
         self.num_key_value_groups = config.attention_heads // config.attn_config.kv_n_heads
         self.scaling = self.head_dim ** -0.5
         self.is_causal = True
-        self.Wqkv = nn.Linear(config.d_model, config.d_model + 2 * self.kv_width, bias=False)
+        self.fused_qkv = nn.Linear(config.d_model, config.d_model + 2 * self.kv_width, bias=False)
         self.out = nn.Linear(config.d_model, config.d_model, bias=False)
 
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         batch, length, width = hidden_states.shape
-        packed = self.Wqkv(hidden_states)
+        packed = self.fused_qkv(hidden_states)
         clip = self.config.attn_config.clip_qkv
         if clip is not None:
             packed = packed.clamp(-clip, clip)
