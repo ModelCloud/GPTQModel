@@ -139,11 +139,11 @@ def test_nemotron_h_moe_declares_routed_shared_and_router_leaves():
     assert "mixer.shared_experts.up" in specs
 
 
-def test_bailing_moe_keeps_the_remote_attention_layout():
-    """`bailing_moe` is remote-code only and still uses attention.fused_qkv/dense."""
+def test_bailing_moe_uses_the_canonical_attention_container():
+    """Both the remote-code and native branches register `self_attn`."""
 
     plan = ModulePlan.from_tree(BailingMoeQModel.module_tree)
-    _assert_plan_resolves(plan, ("attention.fused_qkv", "attention.out"), quantize=True)
+    _assert_plan_resolves(plan, ("self_attn.fused_qkv", "self_attn.out"), quantize=True)
     _assert_plan_resolves(plan, ("self_attn.q", "self_attn.conv1d"), quantize=None)
 
     # The same definition also serves native `bailing_hybrid`, which keeps
@@ -156,8 +156,8 @@ def test_bailing_moe_keeps_the_remote_attention_layout():
         )
         for name in block
     }
-    assert "attention.fused_qkv" in specs
-    assert "attention.out" in specs
+    assert "self_attn.fused_qkv" in specs
+    assert "self_attn.out" in specs
     assert "self_attn.q" in specs
 
     declared = {

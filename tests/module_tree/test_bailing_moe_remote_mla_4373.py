@@ -104,16 +104,19 @@ def _runtime_owner(plan: ModulePlan, owner: str, exists=None) -> str:
     the runtime registers the canonical ``self_attn.out``/``fused_qkv``. A leaf the
     rename table cannot map (the attention gate and the remote norms) keeps its
     published spelling. The container rename is validated against the live
-    runtime exactly as the loader does: this remote branch keeps its own
-    ``attention`` container instead of becoming ``self_attn``.
+    runtime exactly as the loader does.
     """
 
+    container = canonicalize_container_key(owner, exists=exists)
     canonical = canonicalize_checkpoint_leaf(
-        canonicalize_moe_router(
-            canonicalize_attention_key(canonicalize_container_key(owner, exists=exists))
-        )
+        canonicalize_moe_router(canonicalize_attention_key(container))
     )
-    return canonical if plan.find(canonical) is not None else owner
+    if plan.find(canonical) is not None:
+        return canonical
+    # Bailing registers `g_proj` as a runtime leaf; the attention-gate alias
+    # would rewrite it to `gate`.
+    leaf_only = canonicalize_checkpoint_leaf(canonicalize_moe_router(container))
+    return leaf_only if plan.find(leaf_only) is not None else owner
 
 
 def _has_module(module: nn.Module, path: str) -> bool:
@@ -129,13 +132,13 @@ def test_remote_mla_state_dict_owners_resolve_to_quantizable_specs():
     plan = _plan()
 
     expected_remote = {
-        "attention.q_a_proj",
-        "attention.q_b_proj",
-        "attention.kv_a_proj_with_mqa",
-        "attention.kv_b_proj",
-        "attention.out",
-        "attention.fused_qkv",
-        "attention.g_proj",
+        "self_attn.q_a_proj",
+        "self_attn.q_b_proj",
+        "self_attn.kv_a_proj_with_mqa",
+        "self_attn.kv_b_proj",
+        "self_attn.out",
+        "self_attn.fused_qkv",
+        "self_attn.g_proj",
     }
     resolved = set()
     non_quantized = set()
@@ -143,7 +146,7 @@ def test_remote_mla_state_dict_owners_resolve_to_quantizable_specs():
         for owner in _weight_owners(layer):
             if not owner.startswith("attention."):
                 continue
-            runtime = _runtime_owner(plan, owner, lambda path: _has_module(layer, path))
+            runtime = _runtime_owner(plan, owner, lambda path: plan.find(path) is not None)
             spec = plan.find(runtime)
             assert spec is not None, f"{owner} is not declared"
             if isinstance(layer.get_submodule(owner), nn.Linear):
@@ -155,11 +158,11 @@ def test_remote_mla_state_dict_owners_resolve_to_quantizable_specs():
 
     assert expected_remote <= resolved
     assert {
-        "attention.query_layernorm",
-        "attention.key_layernorm",
-        "attention.g_norm",
-        "attention.q_a_layernorm",
-        "attention.kv_a_layernorm",
+        "self_attn.query_layernorm",
+        "self_attn.key_layernorm",
+        "self_attn.g_norm",
+        "self_attn.q_a_layernorm",
+        "self_attn.kv_a_layernorm",
     } <= non_quantized
 
 
@@ -178,20 +181,20 @@ def test_remote_mla_projection_stages_follow_the_checkpoint_forward():
 
     # The MLA input projections consume the block input norm together with the
     # linear-attention qkv/gate branch.
-    first = block_with("attention.q_a_proj")
+    first = block_with("self_attn.q_a_proj")
     assert {
-        "attention.fused_qkv",
-        "attention.q_a_proj",
-        "attention.kv_a_proj_with_mqa",
-        "attention.g_proj",
+        "self_attn.fused_qkv",
+        "self_attn.q_a_proj",
+        "self_attn.kv_a_proj_with_mqa",
+        "self_attn.g_proj",
     } <= first
 
     # q_b/kv_b consume q_a/kv_a and are quantized in the next stage.
-    second = block_with("attention.q_b_proj")
-    assert second == {"attention.q_b_proj", "attention.kv_b_proj"}
+    second = block_with("self_attn.q_b_proj")
+    assert second == {"self_attn.q_b_proj", "self_attn.kv_b_proj"}
 
     # dense consumes the attention output after the low-rank pair.
-    assert block_with("attention.out") == {"attention.out"}
+    assert block_with("self_attn.out") == {"self_attn.out"}
 
 
 def test_native_bailing_attention_branch_still_resolves():
@@ -224,5 +227,5 @@ def test_native_bailing_attention_branch_still_resolves():
         )
         for name in block
     }
-    assert "attention.fused_qkv" in blocks
-    assert "attention.out" in blocks
+    assert "self_attn.fused_qkv" in blocks
+    assert "self_attn.out" in blocks

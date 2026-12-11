@@ -10,9 +10,9 @@ captured input entirely, losing the fact that it reads a source:
 * Falcon's parallel decoder with ``mlp`` excluded folded the shared
   ``input_layernorm`` into ``query_key_value`` only; the excluded
   ``dense_h_to_4h`` then read the divided norm output uncompensated.
-* With ``self_attention`` (or only ``query_key_value``) excluded, the MLP's
+* With ``self_attn`` (or only ``query_key_value``) excluded, the MLP's
   ``:in=`` source was never recorded, so ``dense_h_to_4h`` was folded into
-  ``self_attention.dense``, an output on the other branch.
+  ``self_attn.dense``, an output on the other branch.
 * Qwen3-Next's AWQ tree quantizes the expert gate/up projections; excluding one
   left the norm folded into its siblings and the excluded reader uncompensated.
 
@@ -170,8 +170,8 @@ def fold_excluded_layer(model_type, config, layer_index, excluded):
 CASES = [
     # Tree-order planner (awq_groups_from_tree_order = True).
     pytest.param("falcon", FALCON, 0, [r"mlp\..*"], id="falcon-mlp"),
-    pytest.param("falcon", FALCON, 0, [r"self_attention\..*"], id="falcon-attention"),
-    pytest.param("falcon", FALCON, 0, [r"self_attention\.fused_qkv"], id="falcon-qkv"),
+    pytest.param("falcon", FALCON, 0, [r"self_attn\..*"], id="falcon-attention"),
+    pytest.param("falcon", FALCON, 0, [r"self_attn\.fused_qkv"], id="falcon-qkv"),
     pytest.param("qwen3_next", QWEN3_NEXT, 0, [r"mlp\.experts\.0\.gate"], id="qwen3_next-expert"),
     # Fold-declaration planner: already keeps the excluded reader in the group.
     pytest.param("cohere", COHERE, 0, [r"mlp\..*"], id="cohere-mlp"),
@@ -191,9 +191,9 @@ def test_falcon_excluded_mlp_keeps_the_norm_unfolded():
     norm = [members for source, members, _ in groups if source == "input_layernorm"]
     # The norm group still carries the excluded MLP input, so the processor
     # finds a member without features and folds nothing into the norm.
-    assert norm == [["self_attention.fused_qkv", "mlp.up"]]
+    assert norm == [["self_attn.fused_qkv", "mlp.up"]]
 
 
 def test_falcon_excluded_attention_does_not_reroute_the_mlp():
-    groups, _, _ = fold_excluded_layer("falcon", FALCON, 0, [r"self_attention\..*"])
-    assert not any(source == "self_attention.out" for source, _, _ in groups)
+    groups, _, _ = fold_excluded_layer("falcon", FALCON, 0, [r"self_attn\..*"])
+    assert not any(source == "self_attn.out" for source, _, _ in groups)
