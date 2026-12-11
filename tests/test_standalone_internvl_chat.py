@@ -321,3 +321,40 @@ def test_batch_chat_rejects_a_count_mismatch():
             generation_config={},
             num_patches_list=[0],
         )
+
+
+def test_batch_chat_restores_tokenizer_padding_side():
+    """The caller's padding policy must survive a successful batch (#7881)."""
+
+    tokenizer = _BatchChatTokenizer()
+
+    _batch_chat_harness().batch_chat(
+        tokenizer,
+        pixel_values=None,
+        questions=["Hello", "Hi"],
+        generation_config={},
+    )
+
+    assert tokenizer.padding_side == "right"
+
+
+def test_batch_chat_restores_tokenizer_padding_side_after_error():
+    """A generation failure must not leave the caller's tokenizer left-padded (#7881)."""
+
+    harness = _batch_chat_harness()
+    tokenizer = _BatchChatTokenizer()
+
+    def _fail(**kwargs):
+        raise RuntimeError("generation failed")
+
+    harness.generate = _fail
+
+    with pytest.raises(RuntimeError, match="generation failed"):
+        harness.batch_chat(
+            tokenizer,
+            pixel_values=None,
+            questions=["Hello", "Hi"],
+            generation_config={},
+        )
+
+    assert tokenizer.padding_side == "right"

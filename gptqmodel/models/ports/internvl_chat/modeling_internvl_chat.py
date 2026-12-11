@@ -187,20 +187,27 @@ class InternVLChatModel(TypedPreTrainedModel, GenerationMixin):
             query = query.replace('<image>', image_tokens, 1)
             queries.append(query)
 
+        # ``batch_chat`` needs left padding for batched generation, but the
+        # tokenizer belongs to the caller. Restore its original policy even if
+        # tokenization or generation raises (#7881).
+        original_padding_side = tokenizer.padding_side
         tokenizer.padding_side = 'left'
-        model_inputs = tokenizer(queries, return_tensors='pt', padding=True)
-        input_ids = model_inputs['input_ids'].to(self.device)
-        attention_mask = model_inputs['attention_mask'].to(self.device)
-        eos_token_id = tokenizer.convert_tokens_to_ids(template.sep.strip())
-        generation_config = dict(generation_config)
-        generation_config['eos_token_id'] = eos_token_id
-        generation_output = self.generate(
-            pixel_values=pixel_values,
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            **generation_config
-        )
-        responses = tokenizer.batch_decode(generation_output, skip_special_tokens=True)
+        try:
+            model_inputs = tokenizer(queries, return_tensors='pt', padding=True)
+            input_ids = model_inputs['input_ids'].to(self.device)
+            attention_mask = model_inputs['attention_mask'].to(self.device)
+            eos_token_id = tokenizer.convert_tokens_to_ids(template.sep.strip())
+            generation_config = dict(generation_config)
+            generation_config['eos_token_id'] = eos_token_id
+            generation_output = self.generate(
+                pixel_values=pixel_values,
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                **generation_config
+            )
+            responses = tokenizer.batch_decode(generation_output, skip_special_tokens=True)
+        finally:
+            tokenizer.padding_side = original_padding_side
         responses = [response.split(template.sep.strip())[0].strip() for response in responses]
         return responses
 
