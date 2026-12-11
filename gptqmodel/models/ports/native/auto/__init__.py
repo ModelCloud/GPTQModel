@@ -61,10 +61,15 @@ class NativePreTrainedModel(TypedPreTrainedModel):
                     seen.add(id(child))
                     queue.append(child)
 
-    def _input_embedding_names(self):
-        """Canonical names first, then an explicit ``_input_embed_layer`` override."""
+    def _input_embedding_names(self, owner=None):
+        """Canonical names first, then an explicit ``_input_embed_layer`` override.
 
-        layer = getattr(self, "_input_embed_layer", None)
+        The override is read from the module that actually owns the embedding:
+        a composite wrapper may inherit a different default than its nested
+        text decoder (for example Nemotron-H's inner ``model.embeddings``).
+        """
+
+        layer = getattr(self if owner is None else owner, "_input_embed_layer", None)
         if layer and layer not in self._INPUT_EMBEDDING_NAMES:
             return (layer, *self._INPUT_EMBEDDING_NAMES)
         return self._INPUT_EMBEDDING_NAMES
@@ -78,12 +83,12 @@ class NativePreTrainedModel(TypedPreTrainedModel):
         copies and still supports ports that were never migrated.
         """
 
-        names = self._input_embedding_names()
         for owner in self._input_embedding_owners():
-            for name in names:
+            for name in self._input_embedding_names(owner):
                 module = getattr(owner, name, None)
                 if isinstance(module, nn.Module):
                     return module
+        names = self._input_embedding_names()
         raise NotImplementedError(
             f"`get_input_embeddings` found no token embedding on {type(self).__name__}; "
             f"tried {', '.join(names)}."
@@ -92,12 +97,12 @@ class NativePreTrainedModel(TypedPreTrainedModel):
     def set_input_embeddings(self, value):
         """Replace the token embedding wherever ``get_input_embeddings`` found it."""
 
-        names = self._input_embedding_names()
         for owner in self._input_embedding_owners():
-            for name in names:
+            for name in self._input_embedding_names(owner):
                 if isinstance(getattr(owner, name, None), nn.Module):
                     setattr(owner, name, value)
                     return
+        names = self._input_embedding_names()
         raise NotImplementedError(
             f"`set_input_embeddings` found no token embedding on {type(self).__name__}; "
             f"tried {', '.join(names)}."

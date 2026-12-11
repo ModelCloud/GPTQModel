@@ -34,8 +34,10 @@ RELEASED_CONFIG = {
     },
     "vision_config": {"out_hidden_size": 5120},
 }
-# sha256 of the sorted non-MTP tensor names of the released safetensors index.
-RELEASED_KEYS_SHA256 = "31e75019a8194d5d134e8c9df4e84389df22ae0da876897367b7d91f645c6802"
+# sha256 of the sorted non-MTP canonical runtime tensor names. The canonical
+# inventory reverse-maps losslessly to the pre-rename runtime spelling
+# (``attn.fused_qkv`` -> ``attn.qkv``) with identical shapes.
+CANONICAL_KEYS_SHA256 = "8f28e6a355bd168cc5999d395021c599f5c6a12f3e7d8330af04843b0571625b"
 LAYER_KEYS = {
     "delta_attn": {f"delta_attn.{name}" for name in (
         "A_log", "conv1d.weight", "dt_bias", "in_proj_a.weight", "in_proj_b.weight", "in_proj_qkv.weight",
@@ -50,7 +52,7 @@ def test_released_checkpoint_exact_meta_ownership():
     with torch.device("meta"):
         model = AgnesForConditionalGeneration(AgnesConfig(**RELEASED_CONFIG))
     keys = set(model.state_dict())
-    assert hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest() == RELEASED_KEYS_SHA256
+    assert hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest() == CANONICAL_KEYS_SHA256
     assert len(keys) == 1506
     assert {"lm_head.weight", "model.visual.pos_embed.weight", "model.visual.merger.linear_fc2.weight",
             "model.language_model.layers.3.global_attn.q_norm.weight",
