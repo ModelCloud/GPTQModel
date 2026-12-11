@@ -386,7 +386,7 @@ class CheckpointStore:
         except (ValueError, KeyError, TypeError) as exc:
             raise CheckpointCorrupt(f"invalid checkpoint manifest {ref}") from exc
 
-    def load(self, identity: dict):
+    def load(self, identity: dict, *, identity_compat=None):
         """Load the newest complete *published* generation, or fail closed."""
         self._check_owner()
         refs = self._current()
@@ -404,6 +404,15 @@ class CheckpointStore:
             expected_identity = self._identity_projection(manifest["identity"])
             actual_identity = self._identity_projection(identity)
             if _json(expected_identity) != _json(actual_identity):
+                compatible = None
+                if identity_compat is not None:
+                    compatible = identity_compat(manifest["identity"], identity)
+                if compatible is not None and _json(
+                    self._identity_projection(compatible)
+                ) == _json(expected_identity):
+                    self._identity = _json(identity)
+                    self._cursor = manifest["cursor"]
+                    return manifest
                 fields = sorted(
                     key
                     for key in actual_identity.keys() | expected_identity.keys()
