@@ -118,7 +118,9 @@ class TokenWindow:
         return cls(input_ids=input_ids, score_mask=mask)
 
 
-def _windows_of_row(encoded: torch.Tensor, window: int, stride: int) -> List[TokenWindow]:
+def _windows_of_row(
+    encoded: torch.Tensor, window: int, stride: int, *, limit: Optional[int] = None
+) -> List[TokenWindow]:
     """Slice one row into windows whose scoring masks partition its transitions.
 
     A window feeds ``window`` tokens to the model so the logits see as much
@@ -144,6 +146,8 @@ def _windows_of_row(encoded: torch.Tensor, window: int, stride: int) -> List[Tok
     # from token ``t - 1`` to token ``t``) this row has not scored yet.
     next_target = 1
     for start in range(0, length - 1, step):
+        if limit is not None and len(windows) >= limit:
+            break
         if next_target > length - 1:
             break
         piece = encoded[:, start:start + window]
@@ -157,19 +161,45 @@ def _windows_of_row(encoded: torch.Tensor, window: int, stride: int) -> List[Tok
     return windows
 
 
+def _drop_padding(input_ids: torch.Tensor, attention_mask: Any) -> torch.Tensor:
+    """Keep only the real tokens a mapping row's attention mask selects."""
+
+    if attention_mask is None:
+        return input_ids
+    if torch.is_tensor(attention_mask):
+        mask = attention_mask.reshape(-1)
+    elif isinstance(attention_mask, (list, tuple)):
+        mask = torch.tensor([int(value) for value in attention_mask], dtype=torch.bool)
+    else:
+        raise ValueError(
+            "measurement dataset mapping row `attention_mask` must be a tensor or "
+            f"list of mask values, got {type(attention_mask).__name__}"
+        )
+    if mask.numel() != input_ids.shape[1]:
+        raise ValueError(
+            "measurement dataset mapping row `attention_mask` length "
+            f"{mask.numel()} does not match `input_ids` length {input_ids.shape[1]}"
+        )
+    return input_ids[:, mask.bool()].reshape(1, -1)
+
+
 def _encoded_mapping_row(tokenizer: Any, sample: Mapping) -> torch.Tensor:
     """Encode one HF dataset or calibration-style mapping row."""
 
     if "input_ids" in sample:
         input_ids = sample["input_ids"]
         if torch.is_tensor(input_ids):
-            return input_ids.reshape(1, -1)
-        if isinstance(input_ids, (list, tuple)):
-            return torch.tensor([int(token) for token in input_ids], dtype=torch.long).reshape(1, -1)
-        raise ValueError(
-            "measurement dataset mapping row `input_ids` must be a tensor or "
-            f"list of token ids, got {type(input_ids).__name__}"
-        )
+            encoded = input_ids.reshape(1, -1)
+        elif isinstance(input_ids, (list, tuple)):
+            encoded = torch.tensor([int(token) for token in input_ids], dtype=torch.long).reshape(1, -1)
+        else:
+            raise ValueError(
+                "measurement dataset mapping row `input_ids` must be a tensor or "
+                f"list of token ids, got {type(input_ids).__name__}"
+            )
+        # Pretokenized HF rows are commonly fixed-width and padded. The padding
+        # is not model input, so drop it before windowing instead of scoring it.
+        return _drop_padding(encoded, sample.get("attention_mask"))
     if "text" in sample:
         text = sample["text"]
         if not isinstance(text, str):
@@ -179,7 +209,8 @@ def _encoded_mapping_row(tokenizer: Any, sample: Mapping) -> torch.Tensor:
             )
         if tokenizer is None:
             raise ValueError("measurement got text but no tokenizer is available")
-        return tokenizer(text, return_tensors="pt")["input_ids"]
+        encoded = tokenizer(text, return_tensors="pt")
+        return _drop_padding(encoded["input_ids"], encoded.get("attention_mask"))
     raise ValueError(
         "measurement dataset mapping rows must contain `input_ids` (tensor/list) "
         f"or `text` (string), got keys {list(sample)}"
@@ -228,7 +259,9 @@ def build_token_rows(
         if encoded.shape[1] < 2:
             continue
 
-        rows.extend(_windows_of_row(encoded, window, stride))
+        rows.extend(
+            _windows_of_row(encoded, window, stride, limit=max_rows - len(rows))
+        )
         if len(rows) >= max_rows:
             break
     if not rows:
@@ -410,9 +443,12 @@ def capture_reference(
         raise ValueError("measurement needs at least one token row")
 
     needs, positions_wanted = _plan(config)
-    batches = _batch_rows(list(token_rows), config.batch, pad_token_id or 0)[
-        : max(1, config.max_batches)
-    ]
+    max_batches = max(1, config.max_batches)
+    # Slice to the rows that can reach the model before padding: forming every
+    # supplied row into a batch allocates temporary storage for samples that
+    # ``max_batches`` then discards.
+    kept_rows = list(token_rows)[: max_batches * config.batch]
+    batches = _batch_rows(kept_rows, config.batch, pad_token_id or 0)[:max_batches]
     captures = _capture(
         reference,
         batches,
@@ -465,7 +501,10 @@ def measure_against(
         capture.batches,
         device=config.device or _model_device(candidate),
         needs_nll=CAPTURE_NLL in needs,
-        positions=capture.positions_wanted,
+        # PPL-only requests need no sampled logits even when the reference
+        # capture carries them; the width check above only guards a request
+        # that actually reads the sample.
+        positions=positions_wanted,
     )
     reference_captures = _Captures(
         nll_sum=capture.nll_sum,
