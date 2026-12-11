@@ -25,7 +25,7 @@ EXPECTED_PLAN = {
     "layers": ["model.layers"],
     "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.qkv", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.attention_sink_bias:!"],
+        ["self_attn.fused_qkv", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.attention_sink_bias:!"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp:?"],
@@ -77,7 +77,7 @@ def test_actual_decoder_tensor_ownership_layout_and_consumer_tags(layout, kv, bi
         a = layer.self_attn
         qdim = config.num_attention_heads * config.head_dim
         if layout == "fused_qkv":
-            assert a.qkv.weight.shape == (qdim + kv * (config.head_dim + config.v_head_dim), config.hidden_size)
+            assert a.fused_qkv.weight.shape == (qdim + kv * (config.head_dim + config.v_head_dim), config.hidden_size)
         else:
             assert a.q.weight.shape == (qdim, config.hidden_size)
         assert a.out.weight.shape == (config.hidden_size, config.num_attention_heads * config.v_head_dim)
@@ -100,7 +100,7 @@ def test_awq_scale_folds_preserve_real_dense_moe_and_swa_layers(layout, kv):
         return model(input_ids=ids, use_cache=False).logits
 
     split = ("self_attn.q", "self_attn.k", "self_attn.v")
-    qkv = ("self_attn.qkv",) if layout == "fused_qkv" else split
+    qkv = ("self_attn.fused_qkv",) if layout == "fused_qkv" else split
     for index, layer in enumerate(model.model.layers):
         # AWQProcessor captures the MoE root input for the routed gate/up group.
         root = {}
@@ -156,7 +156,7 @@ def test_awq_o_proj_is_not_folded_into_input_layernorm_when_widths_match(layout,
         return model(input_ids=ids, use_cache=False).logits
 
     split = ("self_attn.q", "self_attn.k", "self_attn.v")
-    qkv = ("self_attn.qkv",) if layout == "fused_qkv" else split
+    qkv = ("self_attn.fused_qkv",) if layout == "fused_qkv" else split
     for index, layer in enumerate(model.model.layers):
         root = {}
         handle = layer.mlp.register_forward_pre_hook(lambda module, args: root.update(mlp=args[0].detach().clone()))
