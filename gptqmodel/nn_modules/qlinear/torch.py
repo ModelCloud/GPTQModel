@@ -20,6 +20,7 @@ from ...nn_modules.qlinear import (
     BaseQuantLinear,
     PackableQuantLinear,
     _device_family,
+    empty_linear_output,
     require_no_forward,
     resolve_dequantize_dtype,
 )
@@ -754,6 +755,12 @@ class TorchLinear(PackableQuantLinear):
     def forward(self, x: torch.Tensor):
         # if x.size(-1) != self.padded_infeatures:
         #     x = F.pad(x, (0, self.padded_infeatures - self.in_features))
+
+        # An empty batch has no values to compute, so decoding the dense weight
+        # only materializes memory proportional to in_features * out_features
+        # (#7834). Preserve the input's batch dimensions and dtype.
+        if x.numel() == 0:
+            return empty_linear_output(x, self.out_features)
 
         out_shape = x.shape[:-1] + (self.out_features,)
         x = x.reshape(-1, x.shape[-1])
