@@ -24,6 +24,7 @@ the extension as optional import this module, ask
 from __future__ import annotations
 
 import functools
+import hashlib
 import os
 import pathlib
 import sys
@@ -33,12 +34,23 @@ import threading
 import torch
 
 
-__all__ = ["unit_lower_solve", "unit_lower_solve_available", "unit_lower_solve_supported"]
+__all__ = [
+    "triangular_solve",
+    "triangular_solve_supported",
+    "unit_lower_solve",
+    "unit_lower_solve_available",
+    "unit_lower_solve_supported",
+]
 
 
 #: Chunk sizes with a compiled kernel instantiation. Other power-of-two chunk
 #: sizes stay on the Triton or Torch solver.
 CHUNK_SIZES = (16, 32, 64)
+
+#: Largest system the general triangular kernel instantiates. Smaller systems
+#: are padded up to 16 or 32 rows; larger ones stay on the library solve because
+#: the un-unrolled kernel stops winning there.
+TRIANGULAR_MAX_ROWS = 32
 
 _SOURCE = pathlib.Path(__file__).resolve().with_name("csrc") / "unit_lower_solve.cu"
 _EXTENSION_NAME = "gptqmodel_torch_unit_lower_solve"
@@ -59,15 +71,23 @@ def _build_directory() -> pathlib.Path:
 
 
 def _staged_source(build_directory: pathlib.Path) -> pathlib.Path:
+    """Stage the kernel source under a content-addressed name.
+
+    The name carries the source digest, so a stale staged copy can never shadow
+    an updated kernel, and a ROCm hipify output of an older source can never be
+    reused.
+    """
+
     staged_directory = build_directory / "src"
     staged_directory.mkdir(parents=True, exist_ok=True)
-    staged = staged_directory / _SOURCE.name
     source = _SOURCE.read_bytes()
-    if not staged.exists() or staged.read_bytes() != source:
+    digest = hashlib.sha256(source).hexdigest()[:16]
+    staged = staged_directory / f"{_SOURCE.stem}_{digest}{_SOURCE.suffix}"
+    if not staged.exists():
         staged.write_bytes(source)
-        # A hipified copy of an older source would shadow this one.
-        for stale in staged_directory.glob("*.hip"):
-            stale.unlink()
+        for stale in staged_directory.iterdir():
+            if stale != staged and stale.suffix in (".cu", ".hip", ".h"):
+                stale.unlink()
     return staged
 
 
@@ -174,3 +194,60 @@ def unit_lower_solve(system: torch.Tensor, rhs: torch.Tensor) -> torch.Tensor:
             f"on {system.device}, rhs {tuple(rhs.shape)} {rhs.dtype} on {rhs.device}"
         )
     return _UnitLowerSolve.apply(system, rhs)
+
+
+def triangular_solve_supported(system: torch.Tensor, rhs: torch.Tensor) -> bool:
+    """Return whether :func:`triangular_solve` accepts these operands.
+
+    Accepted: FP32 or FP64 operands on one CUDA (NVIDIA) or ROCm device,
+    identical batch dimensions, a square system of at most 32 rows, and a
+    matching rhs row count. This check never builds the extension.
+    """
+
+    if system.dim() < 2 or rhs.dim() < 2:
+        return False
+    rows = system.shape[-1]
+    return (
+        system.device.type == "cuda"
+        and rhs.device == system.device
+        and system.dtype == rhs.dtype
+        and system.dtype in (torch.float32, torch.float64)
+        and system.shape[-2] == rows
+        and rhs.shape[-2] == rows
+        and 0 < rows <= TRIANGULAR_MAX_ROWS
+        and system.shape[:-2] == rhs.shape[:-2]
+    )
+
+
+def triangular_solve(
+    system: torch.Tensor,
+    rhs: torch.Tensor,
+    *,
+    upper: bool = False,
+    unit_diagonal: bool = False,
+) -> torch.Tensor:
+    """``torch.linalg.solve_triangular`` on CUDA/ROCm for FP32 and FP64.
+
+    Supports lower or upper triangular systems with a unit or non-unit
+    diagonal, for systems of up to 32 rows. Forward only: the differentiable
+    unit-lower path is :func:`unit_lower_solve`. Callers that need gradients
+    must keep using ``torch.linalg.solve_triangular``.
+
+    Raises ``ValueError`` for unsupported operands and ``RuntimeError`` when the
+    extension cannot be built.
+    """
+
+    if not triangular_solve_supported(system, rhs):
+        raise ValueError(
+            "triangular_solve needs matching FP32 or FP64 CUDA/ROCm operands with a square system of "
+            f"at most {TRIANGULAR_MAX_ROWS} rows and identical batch dimensions; got system "
+            f"{tuple(system.shape)} {system.dtype} on {system.device}, rhs {tuple(rhs.shape)} "
+            f"{rhs.dtype} on {rhs.device}"
+        )
+    if torch.is_grad_enabled() and (system.requires_grad or rhs.requires_grad):
+        raise ValueError(
+            "triangular_solve is forward only; use unit_lower_solve for the differentiable unit lower "
+            "path or torch.linalg.solve_triangular otherwise"
+        )
+    extension = _extension()
+    return extension.triangular(system.contiguous(), rhs.contiguous(), bool(upper), bool(unit_diagonal))

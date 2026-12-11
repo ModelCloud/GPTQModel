@@ -26,6 +26,7 @@ from ..quantization.config import TetraConfig
 from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
+from ..utils.triangular import solve_triangular as _solve_triangular
 from .gptq import recover_damped_hessian_factor
 from .quantizer import _neutralize_dead_columns
 from .tetra_codec import (
@@ -553,7 +554,7 @@ class Tetra:
             # so it can absorb the block error without adding any of its own.
             if factor is not None and end < columns:
                 block_factor = factor[start:end, start:end]
-                scaled = torch.linalg.solve_triangular(
+                scaled = _solve_triangular(
                     block_factor.t(), error.t(), upper=False
                 ).t()
                 working[:, end:] -= scaled @ factor[start:end, end:]

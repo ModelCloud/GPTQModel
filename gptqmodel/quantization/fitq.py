@@ -34,6 +34,7 @@ from ..quantization.config import FITQConfig, fitq_code_name
 from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.quant_metrics import relative_error_from_energies
+from ..utils.triangular import solve_triangular as _solve_triangular
 from . import fitq_codec as codec
 from .gptq import recover_damped_hessian_factor
 from .quantizer import _neutralize_dead_columns
@@ -205,7 +206,7 @@ def fitq_ldlq(
             error = block - dq
         decoded[:, start:end] = dq
         if feedback:
-            scaled = torch.linalg.solve_triangular(factor[start:end, start:end].t(), error.t(), upper=False).t()
+            scaled = _solve_triangular(factor[start:end, start:end].t(), error.t(), upper=False).t()
             for c0 in range(end, columns, chunk_cols):
                 c1 = min(c0 + chunk_cols, columns)
                 decoded[:, c0:c1] -= scaled @ factor[start:end, c0:c1]

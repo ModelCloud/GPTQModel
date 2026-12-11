@@ -357,8 +357,176 @@ torch::Tensor uls_dl(torch::Tensor backsolved, torch::Tensor solution, torch::Te
   return out;
 }
 
+
+// ---------------------------------------------------------------------------
+// General triangular solve for the quantization pipeline
+//
+// ``X = A^-1 B`` for A lower or upper, unit or non-unit diagonal, in FP32 or
+// FP64, for any size ``n <= C`` padded to the instantiated capacity. The
+// quantization call sites use tiny systems (16-24 rows) with wide right-hand
+// sides, so they are launch-bound, not math-bound; this kernel is therefore
+// deliberately not unrolled, which keeps the JIT build fast. The delta-rule
+// path above keeps its fully unrolled kernels.
+//
+// FP64 matters here: CPTC YAQA solves its Cholesky blocks in FP64 on purpose,
+// and NF57 stores FP64 losslessly, so the accuracy-critical path must not be
+// narrowed to FP32 to use a fast kernel.
+//
+// One lane owns one rhs column and keeps that column of the solution in shared
+// memory, so the sweep needs no block sync. ``blockIdx.x`` selects the system
+// and ``blockIdx.y`` a right-hand-side column tile, so one system with a wide
+// right-hand side still fills the device.
+template <typename T, int C>
+__global__ void uls_triangular_kernel(const T* __restrict__ A,
+                                      const T* __restrict__ B,
+                                      T* __restrict__ X, int n, int stride,
+                                      int wave, int wps, int upper, int unit_diagonal) {
+  // A distinct, type-erased declaration: an ``extern __shared__`` name may only
+  // carry one type in a translation unit, and the delta-rule kernels above own
+  // ``smem`` as float.
+  extern __shared__ __align__(16) unsigned char uls_tri_smem[];
+  T* smem = reinterpret_cast<T*>(uls_tri_smem);
+  const int srow = C + 1;  // padded shared row stride
+  T* sA = smem;
+  T* sR = sA + C * srow;   // reciprocal diagonal
+  T* sX = sR + C;          // wps * C * (wave + 1)
+  const long sys = blockIdx.x;
+  const int lane = threadIdx.x % wave;
+  const int col = static_cast<int>(blockIdx.y) * wps * wave + static_cast<int>(threadIdx.x / wave) * wave + lane;
+  const bool active = col < stride;
+
+  // Stage A. Rows and columns at or past n are identity, so they solve to zero.
+  for (int idx = threadIdx.x; idx < C * C; idx += blockDim.x) {
+    const int i = idx / C;
+    const int j = idx - i * C;
+    T value = static_cast<T>(0);
+    if (i < n && j < n) {
+      value = A[sys * n * n + i * n + j];
+      if (i == j && unit_diagonal) value = static_cast<T>(1);
+    } else if (i == j) {
+      value = static_cast<T>(1);
+    }
+    sA[i * srow + j] = value;
+  }
+  __syncthreads();
+  if (threadIdx.x == 0)
+    for (int i = 0; i < C; ++i) sR[i] = static_cast<T>(1) / sA[i * srow + i];
+  __syncthreads();
+
+  const int per_warp = C * (wave + 1);
+  T* sc = sX + static_cast<int>(threadIdx.x / wave) * per_warp;
+  for (int i = 0; i < C; ++i)
+    sc[i * (wave + 1) + lane] = (active && i < n) ? B[sys * n * stride + i * stride + col] : static_cast<T>(0);
+
+  if (upper) {
+    for (int i = C - 1; i >= 0; --i) {
+      T sum = static_cast<T>(0);
+      for (int j = i + 1; j < C; ++j) sum += sA[i * srow + j] * sc[j * (wave + 1) + lane];
+      sc[i * (wave + 1) + lane] = (sc[i * (wave + 1) + lane] - sum) * sR[i];
+    }
+  } else {
+    for (int i = 0; i < C; ++i) {
+      T sum = static_cast<T>(0);
+      for (int j = 0; j < i; ++j) sum += sA[i * srow + j] * sc[j * (wave + 1) + lane];
+      sc[i * (wave + 1) + lane] = (sc[i * (wave + 1) + lane] - sum) * sR[i];
+    }
+  }
+
+  if (active)
+    for (int i = 0; i < n; ++i) X[sys * n * stride + i * stride + col] = sc[i * (wave + 1) + lane];
+}
+
+
+template <typename K>
+static void set_dynamic_shared(K kernel, size_t bytes) {
+#if defined(USE_ROCM)
+  const hipError_t status = hipFuncSetAttribute(
+      reinterpret_cast<const void*>(kernel), hipFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(bytes));
+  TORCH_CHECK(status == hipSuccess, "hipFuncSetAttribute failed for the triangular solve kernel");
+#else
+  const cudaError_t status = cudaFuncSetAttribute(
+      kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(bytes));
+  TORCH_CHECK(status == cudaSuccess, "cudaFuncSetAttribute failed for the triangular solve kernel");
+#endif
+}
+
+// Column tile and shared-memory budget for one capacity/dtype combination.
+struct TriangularPlan {
+  int wave;
+  int wps;
+  int threads;
+  size_t shared;
+};
+
+TriangularPlan plan_triangular(int capacity, int stride, int wave, size_t element) {
+  TriangularPlan plan{};
+  plan.wave = wave;
+  const size_t triangle = static_cast<size_t>(capacity) * (capacity + 1) * element;
+  const size_t diagonal = static_cast<size_t>(capacity) * element;
+  const size_t per_warp = static_cast<size_t>(capacity) * (wave + 1) * element;
+  const size_t budget = 48 * 1024;
+  size_t available = budget > triangle + diagonal ? budget - triangle - diagonal : per_warp;
+  int warps = static_cast<int>(available / per_warp);
+  if (warps < 1) warps = 1;
+  const int wanted = stride > 0 ? (stride + wave - 1) / wave : 1;
+  if (warps > wanted) warps = wanted;
+  if (warps > 8) warps = 8;
+  plan.wps = warps;
+  plan.threads = warps * wave;
+  plan.shared = triangle + diagonal + static_cast<size_t>(warps) * per_warp;
+  return plan;
+}
+
+torch::Tensor uls_triangular(torch::Tensor system, torch::Tensor rhs, bool upper, bool unit_diagonal) {
+  const c10::cuda::OptionalCUDAGuard guard(system.device());
+  const int n = static_cast<int>(system.size(-1));
+  const int stride = static_cast<int>(rhs.size(-1));
+  auto out = torch::empty(rhs.sizes(), rhs.options());
+  const long systems = system.numel() / (static_cast<long>(n) * n);
+  if (systems == 0 || stride == 0 || n == 0) return out;
+
+  const int capacity = n <= 16 ? 16 : 32;
+  TORCH_CHECK(n <= capacity, "triangular solve supports systems of at most 32 rows, got ", n);
+  const int wave = at::cuda::getCurrentDeviceProperties()->warpSize;
+  const size_t element = system.element_size();
+  const TriangularPlan plan = plan_triangular(capacity, stride, wave, element);
+  const long column_tiles = (stride + plan.wps * wave - 1) / (plan.wps * wave);
+  const dim3 grid(static_cast<unsigned>(systems), static_cast<unsigned>(column_tiles));
+  auto stream = at::cuda::getCurrentCUDAStream();
+  const int up = upper ? 1 : 0;
+  const int unit = unit_diagonal ? 1 : 0;
+
+#define ULS_TRI(SCALAR, CAP)                                                                       \
+  do {                                                                                             \
+    set_dynamic_shared(uls_triangular_kernel<SCALAR, CAP>, plan.shared);                            \
+    uls_triangular_kernel<SCALAR, CAP><<<grid, plan.threads, plan.shared, stream>>>(                \
+        system.data_ptr<SCALAR>(), rhs.data_ptr<SCALAR>(), out.data_ptr<SCALAR>(), n, stride,        \
+        wave, plan.wps, up, unit);                                                                 \
+  } while (0)
+
+  if (system.scalar_type() == torch::kFloat64) {
+    if (capacity == 16) {
+      ULS_TRI(double, 16);
+    } else {
+      ULS_TRI(double, 32);
+    }
+  } else if (system.scalar_type() == torch::kFloat32) {
+    if (capacity == 16) {
+      ULS_TRI(float, 16);
+    } else {
+      ULS_TRI(float, 32);
+    }
+  } else {
+    TORCH_CHECK(false, "triangular solve supports FP32 and FP64, got ", system.scalar_type());
+  }
+#undef ULS_TRI
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return out;
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("forward", &uls_forward, "unit lower triangular solve");
   m.def("backsolve", &uls_backsolve, "unit lower triangular transposed solve");
   m.def("dl", &uls_dl, "gradient of the unit lower triangular solve");
+  m.def("triangular", &uls_triangular, "general FP32/FP64 triangular solve");
 }
