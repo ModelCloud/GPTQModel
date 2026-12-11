@@ -70,6 +70,9 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!",),
+                # Dense layers route through `mlp.gate`; sparse layers use
+                # `router` and the two expert families instead.
+                "gate": ("gate",),
                 "up": ("up",),
                 "down": ("down",),
 
