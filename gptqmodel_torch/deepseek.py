@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed DeepSeek decoders with multi-head latent attention and routed experts."""
 
-import re
-
+import pcre
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -205,7 +204,7 @@ class _GroupedExpertDecoder(_StandaloneDecoder):
         if extra and self.family != "deepseek_v2" and not self.preserve_mtp:
             start = len(self.text_backbone.layers)
             def is_mtp(name):
-                layer = re.match(r"model\.layers\.(0|[1-9][0-9]*)\.", name)
+                layer = pcre.match(r"model\.layers\.(0|[1-9][0-9]*)\.", name)
                 return layer is not None and start <= int(layer[1]) < start + extra
 
             index = CheckpointIndexView({name: ref for name, ref in index.refs.items() if not is_mtp(name)})

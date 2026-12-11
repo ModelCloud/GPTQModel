@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from typing import Any
 
+import pcre
 import torch
 
 from ..exllamav3.modules.quant.exl3_lib.quantize import (
@@ -19,7 +19,7 @@ from ..exllamav3.modules.quant.exl3_lib.quantize import (
 
 
 EXL3_HESSIAN_CAPTURE_CONTRACT = "raw-xtx-sum-fp32-v1"
-_CHOLESKY_MINOR_PATTERN = re.compile(r"leading minor of order (\d+)")
+_CHOLESKY_MINOR_PATTERN = pcre.compile(r"leading minor of order (\d+)")
 
 
 def _finite_scalar(value: torch.Tensor) -> float | None:

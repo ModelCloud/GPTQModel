@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bounded views of publisher Inkling projections and canonical checkpoint keys."""
 
-import re
+import pcre
 
 from .checkpoint import CheckpointIndexView, InterleavedCheckpointRows, rename_checkpoint_keys, split_checkpoint_rows
 from .dimensions import model_dimensions
@@ -43,7 +43,7 @@ def _canonical_name(name, backbone):
         "model.audio.final_norm.weight": "model.audio_tower.norm.weight",
         "model.audio_tower.embed_audio_tokens.embed_audio_tokens.weight": "model.audio_tower.embed_tokens.weight",
     }.get(name, name)
-    if m := re.fullmatch(r"model\.visual\.layers\.(linear|norm)_(\d+)\.weight", name):
+    if m := pcre.fullmatch(r"model\.visual\.layers\.(linear|norm)_(\d+)\.weight", name):
         target = "projection" if m[1] == "linear" else "layer_norm"
         return f"model.vision_tower.encoder_layers.{m[2]}.{target}.weight"
     if name == "model.visual.final_norm.weight":

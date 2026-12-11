@@ -4,8 +4,8 @@
 
 import copy
 import json
-import re
 
+import pcre
 import pytest
 import torch
 
@@ -32,8 +32,8 @@ def legacy_key(name):
     name = name.replace("model.view_separator", "model.view_seperator")
     name = name.replace("model.multi_modal_projector.", "model.projector.layers.")
     if name.startswith("model.sam_model."):
-        name = re.sub(r"layers\.(\d+)\.layer_norm([12])\.", r"blocks.\1.norm\2.", name)
-        name = re.sub(r"layers\.(\d+)\.(attn|mlp)\.", r"blocks.\1.\2.", name)
+        name = pcre.sub(r"layers\.(\d+)\.layer_norm([12])\.", r"blocks.\1.norm\2.", name)
+        name = pcre.sub(r"layers\.(\d+)\.(attn|mlp)\.", r"blocks.\1.\2.", name)
         for a, b in [("patch_embed.projection.", "patch_embed.proj."),
                      ("neck.conv1.", "neck.0."), ("neck.layer_norm1.", "neck.1."),
                      ("neck.conv2.", "neck.2."), ("neck.layer_norm2.", "neck.3."),
@@ -57,7 +57,7 @@ def legacy_state(state):
     output = {}
     for name, value in state.items():
         key = legacy_key(name)
-        if key.startswith("model.vision_model.") and re.search(r"[qkv]_proj\.(weight|bias)$", key):
+        if key.startswith("model.vision_model.") and pcre.search(r"[qkv]_proj\.(weight|bias)$", key):
             if ".q_proj." not in key:
                 continue
             output[key.replace(".q_proj.", ".qkv_proj.")] = torch.cat([

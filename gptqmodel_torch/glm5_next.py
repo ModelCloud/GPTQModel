@@ -3,9 +3,9 @@
 """GLM-5 Next hybrid target generation with prepared image and video input."""
 
 import math
-import re
 from types import SimpleNamespace
 
+import pcre
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -21,8 +21,8 @@ from .glm_vision import _GlmVision
 from .hybrid_decoder import HybridDecoder, _HybridCache
 from .llama import _MLP, _positive_int, _RMSNorm
 from .llava import _ImageTokenDecoder
-from .mla_config import LatentProjectionConfig
 from .mixtral import normalize_expert_index
+from .mla_config import LatentProjectionConfig
 
 
 _LAYERS = "model.language_model.layers"
@@ -196,10 +196,10 @@ class _Glm5NextText(HybridDecoder):
 
 
 def _released_keys(name):
-    pattern = re.fullmatch(r"(model\.language_model\.layers\.\d+\.)hc_(attn|ffn)_(base|fn|scale)", name)
+    pattern = pcre.fullmatch(r"(model\.language_model\.layers\.\d+\.)hc_(attn|ffn)_(base|fn|scale)", name)
     if pattern:
         return f"{pattern[1]}{pattern[2]}_hc.{pattern[3]}"
-    pattern = re.fullmatch(r"(model\.language_model\.layers\.\d+\.self_attn\.)forget_gate\.(.+)", name)
+    pattern = pcre.fullmatch(r"(model\.language_model\.layers\.\d+\.self_attn\.)forget_gate\.(.+)", name)
     return pattern[1] + pattern[2] if pattern else name
 
 

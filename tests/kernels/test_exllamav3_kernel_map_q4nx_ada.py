@@ -16,11 +16,11 @@ tests pin the three properties that make the table trustworthy:
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 
@@ -42,10 +42,10 @@ BLOCK_MODULI = (128, 256, 512)
 class PackedHeader:
     """Minimal reader for the generated header, mirroring the C++ lookups."""
 
-    _U16 = re.compile(r"constexpr uint16_t samples_(\d+)(_q4nx)?\[\] = \{(.*?)\n\};", re.S)
-    _INT = re.compile(
+    _U16 = pcre.compile(r"constexpr uint16_t samples_(\d+)(_q4nx)?\[\] = \{(.*?)\n\};", pcre.S)
+    _INT = pcre.compile(
         r"constexpr int (cc_values|k_axis|n_axis_128|n_axis_256|n_axis_512|q4nx_rate_step_bits)\[\] = \{(.*?)\n\};",
-        re.S,
+        pcre.S,
     )
 
     def __init__(self, text: str) -> None:

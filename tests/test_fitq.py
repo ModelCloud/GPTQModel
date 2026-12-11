@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import math
-import re
 
+import pcre
 import pytest
 import torch
 
@@ -85,7 +85,7 @@ def test_bad_scale_candidate_is_rejected_by_weight_error_guard():
     q.add_batch(x)
     with pytest.raises(RuntimeError, match="weight relative error") as excinfo:
         q.quantize()
-    match = re.search(r"weight relative error ([0-9.eE+-]+) exceeds", str(excinfo.value))
+    match = pcre.search(r"weight relative error ([0-9.eE+-]+) exceeds", str(excinfo.value))
     assert match is not None
     assert 0.5 <= float(match.group(1)) <= 0.9
 

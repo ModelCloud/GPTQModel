@@ -14,10 +14,10 @@ DeepSeek V4.1 Flash has a dedicated checkpoint and module-plan test.
 from __future__ import annotations
 
 import copy
-import re
 from dataclasses import dataclass
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 
@@ -320,8 +320,8 @@ def _quantizable_specs(definition: type[BaseQModel], config) -> tuple[str, ...]:
 def _missing_specs(specs: tuple[str, ...], resolved: set[str]) -> list[str]:
     missing = []
     for spec in specs:
-        pattern = re.compile(
-            "^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
+        pattern = pcre.compile(
+            "^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
         )
         if not any(pattern.match(name) for name in resolved):
             missing.append(spec)
@@ -362,7 +362,7 @@ def _weight_owners(layer) -> set[str]:
 
 
 def _normalize_owner(owner: str) -> str:
-    return re.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
+    return pcre.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
 
 
 def _build_meta_case(case: FlashCase) -> SimpleNamespace:
@@ -459,7 +459,7 @@ def test_flash_tree_marks_nonquantized_modules_as_dense(flash_case):
 def test_every_checkpoint_weight_owner_is_declared_with_the_right_tag(flash_case):
     case = next(item for item in CASES.values() if item.definition is flash_case.definition)
     quantized_patterns = [
-        re.compile("^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
+        pcre.compile("^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
         for spec in flash_case.specs
     ]
     owners = set()

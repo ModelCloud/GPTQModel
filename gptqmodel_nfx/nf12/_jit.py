@@ -10,13 +10,13 @@ import json
 import logging
 import os
 import platform
-import re
 import shutil
 import subprocess
 import sys
 import threading
 from pathlib import Path
 
+import pcre
 import torch
 
 
@@ -172,7 +172,7 @@ def _tool_version(tool: str) -> tuple[int, ...] | None:
     # return something else; an unknown version must fall through to the build.
     if getattr(completed, "returncode", 0) != 0:
         return None
-    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", getattr(completed, "stdout", None) or "")
+    match = pcre.search(r"(\d+)\.(\d+)(?:\.(\d+))?", getattr(completed, "stdout", None) or "")
     if match is None:
         return None
     return tuple(int(part) for part in match.groups() if part is not None)

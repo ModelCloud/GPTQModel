@@ -1365,9 +1365,7 @@ def _jit_cxx_standard() -> str:
     """Return the C++ standard required by the installed PyTorch headers."""
 
     try:
-        import re
-
-        match = re.match(r"(\d+)\.(\d+)", torch.__version__)
+        match = pcre.match(r"(\d+)\.(\d+)", torch.__version__)
         major, minor = int(match.group(1)), int(match.group(2)) if match else (0, 0)
         return "c++20" if (major, minor) >= (2, 14) else "c++17"
     except Exception:

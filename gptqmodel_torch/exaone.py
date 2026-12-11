@@ -3,8 +3,8 @@
 """EXAONE 3 and EXAONE 4 text decoders for native and released checkpoint keys."""
 
 import math
-import re
 
+import pcre
 import torch
 from torch import nn
 
@@ -147,7 +147,7 @@ class StandaloneExaone(_StandaloneDecoder):
 
     @staticmethod
     def normalize_checkpoint_index(index):
-        rules = [(re.compile(pattern), replacement) for pattern, replacement in checkpoint_key_mapping(True).items()]
+        rules = [(pcre.compile(pattern), replacement) for pattern, replacement in checkpoint_key_mapping(True).items()]
         def rename(name):
             for pattern, replacement in rules:
                 key, count = pattern.subn(replacement, name)

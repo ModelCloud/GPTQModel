@@ -5,10 +5,10 @@
 import hashlib
 import itertools
 import json
-import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import pcre
 import pytest
 
 
@@ -43,14 +43,14 @@ def test_pinned_checkpoint_inventory_matches_real_released_layout(tmp_path):
     assert len(keys) == fixture["key_count"] == 208550
     expected = set()
     for key in keys:
-        layer = re.search(r"\.layers\.(\d+)\.", key)
-        block = re.search(r"\.blocks\.(\d+)\.", key)
-        expert = re.search(r"\.experts\.(\d+)\.", key)
+        layer = pcre.search(r"\.layers\.(\d+)\.", key)
+        block = pcre.search(r"\.blocks\.(\d+)\.", key)
+        expert = pcre.search(r"\.experts\.(\d+)\.", key)
         if (layer and int(layer[1]) >= 2) or (block and int(block[1]) >= 1) or (expert and int(expert[1]) >= 4):
             continue
         # The released checkpoint physically packs each routed expert into
         # weight_packed/scale/shape; all three belong to its logical Linear.
-        key = re.sub(r"\.weight_(?:packed|scale|shape)$", ".weight", key)
+        key = pcre.sub(r"\.weight_(?:packed|scale|shape)$", ".weight", key)
         expected.add(key)
     with torch.device("meta"):
         model = KimiK25QModel.loader.from_config(tiny_config())

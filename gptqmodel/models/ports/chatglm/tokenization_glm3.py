@@ -4,9 +4,9 @@
 # Adapted from the upstream ChatGLM tokenizer source.
 import json
 import os
-import re
 from typing import Dict, List, Optional, Union
 
+import pcre
 from transformers import PreTrainedTokenizer
 from transformers.tokenization_utils_base import BatchEncoding, EncodedInput
 from transformers.utils import PaddingStrategy, logging
@@ -38,13 +38,13 @@ class SPTokenizer:
             self.special_tokens[token] = self.n_words
             self.index_special_tokens[self.n_words] = token
             self.n_words += 1
-        self.role_special_token_expression = "|".join([re.escape(token) for token in special_tokens]) # for apply_chat_template
+        self.role_special_token_expression = "|".join([pcre.escape(token) for token in special_tokens]) # for apply_chat_template
 
     def tokenize(self, s: str, encode_special_tokens=False):
         if encode_special_tokens:
             last_index = 0
             t = []
-            for match in re.finditer(self.role_special_token_expression, s):
+            for match in pcre.finditer(self.role_special_token_expression, s):
                 if last_index < match.start():
                     t.extend(self.sp_model.EncodeAsPieces(s[last_index:match.start()]))
                 t.append(s[match.start():match.end()])

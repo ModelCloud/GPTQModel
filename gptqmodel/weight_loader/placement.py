@@ -53,11 +53,11 @@ Resolution
 
 from __future__ import annotations
 
-import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
+import pcre
 import torch
 from torch import nn
 
@@ -67,7 +67,7 @@ from .device import ACCEL, accelerator_device
 __all__ = ["Placement", "PlacementError", "Target"]
 
 DISK = "disk"
-_RANGE = re.compile(r"^\[(\d*):(\d*)\]$")
+_RANGE = pcre.compile(r"^\[(\d*):(\d*)\]$")
 AUTO = "auto"
 BUDGET = "budget"
 _DEVICE_MAP_KEYWORDS = frozenset({"auto", "balanced", "balanced_low_0", "sequential"})

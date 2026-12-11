@@ -32,12 +32,12 @@ import hashlib
 import importlib
 import inspect
 import os
-import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+import pcre
 import pytest
 
 import gptqmodel
@@ -323,9 +323,9 @@ NOT_EXECUTED_BLOCKS = {
         "752a7d1e6630", "continuation snippet: `model` is defined in the prose; placeholder `/path/to/checkpoint`"),
 }
 
-PYTHON_BLOCK = re.compile(r"```python\n(.*?)```", re.S)
-GPTQMODEL_IMPORT = re.compile(r"(?m)^\s*(?:import gptqmodel|from gptqmodel(?:\.|\s))")
-SOURCE_SYMBOL_CITATION = re.compile(r"(gptqmodel/[A-Za-z0-9_./-]+\.py)::([A-Za-z_]\w*)")
+PYTHON_BLOCK = pcre.compile(r"```python\n(.*?)```", pcre.S)
+GPTQMODEL_IMPORT = pcre.compile(r"(?m)^\s*(?:import gptqmodel|from gptqmodel(?:\.|\s))")
+SOURCE_SYMBOL_CITATION = pcre.compile(r"(gptqmodel/[A-Za-z0-9_./-]+\.py)::([A-Za-z_]\w*)")
 
 # A block gets a short leash; the whole execution phase gets a hard budget so a
 # broken example cannot turn the suite into a multi-hour job.
@@ -572,7 +572,7 @@ def test_calibration_config_examples_use_the_post_4724_api():
     # shows the `bind()` form.
     for rel in DOC_FILES:
         for block in _python_blocks(rel):
-            assert not re.search(r"CalibrationConfig\([^)]*prepare_dataset\s*=", block), (
+            assert not pcre.search(r"CalibrationConfig\([^)]*prepare_dataset\s*=", block), (
                 f"{rel}: a CalibrationConfig block passes `prepare_dataset=`; "
                 "use `CalibrationConfig(...).bind(model.prepare_dataset)`"
             )
@@ -586,7 +586,7 @@ def test_rotation_is_a_config_field_not_a_quantize_kwarg():
 
     for rel in DOC_FILES:
         for block in _python_blocks(rel):
-            assert not re.search(r"quantize\([^)]*\brotation\s*=", block), (
+            assert not pcre.search(r"quantize\([^)]*\brotation\s*=", block), (
                 f"{rel}: rotation is a QuantizeConfig field, not a quantize() kwarg"
             )
 
@@ -597,9 +597,9 @@ def test_eora_generation_saves_where_the_readme_loads():
     assert "os.path.join(quant_path, eora_path)" not in generation
 
     readme = _read("docs/eora/README.md")
-    save_paths = re.findall(r"--eora_save_path\s+(\S+)", readme)
+    save_paths = pcre.findall(r"--eora_save_path\s+(\S+)", readme)
     assert save_paths, "the README no longer documents --eora_save_path"
-    load_paths = re.findall(r"Lora\([^)]*?\bpath='([^']*)'", readme, re.S)
+    load_paths = pcre.findall(r"Lora\([^)]*?\bpath='([^']*)'", readme, pcre.S)
     assert load_paths, "the README inference example no longer sets Lora.path"
     for load in load_paths:
         assert load == load.strip(), f"Lora.path has surrounding whitespace: {load!r}"
@@ -689,9 +689,9 @@ def test_contract_reference_resolves(doc, source, symbol, cited):
     assert source_path.is_file(), f"{doc} cites a missing file: {source}"
 
     lines = source_path.read_text(encoding="utf-8").splitlines()
-    definition = re.compile(
-        rf"^\s*(?:async\s+)?(?:def|class)\s+{re.escape(symbol)}\b"
-        rf"|^\s*{re.escape(symbol)}\s*(?::[^=]+)?="
+    definition = pcre.compile(
+        rf"^\s*(?:async\s+)?(?:def|class)\s+{pcre.escape(symbol)}\b"
+        rf"|^\s*{pcre.escape(symbol)}\s*(?::[^=]+)?="
     )
     hits = [index + 1 for index, line in enumerate(lines) if definition.match(line)]
     assert hits, f"{doc} cites `{symbol}`, which is not defined in {source}"

@@ -24,9 +24,9 @@ import torch
 REPO = Path(__file__).resolve().parents[1]
 
 _MEASURE = r"""
-import json, re, sys
+import json, pcre, sys
 import transformers  # baseline: whatever Transformers imports by itself
-FAMILY = re.compile(
+FAMILY = pcre.compile(
     r"^transformers\.models\.(?!auto\.)[^.]+\."
     r"(modeling|tokenization|processing|image_processing|video_processing|feature_extraction)_"
 )

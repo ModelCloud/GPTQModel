@@ -21,21 +21,22 @@ import hashlib
 import inspect
 import json
 import pathlib
-import re
 import subprocess
 import sys
 
+import pcre
+
 
 def _strip_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
+    text = pcre.sub(r"/\*.*?\*/", "", text, flags=pcre.S)
+    return pcre.sub(r"//[^\n]*", "", text)
 
 
 def _functions(text: str) -> dict[str, str]:
     body = _strip_comments(text)
     found = {}
-    for match in re.finditer(
-        r"\b(nf12_\w+|size_t|int64_t|const char\*)\s+(nf12_\w+)\s*\(([^;{]*?)\)\s*;", body, re.S
+    for match in pcre.finditer(
+        r"\b(nf12_\w+|size_t|int64_t|const char\*)\s+(nf12_\w+)\s*\(([^;{]*?)\)\s*;", body, pcre.S
     ):
         found[match.group(2)] = f"{match.group(1)} {match.group(2)}(" + " ".join(match.group(3).split()) + ")"
     return found
@@ -44,23 +45,23 @@ def _functions(text: str) -> dict[str, str]:
 def _structs(text: str) -> dict[str, tuple[str, ...]]:
     body = _strip_comments(text)
     found = {}
-    for match in re.finditer(r"typedef struct (\w+) \{(.*?)\} (\w+);", body, re.S):
+    for match in pcre.finditer(r"typedef struct (\w+) \{(.*?)\} (\w+);", body, pcre.S):
         found[match.group(3)] = tuple(" ".join(x.split()) for x in match.group(2).split(";") if x.strip())
     return found
 
 
 def _status(text: str) -> dict[str, int]:
-    return {k: int(v) for k, v in re.findall(r"(NF12_\w+) = (\d+)", _strip_comments(text))}
+    return {k: int(v) for k, v in pcre.findall(r"(NF12_\w+) = (\d+)", _strip_comments(text))}
 
 
 def _version(text: str) -> tuple[int, int]:
-    return tuple(int(x) for x in re.search(r"MAJOR (\d+).*?MINOR (\d+)", text, re.S).groups())
+    return tuple(int(x) for x in pcre.search(r"MAJOR (\d+).*?MINOR (\d+)", text, pcre.S).groups())
 
 
 def _torch_ops(text: str) -> tuple[str, ...]:
     found = []
-    for match in re.finditer(r"\bm\.def\((.*?)\)\s*;", text, re.S):
-        schema = " ".join("".join(re.findall(r'"([^"]*)"', match.group(1))).split())
+    for match in pcre.finditer(r"\bm\.def\((.*?)\)\s*;", text, pcre.S):
+        schema = " ".join("".join(pcre.findall(r'"([^"]*)"', match.group(1))).split())
         if schema:
             found.append(schema)
     return tuple(found)
@@ -99,8 +100,8 @@ def build(source: pathlib.Path) -> str:
     status = _status(header)
     version = _version(header)
     ops = _torch_ops((source / "csrc/torch/ops.cpp").read_text())
-    export_map = tuple(re.findall(r"(nf12_\*)", (source / "csrc/nf12.map").read_text()))
-    exports = tuple(re.findall(r'"(\w+)": "\.\w+"', (source / "python/nf12/__init__.py").read_text()))
+    export_map = tuple(pcre.findall(r"(nf12_\*)", (source / "csrc/nf12.map").read_text()))
+    exports = tuple(pcre.findall(r'"(\w+)": "\.\w+"', (source / "python/nf12/__init__.py").read_text()))
     signatures = _python_signatures(source, exports)
     commit = subprocess.run(
         ["git", "-C", str(source), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
@@ -140,7 +141,7 @@ regenerates this file after :data:`UPSTREAM_COMMIT` moves.
 
 from __future__ import annotations
 
-import re
+import pcre
 from pathlib import Path
 
 
@@ -191,8 +192,8 @@ EXPORT_MAP_SOURCE = "gptqmodel_ext/nf12/csrc/nf12.map"
 
 
 def _strip_comments(text: str) -> str:
-    text = re.sub(r"/\\*.*?\\*/", "", text, flags=re.S)
-    return re.sub(r"//[^\\n]*", "", text)
+    text = pcre.sub(r"/\\*.*?\\*/", "", text, flags=pcre.S)
+    return pcre.sub(r"//[^\\n]*", "", text)
 
 
 def parse_header(path: Path | str):
@@ -200,30 +201,30 @@ def parse_header(path: Path | str):
     text = Path(path).read_text()
     body = _strip_comments(text)
     functions = {{}}
-    for match in re.finditer(
-        r"\\b(nf12_\\w+|size_t|int64_t|const char\\*)\\s+(nf12_\\w+)\\s*\\(([^;{{]*?)\\)\\s*;", body, re.S
+    for match in pcre.finditer(
+        r"\\b(nf12_\\w+|size_t|int64_t|const char\\*)\\s+(nf12_\\w+)\\s*\\(([^;{{]*?)\\)\\s*;", body, pcre.S
     ):
         functions[match.group(2)] = f"{{match.group(1)}} {{match.group(2)}}(" + " ".join(match.group(3).split()) + ")"
     structs = {{}}
-    for match in re.finditer(r"typedef struct (\\w+) \\{{(.*?)\\}} (\\w+);", body, re.S):
+    for match in pcre.finditer(r"typedef struct (\\w+) \\{{(.*?)\\}} (\\w+);", body, pcre.S):
         structs[match.group(3)] = tuple(" ".join(x.split()) for x in match.group(2).split(";") if x.strip())
-    status = {{key: int(value) for key, value in re.findall(r"(NF12_\\w+) = (\\d+)", body)}}
-    version = tuple(int(x) for x in re.search(r"MAJOR (\\d+).*?MINOR (\\d+)", text, re.S).groups())
+    status = {{key: int(value) for key, value in pcre.findall(r"(NF12_\\w+) = (\\d+)", body)}}
+    version = tuple(int(x) for x in pcre.search(r"MAJOR (\\d+).*?MINOR (\\d+)", text, pcre.S).groups())
     return functions, structs, status, version
 
 
 def parse_torch_ops(path: Path | str) -> tuple[str, ...]:
     """Return the operator schemas registered by a ``TORCH_LIBRARY`` source."""
     found = []
-    for match in re.finditer(r"\\bm\\.def\\((.*?)\\)\\s*;", Path(path).read_text(), re.S):
-        schema = " ".join("".join(re.findall(r'"([^"]*)"', match.group(1))).split())
+    for match in pcre.finditer(r"\\bm\\.def\\((.*?)\\)\\s*;", Path(path).read_text(), pcre.S):
+        schema = " ".join("".join(pcre.findall(r'"([^"]*)"', match.group(1))).split())
         if schema:
             found.append(schema)
     return tuple(found)
 
 
 def parse_export_map(path: Path | str) -> tuple[str, ...]:
-    return tuple(re.findall(r"(nf12_\\*)", Path(path).read_text()))
+    return tuple(pcre.findall(r"(nf12_\\*)", Path(path).read_text()))
 
 
 def digest() -> str:

@@ -5,7 +5,7 @@
 Class selection is package-owned; Tokenicer owns corrective normalization.
 """
 
-import regex as re
+import pcre
 from tokenizers.processors import TemplateProcessing
 
 from ..native.gpt2.tokenization_gpt2 import GPT2Tokenizer
@@ -39,9 +39,9 @@ class MossTokenizer(GPT2Tokenizer):
     def truncate(completion, truncate_before_pattern):
         # Preserve the source's opt-in code-completion stopping semantics.
         for keyword in ("print", "def"):
-            repeated = list(re.finditer("^" + keyword, completion, re.MULTILINE))
+            repeated = list(pcre.finditer("^" + keyword, completion, pcre.MULTILINE))
             if len(repeated) > 1:
                 completion = completion[:repeated[1].start()]
         positions = [match.start() for pattern in truncate_before_pattern
-                     if (match := re.search(pattern, completion, re.MULTILINE)) is not None]
+                     if (match := pcre.search(pattern, completion, pcre.MULTILINE)) is not None]
         return completion[:min(positions)] if positions else completion

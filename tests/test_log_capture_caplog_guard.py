@@ -20,9 +20,9 @@ These tests:
 
 import ast
 import logging
-import re
 from pathlib import Path
 
+import pcre
 import pytest
 
 from gptqmodel.utils.logger import setup_logger
@@ -244,7 +244,7 @@ def _caplog_literals(path):
     ):
         if "caplog" not in line:
             continue
-        for literal in re.findall(r"""["']([^"'\n]{8,})["']""", line):
+        for literal in pcre.findall(r"""["']([^"'\n]{8,})["']""", line):
             literals.append((lineno, literal))
     return literals
 

@@ -16,9 +16,10 @@ import copy
 import hashlib
 import json
 import math
-import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+
+import pcre
 
 
 TASKS = {
@@ -35,8 +36,8 @@ def prepare_dated_view(checkpoint: Path, view: Path, baseline_result: Path) -> P
         raise ValueError("The dated view must be separate from the checkpoint.")
     baseline = json.loads(baseline_result.read_text())
     sample = baseline["tests"][0]["samples"][0]
-    match = re.search(r"Today Date: ([^\n]+)", sample["prompt"])
-    if match is None or not re.fullmatch(r"\d{1,2} [A-Z][a-z]{2} \d{4}", match.group(1)):
+    match = pcre.search(r"Today Date: ([^\n]+)", sample["prompt"])
+    if match is None or not pcre.fullmatch(r"\d{1,2} [A-Z][a-z]{2} \d{4}", match.group(1)):
         raise ValueError("The baseline prompt has no supported Llama date stamp.")
     date = match.group(1)
     template = (source / "chat_template.jinja").read_text()

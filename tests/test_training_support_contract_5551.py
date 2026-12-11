@@ -14,9 +14,9 @@ inheritance or a copy-paste from a sibling kernel.
 
 import importlib
 import pkgutil
-import re
 from pathlib import Path
 
+import pcre
 import pytest
 
 import gptqmodel.nn_modules.qlinear as qlinear
@@ -160,7 +160,7 @@ def test_the_decision_record_lists_each_kernel_s_devices(kernels):
     text = DOC.read_text(encoding="utf-8")
     rows = {}
     for line in text.splitlines():
-        match = re.match(r"^\| `([A-Za-z0-9_]+)`", line)
+        match = pcre.match(r"^\| `([A-Za-z0-9_]+)`", line)
         if match is None:
             continue
         cells = [cell.strip() for cell in line.strip("|").split("|")]

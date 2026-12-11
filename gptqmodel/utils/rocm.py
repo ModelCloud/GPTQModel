@@ -4,11 +4,11 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 import os
-import re
 import threading
 import time
 from contextlib import contextmanager
 
+import pcre
 import torch
 
 from .arch import arch_class
@@ -23,8 +23,8 @@ IS_ROCM = torch.version.hip is not None
 MIN_ROCM_VERSION = (10, 1)
 MIN_ROCM_VERSION_STR = "10.1"
 
-_TORCH_ROCM_TAG_RE = re.compile(r"\+rocm(\d+(?:\.\d+)*)", re.IGNORECASE)
-_ROCM_VERSION_RE = re.compile(r"(\d+(?:\.\d+)*)")
+_TORCH_ROCM_TAG_RE = pcre.compile(r"\+rocm(\d+(?:\.\d+)*)", pcre.IGNORECASE)
+_ROCM_VERSION_RE = pcre.compile(r"(\d+(?:\.\d+)*)")
 
 log = setup_logger()
 

@@ -29,10 +29,10 @@ This file pins the two halves of the contract:
 from __future__ import annotations
 
 import hashlib
-import re
 from functools import lru_cache
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 
@@ -54,7 +54,7 @@ def _source(relative: str) -> str:
 
 
 def _assigned_expression(source: str, pattern: str) -> str:
-    match = re.search(pattern, source, flags=re.DOTALL)
+    match = pcre.search(pattern, source, flags=pcre.DOTALL)
     assert match is not None, f"pattern {pattern!r} not found"
     return " ".join(match.group(1).split())
 
@@ -167,7 +167,7 @@ def _translate_c(expr: str) -> str:
     expr = expr.replace("sizeof(int)", "4")
     expr = expr.replace("vllm::kFE2M1f", "False")
     expr = expr.replace("&&", " and ").replace("||", " or ")
-    expr = re.sub(r"!(?!=)", " not ", expr)
+    expr = pcre.sub(r"!(?!=)", " not ", expr)
     expr = _replace_ternary(expr)
     # Every operand is a non-negative int, so C++ truncating division is ``//``.
     return expr.replace("/", "//")
@@ -179,10 +179,10 @@ def _eval_c(expr: str, **env):
 
 @lru_cache(maxsize=None)
 def _decl(source: str, name: str) -> str:
-    match = re.search(
-        r"(?:constexpr\s+)?int\s+" + re.escape(name) + r"\s*=\s*(.+?);",
+    match = pcre.search(
+        r"(?:constexpr\s+)?int\s+" + pcre.escape(name) + r"\s*=\s*(.+?);",
         source,
-        flags=re.DOTALL,
+        flags=pcre.DOTALL,
     )
     assert match is not None, f"{name} is not declared in the source"
     return match.group(1)
@@ -190,10 +190,10 @@ def _decl(source: str, name: str) -> str:
 
 def _thread_configs(source: str) -> list[tuple[int, int, int]]:
     configs = []
-    for block in re.finditer(
-        r"thread_config_t\s+\w+\[\]\s*=\s*\{(.*?)\};", source, flags=re.DOTALL
+    for block in pcre.finditer(
+        r"thread_config_t\s+\w+\[\]\s*=\s*\{(.*?)\};", source, flags=pcre.DOTALL
     ):
-        for match in re.finditer(r"\{\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\}", block.group(1)):
+        for match in pcre.finditer(r"\{\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\}", block.group(1)):
             config = tuple(int(part) for part in match.groups())
             if config not in configs:
                 configs.append(config)
@@ -237,7 +237,7 @@ def _kernel_shmem_bytes(
     env["sh_b_size"] = _eval_c(_decl(kernel, "sh_b_size"), **env)
     env["sh_size_b_red_max"] = _eval_c(_decl(kernel, "sh_size_b_red_max"), **env)
     env["sh_bias_size"] = _eval_c(_decl(kernel, "sh_bias_size"), **env)
-    if re.search(r"int\s+sh_size_b_red_min\s*=", kernel):
+    if pcre.search(r"int\s+sh_size_b_red_min\s*=", kernel):
         # The pre-#4735 layout put the bias at the start of the union. Keep the
         # port able to read that source so the sensitivity check reports a byte
         # gap instead of a parse error.

@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-import re
-
+import pcre
 import pytest
 import torch
 
@@ -16,7 +15,7 @@ class _Tokenizer:
 
     def encode(self, text, *, add_special_tokens):
         tokens = [1] if add_special_tokens else []
-        for part in re.findall(r"<\|image_[a-z]+\|>|[a-z]+", text):
+        for part in pcre.findall(r"<\|image_[a-z]+\|>|[a-z]+", text):
             tokens.append(self.marker_ids.get(part, 2))
         return tokens
 

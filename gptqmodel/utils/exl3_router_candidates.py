@@ -14,11 +14,11 @@ import copy
 import hashlib
 import json
 import math
-import re
 from contextlib import contextmanager
 from numbers import Integral
 from typing import Any, Callable
 
+import pcre
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -63,15 +63,15 @@ ZERO_ROUTE_RECOVERY_AUTHORIZATION_KINDS = {
 }
 ZERO_ROUTE_RECOVERY_RECIPE_KEY = "zero_route_recovery_recipe"
 
-_BASE_EXPERT = re.compile(
+_BASE_EXPERT = pcre.compile(
     r"^(?:model\.)?layers\.(?P<layer>\d+)\.mlp\.experts\."
     r"(?P<expert>\d+)\.(?P<projection>gate_proj|up_proj|down_proj)$"
 )
-_MTP_EXPERT = re.compile(
+_MTP_EXPERT = pcre.compile(
     r"^mtp\.(?:layers\.)?(?P<layer>\d+)\.mlp\.experts\."
     r"(?P<expert>\d+)\.(?P<projection>gate_proj|up_proj|down_proj)$"
 )
-_GLM5_NEXT_EXPERT = re.compile(
+_GLM5_NEXT_EXPERT = pcre.compile(
     r"^model\.language_model\.layers\.(?P<layer>\d+)\.mlp\.experts\."
     r"(?P<expert>\d+)\.(?P<projection>gate_proj|up_proj|down_proj)$"
 )
@@ -530,7 +530,7 @@ def validate_zero_route_recovery_authorization(
         != recipe["identity_calibration_policy"]
         or clean.get("family_join_sha256") != family_join_sha256
         or not isinstance(digest, str)
-        or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+        or pcre.fullmatch(r"[0-9a-f]{64}", digest) is None
     ):
         raise ValueError("EXL3 zero-route recovery authorization is invalid")
     if (

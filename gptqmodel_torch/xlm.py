@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Causal XLM with language embeddings and paged mask-token generation."""
 
-import re
 from collections.abc import Mapping
 from operator import index
 
+import pcre
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -18,7 +18,7 @@ from .llama import _AppendCache, _positive_float, _positive_int, _StandaloneDeco
 from .outputs import DecoderOutput
 
 
-_RELEASE_LAYER = re.compile(r"^transformer\.(attentions|ffns|layer_norm1|layer_norm2)\.(\d+)\.")
+_RELEASE_LAYER = pcre.compile(r"^transformer\.(attentions|ffns|layer_norm1|layer_norm2)\.(\d+)\.")
 _LAYER_TARGET = {
     "attentions": "attentions",
     "ffns": "ffns",

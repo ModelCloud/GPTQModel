@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import re
+import pcre
 from typing import Any
 
 import numpy as np
@@ -183,7 +183,7 @@ class Qwen3VLProcessor(ProcessorMixin):
         # `replace_video_token` already wraps every frame in `<|vision_start|>...<|vision_end|>`, so collapse the chat
         # template's outer wrapper into a bare video token to avoid an extra vision start/end pair around all frames
         wrapper = self.vision_start_token + self.video_token + self.vision_end_token
-        pattern = re.compile(_UNMARKED + re.escape(wrapper) if len(videos_replacements) > 0 else r"(?!)")
+        pattern = pcre.compile(_UNMARKED + pcre.escape(wrapper) if len(videos_replacements) > 0 else r"(?!)")
         wrapper_starts = [{m.start() for m in pattern.finditer(sample)} for sample in text]
         text = [pattern.sub(self.video_token, sample) for sample in text]
         text, batch_offsets = super().get_text_with_replacements(

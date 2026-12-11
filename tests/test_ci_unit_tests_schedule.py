@@ -16,9 +16,9 @@ value — that is the same shape as ``repository_dispatch``, which the workflow
 already supported, and it is what makes adding the schedule safe.
 """
 
-import re
 from pathlib import Path
 
+import pcre
 import pytest
 
 
@@ -81,7 +81,7 @@ def test_a_scheduled_run_cannot_require_a_dispatch_input():
 
     script = RUNNER_OUTPUTS.read_text(encoding="utf-8")
 
-    assert re.search(r'max_parallel="\$\{3:-\}"', script), (
+    assert pcre.search(r'max_parallel="\$\{3:-\}"', script), (
         "ci_write_runner_outputs.sh must default `max_parallel` to empty "
         "(`${3:-}`) so a schedule event, which supplies no inputs, still works"
     )
@@ -115,7 +115,7 @@ def test_the_reusable_matrix_tolerates_an_absent_max_parallel():
         "the reusable workflow should still size the matrix from the allocator "
         "payload"
     )
-    assert re.search(r"fromJson\(\s*inputs\.check_vm_max_parallel\s*\|\|", expression), (
+    assert pcre.search(r"fromJson\(\s*inputs\.check_vm_max_parallel\s*\|\|", expression), (
         "`fromJson(inputs.check_vm_max_parallel)` must supply a default inside "
         "the call (e.g. `|| '{}'`); a scheduled run passes an empty string, "
         "which is not valid JSON, and the matrix would fail to evaluate before "

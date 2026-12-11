@@ -11,11 +11,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
+
+import pcre
 
 
 CORPUS = {
@@ -67,7 +68,7 @@ def require_evaluation_exclusions(required: Iterable[tuple[str, str]], *, source
 
 
 def words(text: str) -> list[str]:
-    return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
+    return pcre.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
 
 
 def text_digest(text: str) -> str:
@@ -275,7 +276,7 @@ def _wikitext_articles(rows, *, max_words: int):
     article_id, chunks, source_rows, count = None, [], [], 0
     for row_id, row in enumerate(rows):
         text = row["text"].strip()
-        if re.fullmatch(r"= [^=]+ =", text):
+        if pcre.fullmatch(r"= [^=]+ =", text):
             if article_id is not None and count >= 256:
                 yield {"article_id": article_id, "source_rows": source_rows, "text": "\n".join(chunks)}
             # Use normalized title so duplicated articles cannot enter both sets.

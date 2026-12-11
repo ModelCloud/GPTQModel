@@ -3,12 +3,12 @@
 # Adapted from Microsoft Phi-4-multimodal-instruct; see NOTICE for the source revision.
 import json
 import math
-import re
 from enum import Enum
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
 
 import numpy as np
+import pcre
 import torch
 import torchvision
 from torch.nn.utils.rnn import pad_sequence
@@ -469,9 +469,9 @@ class Phi4MMProcessor(ProcessorMixin):
         if isinstance(text, str):
             text = [text]
         assert isinstance(text, list)
-        processed_text = [re.sub(_COMPATIBLE_IMAGE_SPECIAL_TOKEN_PATTERN, _IMAGE_SPECIAL_TOKEN, t) for t in text]
+        processed_text = [pcre.sub(_COMPATIBLE_IMAGE_SPECIAL_TOKEN_PATTERN, _IMAGE_SPECIAL_TOKEN, t) for t in text]
         processed_text = [
-            re.sub(_COMPATIBLE_AUDIO_SPECIAL_TOKEN_PATTERN, _AUDIO_SPECIAL_TOKEN, t) for t in processed_text
+            pcre.sub(_COMPATIBLE_AUDIO_SPECIAL_TOKEN_PATTERN, _AUDIO_SPECIAL_TOKEN, t) for t in processed_text
         ]
         input_ids_list = [self.tokenizer(t).input_ids for t in processed_text]
         img_cnt, audio_cnt = (0, 0)

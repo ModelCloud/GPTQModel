@@ -1,6 +1,5 @@
 import argparse
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -8,6 +7,8 @@ import threading
 import time
 import urllib.error
 from pathlib import Path
+
+import pcre
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -23,14 +24,14 @@ from ci_gpu import (
 )
 
 
-ERROR_PATTERN = re.compile(
+ERROR_PATTERN = pcre.compile(
     r"nvcc fatal|error:|fatal error|ModuleNotFoundError|ImportError|AssertionError|Exception|is the correct path|No such file or directory|Repo id must be in"
 )
 DEFAULT_ASCEND_RT_VISIBLE_DEVICES = "7"
 
 
 def is_ascend_npu_test(test_script: str) -> bool:
-    return "npu" in re.split(r"[/_.-]+", test_script.removesuffix(".py"))
+    return "npu" in pcre.split(r"[/_.-]+", test_script.removesuffix(".py"))
 
 
 def configure_ascend_npu_test_env(env: dict[str, str], test_script: str) -> bool:

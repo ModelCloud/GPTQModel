@@ -13,8 +13,8 @@ then the behaviours each metric exists for:
 """
 
 import math
-import re
 
+import pcre
 import pytest
 import torch
 import torch.nn.functional as F
@@ -452,9 +452,9 @@ def test_str_renders_aligned_logbar_columns():
     table = rendered.split("\n\n")[0].splitlines()
     assert table[0].split() == ["metric", "value", "reference", "grade"]
     # Every cell starts at the same offset on every line, header through last row.
-    starts = [[match.start() for match in re.finditer(r"\S+", line)] for line in table]
+    starts = [[match.start() for match in pcre.finditer(r"\S+", line)] for line in table]
     assert all(row == starts[0] for row in starts)
-    assert [re.split(r" {2,}", line.strip()) for line in table[2:]] == [
+    assert [pcre.split(r" {2,}", line.strip()) for line in table[2:]] == [
         ["PPL", "22.85", "22.22", "-"],
         ["KLD", "0.1183", "-", "WARN"],
         ["RMSE", "0.6487", "-", "-"],

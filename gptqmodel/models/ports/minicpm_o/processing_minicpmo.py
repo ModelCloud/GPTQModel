@@ -16,10 +16,10 @@
 
 import copy
 import math
-import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
+import pcre
 import torch
 from PIL import Image
 from transformers.audio_utils import spectrogram, window_function
@@ -1629,10 +1629,10 @@ class MiniCPMOProcessor(ProcessorMixin):
         spk_bounds_list = []
 
         for index, text in enumerate(texts):
-            text_chunks = re.split(split_pattern, text)
+            text_chunks = pcre.split(split_pattern, text)
 
-            image_tags = re.findall(image_pattern, text)
-            audio_tags = re.findall(audio_pattern, text)
+            image_tags = pcre.findall(image_pattern, text)
+            audio_tags = pcre.findall(audio_pattern, text)
 
             if image_tags:
                 assert images is not None

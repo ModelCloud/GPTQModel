@@ -15,7 +15,7 @@
 # limitations under the License.
 """Tokenization classes for CodeGen."""
 
-import re
+import pcre
 from typing import TYPE_CHECKING, Union
 
 import numpy as np
@@ -168,7 +168,7 @@ class CodeGenTokenizer(TokenizersBackend):
             truncate_before_pattern (`List[str]`, *optional*, defaults to `None`):
                 A list of regular expression strings that will be used to truncate the returned string. This can be
                 used to remove extra pieces of code (e.g. truncate if observing a comment symbol "#" at the beginning
-                of a new line). An example pattern could be `["^#", re.escape("<|endoftext|>"), "^'''", "\n\n\n"]`.
+                of a new line). An example pattern could be `["^#", pcre.escape("<|endoftext|>"), "^'''", "\n\n\n"]`.
             kwargs (additional keyword arguments, *optional*):
                 Will be passed to the underlying model specific decode method.
 
@@ -193,14 +193,14 @@ class CodeGenTokenizer(TokenizersBackend):
             m = pattern.search(string, start_pos)
             return m.start() if m else -1
 
-        terminals = [re.compile(pattern, re.MULTILINE) for pattern in truncate_before_pattern]
+        terminals = [pcre.compile(pattern, pcre.MULTILINE) for pattern in truncate_before_pattern]
 
-        prints = list(re.finditer("^print", completion, re.MULTILINE))
+        prints = list(pcre.finditer("^print", completion, pcre.MULTILINE))
 
         if len(prints) > 1:
             completion = completion[: prints[1].start()]
 
-        defs = list(re.finditer("^def", completion, re.MULTILINE))
+        defs = list(pcre.finditer("^def", completion, pcre.MULTILINE))
 
         if len(defs) > 1:
             completion = completion[: defs[1].start()]

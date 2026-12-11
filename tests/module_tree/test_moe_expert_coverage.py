@@ -18,9 +18,9 @@ opt-in because it builds every model in the registry; select it by marker:
     pytest tests/module_tree/test_moe_expert_coverage.py -m meta_coverage
 """
 
-import re
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 import transformers
@@ -49,7 +49,7 @@ def _auto_config(model_type, **kwargs):
 
 
 QC = SimpleNamespace(dynamic=None)
-_EXPERT_PLACEHOLDER = re.compile(r"\{expert_index\}")
+_EXPERT_PLACEHOLDER = pcre.compile(r"\{expert_index\}")
 
 # Models fixed by the MoE expert-coverage audit. Every quantizable spec in
 # these definitions must resolve on the installed Transformers layout.
@@ -217,8 +217,8 @@ def _missing_specs(specs, resolved, *, model_type=None):
     missing = []
     for spec in specs:
         if "{expert_index}" in spec:
-            pattern = re.compile(
-                "^" + re.escape(spec).replace(r"\{expert_index\}", r"\d+") + "$"
+            pattern = pcre.compile(
+                "^" + pcre.escape(spec).replace(r"\{expert_index\}", r"\d+") + "$"
             )
             if not any(pattern.match(name) for name in resolved):
                 missing.append(spec)

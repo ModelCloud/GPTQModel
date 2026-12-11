@@ -14,9 +14,9 @@ checkpoint weight owner in both block shapes.
 
 from __future__ import annotations
 
-import re
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 
@@ -139,8 +139,8 @@ def _weight_owners(layer) -> set[str]:
 def _missing_specs(specs: tuple[str, ...], resolved: set[str]) -> list[str]:
     missing = []
     for spec in specs:
-        pattern = re.compile(
-            "^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
+        pattern = pcre.compile(
+            "^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
         )
         if not any(pattern.match(name) for name in resolved):
             missing.append(spec)
@@ -211,7 +211,7 @@ def test_every_quantizable_spec_resolves_on_the_real_model(hybrid_case):
 def test_every_checkpoint_weight_owner_is_declared_with_the_right_tag(hybrid_case):
     plan = hybrid_case.plan
     quantized_patterns = [
-        re.compile("^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
+        pcre.compile("^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
         for spec in hybrid_case.specs
     ]
 

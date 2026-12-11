@@ -18,10 +18,10 @@ modules.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 import transformers
@@ -189,8 +189,8 @@ def _resolved_modules(layers) -> set[str]:
 def _missing_specs(specs: tuple[str, ...], resolved: set[str]) -> list[str]:
     missing = []
     for spec in specs:
-        pattern = re.compile(
-            "^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
+        pattern = pcre.compile(
+            "^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
         )
         if not any(pattern.match(name) for name in resolved):
             missing.append(spec)
@@ -219,7 +219,7 @@ def _weight_owners(layer) -> set[str]:
 
 
 def _normalize_owner(owner: str) -> str:
-    return re.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
+    return pcre.sub(r"(?<=\.)\d+(?=\.|$)", "#", owner)
 
 
 def _build_meta_case(case: FamilyCase) -> SimpleNamespace:
@@ -281,7 +281,7 @@ def test_every_quantizable_spec_resolves_on_the_real_model(family_case):
 def test_every_checkpoint_weight_owner_is_declared_with_the_right_tag(family_case):
     case = next(item for item in CASES.values() if item.definition is family_case.definition)
     quantized_patterns = [
-        re.compile("^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
+        pcre.compile("^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
         for spec in family_case.specs
     ]
     owners = set()

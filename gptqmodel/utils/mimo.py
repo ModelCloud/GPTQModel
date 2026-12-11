@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+import pcre
 import torch
 
 from ..quantization.dtype import dequantize_f4_e2m1
@@ -32,7 +32,7 @@ def is_mimo_encoded_weight(config: Any, name: str, weight: torch.Tensor) -> bool
         return False
     if name.startswith("model.mtp."):
         return False  # Auxiliary predictors are preserved in their source encoding.
-    expert = re.fullmatch(
+    expert = pcre.fullmatch(
         r"model\.layers\.\d+\.mlp\.experts\.\d+\."
         r"(?:gate_proj|up_proj|down_proj)\.weight",
         name,
@@ -138,7 +138,7 @@ def decode_mimo_weight(
     ):
         raise ValueError("MiMo FP8 requires two positive weight_block_size values")
     block = tuple(block)
-    match = re.fullmatch(r"model\.layers\.(\d+)\.self_attn\.qkv_proj\.weight", name)
+    match = pcre.fullmatch(r"model\.layers\.(\d+)\.self_attn\.qkv_proj\.weight", name)
     if match is None:
         return _decode_fp8_blocks(weight, scale, block, target_dtype)
     if _field(config, "attention_projection_layout") != "fused_qkv":

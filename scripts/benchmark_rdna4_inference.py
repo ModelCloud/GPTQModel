@@ -44,11 +44,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 import time
 from pathlib import Path
 from typing import Any
+
+import pcre
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -295,7 +296,7 @@ def _asm_from_dump_dir(kernel: str | None = None) -> tuple[str | None, str | Non
 
 def _wmma_ops(text: str) -> list[str]:
     """Return the distinct ``v_wmma*`` instruction mnemonics present in ``text``."""
-    return sorted(set(re.findall(r"v_wmma[0-9a-z_]*", text)))
+    return sorted(set(pcre.findall(r"v_wmma[0-9a-z_]*", text)))
 
 
 def _asm_report(source: str, kernel: str | None) -> tuple[bool | None, str, str | None, list[str]]:

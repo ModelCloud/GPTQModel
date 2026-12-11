@@ -8,7 +8,6 @@ import functools
 import inspect
 import itertools
 import math
-import re
 import threading
 import time
 import weakref
@@ -17,6 +16,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union, cast
 
+import pcre
 import torch
 import transformers
 from torch import nn
@@ -1759,7 +1759,7 @@ class AWQProcessor(LoopProcessor):
         for name, _, chosen, resolved_overrides in adjusted:
             payload = dict(resolved_overrides)
             payload["group_size"] = chosen
-            overrides[f"+:^{re.escape(name)}$"] = payload
+            overrides[f"+:^{pcre.escape(name)}$"] = payload
         dynamic = dict(self.qcfg.dynamic or {})
         merged = dict(overrides)
         for pattern, value in dynamic.items():

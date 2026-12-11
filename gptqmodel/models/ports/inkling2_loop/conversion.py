@@ -15,9 +15,9 @@ untouched and no weight is re-quantized or decoded to bf16.
 
 from __future__ import annotations
 
-import re
 from typing import Optional
 
+import pcre
 from transformers.core_model_loading import ConversionOps, WeightConverter, WeightRenaming
 
 from gptqmodel_torch.inkling2_checkpoint_names import _ATTENTION_RENAMES, _GATE_AND_EXPERT_RENAMES, _VISION_RENAMES
@@ -42,7 +42,7 @@ def _key_template(pattern: str) -> str:
 def _key_pattern(template: str) -> str:
     """Regex matching ``template`` literally, with ``\\1`` as a capture group."""
 
-    return re.escape(template).replace(re.escape(_INDEX_TEMPLATE), _INDEX_GROUP)
+    return pcre.escape(template).replace(pcre.escape(_INDEX_TEMPLATE), _INDEX_GROUP)
 
 
 class CheckpointRename(WeightRenaming):
@@ -97,7 +97,7 @@ class IndexShiftRename(WeightRenaming):
         return _key_template(pattern).replace("\\1", str(index), 1)
 
     def rename_source_key(self, source_key: str):
-        match = re.search(self.source_patterns[0], source_key)
+        match = pcre.search(self.source_patterns[0], source_key)
         if match is None:
             return source_key, None
         self._was_used = True

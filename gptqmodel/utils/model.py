@@ -13,7 +13,6 @@ import json
 import math
 import operator
 import os
-import re
 import secrets
 import shutil
 import stat
@@ -4599,8 +4598,8 @@ def validate_checkpoint_qweights(
 
 def _matches_ignore_pattern(name: str, pattern) -> bool:
     try:
-        return re.search(pattern, name) is not None
-    except (TypeError, re.error):
+        return pcre.search(pattern, name) is not None
+    except (TypeError, pcre.error):
         return False
 
 
@@ -5393,7 +5392,7 @@ def _native_fp32_checkpoint_names(model, dtype) -> set[str]:
         raise RuntimeError("Cannot resolve native FP32 policy: Transformers dtype-policy compiler unavailable") from error
     try:
         policy, _, _ = build_glob_alternation(patterns)
-    except (re.error, TypeError, ValueError) as error:
+    except (pcre.error, TypeError, ValueError) as error:
         raise ValueError("Cannot resolve invalid native FP32 dtype policy") from error
     names = set()
     quantized_prefixes = set()

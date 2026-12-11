@@ -18,11 +18,11 @@ when the caller explicitly accepts that no weight transform is applied.
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping
 
 import numpy as np
+import pcre
 
 from .errors import (
     CheckpointFormatError,
@@ -80,7 +80,7 @@ def dense_decoder_shape(gguf_name: str, config: Mapping[str, Any]) -> tuple[int,
     if gguf_name in direct:
         return direct[gguf_name]
 
-    match = re.fullmatch(r"blk\.\d+\.(.+)", gguf_name)
+    match = pcre.fullmatch(r"blk\.\d+\.(.+)", gguf_name)
     if match is None:
         return None
 
@@ -261,7 +261,7 @@ class TargetGraph:
         leaf = self.global_leaves.get(gguf_name)
         if leaf is not None:
             return leaf
-        match = re.fullmatch(r"blk\.(\d+)\.(.+)", gguf_name)
+        match = pcre.fullmatch(r"blk\.(\d+)\.(.+)", gguf_name)
         if match is None:
             return None
         block = int(match.group(1))

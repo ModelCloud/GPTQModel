@@ -8,13 +8,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import tempfile
 import threading
 from pathlib import Path
 from typing import Any
 
+import pcre
 import torch
 from datashoal import SafeTensors as st
 
@@ -29,11 +29,11 @@ CAPTURE_BATCH_SPOOL_SCHEMA_VERSION = 1
 CAPTURE_BATCH_SPOOL_CONTRACT = (
     f"{CAPTURE_BATCH_SPOOL_SCHEMA}-v{CAPTURE_BATCH_SPOOL_SCHEMA_VERSION}"
 )
-_DIRECTORY = re.compile(
+_DIRECTORY = pcre.compile(
     r"layer-(?P<layer>[0-9]{6})-subset-(?P<subset>[0-9]{4})-"
     r"of-(?P<total>[0-9]{4})-(?P<digest>[0-9a-f]{16})\Z"
 )
-_BATCH_FILE = re.compile(r"batch-(?P<batch>[0-9]{9})\.safetensors\Z")
+_BATCH_FILE = pcre.compile(r"batch-(?P<batch>[0-9]{9})\.safetensors\Z")
 
 
 class EXL3CaptureBatchSpoolError(RuntimeError):

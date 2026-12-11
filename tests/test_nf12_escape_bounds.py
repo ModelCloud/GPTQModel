@@ -75,9 +75,9 @@ SMALL_M_ASYNC = (
 
 
 def _squashed(text: str) -> str:
-    import re
+    import pcre
 
-    return re.sub(r"\s+", " ", text)
+    return pcre.sub(r"\s+", " ", text)
 
 
 def test_sm103_staged_escape_producer_and_consumer_bound_the_index():

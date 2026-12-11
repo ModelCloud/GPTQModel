@@ -19,9 +19,9 @@ from __future__ import annotations
 import copy
 import json
 import math
-import re
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 import torch.nn.functional as F
@@ -306,8 +306,8 @@ def _quantizable_specs(definition, config) -> tuple[str, ...]:
 
 
 def _matches(template: str, name: str) -> bool:
-    pattern = "^" + re.escape(template).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
-    return re.match(pattern, name) is not None
+    pattern = "^" + pcre.escape(template).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$"
+    return pcre.match(pattern, name) is not None
 
 
 def _weight_owners(layer) -> set[str]:
@@ -476,7 +476,7 @@ def test_inkling2_loop_quantizable_specs_resolve_on_every_layer_variant(inkling2
 def test_inkling2_loop_checkpoint_owners_carry_plan_tags(inkling2_case):
     specs = _quantizable_specs(inkling2_case.definition, inkling2_case.config)
     patterns = [
-        re.compile("^" + re.escape(spec).replace(re.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
+        pcre.compile("^" + pcre.escape(spec).replace(pcre.escape(EXPERT_INDEX_PLACEHOLDER), r"\d+") + "$")
         for spec in specs
     ]
 

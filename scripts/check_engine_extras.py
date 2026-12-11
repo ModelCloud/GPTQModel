@@ -24,14 +24,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-import tomllib
+import pcre
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -39,7 +39,7 @@ DEFAULT_PYTHONS = ("3.11", "3.12", "3.13", "3.14")
 DEFAULT_PLATFORM = "x86_64-manylinux_2_35"
 ENGINES = ("vllm", "sglang")
 REPORTED_PINS = ("vllm", "sglang", "torch", "transformers")
-_PIN_LINE = re.compile(r"^(?P<name>[A-Za-z0-9._-]+)==(?P<version>[^\s;]+)")
+_PIN_LINE = pcre.compile(r"^(?P<name>[A-Za-z0-9._-]+)==(?P<version>[^\s;]+)")
 
 
 @dataclass(frozen=True)
@@ -65,7 +65,7 @@ def engine_extras(pyproject: Path = REPO_ROOT / "pyproject.toml") -> dict[str, l
 
 def _requirement_name(requirement: str) -> str:
     head = requirement.split(";", 1)[0].strip()
-    match = re.match(r"^(?P<name>[A-Za-z0-9._-]+)", head)
+    match = pcre.match(r"^(?P<name>[A-Za-z0-9._-]+)", head)
     return match.group("name").lower() if match else ""
 
 

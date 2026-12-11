@@ -3,8 +3,8 @@
 """Qwen4 prompt-dependent n-gram embeddings and dilated convolution."""
 
 import math
-import re
 
+import pcre
 import torch
 from torch import nn
 
@@ -179,7 +179,7 @@ def normalize_ple_index(index, ple, model, *, backbone="model"):
         shape = tuple(model.get_submodule(table).weight.shape)
         shards = {}
         for key in list(refs):
-            hit = re.fullmatch(re.escape(table) + r"\.shard_(\d+)\.weight", key)
+            hit = pcre.fullmatch(pcre.escape(table) + r"\.shard_(\d+)\.weight", key)
             if hit:
                 number = int(hit[1])
                 if number in shards:

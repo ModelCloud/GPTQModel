@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """CPU checks for dispatch forwarding and torch.ops mutation declarations."""
 import ast
-import re
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 
@@ -82,8 +82,8 @@ def test_explicit_tile_appends_arguments(monkeypatch, dtype, suffix):
 def schemas(path):
     source = path.read_text()
     result = []
-    for match in re.finditer(r'm\.def\(\s*((?:"[^"\n]*"\s*)+)\);', source):
-        text = "".join(ast.literal_eval(s) for s in re.findall(r'"[^"\n]*"', match.group(1)))
+    for match in pcre.finditer(r'm\.def\(\s*((?:"[^"\n]*"\s*)+)\);', source):
+        text = "".join(ast.literal_eval(s) for s in pcre.findall(r'"[^"\n]*"', match.group(1)))
         result.append(torch._C.parse_schema(text))
     return result
 

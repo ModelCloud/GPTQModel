@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List, Optional, Sequence, Tuple, Union
+
+import pcre
 
 from .models._const import DEFAULT_MAX_SHARD_SIZE
 from .utils.artifact_security import validate_safetensors_file
@@ -51,8 +52,8 @@ _LAYOUT_ALIASES = {
 _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".gguf")
 _INDEX_SUFFIXES = (".safetensors.index.json", ".bin.index.json")
 _SOURCE_INDEX_NAMES = ("model.safetensors.index.json", "pytorch_model.safetensors.index.json")
-_MAX_SHARD_SIZE_RE = re.compile(r"\s*(\d+)([KMGTP]?B?)\s*", re.IGNORECASE)
-_INDEXED_TENSOR_RE = re.compile(r"^(?P<prefix>.+?)\.(?P<index>\d+)(?:\.|$)")
+_MAX_SHARD_SIZE_RE = pcre.compile(r"\s*(\d+)([KMGTP]?B?)\s*", pcre.IGNORECASE)
+_INDEXED_TENSOR_RE = pcre.compile(r"^(?P<prefix>.+?)\.(?P<index>\d+)(?:\.|$)")
 
 # Small enough to keep peak host RAM bounded on very large checkpoints, large
 # enough to keep sequential I/O efficient.
@@ -175,7 +176,7 @@ class ShardLayout(str, Enum):
             return value
         if not isinstance(value, str):
             raise TypeError(f"layout must be a ShardLayout or str, got {type(value).__name__}")
-        key = re.sub(r"[\s\-]+", "_", value.strip().lower())
+        key = pcre.sub(r"[\s\-]+", "_", value.strip().lower())
         normalized = _LAYOUT_ALIASES.get(key)
         if normalized is None:
             supported = ", ".join(layout.value for layout in cls)

@@ -5,13 +5,13 @@
 
 import json
 import os
-import re
 import threading
 import warnings
 from collections import Counter
 from contextlib import contextmanager
 from typing import Any, Mapping, Optional
 
+import pcre
 import torch
 from transformers import (  # Auto*/CONFIG_MAPPING: unsupported-model config/support probes only
     CONFIG_MAPPING,
@@ -314,7 +314,7 @@ def _compile_keep_in_fp32_matcher(model, attrs=_KEEP_IN_FP32_ATTRS):
     """Compile the model's fp32-pinned parameter patterns, transformers-style.
 
     transformers 5.22 matches every ``_keep_in_fp32_modules`` and
-    ``_keep_in_fp32_modules_strict`` entry with ``re.search`` against the full
+    ``_keep_in_fp32_modules_strict`` entry with ``pcre.search`` against the full
     parameter key, expanding ``*`` to ``.*``
     (``core_model_loading.build_glob_alternation``). In practice those entries
     are module substrings such as ``gate.weight`` or ``wo``; the regex/glob
@@ -322,7 +322,7 @@ def _compile_keep_in_fp32_matcher(model, attrs=_KEEP_IN_FP32_ATTRS):
     """
 
     patterns = [
-        re.compile(name.replace("*", ".*"))
+        pcre.compile(name.replace("*", ".*"))
         for name in _iter_keep_in_fp32_declarations(model, attrs=attrs)
     ]
     if not patterns:

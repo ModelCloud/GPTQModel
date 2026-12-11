@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """ERNIE 4.5 VL packed decoding with modality-specific expert banks."""
 
-import re
-
+import pcre
 import torch
 from torch import nn
 
@@ -22,7 +21,7 @@ from .qwen2_vl import StandaloneQwen2VL, _Block, _MultimodalPositions, _vision_g
 
 _BANKS = ("text_moe", "vision_moe")
 _LAYERS = "model.language_model.layers"
-_EXPERT = re.compile(r"(model\.language_model\.layers\.\d+\.mlp)\.experts\.(\d+)\.(.+)")
+_EXPERT = pcre.compile(r"(model\.language_model\.layers\.\d+\.mlp)\.experts\.(\d+)\.(.+)")
 
 
 class _ModalityExperts(nn.Module):

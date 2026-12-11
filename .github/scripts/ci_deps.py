@@ -1,19 +1,19 @@
 import argparse
 import json
-import re
 import subprocess
 import sys
 import sysconfig
 from pathlib import Path
 from typing import Any
 
+import pcre
 import yaml
 from packaging.tags import compatible_tags, cpython_tags, platform_tags, sys_tags
 from packaging.utils import parse_wheel_filename
 
 
 BASE_DIR = Path(__file__).resolve().parent
-_PKG_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+")
+_PKG_NAME_RE = pcre.compile(r"^[A-Za-z0-9_.-]+")
 _PLAN_GROUPS = ("cpu", "torch", "model")
 
 

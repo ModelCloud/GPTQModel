@@ -3,10 +3,10 @@
 """Native ERNIE VL, including the original flat Baidu checkpoint schema."""
 
 import json
-import re
 import shutil
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 from transformers.models.ernie4_5_vl_moe import modeling_ernie4_5_vl_moe as transformers_ernie_vl  # numerical oracle
@@ -288,7 +288,7 @@ def test_pinned_checkpoint_key_inventory_and_real_meta_layout(public_bundle):
     source = revert_weight_conversion(tiny, tiny.state_dict())
     checkpoint = json.loads((public_bundle / "model.safetensors.index.json").read_text())["weight_map"]
     def normalize(key):
-        return re.sub(r"(?<=experts\.)\d+", "#", key)
+        return pcre.sub(r"(?<=experts\.)\d+", "#", key)
     for index in (0, 1):
         prefix = f"model.layers.{index}."
         actual = {normalize(key) for key in source if key.startswith(prefix)}

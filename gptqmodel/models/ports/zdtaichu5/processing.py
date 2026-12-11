@@ -116,7 +116,7 @@ class ZDTaichu5_0_Processor(ProcessorMixin):
         self.chat_template = chat_template or tokenizer.chat_template
 
     def __call__(self, images=None, text=None, videos=None, **kwargs):
-        import re
+        import pcre
 
         options = self._merge_kwargs(
             ZDTaichu5_0_ProcessorKwargs, tokenizer_init_kwargs=self.tokenizer.init_kwargs, **kwargs,
@@ -166,10 +166,10 @@ class ZDTaichu5_0_Processor(ProcessorMixin):
             image_index += 1
             return wrap(tokens_per_tile * count)
 
-        placeholders = "|".join(map(re.escape, (self.image_token, self.video_token)))
-        pattern = re.compile(
-            "(?:" + re.escape(self.image_start_token) + ")?(?:" + placeholders + ")(?:"
-            + re.escape(self.image_end_token) + ")?",
+        placeholders = "|".join(map(pcre.escape, (self.image_token, self.video_token)))
+        pattern = pcre.compile(
+            "(?:" + pcre.escape(self.image_start_token) + ")?(?:" + placeholders + ")(?:"
+            + pcre.escape(self.image_end_token) + ")?",
         )
         texts = [pattern.sub(replace, value) for value in texts]
         if image_data is not None and image_index != len(image_data["num_patches"]):

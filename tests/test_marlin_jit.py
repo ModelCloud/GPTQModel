@@ -4,11 +4,11 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
 from pathlib import Path
 from shutil import copy2, which
 
+import pcre
 import pytest
 import torch
 
@@ -626,7 +626,7 @@ def test_marlin_sources_have_no_turing_path(monkeypatch, tmp_path):
     for kernel_file in generated_root.glob("kernel_*.cu"):
         # Generated instantiations end with ``STAGES, GROUP_BLOCKS, IS_ZP_FLOAT>``.
         assert "pipe_stages" in kernel_file.read_text(encoding="utf-8")
-        assert not re.search(r", (true|false), 2, -?\d+, (true|false)>", kernel_file.read_text(encoding="utf-8")), kernel_file.name
+        assert not pcre.search(r", (true|false), 2, -?\d+, (true|false)>", kernel_file.read_text(encoding="utf-8")), kernel_file.name
 
 
 def test_mxfp8_contract_is_present_in_marlin_sources():

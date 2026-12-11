@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Safetensors input handling for the published JEV decision checkpoints."""
 
-import re
 from dataclasses import dataclass
 from math import isfinite
+
+import pcre
 
 from .checkpoint import _FLOAT_TYPES
 from .checkpoint_metadata import checkpoint_config, source_file
@@ -12,7 +13,7 @@ from .datashoal_limits import CheckpointIndex
 
 
 # This published PEFT target expression covers the dense Gemma 4 projections.
-_GEV_TARGETS = re.compile(r"model\.language_model\.layers\.\d+\.(self_attn\.(q|k|v|o)_proj|mlp\.(gate|up|down)_proj)")
+_GEV_TARGETS = pcre.compile(r"model\.language_model\.layers\.\d+\.(self_attn\.(q|k|v|o)_proj|mlp\.(gate|up|down)_proj)")
 
 
 def _adapter_match(targets):

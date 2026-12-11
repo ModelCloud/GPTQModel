@@ -14,9 +14,9 @@
 # limitations under the License.
 
 import logging
-import re
 
 import numpy as np
+import pcre
 
 
 logger = logging.getLogger(__name__)
@@ -105,14 +105,14 @@ class NumberToTextConverter:
         return " ".join(result)
 
     def detect_language(self, text):
-        chinese_count = len(re.findall(r"[\u4e00-\u9fff]", text))
-        english_count = len(re.findall(r"[a-zA-Z]", text))
+        chinese_count = len(pcre.findall(r"[\x{4e00}-\x{9fff}]", text))
+        english_count = len(pcre.findall(r"[a-zA-Z]", text))
         return "chinese" if chinese_count >= english_count else "english"
 
     def replace_numbers_with_text(self, text, language=None):
         if language is None:
             language = self.detect_language(text)
-        numbers = re.findall(r"\d+", text)
+        numbers = pcre.findall(r"\d+", text)
 
         for num in numbers:
             if language == "chinese":

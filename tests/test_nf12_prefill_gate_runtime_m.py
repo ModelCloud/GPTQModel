@@ -24,11 +24,11 @@ These tests need no GPU:
 
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 
@@ -176,7 +176,7 @@ def _warm(kernel, m, has_bias=False):
 def _ptx_float_ops(compiled):
     ops = []
     for line in compiled.asm["ptx"].splitlines():
-        match = re.match(r"^\s*(?:@!?%p\d+\s+)?([a-z][\w.]*)", line)
+        match = pcre.match(r"^\s*(?:@!?%p\d+\s+)?([a-z][\w.]*)", line)
         if match and any(t in match.group(1) for t in (".f32", ".bf16", ".tf32", "mma")):
             ops.append(match.group(1))
     return ops

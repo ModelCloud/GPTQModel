@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone Mixtral decoder and native expert-bank checkpoint views."""
 
-import re
 from dataclasses import replace
 
+import pcre
 import torch
 from torch import nn
 
@@ -136,8 +136,8 @@ def normalize_expert_index(
 
     up_name = "gate_up_proj" if gated else "up"
     bank_path = f"{module}.experts" if module else "experts"
-    bank_pattern = re.compile(
-        rf"(?P<prefix>{re.escape(layers)}\.(?P<layer>\d+)\.{re.escape(bank_path)})"
+    bank_pattern = pcre.compile(
+        rf"(?P<prefix>{pcre.escape(layers)}\.(?P<layer>\d+)\.{pcre.escape(bank_path)})"
         rf"\.(?P<projection>{up_name}|down)"
     )
     for source, ref in index.refs.items():
@@ -146,7 +146,7 @@ def normalize_expert_index(
             name = source.replace(".block_sparse_moe.", ".mlp.")
             if family == "Phimoe":
                 name = name.replace(".mlp.gate.", ".mlp.router.")
-            name = re.sub(
+            name = pcre.sub(
                 r"(\.mlp\.experts\.\d+)\.w([123])\.",
                 lambda match: match[1] + "." + {"1": "gate", "2": "down", "3": "up"}[match[2]] + ".",
                 name,

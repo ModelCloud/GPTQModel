@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Sparse experts for the standalone LFM2 convolution and attention decoder."""
 
-import re
-
+import pcre
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -17,7 +16,7 @@ from .mixtral import apply_experts, normalize_expert_index
 
 CHECKPOINT_EXPERT_NAMES = {"gate": "w1", "up": "w3", "down": "w2"}
 RUNTIME_EXPERT_NAMES = {checkpoint: runtime for runtime, checkpoint in CHECKPOINT_EXPERT_NAMES.items()}
-_EXPERT_PROJECTION = re.compile(r"(.*\.feed_forward\.experts\.\d+\.)(gate|up|down|w1|w3|w2)(\..*)")
+_EXPERT_PROJECTION = pcre.compile(r"(.*\.feed_forward\.experts\.\d+\.)(gate|up|down|w1|w3|w2)(\..*)")
 
 
 def map_expert_projection(name, names):

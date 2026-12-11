@@ -4,9 +4,9 @@
 
 import hashlib
 import json
-import re
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 from awq_neutrality import assert_awq_folds_neutral
@@ -147,7 +147,7 @@ def test_awq_folds_are_neutral_on_dense_and_moe_layers(layout, kv, bias):
 def test_checkpoint_key_patterns_and_exact_plan():
     model = KlearMoeForCausalLM(tiny_config())
     patterns = {
-        re.sub(r"(layers|experts)\.\d+\.", r"\1.#.", _checkpoint_key(name))
+        pcre.sub(r"(layers|experts)\.\d+\.", r"\1.#.", _checkpoint_key(name))
         for name in model.state_dict()
     }
     assert patterns == CHECKPOINT_PATTERNS

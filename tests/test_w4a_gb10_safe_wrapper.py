@@ -10,9 +10,10 @@ wrapper to validate it in ``--check-only`` mode, which reuses the same ``case``
 dispatch as a real run without starting pytest or the memory scope.
 """
 
-import re
 import subprocess
 from pathlib import Path
+
+import pcre
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -24,9 +25,9 @@ DOCS = tuple(sorted((REPO_ROOT / "docs").rglob("*.md")))
 # showing the literal command.
 REQUIRED_PATHS = ("tests/models/test_w4a_nvfp4_gptaq_experiment.py",)
 
-_COMMAND = re.compile(r"run_w4a_gb10_safe\.sh\s+([^\s`\\]+)")
-_TEST_PATH = re.compile(r"^tests/.+\.py$")
-_ALLOWLIST_PATH = re.compile(r"tests/[A-Za-z0-9_./-]+\.py")
+_COMMAND = pcre.compile(r"run_w4a_gb10_safe\.sh\s+([^\s`\\]+)")
+_TEST_PATH = pcre.compile(r"^tests/.+\.py$")
+_ALLOWLIST_PATH = pcre.compile(r"tests/[A-Za-z0-9_./-]+\.py")
 
 
 def _documented_test_paths() -> set[str]:

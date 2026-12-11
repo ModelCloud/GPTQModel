@@ -11,8 +11,8 @@ float64 in probability space, and the Loop itself is checked against a
 import builtins
 import hashlib
 import json
-import re
 
+import pcre
 import pytest
 import torch
 from awq_neutrality import assert_awq_folds_neutral
@@ -447,7 +447,7 @@ def test_full_size_meta_model_matches_released_key_inventory():
     assert hashlib.sha256("\n".join(released).encode()).hexdigest() == RELEASED_INDEX_SHA256
     assert not keys & RELEASED_IGNORED_KEYS
     for key in RELEASED_IGNORED_KEYS:
-        assert any(re.search(pattern, key) for pattern in model._keys_to_ignore_on_load_unexpected)
+        assert any(pcre.search(pattern, key) for pattern in model._keys_to_ignore_on_load_unexpected)
     plan = model.model.language_model.loop_plan
     assert plan == tuple(range(28)) + tuple(range(4, 28)) + tuple(range(28, 32))
     routers = [name for name in keys if ".mhc_" in name]

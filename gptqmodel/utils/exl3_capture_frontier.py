@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import tempfile
 import uuid
@@ -17,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+import pcre
 import torch
 
 from gptqmodel.utils.safe import safetensors_load_file as load_safetensors_file
@@ -34,7 +34,7 @@ CAPTURE_FRONTIER_CONTRACT = (
 PAYLOAD_HASH_ALGORITHM = "xxh3-128"
 HESSIAN_CONTRACT = "normalized-2-over-n-xtx-fp32-v1"
 MANIFEST_FILENAME = "manifest.json"
-_COMMITTED_DIRECTORY = re.compile(
+_COMMITTED_DIRECTORY = pcre.compile(
     r"layer-(?P<layer>[0-9]{6})-subset-(?P<subset>[0-9]{4})-"
     r"of-(?P<total>[0-9]{4})-(?P<digest>[0-9a-f]{16})\Z"
 )

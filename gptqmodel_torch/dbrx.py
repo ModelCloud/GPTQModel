@@ -3,9 +3,9 @@
 """Standalone DBRX with split packed projections and header-backed fused expert views."""
 
 import math
-import re
 from dataclasses import replace
 
+import pcre
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -196,8 +196,8 @@ class StandaloneDbrx(StandaloneDbrxConverted):
             refs[key] = ref
 
         for name, ref in index.refs.items():
-            attn = re.fullmatch(r"(transformer\.blocks\.\d+\.norm_attn_norm\.attn)\.Wqkv\.weight", name)
-            expert = re.fullmatch(r"(transformer\.blocks\.\d+\.ffn\.experts\.mlp)\.(w1|v1|w2)", name)
+            attn = pcre.fullmatch(r"(transformer\.blocks\.\d+\.norm_attn_norm\.attn)\.Wqkv\.weight", name)
+            expert = pcre.fullmatch(r"(transformer\.blocks\.\d+\.ffn\.experts\.mlp)\.(w1|v1|w2)", name)
             if attn:
                 pieces = [
                     (f"{attn[1]}.{projection}.weight", rows)

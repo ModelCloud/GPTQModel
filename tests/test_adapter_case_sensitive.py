@@ -11,9 +11,9 @@ names remain loadable through an explicit fallback.
 """
 
 import json
-import re
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
@@ -106,7 +106,7 @@ def _peft_pattern_key(patterns, name):
     """PEFT 0.21.3 ``get_pattern_key``: the first case-sensitive match wins."""
 
     for key in patterns:
-        if re.match(rf"(.*\.)?({key})$", name):
+        if pcre.match(rf"(.*\.)?({key})$", name):
             return key
     return name
 

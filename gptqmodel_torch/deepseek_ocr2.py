@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone DeepSeek-OCR2 decoding from normalized global and local views."""
 
-import re
-
+import pcre
 import torch
 from torch import nn
 
@@ -40,7 +39,7 @@ _ALIASES = {
 
 
 def _checkpoint_key(name):
-    block = re.match(r"model\.sam_model\.blocks\.(\d+)\.([^.]+)\.", name)
+    block = pcre.match(r"model\.sam_model\.blocks\.(\d+)\.([^.]+)\.", name)
     if block is not None:
         layer, child = block.groups()
         child = {"input_layernorm": "input_layernorm", "post_attention_layernorm": "post_attention_layernorm"}.get(child, child)

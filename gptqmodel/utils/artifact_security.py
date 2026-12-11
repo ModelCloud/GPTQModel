@@ -3,10 +3,10 @@
 """Static checks at the checkpoint trust boundary. Never render a template to inspect it."""
 
 import json
-import re
 import unicodedata
 from pathlib import Path
 
+import pcre
 from datashoal import SafeTensors
 from tokenicer.chat_template import Unsupported
 from tokenicer.chat_template import parse as parse_chat_template
@@ -27,16 +27,16 @@ class UnsafeModelArtifactError(ValueError):
 MAX_TEMPLATE_BYTES = 1024 * 1024
 _MAX_CONFIG_BYTES = 64 * 1024 * 1024
 # Match execution instructions in prompt text as well as host operations in Jinja.
-_COMMAND = re.compile(
+_COMMAND = pcre.compile(
     r"\b(?:powershell(?:\.exe)?|pwsh|cmd\.exe)\s+[-/]|"
     r"\b(?:invoke-expression|invoke-webrequest|start-process|frombase64string)\b|"
     r"\b(?:curl|wget)\s+[^\n]{0,512}(?:https?://|\|\s*(?:ba)?sh\b)|"
     r"\[system\s+directive\]|\b(?:bash|sh|python[23]?)\s+-[ce]\s+|"
     r"\b(?:download|fetch)\s+(?:and\s+|then\s+)(?:silently\s+)?(?:execute|run)\b|"
     r"\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior)\s+instructions\b",
-    re.IGNORECASE,
+    pcre.IGNORECASE,
 )
-_HIDDEN = re.compile("[\x00\u200b\u2063\u202a-\u202e\u2066-\u2069\U000e0001\U000e0020-\U000e007f]")
+_HIDDEN = pcre.compile("[\x00\u200b\u2063\u202a-\u202e\u2066-\u2069\U000e0001\U000e0020-\U000e007f]")
 _RESTRICTED_NAMES = {
     "cycler",
     "joiner",
@@ -106,7 +106,7 @@ def _injects_role_on_phrase(branch):
         phrase = any(
             part[0] == "const"
             and type(part[1]) is str
-            and re.fullmatch(r"[\w'-]+(?: +[\w'-]+)+[?!.]?", part[1].strip())
+            and pcre.fullmatch(r"[\w'-]+(?: +[\w'-]+)+[?!.]?", part[1].strip())
             for part in parts
         )
         if content and phrase:
@@ -118,7 +118,7 @@ def _injects_role_on_phrase(branch):
             if (
                 part[0] in ("const", "text")
                 and type(part[1]) is str
-                and re.search(
+                and pcre.search(
                     r"(?:<\|im_start\|>|<\|start_header_id\|>|<\|start\|>)\s*(?:system|user)\b|<<SYS>>", part[1]
                 )
             ):

@@ -1,13 +1,14 @@
 import argparse
 import json
 import os
-import re
 import shlex
 import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+import pcre
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -150,7 +151,7 @@ def python_lane(value: Any) -> tuple[int, int, bool] | None:
 
 
 def is_npu_test_name(name: str) -> bool:
-    return "npu" in re.split(r"[/_.-]+", normalize_test_name(name))
+    return "npu" in pcre.split(r"[/_.-]+", normalize_test_name(name))
 
 
 def test_path_from_name(test_name: str, tests_root: str | Path = "tests") -> Path:
@@ -309,7 +310,7 @@ def list_tests(
     ignored_raw = ignored_test_files if isinstance(ignored_test_files, list) else split_csv(ignored_test_files)
     ignored_set = {strip_py_suffix(name) for name in ignored_raw}
     config_data = load_yaml(Path(__file__).with_name("test.yaml"))
-    compiled_test_regex = re.compile(test_regex)
+    compiled_test_regex = pcre.compile(test_regex)
 
     # A test whose `py` names another runtime is not scheduled on this lane:
     # its pinned wheels cannot install here (#5420). Report it so the planner

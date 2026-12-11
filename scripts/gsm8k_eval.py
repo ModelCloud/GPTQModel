@@ -30,13 +30,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import time
 
+import pcre
 
-NUM = re.compile(r"-?\$?\d[\d,]*\.?\d*")
-MARKER = re.compile(r"####\s*(-?\$?\d[\d,]*\.?\d*)")
+
+NUM = pcre.compile(r"-?\$?\d[\d,]*\.?\d*")
+MARKER = pcre.compile(r"####\s*(-?\$?\d[\d,]*\.?\d*)")
 
 
 def load_rows(path: str | None = None) -> list:

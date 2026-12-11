@@ -17,9 +17,9 @@ vLLM needed. The vLLM-name test is skipped when vLLM is not installed.
 
 from __future__ import annotations
 
-import re
 import shutil
 
+import pcre
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
@@ -34,7 +34,7 @@ from gptqmodel.models.ports.native.lfm2_moe.modeling_lfm2_moe import Lfm2MoeForC
 from gptqmodel.quantization.config import FORMAT
 
 
-_EXPERT_KEY = re.compile(
+_EXPERT_KEY = pcre.compile(
     r"^(?P<prefix>.*\.feed_forward\.experts\.(?P<index>\d+)\.)"
     r"(?P<projection>gate_proj|up_proj|down_proj|w1|w2|w3)"
     r"(?P<suffix>\..*)$"

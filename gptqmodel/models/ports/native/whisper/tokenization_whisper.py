@@ -17,7 +17,7 @@
 
 import json
 import os
-import re
+import pcre
 from functools import lru_cache
 
 import numpy as np
@@ -270,7 +270,7 @@ class WhisperTokenizer(TokenizersBackend):
         else:
             self.english_spelling_normalizer = None
 
-        self.timestamp_pat = re.compile(r"<\|(\d+\.\d+)\|>")
+        self.timestamp_pat = pcre.compile(r"<\|(\d+\.\d+)\|>")
 
         self.language = language
         self.task = task
@@ -428,7 +428,7 @@ class WhisperTokenizer(TokenizersBackend):
 
     # Copied from gptqmodel.models.ports.native.whisper.tokenization_whisper.WhisperTokenizer._filter_timestamp_ids
     def _filter_timestamp_ids(self, text):
-        return re.sub(self.timestamp_pat, "", text)
+        return pcre.sub(self.timestamp_pat, "", text)
 
     # Copied from gptqmodel.models.ports.native.whisper.tokenization_whisper.WhisperTokenizer.decode
     def decode(

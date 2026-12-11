@@ -21,8 +21,7 @@ path for a checkpoint written before the fix, and the fact that AWQ never
 persists `desc_act: true`.
 """
 
-import re
-
+import pcre
 import pytest
 
 from gptqmodel.quantization.config import (
@@ -402,7 +401,7 @@ OPTION_MATRIX = [
 def test_construction_dynamic_rule_and_checkpoint_load_agree(cls, option, value, restored_value):
     with pytest.raises(ValueError, match=f"`{option}` is not applied by the"):
         cls(**{option: value})
-    with pytest.raises(ValueError, match=re.escape(f"`dynamic['r'].{option}` is not applied by the")):
+    with pytest.raises(ValueError, match=pcre.escape(f"`dynamic['r'].{option}` is not applied by the")):
         cls(dynamic={"r": {option: value}})
 
     payload = _legacy_payload(cls(), **{option: value})

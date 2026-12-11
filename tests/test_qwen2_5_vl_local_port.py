@@ -356,7 +356,7 @@ def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatc
     so vLLM builds a 4-bit head and rejects the 8-bit g32 tensors.
     """
 
-    import re
+    import pcre
 
     from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -408,8 +408,8 @@ def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatc
         assert head_rules, f"{filename}: missing implicit 8-bit g32 head rule: {dynamic}"
         for pattern in head_rules:
             raw = pattern[2:] if pattern.startswith(("+:", "-:")) else pattern
-            assert re.match(raw, "lm_head"), pattern
-            assert re.match(raw, "language_model.lm_head"), (
+            assert pcre.match(raw, "lm_head"), pattern
+            assert pcre.match(raw, "language_model.lm_head"), (
                 f"{filename}: dynamic head rule {pattern!r} does not match vLLM's "
                 f"Qwen2.5-VL prefix `language_model.lm_head`; vLLM builds a 4-bit "
                 f"head and fails to load the 8-bit g32 tensors"

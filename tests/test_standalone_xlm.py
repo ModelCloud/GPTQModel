@@ -4,9 +4,9 @@
 
 import hashlib
 import json
-import re
 from collections import defaultdict
 
+import pcre
 import pytest
 import torch
 
@@ -161,7 +161,7 @@ def test_xlm_release_geometry(vocab, digest):
     }
     raw_shapes = {}
     for key, shape in shapes.items():
-        match = re.match(r"^transformer\.layers\.(\d+)\.([a-z_]+)\.(.*)$", key)
+        match = pcre.match(r"^transformer\.layers\.(\d+)\.([a-z_]+)\.(.*)$", key)
         if match is None:
             raw_shapes[key] = shape
             continue

@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Audit the entire kernel registry's ROCm family contract without GPU execution."""
 
-import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pcre
 import pytest
 import torch
 
@@ -320,12 +320,12 @@ _HIP_NATIVE_SYMBOLS = frozenset("""
     __float22bfloat162_rn __bfloat162bfloat162
 """.split())
 
-_DIRECTIVE_RE = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
-_DEFINE_RE = re.compile(r"^\s*#\s*define\s+(\w+)\s*(?:\(([^)]*)\))?")
-_USING_RE = re.compile(r"\busing\s+(__\w+)\s*=")
-_TYPEDEF_RE = re.compile(r"\btypedef\b[^;]*?\b(__\w+)\s*;")
-_DEVICE_FUNCTION_RE = re.compile(r"\b(?:__device__|__host__)\b[^;{}]*?\b(__\w+)\s*\([^;{}]*\)\s*(?:const\s*)?\{")
-_SYMBOL_RE = re.compile(r"\b(__[A-Za-z_]\w*)\b")
+_DIRECTIVE_RE = pcre.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
+_DEFINE_RE = pcre.compile(r"^\s*#\s*define\s+(\w+)\s*(?:\(([^)]*)\))?")
+_USING_RE = pcre.compile(r"\busing\s+(__\w+)\s*=")
+_TYPEDEF_RE = pcre.compile(r"\btypedef\b[^;]*?\b(__\w+)\s*;")
+_DEVICE_FUNCTION_RE = pcre.compile(r"\b(?:__device__|__host__)\b[^;{}]*?\b(__\w+)\s*\([^;{}]*\)\s*(?:const\s*)?\{")
+_SYMBOL_RE = pcre.compile(r"\b(__[A-Za-z_]\w*)\b")
 
 
 def _strip_comments(text: str) -> str:
@@ -386,7 +386,7 @@ def _hip_branch_possible(condition: str) -> bool:
     scan errs towards checking more code.
     """
 
-    expression = re.sub(r"\bdefined\s*\(\s*(\w+)\s*\)", r"\1", condition).replace(" ", "")
+    expression = pcre.sub(r"\bdefined\s*\(\s*(\w+)\s*\)", r"\1", condition).replace(" ", "")
     if not any(marker in expression for marker in _HIP_MARKERS):
         return True
 

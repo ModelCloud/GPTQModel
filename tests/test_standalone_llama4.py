@@ -163,7 +163,8 @@ def test_llama4_image_checkpoint(tmp_path, device):
 def test_scout_release_checkpoint_schema():
     """Compare the complete fp checkpoint namespace using a storage-free Scout model."""
     import hashlib
-    import re
+
+    import pcre
 
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.llama4 import StandaloneLlama4
@@ -179,7 +180,7 @@ def test_scout_release_checkpoint_schema():
     shapes, _ = _source_shapes(model)
     assert shapes["vision_model.patch_embedding.linear.weight"] == (1408, 588)
     assert shapes["multi_modal_projector.linear_1.weight"] == (5120, 4096)
-    pattern = re.compile(r"(\.feed_forward\.experts)\.\d+\.(gate|up|down)_proj\.weight$")
+    pattern = pcre.compile(r"(\.feed_forward\.experts)\.\d+\.(gate|up|down)_proj\.weight$")
     keys = {pattern.sub(lambda m: m[1] + (".down_proj" if m[2] == "down" else ".gate_up_proj"), key) for key in shapes}
     # unsloth/Llama-4-Scout-17B-16E-Instruct@afd8e498c87bda51c7ea8ec68ea2f7c066e6340b,
     # model.safetensors.index.json, SHA-256 of its sorted, newline-joined weight_map keys.

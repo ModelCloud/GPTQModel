@@ -28,9 +28,9 @@ Design choices:
 
 from __future__ import annotations
 
-import re
 from typing import List, Optional, Sequence, Union
 
+import pcre
 import torch
 
 
@@ -253,7 +253,7 @@ class MageVLProcessor:
         # Record the prompt order of every visual placeholder *before* any
         # rewriting, so the visual tensors can be concatenated in exactly the
         # order the model consumes the <|image_pad|> slots.
-        _pad_re = re.compile(re.escape(IMAGE_PAD) + "|" + re.escape(VIDEO_PAD))
+        _pad_re = pcre.compile(pcre.escape(IMAGE_PAD) + "|" + pcre.escape(VIDEO_PAD))
         order_per_text = [
             ["image" if m.group(0) == IMAGE_PAD else "video" for m in _pad_re.finditer(s)]
             for s in text
@@ -428,8 +428,8 @@ class MageVLProcessor:
 
             def _rewrite_one_text(s: str) -> str:
                 nonlocal video_idx
-                pattern = re.compile(
-                    re.escape(VISION_START) + r"\s*" + re.escape(VIDEO_PAD) + r"\s*" + re.escape(VISION_END)
+                pattern = pcre.compile(
+                    pcre.escape(VISION_START) + r"\s*" + pcre.escape(VIDEO_PAD) + r"\s*" + pcre.escape(VISION_END)
                 )
 
                 def _sub(_match):

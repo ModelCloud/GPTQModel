@@ -7,10 +7,10 @@ import json
 import math
 import os
 import random
-import re
 from decimal import Decimal
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 import torch.nn.functional as F
@@ -26,10 +26,10 @@ _WIKI_STRIDE = 1024
 _GSM_QUESTIONS = 256
 _GSM_BATCH = 16
 _ANSWER_NUMBER = r"[-+]?(?:[0-9][0-9,]*(?:\.[0-9]+)?|\.[0-9]+)"
-_ANSWER_MARKER = re.compile(
+_ANSWER_MARKER = pcre.compile(
     r"(?:final\s+answer(?:\s+is)?\s*[:=]?|####|the\s+answer\s+is)\s*\$?\s*"
     rf"({_ANSWER_NUMBER})",
-    re.IGNORECASE,
+    pcre.IGNORECASE,
 )
 
 
@@ -121,7 +121,7 @@ def _gsm_prompts(tokenizer, questions):
 
 
 def _answer_number(text):
-    numbers = _ANSWER_MARKER.findall(text) or re.findall(_ANSWER_NUMBER, text)
+    numbers = _ANSWER_MARKER.findall(text) or pcre.findall(_ANSWER_NUMBER, text)
     return Decimal(numbers[-1].replace(",", "")) if numbers else None
 
 

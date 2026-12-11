@@ -17,7 +17,7 @@
 Processor class for IDEFICS2.
 """
 
-import re
+import pcre
 from itertools import accumulate
 from typing import TYPE_CHECKING, Union
 
@@ -124,7 +124,7 @@ class Idefics2Processor(ProcessorMixin):
                 image_str = image_str * 5
 
             prompt_strings = []
-            closing_fake_pattern = re.compile(rf"{re.escape(fake_image_token)}(?=[^\s<])")
+            closing_fake_pattern = pcre.compile(rf"{pcre.escape(fake_image_token)}(?=[^\s<])")
             for sample in text:
                 n_images_in_text.append(sample.count(image_token))
                 sample = sample.replace(image_token, image_str)

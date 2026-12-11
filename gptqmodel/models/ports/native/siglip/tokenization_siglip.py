@@ -16,7 +16,7 @@
 """Tokenization class for SigLIP model."""
 
 import os
-import re
+import pcre
 import string
 import warnings
 from shutil import copyfile
@@ -261,7 +261,7 @@ class SiglipTokenizer(SentencePieceBackend):
             )
         else:
             text = self.remove_punctuation(text)
-        text = re.sub(r"\s+", " ", text)
+        text = pcre.sub(r"\s+", " ", text)
         text = text.strip()
 
         return text

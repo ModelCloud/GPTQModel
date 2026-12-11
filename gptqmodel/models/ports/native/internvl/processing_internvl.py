@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import re
+import pcre
 
 import numpy as np
 
@@ -63,8 +63,8 @@ class InternVLProcessor(ProcessorMixin):
         self.image_token = tokenizer.context_image_token
         self.video_token = tokenizer.video_token
         self.image_token_id = tokenizer.context_image_token_id
-        self.multimodal_pattern = re.compile(
-            f"(?P<image>{re.escape(self.image_token)})|(?P<video>{re.escape(self.video_token)})"
+        self.multimodal_pattern = pcre.compile(
+            f"(?P<image>{pcre.escape(self.image_token)})|(?P<video>{pcre.escape(self.video_token)})"
         )
 
     @property
@@ -97,7 +97,7 @@ class InternVLProcessor(ProcessorMixin):
 
         # Keep track of how many image/videos per sample we have, and in which order
         text = [text] if isinstance(text, str) else text
-        visuals_order = [match.lastgroup for sample in text for match in re.finditer(self.multimodal_pattern, sample)]
+        visuals_order = [match.lastgroup for sample in text for match in pcre.finditer(self.multimodal_pattern, sample)]
         model_inputs = super().__call__(images=images, text=text, videos=videos, **output_kwargs)
 
         # Merge image and video pixel into a single array, as model expects only `pixel_values` as arg
