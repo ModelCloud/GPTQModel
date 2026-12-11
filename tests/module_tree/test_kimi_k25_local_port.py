@@ -129,7 +129,11 @@ def test_every_real_checkpoint_owner_and_moe_consumer(tmp_path, q_lora_rank, fir
     expected_keys = set()
     for key in split_expert_state(model):
         dense_gate = pcre.match(r"model\.language_model\.layers\.(\d+)\.mlp\.gate\.", key)
-        if not (dense_gate and int(dense_gate.group(1)) not in moe_layers):
+        # Only the text decoder was migrated to the canonical ``self_attn``
+        # container; the vision tower keeps its native ``attn`` spelling.
+        if key.startswith("model.language_model.") and not (
+            dense_gate and int(dense_gate.group(1)) not in moe_layers
+        ):
             key = canonicalize_checkpoint_key(key)
         expected_keys.add(key)
     assert _convert_model_with_defuser(KimiK25QModel, model, cleanup_original=True)

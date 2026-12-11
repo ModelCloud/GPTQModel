@@ -10,7 +10,12 @@ import torch
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel, Qwen2VLTextQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig, Qwen2VLTextConfig
-from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.checkpoint_keys import (
+    canonicalize_checkpoint_leaf,
+    canonicalize_container_key,
+    canonicalize_moe_router,
+)
 from tests.port_assets import PORTS, read_port_json
 
 
@@ -23,6 +28,14 @@ BLOCKS = [
     ["mlp.gate", "mlp.up"],
     ["mlp.down"],
 ]
+
+
+def _canonicalize_live_key(key, live):
+    """Canonicalize a released key, renaming the attention container only where live owns it."""
+    key = canonicalize_container_key(key, exists=live)
+    key = canonicalize_attention_key(key)
+    key = canonicalize_moe_router(key)
+    return canonicalize_checkpoint_leaf(key)
 
 
 @pytest.mark.parametrize("text", [False, True])
@@ -43,11 +56,11 @@ def test_pinned_checkpoint_shapes_and_live_plan_ownership(text):
                 key = "model.language_model." + key.removeprefix("model.")
             elif key.startswith("visual."):
                 key = "model." + key
-            expected[canonicalize_checkpoint_key(key)] = value
+            expected[_canonicalize_live_key(key, actual.__contains__)] = value
         # The official 2B source shares this parameter and omits its head alias.
         expected["lm_head.weight"] = expected["model.language_model.token_embedding.weight"]
     else:
-        expected = {canonicalize_checkpoint_key(key): value for key, value in shapes.items()}
+        expected = {_canonicalize_live_key(key, actual.__contains__): value for key, value in shapes.items()}
         assert not any("lm_head" in key for key in actual)
     assert actual == expected
     definition = Qwen2VLTextQModel if text else Qwen2VLQModel

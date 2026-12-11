@@ -24,6 +24,7 @@ from gptqmodel.models.ports.native.decision_transformer.configuration_decision_t
     DecisionTransformerConfig,
 )
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
@@ -39,22 +40,32 @@ HEAD_MODULES = (
     "predict_action",
     "predict_return",
 )
-BLOCK_QUANTIZABLE = {"attn.fused_qkv", "attn.out", "mlp.up", "mlp.down"}
+BLOCK_QUANTIZABLE = {"self_attn.fused_qkv", "self_attn.out", "mlp.up", "mlp.down"}
 BLOCK_NORMS = {"input_layernorm", "post_attention_layernorm"}
 
 
 def _canonical_spec(spec, context=""):
     name, *flags = spec.split(":")
     full = f"{context}.{name}" if context else name
-    canonical = canonicalize_checkpoint_key(full)
-    if context and canonical.startswith(f"{context}."):
-        canonical = canonical[len(context) + 1 :]
+    canonical = canonicalize_checkpoint_key(canonicalize_attention_key(full))
+    canonical_context = (
+        canonicalize_checkpoint_key(canonicalize_attention_key(context)) if context else ""
+    )
+    if context and canonical.startswith(f"{canonical_context}."):
+        canonical = canonical[len(canonical_context) + 1 :]
     return ":".join((canonical, *flags))
+
+
+def _canonical_name(name):
+    return canonicalize_checkpoint_key(canonicalize_attention_key(name))
 
 
 def _canonical_tree(node, context=""):
     if isinstance(node, dict):
-        return {key: _canonical_tree(value, key) for key, value in node.items()}
+        return {
+            _canonical_name(key): _canonical_tree(value, _canonical_name(key))
+            for key, value in node.items()
+        }
     if isinstance(node, (list, tuple)):
         return type(node)(_canonical_tree(item, context) for item in node)
     if isinstance(node, str):

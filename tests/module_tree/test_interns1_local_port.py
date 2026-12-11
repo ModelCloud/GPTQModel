@@ -21,7 +21,12 @@ from gptqmodel.models.definitions.interns1 import InternS1QModel
 from gptqmodel.models.ports.interns1.configuration_interns1 import InternS1Config
 from gptqmodel.models.ports.interns1.modeling_interns1 import InternS1ForConditionalGeneration
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.checkpoint_keys import (
+    canonicalize_checkpoint_leaf,
+    canonicalize_container_key,
+    canonicalize_moe_router,
+)
 from tests.test_interns1_local_port import tiny_config
 from tests.test_interns1_local_port import tokenizer_assets as _tokenizer_assets  # noqa: F401
 
@@ -315,6 +320,26 @@ def normalize(path):
     return pcre.sub(r"\.\d+(?=\.)", ".#", path)
 
 
+def _runtime_checkpoint_key(name, runtime_names):
+    """Map a published key onto the live runtime spelling.
+
+    The vision tower keeps its native ``attention`` container while the text
+    decoder uses ``self_attn``, so the container rename must be validated
+    against the live module tree instead of applied unconditionally.
+    """
+
+    def has_module(path):
+        prefix = path + "."
+        return any(runtime.startswith(prefix) for runtime in runtime_names)
+
+    leaf = canonicalize_checkpoint_leaf(
+        canonicalize_attention_key(canonicalize_container_key(name, exists=has_module))
+    )
+    routed = canonicalize_moe_router(leaf)
+    # Dense layers keep ``mlp.gate``; only a live router validates the rename.
+    return routed if normalize(routed) in runtime_names else leaf
+
+
 @pytest.mark.parametrize("layout", ["dense", "moe"])
 def test_published_checkpoint_exact_ownership_on_real_meta_model(layout):
     observed = PUBLISHED[layout]
@@ -323,7 +348,8 @@ def test_published_checkpoint_exact_ownership_on_real_meta_model(layout):
         model = InternS1QModel.loader.from_config(config)
     keys = model.state_dict()
     assert len(keys) == observed["key_count"]
-    expected = {normalize(canonicalize_checkpoint_key(name)) for name in observed["templates"]}
+    runtime_names = {normalize(name) for name in keys}
+    expected = {normalize(_runtime_checkpoint_key(name, runtime_names)) for name in observed["templates"]}
     assert {normalize(name) for name in keys} == expected
     assert all(tensor.device.type == "meta" for tensor in keys.values())
 

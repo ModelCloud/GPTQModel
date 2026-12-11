@@ -22,7 +22,7 @@ from tests.test_moss_local_port import _config
 
 RELEASED_KEYS_SHA256 = "ea72667d182dcd698ac033764e039792c850b2836c5864a299a09dbe79a576eb"
 EXPECTED_PLAN = {"layers": ["transformer.h"], "blocks": [
-    ["input_layernorm:!"], ["attn:!"], ["attn.fused_qkv"], ["attn.out"], ["mlp.up"], ["mlp.down"],
+    ["input_layernorm:!"], ["self_attn:!"], ["self_attn.fused_qkv"], ["self_attn.out"], ["mlp.up"], ["mlp.down"],
 ]}
 
 
@@ -38,12 +38,12 @@ def test_moss_actual_owners_and_plan(device, heads, width, rotary, inner):
     wrapper.__dict__["model"] = model
     plan = ModulePlan.from_tree(wrapper.module_tree)
     assert MODEL_MAP["moss"] is MossQModel
-    linears = {"attn.fused_qkv", "attn.out", "mlp.up", "mlp.down"}
+    linears = {"self_attn.fused_qkv", "self_attn.out", "mlp.up", "mlp.down"}
     declared = {p for group in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for p in group}
     assert declared == linears
     for layer in model.transformer.h:
-        expected = {"input_layernorm.weight", "input_layernorm.bias", "attn.fused_qkv.weight", "attn.out.weight",
-                    "attn.causal_mask", "mlp.up.weight", "mlp.up.bias", "mlp.down.weight", "mlp.down.bias"}
+        expected = {"input_layernorm.weight", "input_layernorm.bias", "self_attn.fused_qkv.weight", "self_attn.out.weight",
+                    "self_attn.causal_mask", "mlp.up.weight", "mlp.up.bias", "mlp.down.weight", "mlp.down.bias"}
         assert set(layer.state_dict()) == expected
         for key in expected:
             owner = key.rsplit(".", 1)[0]
@@ -53,9 +53,9 @@ def test_moss_actual_owners_and_plan(device, heads, width, rotary, inner):
                 assert owner in declared and isinstance(layer.get_submodule(owner), nn.Linear)
             else:
                 assert set(spec.flags) & {"!", "?"}
-        assert layer.attn.fused_qkv.bias is None and layer.attn.out.bias is None
+        assert layer.self_attn.fused_qkv.bias is None and layer.self_attn.out.bias is None
         assert layer.mlp.up.bias is not None and layer.mlp.down.bias is not None
-    for key in ["attn_extra", "attn.fused_qkv_extra", "attn.fused_qkv.undeclared", "mlp.upput"]:
+    for key in ["self_attn_extra", "self_attn.fused_qkv_extra", "self_attn.fused_qkv.undeclared", "mlp.upput"]:
         assert plan.find(key) is None
     assert wrapper.fusable is None
 
@@ -78,7 +78,7 @@ def test_moss_shared_norm_folds_once_into_attention_and_mlp(rotary, inner):
         # one group, folded once. The packed Q/V/K rows are not `out`'s
         # columns and GELU blocks `up -> down`.
         assert [(source, targets) for source, targets, _consumers in checked] == [
-            ("input_layernorm", ["attn.fused_qkv", "mlp.up"]),
+            ("input_layernorm", ["self_attn.fused_qkv", "mlp.up"]),
         ]
 
 
@@ -90,8 +90,8 @@ def test_moss_complete_released_index_ownership():
     # Includes all 34 persistent causal_mask buffers, not just Parameters.
     keys = sorted(model.state_dict())
     assert len(keys) == 311
-    assert hashlib.sha256("\n".join(keys).encode()).hexdigest() == "09e4a6a4bd0153c2dd7670523b3750000cdc2042edbe8c7e06e62dce2bdf82c9"
-    assert model.transformer.h[0].attn.fused_qkv.weight.shape == (18432, 6144)
+    assert hashlib.sha256("\n".join(keys).encode()).hexdigest() == "cec7bcd9069255e25badb4663e7239938e9aee43f839702b9609804d6e889382"
+    assert model.transformer.h[0].self_attn.fused_qkv.weight.shape == (18432, 6144)
     assert model.transformer.h[0].mlp.up.weight.shape == (24576, 6144)
     assert model.lm_head.weight.shape == (107008, 6144)
     plan = ModulePlan.from_tree(MossQModel.module_tree)

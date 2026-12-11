@@ -30,20 +30,20 @@ def _digest(lines):
 # released headers' shape map.
 RELEASES = {
     "3B": ((3072, 24, 24, 24, 6144, 131072, False), 243,
-           "c422976c36fc7862a45ce87cc3fd51ddb13d27096fea943fe3648a17b27eb70e",
-           "00f830c8591f9face3c8b6a352a787d49fb1e1fc8b56dbe38c8286e85d27984c"),
+           "f74563d3e8fb7786b4b2d2c1fde618ed2e072abd9e210afc9d699f45680035ec",
+           "3d24d4e131f2a959b7c28616c30f91981c420c5e6c05e199f0a776ebc26e95fe"),
     "7B-32K": ((4096, 32, 32, 30, 12288, 131072, False), 303,
-               "b6da0775b9a916488d1f7820548e712d91657faf88bdcadcadfb8e22b7ef1fae",
-               "a40bc644cff17635583e4e4409be9d442412268efcd7c5b8594381cb085e1477"),
+               "8c37e4b25a88cd2cc168abde3b6f50e5bc01ab01b360259c97dec8c9fff99b84",
+               "70da300603c04a8b5c0f302f3e0785569fb03e9079098c3e1790afd106ab8e21"),
     "35B-32K": ((6144, 48, 48, 64, 20480, 131072, False), 643,
-                "617eaa8a26de0ea6c7be2d8484144cec51d5269caba1fa643f64575cca8d708f",
-                "3df52e1c8d307d12551a0aede277ee418c92cf9fedf92fba8e6e0ff03e1f8ff4"),
+                "c0da96a6da3ee6a71d798bbd90accbd46c4e2bd84e01400f7beb2293e90c42aa",
+                "61715a17134bb7a96074e28b806db66a645a8e8830fb5aee33a84d5fe6509555"),
     "115B": ((8192, 64, 8, 96, 40960, 131072, False), 963,
-             "969004a2e388ae8a516b0bf77651013e62df13b0e4370ffb3bf1f3d231a7caaa",
-             "9add5b112136c8bbde60fb99b5d54389cc2b6f479301b5b887182891408a9859"),
+             "e02838b42ecfa4d1ef8373d9a74a925b12a3f9ce183d8435e0042a571f14ff8d",
+             "fc41b63447bd3f429a4e04704849037d6f5a0a4beed4a4580f4c2bec5b535f9a"),
     "TeleChat1-7B": ((4096, 32, 32, 30, 12288, 160256, False), 302,
-                     "f9e9ac902038cc1d91b48d2ed165648f6a5c64f06e1ff62e91d0b7437e56e6da",
-                     "0300249b03a24df637c8bd396bcf36d586c2581975b27d096937808dd112019a"),
+                     "970357df4cccc25bb05b8942a0ab6ba03d4f3f4dbc97b660d3268ae62b9a30f3",
+                     "8509a915fa12b85440abc2a326bf39885b03c9f6f989b4da51787fd25fe43220"),
 }
 
 
@@ -76,7 +76,7 @@ def test_all_decoder_owners_resolve(kvheads, postnorm, embednorm, device):
     nn.Module.__init__(wrapper)
     wrapper.__dict__["model"] = model
     plan = ModulePlan.from_tree(wrapper.module_tree)
-    expected = {"self_attention.q", "self_attention.fused_kv", "self_attention.out",
+    expected = {"self_attn.q", "self_attn.fused_kv", "self_attn.out",
                 "mlp.gate", "mlp.up", "mlp.down"}
     declared = {name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     assert declared == expected
@@ -116,7 +116,7 @@ def test_awq_scale_folds_preserve_every_decoder_layer_output(kvheads, postnorm):
     # `key_value` (interleaved K/V rows) is never a source; with post-layernorm
     # residuals the norms feed the residual too, so they are not sources either.
     norm_groups = [
-        ("input_layernorm", ["self_attention.q", "self_attention.fused_kv"], []),
+        ("input_layernorm", ["self_attn.q", "self_attn.fused_kv"], []),
         ("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
     ]
     expected = ([] if postnorm else norm_groups) + [("mlp.up", ["mlp.down"], [])]

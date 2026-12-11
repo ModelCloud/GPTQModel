@@ -19,7 +19,12 @@ from torch import nn
 
 from gptqmodel.models.definitions.bailing_moe import BailingMoeQModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.checkpoint_keys import (
+    canonicalize_checkpoint_leaf,
+    canonicalize_container_key,
+    canonicalize_moe_router,
+)
 
 
 QC = SimpleNamespace(dynamic=None)
@@ -92,17 +97,31 @@ def _plan() -> ModulePlan:
     return ModulePlan.from_tree(BailingMoeQModel.module_tree)
 
 
-def _runtime_owner(plan: ModulePlan, owner: str) -> str:
+def _runtime_owner(plan: ModulePlan, owner: str, exists=None) -> str:
     """Resolve a published remote-code owner through the loader's rename table.
 
     The remote checkpoint still publishes ``attention.dense``/``query_key_value``;
     the runtime registers the canonical ``attention.out``/``fused_qkv``. A leaf the
     rename table cannot map (the attention gate and the remote norms) keeps its
-    published spelling.
+    published spelling. The container rename is validated against the live
+    runtime exactly as the loader does: this remote branch keeps its own
+    ``attention`` container instead of becoming ``self_attn``.
     """
 
-    canonical = canonicalize_checkpoint_key(owner)
+    canonical = canonicalize_checkpoint_leaf(
+        canonicalize_moe_router(
+            canonicalize_attention_key(canonicalize_container_key(owner, exists=exists))
+        )
+    )
     return canonical if plan.find(canonical) is not None else owner
+
+
+def _has_module(module: nn.Module, path: str) -> bool:
+    try:
+        module.get_submodule(path)
+    except AttributeError:
+        return False
+    return True
 
 
 def test_remote_mla_state_dict_owners_resolve_to_quantizable_specs():
@@ -124,7 +143,7 @@ def test_remote_mla_state_dict_owners_resolve_to_quantizable_specs():
         for owner in _weight_owners(layer):
             if not owner.startswith("attention."):
                 continue
-            runtime = _runtime_owner(plan, owner)
+            runtime = _runtime_owner(plan, owner, lambda path: _has_module(layer, path))
             spec = plan.find(runtime)
             assert spec is not None, f"{owner} is not declared"
             if isinstance(layer.get_submodule(owner), nn.Linear):

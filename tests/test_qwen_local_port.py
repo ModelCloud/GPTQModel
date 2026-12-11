@@ -100,7 +100,7 @@ def oracle(model, ids, alpha=None, mask=None, attention_bias=None):
         p = f"transformer.h.{layer}"
         q, k, v = [
             t.view(batch, length, c.num_attention_heads, c.kv_channels)
-            for t in linear(norm(x, p + ".input_layernorm"), p + ".attn.fused_qkv").chunk(3, -1)
+            for t in linear(norm(x, p + ".input_layernorm"), p + ".self_attn.fused_qkv").chunk(3, -1)
         ]
         q, k = rotate(q), rotate(k)
         caches.append((k.transpose(1, 2), v.transpose(1, 2)))
@@ -115,7 +115,7 @@ def oracle(model, ids, alpha=None, mask=None, attention_bias=None):
         if attention_bias is not None:
             scores = scores + attention_bias.double()
         attn = (scores.softmax(-1) @ v.transpose(1, 2)).transpose(1, 2).reshape(batch, length, c.hidden_size)
-        x = x + linear(attn, p + ".attn.out")
+        x = x + linear(attn, p + ".self_attn.out")
         n = norm(x, p + ".post_attention_layernorm")
         x = x + linear(linear(n, p + ".mlp.gate") * F.silu(linear(n, p + ".mlp.up")), p + ".mlp.down")
     return linear(norm(x, "transformer.final_layernorm"), "lm_head"), caches
@@ -341,7 +341,7 @@ def test_public_awq_all_linears_dense_exclusions_two_reloads(tmp_path, no_bias, 
     linears = {
         f"transformer.h.{i}.{name}"
         for i in range(2)
-        for name in ["attn.fused_qkv", "attn.out", "mlp.gate", "mlp.up", "mlp.down"]
+        for name in ["self_attn.fused_qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"]
     }
     dense = {
         k: v.to(torch.float16).clone()
@@ -523,7 +523,7 @@ def test_extra_vocabulary_source_tokens_roundtrip_and_collision_policy(tmp_path)
 
 def test_init_weights_uses_tf5_guarded_initializers():
     model = tiny_model()
-    loaded = model.transformer.h[0].attn.fused_qkv
+    loaded = model.transformer.h[0].self_attn.fused_qkv
     loaded.weight._is_hf_initialized = True
     loaded.bias._is_hf_initialized = True
     norm = model.transformer.h[0].input_layernorm
@@ -533,7 +533,7 @@ def test_init_weights_uses_tf5_guarded_initializers():
         model._init_weights(module)
     for tensor, expected in zip((loaded.weight, loaded.bias, norm.weight), before):
         assert torch.equal(tensor, expected)
-    fresh = model.transformer.h[0].attn.out
+    fresh = model.transformer.h[0].self_attn.out
     with torch.no_grad():
         fresh.weight.zero_()
     model._init_weights(fresh)

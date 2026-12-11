@@ -16,6 +16,12 @@ from gptqmodel.models.definitions.mimo_v2 import MimoV2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.mimo_v2.configuration_mimo_v2 import MiMoV2Config
 from gptqmodel.models.ports.mimo_v2.modeling_mimo_v2 import MiMoV2ForCausalLM
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.checkpoint_keys import (
+    canonicalize_checkpoint_leaf,
+    canonicalize_container_key,
+    canonicalize_moe_router,
+)
 from tests.port_assets import read_port_json
 from tests.test_mimo_v2_local_port import make_model, tiny_config
 
@@ -34,6 +40,14 @@ EXPECTED_PLAN = {
         ["mlp.experts.{expert_index}.down"],
     ],
 }
+
+
+def _canonicalize_live_key(key, live):
+    """Canonicalize a released key, renaming the attention container only where live owns it."""
+    key = canonicalize_container_key(key, exists=live)
+    key = canonicalize_attention_key(key)
+    key = canonicalize_moe_router(key)
+    return canonicalize_checkpoint_leaf(key)
 
 
 def test_exact_local_registry_plan_and_native_distinction():
@@ -176,14 +190,12 @@ def test_awq_o_proj_is_not_folded_into_input_layernorm_when_widths_match(layout,
 @pytest.mark.parametrize("variant", ["MiMo-V2.5-Base", "MiMo-V2.5-Pro-Base", "MiMo-V2.6-Pro-RL", "MiMo-V2.6-Flash-RL"])
 def test_pinned_complete_checkpoint_key_inventory(tmp_path, variant):
     """Live owners equal the pinned index minus MTP/source-scale keys (stored as a SHA-256 digest)."""
-    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
-
     fixture = read_port_json(PORT / "checkpoints.json")[variant]
     with torch.device("meta"):
         model = MiMoV2ForCausalLM(MiMoV2Config(**fixture["config"]))
     state = model.state_dict()
     # The fixture records the released checkpoint spelling for omitted owners.
-    omitted = {canonicalize_checkpoint_key(name) for name in fixture["model_only_keys"]}
+    omitted = {_canonicalize_live_key(name, state.__contains__) for name in fixture["model_only_keys"]}
     checkpoint = sorted(set(state) - omitted)
     assert len(checkpoint) == fixture["live_key_count"]
     assert hashlib.sha256("\n".join(checkpoint).encode()).hexdigest() == fixture["live_keys_sha256"]
@@ -194,6 +206,6 @@ def test_pinned_complete_checkpoint_key_inventory(tmp_path, variant):
     state = model.state_dict()
     assert sorted(state) == checkpoint
     for name, shape in fixture.get("header_shapes", {}).items():
-        name = canonicalize_checkpoint_key(name)
+        name = _canonicalize_live_key(name, state.__contains__)
         if not name.startswith("model.mtp.") and not name.endswith(("weight_scale_inv", "weight_scale")):
             assert list(state[name].shape) == shape, name

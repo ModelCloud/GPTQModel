@@ -17,7 +17,13 @@ from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VL
 from gptqmodel.models.fusable import require_fusable_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.utils.model import get_layers_with_prefixes
-from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.checkpoint_keys import (
+    canonicalize_checkpoint_key,
+    canonicalize_checkpoint_leaf,
+    canonicalize_container_key,
+    canonicalize_moe_router,
+)
 from tests.port_assets import read_port_asset, read_port_json
 
 
@@ -38,6 +44,14 @@ BLOCKS = [
     ["mlp.gate", "mlp.up"],
     ["mlp.down"],
 ]
+
+
+def _canonicalize_live_key(key, live):
+    """Canonicalize a released key, renaming the attention container only where live owns it."""
+    key = canonicalize_container_key(key, exists=live)
+    key = canonicalize_attention_key(key)
+    key = canonicalize_moe_router(key)
+    return canonicalize_checkpoint_leaf(key)
 
 
 @pytest.mark.parametrize("text_only,kv_heads,device", [
@@ -113,17 +127,18 @@ def test_pinned_released_checkpoint_all_shapes_and_text_extraction_schema():
         text = Qwen2_5_VLQModel.loader.from_config(config.text_config)
     released = read_port_json(fixtures / "qwen3b_shapes.json")
     assert len(released) == 824
+    actual = {key: list(value.shape) for key, value in composite.state_dict().items()}
     expected = {}
     for key, shape in released.items():
         if key.startswith("visual."):
             key = "model." + key
         elif key.startswith("model."):
             key = key.replace("model.", "model.language_model.", 1)
-        expected[canonicalize_checkpoint_key(key)] = shape
+        expected[_canonicalize_live_key(key, actual.__contains__)] = shape
     # The 3B release omits its tied head, which native HF reconstructs.
     assert "lm_head.weight" not in expected and config.tie_word_embeddings
     expected["lm_head.weight"] = expected["model.language_model.token_embedding.weight"]
-    assert {key: list(value.shape) for key, value in composite.state_dict().items()} == expected
+    assert actual == expected
     extracted = {
         key.removeprefix("model.language_model."): shape
         for key, shape in expected.items()

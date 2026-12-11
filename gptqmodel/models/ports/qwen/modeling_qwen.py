@@ -171,12 +171,12 @@ class QWenBlock(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
-        self.attn = QWenAttention(config, layer_idx)
+        self.self_attn = QWenAttention(config, layer_idx)
         self.post_attention_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = QWenMLP(config)
 
     def forward(self, hidden_states, use_cache=False, **kwargs):
-        attn, weights = self.attn(self.input_layernorm(hidden_states), **kwargs)
+        attn, weights = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         hidden_states = hidden_states + attn
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)), weights
 

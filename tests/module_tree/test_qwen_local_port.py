@@ -16,13 +16,13 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.qwen.configuration_qwen import QWenConfig
 from gptqmodel.models.ports.qwen.modeling_qwen import QWenLMHeadModel
 from gptqmodel_torch.attention_keys import canonicalize_attention_key
-from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_container_key
 from tests.port_assets import read_port_json
 
 
 EXPECTED_PLAN = {
     "layers": ["transformer.h"],
-    "blocks": [["input_layernorm:!"], ["attn.fused_qkv"], ["attn.out"],
+    "blocks": [["input_layernorm:!"], ["self_attn.fused_qkv"], ["self_attn.out"],
                ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]],
 }
 
@@ -36,23 +36,23 @@ def expected_shapes(c):
     }
     block = {
         "input_layernorm.weight": (h,),
-        "attn.fused_qkv.weight": (3 * h, h),
-        "attn.fused_qkv.bias": (3 * h,),
-        "attn.out.weight": (h, h),
+        "self_attn.fused_qkv.weight": (3 * h, h),
+        "self_attn.fused_qkv.bias": (3 * h,),
+        "self_attn.out.weight": (h, h),
         "post_attention_layernorm.weight": (h,),
         "mlp.gate.weight": (mid, h),
         "mlp.up.weight": (mid, h),
         "mlp.down.weight": (h, mid),
     }
     if not c.no_bias:
-        block.update({"attn.out.bias": (h,), "mlp.gate.bias": (mid,), "mlp.up.bias": (mid,), "mlp.down.bias": (h,)})
+        block.update({"self_attn.out.bias": (h,), "mlp.gate.bias": (mid,), "mlp.up.bias": (mid,), "mlp.down.bias": (h,)})
     for idx in range(c.num_hidden_layers):
         shapes.update({f"transformer.h.{idx}.{key}": value for key, value in block.items()})
     return shapes
 
 
 def canonical_released_name(name):
-    return canonicalize_checkpoint_leaf(canonicalize_attention_key(name))
+    return canonicalize_checkpoint_leaf(canonicalize_attention_key(canonicalize_container_key(name)))
 
 
 @pytest.mark.parametrize("release", ["Qwen-1_8B", "Qwen-7B", "Qwen-14B", "Qwen-72B", "Qwen-7B-Chat"])
@@ -93,9 +93,9 @@ def test_every_cpu_checkpoint_weight_resolves_through_live_plan(no_bias, rotary_
                     targets.add(owner)
                 else:
                     assert "!" in spec.flags
-            assert targets == {"attn.fused_qkv", "attn.out", "mlp.gate", "mlp.up", "mlp.down"}
+            assert targets == {"self_attn.fused_qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
         assert "nosrc" in plan.find("mlp.up").flags
-        for name in ["attn.fused_qkv.extra", "other.attn.fused_qkv", "attn.fused_qkv_suffix"]:
+        for name in ["self_attn.fused_qkv.extra", "other.self_attn.fused_qkv", "self_attn.fused_qkv_suffix"]:
             assert plan.find(name) is None
     assert MODEL_MAP["qwen"] is QwenQModel and QwenQModel.fusable is None
     assert QwenQModel.extract_layers_node() == EXPECTED_PLAN["layers"]
@@ -116,7 +116,7 @@ def test_awq_folds_are_neutral_and_cover_norms_and_linear_mlp_branch(kwargs):
         # Fused Q|K|V never folds into out; up sits behind SiLU, so the
         # linear gate branch is the only producer folded into the MLP down.
         assert [(source, targets) for source, targets, _consumers in checked] == [
-            ("input_layernorm", ["attn.fused_qkv"]),
+            ("input_layernorm", ["self_attn.fused_qkv"]),
             ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
             ("mlp.gate", ["mlp.down"]),
         ]
@@ -129,4 +129,4 @@ def test_awq_definition_declares_all_five_targets():
     wrapper.__dict__["model"] = model
     assert [
         name for group in wrapper.simple_layer_modules(model.config, SimpleNamespace(method="awq")) for name in group
-    ] == ["attn.fused_qkv", "attn.out", "mlp.gate", "mlp.up", "mlp.down"]
+    ] == ["self_attn.fused_qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"]
