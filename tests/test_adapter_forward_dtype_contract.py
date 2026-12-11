@@ -364,7 +364,9 @@ def test_optimize_aligns_an_fp32_adapter_before_tracing(fp32_adapter_gptq_checkp
     checkpoint, adapter_path = fp32_adapter_gptq_checkpoint
     model = _load_fp32_adapter_model(checkpoint, adapter_path)
     try:
-        q_proj = model.model.model.layers[0].self_attn.q_proj
+        # The native decoder registers the canonical slot; the adapter resolves
+        # the published ``q_proj`` target onto it (#7845).
+        q_proj = model.model.model.layers[0].self_attn.q
         assert q_proj.adapter.lora_A.dtype == torch.float32
         assert q_proj.adapter._forward_dtype is None
 
