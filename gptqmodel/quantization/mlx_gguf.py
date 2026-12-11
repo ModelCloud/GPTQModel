@@ -265,14 +265,53 @@ def _gguf_q6_k_kernel():
                 scales[scale_offset + lane] = scale;
             }
             float largest_scale = simd_max(scale);
-            float base = largest_scale / 127.0f;
+            float base_f32 = largest_scale / 127.0f;
+            // A nonzero base below the smallest FP16 subnormal casts to zero
+            // and erases the block. Floor it to 2^-24 and rebuild the scale
+            // codes against that representable base, matching the CPU encoder.
+            bool underflow = base_f32 > 0.0f
+                && as_type<ushort>(half(base_f32)) == 0;
+            float base = underflow ? 0x1p-24f : base_f32;
             uint offset = block * 210;
             if (lane < 16) {
-                uint code = base > 0.0f
-                    ? uint(metal::clamp(
-                        int(metal::rint(scales[scale_offset + lane] / base)),
-                        0, 127))
-                    : 0;
+                uint code = 0;
+                if (underflow) {
+                    // The clamped base changes the representable grid, so
+                    // search every scale code for the best reconstruction.
+                    float best_error = 3.402823466e+38F;
+                    uint best_code = 1;
+                    float values[16];
+                    for (uint k = 0; k < 16; ++k) {
+                        values[k] = float(weights[block * 256 + lane * 16 + k]);
+                    }
+                    for (uint candidate = 1; candidate <= 127; ++candidate) {
+                        float effective = base * float(candidate);
+                        float error[8];
+                        #pragma unroll
+                        for (uint k = 0; k < 8; ++k) {
+                            float a = values[k];
+                            float b = values[k + 8];
+                            float qa = metal::clamp(
+                                metal::rint(a / effective), -32.0f, 31.0f);
+                            float qb = metal::clamp(
+                                metal::rint(b / effective), -32.0f, 31.0f);
+                            error[k] = metal::abs(qa * effective - a)
+                                + metal::abs(qb * effective - b);
+                        }
+                        float total = ((error[0] + error[1])
+                            + (error[2] + error[3]))
+                            + ((error[4] + error[5]) + (error[6] + error[7]));
+                        if (total < best_error) {
+                            best_error = total;
+                            best_code = candidate;
+                        }
+                    }
+                    code = best_code;
+                } else if (base_f32 > 0.0f) {
+                    code = uint(metal::clamp(
+                        int(metal::rint(scales[scale_offset + lane] / base_f32)),
+                        0, 127));
+                }
                 scale_codes[scale_offset + lane] = code;
                 packed[offset + 192 + lane] = uchar(code);
             }
@@ -501,6 +540,12 @@ def _gguf_tq1_0_kernel():
                 maximum = metal::max(
                     maximum, metal::abs(float(weights[block * 256 + k])));
             }
+            // A nonzero FP32 scale below the smallest FP16 subnormal casts to
+            // zero and erases the block. Floor it to 2^-24 before deriving the
+            // codes, matching the CPU encoder's nonzero scale clamp.
+            if (maximum > 0.0f && maximum < 0x1p-24f) {
+                maximum = 0x1p-24f;
+            }
             float inverse = maximum == 0.0f ? 0.0f : 1.0f / maximum;
             uint offset = block * 54;
             uint powers[5] = {81, 27, 9, 3, 1};
@@ -577,6 +622,11 @@ def _gguf_tq1_0_parallel_kernel():
                 maximum = metal::max(maximum, metal::abs(own[g]));
             }
             maximum = simd_max(maximum);
+            // See the scalar TQ1_0 kernel: keep a nonzero block representable
+            // instead of storing an FP16 zero scale.
+            if (maximum > 0.0f && maximum < 0x1p-24f) {
+                maximum = 0x1p-24f;
+            }
             float inverse = maximum == 0.0f ? 0.0f : 1.0f / maximum;
             // The two tail passes need lane `lane + 16` of sub-blocks 5..7 and
             // lanes 16..31 of sub-block 7, so fetch them with warp shuffles.
@@ -648,6 +698,11 @@ def _gguf_tq2_0_kernel():
                 maximum = metal::max(
                     maximum, metal::abs(float(weights[block * 256 + k])));
             }
+            // See the TQ1_0 kernel: floor an underflowing nonzero scale so the
+            // FP16 field stays nonzero and the block survives decode.
+            if (maximum > 0.0f && maximum < 0x1p-24f) {
+                maximum = 0x1p-24f;
+            }
             float inverse = maximum == 0.0f ? 0.0f : 1.0f / maximum;
             uint offset = block * 66;
             for (uint segment = 0; segment < 2; ++segment) {
@@ -704,6 +759,10 @@ def _gguf_tq2_0_parallel_kernel():
                 maximum = metal::max(maximum, metal::abs(own[value_lane]));
             }
             maximum = simd_max(maximum);
+            // See the scalar TQ2_0 kernel.
+            if (maximum > 0.0f && maximum < 0x1p-24f) {
+                maximum = 0x1p-24f;
+            }
             float inverse = maximum == 0.0f ? 0.0f : 1.0f / maximum;
             uint offset = block * 66;
             for (uint segment = 0; segment < 2; ++segment) {

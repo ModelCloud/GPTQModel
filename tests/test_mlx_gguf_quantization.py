@@ -26,6 +26,13 @@ native = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(native)
 
 from gptqmodel.nn_modules.qlinear import gguf as gguf_linear  # noqa: E402
+from tests.gguf_mlx_oracles import (  # noqa: E402
+    _torch_gguf_q4_k_oracle,
+    _torch_gguf_q5_k_oracle,
+    _torch_gguf_q6_k_oracle,
+    _torch_gguf_tq1_0_oracle,
+    _torch_gguf_tq2_0_oracle,
+)
 
 
 GGUF_PROCESSOR_QTYPES = (
@@ -110,164 +117,6 @@ def _torch_gguf_q2_0_oracle(weight):
     return packed.reshape(rows, columns // 64 * 18)
 
 
-def _torch_gguf_q4_k_oracle(weight):
-    rows, columns = weight.shape
-    blocks = torch.from_numpy(weight).reshape(-1, 8, 32)
-    minima = (-blocks.amin(dim=-1)).clamp(min=0)
-    scales = (blocks.amax(dim=-1) + minima) / 15.0
-    base = scales.amax(dim=-1, keepdim=True) / 63.0
-    min_base = minima.amax(dim=-1, keepdim=True) / 63.0
-    scale_codes = (
-        torch.where(base > 0, torch.round(scales / base), 0)
-        .clamp(0, 63)
-        .to(torch.uint8)
-    )
-    min_codes = (
-        torch.where(min_base > 0, torch.round(minima / min_base), 0)
-        .clamp(0, 63)
-        .to(torch.uint8)
-    )
-    steps = base * scale_codes.float()
-    biases = min_base * min_codes.float()
-    codes = torch.where(
-        steps[..., None] > 0,
-        torch.round((blocks + biases[..., None]) / steps[..., None]),
-        0,
-    ).clamp(0, 15).to(torch.uint8)
-    scale_bytes = base.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    min_bytes = min_base.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    packed_scales = torch.cat(
-        (
-            (scale_codes[:, :4] & 63) | ((scale_codes[:, 4:] & 48) << 2),
-            (min_codes[:, :4] & 63) | ((min_codes[:, 4:] & 48) << 2),
-            (scale_codes[:, 4:] & 15) | ((min_codes[:, 4:] & 15) << 4),
-        ),
-        dim=-1,
-    ).numpy()
-    payload = (codes[:, 0::2] | (codes[:, 1::2] << 4)).reshape(-1, 128).numpy()
-    packed = np.concatenate((scale_bytes, min_bytes, packed_scales, payload), axis=-1)
-    return packed.reshape(rows, columns // 256 * 144)
-
-
-def _torch_gguf_q5_k_oracle(weight):
-    rows, columns = weight.shape
-    blocks = torch.from_numpy(weight).reshape(-1, 8, 32)
-    minima = (-blocks.amin(dim=-1)).clamp(min=0)
-    scales = (blocks.amax(dim=-1) + minima) / 31.0
-    base = scales.amax(dim=-1, keepdim=True) / 63.0
-    min_base = minima.amax(dim=-1, keepdim=True) / 63.0
-    scale_codes = torch.where(
-        base > 0, torch.round(scales / base), 0
-    ).clamp(0, 63).to(torch.uint8)
-    min_codes = torch.where(
-        min_base > 0, torch.round(minima / min_base), 0
-    ).clamp(0, 63).to(torch.uint8)
-    steps = base * scale_codes.float()
-    biases = min_base * min_codes.float()
-    codes = torch.where(
-        steps[..., None] > 0,
-        torch.round((blocks + biases[..., None]) / steps[..., None]),
-        0,
-    ).clamp(0, 31).to(torch.uint8)
-    scale_bytes = base.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    min_bytes = min_base.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    packed_scales = torch.cat(
-        (
-            (scale_codes[:, :4] & 63) | ((scale_codes[:, 4:] & 48) << 2),
-            (min_codes[:, :4] & 63) | ((min_codes[:, 4:] & 48) << 2),
-            (scale_codes[:, 4:] & 15) | ((min_codes[:, 4:] & 15) << 4),
-        ), dim=-1,
-    ).numpy()
-    bit_positions = torch.arange(8, dtype=torch.uint8).reshape(1, 8, 1)
-    high = (((codes >> 4) & 1) << bit_positions).sum(dim=1).to(torch.uint8).numpy()
-    low = ((codes[:, 0::2] & 15) | ((codes[:, 1::2] & 15) << 4))
-    payload = low.reshape(-1, 128).numpy()
-    packed = np.concatenate(
-        (scale_bytes, min_bytes, packed_scales, high, payload), axis=-1
-    )
-    return packed.reshape(rows, columns // 256 * 176)
-
-
-def _torch_gguf_q6_k_oracle(weight):
-    rows, columns = weight.shape
-    blocks = torch.from_numpy(weight).reshape(-1, 16, 16)
-    scales = blocks.abs().amax(dim=-1) / 31.0
-    base = scales.amax(dim=-1, keepdim=True) / 127.0
-    scale_codes = torch.where(
-        base > 0, torch.round(scales / base), 0
-    ).clamp(0, 127).to(torch.uint8)
-    steps = base * scale_codes.float()
-    codes = torch.where(
-        steps[..., None] > 0,
-        torch.round(blocks / steps[..., None]),
-        0,
-    ).clamp(-32, 31).to(torch.int16)
-    raw = (codes + 32).to(torch.uint8).reshape(-1, 2, 4, 32)
-    low = torch.cat(
-        (
-            (raw[:, :, 0] & 15) | ((raw[:, :, 2] & 15) << 4),
-            (raw[:, :, 1] & 15) | ((raw[:, :, 3] & 15) << 4),
-        ), dim=-1,
-    ).reshape(-1, 128).numpy()
-    high = torch.zeros((raw.shape[0], 2, 32), dtype=torch.uint8)
-    for lane in range(4):
-        high |= ((raw[:, :, lane] >> 4) & 3) << (2 * lane)
-    scale_bytes = scale_codes.reshape(-1, 16).numpy()
-    base_bytes = base.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    packed = np.concatenate(
-        (low, high.reshape(-1, 64).numpy(), scale_bytes, base_bytes), axis=-1
-    )
-    return packed.reshape(rows, columns // 256 * 210)
-
-
-def _torch_gguf_tq1_0_oracle(weight):
-    rows, columns = weight.shape
-    blocks = torch.from_numpy(weight).reshape(-1, 256)
-    scale = blocks.abs().amax(dim=-1, keepdim=True)
-    inverse = torch.where(scale == 0, 0, 1.0 / scale)
-    normalized = blocks * inverse
-    magnitude = normalized.abs()
-    whole = torch.floor(magnitude)
-    rounded = torch.sign(normalized) * (
-        whole + torch.floor(2 * (magnitude - whole))
-    )
-    codes = (rounded.to(torch.int8) + 1).to(torch.int32)
-    powers = torch.tensor([81, 27, 9, 3, 1], dtype=torch.int32)
-    first = (
-        codes[:, :160].reshape(-1, 5, 32) * powers.reshape(1, 5, 1)
-    ).sum(dim=1)
-    second = (
-        codes[:, 160:240].reshape(-1, 5, 16) * powers.reshape(1, 5, 1)
-    ).sum(dim=1)
-    last = (
-        codes[:, 240:].reshape(-1, 4, 4) * powers[:4].reshape(1, 4, 1)
-    ).sum(dim=1)
-    trits = torch.cat((first, second, last), dim=1)
-    payload = ((trits * 256 + 242) // 243).to(torch.uint8).numpy()
-    scale_bytes = scale.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    packed = np.concatenate((payload, scale_bytes), axis=-1)
-    return packed.reshape(rows, columns // 256 * 54)
-
-
-def _torch_gguf_tq2_0_oracle(weight):
-    rows, columns = weight.shape
-    blocks = torch.from_numpy(weight).reshape(-1, 256)
-    scale = blocks.abs().amax(dim=-1, keepdim=True)
-    inverse = torch.where(scale == 0, 0, 1.0 / scale)
-    normalized = blocks * inverse
-    magnitude = normalized.abs()
-    whole = torch.floor(magnitude)
-    rounded = torch.sign(normalized) * (
-        whole + torch.floor(2 * (magnitude - whole))
-    )
-    codes = (rounded.to(torch.int8) + 1).to(torch.int32).reshape(-1, 2, 4, 32)
-    powers = (1 << (2 * torch.arange(4, dtype=torch.int32))).reshape(1, 1, 4, 1)
-    payload = (codes * powers).sum(dim=2).to(torch.uint8).reshape(-1, 64).numpy()
-    scale_bytes = scale.to(torch.float16).numpy().view(np.uint8).reshape(-1, 2)
-    packed = np.concatenate((payload, scale_bytes), axis=-1)
-    return packed.reshape(rows, columns // 256 * 66)
-
-
 def _torch_gguf_mxfp4_oracle(weight):
     rows, columns = weight.shape
     blocks = torch.from_numpy(weight).reshape(-1, 32)
@@ -347,7 +196,6 @@ def _torch_gguf_nvfp4_oracle(weight):
     )
     return packed.numpy().reshape(rows, columns // 64 * 36)
 
-
 @pytest.mark.parametrize("rows,width", [(9, 32), (13, 256), (129, 512)])
 def test_gguf_mxfp4_packing_matches_torch_oracle(rows, width):
     weight = np.random.default_rng(118).standard_normal((rows, width)).astype(
@@ -359,7 +207,6 @@ def test_gguf_mxfp4_packing_matches_torch_oracle(rows, width):
     actual = np.asarray(native.gguf_quantize_weight_mlx(mx.array(weight), "MXFP4"))
     np.testing.assert_array_equal(actual, _torch_gguf_mxfp4_oracle(weight))
 
-
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 def test_gguf_mxfp4_packing_promotes_low_precision_inputs(dtype):
     weight = mx.array(np.random.default_rng(119).standard_normal((4, 256))).astype(
@@ -368,7 +215,6 @@ def test_gguf_mxfp4_packing_promotes_low_precision_inputs(dtype):
     expected = _torch_gguf_mxfp4_oracle(np.asarray(weight.astype(mx.float32)))
     actual = native.gguf_quantize_weight_mlx(weight, "MXFP4")
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize("name,rows,width", QWEN38_27B_PROJECTIONS)
@@ -498,7 +344,6 @@ def test_gguf_mxfp4_packing_validates_shape():
     with pytest.raises(ValueError, match="divisible by 32"):
         native.gguf_quantize_weight_mlx(mx.zeros((2, 31)), "MXFP4")
 
-
 @pytest.mark.parametrize("rows,width", [(9, 64), (13, 256), (129, 512)])
 def test_gguf_nvfp4_packing_matches_torch_oracle(rows, width):
     weight = np.random.default_rng(121).standard_normal((rows, width)).astype(
@@ -510,7 +355,6 @@ def test_gguf_nvfp4_packing_matches_torch_oracle(rows, width):
     actual = np.asarray(native.gguf_quantize_weight_mlx(mx.array(weight), "NVFP4"))
     np.testing.assert_array_equal(actual, _torch_gguf_nvfp4_oracle(weight))
 
-
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 def test_gguf_nvfp4_packing_promotes_low_precision_inputs(dtype):
     weight = mx.array(np.random.default_rng(122).standard_normal((4, 256))).astype(
@@ -519,7 +363,6 @@ def test_gguf_nvfp4_packing_promotes_low_precision_inputs(dtype):
     expected = _torch_gguf_nvfp4_oracle(np.asarray(weight.astype(mx.float32)))
     actual = native.gguf_quantize_weight_mlx(weight, "NVFP4")
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize("name,rows,width", QWEN38_27B_PROJECTIONS)
@@ -624,7 +467,6 @@ def test_gguf_nvfp4_packing_validates_shape():
     with pytest.raises(ValueError, match="divisible by 64"):
         native.gguf_quantize_weight_mlx(mx.zeros((2, 63)), "NVFP4")
 
-
 @pytest.mark.parametrize("rows,width", [(9, 256), (13, 512), (129, 1024)])
 def test_gguf_tq2_0_packing_matches_torch_oracle(rows, width):
     weight = np.random.default_rng(115).standard_normal((rows, width)).astype(
@@ -636,7 +478,6 @@ def test_gguf_tq2_0_packing_matches_torch_oracle(rows, width):
     actual = native.gguf_quantize_weight_mlx(mx.array(weight), "TQ2_0")
     expected = _torch_gguf_tq2_0_oracle(weight)
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("rows", [1, 2, 3, 5, 7, 9])
 def test_gguf_tq2_0_packing_partial_final_warp_group(rows):
@@ -652,7 +493,6 @@ def test_gguf_tq2_0_packing_partial_final_warp_group(rows):
     assert actual.shape == (rows, 65536 // 256 * 66)
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 def test_gguf_tq2_0_packing_promotes_low_precision_inputs(dtype):
     weight = mx.array(np.random.default_rng(116).standard_normal((4, 512))).astype(
@@ -661,7 +501,6 @@ def test_gguf_tq2_0_packing_promotes_low_precision_inputs(dtype):
     expected = _torch_gguf_tq2_0_oracle(np.asarray(weight.astype(mx.float32)))
     actual = native.gguf_quantize_weight_mlx(weight, "TQ2_0")
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize("name,rows,width", QWEN38_27B_PROJECTIONS)
@@ -713,6 +552,7 @@ def test_gguf_tq2_0_packing_at_fp16_scale_boundaries():
         midpoint,
         np.nextafter(midpoint, np.float32(np.inf)),
         np.float32(2.0**-25),
+        -np.float32(2.0**-25),
         np.nextafter(overflow, np.float32(-np.inf)),
         overflow,
         np.nextafter(overflow, np.float32(np.inf)),
@@ -751,7 +591,6 @@ def test_gguf_tq2_0_packing_accepts_transposed_weights():
     expected = _torch_gguf_tq2_0_oracle(source.T.copy())
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("rows,width", [(9, 256), (13, 512), (129, 1024)])
 def test_gguf_tq1_0_packing_matches_torch_oracle(rows, width):
     weight = np.random.default_rng(112).standard_normal((rows, width)).astype(
@@ -764,7 +603,6 @@ def test_gguf_tq1_0_packing_matches_torch_oracle(rows, width):
     expected = _torch_gguf_tq1_0_oracle(weight)
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 def test_gguf_tq1_0_packing_promotes_low_precision_inputs(dtype):
     weight = mx.array(np.random.default_rng(113).standard_normal((4, 512))).astype(
@@ -773,7 +611,6 @@ def test_gguf_tq1_0_packing_promotes_low_precision_inputs(dtype):
     expected = _torch_gguf_tq1_0_oracle(np.asarray(weight.astype(mx.float32)))
     actual = native.gguf_quantize_weight_mlx(weight, "TQ1_0")
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize("name,rows,width", QWEN38_27B_PROJECTIONS)
@@ -825,6 +662,7 @@ def test_gguf_tq1_0_packing_at_fp16_scale_boundaries():
         midpoint,
         np.nextafter(midpoint, np.float32(np.inf)),
         np.float32(2.0**-25),
+        -np.float32(2.0**-25),
         np.nextafter(overflow, np.float32(-np.inf)),
         overflow,
         np.nextafter(overflow, np.float32(np.inf)),
@@ -863,7 +701,6 @@ def test_gguf_tq1_0_packing_accepts_transposed_weights():
     expected = _torch_gguf_tq1_0_oracle(source.T.copy())
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("rows,width", [(9, 256), (13, 512), (129, 1024)])
 def test_gguf_q6_k_packing_matches_torch_oracle(rows, width):
     weight = np.random.default_rng(108).standard_normal((rows, width)).astype(
@@ -875,7 +712,6 @@ def test_gguf_q6_k_packing_matches_torch_oracle(rows, width):
     actual = native.gguf_quantize_weight_mlx(mx.array(weight), "Q6_K")
     expected = _torch_gguf_q6_k_oracle(weight)
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("rows", [1, 2, 3, 5, 7, 9])
 def test_gguf_q6_k_packing_partial_final_warp_group(rows):
@@ -891,7 +727,6 @@ def test_gguf_q6_k_packing_partial_final_warp_group(rows):
     assert actual.shape == (rows, 210)
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 def test_gguf_q6_k_packing_promotes_low_precision_inputs(dtype):
     weight = mx.array(np.random.default_rng(109).standard_normal((4, 512))).astype(
@@ -900,7 +735,6 @@ def test_gguf_q6_k_packing_promotes_low_precision_inputs(dtype):
     expected = _torch_gguf_q6_k_oracle(np.asarray(weight.astype(mx.float32)))
     actual = native.gguf_quantize_weight_mlx(weight, "Q6_K")
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize("name,rows,width", QWEN38_27B_PROJECTIONS)
@@ -985,6 +819,7 @@ def test_gguf_q6_k_packing_at_fp16_scale_boundaries():
         midpoint,
         np.nextafter(midpoint, np.float32(np.inf)),
         np.float32(2.0**-25),
+        -np.float32(2.0**-25),
         np.nextafter(overflow, np.float32(-np.inf)),
         overflow,
         np.nextafter(overflow, np.float32(np.inf)),
@@ -997,6 +832,26 @@ def test_gguf_q6_k_packing_at_fp16_scale_boundaries():
     with np.errstate(over="ignore"):
         expected = _fallback_gguf_quantize(weight, "Q6_K")
     np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("qtype", ["TQ1_0", "TQ2_0", "Q6_K"])
+@pytest.mark.parametrize("value", [2.0**-25, -(2.0**-25)])
+def test_gguf_tiny_blocks_keep_nonzero_scale_and_decode(qtype, value):
+    from gptqmodel.nn_modules.qlinear.gguf import (
+        _dequantize_gguf_tensor_numpy,
+        _fallback_gguf_quantize,
+    )
+
+    magnitude = np.float32(value)
+    if qtype == "Q6_K":
+        # Q6_K stores max(abs(weight)) / (31 * 127) as its fp16 base scale.
+        magnitude *= np.float32(31 * 127)
+    weight = np.full((1, 256), magnitude, dtype=np.float32)
+    actual = np.asarray(native.gguf_quantize_weight_mlx(mx.array(weight), qtype))
+    np.testing.assert_array_equal(actual, _fallback_gguf_quantize(weight, qtype))
+    decoded = _dequantize_gguf_tensor_numpy(actual, qtype)
+    assert np.all(decoded != 0)
+    assert np.sign(decoded[0, 0]) == np.sign(value)
 
 
 def test_gguf_q6_k_bytes_are_accepted_by_existing_runtime():
@@ -1025,7 +880,6 @@ def test_gguf_q6_k_packing_accepts_transposed_weights():
     expected = _torch_gguf_q6_k_oracle(source.T.copy())
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("qtype", ["Q5_K", "q5_k_s", "q5_k_m"])
 @pytest.mark.parametrize("rows,width", [(9, 256), (13, 512), (129, 1024)])
 def test_gguf_q5_k_packing_matches_torch_oracle(qtype, rows, width):
@@ -1039,7 +893,6 @@ def test_gguf_q5_k_packing_matches_torch_oracle(qtype, rows, width):
     expected = _torch_gguf_q5_k_oracle(weight)
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 def test_gguf_q5_k_packing_promotes_low_precision_inputs(dtype):
     weight = mx.array(np.random.default_rng(105).standard_normal((4, 512))).astype(
@@ -1048,7 +901,6 @@ def test_gguf_q5_k_packing_promotes_low_precision_inputs(dtype):
     expected = _torch_gguf_q5_k_oracle(np.asarray(weight.astype(mx.float32)))
     actual = native.gguf_quantize_weight_mlx(weight, "Q5_K")
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize("name,rows,width", QWEN38_27B_PROJECTIONS)
@@ -1157,7 +1009,6 @@ def test_gguf_q5_k_packing_accepts_transposed_weights():
     expected = _torch_gguf_q5_k_oracle(source.T.copy())
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("qtype", ["Q4_K", "q4_k_s", "q4_k_m"])
 @pytest.mark.parametrize("rows,width", [(9, 256), (13, 512), (129, 1024)])
 def test_gguf_q4_k_packing_matches_torch_oracle(qtype, rows, width):
@@ -1169,7 +1020,6 @@ def test_gguf_q4_k_packing_matches_torch_oracle(qtype, rows, width):
     expected = _torch_gguf_q4_k_oracle(weight)
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 def test_gguf_q4_k_packing_promotes_low_precision_inputs(dtype):
     weight = mx.array(np.random.default_rng(100).standard_normal((4, 512))).astype(
@@ -1178,7 +1028,6 @@ def test_gguf_q4_k_packing_promotes_low_precision_inputs(dtype):
     expected = _torch_gguf_q4_k_oracle(np.asarray(weight.astype(mx.float32)))
     actual = native.gguf_quantize_weight_mlx(weight, "Q4_K")
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize("name,rows,width", QWEN38_27B_PROJECTIONS)
@@ -1298,7 +1147,6 @@ def test_gguf_q4_k_packing_accepts_transposed_weights():
     expected = _torch_gguf_q4_k_oracle(source.T.copy())
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("rows,width", [(13, 64), (13, 256), (257, 512)])
 def test_gguf_q2_0_packing_matches_torch_oracle(rows, width):
     weight = np.random.default_rng(95).standard_normal((rows, width)).astype(np.float32)
@@ -1309,7 +1157,6 @@ def test_gguf_q2_0_packing_matches_torch_oracle(rows, width):
     expected = _torch_gguf_q2_0_oracle(weight)
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 def test_gguf_q2_0_packing_promotes_low_precision_inputs(dtype):
     weight = mx.array(np.random.default_rng(96).standard_normal((8, 128))).astype(
@@ -1318,7 +1165,6 @@ def test_gguf_q2_0_packing_promotes_low_precision_inputs(dtype):
     expected = _torch_gguf_q2_0_oracle(np.asarray(weight.astype(mx.float32)))
     actual = native.gguf_quantize_weight_mlx(weight, "Q2_0")
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize("name,rows,width", QWEN38_27B_PROJECTIONS)
@@ -1403,7 +1249,6 @@ def test_gguf_q2_0_packing_accepts_transposed_weights():
     expected = _torch_gguf_q2_0_oracle(source.T.copy())
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("qtype", ["Q1_0", "Q1_0_g128"])
 @pytest.mark.parametrize("rows,width", [(13, 128), (13, 256), (257, 512)])
 def test_gguf_q1_0_packing_matches_torch_oracle(qtype, rows, width):
@@ -1415,7 +1260,6 @@ def test_gguf_q1_0_packing_matches_torch_oracle(qtype, rows, width):
     expected = _torch_gguf_q1_0_oracle(weight)
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 def test_gguf_q1_0_packing_promotes_low_precision_inputs(dtype):
     weight = mx.array(np.random.default_rng(92).standard_normal((8, 256))).astype(
@@ -1424,7 +1268,6 @@ def test_gguf_q1_0_packing_promotes_low_precision_inputs(dtype):
     expected = _torch_gguf_q1_0_oracle(np.asarray(weight.astype(mx.float32)))
     actual = native.gguf_quantize_weight_mlx(weight, "Q1_0")
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("qtype", ["Q1_0", "Q1_0_g128"])
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
@@ -1531,7 +1374,6 @@ def test_gguf_q1_0_packing_validates_shape():
     with pytest.raises(ValueError, match="float16, bfloat16, or float32"):
         native.gguf_quantize_weight_mlx(mx.zeros((2, 128), dtype=mx.int32), "Q1_0")
 
-
 @pytest.mark.parametrize("rows,width", [(13, 32), (13, 256), (257, 512)])
 def test_gguf_q4_0_packing_matches_torch_oracle(rows, width):
     weight = np.random.default_rng(86).standard_normal((rows, width)).astype(np.float32)
@@ -1546,7 +1388,6 @@ def test_gguf_q4_0_packing_matches_torch_oracle(rows, width):
     expected = _torch_gguf_q4_0_oracle(weight)
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 def test_gguf_q4_0_packing_promotes_low_precision_inputs(dtype):
     weight = mx.array(np.random.default_rng(19).standard_normal((8, 64))).astype(
@@ -1555,7 +1396,6 @@ def test_gguf_q4_0_packing_promotes_low_precision_inputs(dtype):
     expected = _torch_gguf_q4_0_oracle(np.asarray(weight.astype(mx.float32)))
     actual = native.gguf_quantize_weight_mlx(weight, "Q4_0")
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize("name,rows,width", QWEN38_27B_PROJECTIONS)
@@ -1637,7 +1477,6 @@ def test_gguf_q4_0_bytes_are_accepted_by_existing_runtime():
     assert dequantized.shape == weight.shape
     assert np.isfinite(dequantized).all()
 
-
 @pytest.mark.parametrize("rows,width", [(13, 32), (13, 256), (257, 512)])
 def test_gguf_q8_0_packing_matches_torch_oracle(rows, width):
     weight = np.random.default_rng(87).standard_normal((rows, width)).astype(np.float32)
@@ -1649,7 +1488,6 @@ def test_gguf_q8_0_packing_matches_torch_oracle(rows, width):
     expected = _torch_gguf_q8_0_oracle(weight)
     np.testing.assert_array_equal(np.asarray(actual), expected)
 
-
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 def test_gguf_q8_0_packing_promotes_low_precision_inputs(dtype):
     weight = mx.array(np.random.default_rng(20).standard_normal((8, 64))).astype(
@@ -1658,7 +1496,6 @@ def test_gguf_q8_0_packing_promotes_low_precision_inputs(dtype):
     expected = _torch_gguf_q8_0_oracle(np.asarray(weight.astype(mx.float32)))
     actual = native.gguf_quantize_weight_mlx(weight, "Q8_0")
     np.testing.assert_array_equal(np.asarray(actual), expected)
-
 
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize("name,rows,width", QWEN38_27B_PROJECTIONS)
@@ -1723,7 +1560,6 @@ def test_gguf_q8_0_bytes_are_accepted_by_existing_runtime():
     dequantized = _dequantize_gguf_tensor_numpy(packed, "Q8_0")
     assert dequantized.shape == weight.shape
     assert np.isfinite(dequantized).all()
-
 
 @pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16), ids=("fp16", "bf16"))
 @pytest.mark.parametrize("bits,tensor_qtype", GGUF_PROCESSOR_QTYPES)
