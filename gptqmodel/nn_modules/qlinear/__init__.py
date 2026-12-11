@@ -21,6 +21,7 @@ from ...adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
 from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...quantization import FORMAT, METHOD
 from ...quantization.config import GPTQ_EXPORT_FORMATS
+from ...quantization.quantizer import finite_grid_steps
 from ...utils.backend import BACKEND
 from ...utils.backend_config import resolve_backend_config
 from ...utils.checkpoint_state import is_checkpoint_serialization
@@ -3062,12 +3063,8 @@ class PackableQuantLinear(GPTQQuantLinear):
             # A bounded fit can exclude the nominal endpoint while using an
             # interior code right at the FP16 limit. Bound the factor by the
             # largest code whose reconstruction is finite on the supplied grid,
-            # matching the quantizer's code bound. The step-down keeps a
-            # product that rounds just over the limit from being admitted.
-            first_limit = t.floor(65504.0 / scales).clamp_min(0)
-            first_limit = t.where(
-                scales * first_limit > 65504.0, first_limit - 1, first_limit,
-            )
+            # matching the quantizer's code bound.
+            first_limit = finite_grid_steps(scales, t.finfo(t.float16).max)
             factor = t.minimum(factor, first_limit)
         fits_before_rounding = t.isfinite((scales * factor).to(t.float16))
         overflows_after_rounding = ~t.isfinite(stored * factor.to(t.float16))

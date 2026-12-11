@@ -14,9 +14,10 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import FORMAT, QuantizeConfig
-from gptqmodel.quantization.quantizer import FitLimits, Quantizer, _finite_code_bounds
+from gptqmodel.quantization.quantizer import FitLimits, Quantizer, _finite_code_bounds, finite_grid_steps
 
 
 FP16_MAX = float(torch.finfo(torch.float16).max)
@@ -211,6 +212,14 @@ def test_pack_repairs_stored_scale_without_moving_code_thresholds(method):
 
     # 4368 * 15 is the overflow midpoint. 4364 is its FP16 predecessor.
     assert (module.scales == 4364).all()
+    codes = _unpack_int4_codes(module)
+    expected_codes = torch.zeros_like(codes)
+    expected_codes[0, 0::2] = 15
+    expected_codes[1, 0::2] = 1
+    expected_codes[:, 1::2] = 15
+    expected_codes[0, 1::2] = 0
+    expected_codes[1, 1::2] = 14
+    assert torch.equal(codes, expected_codes)
     decoded = module.dequantize_weight(dtype=torch.float32)
     expected = torch.zeros_like(decoded)
     expected[:2] = torch.tensor([[65460.0], [4364.0]], device=decoded.device) * sign.T.to(decoded)
@@ -240,7 +249,12 @@ def test_bounded_endpoint_does_not_lower_scale(method):
     g_idx = torch.zeros(IN_FEATURES, dtype=torch.int32, device=device)
     getattr(module, method)(linear, scale, zero, g_idx)
 
-    torch.testing.assert_close(module.scales, scale.T.to(module.scales), rtol=0, atol=0)
+    assert (module.scales == 4368).all()
+    codes = _unpack_int4_codes(module)
+    expected_codes = torch.zeros_like(codes)
+    expected_codes[0] = 14
+    expected_codes[1] = 7
+    assert torch.equal(codes, expected_codes)
     decoded = module.dequantize_weight(dtype=torch.float32)
     expected = torch.zeros_like(decoded)
     expected[:2] = torch.tensor([[14], [7]], device=decoded.device) * scale.T.half().to(decoded)
@@ -275,3 +289,84 @@ def test_asymmetric_bounded_replay_keeps_interior_code_finite(method):
     expected[:, 1::2].neg_()
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
     assert (module.scales == 9352).all()
+
+
+def _unpack_int4_codes(module: TorchLinear) -> torch.Tensor:
+    """Unpack stored INT4 ``qweight`` words into ``[in_features, out_features]`` codes."""
+    qweight = module.qweight.to(torch.int32)
+    shifts = torch.arange(0, 32, 4, device=qweight.device, dtype=torch.int32)
+    unpacked = (qweight.unsqueeze(1) >> shifts.view(1, 8, 1)) & 0xF
+    return unpacked.reshape(module.in_features, module.out_features)
+
+
+def test_finite_grid_steps_matches_fp16_boundary_and_step_down():
+    scales = torch.tensor([65504.0 / 15.0, 4366.93359375, 9360.0, 100000.0], dtype=torch.float32)
+    steps = finite_grid_steps(scales, FP16_MAX)
+    assert torch.equal(steps, torch.tensor([15.0, 14.0, 6.0, 0.0]))
+    assert (scales * steps <= FP16_MAX).all()
+
+    # Tensor limits and zero limit
+    limits = torch.tensor([FP16_MAX, 0.0, 65504.0, FP16_MAX], dtype=torch.float32)
+    assert torch.equal(finite_grid_steps(scales, limits), torch.tensor([15.0, 0.0, 6.0, 0.0]))
+
+
+@pytest.mark.parametrize("method", ["pack_block", "pack_original", "pack_gpu"])
+def test_sinq_format_skips_gptq_scale_lowering(method):
+    if method == "pack_gpu" and not torch.cuda.is_available():
+        pytest.skip("pack_gpu requires a CUDA or ROCm device")
+    device = "cuda" if method == "pack_gpu" else "cpu"
+    scale = torch.full((OUT_FEATURES, 1), 65504.0 / 15.0, device=device)
+    zero = torch.zeros_like(scale)
+    linear = nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False, device=device, dtype=torch.float16)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[:, 0] = 65504.0
+
+    module = SinqLinear(
+        bits=4,
+        group_size=-1,
+        desc_act=False,
+        sym=False,
+        in_features=IN_FEATURES,
+        out_features=OUT_FEATURES,
+        bias=False,
+        register_buffers=False,
+        format=FORMAT.SINQ,
+        name="layer.sinq_proj",
+    )
+    g_idx = torch.zeros(IN_FEATURES, dtype=torch.int32, device=device)
+    getattr(module, method)(linear, scale, zero, g_idx)
+
+    # FORMAT.SINQ applies secondary column scales before narrowing, so packing
+    # keeps the raw FP16-rounded scale (4368) rather than lowering it to 4364.
+    assert (module.scales == 4368).all()
+
+
+@pytest.mark.parametrize("source_scale", [65504.0 / 15.0, 4366.93359375])
+def test_packers_produce_identical_packed_tensors_across_boundary(source_scale):
+    methods = ["pack_block", "pack_original"]
+    if torch.cuda.is_available():
+        methods.append("pack_gpu")
+
+    scale_cpu = torch.full((OUT_FEATURES, 1), source_scale, dtype=torch.float32)
+    zero_cpu = torch.zeros_like(scale_cpu)
+    zero_cpu[1::2] = 15
+    sign = torch.where(zero_cpu == 0, 1.0, -1.0)
+    weight_cpu = torch.zeros((OUT_FEATURES, IN_FEATURES), dtype=torch.float16)
+    weight_cpu[:, 0] = (sign[:, 0] * min(FP16_MAX, 14 * source_scale)).to(torch.float16)
+    weight_cpu[:, 1] = (sign[:, 0] * 6549.0).to(torch.float16)
+
+    packed = {}
+    for method in methods:
+        device = "cuda" if method == "pack_gpu" else "cpu"
+        mod = _module(4)
+        g_idx = torch.zeros(IN_FEATURES, dtype=torch.int32, device=device)
+        getattr(mod, method)(_linear(weight_cpu.to(device)), scale_cpu.to(device), zero_cpu.to(device), g_idx)
+        packed[method] = (mod.qweight.cpu(), mod.qzeros.cpu(), mod.scales.cpu())
+
+    ref_qw, ref_qz, ref_sc = packed["pack_block"]
+    for method in methods[1:]:
+        qw, qz, sc = packed[method]
+        assert torch.equal(qw, ref_qw)
+        assert torch.equal(qz, ref_qz)
+        assert torch.equal(sc, ref_sc)
