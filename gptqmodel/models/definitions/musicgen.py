@@ -15,9 +15,9 @@ class MusicgenQModel(BaseQModel):
     pre_lm_head_norm_module = "model.decoder.layer_norm"
     block_modules = {
         "self_attn_layer_norm": ("self_attn_layer_norm:!:norm",),
-        "self_attn": ("q:0", "k:0", "v:0", "out_proj:1"),
+        "self_attn": ("q:0", "k:0", "v:0", "out:1"),
         "encoder_attn_layer_norm": ("encoder_attn_layer_norm:!:nosrc",),
-        "encoder_attn": ("q:0", "k:0", "v:0", "out_proj:1"),
+        "encoder_attn": ("q:0", "k:0", "v:0", "out:1"),
         "final_layernorm": ("final_layernorm:!:norm",),
         "fc1": ("fc1",), "fc2": ("fc2",),
     }
