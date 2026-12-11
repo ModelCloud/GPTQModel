@@ -41,12 +41,13 @@ def eora_process_input(
 
     batch = inp.shape[0]
     token_count = inp.shape[0] * inp.shape[1]
-    adds = torch.matmul(inp.transpose(1, 2), inp)
-    adds_sum = torch.sum(adds, dim=0).detach()
+    # Flatten batch and sequence before the GEMM. Reducing the per-element
+    # [B, H, H] stack would materialize B hidden x hidden temporaries; one
+    # flattened GEMM produces only the H x H covariance.
+    flat = inp.reshape(-1, inp.shape[-1])
+    contribution = torch.matmul(flat.transpose(0, 1), flat).detach().to(dtype=torch.float32)
 
-    contribution = adds_sum.to(dtype=torch.float32)
-
-    del inp, adds, adds_sum
+    del inp, flat
 
     return batch, contribution, token_count
 
