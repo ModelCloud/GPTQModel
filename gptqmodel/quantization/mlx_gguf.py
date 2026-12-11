@@ -7,6 +7,16 @@
 from functools import lru_cache
 
 
+# Concrete GGUF tensor layouts with a Metal encoder. Dispatch must consult this
+# table before selecting the MLX fast path; formats without an encoder (for
+# example Q5_0, Q8_1 and Q8_K) keep using the CPU/Torch packer.
+MLX_GGUF_QTYPES = frozenset({
+    "Q1_0", "Q1_0_G128", "Q2_0", "Q4_0", "Q4_K", "Q4_K_S", "Q4_K_M",
+    "Q5_K", "Q5_K_S", "Q5_K_M", "Q6_K", "TQ1_0", "TQ2_0",
+    "MXFP4", "NVFP4", "Q8_0",
+})
+
+
 _FP16_SCALE_HEADER = """
     constant float fp16_min_subnormal = 0x1p-24f;
 
@@ -1075,11 +1085,7 @@ def gguf_quantize_weight_mlx(weight, qtype: str):
     import mlx.core as mx
 
     normalized = qtype.upper()
-    if normalized not in (
-        "Q1_0", "Q1_0_G128", "Q2_0", "Q4_0", "Q4_K", "Q4_K_S", "Q4_K_M",
-        "Q5_K", "Q5_K_S", "Q5_K_M", "Q6_K", "TQ1_0", "TQ2_0",
-        "MXFP4", "NVFP4", "Q8_0",
-    ):
+    if normalized not in MLX_GGUF_QTYPES:
         raise ValueError(
             "MLX GGUF packing supports Q1_0, Q1_0_g128, Q2_0, Q4_0, "
             "Q4_K, Q5_K, Q6_K, TQ1_0, TQ2_0, MXFP4, NVFP4, and Q8_0"

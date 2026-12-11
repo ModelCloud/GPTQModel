@@ -30,6 +30,7 @@ from ...quantization.config import (
     _normalize_quant_bits,
 )
 from ...quantization.fallback_smooth import smooth_block
+from ...quantization.mlx_gguf import MLX_GGUF_QTYPES
 from ...utils.backend import BACKEND
 from ...utils.cpu_features import cpu_bf16x3_matmul
 from ...utils.host import to_cpu
@@ -2094,7 +2095,11 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
                 weight = torch.nn.functional.pad(weight, (0, self.padded_in_features - weight.shape[1]))
 
         weight = weight.contiguous()
-        if _mlx_quantization_available() and weight.numel() >= _MLX_GGUF_MIN_ELEMENTS:
+        if (
+            _mlx_quantization_available()
+            and self.gguf_tensor_qtype in MLX_GGUF_QTYPES
+            and weight.numel() >= _MLX_GGUF_MIN_ELEMENTS
+        ):
             packed = _gguf_quantize_weight_mlx_to_torch(weight, self.gguf_tensor_qtype)
             _check_packed_fp16_fields(packed, self.gguf_tensor_qtype)
             return packed
