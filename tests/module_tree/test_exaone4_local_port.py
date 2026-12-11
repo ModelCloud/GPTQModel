@@ -22,7 +22,12 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.model import get_layers_with_prefixes
-from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.checkpoint_keys import (
+    canonicalize_checkpoint_leaf,
+    canonicalize_container_key,
+    canonicalize_moe_router,
+)
 from tests.test_exaone4_local_port import tiny_model
 
 
@@ -30,6 +35,14 @@ LINEARS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
            "mlp.gate", "mlp.up", "mlp.down"}
 NORMS = {"self_attn.q_norm", "self_attn.k_norm", "post_attention_layernorm", "post_feedforward_layernorm"}
 CHECKPOINTS = json.loads((Path(__file__).resolve().parents[1] / "fixtures/ports/exaone4/checkpoint_contract.json").read_text())["models"]
+
+
+def _canonicalize_live_key(key, live):
+    """Canonicalize a released key, renaming the attention container only where live owns it."""
+    key = canonicalize_container_key(key, exists=live)
+    key = canonicalize_attention_key(key)
+    key = canonicalize_moe_router(key)
+    return canonicalize_checkpoint_leaf(key)
 
 
 @pytest.mark.parametrize(
@@ -72,7 +85,11 @@ def test_exact_native_state_dict_plan_ownership_and_roles(model_type, device, kv
     observed_keys = {pcre.sub(r"(?<=\.)\d+(?=\.)", "#", key) for key in model.state_dict()}
     checkpoint = CHECKPOINTS["exaone4_5" if model_type == "exaone4_5" else "exaone4"]
     checkpoint_keys = {
-        canonicalize_checkpoint_key(key) for key in checkpoint["normalized_weight_keys"]
+        _canonicalize_live_key(
+            key,
+            lambda candidate: pcre.sub(r"(?<=\.)\d+(?=\.)", "#", candidate) in observed_keys,
+        )
+        for key in checkpoint["normalized_weight_keys"]
     }
     omitted = checkpoint_keys - observed_keys
     if model_type == "exaone4_5":
