@@ -137,13 +137,13 @@ def test_definition_declares_the_text_config_expert_count():
     assert definition.get_num_experts(config) == config.text_config.moe_num_experts
     assert (
         definition.get_num_experts_for_module(
-            config, "mlp.text_moe.experts.{expert_index}.gate_proj"
+            config, "mlp.text_moe.experts.{expert_index}.gate"
         )
         == config.text_config.moe_num_experts
     )
     assert (
         definition.get_num_experts_for_module(
-            config, "mlp.vision_moe.experts.{expert_index}.down_proj"
+            config, "mlp.vision_moe.experts.{expert_index}.down"
         )
         == config.text_config.moe_num_experts
     )
@@ -160,7 +160,7 @@ def test_defuser_layout_splits_the_fused_checkpoint_experts(ernie_case):
         container = getattr(experts, "num_experts", None)
         assert container in (None, num_experts)
         for index in range(num_experts):
-            for projection in ("gate_proj", "up_proj", "down_proj"):
+            for projection in ("gate", "up", "down"):
                 module = sparse.get_submodule(
                     f"mlp.{family}.experts.{index}.{projection}"
                 )
@@ -170,9 +170,9 @@ def test_defuser_layout_splits_the_fused_checkpoint_experts(ernie_case):
 
         # Routers and their score-correction statistics are checkpoint-owned
         # but never quantized.
-        assert sparse.get_submodule(f"mlp.{family}.gate") is not None
+        assert sparse.get_submodule(f"mlp.{family}.router") is not None
         assert (
-            sparse.get_submodule(f"mlp.{family}.gate.moe_statics")
+            sparse.get_submodule(f"mlp.{family}.router.moe_statics")
             is not None
         )
 
@@ -193,7 +193,7 @@ def test_layer_modules_expand_every_expert(ernie_case):
             if f".{family}.experts." in spec
         }
         assert len(concrete) == 3 * num_experts, family
-        for projection in ("gate_proj", "up_proj", "down_proj"):
+        for projection in ("gate", "up", "down"):
             for index in range(num_experts):
                 assert f"mlp.{family}.experts.{index}.{projection}" in concrete
 
@@ -240,8 +240,8 @@ def test_every_checkpoint_weight_owner_is_declared_with_the_right_tag(ernie_case
 def test_routers_and_score_correction_bias_are_not_quantized(ernie_case):
     plan = ernie_case.plan
     for family in ("text_moe", "vision_moe"):
-        gate = plan.find(f"mlp.{family}.gate")
-        statics = plan.find(f"mlp.{family}.gate.moe_statics")
+        gate = plan.find(f"mlp.{family}.router")
+        statics = plan.find(f"mlp.{family}.router.moe_statics")
         assert gate is not None and not gate.quantize
         assert statics is not None and not statics.quantize
         for flag in ("!",):
@@ -249,9 +249,9 @@ def test_routers_and_score_correction_bias_are_not_quantized(ernie_case):
 
     for index in range(ernie_case.config.text_config.moe_num_experts):
         for family in ("text_moe", "vision_moe"):
-            assert plan.find(f"mlp.{family}.experts.{index}.gate_proj").quantize
-            assert plan.find(f"mlp.{family}.experts.{index}.up_proj").quantize
-            assert plan.find(f"mlp.{family}.experts.{index}.down_proj").quantize
+            assert plan.find(f"mlp.{family}.experts.{index}.gate").quantize
+            assert plan.find(f"mlp.{family}.experts.{index}.up").quantize
+            assert plan.find(f"mlp.{family}.experts.{index}.down").quantize
 
 
 def test_module_plan_exposes_both_expert_containers(ernie_case):
@@ -264,22 +264,22 @@ def test_module_plan_exposes_both_expert_containers(ernie_case):
     assert set(plan.shared_expert_containers()) == {"mlp.shared_experts"}
 
     for family in ("text_moe", "vision_moe"):
-        assert plan.is_expert(f"mlp.{family}.experts.3.gate_proj")
-        assert plan.expert_root(f"mlp.{family}.experts.3.gate_proj") == (
+        assert plan.is_expert(f"mlp.{family}.experts.3.gate")
+        assert plan.expert_root(f"mlp.{family}.experts.3.gate") == (
             f"mlp.{family}.experts.3"
         )
         assert plan.same_moe_family(
-            f"mlp.{family}.experts.3.gate_proj",
-            f"mlp.{family}.experts.3.down_proj",
+            f"mlp.{family}.experts.3.gate",
+            f"mlp.{family}.experts.3.down",
         )
         assert not plan.same_moe_family(
-            f"mlp.{family}.experts.3.gate_proj",
-            f"mlp.{family}.experts.4.down_proj",
+            f"mlp.{family}.experts.3.gate",
+            f"mlp.{family}.experts.4.down",
         )
         # Families are distinct: a text expert must not look like a vision one.
         assert not plan.same_moe_family(
-            f"mlp.{family}.experts.3.gate_proj",
-            "mlp.shared_experts.gate_proj",
+            f"mlp.{family}.experts.3.gate",
+            "mlp.shared_experts.gate",
         )
 
 
@@ -431,7 +431,7 @@ def test_quantized_model_covers_both_expert_families(tmp_path):
     modules = dict(module.model.named_modules())
     for family in ("text_moe", "vision_moe"):
         for index in range(num_experts):
-            for projection in ("gate_proj", "up_proj", "down_proj"):
+            for projection in ("gate", "up", "down"):
                 name = (
                     f"model.language_model.layers.1.mlp.{family}"
                     f".experts.{index}.{projection}"

@@ -14,6 +14,48 @@ from gptqmodel.models.definitions.llava_onevision1_5 import LlavaOnevision15QMod
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.granite_docling import GraniteDoclingConfig
 from gptqmodel.models.ports.llava_onevision1_5 import LlavaOnevision15Config
+from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+
+def _released_key(name, granite):
+    """Map a canonical runtime tensor name to the released checkpoint spelling."""
+
+    if granite:
+        if name.startswith("model.vision_model.encoder.layers."):
+            return (
+                name.replace(".input_layernorm.", ".layer_norm1.")
+                .replace(".post_attention_layernorm.", ".layer_norm2.")
+                .replace(".self_attn.out.", ".self_attn.out_proj.")
+                .replace(".self_attn.q.", ".self_attn.q_proj.")
+                .replace(".self_attn.k.", ".self_attn.k_proj.")
+                .replace(".self_attn.v.", ".self_attn.v_proj.")
+            )
+        if name.startswith("model.vision_model.post_attention_layernorm."):
+            return name.replace(
+                "model.vision_model.post_attention_layernorm.",
+                "model.vision_model.post_layernorm.",
+            )
+        return default_checkpoint_leaf(default_checkpoint_attention_key(name)).replace(
+            "token_embedding", "embed_tokens"
+        )
+
+    name = (
+        name.removeprefix("model.")
+        if name.startswith("model.visual.")
+        else name.replace("model.language_model.", "model.")
+    )
+    name = name.replace("visual.cls_embeddings.", "visual.").replace("merger.norm.", "merger.ln_q.")
+    name = name.replace("merger.linear_fc1.", "merger.mlp.0.").replace("merger.linear_fc2.", "merger.mlp.2.")
+    if name.startswith("visual.blocks."):
+        return (
+            name.replace(".input_layernorm.", ".norm1.")
+            .replace(".post_attention_layernorm.", ".norm2.")
+            .replace(".attn.out.", ".attn.proj.")
+        )
+    return default_checkpoint_leaf(default_checkpoint_attention_key(name)).replace(
+        "token_embedding", "embed_tokens"
+    )
 
 
 # See each port's NOTICE for immutable checkpoint revisions. Granite publishes
@@ -64,15 +106,7 @@ def test_released_tensor_inventory_and_decoder_plan(variant, digest):
         if variant == "granite-500m" and key == "lm_head.weight":
             assert model.lm_head.weight is model.get_input_embeddings().weight
             continue
-        if not granite:
-            key = (
-                key.removeprefix("model.")
-                if key.startswith("model.visual.")
-                else key.replace("model.language_model.", "model.")
-            )
-            key = key.replace("visual.cls_embeddings.", "visual.").replace("merger.norm.", "merger.ln_q.")
-            key = key.replace("merger.linear_fc1.", "merger.mlp.0.").replace("merger.linear_fc2.", "merger.mlp.2.")
-        weights[key] = list(value.shape)
+        weights[_released_key(key, granite)] = list(value.shape)
     assert hashlib.sha256(json.dumps(sorted(weights.items())).encode()).hexdigest() == digest
     if granite:
         assert "mtp" in owner.out_of_model_tensors["prefixes"]

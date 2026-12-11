@@ -14,11 +14,31 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.base import rotation_supported
 from gptqmodel.models.definitions.decilm import DeciLMQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key, default_checkpoint_leaf
 from tests.test_decilm_local_port import config_kwargs, reference_forward, tiny
 
 
 QC = SimpleNamespace(dynamic=None)
 CONTRACT_PATH = Path(__file__).parents[1] / "fixtures/ports/decilm/checkpoint_contracts.json"
+
+
+def _released_key(name):
+    """Map a canonical DeciLM runtime key to its released checkpoint spelling."""
+
+    return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+
+
+def _reference_forward(model, ids):
+    """Run the shared released-key oracle against canonical runtime weights."""
+
+    released = {_released_key(name): value for name, value in model.state_dict().items()}
+    original = model.state_dict
+    model.state_dict = lambda *args, **kwargs: released
+    try:
+        return reference_forward(model, ids)
+    finally:
+        del model.state_dict
 
 
 def assert_weight_ownership(model):
@@ -38,12 +58,12 @@ def assert_weight_ownership(model):
                 assert spec.quantize and owner in declared
             else:
                 assert not spec.quantize and ("!" in spec.flags or "?" in spec.flags)
-    for path in ("self_attn.q_proj", "mlp.up_proj"):
+    for path in ("self_attn.q", "mlp.up"):
         assert plan.find(path + ".undeclared") is None
         assert plan.find("prefix_" + path) is None
-    for path, role in [("self_attn.q_proj", "q"), ("self_attn.k_proj", "k"), ("self_attn.v_proj", "v"),
-                       ("self_attn.o_proj", "o"), ("mlp.gate_proj", "gate"), ("mlp.up_proj", "up"),
-                       ("mlp.down_proj", "down")]:
+    for path, role in [("self_attn.q", "q"), ("self_attn.k", "k"), ("self_attn.v", "v"),
+                       ("self_attn.out", "o"), ("mlp.gate", "gate"), ("mlp.up", "up"),
+                       ("mlp.down", "down")]:
         assert plan.roles(path) == (role,)
     assert wrapper.pre_lm_head_norm_module == "model.norm"
     assert not DeciLMQModel.shared_input_verified(model.config)
@@ -70,7 +90,7 @@ def test_all_nas_subblock_layouts_are_checkpoint_owned(attention, ffn):
     with torch.inference_mode():
         ids = torch.tensor([[1, 3, 7]])
         actual = model(ids).logits
-        torch.testing.assert_close(actual, reference_forward(model, ids), rtol=2e-5, atol=1e-6)
+        torch.testing.assert_close(actual, _reference_forward(model, ids), rtol=2e-5, atol=1e-6)
         # Even entirely pruned blocks must retain generation progress.
         continuation = model(ids[:, 2:], past_key_values=model(ids[:, :2]).past_key_values).logits
         torch.testing.assert_close(continuation, actual[:, 2:], rtol=1e-5, atol=1e-6)
@@ -95,9 +115,10 @@ def test_pinned_real_checkpoint_manifest_matches_exact_meta_key_set(alias):
         assert config.num_key_value_heads is None and config.intermediate_size is None
     with torch.device("meta"):
         model = DeciLMQModel.loader.from_config(config)
-    keys = sorted(model.state_dict())
-    assert len(keys) == contract["key_count"]
-    assert hashlib.sha256("\n".join(keys).encode()).hexdigest() == contract["sorted_keys_sha256"]
+    released = sorted(_released_key(name) for name in model.state_dict())
+    assert len(released) == contract["key_count"]
+    assert hashlib.sha256("\n".join(released).encode()).hexdigest() == contract["sorted_keys_sha256"]
+    assert {canonicalize_checkpoint_key(name) for name in released} == set(model.state_dict())
     assert_weight_ownership(model)
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.llama import decoder_class
@@ -113,11 +134,11 @@ def test_registry_proposal_contains_linear_variants_and_norm_exclusions():
     """Pin the exact parent-owned JSON entry while this unit avoids shared files."""
     expected = [
         ["input_layernorm:!"],
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.linear_attn"],
-        ["self_attn.o_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.linear_attn"],
+        ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.gate_proj", "mlp.up_proj", "mlp.linear_mlp"],
-        ["mlp.down_proj"],
+        ["mlp.gate", "mlp.up", "mlp.linear_mlp"],
+        ["mlp.down"],
     ]
     assert DeciLMQModel.extract_layers_node() == ["model.layers"]
     assert DeciLMQModel.build_layer_modules(DeciLMQModel.module_tree, include_capture_only=True) == expected
@@ -152,7 +173,7 @@ def test_awq_folds_are_neutral_across_every_nas_layout(alias):
     def forward():
         return model(input_ids=ids).logits
 
-    qkv = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
+    qkv = ["self_attn.q", "self_attn.k", "self_attn.v"]
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(DeciLMQModel, model, layer, forward) if any(
             name in {"self_attn", "mlp"} for name, _child in layer.named_children()
@@ -160,15 +181,15 @@ def test_awq_folds_are_neutral_across_every_nas_layout(alias):
         groups = {source: targets for source, targets, _consumers in checked}
         attn, mlp = getattr(layer, "self_attn", None), getattr(layer, "mlp", None)
         expected = {}
-        if hasattr(attn, "q_proj"):
+        if hasattr(attn, "q"):
             expected["input_layernorm"] = qkv
-            if attn.v_proj.out_features == attn.o_proj.in_features:
-                expected["self_attn.v_proj"] = ["self_attn.o_proj"]
+            if attn.v.out_features == attn.out.in_features:
+                expected["self_attn.v"] = ["self_attn.out"]
         elif attn is not None:
             expected["input_layernorm"] = ["self_attn.linear_attn"]
-        if hasattr(mlp, "up_proj"):
-            expected["post_attention_layernorm"] = ["mlp.gate_proj", "mlp.up_proj"]
-            expected["mlp.up_proj"] = ["mlp.down_proj"]
+        if hasattr(mlp, "up"):
+            expected["post_attention_layernorm"] = ["mlp.gate", "mlp.up"]
+            expected["mlp.up"] = ["mlp.down"]
         elif mlp is not None:
             expected["post_attention_layernorm"] = ["mlp.linear_mlp"]
         # `o_proj` never joins the input-norm group, even though the absent

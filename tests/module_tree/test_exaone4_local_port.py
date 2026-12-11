@@ -22,11 +22,12 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.model import get_layers_with_prefixes
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 from tests.test_exaone4_local_port import tiny_model
 
 
-LINEARS = {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-           "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+LINEARS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+           "mlp.gate", "mlp.up", "mlp.down"}
 NORMS = {"self_attn.q_norm", "self_attn.k_norm", "post_attention_layernorm", "post_feedforward_layernorm"}
 CHECKPOINTS = json.loads((Path(__file__).resolve().parents[1] / "fixtures/ports/exaone4/checkpoint_contract.json").read_text())["models"]
 
@@ -56,11 +57,11 @@ def test_exact_native_state_dict_plan_ownership_and_roles(model_type, device, kv
                 assert "!" in spec.flags
             assert plan.find(owner + ".undeclared") is None
             assert plan.find("other." + owner) is None
-        for role in ("q", "k", "v", "o"):
-            assert plan.role_paths_in_parent("self_attn", role) == (f"self_attn.{role}_proj",)
+        for role, leaf in (("q", "q"), ("k", "k"), ("v", "v"), ("o", "out")):
+            assert plan.role_paths_in_parent("self_attn", role) == (f"self_attn.{leaf}",)
     # Every language weight, including the head and embedding, has the native checkpoint name.
     language_keys = {f"{prefix}.layers.{index}.{owner}.weight" for index in range(2) for owner in LINEARS | NORMS}
-    language_keys |= {f"{prefix}.embed_tokens.weight", f"{prefix}.norm.weight", "lm_head.weight"}
+    language_keys |= {f"{prefix}.token_embedding.weight", f"{prefix}.norm.weight", "lm_head.weight"}
     if model_type == "exaone4_5":
         assert {key for key in model.state_dict() if not key.startswith("model.visual.")} == language_keys
         assert all(not key.startswith("model.visual") for key in names)
@@ -70,7 +71,9 @@ def test_exact_native_state_dict_plan_ownership_and_roles(model_type, device, kv
     # This oracle was reduced from the published checkpoint header, not from the model or tree.
     observed_keys = {re.sub(r"(?<=\.)\d+(?=\.)", "#", key) for key in model.state_dict()}
     checkpoint = CHECKPOINTS["exaone4_5" if model_type == "exaone4_5" else "exaone4"]
-    checkpoint_keys = set(checkpoint["normalized_weight_keys"])
+    checkpoint_keys = {
+        canonicalize_checkpoint_key(key) for key in checkpoint["normalized_weight_keys"]
+    }
     omitted = checkpoint_keys - observed_keys
     if model_type == "exaone4_5":
         assert omitted and all(key.startswith("mtp.") for key in omitted)
@@ -101,10 +104,10 @@ def test_awq_folds_only_into_linear_producers_and_preserve_layer_output(model_ty
     for layer in language.layers:
         checked = assert_awq_folds_neutral(definition, model, layer, forward)
         pairs = {(source, tuple(targets)) for source, targets, _ in checked}
-        assert ("mlp.up_proj", ("mlp.down_proj",)) in pairs
+        assert ("mlp.up", ("mlp.down",)) in pairs
         if model_type == "exaone4" and kv_heads == 4:
-            assert ("self_attn.v_proj", ("self_attn.o_proj",)) in pairs
-        assert {source for source, _ in pairs} <= {"self_attn.v_proj", "mlp.up_proj"}
+            assert ("self_attn.v", ("self_attn.out",)) in pairs
+        assert {source for source, _ in pairs} <= {"self_attn.v", "mlp.up"}
 
 
 @pytest.mark.parametrize("model_type,fallback", [("exaone4", None), ("exaone4_5", {})])
@@ -133,7 +136,7 @@ def test_awq_scales_and_quantizes_every_native_linear_without_norm_folds(tmp_pat
     monkeypatch.setattr(processor, "_layer_input_features", lambda state: features)
     nodes = wrapper.awq_get_modules_for_scaling(layer, features, {})
     sources = {next(name for name, module in layer.named_modules() if module is node["prev_op"]) for node in nodes}
-    assert "mlp.up_proj" in sources
+    assert "mlp.up" in sources
     assert not sources & NORMS
     before = {name: tensor.clone() for name, tensor in layer.state_dict().items()}
     processor._quantize_layer(0, state)

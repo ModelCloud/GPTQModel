@@ -36,12 +36,12 @@ def test_real_weight_ownership_and_plan_tags(alias, layout, bias):
                 for path in block}
     resolved = set()
     for kind, layer in zip(layout, model.model.language_model.layers):
-        expected = {f"self_attn.{name}_proj" for name in ("q", "k", "v", "o")}
+        expected = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"}
         if kind == "dense":
-            expected |= {f"mlp.{name}_proj" for name in ("gate", "up", "down")}
+            expected |= {"mlp.gate", "mlp.up", "mlp.down"}
         else:
-            expected |= {f"mlp.shared_experts.{name}_proj" for name in ("gate", "up", "down")}
-            expected |= {f"mlp.{family}.experts.{index}.{name}_proj" for family in ("text_moe", "vision_moe")
+            expected |= {f"mlp.shared_experts.{name}" for name in ("gate", "up", "down")}
+            expected |= {f"mlp.{family}.experts.{index}.{name}" for family in ("text_moe", "vision_moe")
                          for index in range(config.text_config.moe_num_experts) for name in ("gate", "up", "down")}
         actual = set()
         for key in layer.state_dict():
@@ -59,16 +59,16 @@ def test_real_weight_ownership_and_plan_tags(alias, layout, bias):
         for name in expected:
             assert plan.find(name + ".undeclared") is None
     assert resolved <= declared
-    assert plan.find("mlp.text_moe.gate").quantize is False
-    assert plan.find("mlp.vision_moe.gate.moe_statics").quantize is False
-    assert plan.find("mlp.text_moe.experts_similar.0.gate_proj") is None
+    assert plan.find("mlp.text_moe.router").quantize is False
+    assert plan.find("mlp.vision_moe.router.moe_statics").quantize is False
+    assert plan.find("mlp.text_moe.experts_similar.0.gate") is None
 
 
 EXPERT_GATE_UP = [f"mlp.{branch}.{projection}"
                   for branch in ("shared_experts", "text_moe.experts.0", "text_moe.experts.1",
                                  "vision_moe.experts.0", "vision_moe.experts.1")
-                  for projection in ("gate_proj", "up_proj")]
-ROUTERS = ["mlp.text_moe.gate", "mlp.vision_moe.gate"]
+                  for projection in ("gate", "up")]
+ROUTERS = ["mlp.text_moe.router", "mlp.vision_moe.router"]
 
 
 def _mixed_modality_model(definition, *, kv_heads=1, seed=37):
@@ -112,17 +112,17 @@ def test_awq_folds_preserve_dense_and_modality_moe_layer_output(alias, kv_heads,
         checked = assert_awq_folds_neutral(definition, model, layer, forward,
                                            tree=definition.module_tree, scaling_provider=provider)
         groups = {source: (targets, consumers) for source, targets, consumers in checked}
-        assert groups["input_layernorm"] == (["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"], [])
+        assert groups["input_layernorm"] == (["self_attn.q", "self_attn.k", "self_attn.v"], [])
         # v_proj -> o_proj only folds when the widths match (MHA, not GQA).
-        assert ("self_attn.v_proj" in groups) == (kv_heads == 2)
+        assert ("self_attn.v" in groups) == (kv_heads == 2)
         if kind == "dense":
-            assert groups["post_attention_layernorm"] == (["mlp.gate_proj", "mlp.up_proj"], [])
-            assert groups["mlp.up_proj"] == (["mlp.down_proj"], [])
+            assert groups["post_attention_layernorm"] == (["mlp.gate", "mlp.up"], [])
+            assert groups["mlp.up"] == (["mlp.down"], [])
         else:
             assert groups["post_attention_layernorm"] == (EXPERT_GATE_UP, ROUTERS)
-            assert groups["mlp.shared_experts.up_proj"] == (["mlp.shared_experts.down_proj"], [])
+            assert groups["mlp.shared_experts.up"] == (["mlp.shared_experts.down"], [])
             experts = [source for source in groups if source.startswith(("mlp.text_moe.", "mlp.vision_moe."))]
-            assert experts and all(groups[source] == ([source.replace("up_proj", "down_proj")], [])
+            assert experts and all(groups[source] == ([source.replace(".up", ".down")], [])
                                    for source in experts)
 
 
@@ -196,7 +196,7 @@ def test_awq_scale_search_quantizes_all_real_dense_and_modality_expert_linears(a
         counts.append(len(modules))
     assert counts == [7, 19]
     dense, sparse = applied
-    assert dense["post_attention_layernorm"] == (["mlp.gate_proj", "mlp.up_proj"], [])
-    assert sparse["input_layernorm"][0] == ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
+    assert dense["post_attention_layernorm"] == (["mlp.gate", "mlp.up"], [])
+    assert sparse["input_layernorm"][0] == ["self_attn.q", "self_attn.k", "self_attn.v"]
     assert sparse["post_attention_layernorm"] == (EXPERT_GATE_UP, ROUTERS)
-    assert sparse["mlp.shared_experts.up_proj"] == (["mlp.shared_experts.down_proj"], [])
+    assert sparse["mlp.shared_experts.up"] == (["mlp.shared_experts.down"], [])
