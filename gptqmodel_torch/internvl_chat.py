@@ -7,6 +7,7 @@ import math
 import torch
 from torch import nn
 
+from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
 from .internvl import (
     _internvl_merge_size,
     _internvl_vision_config,
@@ -20,6 +21,26 @@ from .llama import decoder_class
 from .llava import _ImageTokenDecoder, _VisionMLP
 from .phi3 import _Phi3Backbone, fused_gate_up_layers
 from .vision_patches import merge_square_patches
+
+
+def _normalize_chat_checkpoint_index(index):
+    # The legacy chat runtime nests the text decoder under ``language_model``
+    # while current releases publish it under ``model.language_model``.
+    aliases = (
+        ("language_model.", "language_model."),
+        ("lm_head.", "language_model.lm_head."),
+        ("model.language_model.", "language_model.model."),
+    )
+    index = rename_checkpoint_prefixes(index, aliases, "internvl_chat")
+
+    def vision_mlp(name):
+        # Canonical vision towers spell the patch-merger MLP ``up``/``down``;
+        # this runtime keeps the released ``fc1``/``fc2`` names.
+        if ".vision_tower." in name or "vision_model." in name:
+            return name.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+        return name
+
+    return rename_checkpoint_keys(index, vision_mlp, "internvl_chat")
 
 
 class _ChatPatchEmbeddings(nn.Module):
@@ -80,6 +101,7 @@ class StandaloneInternVLChat(_ImageTokenDecoder):
     """InternVL with fused vision projections and its original language-model hierarchy."""
 
     vision_options = frozenset({"image_flags", "img_context_token_id", "visual_features"})
+    normalize_checkpoint_index = staticmethod(_normalize_chat_checkpoint_index)
 
     def __init__(self, config, *, phi3_fused_layers=None):
         super().__init__()

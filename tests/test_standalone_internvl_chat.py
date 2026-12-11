@@ -21,35 +21,23 @@ def _released_experts(state):
                 gate, up = pair.chunk(2, dim=0)
                 yield f"{owner}.{index}.gate_proj.weight", gate.contiguous()
                 yield f"{owner}.{index}.up_proj.weight", up.contiguous()
-        elif owner.endswith(".mlp.experts") and leaf == "down_proj":
+        elif owner.endswith(".mlp.experts") and leaf in ("down", "down_proj"):
             for index, weight in enumerate(value):
                 yield f"{owner}.{index}.down_proj.weight", weight.contiguous()
         else:
             yield name, value
 
 
-# Canonical standalone attention slots map onto the reference family's spelling.
-_REFERENCE_ATTENTION_SLOTS = {"q": "q_proj", "k": "k_proj", "v": "v_proj", "qkv": "qkv_proj"}
-
-
-def _reference_module_name(name):
-    parent, separator, tail = name.rpartition("self_attn.")
-    if not separator:
-        return name
-    slot, dot, rest = tail.partition(".")
-    mapped = _REFERENCE_ATTENTION_SLOTS.get(slot)
-    return f"{parent}self_attn.{mapped}{dot}{rest}" if mapped else name
-
-
 def _packed_oracle_weight(oracle, name):
     if ".mlp.experts." not in name:
-        return oracle.get_submodule(_reference_module_name(name)).weight
+        return oracle.get_submodule(name).weight
     owner, _, selector = name.partition(".mlp.experts.")
     index, projection = selector.split(".")
     experts = oracle.get_submodule(owner + ".mlp.experts")
-    if projection == "down_proj":
-        return experts.down_proj[int(index)]
-    return experts.gate_up_proj[int(index)].chunk(2, dim=0)[int(projection == "up_proj")]
+    if projection in ("down", "down_proj"):
+        fused = getattr(experts, "down", None)
+        return fused[int(index)] if fused is not None else experts.down_proj[int(index)]
+    return experts.gate_up_proj[int(index)].chunk(2, dim=0)[int(projection in ("up", "up_proj"))]
 
 
 @pytest.fixture(scope="module", params=[
@@ -184,24 +172,24 @@ _RELEASED_TEXT = {
     "qwen2": ({
         "hidden_size": 896, "intermediate_size": 4864, "num_hidden_layers": 24,
         "num_attention_heads": 14, "num_key_value_heads": 2, "vocab_size": 151655,
-    }, 637, "02c219fee338a9f4e091f755c744718ca17d20c14584839c5b56bda9c76ad777"),
+    }, 637, "bb88ef9f4c1af6cbb6e14071023d8842c4d6b6b8ec39da90ae737de7cea9299b"),
     "qwen3": ({
         "hidden_size": 1024, "intermediate_size": 3072, "num_hidden_layers": 28,
         "num_attention_heads": 16, "num_key_value_heads": 8, "head_dim": 128, "vocab_size": 151936,
-    }, 657, "5744d4f655ec2c7aaa04a867532de870de8d2351db4f76b3673e73572376c835"),
+    }, 657, "710d8a1a2a430d00c6537c02fc734acc02edcfacedb63bc965b49ff676c1ecc0"),
     "internlm2": ({
         "hidden_size": 4096, "intermediate_size": 14336, "num_hidden_layers": 32, "bias": False,
         "num_attention_heads": 32, "num_key_value_heads": 8, "vocab_size": 92553,
-    }, 573, "e063ecaa7a6ae9444bf49a0c1c286c46476f932570ef0f1466373fe176d9f365"),
+    }, 573, "02ad3b3d482ff5c37473120869584b4610757150b0ce1414b8294200fb21354c"),
     "phi3": ({
         "hidden_size": 3072, "intermediate_size": 8192, "num_hidden_layers": 32,
         "num_attention_heads": 32, "num_key_value_heads": 32, "vocab_size": 32020,
-    }, 541, "9356ca9619f3cd77b6e2c25a02f1deec2e4b07e143d445596489f70252330a7f"),
+    }, 541, "05cd8f71dac50dfcc1724606db155edd3ee00552d2538103844b3562d2f51030"),
     "qwen3_moe": ({
         "hidden_size": 2048, "intermediate_size": 6144, "num_hidden_layers": 48,
         "num_attention_heads": 32, "num_key_value_heads": 4, "head_dim": 128, "vocab_size": 151936,
         "num_experts": 128, "num_experts_per_tok": 8, "moe_intermediate_size": 768,
-    }, 19213, "a2000a25d21df44018866d1c7724c24cecb804ed5439a68711b01483aedc37df"),
+    }, 19213, "14fd9ee4425ed64c6a3def1e5452fe589b9758cadf779f95839d6010a156993c"),
 }
 
 
@@ -245,7 +233,7 @@ def test_early_internvl_chat_released_header():
     shapes, _ = _source_shapes(model)
     assert len(shapes) == 1138
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "7e7bb2b59d5d93dcf6a00a37ee1c7b16f193ab0d311436e4b2af0128a9880d73"
+    assert digest == "5c6cc091981c9fe7ac50cfd5c6a9f3e9becd0232d488a6e2718d45d6f0e372fa"
 
 
 class _BatchChatTokenizer:

@@ -56,6 +56,18 @@ class _ExpandedPrefill(_ExpandedPromptPrefill):
 class StandaloneLlavaQwen2(LlavaMultimodalMixin, StandaloneQwen2):
     processor_options = frozenset({"images", "image_sizes"})
 
+    def normalize_checkpoint_index(self, index):
+        # Canonical vision towers spell the patch-merger MLP ``up``/``down``;
+        # the CLIP runtime keeps the released ``fc1``/``fc2`` names.
+        from ..checkpoint import rename_checkpoint_keys
+
+        def rename(name):
+            if ".vision_tower." in name:
+                return name.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+            return name
+
+        return rename_checkpoint_keys(index, rename, "llava_qwen2")
+
     def __init__(self, config):
         if config.get("model_type") != "llava_qwen2" or config.get("architectures") not in (
             None,

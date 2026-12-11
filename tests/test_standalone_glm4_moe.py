@@ -69,16 +69,44 @@ def packed(request, tmp_path_factory):
             }})
         native = model.state_dict()
         for name, weight in checkpoint_tensors(source, model=shell):
+            # The loader splits the released fused GQA rows into q/k/v, so the
+            # packed name no longer matches the oracle's fused tensor.
+            if ".query_key_value." in name:
+                continue
             if name in native:
                 expected = native[name]
+            elif ".experts." not in name:
+                candidates = (
+                    name.replace(".token_embedding.", ".embed_tokens."),
+                    name.replace(".self_attn.out.", ".self_attn.o_proj."),
+                    name.replace(".self_attn.q.", ".self_attn.q_proj."),
+                    name.replace(".self_attn.k.", ".self_attn.k_proj."),
+                    name.replace(".self_attn.v.", ".self_attn.v_proj."),
+                    name.replace(".self_attn.out.", ".attention.dense."),
+                    name.replace(".self_attn.q_norm.", ".attention.query_layernorm."),
+                    name.replace(".self_attn.k_norm.", ".attention.key_layernorm."),
+                    name.replace(".shared_experts.gate.", ".shared_experts.gate_proj."),
+                    name.replace(".shared_experts.up.", ".shared_experts.up_proj."),
+                    name.replace(".shared_experts.down.", ".shared_experts.down_proj."),
+                    name.replace(".self_attn.", ".attention."),
+                    name.replace(".mlp.router.", ".mlp.gate."),
+                    name.replace(".mlp.gate.", ".mlp.gate_proj."),
+                    name.replace(".mlp.up.", ".mlp.up_proj."),
+                    name.replace(".mlp.down.", ".mlp.down_proj."),
+                )
+                matched = [candidate for candidate in candidates if candidate in native]
+                if not matched:
+                    raise AssertionError(f"unmapped canonical key: {name}")
+                expected = native[matched[0]]
             else:
                 bank, part = name.split(".experts.")
                 expert, projection, _ = part.split(".")
-                if projection == "down_proj":
+                role = projection.removesuffix("_proj")
+                if role == "down":
                     expected = native[bank + ".experts.down_proj"][int(expert)]
                 else:
                     fused = native[bank + ".experts.gate_up_proj"][int(expert)]
-                    expected = fused.chunk(2)[("gate_proj", "up_proj").index(projection)]
+                    expected = fused.chunk(2)[("gate", "up").index(role)]
             torch.testing.assert_close(weight, expected, rtol=0, atol=0)
     else:
         # GLM-4.5 publishes its optional MTP predictor after the causal decoder layers.
@@ -100,8 +128,8 @@ def test_router_precision_is_preserved(packed):
     from gptqmodel_torch import load_checkpoint
 
     model = load_checkpoint(packed, dtype=torch.float16)
-    gate = model.model.layers[1].mlp.gate
+    gate = model.model.layers[1].mlp.router
     assert gate.weight.dtype == gate.e_score_correction_bias.dtype == torch.float32
     torch.testing.assert_close(gate.e_score_correction_bias, torch.tensor([0.1, -0.17, 0.31, -0.23]), rtol=0, atol=0)
     if model.config["model_type"] == "param2moe":
-        assert model.lm_head.weight is model.model.embed_tokens.weight
+        assert model.lm_head.weight is model.model.token_embedding.weight
