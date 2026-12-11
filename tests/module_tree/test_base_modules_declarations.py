@@ -21,13 +21,13 @@ CASES = {
     "kimi_k25": [
         "model.vision_tower",
         "model.mm_projector",
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.norm",
         "model.language_model.rotary_emb",
     ],
     "internvl_chat": [
         "language_model.lm_head",
-        "language_model.model.embed_tokens",
+        "language_model.model.token_embedding",
         "language_model.model.norm",
         "language_model.model.rotary_emb",
         "vision_model",
@@ -36,13 +36,13 @@ CASES = {
     "nemotronh_nano_omni_reasoning_v3": [
         "language_model.lm_head",
         "language_model.model.embeddings",
-        "language_model.model.norm_f",
+        "language_model.model.final_layernorm",
         "vision_model",
         "multi_modal_projector",
     ],
     "locateanything": [
         "language_model.lm_head",
-        "language_model.model.embed_tokens",
+        "language_model.model.token_embedding",
         "language_model.model.norm",
         "language_model.model.rotary_emb",
         "vision_model",
@@ -50,7 +50,7 @@ CASES = {
     ],
     "zdtaichu5_0": [
         "language_model.lm_head",
-        "language_model.model.embed_tokens",
+        "language_model.model.token_embedding",
         "language_model.model.norm",
         "language_model.model.rotary_emb",
         "vision_model",
@@ -58,7 +58,7 @@ CASES = {
     ],
     "openvla": [
         "language_model.lm_head",
-        "language_model.model.embed_tokens",
+        "language_model.model.token_embedding",
         "language_model.model.norm",
         "language_model.model.rotary_emb",
         "vision_backbone",

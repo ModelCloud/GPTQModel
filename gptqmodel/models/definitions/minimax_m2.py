@@ -64,7 +64,7 @@ class MiniMaxQModel(BaseQModel):
 
     Unlike MiniMax-M2, this architecture interleaves full-attention layers
     (``q``/``k``/``v``/``out``) with linear-attention
-    ("lightning") layers that expose a fused ``qkv`` plus ``out_proj`` and
+    ("lightning") layers that expose a fused ``qkv`` plus ``out`` and
     ``output_gate``. Both variants keep their routed experts under
     ``mlp.experts`` with per-expert ``gate``/``up``/``down``
     leaves after Defuser expansion.
@@ -111,10 +111,9 @@ class MiniMaxQModel(BaseQModel):
                 "qkv:0",
                 # `output_gate` reads the same normed input as qkv, so it
                 # belongs in that group and receives the folded scale. Its own
-                # output feeds `out_proj` through a sigmoid, so it is a
-                # non-source and `out_proj` keeps its own group.
+                # output feeds `out` through a sigmoid, so it is a
+                # non-source and `out` keeps its own group.
                 "output_gate:0:nosrc",
-                "out_proj:2",
                 "norm:!:nosrc",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),

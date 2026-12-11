@@ -39,8 +39,8 @@ def test_real_weight_owners_and_subset_order(model_type, layout, kv, device):
         live_linears = {name for name, m in layer.named_modules() if isinstance(m, torch.nn.Linear)}
         assert live_linears - {"mlp.gate", "coefficient"} <= declared
         for expert in range(model.config.num_local_experts):
-            up = next(i for i, block in enumerate(blocks) if f"mlp.experts.{expert}.up_proj" in block)
-            down = next(i for i, block in enumerate(blocks) if f"mlp.experts.{expert}.down_proj" in block)
+            up = next(i for i, block in enumerate(blocks) if f"mlp.experts.{expert}.up" in block)
+            down = next(i for i, block in enumerate(blocks) if f"mlp.experts.{expert}.down" in block)
             assert up < down
 
 
@@ -53,7 +53,7 @@ def test_original_optional_shared_expert_is_a_real_bound_owner(postnorm, device)
         _convert_model_with_defuser(definition, model, cleanup_original=False)
     plan = ModulePlan.from_tree(definition.module_tree)
     for layer in model.model.layers:
-        for projection in ("gate_proj", "up_proj", "down_proj"):
+        for projection in ("gate", "up", "down"):
             owner = f"shared_mlp.{projection}"
             assert isinstance(layer.get_submodule(owner), torch.nn.Linear)
             assert plan.find(owner).quantize
