@@ -39,6 +39,10 @@ def dory_layer_visits(leading, recurrent, layers, loops, separate):
 
 def dory_release_names(layers):
     names = {"model.token_embedding.weight": "backbone.embeddings.weight"}
+    released = {
+        "self_attn.": {"q": "q_proj", "k": "k_proj", "v": "v_proj", "out": "o_proj", "gate": "g_proj"},
+        "mlp.": {"gate": "gate_proj", "up": "up_proj", "down": "down_proj"},
+    }
     for index in range(layers):
         block = f"model.layers.{index}."
         attention, ffn = f"backbone.layers.{2 * index}.", f"backbone.layers.{2 * index + 1}."
@@ -48,7 +52,7 @@ def dory_release_names(layers):
             ("mlp.", ffn, ("gate", "up", "down"), ("suv_gate", "suv_up")),
         ):
             for projection in projections:
-                source = "g_proj" if prefix == "self_attn." and projection == "gate" else projection
+                source = released[prefix][projection]
                 for suffix in (".weight", ".bias"):
                     names[block + prefix + projection + suffix] = path + "mixer." + source + suffix
             for scale in scales:

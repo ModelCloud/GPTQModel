@@ -55,6 +55,11 @@ class MellumModel(MellumPreTrainedModel):
     config_class = MellumConfig
     forward = LagunaModel.forward
 
+    def final_norm(self, x):
+        # The reused LFM2 forward calls this hook; LagunaModel owns it but
+        # Mellum only borrows the forward.
+        return self.norm(x)
+
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)

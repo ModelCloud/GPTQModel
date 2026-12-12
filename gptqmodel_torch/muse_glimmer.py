@@ -21,6 +21,13 @@ _VISION_PROJECTIONS = (
     (".mlp.fc1.", ".mlp.up."),
     (".mlp.fc2.", ".mlp.down."),
 )
+# The vendored port writes the adapter with canonical ``up``/``down`` leaves;
+# the released checkpoint (and this runtime's ``_MuseAdapter``) keeps
+# ``fc1``/``fc2``.
+_ADAPTER_PROJECTIONS = (
+    (".vision_adapter.up.", ".vision_adapter.fc1."),
+    (".vision_adapter.down.", ".vision_adapter.fc2."),
+)
 
 
 def _vision_key(name, aliases):
@@ -254,7 +261,14 @@ class StandaloneMuseGlimmer(_ImageTokenDecoder):
 
     @staticmethod
     def normalize_checkpoint_index(index):
-        return rename_checkpoint_keys(index, lambda name: _vision_key(name, _VISION_PROJECTIONS), "Muse Glimmer")
+        index = rename_checkpoint_keys(index, lambda name: _vision_key(name, _VISION_PROJECTIONS), "Muse Glimmer")
+        return rename_checkpoint_keys(
+            index,
+            lambda name: name.replace(*_ADAPTER_PROJECTIONS[0]).replace(*_ADAPTER_PROJECTIONS[1])
+            if name.startswith("model.vision_adapter.")
+            else name,
+            "Muse Glimmer adapter",
+        )
 
     @staticmethod
     def checkpoint_export_key(name):

@@ -18,6 +18,7 @@ from gptqmodel.models.definitions.ergo import ErgoQModel
 from gptqmodel.models.ports.dory import DoryConfig
 from gptqmodel.models.ports.dory.checkpoint import release_names
 from gptqmodel.models.ports.ergo import ErgoConfig
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
 def config(family, **kwargs):
@@ -42,7 +43,12 @@ def models_for(c, backend, dtype=torch.float32):
         for name, weight in original.named_parameters():
             if any(tag in name for tag in ("s_gate", "sqk", "lambda_", "residual_gate", "suv_", "logit_scale")):
                 weight.add_(torch.linspace(-0.03, 0.03, weight.numel(), dtype=weight.dtype))
-    candidate.load_state_dict(original.state_dict(), strict=True)
+    # The released reference uses HF spellings; the vendored runtime uses the
+    # canonical vocabulary.
+    candidate.load_state_dict(
+        {canonicalize_checkpoint_key(name): value for name, value in original.state_dict().items()},
+        strict=True,
+    )
     return original, candidate
 
 

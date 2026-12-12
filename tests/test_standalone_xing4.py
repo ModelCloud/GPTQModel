@@ -32,7 +32,9 @@ def xing_source(tmp_path_factory):
     )
     (folder / "config.json").write_text(json.dumps(config))
     tensors = {name: value.half() for name, value in native.state_dict().items()}
-    tensors["model.layers.1.mlp.gate.e_score_correction_bias"] = native.model.layers[1].mlp.gate.e_score_correction_bias
+    tensors["model.layers.1.mlp.router.e_score_correction_bias"] = (
+        native.model.layers[1].mlp.router.e_score_correction_bias
+    )
     tensors["model.layers.2.eh_proj.weight"] = torch.arange(16, dtype=torch.bfloat16).reshape(2, 8)
     save_file(tensors, folder / "model.safetensors")
     vocab = Path(__file__).parent / "fixtures/tokenizer_engines/interns1.model"
@@ -62,9 +64,11 @@ def test_xing4_packed_multistream_dispatch(xing_packed, tmp_path, device):
     draft = "model.layers.2.eh_proj.weight"
     torch.testing.assert_close(packed.refs[draft].load(), torch.arange(16, dtype=torch.bfloat16).reshape(2, 8))
     assert len(model.model.layers) == 2
-    correction = model.model.layers[1].mlp.gate.e_score_correction_bias
+    correction = model.model.layers[1].mlp.router.e_score_correction_bias
     assert correction.dtype == torch.float32
-    torch.testing.assert_close(correction.cpu(), packed.refs["model.layers.1.mlp.gate.e_score_correction_bias"].load())
+    torch.testing.assert_close(
+        correction.cpu(), packed.refs["model.layers.1.mlp.router.e_score_correction_bias"].load()
+    )
 
 
 @pytest.mark.parametrize("rank,bias,interleave", [(8, False, True), (None, True, False)])
@@ -102,5 +106,27 @@ def test_xing4_release_inventory():
         shapes, projections = _source_shapes(model)
     assert (len(shapes), len(projections)) == (8095, 7616)
     assert model.auxiliary_tensor_prefixes == ("model.layers.40.",)
-    signature = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    # Runtime leaves are canonical; the released checkpoint keeps
+    # ``embed_tokens``/``*_proj``/``mlp.gate``. Protect the router while the
+    # generic FFN rename runs, then restore its released spelling.
+    released = {}
+    for name, shape in shapes.items():
+        key = (
+            name.replace(".token_embedding.", ".embed_tokens.")
+            .replace(".self_attn.q.", ".self_attn.q_proj.")
+            .replace(".self_attn.k.", ".self_attn.k_proj.")
+            .replace(".self_attn.v.", ".self_attn.v_proj.")
+            .replace(".self_attn.out.", ".self_attn.o_proj.")
+            .replace(".mlp.router.", ".mlp.__router__.")
+        )
+        if ".mlp." in key:
+            key = (
+                key.replace(".gate.", ".gate_proj.")
+                .replace(".up.", ".up_proj.")
+                .replace(".down.", ".down_proj.")
+            )
+        released[key.replace(".mlp.__router__.", ".mlp.gate.")] = shape
+
+    signature = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert signature == "452269d727e54fc2a310f435c2ee693c2b4b9280d3eee6ddeb3aa1407f5fd258"
