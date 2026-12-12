@@ -24,10 +24,8 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import expand_grouped_kv as expand_grouped_kv
 from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
-from gptqmodel_torch.nn import rms_norm
-from gptqmodel_torch.nn import rotate_half as rotate_half
+from gptqmodel_torch.nn import apply_rotary_pos_emb, rms_norm
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
@@ -83,15 +81,6 @@ class ExaoneRMSNorm(nn.Module):
 
     def forward(self, hidden_states):
         return self.weight * rms_norm(hidden_states, self.eps)
-
-
-def apply_rotary_pos_emb(q, k, cos, sin):
-    cos, sin = cos.unsqueeze(1), sin.unsqueeze(1)
-    return q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
-
-
-def repeat_kv(hidden_states, repeats):
-    return expand_grouped_kv(hidden_states, repeats)
 
 
 class ExaoneRotaryEmbedding(nn.Module):
