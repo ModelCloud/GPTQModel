@@ -40,18 +40,13 @@ class _PhiAttention(_QKLayerNorm, _PartialRotaryAttention):
         return super().position_qk(q, k, rotations)
 
 
-class _PhiMLP(TwoProjectionMLP):
-    up_name = "up"
-    down_name = "down"
-
-
 class _PhiLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         width, inner = config["hidden_size"], config["intermediate_size"]
         self.input_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.self_attn = _PhiAttention(config, index, heads, kv_heads, head_dim, group)
-        self.mlp = _PhiMLP(width, inner, bias=True, linear=partial(packed_linear, config, group_size=group))
+        self.mlp = TwoProjectionMLP(width, inner, bias=True, linear=partial(packed_linear, config, group_size=group))
         self.mlp.act_fn = ACT2FN[config["hidden_act"]]
 
     def forward(self, hidden, rotations, mask, cache):

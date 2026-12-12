@@ -99,6 +99,12 @@ new term, amend the vocabulary in the same PR and define its role and any
 relevant shape or unit. Review the changed modeling code against the
 vocabulary before publishing.
 
+The vocabulary keeps a *Known runtime deviations* table of modules that still
+register a released spelling. Do not add to it. A new `gate_name` /
+`up_name` / `down_name` / `up_multiplier` override, or any other new released
+runtime module name, is a regression. Migrating an existing entry requires
+its checkpoint adapter and a save/load round trip in the same change.
+
 Register every self-attention block's container as `self_attn`, including
 text-decoder, vision-tower, and audio-tower blocks. Cross-attention,
 including encoder-decoder attention, uses `cross_attn`; `encoder_attn` is its
