@@ -16,7 +16,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CPTCConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 from gptqmodel.quantization import FORMAT, METHOD
@@ -245,3 +245,36 @@ def test_gptq_agq_changes_only_routed_expert_packing(tmp_path: Path):
 
     assert not torch.equal(agq_expert, plain_expert)
     assert torch.equal(agq_dense, plain_dense)
+
+
+@pytest.mark.slow
+def test_cptc_yaqa_tiny_moe_roundtrip(tmp_path: Path):
+    """CPTC YAQA must skip the dense-MLP branch a sparse layer does not have.
+
+    ``simple_layer_modules`` lists both layouts of the ``mlp:moe:?`` block. A
+    fully sparse layer has no ``mlp.gate``, so the sketch collector used to
+    raise ``AttributeError`` from ``get_submodule`` before reaching the routed
+    experts.
+    """
+
+    model_dir = tmp_path / "native"
+    tokenizer = _build_tiny_fixture(model_dir)
+    qcfg = CPTCConfig(
+        bits=4, trellis_depth=8, yaqa=True, offload_to_disk=False, device="cpu"
+    )
+    model = GPTQModel.load(str(model_dir), quantize_config=qcfg, backend=BACKEND.TORCH)
+    model.quantize(
+        CalibrationConfig(dataset=_calibration(tokenizer), batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+    assert model.quantized
+
+    modules = {str(row["module"]) for row in model.quant_log}
+    assert any("experts.0" in name for name in modules), modules
+    assert not any(name.endswith(".mlp.gate") for name in modules), modules
+
+    saved = tmp_path / "cptc"
+    model.save(str(saved))
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu")
+    assert reloaded.quantize_config.yaqa is True
+    _assert_generates(reloaded)
