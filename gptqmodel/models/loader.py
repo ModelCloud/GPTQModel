@@ -319,14 +319,19 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
             return leaf_candidate
 
         # Some shells keep a released projection leaf inside a renamed
-        # attention container. Stock ``SiglipMultiheadAttentionPoolingHead``
-        # exposes ``head.attention.out_proj`` in the released checkpoint but
-        # ``head.self_attn.out_proj`` at runtime (``nn.MultiheadAttention``);
-        # renaming the leaf to ``out`` would not resolve. Accept the
-        # container-only rename when the attention/leaf rewrite misses.
+        # attention container or MoE router submodule. For example,
+        # ``SiglipMultiheadAttentionPoolingHead`` keeps ``head.self_attn.out_proj``
+        # while ``ZayaRouterMLP`` keeps ``mlp.router.router_mlp.fc1``/``fc2``,
+        # where rewriting ``out_proj`` -> ``out`` or ``fc1`` -> ``up`` misses.
+        # Accept container-only and container+router renames when the leaf
+        # rewrite misses.
         container_candidate = canonicalize_container_key(renamed, exists=has_module)
         if container_candidate in runtime_names:
             return container_candidate
+
+        router_candidate = canonicalize_moe_router(container_candidate)
+        if router_candidate in runtime_names:
+            return router_candidate
 
         if renamed == name:
             return renamed
