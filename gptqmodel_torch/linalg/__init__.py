@@ -41,7 +41,11 @@ from .pinv import pinv, pinv_supported
 from .qr import qr, qr_supported
 from .solve import solve, solve_supported
 from .solve_ex import solve_ex, solve_ex_supported
-from .solve_triangular import solve_triangular, solve_triangular_supported
+from .solve_triangular import (
+    host_fp64_supported,
+    solve_triangular,
+    solve_triangular_supported,
+)
 from .svd import svd, svd_supported
 from .tri_inv import inverse_lower
 from .vector_norm import vector_norm, vector_norm_supported
@@ -60,6 +64,7 @@ _CALLABLES = frozenset(
         "eigh",
         "fp64_cholesky",
         "fp32_gemm",
+        "host_fp64_supported",
         "inv",
         "inv_ex",
         "inverse_cholesky_factor",

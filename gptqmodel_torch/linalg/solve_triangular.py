@@ -40,16 +40,66 @@ The validated envelope is FP32, MPS, contiguous, ``256 <= n <= 512`` with
 to torch because they lose on launch overhead or per-threadgroup serial work.
 ``left=False`` is reduced to the left solve through the transpose identity
 ``X A = B  <=>  A^T X^T = B^T``.
+
+Host FP64 envelope (CPTC YAQA feedback)
+---------------------------------------
+The Metal kernel above is FP32/MPS only.  CPTC YAQA instead solves FP64
+systems on the host: ``_solve_triangular(diagonal.mT, columns)`` with a
+``(batch, n, n)`` factor whose diagonal blocks are at most 16 wide and a
+``(batch, n, k)`` right-hand side ``k`` columns wide.  That call is the
+largest remaining ``torch.linalg`` term in a CPU-device quantize, so
+``solve_triangular`` also covers it, again through MLX's CPU stream
+(Accelerate ``trsm``) with an owned buffer copy in and out.
+
+Measured on an M5 Ultra (MLX 0.32.2, torch 2.17 nightly), best-of-60 after
+warmup, torch tensor in and torch tensor out, including both transfers:
+
+===========  =======  =====  ==========  =========
+rhs columns  batch    n      torch       MLX
+===========  =======  =====  ==========  =========
+768          48       16     0.669 ms    1.39x
+768          96       8      0.577 ms    1.23x
+1024         64       16     1.209 ms    1.65x
+2048         128      16     4.904 ms    1.50x
+2048         256      8      3.998 ms    1.72x
+3072         192      16     2.07-2.13x
+===========  =======  =====  ==========  =========
+
+Two details decide the envelope:
+
+* ``n`` must stay at or below 16.  MLX's batched ``trsm`` beats torch's at
+  every small block width, but at ``n = 32`` it is 0.59-0.71x: the serial
+  substitution inside MLX's block loop dominates.
+* The right-hand side has to be repacked before the transfer, because the
+  caller passes it as a permuted view (``(batch, n, k)`` with strides
+  ``(n, 1, batch * n)``).  ``.contiguous()`` on that 3-D permute is a
+  scatter that measures 1.9 ms for a 2048-wide, 32 MiB operand, which alone
+  erases the win; the same data transposed as a **2-D** matrix takes 0.44 ms
+  because torch tiles 2-D transposes.  :func:`_blocked_rows_contiguous`
+  recovers the contiguous parent by transposing back to ``(k, batch, n)``,
+  which is a free view exactly when the operand is that permute, and then
+  does the 2-D transpose.  Values are bit-identical to ``.contiguous()``.
+
+Anything below ``CPU_MIN_RHS`` columns, below ``CPU_MIN_BATCH`` batch
+entries, or below ``CPU_MIN_ELEMENTS`` right-hand-side elements is left to
+torch: there the fixed cost of two transfers and one MLX evaluation
+(~0.05 ms) is not paid back, and the measured ratios fall to 0.1-0.9x.
 """
 
 from __future__ import annotations
 
 import torch
 
-from ._bridge import metal_enabled, same_device, same_float_dtype, to_mx, to_torch
+from ._bridge import (
+    metal_enabled,
+    same_device,
+    same_float_dtype,
+    to_mx,
+    to_torch,
+)
 
 
-__all__ = ["solve_triangular", "solve_triangular_supported"]
+__all__ = ["host_fp64_supported", "solve_triangular", "solve_triangular_supported"]
 
 
 #: Width of the diagonal blocks.  The serial substitution work grows with the
@@ -69,6 +119,33 @@ FUSED_COLS = 32
 #: Threads per fused threadgroup.  Only ``FUSED_COLS`` run the substitution;
 #: all of them share the staging copies and the trailing GEMM update.
 FUSED_THREADS = 256
+
+# --- host FP64 envelope -----------------------------------------------------
+#
+# The numbers here come from the sweep recorded in the module docstring: every
+# shape inside the rectangle measured 1.23-2.13x, every shape outside it that
+# was measured either lost or landed inside the noise band of a loaded host.
+
+#: Narrowest host block width the MLX batched solve wins at.  ``n = 4`` needs a
+#: much larger batch to amortise the transfers, so it is not advertised.
+CPU_MIN_N = 8
+
+#: Widest host block width.  At ``n = 32`` MLX's serial substitution inside the
+#: block loop measures 0.59-0.71x of torch, so those calls stay on torch.
+CPU_MAX_N = 16
+
+#: Fewest right-hand-side columns.  Below this the fixed per-call cost (two
+#: transfers plus one MLX evaluation) dominates and the ratio falls under 1x.
+CPU_MIN_RHS = 640
+
+#: Fewest batch entries.  A single 16x16 block with a wide RHS is still a loss
+#: (0.27x at 768 columns): the solve has to be wide *and* deep.
+CPU_MIN_BATCH = 16
+
+#: Fewest right-hand-side elements (``batch * n * k``).  This is the gate that
+#: keeps thin-but-large-batch calls (for example ``n = 8``, 640 columns, batch
+#: 16) on torch, where they measure 1.13x and below.
+CPU_MIN_ELEMENTS = 96 * 1024
 
 
 _FUSED_SOLVE_SOURCE = r"""
@@ -240,6 +317,23 @@ def solve_triangular_supported(
     Everywhere else torch wins, so the predicate returns ``False``.
     """
 
+    return _metal_supported(
+        A, B, upper=upper, unitriangular=unitriangular, left=left
+    ) or host_fp64_supported(
+        A, B, upper=upper, unitriangular=unitriangular, left=left
+    )
+
+
+def _metal_supported(
+    A: torch.Tensor,
+    B: torch.Tensor,
+    *,
+    upper: bool = False,
+    unitriangular: bool = False,
+    left: bool = True,
+) -> bool:
+    """Whether the FP32 MPS blocked TRSM kernel covers this call."""
+
     if not metal_enabled():
         return False
     if not isinstance(A, torch.Tensor) or not isinstance(B, torch.Tensor):
@@ -273,6 +367,49 @@ def solve_triangular_supported(
     return rhs_columns > 0 and batch * rhs_columns >= 1024
 
 
+def host_fp64_supported(
+    A: torch.Tensor,
+    B: torch.Tensor,
+    *,
+    upper: bool = False,
+    unitriangular: bool = False,
+    left: bool = True,
+) -> bool:
+    """Whether the host FP64 batched envelope covers this call.
+
+    The gate is on ``device.type == "cpu"`` and ``torch.float64`` together, so
+    a CUDA, ROCm or NPU tensor never reaches MLX regardless of its dtype.
+    ``left=False`` and ``unitriangular=True`` are not advertised: MLX's
+    ``solve_triangular`` has neither a right-hand orientation nor a unit
+    diagonal, and emulating them would change the operands rather than the
+    kernel.  Cheap by construction: shape/dtype/device arithmetic only.
+    """
+
+    if not metal_enabled():
+        return False
+    if not isinstance(A, torch.Tensor) or not isinstance(B, torch.Tensor):
+        return False
+    if A.device.type != "cpu" or A.dtype is not torch.float64:
+        return False
+    if B.dtype is not torch.float64 or not same_device(A, B):
+        return False
+    if not left or unitriangular:
+        return False
+    # Exactly three dimensions: ``_blocked_rows_contiguous`` reasons about one
+    # (batch, n, k) permutation, and flattening a wider batch would copy.
+    if A.dim() != 3 or B.dim() != 3:
+        return False
+    n = A.shape[-1]
+    if A.shape[-2] != n or not (CPU_MIN_N <= n <= CPU_MAX_N):
+        return False
+    if A.shape[0] != B.shape[0] or B.shape[-2] != n:
+        return False
+    batch, rhs_columns = int(A.shape[0]), int(B.shape[-1])
+    if rhs_columns < CPU_MIN_RHS or batch < CPU_MIN_BATCH:
+        return False
+    return batch * n * rhs_columns >= CPU_MIN_ELEMENTS
+
+
 def solve_triangular(
     A: torch.Tensor,
     B: torch.Tensor,
@@ -281,22 +418,31 @@ def solve_triangular(
     unitriangular: bool = False,
     left: bool = True,
 ) -> torch.Tensor:
-    """Solve a triangular system with a blocked Metal substitution.
+    """Solve a triangular system on the measured-winning MLX path.
 
     Equivalent to
     ``torch.linalg.solve_triangular(A, B, upper=upper, left=left,
-    unitriangular=unitriangular)`` on the validated FP32 envelope.  Only the
-    requested triangle of ``A`` is read; the other triangle is ignored, and a
-    unit diagonal is never touched.  Inputs are never mutated.
+    unitriangular=unitriangular)`` on one of the two validated envelopes: FP32
+    MPS (the fused Metal kernel) or host FP64 (MLX's Accelerate ``trsm`` on the
+    CPU stream).  Only the requested triangle of ``A`` is read; the other
+    triangle is ignored, and a unit diagonal is never touched.  Inputs are
+    never mutated.
     """
 
-    if not solve_triangular_supported(
+    if host_fp64_supported(
+        A, B, upper=upper, unitriangular=unitriangular, left=left
+    ):
+        return _solve_batched_host(A, B, upper=upper)
+
+    if not _metal_supported(
         A, B, upper=upper, unitriangular=unitriangular, left=left
     ):
         raise ValueError(
-            "solve_triangular Metal path needs contiguous MPS FP32 operands with "
+            "solve_triangular needs either contiguous MPS FP32 operands with "
             "matching batch dimensions, a square factor with 256 <= n <= 512 and "
-            "n a multiple of 64, and batch * rhs_columns >= 1024; call "
+            "n a multiple of 64, and batch * rhs_columns >= 1024, or host FP64 "
+            "operands with n in [8, 16], at least 640 right-hand-side columns, "
+            "at least 16 batch entries and batch * n * k >= 98304; call "
             "solve_triangular_supported first"
         )
 
@@ -322,6 +468,53 @@ def solve_triangular(
         xt = _solve_left(at, bt, upper=not upper, unitriangular=unitriangular)[:, :, :k]
         out = _reshape(_contiguous(_swapaxes(xt, 1, 2)), batch_shape + (k, n))
     return to_torch(out, like=B)
+
+
+def _blocked_rows_contiguous(tensor: torch.Tensor) -> torch.Tensor:
+    """Return ``tensor.contiguous()`` without the 3-D permute scatter.
+
+    CPTC YAQA hands the right-hand side over as a permuted view of a
+    contiguous parent: ``(batch, n, k)`` with strides ``(n, 1, batch * n)``.
+    Materialising that view directly makes torch gather one element at a time
+    along a ``batch * n`` element stride, which measured 1.9 ms for the
+    2048-wide (32 MiB) operand -- more than the solve itself.
+
+    Transposing back to ``(k, batch, n)`` recovers the parent, and for this
+    layout that is a *free view* (its strides are ``(batch * n, n, 1)``, the
+    contiguous ones).  Reshaping it to ``(k, batch * n)`` and transposing gives
+    a 2-D matrix that torch copies with its tiled transpose kernel: 0.44 ms
+    for the same 32 MiB.  The result is bit-identical to ``.contiguous()``.
+
+    Any operand that is already contiguous, not 3-D, or not this permutation
+    falls back to ``.contiguous()``.
+    """
+
+    if tensor.is_contiguous():
+        return tensor
+    if tensor.dim() != 3:
+        return tensor.contiguous()
+    batch, n, k = tensor.shape
+    parent = tensor.transpose(1, 2).swapaxes(0, 1)
+    if not parent.is_contiguous():
+        return tensor.contiguous()
+    return parent.reshape(k, batch * n).T.contiguous().reshape(batch, n, k)
+
+
+def _solve_batched_host(A: torch.Tensor, B: torch.Tensor, *, upper: bool) -> torch.Tensor:
+    """Solve the host FP64 batched envelope through MLX's CPU stream.
+
+    MLX runs the same Accelerate ``trsm`` torch does, so the values match to
+    ~1e-16 relative; the win comes from MLX's batched entry point.  Everything
+    stays on the CPU stream: MLX cannot evaluate FP64 anywhere else.
+    """
+
+    mx = _mx()
+    a = to_mx(A)
+    b = to_mx(_blocked_rows_contiguous(B))
+    with mx.stream(mx.cpu):
+        solution = mx.linalg.solve_triangular(a, b, upper=upper)
+        mx.eval(solution)
+    return to_torch(solution, like=B)
 
 
 # --- tiny MLX helpers -------------------------------------------------------
