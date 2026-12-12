@@ -64,7 +64,6 @@ _UNDECODABLE_METHODS = frozenset(
         "macaq",
         "gguf",
         "gptqmodel_gguf",
-        "nf12",
         "tetra",
         "llvq",
         "fitq",
@@ -818,6 +817,11 @@ def detect_format(model_path: Path, config: dict) -> str:
         # QQQ stores its own 4-bit nibble layout; `B`, `s_group` and
         # `s_channel` carry everything the kernel decodes.
         return FORMAT.QQQ.value
+
+    if method == FORMAT.NF12.value or format_name == FORMAT.NF12.value:
+        # NF12 is a lossless 12-bit encoding of BF16 weights; the packed
+        # matrix and escape table are a complete dense decoder.
+        return FORMAT.NF12.value
 
     if method == FORMAT.PARO.value or format_name == FORMAT.PARO.value:
         # Paro extends the AWQ packed layout with rotation buffers; its dense
@@ -2421,6 +2425,90 @@ def convert_paro_file(
     return tensors
 
 
+def convert_nf12_file(
+    path: Path,
+    target_dtype: torch.dtype,
+    config: dict,
+    device: str,
+    *,
+    ignored_layers: Iterable[str] = (),
+    tensor_lookup: Optional["_ShardTensorLookup"] = None,
+) -> Dict[str, torch.Tensor]:
+    """Decode an NF12 shard with the codec's exact dense decoder."""
+
+    from ..nn_modules.qlinear.nf12 import NF12Linear
+
+    fields = ("nf12_packed", "nf12_escapes", "nf12_exp_base", "bias")
+    tensors: Dict[str, torch.Tensor] = {}
+    module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    with safe_open(path, framework="pt", device=device) as reader:
+        for key in reader.keys():
+            tensor = reader.get_tensor(key)
+            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
+            if ignored_tensor is not None:
+                tensors[key] = ignored_tensor
+                continue
+            if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                continue
+            matched = False
+            for field in fields:
+                suffix = "." + field
+                if key.endswith(suffix):
+                    prefix = key[:-len(suffix)]
+                    module_buffers[prefix][field] = tensor
+                    if field == "bias":
+                        tensors[key] = finalize_for_save(tensor, target_dtype)
+                    matched = True
+                    break
+            if not matched:
+                tensors[key] = finalize_for_save(tensor, target_dtype)
+
+    for prefix, buf in module_buffers.items():
+        owns_module = "nf12_packed" in buf
+        buf = _complete_module_buffers(prefix, buf, fields, tensor_lookup)
+        if not owns_module:
+            continue
+        required = {"nf12_packed", "nf12_escapes", "nf12_exp_base"}
+        missing = required.difference(buf)
+        if missing:
+            raise KeyError(f"Incomplete NF12 buffers for module {prefix}: missing {missing}")
+        packed = buf["nf12_packed"]
+        out_features = int(packed.shape[0])
+        in_features = int(packed.shape[1]) * 2 // 3
+        module = NF12Linear(
+            bits=12,
+            in_features=in_features,
+            out_features=out_features,
+            bias="bias" in buf,
+            register_buffers=True,
+            exp_base=config.get("exp_base"),
+            dtype=buf["bias"].dtype if "bias" in buf else torch.bfloat16,
+        )
+        module.nf12_packed.copy_(packed)
+        # The escape table row count is data-dependent; the freshly allocated
+        # buffer is empty, so replace it instead of copying into shape 0.
+        module.nf12_escapes = buf["nf12_escapes"].contiguous().clone()
+        module.nf12_exp_base.copy_(buf["nf12_exp_base"])
+        if "bias" in buf:
+            module.bias.copy_(buf["bias"].to(module.bias.dtype))
+        weight = module.dequantize_weight(dtype=torch.float32)
+        if tuple(weight.shape) != (out_features, in_features):
+            raise ValueError(
+                f"NF12 module {prefix} decoded {tuple(weight.shape)}; expected "
+                f"{(out_features, in_features)}."
+            )
+        tensors[prefix + ".weight"] = finalize_for_save(
+            weight.contiguous().to(target_dtype), target_dtype
+        )
+        if "bias" in buf:
+            tensors[prefix + ".bias"] = finalize_for_save(
+                buf["bias"].to(target_dtype), target_dtype
+            )
+
+    return tensors
+
+
+
 def convert_gptq_file(
     path: Path,
     target_dtype: torch.dtype,
@@ -2851,7 +2939,7 @@ def dequantize_model(
             weight_map=index.get("weight_map", {}) if isinstance(index, dict) else None,
         )
         if fmt in {
-            "fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq", "qqq", "vptq", "paro"
+            "fp8", "nvfp8", "nvfp4", "mxfp4", "mxfp8", "mixed-mx", "gptq", "awq", "sinq", "qqq", "vptq", "paro", "nf12"
         }
         else None
     )
@@ -2970,6 +3058,15 @@ def dequantize_model(
                 )
             elif fmt == "qqq":
                 tensors = convert_qqq_file(
+                    path,
+                    target_dtype,
+                    quant_cfg,
+                    open_device,
+                    ignored_layers=ignored_layers,
+                    tensor_lookup=tensor_lookup,
+                )
+            elif fmt == "nf12":
+                tensors = convert_nf12_file(
                     path,
                     target_dtype,
                     quant_cfg,
