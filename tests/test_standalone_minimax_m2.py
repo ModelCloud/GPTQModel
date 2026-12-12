@@ -175,9 +175,26 @@ def test_minimax_m2_released_shape_manifest():
     assert len(quantized) == 62 * (4 + 3 * 256)
     keys = {}
     for name, shape in shapes.items():
-        key = name.replace(".mlp.", ".block_sparse_moe.")
+        # Runtime leaves are canonical; the released checkpoint keeps
+        # ``embed_tokens``/``q_proj``/``block_sparse_moe.gate``/``w1|w3|w2``.
+        key = (
+            name.replace(".token_embedding.", ".embed_tokens.")
+            .replace(".self_attn.q.", ".self_attn.q_proj.")
+            .replace(".self_attn.k.", ".self_attn.k_proj.")
+            .replace(".self_attn.v.", ".self_attn.v_proj.")
+            .replace(".self_attn.out.", ".self_attn.o_proj.")
+            .replace(".mlp.", ".block_sparse_moe.")
+            .replace(".block_sparse_moe.router.", ".block_sparse_moe.gate.")
+        )
         if ".experts." in name:
-            for part, old in (("gate_proj", "w1"), ("up_proj", "w3"), ("down_proj", "w2")):
+            for part, old in (
+                ("gate", "w1"),
+                ("up", "w3"),
+                ("down", "w2"),
+                ("gate_proj", "w1"),
+                ("up_proj", "w3"),
+                ("down_proj", "w2"),
+            ):
                 key = key.replace("." + part + ".", "." + old + ".")
         keys[key] = shape
         if name in quantized:

@@ -272,6 +272,10 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
     # where a module name is not a parameter name.
     runtime_names = _runtime_checkpoint_names(model) if to_runtime else frozenset()
 
+    def has_module(path: str) -> bool:
+        prefix = path + "."
+        return any(runtime.startswith(prefix) for runtime in runtime_names)
+
     def rename_once(name: str) -> str:
         if explicit is not None:
             return explicit(name)
@@ -280,10 +284,6 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
         return CheckpointTranslator.convert_hf_checkpoint_key(name, mapping, to_runtime=to_runtime)
 
     def canonical(name: str) -> str:
-        def has_module(path: str) -> bool:
-            prefix = path + "."
-            return any(runtime.startswith(prefix) for runtime in runtime_names)
-
         return canonicalize_moe_router(
             canonicalize_checkpoint_leaf(
                 canonicalize_attention_key(canonicalize_container_key(name, exists=has_module))
@@ -317,6 +317,16 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
         leaf_candidate = canonicalize_checkpoint_leaf(canonicalize_attention_key(renamed))
         if leaf_candidate in runtime_names:
             return leaf_candidate
+
+        # Some shells keep a released projection leaf inside a renamed
+        # attention container. Stock ``SiglipMultiheadAttentionPoolingHead``
+        # exposes ``head.attention.out_proj`` in the released checkpoint but
+        # ``head.self_attn.out_proj`` at runtime (``nn.MultiheadAttention``);
+        # renaming the leaf to ``out`` would not resolve. Accept the
+        # container-only rename when the attention/leaf rewrite misses.
+        container_candidate = canonicalize_container_key(renamed, exists=has_module)
+        if container_candidate in runtime_names:
+            return container_candidate
 
         if renamed == name:
             return renamed

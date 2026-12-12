@@ -86,5 +86,5 @@ def test_granite_scales_caller_supplied_embeddings(granite_checkpoint):
 
     model = load_checkpoint(granite_checkpoint, device="cpu", dtype=torch.float16)
     ids = torch.tensor([[1, 7, 4, 11]])
-    embeddings = model.model.embed_tokens(ids)
+    embeddings = model.model.token_embedding(ids)
     torch.testing.assert_close(model(inputs_embeds=embeddings).logits, model(input_ids=ids).logits, atol=0, rtol=0)

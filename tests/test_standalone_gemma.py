@@ -78,9 +78,13 @@ def test_gemma_float32_architecture(gemma_checkpoint):
         gemma_checkpoint.parent / "source", dtype=torch.float32, attn_implementation="eager"
     ).eval()
     model = load_checkpoint(gemma_checkpoint, dtype=torch.float32)
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
     for name, projection in model.named_modules():
         if hasattr(projection, "qweight"):
-            reference.get_submodule(name).weight.copy_(projection(torch.eye(projection.in_features)).T)
+            released = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+            reference.get_submodule(released).weight.copy_(projection(torch.eye(projection.in_features)).T)
     ids = torch.tensor([[3, 4, 1, 8, 7, 2], [5, 1, 6, 2, 9, 1]])
     expected = reference(ids).logits
     torch.testing.assert_close(model(ids).logits, expected, atol=3e-6, rtol=2e-5)

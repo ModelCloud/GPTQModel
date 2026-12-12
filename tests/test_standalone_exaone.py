@@ -44,14 +44,9 @@ def packed_checkpoint(request, tmp_path_factory):
         config = Exaone4Config(**args, sliding_window=4, sliding_window_pattern=2)
         cls = Exaone4ForCausalLM
     torch.manual_seed(37)
-    if family == "exaone_native":
-        from transformers import AutoConfig, AutoModelForCausalLM
-
-        values = config.to_dict()
-        values.pop("model_type")
-        model = AutoModelForCausalLM.from_config(AutoConfig.for_model("exaone", **values))
-    else:
-        model = cls(config)
+    # Transformers 5.26 maps "exaone" to a Llama-shaped model; the released
+    # EXAONE-3 layout (``transformer.h``) comes from the vendored port.
+    model = cls(config)
     model = model.half().eval()
     with torch.no_grad():
         for name, param in model.named_parameters():
