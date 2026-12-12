@@ -16,7 +16,7 @@ from .logger import setup_logger
 
 log = setup_logger()
 
-ISA_NAMES = {0: "scalar", 1: "avx2", 2: "avx512"}
+ISA_NAMES = {0: "scalar", 1: "avx2", 2: "avx512", 3: "neon"}
 
 
 def _sources():
