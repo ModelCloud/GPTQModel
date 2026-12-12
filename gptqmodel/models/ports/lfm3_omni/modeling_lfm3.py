@@ -19,7 +19,6 @@ from collections.abc import Callable
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.integrations.accelerate import force_accelerate_hooks
@@ -46,6 +45,7 @@ from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ..model_entry import TypedPreTrainedModel
+from ..rotary import PatternRotaryEmbedding
 from .configuration_lfm3 import Lfm3Config
 
 
@@ -65,27 +65,21 @@ class Lfm3RMSNorm(nn.Module):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
 
 
-class Lfm3RotaryEmbedding(nn.Module):
+class Lfm3RotaryEmbedding(PatternRotaryEmbedding):
     """
     Rotary embedding per attention layer type, like Gemma 3; `conv` layers register no buffers. Partial RoPE keeps the
     frequency progression of the full head dimension and zeroes the tail instead of shrinking the rotated dimension.
     """
 
     def __init__(self, config: Lfm3Config, device=None):
-        super().__init__()
-        self.max_seq_len_cached = config.max_position_embeddings
-        self.original_max_seq_len = config.max_position_embeddings
-        self.config = config
-        self.layer_types = sorted(set(config.layer_types) & set(config.rope_parameters))
-        self.rope_type = {}
-        self.attention_scaling = {}
-        for layer_type in self.layer_types:
-            rope_params = self.config.rope_parameters[layer_type]
-            self.rope_type[layer_type] = rope_params["rope_type"]
-            curr_inv_freq, curr_attention_scaling = self.compute_rope_parameters(config, device, layer_type=layer_type)
-            setattr(self, f"{layer_type}_inv_freq", nn.Buffer(curr_inv_freq, persistent=False))
-            setattr(self, f"{layer_type}_original_inv_freq", nn.Buffer(curr_inv_freq.clone(), persistent=False))
-            self.attention_scaling[layer_type] = curr_attention_scaling
+        super().__init__(
+            config,
+            device=device,
+            layer_types=sorted(set(config.layer_types) & set(config.rope_parameters)),
+        )
+
+    def compute_frequencies(self, kind, device=None):
+        return self.compute_rope_parameters(self.config, device, layer_type=kind)
 
     @staticmethod
     def compute_default_rope_parameters(
@@ -501,10 +495,7 @@ class Lfm3PreTrainedModel(TypedPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Lfm3RotaryEmbedding):
-            for layer_type in module.layer_types:
-                curr_inv_freq, _ = module.compute_rope_parameters(module.config, layer_type=layer_type)
-                init.copy_(getattr(module, f"{layer_type}_inv_freq"), curr_inv_freq)
-                init.copy_(getattr(module, f"{layer_type}_original_inv_freq"), curr_inv_freq)
+            module.reset_frequencies()
 
     @staticmethod
     def create_masks_for_generate(

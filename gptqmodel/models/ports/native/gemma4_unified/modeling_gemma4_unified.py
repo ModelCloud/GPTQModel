@@ -17,13 +17,11 @@ from transformers.modeling_outputs import (
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
 )
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
-
 
 from ..auto import NativePreTrainedModel
 from ..dense_mlp import ActivatedGatedMLP
@@ -165,12 +163,7 @@ class Gemma4UnifiedPreTrainedModel(NativePreTrainedModel):
         if isinstance(module, Gemma3TextScaledWordEmbedding):
             module.embed_scale.fill_(module.scalar_embed_scale)
         elif isinstance(module, Gemma4UnifiedTextRotaryEmbedding):
-            for kind in module.layer_types:
-                target = getattr(module, kind + "_inv_freq")
-                init = ROPE_INIT_FUNCTIONS.get(module.rope_type[kind], module.compute_default_rope_parameters)
-                freq, _ = init(module.config, device=target.device, layer_type=kind)
-                target.copy_(freq)
-                getattr(module, kind + "_original_inv_freq").copy_(freq)
+            module.reset_frequencies()
         elif isinstance(module, Gemma4UnifiedTextDecoderLayer):
             module.layer_scalar.fill_(1)
         elif isinstance(module, Gemma4UnifiedVisionEmbedder):
