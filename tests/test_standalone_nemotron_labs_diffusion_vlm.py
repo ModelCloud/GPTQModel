@@ -58,8 +58,8 @@ def source(tmp_path_factory):
 def test_nemotron_vlm_prepared_inputs_and_dispatch(source, tmp_path, fmt, device, monkeypatch):
     directory = quantize_checkpoint(source, tmp_path / fmt, group_size=16, checkpoint_format=fmt)
     names = dict(checkpoint_tensors(directory))
-    assert "encoder.layers.0.self_attn.q_proj.qweight" in names
-    assert "encoder.vision_tower.transformer.layers.0.attention.q_proj.weight" in names
+    assert "encoder.layers.0.self_attn.q.qweight" in names
+    assert "encoder.vision_tower.transformer.layers.0.self_attn.q.weight" in names
     assert "encoder.multi_modal_projector.linear_1.weight" in names
     assert "diffusion_head.weight" in names
     model = load_checkpoint(directory, dtype=torch.float32, device=device)
@@ -69,7 +69,7 @@ def test_nemotron_vlm_prepared_inputs_and_dispatch(source, tmp_path, fmt, device
     sizes = torch.tensor([[4, 8], [8, 4]])
     features = model.get_image_features(pixels, sizes)
     assert features.shape == (4, 32)
-    embeds = model.encoder.embed_tokens(ids)
+    embeds = model.encoder.token_embedding(ids)
     embeds[ids == 19] = features
     media = {"pixel_values": pixels, "image_sizes": sizes}
     expected = model(inputs_embeds=embeds).logits
@@ -136,7 +136,38 @@ def test_nemotron_vlm_release_layout(source):
     with torch.device("meta"):
         model = StandaloneNemotronLabsDiffusionVLM(config)
     shapes, projections = _source_shapes(model)
-    release = {model.checkpoint_export_key(name): shape for name, shape in shapes.items()}
+
+    # Runtime leaves are canonical; the released checkpoint keeps
+    # ``embed_tokens``/``*_proj``. Map back so the pinned digest stays a
+    # released-layout inventory.
+    release = {}
+    for name, shape in shapes.items():
+        key = model.checkpoint_export_key(name)
+        if key == "encoder.token_embedding.weight":
+            key = "encoder.embed_tokens.weight"
+        elif key.startswith("encoder.vision_tower."):
+            for canonical, released in (
+                (".self_attn.q.", ".attention.q_proj."),
+                (".self_attn.k.", ".attention.k_proj."),
+                (".self_attn.v.", ".attention.v_proj."),
+                (".self_attn.out.", ".attention.o_proj."),
+                (".feed_forward.gate.", ".feed_forward.gate_proj."),
+                (".feed_forward.up.", ".feed_forward.up_proj."),
+                (".feed_forward.down.", ".feed_forward.down_proj."),
+            ):
+                key = key.replace(canonical, released)
+        elif key.startswith("encoder.layers."):
+            for canonical, released in (
+                (".self_attn.q.", ".self_attn.q_proj."),
+                (".self_attn.k.", ".self_attn.k_proj."),
+                (".self_attn.v.", ".self_attn.v_proj."),
+                (".self_attn.out.", ".self_attn.o_proj."),
+                (".mlp.gate.", ".mlp.gate_proj."),
+                (".mlp.up.", ".mlp.up_proj."),
+                (".mlp.down.", ".mlp.down_proj."),
+            ):
+                key = key.replace(canonical, released)
+        release[key] = shape
     assert len(release) == 531 and len(projections) == 238
     layout = json.dumps(release, sort_keys=True, separators=(",", ":")).encode()
     # nvidia/Nemotron-Labs-Diffusion-VLM-8B at adca93d16471c1e07d594ae444d23e1876f6b365.
@@ -171,4 +202,4 @@ def test_nemotron_vlm_sequential_gptq_uses_prepared_media(source, tmp_path, monk
     for name in ("encoder.vision_tower.patch_conv.weight", "encoder.multi_modal_projector.linear_1.weight",
                  "diffusion_head.weight"):
         torch.testing.assert_close(dense[name], packed[name], atol=0, rtol=0)
-    assert packed["encoder.layers.1.self_attn.o_proj.g_idx"].shape == (32,)
+    assert packed["encoder.layers.1.self_attn.out.g_idx"].shape == (32,)

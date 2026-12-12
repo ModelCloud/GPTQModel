@@ -6,6 +6,7 @@ import json
 import pytest
 import torch
 
+from tests.test_standalone_llama import released_state_dict
 from tests.test_standalone_qwen2_vl import _glm_fuse_reference_experts, _glm_unpacked_state
 
 
@@ -74,6 +75,8 @@ def _rows(device):
 
 
 def _restore_reference(model, packed):
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     state = {}
     for name, value in _glm_unpacked_state(packed, "cpu").items():
         if not name.startswith("thinker."):
@@ -81,11 +84,16 @@ def _restore_reference(model, packed):
         name = name.removeprefix("thinker.")
         if name.startswith(("visual.", "audio_tower.")):
             name = "model." + name
-        elif name.startswith("model."):
+        elif name.startswith("model.") and not name.startswith("model.language_model."):
             name = "model.language_model." + name.removeprefix("model.")
-        state[name] = value
+        # The packed checkpoint keeps released leaves (``gate_proj`` etc.);
+        # canonicalize before fusing the reference's expert bank.
+        state[canonicalize_checkpoint_key(name)] = value
     _glm_fuse_reference_experts(state, model.config.text_config.num_experts)
-    model.load_state_dict(state)
+    restored = released_state_dict(model, state)
+    # Fused expert banks already use the reference's own names.
+    restored.update({name: value for name, value in state.items() if name in model.state_dict()})
+    model.load_state_dict(restored)
     model.set_experts_implementation("eager")
 
 

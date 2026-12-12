@@ -103,7 +103,7 @@ def test_published_granite_h_tiny_headers():
     with torch.device("meta"):
         model = StandaloneGraniteMoeHybrid(config)
     shapes, _ = _source_shapes(model)
-    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert model.lm_head.weight is model.model.token_embedding.weight
     shapes.pop("lm_head.weight")  # The release serializes only its tied embedding.
     for i in range(config["num_hidden_layers"]):
         prefix = f"model.layers.{i}.block_sparse_moe"
