@@ -97,6 +97,7 @@ class Gemma4FeedForwardLayer(nn.Module):
 
     def __init__(self, config, intermediate, group, *, routed):
         super().__init__()
+        self.is_moe = routed
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.mlp = _GemmaMLP({**config, "intermediate_size": intermediate}, group)
         self.pre_feedforward_layernorm = _Norm(width, eps)
@@ -111,7 +112,7 @@ class Gemma4FeedForwardLayer(nn.Module):
 
     def feed_forward(self, residual):
         dense = self.mlp(self.pre_feedforward_layernorm(residual))
-        if hasattr(self, "experts"):
+        if self.is_moe:
             tokens = residual.flatten(0, 1)
             experts, weights = self.router(tokens)
             mixed = apply_experts(self.pre_feedforward_layernorm_2(tokens), self.experts, experts, weights)

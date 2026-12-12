@@ -56,6 +56,7 @@ class DeepseekV3Attention(nn.Module):
 
     def __init__(self, config, layer_idx):
         super().__init__()
+        self.g_proj = None
         self.config = config
         self.layer_idx = layer_idx
         self.num_heads = config.attention_heads
@@ -131,7 +132,7 @@ class DeepseekV3Attention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        if hasattr(self, "g_proj"):
+        if self.g_proj is not None:
             result = result * self.g_proj(hidden_states).sigmoid().unsqueeze(-1)
         return self.out(result.reshape(*hidden_states.shape[:2], -1)), weights
 

@@ -76,6 +76,7 @@ class StandaloneMiniCPMO(StandaloneMiniCPMV):
 
     def __init__(self, config):
         super().__init__(config)
+        self.apm = None
         if config.get("init_audio", True):
             released_audio = config.get("audio_config") or {}
             audio = _AUDIO_DEFAULTS | released_audio
@@ -111,7 +112,7 @@ class StandaloneMiniCPMO(StandaloneMiniCPMV):
             super()._build_vision(config, text_width)
 
     def _audio_rows(self, input_ids, features, lengths, bounds):
-        if not hasattr(self, "apm"):
+        if self.apm is None:
             raise ValueError("The MiniCPM-o checkpoint requires init_audio for audio inputs")
         if not torch.is_tensor(features) or features.ndim != 3 or features.size(1) != self.apm.conv1.in_channels:
             raise ValueError("audio_features must have shape [recordings, mel_bins, frames]")
@@ -143,7 +144,7 @@ class StandaloneMiniCPMO(StandaloneMiniCPMV):
             raise ValueError("input_ids must have shape [batch, sequence]")
         embeds = None
         if _present(pixel_values):
-            if not hasattr(self, "vpm"):
+            if self.vpm is None:
                 raise ValueError("The MiniCPM-o checkpoint requires init_vision for visual inputs")
             embeds = super().media_embeddings(input_ids, pixel_values, tgt_sizes=tgt_sizes, image_bound=image_bound)
         elif _present(image_bound) or _present(tgt_sizes):

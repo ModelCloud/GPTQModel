@@ -291,6 +291,11 @@ class Inkling2LoopPackedExperts(nn.Module):
             raise ValueError(f"unsupported expert format {fmt!r}")
         self.config = config
         self.fmt = fmt
+        self.gate_up_amax = None
+        self.gate_up_outer_scale = None
+        self.down_amax = None
+        self.down_outer_scale = None
+        self._fused_factors = {}
         self._defused = False
         self._defused_experts = []
         self.num_experts = config.n_routed_experts
@@ -376,20 +381,17 @@ class Inkling2LoopPackedExperts(nn.Module):
         if self._defused:
             return self
 
-        gate_amax = getattr(self, "gate_up_amax", None)
-        gate_outer = getattr(self, "gate_up_outer_scale", None)
-        down_amax = getattr(self, "down_amax", None)
-        down_outer = getattr(self, "down_outer_scale", None)
+        gate_amax = self.gate_up_amax
+        gate_outer = self.gate_up_outer_scale
+        down_amax = self.down_amax
+        down_outer = self.down_outer_scale
         # Scalars only: keep the original per-expert/per-tensor factors so
         # `refuse()` can put them back without recomputing the product.
         self._fused_factors = {
-            name: getattr(self, name, None)
-            for name in (
-                "gate_up_amax",
-                "gate_up_outer_scale",
-                "down_amax",
-                "down_outer_scale",
-            )
+            "gate_up_amax": gate_amax,
+            "gate_up_outer_scale": gate_outer,
+            "down_amax": down_amax,
+            "down_outer_scale": down_outer,
         }
         for expert_idx in range(self.num_experts):
             gate_up_weight = self.gate_up_weight[expert_idx]
@@ -507,7 +509,7 @@ class Inkling2LoopPackedExperts(nn.Module):
             torch.stack([down.packed_scales for _, _, down in leaves]),
             requires_grad=False,
         )
-        for name, value in getattr(self, "_fused_factors", {}).items():
+        for name, value in self._fused_factors.items():
             if value is not None:
                 setattr(self, name, nn.Parameter(value.detach(), requires_grad=False))
 

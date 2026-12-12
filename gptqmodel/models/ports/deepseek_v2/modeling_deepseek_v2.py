@@ -71,8 +71,7 @@ class DeepseekV2RotaryEmbedding(NativeDeepseekV2RotaryEmbedding):
         self.register_buffer("original_inv_freq", original.to(dtype=torch.float32), persistent=False)
         self.attention_scaling = scaling
         # Native longrope lazily rebuilds this plain attribute on the next call.
-        if hasattr(self, "long_inv_freq"):
-            self.long_inv_freq = None
+        self.long_inv_freq = None
 
     def _apply(self, fn, recurse=True):
         result = super()._apply(fn, recurse=recurse)
