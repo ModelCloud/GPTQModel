@@ -934,7 +934,7 @@ class ConditionalChatTTS(TypedPreTrainedModel):
         super()._init_weights(module)
         # The DVAE quantizer's derived constants are non-persistent buffers: they are not in
         # checkpoints, so loading materializes them uninitialized. Restore them here.
-        vq_layer = getattr(getattr(self, "dvae", None), "vq_layer", None)
+        vq_layer = self.dvae.vq_layer
         if isinstance(vq_layer, GFSQ) and any(module is sub for sub in vq_layer.modules()):
             vq_layer.reset_constants()
 
