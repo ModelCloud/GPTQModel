@@ -34,7 +34,7 @@ from gptqmodel.quantization.cptc import (
 )
 from gptqmodel.quantization.cptc_hessian import HessianSketch
 from gptqmodel.quantization.cptc_parity import encode_parity, packed_scale_codes
-from gptqmodel.quantization.cptc_yaqa import _wavefront_tiles, block_feedback
+from gptqmodel.quantization.cptc_yaqa import _wavefront_tiles, block_feedback, rotate_matrix
 from gptqmodel.utils import arch, cptc
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
@@ -824,6 +824,49 @@ def test_yaqa_partial_trace_and_tile_feedback():
 
     _wavefront_tiles(weight, input_factor - torch.eye(32), output_factor - torch.eye(32), 8, encode)
     assert len(visited) == 8
+
+
+@pytest.mark.parametrize("shape", ((32, 64), (64, 32), (64, 64)))
+def test_yaqa_pow2_rotation_matches_portable_reference(shape):
+    """The fused CPU butterfly must reproduce ``matmul_hadU`` bit for bit.
+
+    Packing feeds the rotated weights straight into the Viterbi encoder, so a
+    last-bit drift in the rotation would change a saved checkpoint even though
+    the transform stays numerically equivalent.
+    """
+    from gptqmodel.quantization.rotation.hadamard_utils import matmul_hadU
+
+    rows, cols = shape
+    rng = torch.Generator().manual_seed(811)
+    matrix = torch.randn(shape, generator=rng, dtype=torch.float64)
+    input_signs = torch.tensor([-1, 1] * (cols // 2), dtype=torch.int8)
+    output_signs = torch.tensor([1, -1] * (rows // 2), dtype=torch.int8)
+
+    def reference(value, inverse):
+        if inverse:
+            rotated = matmul_hadU(value.contiguous(), transpose=True) * input_signs
+            return (matmul_hadU(rotated.T.contiguous(), transpose=True).T * output_signs[:, None]).contiguous()
+        rotated = matmul_hadU((value * input_signs).contiguous())
+        return matmul_hadU((rotated.T * output_signs).contiguous()).T.contiguous()
+
+    original = matrix.clone()
+    for inverse in (False, True):
+        actual = rotate_matrix(matrix, input_signs, output_signs, inverse=inverse)
+        assert torch.equal(actual, reference(matrix, inverse))
+    # The fast path works on a private copy, never on the caller's tensor.
+    assert torch.equal(matrix, original)
+
+
+def test_yaqa_block_feedback_does_not_mutate_the_sketch():
+    rng = torch.Generator().manual_seed(1277)
+    sketch = torch.randn((64, 64), generator=rng, dtype=torch.float32)
+    sketch = (sketch @ sketch.T).double()
+    signs = torch.tensor([-1, 1] * 32, dtype=torch.int8)
+    original = sketch.clone()
+
+    block_feedback(sketch, signs, 16, 0.01)
+
+    assert torch.equal(sketch, original)
 
 
 @pytest.mark.parametrize("bits", (3, 4))

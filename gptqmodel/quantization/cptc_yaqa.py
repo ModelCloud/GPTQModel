@@ -56,7 +56,88 @@ def hadamard(value, *, transpose=False):
     return matmul_hadU(value.contiguous(), transpose=transpose)
 
 
+def _butterfly_last(x, out):
+    """Unnormalized Walsh-Hadamard butterfly along the last axis of a 2-D tensor.
+
+    Stages visit the axes in the same order as the portable ``matmul_hadU``
+    loop, so the elementwise summation tree (and therefore every result bit)
+    is unchanged. The difference is memory traffic: each stage writes its two
+    halves straight into a preallocated buffer and the two buffers ping-pong,
+    instead of allocating two full-size temporaries and copying them into an
+    output slice.
+    """
+
+    rows, width = x.shape
+    src, dst = x, out
+    stride = 1
+    while stride < width:
+        view_src = src.view(rows, width // (2 * stride), 2, stride)
+        view_dst = dst.view(rows, width // (2 * stride), 2, stride)
+        torch.add(view_src[:, :, 0, :], view_src[:, :, 1, :], out=view_dst[:, :, 0, :])
+        torch.sub(view_src[:, :, 0, :], view_src[:, :, 1, :], out=view_dst[:, :, 1, :])
+        src, dst = dst, src
+        stride *= 2
+    return src
+
+
+def _hadamard_axis1(x, out, *, transpose_out):
+    """Normalized Hadamard along axis 1 of ``x``, returned in the requested layout.
+
+    The portable path normalizes with ``/ torch.tensor(width).sqrt()``, which is
+    a float64 division by a float32-rounded scalar. Dividing a transposed view
+    reproduces that arithmetic while fusing the layout change into the same
+    pass, which removes the standalone ``.contiguous()`` copies.
+    """
+
+    width = x.shape[1]
+    transformed = _butterfly_last(x, out)
+    divisor = torch.tensor(width).sqrt()
+    if transpose_out:
+        return transformed.T.div(divisor)
+    return transformed.div(divisor)
+
+
+def _pow2_rotate(matrix):
+    """True when the fused CPU butterfly can rotate this tensor."""
+
+    return (matrix.dim() == 2 and matrix.is_contiguous() and matrix.device.type == "cpu"
+            and is_pow2(matrix.shape[0]) and is_pow2(matrix.shape[1]))
+
+
+def _rotate_pow2_(matrix, input_signs, output_signs, *, inverse):
+    """Orthogonal congruence for power-of-two 2-D CPU tensors.
+
+    Forward computes ``H_n S_out M S_in H_k`` and inverse the left inverse
+    ``S_out H_n M H_k S_in``, with ``H`` the normalized Walsh-Hadamard matrix.
+    Each Hadamard runs as one last-axis butterfly followed by a normalization
+    fused into the transpose, so a stage never materializes a full-size
+    temporary. Every arithmetic step keeps the order used by ``matmul_hadU``;
+    only the memory traffic is reduced.
+
+    The forward path consumes ``matrix`` as scratch and the caller must own it.
+    The inverse path leaves ``matrix`` untouched and returns a new tensor.
+    """
+
+    rows = matrix.shape[0]
+    if inverse:
+        # H_k M / sqrt(k), then scale the input axis, then H_n on the output axis.
+        rows_rot = _hadamard_axis1(matrix, torch.empty_like(matrix), transpose_out=False)
+        rows_rot.mul_(input_signs)
+        transposed = rows_rot.T.contiguous()
+        transposed = _butterfly_last(transposed, torch.empty_like(transposed))
+        result = transposed.T.div(torch.tensor(rows).sqrt())
+        result.mul_(output_signs[:, None])
+        return result
+    # S_in M H_k / sqrt(k): the signs commute with the later division exactly.
+    matrix.mul_(input_signs)
+    rows_rot = _hadamard_axis1(matrix, torch.empty_like(matrix), transpose_out=True)
+    rows_rot.mul_(output_signs)
+    return _hadamard_axis1(rows_rot, torch.empty_like(rows_rot), transpose_out=True)
+
+
 def rotate_matrix(matrix, input_signs, output_signs, *, inverse=False):
+    if _pow2_rotate(matrix):
+        return _rotate_pow2_(matrix.clone(), input_signs, output_signs, inverse=inverse)
     if inverse:
         rows = hadamard(matrix, transpose=True) * input_signs
         return (hadamard(rows.T, transpose=True).T * output_signs[:, None]).contiguous()
@@ -89,13 +170,19 @@ def block_feedback(sketch, signs, tile, damping):
     # Orthogonal congruence preserves the mean diagonal. Damping makes the
     # empirical sketches positive definite even with few calibration rows.
     hessian = sketch.to(device=signs.device, dtype=torch.float64)
-    hessian = rotate_matrix(hessian, signs, signs)
+    if hessian is sketch or hessian.data_ptr() == sketch.data_ptr():
+        hessian = hessian.clone()
+    if _pow2_rotate(hessian):
+        hessian = _rotate_pow2_(hessian, signs, signs, inverse=False)
+    else:
+        hessian = rotate_matrix(hessian, signs, signs)
     mean = hessian.diagonal().mean()
     if not bool(torch.isfinite(hessian).all()) or mean < 0:
         raise ValueError("CPTC YAQA requires finite Hessian sketches with nonnegative trace")
     if mean == 0:
         return torch.zeros_like(hessian, dtype=torch.float32)
-    hessian = (hessian + hessian.T) / (2 * mean)
+    hessian = hessian + hessian.T
+    hessian.div_(2 * mean)
     hessian.diagonal().add_(damping)
     chol = _cholesky(hessian)
     width = chol.shape[0]
