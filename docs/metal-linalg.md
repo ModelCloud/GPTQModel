@@ -124,21 +124,89 @@ bytes **inside** the Metal kernel so the dense matrix is never materialized:
 | `gptqmodel_nfx.fused_cholesky` | `cholesky(...)`, `cholesky_inverse(...)` | NF28, NF12; NF57 falls back |
 | `gptqmodel_nfx.fused_solve` | `solve(packed, escapes, exp_base, rhs, *, left)`, `inv(..., dtype)` | NF28, NF12; NF57 falls back |
 
-Measured on 4096x4096 packed inputs, fused versus `decode(packed) -> torch`:
+### What the packed path is worth
 
-| Case | Packed MB | Dense MB | Fused | Dense | Speedup |
+NF28 reads 12.5% fewer bytes than FP32 and NF12 reads 25% fewer than BF16, so
+the fused path can only win by that much, and only once the op is bandwidth
+bound. Below roughly 64 MiB the fixed dispatch cost dominates and the packed
+path is *slower*: it pays the same launch latency and then spends ALU
+unpacking bits. Measured with `scripts/bench_metal_linalg.py --include-nfx`
+on an M5 Ultra, best-of-N with `torch.mps.synchronize()`:
+
+| Shape | Dense MB | Packed MB | Dense torch | Fused NF28 | Ratio |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| NF28 norm | 56.0 | 64.0 | 19.7 ms | 503.9 ms | 25.6x |
-| NF12 norm | 24.0 | 32.0 | 2.5 ms | 16.4 ms | 6.5x |
+| 2048x2048 | 16 | 14 | 0.209 ms | 0.211 ms | 0.99x |
+| 4096x4096 | 64 | 56 | 0.235 ms | 0.268 ms | 0.88x |
+| 8192x8192 | 256 | 224 | 0.394 ms | 0.398 ms | 0.99x |
+| 16384x16384 | 1024 | 896 | 1.101 ms | 0.998 ms | **1.10x** |
 
-The fused path reads 12.5% fewer bytes for NF28 and 25% fewer for NF12, and
-avoids the dense decode allocation entirely. The absolute rate is decode-bound
-(bit unpacking), not bandwidth-bound, so the byte reduction pays off in memory
-footprint more than in wall time. At the 64-128 row sizes used by
-`fused_cholesky` / `fused_solve` the matrices are only a few KB and the kernels
-are launch-bound, so they are not faster than decoding a tiny matrix and
-calling torch; they are provided for the packed-weight path where the dense
-decode would be the dominant cost.
+The crossover sits near 512 MiB dense on this host: below it the packed path
+loses, above it the win tracks the 12.5% byte reduction. Interleaved
+best-of-N over four rounds; a single pair swings by more than the effect at
+256 MiB, which is why the autotuner measures instead of predicting. **The comparison that matters is fused
+packed against dense `torch.linalg`, not against `decode(packed) -> torch`.**
+The latter is dominated by the Python codec's decode and exaggerates the
+fused kernel's advantage; it is not a baseline a caller would choose.
+
+### Why it was slow, and the fix
+
+The first version read the bit stream one bit at a time: 28 byte probes per
+value, 224 per eight-value group. At 8192x8192 that took **89.6 ms**, roughly
+200x the dense op, and no byte saving can pay for that.
+
+NF28 groups are 28 bytes, so every group is 4-byte aligned. The decoder now
+loads seven aligned `uint32` words and extracts each field with two shifts and
+one `reverse_bits` (a single `rbit`), because fields are stored MSB-first:
+
+```
+field = reverse_bits((stream >> offset) & mask) >> (32 - width)
+```
+
+That is bit exact against the scalar reference on random groups, escaped
+groups included (`gptqmodel_nfx/_metal_nf28.py`). The same helper now backs
+`fused_norm`, `fused_cholesky`, `fused_solve` and the MLX `NF28Linear` decode
+in `gptqmodel_nfx/mlx.py`.
+
+Two transfers had to be fixed for the win to appear at all:
+
+- The wrapper copied the packed matrix to the host and back on every call
+  (`packed.cpu().numpy()` -> `mx.array`). At 8192 rows that is 235 MB twice,
+  which alone cost ~80 ms. `gptqmodel_nfx/_mlx_bridge.py` hands MLX a DLPack
+  view of the same unified-memory buffer instead.
+- Escape-index validation scanned the whole buffer on every call with 128
+  chunked device syncs, costing **101 ms**. It is now one vectorized pass
+  (~3 ms) memoized per live packed tensor, keyed on address, size, dtype and
+  the tensor's mutation counter, with a weakref proving the entry still
+  belongs to the same object.
+
+### Dynamic selection
+
+`gptqmodel_nfx.autotune` picks the path per shape. It does not guess from a
+formula: the first time it sees a shape it times both paths, records the
+winner, and follows that record on every later call.
+
+- `MIN_AUTOTUNE_BYTES` (64 MiB) is the floor below which the op cannot reach
+  the roofline, so those shapes always take the dense path without measuring.
+- `MARGIN` (0.5%) is the smallest recorded win worth taking. The decision is
+  made once per shape, so the gate only has to exceed timing noise; a genuine
+  sub-1% win is kept.
+- `auto_vector_norm(tensor, packed=(packed, escapes, exp_base))` is the
+  entry point. It never encodes a dense tensor on its own: packing costs a
+  full pass, more than the op saves, so the caller must already hold the
+  packed stream (a checkpoint weight, a cached Hessian).
+
+### Honest limits
+
+- `fused_cholesky` and `fused_solve` are **not** faster than dense torch at
+  any size measured here: 0.23x at 128x128, 0.15x at 256x256, 0.14x at
+  512x512 for `cholesky`. They decode one tile per launch, so the launch
+  count grows with the matrix while the dense LAPACK call stays one dispatch.
+  They exist for the case where a dense matrix must not be materialized at
+  all (memory ceiling, packed-only weights), not as a speed path. Only
+  `fused_norm` has a measured crossover.
+- NF57 has no Metal FP64 arithmetic and falls back to the exact CPU path.
+- The win is bounded by the compression ratio: 12.5% for NF28, 25% for NF12.
+  NFX is a memory-footprint and bandwidth tool, not an algorithmic speedup.
 
 ## Hard >=1.0x rule
 

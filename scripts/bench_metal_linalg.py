@@ -254,12 +254,12 @@ def _parse_args() -> argparse.Namespace:
 
 
 def _nfx_cases():
-    """Fused NFX decode+op cases, packed inputs versus decode-then-torch.
+    """Fused NFX decode+op versus dense torch on the same matrix.
 
-    NF28 stores FP32 at 28 bits and NF12 stores BF16 at 12 bits, so the packed
-    operand is 12.5% / 25% smaller than the dense one. Each case compares the
-    fused packed-input kernel against ``decode(packed) -> torch.linalg`` on the
-    same host, and reports the bytes each arm reads.
+    The honest baseline is ``torch.linalg`` on the dense operand: a caller who
+    already holds packed weights would otherwise decode them and call torch,
+    which is dominated by the Python codec and says nothing about the kernel.
+    Each case reports the bytes each arm reads.
     """
 
     import gptqmodel_nfx as nfx
@@ -269,36 +269,36 @@ def _nfx_cases():
     from gptqmodel_nfx.nf12 import codec as nf12
 
     cases = []
-
-    fp32 = torch.randn(4096, 4096)
-    p28, e28, b28 = nfx.encode(fp32)
-    cases.append(
-        _NfxCase(
-            "nfx_norm",
-            "nf28 4096x4096",
-            lambda: fused_norm.vector_norm(
-                p28.to("mps"), e28.to("mps"), b28, torch.float32, ord=2, dim=-1
-            ),
-            lambda: torch.linalg.vector_norm(
-                nfx.decode(p28, e28, b28, torch.float32), ord=2, dim=-1
-            ),
-            packed_bytes=p28.numel(),
-            dense_bytes=fp32.numel() * 4,
+    for n in (2048, 4096, 8192):
+        weight = torch.randn(n, n, dtype=torch.float32)
+        packed, escapes, base = nfx.encode(weight)
+        on_device = weight.to("mps")
+        handle = (packed.to("mps"), escapes.to("mps"), base)
+        cases.append(
+            _NfxCase(
+                "nfx_norm",
+                f"nf28 {n}x{n}",
+                lambda handle=handle: fused_norm.vector_norm(
+                    handle[0], handle[1], handle[2], torch.float32, ord=2, dim=-1
+                ),
+                lambda on_device=on_device: torch.linalg.vector_norm(on_device, ord=2, dim=-1),
+                packed_bytes=packed.numel(),
+                dense_bytes=weight.numel() * 4,
+            )
         )
-    )
 
     bf16 = torch.randn(4096, 4096, dtype=torch.bfloat16)
     p12, e12, b12 = nf12.encode(bf16)
+    on_device = bf16.to("mps")
+    handle12 = (p12.to("mps"), e12.to("mps"), b12)
     cases.append(
         _NfxCase(
             "nfx_norm",
             "nf12 4096x4096",
             lambda: fused_norm.vector_norm(
-                p12.to("mps"), e12.to("mps"), b12, torch.bfloat16, ord=2, dim=-1
+                handle12[0], handle12[1], handle12[2], torch.bfloat16, ord=2, dim=-1
             ),
-            lambda: torch.linalg.vector_norm(
-                nf12.decode(p12, e12, b12).float(), ord=2, dim=-1
-            ),
+            lambda: torch.linalg.vector_norm(on_device.float(), ord=2, dim=-1),
             packed_bytes=p12.numel(),
             dense_bytes=bf16.numel() * 2,
         )
@@ -308,12 +308,13 @@ def _nfx_cases():
     spd = spd @ spd.T + 128 * torch.eye(128)
     p_chol, e_chol, b_chol = nfx.encode(spd)
     p_chol_mps, e_chol_mps = p_chol.to("mps"), e_chol.to("mps")
+    spd_mps = spd.to("mps")
     cases.append(
         _NfxCase(
             "nfx_cholesky",
             "nf28 128x128",
             lambda: fused_cholesky.cholesky(p_chol_mps, e_chol_mps, b_chol, torch.float32),
-            lambda: torch.linalg.cholesky(nfx.decode(p_chol, e_chol, b_chol, torch.float32)),
+            lambda: torch.linalg.cholesky(spd_mps),
             packed_bytes=p_chol.numel(),
             dense_bytes=spd.numel() * 4,
         )
@@ -326,7 +327,7 @@ def _nfx_cases():
             "nfx_solve",
             "nf28 128x128, k=8",
             lambda: fused_solve.solve(p_chol_mps, e_chol_mps, b_chol, rhs_mps),
-            lambda: torch.linalg.solve(nfx.decode(p_chol, e_chol, b_chol, torch.float32), rhs),
+            lambda: torch.linalg.solve(spd_mps, rhs_mps),
             packed_bytes=p_chol.numel(),
             dense_bytes=spd.numel() * 4,
         )

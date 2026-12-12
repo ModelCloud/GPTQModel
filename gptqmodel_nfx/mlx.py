@@ -21,6 +21,8 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 
+from gptqmodel_nfx._metal_nf28 import NF28_GROUP_HEADER
+
 
 _NF28_GROUP_BYTES = 28
 _NF57_GROUP_BYTES = 57
@@ -32,16 +34,6 @@ _HEADER = r"""
 // INT8 Is All You Need, FP4/6/8 Is All You Have" (arXiv:2609.37693).
 // This Metal kernel uses FP32 limbs and a compensated sum. The paper's
 // Ozaki-II modular-residue kernels and B300 speedups apply to different code.
-inline uint nfx_load_bits(device const uchar* p, uint bit_off, uint width) {
-  uint v = 0;
-  for (uint k = 0; k < width; ++k) {
-    uint b = bit_off + k;
-    uint bit = (p[b >> 3] >> (b & 7)) & 1u;
-    v |= bit << (width - 1 - k);
-  }
-  return v;
-}
-
 inline ulong nfx_load_bits64(device const uchar* p, uint bit_off, uint width) {
   ulong v = 0;
   for (uint k = 0; k < width; ++k) {
@@ -74,7 +66,7 @@ inline void nfx_dd_add_tg(threadgroup float& ah, threadgroup float& al, float b,
   ah = r;
   al = rr;
 }
-"""
+""" + NF28_GROUP_HEADER
 
 _NF28_SOURCE = r"""
 uint gid = thread_position_in_grid.x;
@@ -84,26 +76,13 @@ uint row = gid / groups_per_row;
 uint gcol = gid % groups_per_row;
 device const uchar* g = packed + (ulong)gid * 28ul;
 uint base = (uint)exp_base[0];
-uint meta[8];
-uint mant[8];
-bool escaped = true;
-for (uint i = 0; i < 8; ++i) {
-  meta[i] = nfx_load_bits(g, i * 5u, 5u);
-  mant[i] = nfx_load_bits(g + 5, i * 23u, 23u);
-  if (meta[i] != 0u) escaped = false;
-}
 device float* dst = out + (ulong)row * K + (ulong)gcol * 8ul;
-if (escaped) {
-  uint idx = (uint)g[5] | ((uint)g[6] << 8) | ((uint)g[7] << 16) | ((uint)g[8] << 24);
-  for (uint i = 0; i < 8; ++i) dst[i] = as_type<float>(escapes[(ulong)idx * 8ul + i]);
-} else {
-  for (uint i = 0; i < 8; ++i) {
-    uint sign = meta[i] >> 4;
-    uint off = meta[i] & 15u;
-    uint exp = 2u * base + off;
-    dst[i] = as_type<float>((sign << 31) | (exp << 23) | mant[i]);
-  }
+float v[8];
+if (!nfx28_words(g, base, v)) {
+  uint idx = nfx28_escape_index(g);
+  for (uint i = 0; i < 8; ++i) v[i] = as_type<float>(escapes[(ulong)idx * 8ul + i]);
 }
+for (uint i = 0; i < 8; ++i) dst[i] = v[i];
 """
 
 _NF57_SOURCE = r"""

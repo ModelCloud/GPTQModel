@@ -33,6 +33,8 @@ from functools import lru_cache
 
 import torch
 
+from gptqmodel_nfx._metal_nf28 import NF28_GROUP_HEADER
+
 
 _NF28_GROUP_BYTES = 28
 _NF28_MAX_EXP_BASE = 120
@@ -49,43 +51,16 @@ _THREADS = 256
 _DECODE_CALLS = 0
 
 
-_HEADER = r"""
+_HEADER = NF28_GROUP_HEADER + r"""
 #include <metal_stdlib>
 using namespace metal;
-
-// Read a field from the NF28/NF12 MSB-first, LSB-first-byte bit stream.
-inline uint nfx_load_bits(device const uchar* p, uint bit_off, uint width) {
-  uint v = 0;
-  for (uint k = 0; k < width; ++k) {
-    uint b = bit_off + k;
-    uint bit = (p[b >> 3] >> (b & 7)) & 1u;
-    v |= bit << (width - 1 - k);
-  }
-  return v;
-}
 
 // Decode one NF28 group (eight consecutive row-major values) to FP32.
 inline void nfx28_group(device const uchar* g, device const uint* escapes,
                         uint base, thread float out[8]) {
-  uint meta[8];
-  uint mant[8];
-  bool escaped = true;
-  for (uint i = 0; i < 8; ++i) {
-    meta[i] = nfx_load_bits(g, i * 5u, 5u);
-    mant[i] = nfx_load_bits(g + 5, i * 23u, 23u);
-    if (meta[i] != 0u) escaped = false;
-  }
-  if (escaped) {
-    uint idx = (uint)g[5] | ((uint)g[6] << 8) | ((uint)g[7] << 16) |
-               ((uint)g[8] << 24);
+  if (!nfx28_words(g, base, out)) {
+    uint idx = nfx28_escape_index(g);
     for (uint i = 0; i < 8; ++i) out[i] = as_type<float>(escapes[(ulong)idx * 8ul + i]);
-  } else {
-    for (uint i = 0; i < 8; ++i) {
-      uint sign = meta[i] >> 4;
-      uint off = meta[i] & 15u;
-      uint exp = 2u * base + off;
-      out[i] = as_type<float>((sign << 31) | (exp << 23) | mant[i]);
-    }
   }
 }
 
