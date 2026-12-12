@@ -470,10 +470,13 @@ class Raon1MiniMoE(nn.Module):
 
 def register_steering(layer, width):
     layer.moe.register_buffer("reasoning_effort_steering", torch.zeros(width, dtype=torch.float32))
+    layer.has_steering = True
 
 
 class Raon1MiniLayer(nn.Module):
     """One Raon_mHC-wired layer: attention site then MLP site, each with its own selector."""
+
+    has_steering = False
 
     def __init__(self, config, layer_idx: int, *, linear=nn.Linear, rda=Raon1MiniRDA, moe=Raon1MiniMoE) -> None:
         super().__init__()
@@ -517,7 +520,7 @@ class Raon1MiniLayer(nn.Module):
         sf = rows.float()
         branch_in = self.post_attention_layernorm(RaonMHC.aggregate(sf, h_pre, dtype)).reshape(batch, seq, dim)
         branch_out = self.moe(branch_in) if self.is_moe else self.mlp(branch_in)
-        if effort_alpha and hasattr(getattr(self, "moe", None), "reasoning_effort_steering"):
+        if effort_alpha and self.has_steering:
             branch_out = (branch_out.float() + effort_alpha * self.moe.reasoning_effort_steering).to(dtype)
         rows = RaonMHC.mix(sf, branch_out.reshape(batch * seq, dim), h_post, h_res, dtype)
         return rows.reshape(batch, seq, n, dim)
