@@ -43,28 +43,16 @@ from transformers.vision_utils import get_max_seqlen, get_vision_attention_seqle
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_vision_midpoint_rotary as apply_rotary_pos_emb_vision
-from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
 from ..model_entry import TypedPreTrainedModel
 from .configuration_lfm3_vl import Lfm3VlVisionConfig
 
 
-class Lfm3VlRMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps: float = 1e-6) -> None:
-        """
-        Lfm3VlRMSNorm is equivalent to T5LayerNorm
-        """
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
-
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+class Lfm3VlRMSNorm(LlamaRMSNorm):
+    pass
 
 
 class Lfm3VlMLP(nn.Module):

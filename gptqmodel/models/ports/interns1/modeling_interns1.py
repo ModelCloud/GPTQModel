@@ -40,7 +40,7 @@ from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 
 from ..model_entry import TypedPreTrainedModel
@@ -49,20 +49,8 @@ from .configuration_interns1 import InternS1Config, InternS1VisionConfig
 from .text_interns1 import InternS1MoeModel
 
 
-class InternS1VisionRMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps=1e-6):
-        """
-        InternS1VisionRMSNorm is equivalent to T5LayerNorm
-        """
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
-
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+class InternS1VisionRMSNorm(LlamaRMSNorm):
+    pass
 
 
 def eager_attention_forward(

@@ -41,7 +41,7 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
 from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
-from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ..model_entry import TypedPreTrainedModel
@@ -49,20 +49,8 @@ from ..rotary import PatternRotaryEmbedding
 from .configuration_lfm3 import Lfm3Config
 
 
-class Lfm3RMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps: float = 1e-6) -> None:
-        """
-        Lfm3RMSNorm is equivalent to T5LayerNorm
-        """
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
-
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+class Lfm3RMSNorm(LlamaRMSNorm):
+    pass
 
 
 class Lfm3RotaryEmbedding(PatternRotaryEmbedding):
