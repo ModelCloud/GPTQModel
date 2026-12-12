@@ -15,10 +15,12 @@ class PreNormLayer(RobertaLayer):
             "roberta-prelayernorm": "LayerNorm",
             "xlm-roberta-xl": "self_attn_layer_norm",
         }[config.model_type]
-        for attention in (self.attention, getattr(self, "crossattention", None)):
-            if attention is not None:
-                setattr(attention, self.attention_norm, attention.output.LayerNorm)
-                attention.output.LayerNorm = nn.Identity()
+        attentions = (self.attention, self.crossattention) if config.add_cross_attention else (self.attention,)
+        self.attention_norms = {}
+        for name, attention in zip(("self", "cross"), attentions):
+            self.attention_norms[name] = attention.output.LayerNorm
+            setattr(attention, self.attention_norm, attention.output.LayerNorm)
+            attention.output.LayerNorm = nn.Identity()
         self.ff_norm = {
             "megatron-bert": "ln",
             "roberta-prelayernorm": "intermediate.LayerNorm",
@@ -27,8 +29,8 @@ class PreNormLayer(RobertaLayer):
         self.set_submodule(self.ff_norm, self.output.LayerNorm)
         self.output.LayerNorm = nn.Identity()
 
-    def _attend(self, attention, hidden, mask, cache, **kwargs):
-        normalized = getattr(attention, self.attention_norm)(hidden)
+    def _attend(self, attention, norm, hidden, mask, cache, **kwargs):
+        normalized = norm(hidden)
         attended, _ = attention.self(normalized, attention_mask=mask, cache=cache, **kwargs)
         return attention.output(attended, hidden)
 
@@ -41,10 +43,13 @@ class PreNormLayer(RobertaLayer):
         cache=None,
         **kwargs,
     ):
-        hidden_states = self._attend(self.attention, hidden_states, attention_mask, cache, **kwargs)
+        hidden_states = self._attend(
+            self.attention, self.attention_norms["self"], hidden_states, attention_mask, cache, **kwargs
+        )
         if encoder_hidden_states is not None:
             hidden_states = self._attend(
                 self.crossattention,
+                self.attention_norms["cross"],
                 hidden_states,
                 encoder_attention_mask,
                 cache,

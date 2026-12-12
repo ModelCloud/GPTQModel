@@ -312,7 +312,7 @@ class ViTPatchGenerator(nn.Module):
 
 def _forward_cpe(self: VisionTransformer, x: torch.Tensor) -> torch.Tensor:
     x = self.patch_generator(x)
-    if getattr(self, "grad_checkpointing", False) and not torch.jit.is_scripting():
+    if self.grad_checkpointing and not torch.jit.is_scripting():
         x = checkpoint_seq(self.blocks, x)
     else:
         x = self.blocks(x)
