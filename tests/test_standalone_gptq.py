@@ -122,7 +122,7 @@ def test_gptq_scale_rounding_after_load(tmp_path, requested):
     (tmp_path / "config.json").write_text(json.dumps(config))
     state = StandaloneLlama(config).state_dict()
     target = "model.layers.0.self_attn.q"
-    state["model.embed_tokens.weight"] = state["model.embed_tokens.weight"].half()
+    state["model.token_embedding.weight"] = state["model.token_embedding.weight"].half()
     for key, tensor in state.items():
         if key.endswith(".scales"):
             tensor.fill_(0.100116)

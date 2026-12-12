@@ -131,7 +131,7 @@ def _split_experts(state, config):
     for layer in range(config.num_hidden_layers):
         prefix = f"model.language_model.layers.{layer}.mlp.experts."
         gates = state.pop(prefix + "gate_up_proj")
-        downs = state.pop(prefix + "down_proj")
+        downs = state.pop(prefix + "down")
         for index, (gate, down) in enumerate(zip(gates, downs, strict=True)):
             g, u = gate.chunk(2)
             state[f"{prefix}{index}.gate_proj.weight"] = g.clone()
@@ -156,7 +156,8 @@ def test_intern_s2_packed_official_video_and_cache(tmp_path, split, fmt, calibra
     torch.manual_seed(591)
     oracle = InternS2PreviewForConditionalGeneration(config).eval()
     for layer in oracle.model.language_model.layers:
-        layer.mlp.gate.weight.normal_(std=0.15)
+        router = getattr(layer.mlp, "router", None)
+        (router if router is not None else layer.mlp.gate).weight.normal_(std=0.15)
     prompts = _prepared_prompts()
     source = tmp_path / "source"
     source.mkdir()
@@ -183,6 +184,9 @@ def test_intern_s2_packed_official_video_and_cache(tmp_path, split, fmt, calibra
     assert not any(key.endswith(".qweight") and not key.startswith("model.language_model.layers.") for key in tensors)
     unpacked = unpack_weights(tensors, fmt, 16, torch.float32)
     _glm_fuse_reference_experts(unpacked, config.text_config.num_experts)
+    for name in list(unpacked):
+        if name.endswith(".experts.down_proj"):
+            unpacked[name.removesuffix("down_proj") + "down"] = unpacked.pop(name)
     for name in ("mtp.fc.weight", "time_series_forecaster.aligner.horizon_head.weight"):
         unpacked.pop(name)
     oracle.load_state_dict(unpacked, strict=True)
@@ -202,8 +206,8 @@ def test_intern_s2_packed_official_video_and_cache(tmp_path, split, fmt, calibra
 
 
 @pytest.mark.parametrize(("large", "count", "packed_count", "digest"), [
-    (False, 31666, 30970, "fee1ac45dd44cab070a3ee686b637ede17263d4dcd7907d311a654b3b58049ab"),
-    (True, 93411, 92535, "506e8ce195da8f8c6f33c7393e6fd1d3c9a385d9197652fd16dd6dc27e812669"),
+    (False, 31666, 30970, "fac5f8a8f2e571974cfa448f9ae8e4701fecd0413190add00dfc69a385751e4b"),
+    (True, 93411, 92535, "3efe2a1c7f9431531df3ca0f38ff6987456c3f495d53c119223b61cb4adfdce4"),
 ])
 def test_intern_s2_released_causal_headers(large, count, packed_count, digest):
     from gptqmodel_torch.checkpoint import _source_shapes

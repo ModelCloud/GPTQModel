@@ -23,7 +23,7 @@ class _Glm5DeltaAttention(nn.Module):
         self.lower_bound = config["linear_lower_bound"]
         width, projected = config["hidden_size"], self.heads * self.dim
         for name in ("q", "k", "v"):
-            self.add_module(f"{name}_proj", packed_linear(config, width, projected, group, False))
+            self.add_module(name, packed_linear(config, width, projected, group, False))
             self.add_module(f"{name}_conv1d", nn.Conv1d(projected, projected, self.kernel, groups=projected, bias=False))
         self.b_proj = nn.Linear(width, self.heads, bias=False)
         self.f_a_proj = nn.Linear(width, self.dim, bias=False)

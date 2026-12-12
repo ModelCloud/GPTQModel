@@ -117,12 +117,22 @@ def test_hrm_text_packed_logits_cache_dispatch_and_prefix(tmp_path, kind, device
     quantize_checkpoint(src, packed, group_size=16, checkpoint_format=kind)
     tensors = dict(checkpoint_tensors(packed))
     qweights = {key.removesuffix(".qweight") + ".weight" for key in tensors if key.endswith(".qweight")}
-    expected = {key for key, value in reference.state_dict().items() if ".layers." in key and value.ndim == 2}
+    from tests.test_standalone_llama import released_key_map, released_state_dict
+
+    mapping = released_key_map(reference, dict.fromkeys(qweights))
+    expected = {
+        mapping[key] for key, value in reference.state_dict().items()
+        if ".layers." in key and value.ndim == 2 and key in mapping
+    }
     assert qweights == expected and len(expected) == 32
     for key, value in reference.state_dict().items():
-        if key not in expected:
-            torch.testing.assert_close(tensors[key], value, atol=0, rtol=0)
-    reference.load_state_dict(unpack_weights(tensors, kind, 16, torch.float32), strict=True)
+        canonical = mapping.get(key)
+        if canonical is None or canonical in expected:
+            continue
+        torch.testing.assert_close(tensors[canonical], value, atol=0, rtol=0)
+    reference.load_state_dict(
+        released_state_dict(reference, unpack_weights(tensors, kind, 16, torch.float32)), strict=True,
+    )
     reference.to(device)
     model = load_checkpoint(packed, device=device, dtype=torch.float32)
     assert model.config["layers_per_stack"] == 2 and len(model.layer_windows) == 12
@@ -188,7 +198,7 @@ def test_hrm_text_published_projection_inventory():
     shapes, projections = _source_shapes(model)
     assert len(shapes) == 259 and len(projections) == 256 and len(model.layer_windows) == 128
     digest = sha256(json.dumps(sorted(shapes.items()), separators=(",", ":")).encode()).hexdigest()
-    assert digest == "9a0ab83b064d0e6996a5678268fb2190695d3ff4e0d779684430c39a25bb9753"
+    assert digest == "34c39e9f032b80bbfeceb4fb528cc3fb6cca8604be66aa6205b815b1fcdfdc11"
 
 
 def test_hrm_text_rejects_ambiguous_checkpoint_layouts(tmp_path):

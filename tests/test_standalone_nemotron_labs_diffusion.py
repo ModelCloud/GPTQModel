@@ -41,8 +41,8 @@ def test_packed_nemotron_labs_diffusion_matches_encoder_and_sampler(source, tmp_
     model = load_checkpoint(packed, device=device, dtype=torch.float32)
     tensors = dict(checkpoint_tensors(packed))
     assert "diffusion_head.weight" in tensors
-    assert "encoder.layers.1.self_attn.q_proj.qweight" in tensors
-    assert model.encoder.embed_tokens.weight is not model.diffusion_head.weight
+    assert "encoder.layers.1.self_attn.q.qweight" in tensors
+    assert model.encoder.token_embedding.weight is not model.diffusion_head.weight
     reference = Model(config).eval().to(device)
     reference.load_state_dict(unpack_weights(tensors, fmt, 16, torch.float32))
 
@@ -171,7 +171,7 @@ def test_nemotron_sequential_gptq_replays_checkpoint_attention(tmp_path, mode):
     assert exported["true_sequential"] and exported["desc_act"]
     model = load_checkpoint(packed, device="cpu", dtype=torch.float32)
     plan = calibration_plan(model.family)
-    hidden = model.encoder.embed_tokens(ids)
+    hidden = model.encoder.token_embedding(ids)
     rotations = model.rotary_embeddings(torch.arange(ids.size(1))[None], hidden.dtype)
     for layer in model.encoder.layers:
         hidden = plan.replay(model, layer, hidden, rotations, None)

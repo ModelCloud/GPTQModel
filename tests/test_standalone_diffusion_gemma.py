@@ -61,14 +61,14 @@ def _oracle(packed, checkpoint_format, config):
         gate_up, down = [], []
         for j in range(config.text_config.num_experts):
             owner = f"{bank}.{j}"
-            gate_up.append(torch.cat([dense.pop(f"{owner}.{key}.weight") for key in ("gate_proj", "up_proj")]))
-            down.append(dense.pop(f"{owner}.down_proj.weight"))
+            gate_up.append(torch.cat([dense.pop(f"{owner}.{key}.weight") for key in ("gate", "up")]))
+            down.append(dense.pop(f"{owner}.down.weight"))
         dense[f"{bank}.gate_up_proj"] = torch.stack(gate_up)
-        dense[f"{bank}.down_proj"] = torch.stack(down)
+        dense[f"{bank}.down"] = torch.stack(down)
     for name, value in tuple(dense.items()):
         if name.startswith("model.decoder.") and "self_conditioning" not in name and not name.endswith(".layer_scalar"):
             dense[name.replace("model.decoder.", "model.encoder.language_model.", 1)] = value
-    dense["lm_head.weight"] = dense["model.decoder.embed_tokens.weight"]
+    dense["lm_head.weight"] = dense["model.decoder.token_embedding.weight"]
     reference.load_state_dict(dense)
     return reference
 
@@ -88,15 +88,15 @@ def test_packed_model_matches_encoder_canvas_and_native_sampler(release_layout, 
     model = load_checkpoint(packed, dtype=torch.float32)
     reference = _oracle(packed, checkpoint_format, config)
     assert model.lm_head.weight is model.token_embedding.weight
-    assert model.text_backbone.self_conditioning.gate_proj.out_features == 48
+    assert model.text_backbone.self_conditioning.gate.out_features == 48
     if calibrated:
         source_weights = load_file(source / "model.safetensors")
-        gate = model.text_backbone.self_conditioning.gate_proj
+        gate = model.text_backbone.self_conditioning.gate
         torch.testing.assert_close(
-            gate.weight, source_weights["model.decoder.self_conditioning.gate_proj.weight"], atol=0, rtol=0,
+            gate.weight, source_weights["model.decoder.self_conditioning.gate.weight"], atol=0, rtol=0,
         )
         attention = model.text_backbone.layers[0].self_attn
-        assert not torch.equal(attention.q_proj.g_idx, torch.arange(32, dtype=torch.int32) // 16)
+        assert not torch.equal(attention.q.g_idx, torch.arange(32, dtype=torch.int32) // 16)
     ids = torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11, 12], [12, 11, 10, 9, 8, 7, 6, 5, 4]])
     cache = BlockDiffusionCache(model.text_config, 14, 2)
     control = BlockDiffusionCache(config.text_config, 14, 2)

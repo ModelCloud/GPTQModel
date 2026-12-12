@@ -61,21 +61,44 @@ def _requests(*, wide=False, device="cpu"):
 
 
 def _oracle_state(unpacked, expected):
+    def runtime_name(name):
+        for bank in ("text_moe", "vision_moe"):
+            name = name.replace(f".mlp.{bank}.router.", f".mlp.{bank}.gate.")
+        for block in ("spatial_linear", "temporal_linear"):
+            root = f"model.resampler_model.{block}."
+            name = name.replace(root + "up.", root + "fc1.").replace(root + "down.", root + "fc2.")
+        return name
+
     state = {}
     for name in expected:
         if name == "lm_head.weight" and name not in unpacked:
-            state[name] = unpacked["model.language_model.embed_tokens.weight"]
+            state[name] = unpacked["model.language_model.token_embedding.weight"]
             continue
         prefix, family, projection = name.rpartition(".experts.")
+        if projection == "down":
+            projection = "down_proj"
         if not family or projection not in ("gate_up_proj", "down_proj"):
-            state[name] = unpacked[name]
+            state[name] = unpacked[runtime_name(name)]
             continue
-        names = ("gate_proj", "up_proj") if projection == "gate_up_proj" else (projection,)
+        names = ("gate", "up") if projection == "gate_up_proj" else ("down",)
         state[name] = torch.stack([
             torch.cat([unpacked[f"{prefix}.experts.{i}.{part}.weight"] for part in names], dim=0)
             for i in range(expected[name].size(0))
         ])
     return state
+
+
+def _release_names(state):
+    """Rewrite canonical vendored slots onto the physical publisher spellings."""
+    released = {}
+    for name, value in state.items():
+        for bank in ("text_moe", "vision_moe"):
+            name = name.replace(f".mlp.{bank}.router.", f".mlp.{bank}.gate.")
+        for block in ("spatial_linear", "temporal_linear"):
+            root = f"model.resampler_model.{block}."
+            name = name.replace(root + "up.", root + "0.").replace(root + "down.", root + "2.")
+        released[name] = value
+    return released
 
 
 @torch.inference_mode()
@@ -155,8 +178,8 @@ def test_ernie_vl_pack_prefill_cache_and_dispatch(tmp_path, fmt, flat):
     with torch.no_grad():
         for bank in (source_model.model.language_model.layers[1].mlp.text_moe,
                      source_model.model.language_model.layers[1].mlp.vision_moe):
-            bank.gate.moe_statics.e_score_correction_bias[0].copy_(torch.tensor([-0.01, 0.02, 0.006]))
-            bank.gate.weight.normal_(std=0.4)
+            bank.router.moe_statics.e_score_correction_bias[0].copy_(torch.tensor([-0.01, 0.02, 0.006]))
+            bank.router.weight.normal_(std=0.4)
             bank.experts.down_proj.normal_(std=0.15)
     source = tmp_path / "source"
     source.mkdir()
@@ -165,6 +188,7 @@ def test_ernie_vl_pack_prefill_cache_and_dispatch(tmp_path, fmt, flat):
     if flat:
         state = revert_weight_conversion(source_model, state)
         raw_config = legacy_config(config, "ernie4_5_moe_vl")
+    state = _release_names(state)
     raw_config["auto_map"] = {"AutoModel": "untrusted.Model"}
     (source / "config.json").write_text(json.dumps(raw_config))
     SafeTensors.save(source / "model.safetensors", {name: value for name, value in state.items() if name != "lm_head.weight"})
@@ -213,7 +237,7 @@ def test_ernie_vl_release_layout_digest():
         model = decoder_class(config)(config)
     shapes, projections = _source_shapes(model)
     shapes.pop("lm_head.weight")
-    expected = "de2ce6ea2eb69e7bc744158e761d74885403626f40c6fe531196a7a96274826c"
+    expected = "465b80f39856f0cc99536e8ed88afeae4575a2389b610293cd0f2a5af1b25a76"
     assert len(shapes) == 11132 and len(projections) == 10564
     assert sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == expected
 

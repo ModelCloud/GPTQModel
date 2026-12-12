@@ -27,7 +27,7 @@ def test_apertus15_release_inventory():
     assert len(shapes) == 764 and len(projections) == 192
     assert projections == calibration_plan("apertus1p5").projection_keys(model)
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "c9767dcf2bee98be7a01e2bfb2234d17e5e3d96f02f6f01f9efa417961ce1e46"
+    assert digest == "84056502d3d4f64db5610ac6bace5fd79684fa5d186fed2f64331eabd2d09de5"
 
 
 def _payload():
