@@ -60,7 +60,7 @@
       "vocab_size": 157184
     },
     "key_count": 14813,
-    "keys_sha256": "ea5faabb0afde6305b2332169f181eae0187793bd772fd8c1bfd191aa70ee38b"
+    "keys_sha256": "a3a24d1fbe4632086efd05d9f605752e3045ab5819fc8daee7627ba17edd4215"
   },
   "flash": {
     "repo": "inclusionAI/LLaDA2.0-flash",
@@ -123,7 +123,7 @@
       "vocab_size": 157184
     },
     "key_count": 24161,
-    "keys_sha256": "d38f91703ba21fc6265eb2a3a751abe1b26e13f7a2b09af8cd083a1cb6014dd3"
+    "keys_sha256": "2ff4a64766153ffb1e3f6a4eb3a14e52f3c9cec8c54332e8ae5b7de037a236e2"
   },
   "LLaDA2.0-mini-preview": {
     "repo": "inclusionAI/LLaDA2.0-mini-preview",
@@ -185,7 +185,7 @@
       "use_sliding_window": false
     },
     "key_count": 14813,
-    "keys_sha256": "ea5faabb0afde6305b2332169f181eae0187793bd772fd8c1bfd191aa70ee38b"
+    "keys_sha256": "a3a24d1fbe4632086efd05d9f605752e3045ab5819fc8daee7627ba17edd4215"
   },
   "LLaDA2.0-flash-preview": {
     "repo": "inclusionAI/LLaDA2.0-flash-preview",
@@ -247,7 +247,7 @@
       "use_sliding_window": false
     },
     "key_count": 24161,
-    "keys_sha256": "d38f91703ba21fc6265eb2a3a751abe1b26e13f7a2b09af8cd083a1cb6014dd3"
+    "keys_sha256": "2ff4a64766153ffb1e3f6a4eb3a14e52f3c9cec8c54332e8ae5b7de037a236e2"
   },
   "LLaDA2.0-flash-CAP": {
     "repo": "inclusionAI/LLaDA2.0-flash-CAP",
@@ -310,7 +310,7 @@
       "vocab_size": 157184
     },
     "key_count": 24161,
-    "keys_sha256": "d38f91703ba21fc6265eb2a3a751abe1b26e13f7a2b09af8cd083a1cb6014dd3"
+    "keys_sha256": "2ff4a64766153ffb1e3f6a4eb3a14e52f3c9cec8c54332e8ae5b7de037a236e2"
   },
   "LLaDA2.1-mini": {
     "repo": "inclusionAI/LLaDA2.1-mini",
@@ -373,7 +373,7 @@
       "vocab_size": 157184
     },
     "key_count": 14813,
-    "keys_sha256": "ea5faabb0afde6305b2332169f181eae0187793bd772fd8c1bfd191aa70ee38b"
+    "keys_sha256": "a3a24d1fbe4632086efd05d9f605752e3045ab5819fc8daee7627ba17edd4215"
   },
   "LLaDA2.1-flash": {
     "repo": "inclusionAI/LLaDA2.1-flash",
@@ -436,7 +436,7 @@
       "vocab_size": 157184
     },
     "key_count": 24161,
-    "keys_sha256": "d38f91703ba21fc6265eb2a3a751abe1b26e13f7a2b09af8cd083a1cb6014dd3"
+    "keys_sha256": "2ff4a64766153ffb1e3f6a4eb3a14e52f3c9cec8c54332e8ae5b7de037a236e2"
   },
   "LLaDA2.2-flash": {
     "repo": "inclusionAI/LLaDA2.2-flash",
@@ -503,6 +503,6 @@
       "use_sliding_window": false
     },
     "key_count": 24161,
-    "keys_sha256": "d38f91703ba21fc6265eb2a3a751abe1b26e13f7a2b09af8cd083a1cb6014dd3"
+    "keys_sha256": "2ff4a64766153ffb1e3f6a4eb3a14e52f3c9cec8c54332e8ae5b7de037a236e2"
   }
 }

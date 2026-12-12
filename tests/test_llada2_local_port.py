@@ -57,8 +57,8 @@ def tiny_model(version="2.1", **overrides):
     model = LLaDA2MoeModelLM(tiny_config(version, **overrides)).eval()
     with torch.no_grad():
         for layer in model.model.layers:
-            if hasattr(layer.mlp, "gate") and hasattr(layer.mlp.gate, "expert_bias"):
-                layer.mlp.gate.expert_bias.copy_(torch.tensor([0.09, -0.08, 0.13, -0.04]))
+            if hasattr(layer.mlp, "router") and hasattr(layer.mlp.router, "expert_bias"):
+                layer.mlp.router.expert_bias.copy_(torch.tensor([0.09, -0.08, 0.13, -0.04]))
     return model
 
 
@@ -120,16 +120,16 @@ def test_exact_full_checkpoint_key_inventory_on_meta(name):
     digest = hashlib.sha256("\n".join(sorted(state)).encode()).hexdigest()
     assert digest == audit["keys_sha256"]
     assert all(tensor.is_meta for tensor in state.values())
-    assert state["model.layers.0.attention.query_key_value.weight"].shape == (
+    assert state["model.layers.0.self_attn.fused_qkv.weight"].shape == (
         (config.num_attention_heads + 2 * config.num_key_value_heads) * config.head_dim,
         config.hidden_size,
     )
     first_moe = config.first_k_dense_replace
-    assert state[f"model.layers.{first_moe}.mlp.experts.0.gate_proj.weight"].shape == (
+    assert state[f"model.layers.{first_moe}.mlp.experts.0.gate.weight"].shape == (
         config.moe_intermediate_size,
         config.hidden_size,
     )
-    assert state[f"model.layers.{first_moe}.mlp.gate.expert_bias"].dtype == torch.float32
+    assert state[f"model.layers.{first_moe}.mlp.router.expert_bias"].dtype == torch.float32
 
 
 def reference_rms(value, weight, epsilon):
@@ -139,7 +139,7 @@ def reference_rms(value, weight, epsilon):
 def reference_forward(model, ids, visible=None):
     """Independent dense equations: no port forward, mask, RoPE or router helper."""
     cfg, state = model.config, model.state_dict()
-    hidden = F.embedding(ids, state["model.word_embeddings.weight"])
+    hidden = F.embedding(ids, state["model.token_embedding.weight"])
     batch, length = ids.shape
     rotary_dim = int(cfg.head_dim * cfg.partial_rotary_factor)
     frequencies = cfg.rope_theta ** (-torch.arange(0, rotary_dim, 2, dtype=torch.float64) / rotary_dim)
@@ -160,22 +160,22 @@ def reference_forward(model, ids, visible=None):
 
     def mlp(value, prefix):
         return linear(
-            F.silu(linear(value, prefix + ".gate_proj")) * linear(value, prefix + ".up_proj"), prefix + ".down_proj"
+            F.silu(linear(value, prefix + ".gate")) * linear(value, prefix + ".up"), prefix + ".down"
         )
 
     hidden_trace, routers = [hidden], []
     for index in range(cfg.num_hidden_layers):
         prefix = f"model.layers.{index}."
         normalized = norm(hidden, prefix + "input_layernorm")
-        packed = linear(normalized, prefix + "attention.query_key_value")
+        packed = linear(normalized, prefix + "self_attn.fused_qkv")
         sizes = [cfg.num_attention_heads * cfg.head_dim, cfg.num_key_value_heads * cfg.head_dim]
         query, key, value = packed.split([sizes[0], sizes[1], sizes[1]], -1)
         query = query.reshape(batch, length, cfg.num_attention_heads, cfg.head_dim).transpose(1, 2)
         key = key.reshape(batch, length, cfg.num_key_value_heads, cfg.head_dim).transpose(1, 2)
         value = value.reshape(batch, length, cfg.num_key_value_heads, cfg.head_dim).transpose(1, 2)
         if cfg.use_qk_norm:
-            query = norm(query, prefix + "attention.query_layernorm")
-            key = norm(key, prefix + "attention.key_layernorm")
+            query = norm(query, prefix + "self_attn.query_layernorm")
+            key = norm(key, prefix + "self_attn.key_layernorm")
         query, key = rope(query), rope(key)
         attended = []
         for head in range(cfg.num_attention_heads):
@@ -186,15 +186,15 @@ def reference_forward(model, ids, visible=None):
             probabilities = scores.float().softmax(-1).to(query.dtype)
             attended.append(probabilities @ value[:, kv])
         attended = torch.stack(attended, 2).flatten(2)
-        hidden = hidden + linear(attended, prefix + "attention.dense")
+        hidden = hidden + linear(attended, prefix + "self_attn.out")
         normalized = norm(hidden, prefix + "post_attention_layernorm")
         if cfg.num_experts is None or index < cfg.first_k_dense_replace:
             feedforward = mlp(normalized, prefix + "mlp")
         else:
             flat = normalized.flatten(0, 1)
-            logits = F.linear(flat.float(), state[prefix + "mlp.gate.weight"].float())
+            logits = F.linear(flat.float(), state[prefix + "mlp.router.weight"].float())
             scores = logits.sigmoid()
-            biased = scores + state[prefix + "mlp.gate.expert_bias"]
+            biased = scores + state[prefix + "mlp.router.expert_bias"]
             selected = []
             for row in range(flat.shape[0]):
                 if cfg.llada_version == "2.2":
@@ -548,7 +548,7 @@ def test_safetensors_dtype_roundtrip_and_failed_retry(tmp_path, version, dtype):
     # Check strict FP32 on load, not on .to(dtype), which intentionally casts all buffers.
     model.save_pretrained(tmp_path, safe_serialization=True)
     first = LLaDA2MoeQModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
-    assert first.model.layers[1].mlp.gate.expert_bias.dtype == torch.float32
+    assert first.model.layers[1].mlp.router.expert_bias.dtype == torch.float32
     ids = torch.tensor([[2, 3, 5, 6]])
     expected = first(ids).logits
     assert torch.isfinite(expected).all()
@@ -563,7 +563,7 @@ def test_safetensors_dtype_roundtrip_and_failed_retry(tmp_path, version, dtype):
     assert not list(destination.glob("*.bin"))
     weights = load_file(destination / "model.safetensors")
     bad = dict(weights)
-    bad["model.layers.1.attention.query_key_value.weight"] = torch.ones(1, 1)
+    bad["model.layers.1.self_attn.fused_qkv.weight"] = torch.ones(1, 1)
     save_file(bad, destination / "model.safetensors")
     with pytest.raises((RuntimeError, ValueError)):
         LLaDA2MoeQModel.loader.from_pretrained(destination, dtype=dtype)
@@ -625,9 +625,9 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
     reference = tiny_model(version, first_k_dense_replace=dense, use_bias=False)
     with torch.no_grad():
         for layer in reference.model.layers:
-            if hasattr(layer.mlp, "gate"):
-                layer.mlp.gate.weight.normal_(std=0.5)
-                layer.mlp.gate.expert_bias.copy_(torch.tensor([0.001, -0.0008, 0.0013, -0.0004]))
+            if hasattr(layer.mlp, "router"):
+                layer.mlp.router.weight.normal_(std=0.5)
+                layer.mlp.router.expert_bias.copy_(torch.tensor([0.001, -0.0008, 0.0013, -0.0004]))
     reference.save_pretrained(tmp_path, safe_serialization=True)
     write_tokenizer(tmp_path)
     # Force the same API-only dispatch path as ambiguous published configs.
@@ -648,7 +648,7 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
         name for name, mod in wrapper.model.named_modules() if isinstance(mod, torch.nn.Linear) and name != "lm_head"
     }
     for layer in range(dense, 2):
-        expected_names.discard(f"model.layers.{layer}.mlp.gate")
+        expected_names.discard(f"model.layers.{layer}.mlp.router")
     calibration = [
         {
             "input_ids": (torch.arange(8) + start).remainder(34).view(1, 8) + 2,
@@ -693,8 +693,8 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
         with torch.no_grad():
             torch.testing.assert_close(wrapper.model(**ids).logits, expected, rtol=0, atol=0)
         for layer in wrapper.model.model.layers:
-            if hasattr(layer.mlp, "gate"):
-                assert layer.mlp.gate.expert_bias.dtype == torch.float32
+            if hasattr(layer.mlp, "router"):
+                assert layer.mlp.router.expert_bias.dtype == torch.float32
 
 
 def test_ambiguous_metadata_and_unsupported_overrides_fail_closed_then_retry(tmp_path):
@@ -809,10 +809,10 @@ def test_default_lazy_offload_preserves_strict_fp32_nonzero_bias(tmp_path, dtype
     from gptqmodel.quantization.config import AWQConfig
 
     reference = tiny_model("2.0", use_bias=False)
-    bias_name = "model.layers.1.mlp.gate.expert_bias"
+    bias_name = "model.layers.1.mlp.router.expert_bias"
     bias = reference.state_dict()[bias_name]
     bias.copy_(torch.tensor([0.001234567, -0.000987654, 0.001345678, -0.000456789]))
-    reference.model.layers[1].mlp.gate.weight.data.normal_(std=0.5)
+    reference.model.layers[1].mlp.router.weight.data.normal_(std=0.5)
     reference.save_pretrained(tmp_path, safe_serialization=True)
     write_tokenizer(tmp_path)
     wrapper = GPTQModel.load(
