@@ -637,7 +637,6 @@ class MoonViT3dPretrainedModel(TypedPreTrainedModel):
                 "linear_bias": config.linear_bias,
                 "attn_implementation": config._attn_implementation,
             },
-            use_deterministic_attn=getattr(self, "use_deterministic_attn", False),
         )
 
     def forward(self, pixel_values: torch.Tensor, grid_thws: torch.Tensor) -> torch.Tensor:

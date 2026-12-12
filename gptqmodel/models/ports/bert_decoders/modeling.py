@@ -124,10 +124,12 @@ class _Backbone(RobertaPreTrainedModel):
             self.pooler = nn.Linear(config.hidden_size, config.hidden_size)
             if not config.use_bias:
                 for layer in self.encoder.layer:
-                    for attention in (layer.attention, getattr(layer, "crossattention", None)):
-                        if attention is not None:
-                            for linear in (attention.self.q, attention.self.k, attention.self.v):
-                                linear.register_parameter("bias", None)
+                    attentions = (
+                        (layer.attention, layer.crossattention) if config.add_cross_attention else (layer.attention,)
+                    )
+                    for attention in attentions:
+                        for linear in (attention.self.q, attention.self.k, attention.self.v):
+                            linear.register_parameter("bias", None)
         self.has_embed_positions = config.model_type == "roformer"
         if self.has_embed_positions:
             from .rotary import RotaryAttention, sinusoidal_positions

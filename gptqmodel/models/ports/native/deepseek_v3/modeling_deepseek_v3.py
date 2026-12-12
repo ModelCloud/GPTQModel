@@ -268,6 +268,10 @@ class DeepseekV3Model(DeepseekV3PreTrainedModel, mistral.MistralModel):
             hidden_states = layer(hidden_states, **layer_kwargs)
         return hidden_states
 
+    @staticmethod
+    def prepare_attention_mask(config, states, mask, cache, position_ids):
+        return create_causal_mask(config, states, mask, cache, position_ids)
+
     @merge_with_config_defaults
     @capture_outputs
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
@@ -289,8 +293,7 @@ class DeepseekV3Model(DeepseekV3PreTrainedModel, mistral.MistralModel):
         if position_ids is None:
             offset = cache.get_seq_length() if cache is not None else 0
             position_ids = (torch.arange(x.shape[1], device=x.device) + offset).unsqueeze(0)
-        make_mask = getattr(self, "prepare_attention_mask", create_causal_mask)
-        mask = make_mask(self.config, x, attention_mask, cache, position_ids)
+        mask = self.prepare_attention_mask(self.config, x, attention_mask, cache, position_ids)
         rotary = self.rotary_emb(x, position_ids)
         x = self._forward_layers(
             x, attention_mask=mask, cache=cache, position_ids=position_ids,
