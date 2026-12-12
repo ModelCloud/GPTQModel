@@ -20,6 +20,7 @@ from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
 from ...rotary import INTERLEAVED, RotaryEmbedding
 from ..auto import NativePreTrainedModel
+from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP
 from .configuration_cohere import CohereConfig
 
@@ -53,25 +54,12 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     return rotate(q), rotate(k)
 
 
-class CohereAttention(nn.Module):
+class CohereAttention(DenseGqaAttention):
     apply_rotary = staticmethod(apply_rotary_pos_emb)
     _supports_qk_norm = True
 
     def __init__(self, config, layer_idx=None):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
-        self.scaling = self.head_dim**-0.5
-        self.attention_dropout = config.attention_dropout
-        self.is_causal = True
-        query_width = self.head_dim * config.attention_heads
-        kv_width = self.head_dim * config.key_value_heads
-        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
+        super().__init__(config, layer_idx)
         self.use_qk_norm = self._supports_qk_norm and config.use_qk_norm
         if self.use_qk_norm:
             self.q_norm = CohereLayerNorm((config.attention_heads, self.head_dim), config.layer_norm_eps)
