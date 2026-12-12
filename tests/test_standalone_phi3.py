@@ -45,17 +45,23 @@ def test_phi3_packed_projection_logits_and_generation(tmp_path, fmt, window, dev
     for name, projection in model.named_modules():
         if hasattr(projection, "qweight"):
             owner, leaf = name.rsplit(".", 1)
-            if leaf in ("gate_proj", "up_proj"):
+            if leaf in ("gate", "up"):
                 fused = reference.get_submodule(owner + ".gate_up_proj").weight
-                weight = fused.chunk(2, dim=0)[int(leaf == "up_proj")]
+                weight = fused.chunk(2, dim=0)[int(leaf == "up")]
+            elif leaf == "fused_qkv":
+                weight = reference.get_submodule(owner + ".qkv_proj").weight
+            elif leaf == "out":
+                weight = reference.get_submodule(owner + ".o_proj").weight
+            elif leaf == "down":
+                weight = reference.get_submodule(owner).down_proj.weight
             else:
-                weight = reference.get_submodule(owner + ".qkv_proj" if leaf == "qkv" else name).weight
+                weight = reference.get_submodule(name).weight
             weight.copy_(projection(torch.eye(projection.in_features, device=device)).T)
             names.add(name)
     assert names == {
         f"model.layers.{i}.{name}"
         for i in range(2)
-        for name in ("self_attn.qkv", "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")
+        for name in ("self_attn.fused_qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down")
     }
     ids = torch.tensor([[0, 0, 1, 2, 3, 4, 5, 6], [2, 3, 4, 5, 6, 7, 8, 9]], device=device)
     padding = ids.ne(0)
@@ -126,10 +132,10 @@ def test_phi3_legacy_packed_gate_up_reloads_per_layer(tmp_path, fmt):
     # A real descriptor for each packed layout, including legacy exports
     # containing an explicit shared activation-order map.
     for part in ("qweight", "qzeros", "scales", "g_idx"):
-        gate = state.pop(prefix + "gate_proj." + part, None)
+        gate = state.pop(prefix + "gate." + part, None)
         if gate is None:
             continue
-        up = state.pop(prefix + "up_proj." + part)
+        up = state.pop(prefix + "up." + part)
         if part == "g_idx":
             assert torch.equal(gate, up)
             merged = gate
@@ -145,10 +151,10 @@ def test_phi3_legacy_packed_gate_up_reloads_per_layer(tmp_path, fmt):
     restored = load_checkpoint(legacy)
     ids = torch.tensor([[1, 8, 9, 5]])
     assert hasattr(restored.model.layers[0].mlp, "gate_up_proj")
-    assert hasattr(restored.model.layers[1].mlp, "gate_proj")
+    assert hasattr(restored.model.layers[1].mlp, "gate")
     torch.testing.assert_close(restored(ids).logits, original(ids).logits)
 
-    state[prefix + "gate_proj.qweight"] = state[prefix + "gate_up_proj.qweight"].clone()
+    state[prefix + "gate.qweight"] = state[prefix + "gate_up_proj.qweight"].clone()
     save_file(state, legacy / "model.safetensors")
     with pytest.raises(ValueError, match="Unexpected|Conflicting"):
         load_checkpoint(legacy)

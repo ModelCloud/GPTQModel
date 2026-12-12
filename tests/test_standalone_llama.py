@@ -207,7 +207,10 @@ def _qwen2_bias(bias, layer_index, projection_index):
 
 
 def _block_model_dependencies():
-    forbidden = {"gptqmodel", "sentencepiece", "tiktoken", "tokenicer", "tokenicer_serialized", "transformers"}
+    # ``tokenicer`` is a declared base dependency of the standalone wheel (see
+    # ``scripts/standalone-wheel.toml``); the guard only keeps the heavy model
+    # and tokenizer frameworks out of the torch-only worker.
+    forbidden = {"gptqmodel", "sentencepiece", "tiktoken", "transformers"}
     assert forbidden.isdisjoint(name.partition(".")[0] for name in sys.modules)
 
     class BlockModelDependencies:

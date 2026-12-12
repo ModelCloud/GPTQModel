@@ -7,16 +7,22 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .checkpoint import CheckpointIndexView
+from .checkpoint import CheckpointIndexView, rename_checkpoint_keys
 from .lfm2 import StandaloneLfm2, _Lfm2Block
 from .lfm_config import lfm2_moe_config
 from .llama import _W1W3W2MLP
 from .mixtral import apply_experts, normalize_expert_index
 
 
-CHECKPOINT_EXPERT_NAMES = {"gate": "w1", "up": "w3", "down": "w2"}
-RUNTIME_EXPERT_NAMES = {checkpoint: runtime for runtime, checkpoint in CHECKPOINT_EXPERT_NAMES.items()}
-_EXPERT_PROJECTION = pcre.compile(r"(.*\.feed_forward\.experts\.\d+\.)(gate|up|down|w1|w3|w2)(\..*)")
+CHECKPOINT_EXPERT_NAMES = {
+    "gate": "w1", "up": "w3", "down": "w2",
+    "gate_proj": "w1", "up_proj": "w3", "down_proj": "w2",
+}
+RUNTIME_EXPERT_NAMES = {"w1": "gate", "w3": "up", "w2": "down"}
+_EXPERT_PROJECTION = pcre.compile(
+    r"(.*\.(?:feed_forward|mlp)\.experts\.\d+\.)"
+    r"(gate_proj|up_proj|down_proj|gate|up|down|w1|w3|w2)(\..*)"
+)
 
 
 def map_expert_projection(name, names):
@@ -65,9 +71,17 @@ class StandaloneLfm2Moe(StandaloneLfm2):
 
     def normalize_checkpoint_index(self, index):
         config = self.config
+        # The vendored port writes the canonical `mlp` container and the fused
+        # `gate_up_proj`/`down` expert bank plus a `router`; accept both that
+        # and the released `feed_forward`/`w1`/`w2`/`w3` spellings.
+        index = rename_checkpoint_keys(
+            index,
+            lambda key: key.replace(".feed_forward.", ".mlp.").replace(".mlp.router.", ".mlp.gate."),
+            "LFM2",
+        )
         index = normalize_expert_index(
             index, config["experts"], config["hidden_size"], config["moe_intermediate_size"],
-            "LFM2", module="feed_forward",
+            "LFM2", module="mlp",
         )
         refs = {}
         for name, ref in index.refs.items():

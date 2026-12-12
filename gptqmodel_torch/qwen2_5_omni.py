@@ -114,8 +114,32 @@ class _OmniThinker(_ImageTokenDecoder):
     def checkpoint_export_key(name):
         for original, local in _THINKER_CHECKPOINT[3:]:
             if name.startswith(local):
-                return original + name[len(local):]
-        return name
+                name = original + name[len(local):]
+                break
+        from .attention_keys import default_checkpoint_attention_key
+        from .checkpoint_keys import default_checkpoint_leaf
+
+        if name.startswith("thinker.audio_tower."):
+            # The released Whisper-style tower keeps fc1/fc2 and *_proj leaves.
+            for modern, released in (
+                (".self_attn.q.", ".self_attn.q_proj."),
+                (".self_attn.k.", ".self_attn.k_proj."),
+                (".self_attn.v.", ".self_attn.v_proj."),
+                (".self_attn.out.", ".self_attn.out_proj."),
+                (".final_layernorm.", ".final_layer_norm."),
+                (".up.", ".fc1."),
+                (".down.", ".fc2."),
+            ):
+                if modern in name:
+                    name = name.replace(modern, released)
+            return name
+        if name.startswith("thinker.visual."):
+            name = name.replace(".self_attn.", ".attn.")
+            name = name.replace(".input_layernorm.", ".norm1.").replace(
+                ".post_attention_layernorm.", ".norm2."
+            )
+            return default_checkpoint_leaf(name)
+        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
 
     def _audio_recordings(self, features, mask, lengths):
         tower = self.model.audio_tower

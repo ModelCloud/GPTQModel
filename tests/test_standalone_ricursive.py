@@ -50,7 +50,7 @@ def test_ripple_calibrates_values_from_original_embeddings(ripple_source, tmp_pa
     packed = tmp_path / "calibrated"
     _worker("calibrate_gptq_v2", ripple_source, "cpu", packed)
     model = load_checkpoint(packed)
-    names = ("model.layers.1.self_attn.v_proj", "model.layers.1.self_attn.q_proj", "model.layers.1.self_attn.g_proj")
+    names = ("model.layers.1.self_attn.v", "model.layers.1.self_attn.q", "model.layers.1.self_attn.g_proj")
     rows = _capture_inputs(model, names, _CALIBRATION_IDS)
     for name in names:
         assert torch.equal(model.get_submodule(name).g_idx, _column_groups(rows[name], group_size=32)), name
@@ -100,4 +100,4 @@ def test_ripple_released_shape_inventory():
     assert (len(shapes), len(projections)) == (1203, 640)
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     # Both pinned BF16 releases have the same complete physical shape inventory.
-    assert digest == "42ea993abc96d415e59d0e3a7c50798541f952a7e9aaa34b45a980fbc9ba715e"
+    assert digest == "4a3b7ed84c679c43e2578a2c3510a6a37143ca8e7201d5704fdb4906240e24ed"

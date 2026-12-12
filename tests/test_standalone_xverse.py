@@ -71,6 +71,7 @@ def test_xverse_published_inventory(release):
 
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.llama import decoder_class
+    from tests.test_standalone_llama import released_key_map
 
     fixture = read_port_json(PORTS / "xverse/checkpoint_inventories.json")[release]
     keys = fixture["keys"]
@@ -78,9 +79,15 @@ def test_xverse_published_inventory(release):
     with torch.device("meta"):
         model = decoder_class(config).from_dense_index(config, SimpleNamespace(keys=lambda: keys))
     shapes, _ = _source_shapes(model)
-    assert shapes.keys() == set(keys)
+    # The published fixture uses released leaf names; compare after the loader's
+    # canonicalization so the invariant is about coverage, not spelling.
+    released = SimpleNamespace(state_dict=lambda: dict.fromkeys(keys, torch.empty(0)))
+    mapped = released_key_map(released, dict.fromkeys(shapes, torch.empty(0)))
+    assert set(mapped.values()) == set(shapes)
     if "state" in fixture:
-        assert shapes == {key: tuple(tensor["shape"]) for key, tensor in fixture["state"].items()}
+        assert shapes == {
+            mapped[key]: tuple(tensor["shape"]) for key, tensor in fixture["state"].items()
+        }
 
 
 def test_xverse_rejects_stateful_dynamic_moe_rotary():

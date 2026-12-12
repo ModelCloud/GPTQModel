@@ -90,6 +90,8 @@ _FFN_CONTAINERS = {
     "v_message_gate",
     # Vision encoders stack their patch merger as a gated MLP.
     "merger",
+    # Nemotron-H keeps its gated MLP beside the Mamba mixer.
+    "mixer",
     "mlp",
     "shared_experts",
 }

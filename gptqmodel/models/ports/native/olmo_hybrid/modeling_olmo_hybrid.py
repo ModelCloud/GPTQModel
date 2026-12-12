@@ -66,6 +66,8 @@ class OlmoHybridPreTrainedModel(olmo.Olmo2PreTrainedModel):
 class OlmoHybridModel(OlmoHybridPreTrainedModel):
     forward = GraniteMoeHybridModel.forward
     output_class = BaseModelOutputWithPast
+    # The shared forward scales embeddings; OLMo Hybrid has no multiplier field.
+    embedding_multiplier = 1.0
 
     def __init__(self, config):
         super().__init__(config)
