@@ -118,6 +118,11 @@ Calibration holds the complete teacher and its FP32 sketch pairs on the
 quantization device. Both projection dimensions need a supported Hadamard
 width and must be divisible by their tile dimensions.
 
+A layer whose MLP is conditional (dense or routed experts, such as Qwen3-MoE)
+lists both layouts in its module tree. Only one exists on a given layer, so
+the sketch collector skips the branch the layer does not have and quantizes
+the routed experts.
+
 The CPTC paper's LLM experiment uses these transforms and two-sided rounding
 with a larger Sketch B corpus. GPT-QModel traverses each tile in row-major
 order. Both codebook formats use the same packed trellis layout. [CPTC paper](https://arxiv.org/abs/2611.22019)

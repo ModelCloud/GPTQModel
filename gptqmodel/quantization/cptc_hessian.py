@@ -132,7 +132,14 @@ def collect_model_hessian_sketches(qmodel, batches, *, exclude_attention_sinks=F
                 name = f"{path}.{relative}"
                 if config.dynamic_get(layer_name=name) is False:
                     continue
-                projection = layer.get_submodule(relative)
+                try:
+                    projection = layer.get_submodule(relative)
+                except AttributeError:
+                    # A tree can list both layouts of a conditional block: the
+                    # routed-expert projections and the dense fallback. Only
+                    # one exists on a given layer, so a missing branch is a
+                    # spec that does not apply here, not an error.
+                    continue
                 if not qmodel.should_quantize_module(model, name, projection, config):
                     continue
                 projections[name] = projection
