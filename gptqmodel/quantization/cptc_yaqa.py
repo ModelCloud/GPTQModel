@@ -64,6 +64,27 @@ def rotate_matrix(matrix, input_signs, output_signs, *, inverse=False):
     return hadamard(rows.T * output_signs).T.contiguous()
 
 
+def _cholesky(matrix):
+    """Lower Cholesky factor, through MLX's CPU stream when that is faster.
+
+    The trailing update in a factorization cancels against the damping floor,
+    so reduced precision is not an option here; the win comes from shaping the
+    exact FP64 factorization around MLX's faster LAPACK. Host FP64 only: a
+    CUDA/ROCm/NPU matrix keeps torch's own FP64 solver.
+    """
+
+    try:
+        from gptqmodel_torch.linalg import fp64_cholesky, fp64_cholesky_supported
+    except ImportError:  # pragma: no cover - standalone runtime without gptqmodel_torch
+        return torch.linalg.cholesky(matrix)
+    if fp64_cholesky_supported(matrix):
+        try:
+            return fp64_cholesky(matrix)
+        except (RuntimeError, ValueError):
+            pass
+    return torch.linalg.cholesky(matrix)
+
+
 def block_feedback(sketch, signs, tile, damping):
     # Orthogonal congruence preserves the mean diagonal. Damping makes the
     # empirical sketches positive definite even with few calibration rows.
@@ -76,7 +97,7 @@ def block_feedback(sketch, signs, tile, damping):
         return torch.zeros_like(hessian, dtype=torch.float32)
     hessian = (hessian + hessian.T) / (2 * mean)
     hessian.diagonal().add_(damping)
-    chol = torch.linalg.cholesky(hessian)
+    chol = _cholesky(hessian)
     width = chol.shape[0]
     groups = width // tile
     diagonal = chol.reshape(groups, tile, groups, tile).diagonal(dim1=0, dim2=2).movedim(-1, 0)

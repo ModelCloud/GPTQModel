@@ -33,6 +33,7 @@ from .cholesky_inverse import (
     inverse_cholesky_factor_supported,
 )
 from .eigh import eigh, eigh_supported
+from .fp64_cholesky import fp64_cholesky, fp64_cholesky_supported
 from .gemm import fp32_gemm, inverse_diagonal_blocks
 from .inv import inv, inv_supported
 from .inv_ex import inv_ex, inv_ex_supported
@@ -57,6 +58,7 @@ _CALLABLES = frozenset(
         "cholesky_ex",
         "cholesky_inverse",
         "eigh",
+        "fp64_cholesky",
         "fp32_gemm",
         "inv",
         "inv_ex",
