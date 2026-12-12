@@ -253,13 +253,9 @@ class Dots3NoteAudioConvStem(nn.Module):
 
 
 class Dots3NoteAudioRotaryEmbedding(mistral.MistralRotaryEmbedding):
-    @staticmethod
-    def compute_default_rope_parameters(config, **kwargs):
-        width = int(config.head_dim * config.rope_parameters["partial_rotary_factor"])
-        return 1.0 / (
-            config.rope_parameters["rope_theta"]
-            ** (torch.arange(0, width, 2, device=kwargs.get("device")).float() / width)
-        ), 1.0
+    pass
+
+
 
 
 class Dots3NoteAudioAttention(nn.Module):

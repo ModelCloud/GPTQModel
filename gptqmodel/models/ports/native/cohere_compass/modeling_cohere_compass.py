@@ -71,12 +71,6 @@ class CohereCompassRotaryEmbedding(PatternRotaryEmbedding):
     def compute_frequencies(self, kind, device=None):
         return self.frequencies(kind)
 
-    @staticmethod
-    def compute_default_rope_parameters(config, layer_type=None, **kwargs):
-        width = config.head_dim
-        power = torch.arange(0, width, 2, dtype=torch.float32, device=kwargs.get("device")) / width
-        return (config.rope_parameters[layer_type]["rope_theta"] ** power).reciprocal(), 1.0
-
     def frequencies(self, kind):
         return ROPE_INIT_FUNCTIONS.get(self.rope_type[kind], self.compute_default_rope_parameters)(
             self.config, layer_type=kind
