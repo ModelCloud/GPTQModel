@@ -30,6 +30,7 @@ from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 
 from ...rotary import PatternRotaryEmbedding
 from ..auto import AutoModel, NativePreTrainedModel
+from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP
 from ..gemma2.modeling_gemma2 import Gemma2DecoderLayer, Gemma2ForCausalLM
 from .configuration_gemma3 import Gemma3Config, Gemma3TextConfig
@@ -54,26 +55,15 @@ class Gemma3RotaryEmbedding(PatternRotaryEmbedding):
         super().__init__(config, layer_types=sorted(set(config.layer_types)))
 
 
-class Gemma3Attention(nn.Module):
+class Gemma3Attention(DenseGqaAttention):
     def __init__(self, config, layer_idx=None):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
+        super().__init__(config, layer_idx)
         self.scaling = config.query_pre_attn_scalar ** -0.5
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.layer_type = config.layer_types[layer_idx]
         self.is_sliding = self.layer_type == "sliding_attention"
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
         self.attn_logit_softcapping = config.attn_logit_softcapping
         self.is_causal = not config.use_bidirectional_attention
-        self.attention_dropout = config.attention_dropout
-        query_width = self.head_dim * config.attention_heads
-        kv_width = self.head_dim * config.key_value_heads
-        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
         self.q_norm = Gemma3RMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Gemma3RMSNorm(self.head_dim, config.rms_norm_eps)
 
