@@ -51,6 +51,11 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
      `if not return_dict: return tuple(...)`;
    - config fields `rope_parameters`, `dtype`, `layer_types`; heads take
      `logits_to_keep`; `_tied_weights_keys` is a dict;
+   - rotary embeddings subclass `RotaryEmbedding` (single pattern) or
+     `PatternRotaryEmbedding` (per layer type) from
+     `gptqmodel/models/ports/rotary.py`; declare `layout` and override
+     `compute_frequencies` only, never re-register buffers or rebuild the
+     cos/sin phase;
    - weight init through `transformers.initialization`;
    - no `_supports_cache_class` / `_supports_static_cache` /
      `_supports_quantized_cache` / `_supports_flash_attn_2`, no version

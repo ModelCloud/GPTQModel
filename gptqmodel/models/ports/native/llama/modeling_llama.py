@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native PyTorch decoder and prediction heads for Llama checkpoints."""
 
-import torch
 from torch import nn
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import (
@@ -11,7 +10,6 @@ from transformers.modeling_layers import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 
@@ -20,9 +18,9 @@ from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.attention import split_heads
 from gptqmodel_torch.llama_layers import LlamaRMSNorm as TorchLlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
-from gptqmodel_torch.nn import rotary_cos_sin
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ...rotary import RotaryEmbedding
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
@@ -40,27 +38,8 @@ class LlamaMLP(ActivatedGatedMLP):
         self.config = config
 
 
-class LlamaRotaryEmbedding(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.original_max_seq_len = self.max_seq_len_cached = config.max_position_embeddings
-        self.rope_type = config.rope_parameters["rope_type"]
-        initializer = ROPE_INIT_FUNCTIONS.get(self.rope_type, self.compute_default_rope_parameters)
-        frequencies, self.attention_scaling = initializer(config)
-        self.register_buffer("inv_freq", frequencies, persistent=False)
-        self.register_buffer("original_inv_freq", frequencies.clone(), persistent=False)
-
-    @staticmethod
-    def compute_default_rope_parameters(config, **kwargs):
-        width = config.head_dim
-        powers = torch.arange(0, width, 2, dtype=torch.float32, device=kwargs.get("device")) / width
-        return (config.rope_parameters["rope_theta"] ** powers).reciprocal(), 1.0
-
-    @torch.no_grad()
-    @dynamic_rope_update
-    def forward(self, x, position_ids):
-        return rotary_cos_sin(position_ids, self.inv_freq, x.dtype, self.attention_scaling)
+class LlamaRotaryEmbedding(RotaryEmbedding):
+    pass
 
 
 class LlamaAttention(nn.Module):

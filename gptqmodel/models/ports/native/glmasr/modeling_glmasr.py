@@ -6,12 +6,13 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from gptqmodel_torch.activations import ACT2FN
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPooling, CausalLMOutputWithPast
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
+
+from gptqmodel_torch.activations import ACT2FN
 
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward
@@ -20,11 +21,7 @@ from .configuration_glmasr import GlmAsrConfig, GlmAsrEncoderConfig
 
 
 class GlmAsrRotaryEmbedding(LlamaRotaryEmbedding):
-    @staticmethod
-    def compute_default_rope_parameters(config, **kwargs):
-        width = int((config.hidden_size // config.attention_heads) * config.rope_parameters["partial_rotary_factor"])
-        powers = torch.arange(0, width, 2, device=kwargs.get("device")).float() / width
-        return (config.rope_parameters["rope_theta"] ** powers).reciprocal(), 1.0
+    pass
 
 
 class GlmAsrAttention(nn.Module):

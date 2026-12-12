@@ -9,7 +9,6 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
@@ -19,6 +18,7 @@ from gptqmodel_torch.attention import eager_grouped_attention as eager_attention
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
+from ...rotary import INTERLEAVED, RotaryEmbedding
 from ..auto import NativePreTrainedModel
 from ..dense_mlp import ActivatedGatedMLP
 from .configuration_cohere import CohereConfig
@@ -39,30 +39,8 @@ class CohereLayerNorm(nn.Module):
         return result if self.bias is None else result + self.bias
 
 
-class CohereRotaryEmbedding(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.rope_type = config.rope_parameters["rope_type"]
-        self.original_max_seq_len = config.max_position_embeddings
-        self.max_seq_len_cached = self.original_max_seq_len
-        initialize = ROPE_INIT_FUNCTIONS.get(self.rope_type, self.compute_default_rope_parameters)
-        frequencies, self.attention_scaling = initialize(config)
-        self.register_buffer("inv_freq", frequencies, persistent=False)
-        self.register_buffer("original_inv_freq", frequencies.clone(), persistent=False)
-
-    @staticmethod
-    def compute_default_rope_parameters(config, device=None, seq_len=None):
-        width = config.head_dim
-        exponent = torch.arange(0, width, 2, device=device, dtype=torch.float32) / width
-        return (config.rope_parameters["rope_theta"] ** exponent).reciprocal(), 1.0
-
-    @torch.no_grad()
-    @dynamic_rope_update
-    def forward(self, x, position_ids):
-        phase = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
-        phase = phase.repeat_interleave(2, dim=-1)
-        return tuple((wave(phase) * self.attention_scaling).to(x.dtype) for wave in (torch.cos, torch.sin))
+class CohereRotaryEmbedding(RotaryEmbedding):
+    layout = INTERLEAVED
 
 
 def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):

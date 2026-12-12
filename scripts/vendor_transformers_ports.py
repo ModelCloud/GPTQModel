@@ -215,7 +215,6 @@ HAND_WRITTEN = {f"{family}/modeling_{family}.py" for family in INDEPENDENT_FAMIL
     "qwen3_omni_moe/code2wav.py",
     "qwen3_omni_moe/talker.py",
     "qwen3_omni_moe/thinker.py",
-    "rotary_forward.py",
 }
 SRC = MODELS = DEST = None
 

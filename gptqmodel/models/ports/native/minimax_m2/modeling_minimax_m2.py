@@ -26,11 +26,7 @@ from .configuration_minimax_m2 import MiniMaxM2Config
 
 
 class MiniMaxM2RotaryEmbedding(LlamaRotaryEmbedding):
-    @staticmethod
-    def compute_default_rope_parameters(config, **kwargs):
-        width = int(config.head_dim * config.rope_parameters.get("partial_rotary_factor", 1.0))
-        exponent = torch.arange(0, width, 2, device=kwargs.get("device")).float() / width
-        return 1 / (config.rope_parameters["rope_theta"] ** exponent), 1.0
+    pass
 
 
 class MiniMaxM2TopKRouter(MixtralTopKRouter):
