@@ -7,7 +7,7 @@ import time
 import pytest
 import torch
 
-from gptqmodel_nfx import autotune
+import gptqmodel_nfx.autotune as autotune
 
 
 mx = pytest.importorskip("mlx.core")
