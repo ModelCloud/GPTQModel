@@ -122,6 +122,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
             self.resampler = self.init_resampler(self.embed_dim, self.vision_dim)
 
         # init audio module
+        self.audio_encoder_layer = None
         if self.config.init_audio:
             self.apm = self.init_audio_module()
             audio_output_dim = self.apm.config.d_model
@@ -612,7 +613,7 @@ class MiniCPMO(MiniCPMOPreTrainedModel):
                 cnn_min_length=cnn_min_length,
             )
 
-            if hasattr(self, "audio_encoder_layer"):
+            if self.audio_encoder_layer is not None:
                 audio_states = audio_outputs.hidden_states[self.audio_encoder_layer]
             else:
                 audio_states = audio_outputs.last_hidden_state
