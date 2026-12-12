@@ -20,6 +20,7 @@ from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import CausalMaskDecoderForward528, PostNormDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
+from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import DenseDecoderMLP
 from .configuration_olmo2 import Olmo2Config
 
@@ -41,27 +42,13 @@ class Olmo2RMSNorm(LlamaRMSNorm):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
 
 
-class Olmo2Attention(nn.Module):
+class Olmo2Attention(DenseGqaAttention):
     norm_class = Olmo2RMSNorm
 
     def __init__(self, config, layer_idx=None):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
-        self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
-        self.attention_dropout = config.attention_dropout
-        self.is_causal = True
-        query_width = config.attention_heads * self.head_dim
-        kv_width = config.key_value_heads * self.head_dim
-        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
-
-        self.q_norm = self.norm_class(query_width, config.rms_norm_eps)
-        self.k_norm = self.norm_class(kv_width, config.rms_norm_eps)
+        super().__init__(config, layer_idx)
+        self.q_norm = self.norm_class(config.attention_heads * self.head_dim, config.rms_norm_eps)
+        self.k_norm = self.norm_class(config.key_value_heads * self.head_dim, config.rms_norm_eps)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
