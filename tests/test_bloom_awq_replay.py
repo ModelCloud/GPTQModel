@@ -10,14 +10,14 @@ import torch
 import torch.nn as nn
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import BloomConfig
-from transformers.models.bloom.modeling_bloom import BloomForCausalLM, build_alibi_tensor
 from transformers.tokenization_utils_fast import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.definitions.bloom import BloomQModel
+from gptqmodel.models.ports.native.bloom.configuration_bloom import BloomConfig
+from gptqmodel.models.ports.native.bloom.modeling_bloom import BloomForCausalLM, build_alibi_tensor
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
@@ -84,8 +84,12 @@ def _case(*, batch=3, heads=4, post_layernorm=False, dtype=torch.float32):
     finally:
         for handle in handles:
             handle.remove()
-    args, kwargs = calls["self_attention"]
-    kwargs["residual"] = args[1]
+    args, kwargs = calls["self_attn"]
+    # The native block passes residual/alibi/mask positionally; AWQ replay
+    # expects them as explicit keyword context.
+    for position, name in ((1, "residual"), (2, "alibi"), (3, "attention_mask")):
+        if len(args) > position:
+            kwargs.setdefault(name, args[position])
     return SimpleNamespace(
         model=model,
         wrapper=wrapper,
@@ -169,7 +173,7 @@ def test_bloom_real_submodules_execute_cleanly_with_replay_inputs():
 
     block = model.transformer.h[0]
     mlp = block.mlp
-    attn = block.self_attention
+    attn = block.self_attn
 
     x = torch.randn(1, 16, 64)
 
@@ -188,7 +192,7 @@ def test_bloom_real_submodules_execute_cleanly_with_replay_inputs():
 @torch.inference_mode()
 def test_bloom_replay_preserves_native_causality(dtype):
     case = _case(batch=1, dtype=dtype)
-    attn = case.layer.self_attention
+    attn = case.layer.self_attn
     x, kwargs = case.wrapper.awq_module_replay_inputs(attn, case.x, case.kwargs)
     expected, _ = attn(case.x, **case.kwargs)
     actual, probs = attn(x, **kwargs)
@@ -214,7 +218,7 @@ def test_bloom_rejects_missing_or_stale_attention_context(key, stale):
     kwargs = dict(case.kwargs)
     kwargs[key] = kwargs[key][..., :-1] if stale else None
     with pytest.raises(_AWQScaleGroupError, match=key):
-        _processor(case)._module_forward(case.x, case.layer.self_attention, kwargs)
+        _processor(case)._module_forward(case.x, case.layer.self_attn, kwargs)
 
 
 @pytest.mark.parametrize("heads", [1, 4])
@@ -222,10 +226,10 @@ def test_bloom_rejects_missing_or_stale_attention_context(key, stale):
 @torch.inference_mode()
 def test_bloom_microbatch_replay_matches_native_padding_context(heads, chunk_size):
     case = _case(heads=heads)
-    expected = case.layer.self_attention(case.x, **case.kwargs)[0]
+    expected = case.layer.self_attn(case.x, **case.kwargs)[0]
     processor = _processor(case)
     processor._quant_batch_size = chunk_size
-    actual = processor._module_forward(case.x, case.layer.self_attention, case.kwargs)
+    actual = processor._module_forward(case.x, case.layer.self_attn, case.kwargs)
     torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-6)
 
 
@@ -240,9 +244,9 @@ def test_bloom_scale_search_agrees_with_unchunked_native_context(chunked):
         return processor._search_best_scale(
             case.layer,
             case.layer.input_layernorm,
-            [case.layer.self_attention.query_key_value],
+            [case.layer.self_attn.fused_qkv],
             case.x,
-            module2inspect=case.layer.self_attention,
+            module2inspect=case.layer.self_attn,
             kwargs=case.kwargs,
         )
 
@@ -313,8 +317,8 @@ def test_bloom_missing_context_uses_configured_fallback(monkeypatch, allow_fallb
     processor.apply_clip = False
     state = processor._get_layer_state(0)
     state.layer_module = case.layer
-    name = "self_attention.query_key_value"
-    state.modules = {name: NamedModule(case.layer.self_attention.query_key_value, name, name, 0)}
+    name = "self_attn.fused_qkv"
+    state.modules = {name: NamedModule(case.layer.self_attn.fused_qkv, name, name, 0)}
     processor._feature_task_names = set()
     processor._awq_feature_kwargs = {}
     monkeypatch.setattr(processor, "_layer_input_features", lambda _: {name: case.x})
@@ -324,9 +328,9 @@ def test_bloom_missing_context_uses_configured_fallback(monkeypatch, allow_fallb
         lambda *_: [
             {
                 "prev_op": case.layer.input_layernorm,
-                "layers": [case.layer.self_attention.query_key_value],
+                "layers": [case.layer.self_attn.fused_qkv],
                 "inp": case.x,
-                "module2inspect": case.layer.self_attention,
+                "module2inspect": case.layer.self_attn,
                 "kwargs": {},
             }
         ],
