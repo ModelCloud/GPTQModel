@@ -111,7 +111,19 @@ class StandaloneGlmAsr(_AudioTokenDecoder):
 
     @staticmethod
     def normalize_checkpoint_index(index):
-        return normalize_audio_checkpoint(index, "GLM-ASR")
+        index = normalize_audio_checkpoint(index, "GLM-ASR")
+        # The released Whisper-style encoder keeps ``fc1``/``fc2``; the
+        # vendored port writes the canonical ``up``/``down`` leaves.
+        from .checkpoint import rename_checkpoint_keys
+
+        return rename_checkpoint_keys(
+            index,
+            lambda name: (
+                name.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+                if name.startswith("model.audio_tower.") else name
+            ),
+            "GLM-ASR audio",
+        )
 
     def get_audio_features(self, input_features, input_features_mask=None):
         if (

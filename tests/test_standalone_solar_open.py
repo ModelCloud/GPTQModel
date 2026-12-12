@@ -53,8 +53,8 @@ def packed(request, tmp_path_factory):
         for layer in model.model.layers:
             layer.input_layernorm.weight.uniform_(0.7, 1.4)
             layer.post_attention_layernorm.weight.uniform_(0.6, 1.3)
-            layer.mlp.gate.float()
-            layer.mlp.gate.e_score_correction_bias.copy_(torch.tensor([-0.1, 0.04, 0.11, -0.03]))
+            layer.mlp.router.float()
+            layer.mlp.router.e_score_correction_bias.copy_(torch.tensor([-0.1, 0.04, 0.11, -0.03]))
     source = tmp_path_factory.mktemp("solar-open") / "dense"
     state = model.state_dict()
     model.save_pretrained(source, state_dict=_split_banks(state) if use_legacy else state,
@@ -92,7 +92,7 @@ def test_solar_open_packed_cache_and_dispatch(packed, tmp_path, device):
     dispatch.step()
     assert tuple(dispatch._active["second"].pages[:2]) == pages
     for layer in model.model.layers:
-        gate = layer.mlp.gate
+        gate = layer.mlp.router
         assert gate.weight.dtype == gate.e_score_correction_bias.dtype == torch.float32
         expected = torch.tensor([-0.1, 0.04, 0.11, -0.03], device=device)
         torch.testing.assert_close(gate.e_score_correction_bias, expected, atol=0, rtol=0)
@@ -113,5 +113,25 @@ def test_solar_open_released_inventory():
         model = StandaloneSolarOpen(config)
     shapes, projections = _source_shapes(model)
     assert len(shapes) == 18963 and len(projections) == 18768
-    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    # The runtime uses canonical leaves (``token_embedding``, ``self_attn.q``,
+    # ``mlp.router``, ``experts.*.gate``); the released checkpoint keeps the
+    # original HF spellings. Map back before pinning the manifest so the digest
+    # stays a released-layout inventory.
+    released = {}
+    for name, shape in shapes.items():
+        key = (
+            name.replace(".token_embedding.", ".embed_tokens.")
+            .replace(".self_attn.q.", ".self_attn.q_proj.")
+            .replace(".self_attn.k.", ".self_attn.k_proj.")
+            .replace(".self_attn.v.", ".self_attn.v_proj.")
+            .replace(".self_attn.out.", ".self_attn.o_proj.")
+            .replace(".mlp.router.", ".mlp.gate.")
+        )
+        if ".experts." in name or ".shared_experts." in name:
+            for canonical, legacy in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj")):
+                key = key.replace(f".{canonical}.", f".{legacy}.")
+        released[key] = shape
+
+    digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "5cbd554af1501288ef5ed783c5cb508c92bf8f644de6d4659720cbf74289d3f7"

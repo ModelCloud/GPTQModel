@@ -111,7 +111,9 @@ def test_glmasr_audio_prefill_and_dispatch(packed_glmasr, format_, device):
 
 
 def test_glmasr_nano_released_header():
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
     from gptqmodel_torch.checkpoint import _source_shapes, checkpoint_tied_keys
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
     from gptqmodel_torch.llama import decoder_class
 
     config = {
@@ -122,7 +124,25 @@ def test_glmasr_nano_released_header():
         model = decoder_class(config)(config)
     shapes, projections = _source_shapes(model)
     assert len(shapes) == 745 and len(projections) == 28 * 7
-    assert checkpoint_tied_keys(model) == ("model.language_model.embed_tokens.weight", "lm_head.weight")
-    published = {_published_key(name): shape for name, shape in shapes.items()}
+    assert checkpoint_tied_keys(model) == ("model.language_model.token_embedding.weight", "lm_head.weight")
+
+    def published_key(name):
+        name = _published_key(name)
+        if name.startswith("audio_tower."):
+            # The released Whisper-style encoder keeps *_proj and fc1/fc2.
+            for modern, released in (
+                (".self_attn.q.", ".self_attn.q_proj."),
+                (".self_attn.k.", ".self_attn.k_proj."),
+                (".self_attn.v.", ".self_attn.v_proj."),
+                (".self_attn.out.", ".self_attn.out_proj."),
+                (".final_layernorm.", ".final_layer_norm."),
+                (".up.", ".fc1."),
+                (".down.", ".fc2."),
+            ):
+                name = name.replace(modern, released)
+            return name
+        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+
+    published = {published_key(name): shape for name, shape in shapes.items()}
     digest = hashlib.sha256(json.dumps(published, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "98c824a898645bcfcbd612f2e88fdab7848537d8a772fa4638e55413e5b55d9a"
+    assert digest == "76633acea36e76bfe1dbd9baec00880b49f7f0037da7499c8d84fb86e846ae73"
