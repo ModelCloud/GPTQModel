@@ -18,8 +18,8 @@ from tests.port_assets import iter_port_assets, read_port_asset
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "gptqmodel/models/ports/ricursive/fixtures"
-LINEARS = {"self_attn." + n for n in ("q_proj", "k_proj", "v_proj", "g_proj", "o_proj")} | {
-    "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj",
+LINEARS = {"self_attn." + n for n in ("q", "k", "v", "g_proj", "out")} | {
+    "mlp.gate", "mlp.up", "mlp.down",
 }
 
 
@@ -83,7 +83,7 @@ def _oracle(model, ids, mask=None, positions=None):
         first, second = x.float().chunk(2, dim=-1)
         return torch.cat((first * cosine - second * sine, second * cosine + first * sine), -1).to(x.dtype)
 
-    hidden = F.embedding(ids, weights["model.embed_tokens.weight"])
+    hidden = F.embedding(ids, weights["model.token_embedding.weight"])
     if c.embed_scale is not None:
         hidden = hidden * c.embed_scale
     seed = hidden
@@ -91,9 +91,9 @@ def _oracle(model, ids, mask=None, positions=None):
     for index, layer_type in enumerate(c.layer_types):
         p = f"model.layers.{index}."
         h = norm(hidden, p + "input_layernorm")
-        q = norm(linear(h, p + "self_attn.q_proj").reshape(batch, length, c.num_attention_heads, c.head_dim),
+        q = norm(linear(h, p + "self_attn.q").reshape(batch, length, c.num_attention_heads, c.head_dim),
                  p + "self_attn.q_norm").transpose(1, 2)
-        k = norm(linear(h, p + "self_attn.k_proj").reshape(batch, length, c.num_key_value_heads, c.head_dim),
+        k = norm(linear(h, p + "self_attn.k").reshape(batch, length, c.num_key_value_heads, c.head_dim),
                  p + "self_attn.k_norm").transpose(1, 2)
         blend_input = h
         if c.use_valres:
@@ -102,7 +102,7 @@ def _oracle(model, ids, mask=None, positions=None):
             blend_input = (seed.to(arithmetic_dtype)
                            + (h.to(arithmetic_dtype) - seed.to(arithmetic_dtype))
                            * blend.to(arithmetic_dtype)).to(h.dtype)
-        v = linear(blend_input, p + "self_attn.v_proj").reshape(batch, length, c.num_key_value_heads, c.head_dim).transpose(1, 2)
+        v = linear(blend_input, p + "self_attn.v").reshape(batch, length, c.num_key_value_heads, c.head_dim).transpose(1, 2)
         if layer_type == "sliding_attention":
             q, k = rotate(q), rotate(k)
         cache.append((k, v))
@@ -128,13 +128,13 @@ def _oracle(model, ids, mask=None, positions=None):
             if c.gate_full_precision:
                 gate = gate.float()
             attended = attended * gate.sigmoid().to(attended.dtype)
-        hidden = hidden + norm(linear(attended, p + "self_attn.o_proj"), p + "post_attention_layernorm")
+        hidden = hidden + norm(linear(attended, p + "self_attn.out"), p + "post_attention_layernorm")
         h = norm(hidden, p + "pre_feedforward_layernorm")
-        gate, up = linear(h, p + "mlp.gate_proj"), linear(h, p + "mlp.up_proj")
+        gate, up = linear(h, p + "mlp.gate"), linear(h, p + "mlp.up")
         if c.ffn_clamp_threshold:
             gate = gate.clamp(max=c.ffn_clamp_threshold)
             up = up.clamp(-c.ffn_clamp_threshold, c.ffn_clamp_threshold)
-        hidden = hidden + norm(linear(F.silu(gate) * up, p + "mlp.down_proj"), p + "post_feedforward_layernorm")
+        hidden = hidden + norm(linear(F.silu(gate) * up, p + "mlp.down"), p + "post_feedforward_layernorm")
     return linear(norm(hidden, "model.norm"), "lm_head"), cache
 
 
@@ -417,18 +417,18 @@ def test_public_awq_every_linear_dense_owner_and_two_reloads(tmp_path, offload, 
         hook.remove()
     if offload:
         assert "model.layers.0" in materializations
-    # `ffn_clamp_threshold` keeps `up_proj -> down_proj` out. The declarations
-    # emit `v_proj -> o_proj` only when the widths match (kv heads == query
+    # `ffn_clamp_threshold` keeps `up -> down` out. The declarations
+    # emit `v -> out` only when the widths match (kv heads == query
     # heads); the tracker's GQA group was width-dropped.
     expected_sources = {"pre_feedforward_layernorm"}
     if kv_heads == 4:
-        expected_sources.add("self_attn.v_proj")
+        expected_sources.add("self_attn.v")
     if not valres:
         expected_sources.add("input_layernorm")
     assert _model().config.ffn_clamp_threshold
     assert set(scaling_sources) == expected_sources
     assert captured_inputs
-    first_expected = F.embedding(calibration[0]["input_ids"], model.model.embed_tokens.weight.to(torch.float16))
+    first_expected = F.embedding(calibration[0]["input_ids"], model.model.token_embedding.weight.to(torch.float16))
     first_expected = first_expected * model.config.embed_scale
     for captured in captured_inputs:
         torch.testing.assert_close(captured, first_expected, atol=0, rtol=0)

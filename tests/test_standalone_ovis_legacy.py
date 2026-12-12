@@ -27,6 +27,9 @@ _AIM_COMPONENTS = {
     "rms_norm1": "norm_1", "rms_norm2": "norm_2", "attention": "attn",
     "ffn.gate_proj": "mlp.fc1", "ffn.down_proj": "mlp.fc2",
     "ffn.up_proj": "mlp.fc3", "attn.out_proj": "attn.proj",
+    # Canonical port spellings.
+    "ffn.gate": "mlp.fc1", "ffn.up": "mlp.fc3", "ffn.down": "mlp.fc2",
+    "self_attn.out": "attn.proj",
 }
 
 
@@ -35,19 +38,19 @@ _AIM_RELEASES = {
     # text width, intermediate width, vocabulary, layers, attention heads, key/value heads, tied
     # vision width, intermediate width, attention heads, physical tensor count, header hash
     "1B": ((896, 4864, 151936, 24, 14, 2, True), (1024, 2816, 8), 468,
-           "7a951209d530254001d7638264197bc94b1c5d88dc7f4f2b4bacfb370ec9b7c7"),
+           "84719ffc8cca0d2ad0d3dd37730aff54b040f37b4dd55e97f0cb8c8c6a8c2113"),
     "2B": ((1536, 8960, 151936, 28, 12, 2, True), (1024, 2816, 8), 516,
-           "ca587774c1f635308de93bd61225146546bf067733d2c9639adbfe548d5edd25"),
+           "75110b69523abfe358bf1c50747524ae5ec58c52d148b4bb3e8441a0046c7144"),
     "4B": ((2048, 11008, 151936, 36, 16, 2, True), (1536, 4096, 12), 612,
-           "b4373414f07eb835e80a3a806a21fae63c837b394a1287dd516748dd24c7c570"),
+           "1a008ceb9d391ac8f78d638699dd856cc3d0ed30346821592c2150f9c3c8d64e"),
     "8B": ((3584, 18944, 152064, 28, 28, 4, False), (1536, 4096, 12), 516,
-           "616a7d11c37ce9b6ae3b06302779dd0598fdc398a2193d742bbfe25d26963c4b"),
+           "8540840bdd02489bd91ffd9b94a814f5474bdcd1bf5f67d4f104c2df549a69ba"),
     "16B": ((5120, 13824, 152064, 48, 40, 8, False), (1536, 4096, 12), 756,
-            "b0731dda51e6e5af05184f10c3bc2895105fe8862f2c0169acb95a53465aac9a"),
+            "cccae1330ad6493944ef109871cd55d93956f902c0d38c02dfa1605df29c9c1f"),
     "34B": ((5120, 27648, 152064, 64, 40, 8, False), (2048, 5632, 16), 948,
-            "eb6ae94710a74e097dec5d0b4843da4c814b774b96b5752043fa4d4bbb63b7c9"),
+            "652ea344d1e3318ae24ce174181ce826c2a59f149c6f86e0c8fa57051145de8a"),
     "community": ((896, 4864, 151936, 24, 14, 2, True), (1024, 2816, 8), 515,
-                  "9ca2647c935fab49aac438df113c89801cdede577dafda0d27fcae4642f9d0a4"),
+                  "26dbe0b4a07b7a5b39771de04f7e306cc2ae35a4b80109a4242ea8380eb4d7bd"),
 }
 _QUANT_META = {"bits": 4, "group_size": 128, "quant_method": "gptq", "checkpoint_format": "gptq_v2"}
 
@@ -57,6 +60,7 @@ def test_ovis1_pinned_archive_inventory(name):
     from gptqmodel.models.ports.ovis.configuration_ovis import OvisConfig
     from gptqmodel_torch.checkpoint import _source_shapes, checkpoint_tied_keys
     from gptqmodel_torch.ovis_legacy import StandaloneLegacyOvis
+    from tests.module_tree.test_ovis_local_port import _released_key
 
     release = _LEGACY_INVENTORY[name]
     config = OvisConfig(**release["config"]).to_dict() | {"quantization_config": _QUANT_META}
@@ -68,9 +72,12 @@ def test_ovis1_pinned_archive_inventory(name):
         del shapes[tied[1]]
     assert len(shapes) == release["tensors"]
     assert len(projections) == 7 * len(model.llm.model.layers)
-    assert hashlib.sha256("\n".join(sorted(shapes)).encode()).hexdigest() == release["keys_sha256"]
+    # The pinned archive uses released spellings; map the canonical runtime
+    # names back before hashing.
+    released = {_released_key(key): shape for key, shape in shapes.items()}
+    assert hashlib.sha256("\n".join(sorted(released)).encode()).hexdigest() == release["keys_sha256"]
     if release["shapes_sha256"]:
-        digest = hashlib.sha256(json.dumps(sorted(shapes.items()), separators=(",", ":")).encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps(sorted(released.items()), separators=(",", ":")).encode()).hexdigest()
         assert digest == release["shapes_sha256"]
 
 
@@ -117,7 +124,7 @@ def test_pinned_ovis15_distinct_text_tables(tmp_path, monkeypatch):
     })
     with torch.device("meta"):
         unchanged = StandaloneLegacyOvis.from_dense_index(config, index)
-    assert checkpoint_tied_keys(unchanged) == _LEGACY_TABLES
+    assert checkpoint_tied_keys(unchanged) == ("llm.model.token_embedding.weight", "llm.lm_head.weight")
     monkeypatch.setattr("gptqmodel_torch.ovis_legacy._GEMMA15_RELEASE_SHARD_MAP", _weight_map_digest(weight_map))
     with torch.device("meta"):
         corrected = StandaloneLegacyOvis.from_dense_index(config, index)
@@ -126,7 +133,7 @@ def test_pinned_ovis15_distinct_text_tables(tmp_path, monkeypatch):
     assert corrected.packed_config["llm_config"]["tie_word_embeddings"] is False
     for model in (corrected, reloaded):
         assert checkpoint_tied_keys(model) is None
-        assert model.llm.model.embed_tokens.weight is not model.llm.lm_head.weight
+        assert model.llm.model.token_embedding.weight is not model.llm.lm_head.weight
 
 
 def _reference(variant):
@@ -175,14 +182,18 @@ def _tensor_layout(tensors, *, to_publisher):
     result, qkv = {}, {}
     for key, original in tensors.items():
         name = _publisher_slot(key)
-        for index, part in enumerate(("q_proj", "k_proj", "v_proj")):
-            marker = f".attn.{part}."
-            if marker in name:
-                fused = name.replace(marker, ".attn.qkv.")
+        for index, (container, part) in enumerate((
+            ("attn", "q_proj"), ("attn", "k_proj"), ("attn", "v_proj"),
+            ("self_attn", "q"), ("self_attn", "k"), ("self_attn", "v"),
+        )):
+            marker = f".{container}.{part}."
+            if marker in name and name.startswith("visual_tokenizer.backbone."):
+                fused = name.replace(marker, ".attn.qkv." if to_publisher else ".attn.fused_qkv.")
+                slot = index % 3
                 if to_publisher:
-                    qkv.setdefault(fused, {})[index] = original
+                    qkv.setdefault(fused, {})[slot] = original
                 else:
-                    result[key] = original[fused].chunk(3)[index]
+                    result[key] = original[fused].chunk(3)[slot]
                 break
         else:
             if to_publisher:
@@ -325,8 +336,30 @@ def test_packed_prompt_expansion_and_interleaved_generation(tmp_path, variant, f
     dense = unpack_weights(saved, fmt, _GROUP, torch.float32)
     if variant == "publisher":
         dense = _tensor_layout(dict.fromkeys(model.state_dict(), dense), to_publisher=False)
+    else:
+        # The packed runtime keeps the released CLIP/SigLIP ``fc1``/``fc2``
+        # vision MLP names; the vendored port registers canonical up/down.
+        mapped = {}
+        for key, value in dense.items():
+            if "vision_model." in key:
+                key = (
+                    key.replace(".mlp.fc1.", ".mlp.up.")
+                    .replace(".mlp.fc2.", ".mlp.down.")
+                    .replace(".head.attention.", ".head.self_attn.")
+                )
+            elif key.startswith("model.vision_tower."):
+                # Ovis2's AIMv2 tower names its block attention ``attention``;
+                # the vendored port registers the canonical ``self_attn``.
+                key = key.replace(".attention.", ".self_attn.")
+            mapped[key] = value
+        dense = mapped
     if "llm.lm_head.weight" in model.state_dict() and "llm.lm_head.weight" not in dense:
-        dense["llm.lm_head.weight"] = dense["llm.model.embed_tokens.weight"]
+        embedding = (
+            "llm.model.token_embedding.weight"
+            if "llm.model.token_embedding.weight" in dense
+            else "llm.model.embed_tokens.weight"
+        )
+        dense["llm.lm_head.weight"] = dense[embedding]
     model.load_state_dict(dense, strict=True)
     if variant == "publisher":
         # Publisher visual_tokenizer uses the recorded last block state before this normalization.

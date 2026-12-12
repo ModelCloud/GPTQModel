@@ -55,7 +55,7 @@ def packed(request, tmp_path_factory):
     model = NemotronHForCausalLM(config).half()
     for layer in model.model.layers:
         if layer.block_type == "moe":
-            layer.mixer.gate.e_score_correction_bias = torch.tensor([0.12, -0.3, 0.075, -0.06])
+            layer.mixer.router.e_score_correction_bias = torch.tensor([0.12, -0.3, 0.075, -0.06])
     state = model.state_dict()
     if request.param == "released_pattern":
         state = {("backbone." + k[len("model.") :] if k.startswith("model.") else k): v for k, v in state.items()}
@@ -116,9 +116,9 @@ def packed_puzzle(request, tmp_path_factory):
     weights[draft_key] = draft_weight
     if request.param == "convert_gptq_v2":
         for layer in (1, 3):
-            for projection in ("up_proj", "down_proj"):
+            for projection in ("up", "down"):
                 parent = f"model.layers.{layer}.mixer.experts"
-                weights[f"{parent}.{projection}"] = torch.stack([
+                weights[f"{parent}.{projection}_proj"] = torch.stack([
                     weights.pop(f"{parent}.{expert}.{projection}.weight") for expert in range(4)
                 ])
     source = tmp_path_factory.mktemp("nemotron-puzzle") / "dense"
@@ -203,18 +203,25 @@ def test_puzzle_layer_routing_config_round_trip():
 
 @pytest.mark.parametrize("release", ["8b", "nano"])
 def test_published_shape_inventory(release):
-    from gptqmodel_torch.checkpoint import _source_shapes
+    from types import SimpleNamespace
+
+    from gptqmodel_torch.checkpoint import CheckpointIndexView, _model_index, _source_shapes
     from gptqmodel_torch.nemotron_h import StandaloneNemotronH
 
     inventory = json.loads(_INVENTORIES.read_text())[release]
     cfg = dict(inventory["config"], quantization_config={"quant_method": "awq", "bits": 4, "group_size": 32})
     with torch.device("meta"):
-        actual, _ = _source_shapes(StandaloneNemotronH(cfg))
-    expected = {
+        model = StandaloneNemotronH(cfg)
+    actual, _ = _source_shapes(model)
+    released = {
         name.replace("backbone.", "model.", 1): shape
         for name, shape in _released_shapes(inventory["shapes"])
     }
-    assert actual == expected
+    index = CheckpointIndexView({
+        name: SimpleNamespace(shape=shape) for name, shape in released.items()
+    })
+    normalized = _model_index(index, model)
+    assert actual == {name: ref.shape for name, ref in normalized.refs.items()}
 
 
 @pytest.mark.parametrize(

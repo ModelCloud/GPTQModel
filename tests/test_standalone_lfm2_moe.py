@@ -40,14 +40,14 @@ def packed(request, tmp_path_factory):
     with torch.no_grad():
         if config.use_expert_bias:
             for layer in model.model.layers[1:]:
-                layer.feed_forward.expert_bias.copy_(torch.tensor([0.05, -0.03, 0.1, -0.07]))
+                layer.mlp.expert_bias.copy_(torch.tensor([0.05, -0.03, 0.1, -0.07]))
     tensors = model.state_dict()
     if request.param == "convert_gptq_v2":
         for name in list(tensors):
             if name.endswith(".experts.gate_up_proj"):
                 prefix = name.removesuffix("gate_up_proj")
                 banks = tensors.pop(name)
-                downs = tensors.pop(prefix + "down_proj")
+                downs = tensors.pop(prefix + "down")
                 for expert, (bank, down) in enumerate(zip(banks, downs)):
                     gate, up = bank.chunk(2)
                     for projection, weight in (("w1", gate), ("w2", down), ("w3", up)):
@@ -93,9 +93,9 @@ def test_lfm2_moe_released_tensor_names():
     with torch.device("meta"):
         model = StandaloneLfm2Moe(config)
     shapes, _ = _source_shapes(model)
-    assert checkpoint_tied_keys(model) == ("model.embed_tokens.weight", "lm_head.weight")
+    assert checkpoint_tied_keys(model) == ("model.token_embedding.weight", "lm_head.weight")
     del shapes["lm_head.weight"]
     assert len(shapes) == 2302
     assert hashlib.sha256("\n".join(sorted(shapes)).encode()).hexdigest() == (
-        "8cd6b1f9c8888e708eeb81a07f2ddda0399ac0f970220b03ba43df6271e89fe6"
+        "7added5c8ffed004fa89ea374338abb8b04d73bb3a0637d14e1b59dee06be275"
     )

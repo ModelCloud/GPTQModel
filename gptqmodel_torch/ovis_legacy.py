@@ -11,10 +11,10 @@ from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
-from .checkpoint import _weight_map_digest
+from .checkpoint import _weight_map_digest, rename_checkpoint_keys
 from .deepseek_vl import _SiglipEncoder
 from .gemma import StandaloneGemma2
-from .llama import _LlamaBackbone, StandaloneQwen2, _positive_int
+from .llama import StandaloneQwen2, _LlamaBackbone, _positive_int
 from .llama_layers import GatedMLP, LlamaRMSNorm
 from .llava import _ClipVision, _ImageTokenDecoder, _ModalPrefill, _ModalRequest, _VisionAttention
 from .llava_config import clip_vision_config
@@ -25,6 +25,8 @@ from .visual_tokens import OVIS_IMAGE_ATOM_ID, OVIS_IMAGE_INDICATOR_IDS, OVIS_IM
 _DECODERS = {"llama": _LlamaBackbone, "qwen2": StandaloneQwen2, "gemma2": StandaloneGemma2}
 _GEMMA15_RELEASE_SHARD_MAP = "26b54ac1be5b93385ccd2ac90680c15f966567ee36b21a8912c18bdae9266ed0"
 _LEGACY_TABLES = ("llm.model.embed_tokens.weight", "llm.lm_head.weight")
+_LEGACY_VISION_PREFIX = "visual_tokenizer.backbone.vision_model."
+_COMMUNITY_VISION_PREFIX = "model.vision_tower.transformer."
 
 _AIM_DEFAULTS = {
     "hidden_size": 1024, "intermediate_size": 2816, "layers_hidden": 24, "attention_heads": 8,
@@ -272,6 +274,31 @@ class StandaloneLegacyOvis(_ImageTokenDecoder):
 
     prefill_class = _LegacyOvisPrefill
 
+    def normalize_checkpoint_index(self, index):
+        """Accept canonical vision-MLP names from a GPTQModel dense checkpoint.
+
+        Released Ovis 1.x backbones spell the vision MLP ``fc1``/``fc2`` (and
+        ``fc1``/``fc3``/``fc2`` for the gated AIMv2 tower). Dense checkpoints
+        written by the vendored ports use the canonical ``up``/``down`` (and
+        ``gate``) names, so map them back while leaving the text decoder alone.
+        """
+        mapping = self._vision_mlp_names
+
+        def vision_key(name):
+            if name.startswith(_COMMUNITY_VISION_PREFIX):
+                # The Ovis2 AIMv2 tower names its block attention ``attention``.
+                return name.replace(".self_attn.", ".attention.")
+            if name.startswith(_LEGACY_VISION_PREFIX):
+                # The released SigLIP head names its attention ``attention``; the
+                # vendored port registers the canonical ``self_attn`` container.
+                name = name.replace(".head.self_attn.", ".head.attention.")
+                for canonical, released in mapping:
+                    if canonical in name:
+                        return name.replace(canonical, released)
+            return name
+
+        return rename_checkpoint_keys(index, vision_key, "Ovis vision")
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -284,16 +311,21 @@ class StandaloneLegacyOvis(_ImageTokenDecoder):
             vision = _AIM_DEFAULTS | options | {"model_type": "aimv2"}
             text = dict(config.get("text_config") or {})
             version = "2"
+            self._vision_mlp_names = ()
         else:
             options = config["visual_tokenizer_config"]
             kind = options.get("model_type")
             vision = dict(options["backbone_config"])
             if kind == "aimv2_visual_tokenizer" and vision.get("model_type") == "aimv2":
                 version, vision = "2", _AIM_DEFAULTS | vision
+                self._vision_mlp_names = ((".mlp.gate.", ".mlp.fc1."), (".mlp.up.", ".mlp.fc3."),
+                                          (".mlp.down.", ".mlp.fc2."))
             elif kind == "clip_visual_tokenizer" and vision.get("model_type") == "clip_vision_model":
                 version, vision = ("1.5" if "hd_booster" in options else "1.0"), clip_vision_config(vision)
+                self._vision_mlp_names = ((".mlp.up.", ".mlp.fc1."), (".mlp.down.", ".mlp.fc2."))
             elif kind == "siglip_visual_tokenizer" and vision.get("model_type") == "siglip_vision_model":
                 version, vision = ("1.5" if "hd_booster" in options else "1.6"), _SIGLIP_DEFAULTS | vision
+                self._vision_mlp_names = ((".mlp.up.", ".mlp.fc1."), (".mlp.down.", ".mlp.fc2."))
             else:
                 raise ValueError("Unsupported Ovis visual tokenizer or backbone")
             version = config.get("ovis_version") or version
@@ -343,7 +375,12 @@ class StandaloneLegacyOvis(_ImageTokenDecoder):
             self._text_dispatch = self.llm.continuous_dispatch
             self.visual_tokenizer = visual
             self.vte = vocab
-            self.tied_embedding_key, self.tied_head_key = _LEGACY_TABLES
+            # Tied-key bookkeeping runs on canonical checkpoint names (the raw
+            # released ``embed_tokens`` alias is canonicalized before use).
+            self.tied_embedding_key, self.tied_head_key = (
+                "llm.model.token_embedding.weight",
+                "llm.lm_head.weight",
+            )
             self.atom = OVIS_IMAGE_ATOM_ID if visual.partitioned else OVIS_IMAGE_TOKEN_ID
             self.indicators = tuple(OVIS_IMAGE_INDICATOR_IDS) if visual.partitioned else ()
         self.eval()
@@ -365,7 +402,7 @@ class StandaloneLegacyOvis(_ImageTokenDecoder):
         return cls(config)
 
     def get_input_embeddings(self):
-        return self.calibration_decoder.model.embed_tokens
+        return self.calibration_decoder.token_embedding
 
     @staticmethod
     def pixel_groups(values, batch):

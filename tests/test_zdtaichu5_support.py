@@ -8,14 +8,14 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
-from transformers import Qwen3_5TextConfig
-from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 
 from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.qwen3_5_text import Qwen3_5TextQModel
 from gptqmodel.models.definitions.zdtaichu5 import ZDTaichu5QModel
 from gptqmodel.models.local import LocalModelLoader
+from gptqmodel.models.ports.native.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
+from gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 from gptqmodel.utils.model import MODALITY
 from tests import test_image_fetch
 
@@ -114,7 +114,7 @@ def test_zdtaichu5_decoder_tree_matches_tiny_qwen35_hybrid_model():
             )
         else:
             assert all(
-                hasattr(layer.self_attn, name) for name in ("q_norm", "k_norm", "q_proj", "k_proj", "v_proj", "o_proj")
+                hasattr(layer.self_attn, name) for name in ("q_norm", "k_norm", "q", "k", "v", "out")
             )
 
     modules = ZDTaichu5QModel.full_layer_modules(config)
@@ -131,7 +131,7 @@ def test_zdtaichu5_base_modules_cover_wrapper_roots():
 
     assert {
         "language_model.lm_head",
-        "language_model.model.embed_tokens",
+        "language_model.model.token_embedding",
         "language_model.model.norm",
         "language_model.model.rotary_emb",
         "vision_model",
@@ -221,7 +221,7 @@ def test_zdtaichu5_hooks_propagate_lazy_paths_and_keep_pixel_dtype(monkeypatch):
     instance.pre_quantize_generate_hook_end()
 
     assert paths == [
-        "language_model.model.embed_tokens",
+        "language_model.model.token_embedding",
         "language_model.model.rotary_emb",
         "vision_model",
         "mlp1",
@@ -257,7 +257,7 @@ def test_zdtaichu5_offload_hook_covers_vision_and_projector(monkeypatch):
     instance.pre_quantize_generate_hook_end()
 
     assert [call["module"] for call in calls] == [
-        model.language_model.model.embed_tokens,
+        model.language_model.model.token_embedding,
         model.language_model.model.rotary_emb,
         model.vision_model,
         model.mlp1,

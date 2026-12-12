@@ -32,7 +32,7 @@ def test_released_9b_checkpoint_layout():
     shapes, packed = _source_shapes(model)
     assert len(shapes) == 705 and len(packed) == 240
     digest = sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "ec2f9f6c520abbb4920a123f004d2a81f3d6c550ea8f1c5ba3d6f0b61e69b7fd"
+    assert digest == "aadf8de502e52dc112200fff4b61da867494108a2e1abec8345529e0a7c758f0"
 
 
 @pytest.fixture(scope="module", params=["convert", "calibrate_gptq_v2"], ids=["awq", "calibrated-gptq"])
@@ -56,7 +56,7 @@ def packed(request, tmp_path_factory):
                 layer.temporal_block.conv_1d.weight.uniform_(-0.4, 0.4)
                 layer.temporal_block.conv_1d.bias.uniform_(-0.1, 0.1)
             else:
-                layer.temporal_block.o_proj.bias.uniform_(-0.1, 0.1)
+                layer.temporal_block.out.bias.uniform_(-0.1, 0.1)
     model.save_pretrained(source, max_shard_size="12KB")
     save_tokenizer(source)
     return convert_sharded(source, root / "packed", request.param)
@@ -85,7 +85,7 @@ def test_recurrent_gemma_matches_native_packed_prefill(packed, device):
     assert last.cache.layers[1][0].shape == (2, 2, 3, 8)
     assert last.cache.get_conv_state(0).shape == (2, 64, 3)
     assert last.cache.get_recurrent_state(2).dtype == torch.float32
-    assert model.model.embed_tokens.weight is model.lm_head.weight
+    assert model.model.token_embedding.weight is model.lm_head.weight
 
 
 @pytest.mark.parametrize("device", _DEVICES)
