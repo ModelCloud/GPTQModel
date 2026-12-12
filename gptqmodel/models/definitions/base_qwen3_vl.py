@@ -73,7 +73,8 @@ class DeepStackReplayMixin:
         del target_device
         visual_pos_masks = layer_input_kwargs.get(_DEEPSTACK_VISUAL_MASK)
         deepstack_visual_embeds = layer_input_kwargs.get(_DEEPSTACK_VISUAL_EMBEDS)
-        layer_index = layer.self_attn.layer_idx
+        attention = getattr(layer, "self_attn", None)
+        layer_index = None if attention is None else attention.layer_idx
         if (
             visual_pos_masks is None
             or deepstack_visual_embeds is None

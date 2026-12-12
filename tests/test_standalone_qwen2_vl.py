@@ -551,7 +551,9 @@ def _glm_vision_packed_reference(path, device, family):
         model.set_experts_implementation("eager")
         for layer in model.model.language_model.layers[config.text_config.first_k_dense_replace:]:
             layer.mlp.gate.float()
-    model.load_state_dict(state, strict=True)
+    from tests.test_standalone_llama import released_state_dict
+
+    model.load_state_dict(released_state_dict(model, state), strict=True)
     return model.eval()
 
 
@@ -771,8 +773,8 @@ def test_calibrated_qwen_vl_media_and_interleaved_decode(tmp_path, family, devic
 
 
 @pytest.mark.parametrize("family, counts, digest", [
-    ("glm4v", (744, 280), "b3f774e833bf65d45b7423f98ca4582c3134dc773c461e471628a410d2722609"),
-    ("glm4v_moe", (18106, 17602), "6ba32f308ea29706106762d3740999855d3cb0c5c851a9689966f8eb31626f7e"),
+    ("glm4v", (744, 280), "5390cee5d309eba47ef8831e05293dcb8d6b6e22cd877845c378f47d5d7ad281"),
+    ("glm4v_moe", (18106, 17602), "81de05c8fa10e448eebe9f3222676d2419d5489776ee56355c52d459f9f0ac1b"),
 ])
 def test_glm4v_released_projection_inventory(family, counts, digest):
     from gptqmodel_torch.checkpoint import _source_shapes
@@ -826,9 +828,9 @@ def test_glm4v_moe_headless_checkpoint_and_cache(tmp_path, checkpoint_format):
     save_file(tensors, headless / "model.safetensors")
     quantize_checkpoint(headless, packed, group_size=16, checkpoint_format=checkpoint_format)
     model = load_checkpoint(packed, dtype=torch.float16, device="cpu")
-    assert model.layers[1].mlp.gate.weight.dtype == torch.float32
+    assert model.layers[1].mlp.router.weight.dtype == torch.float32
     torch.testing.assert_close(
-        model.layers[1].mlp.gate.e_score_correction_bias, tensors["layers.1.mlp.gate.e_score_correction_bias"],
+        model.layers[1].mlp.router.e_score_correction_bias, tensors["layers.1.mlp.gate.e_score_correction_bias"],
         atol=0, rtol=0,
     )
     assert "lm_head.weight" not in model.state_dict()
@@ -839,7 +841,9 @@ def test_glm4v_moe_headless_checkpoint_and_cache(tmp_path, checkpoint_format):
     reference.layers[1].mlp.gate.float()
     state = _glm_unpacked_state(packed, "cpu")
     _glm_fuse_reference_experts(state, reference.config.num_local_experts)
-    reference.load_state_dict(state, strict=True)
+    from tests.test_standalone_llama import released_state_dict
+
+    reference.load_state_dict(released_state_dict(reference, state), strict=True)
     tokens = torch.tensor([[1, 11, 12, 6, 23, 5]])
     positions = torch.tensor([[[0, 1, 2, 2, 4, 5]], [[0, 1, 2, 3, 4, 5]], [[0, 1, 3, 3, 4, 5]]])
     expected = reference(tokens, position_ids=positions, use_cache=False).last_hidden_state
@@ -951,12 +955,11 @@ def production_qwen3_vl(tmp_path_factory, request):
         assert any(k.endswith(".linear_attn.in_proj_qkv.qweight") for k in keys)
     if request.param.endswith("_moe") or request.param in _QWEN4_ROUTED:
         assert any(".mlp.experts." in k and k.endswith(".qweight") for k in keys)
-        router = "router" if request.param in _QWEN4_ROUTED else "gate"
-        assert f"model.language_model.layers.0.mlp.{router}.weight" in keys
+        assert "model.language_model.layers.0.mlp.router.weight" in keys
     if request.param == "qwen3_5_moe":
-        assert any(k.endswith(".mlp.shared_expert.gate_proj.qweight") for k in keys)
+        assert any(k.endswith(".mlp.shared_expert.gate.qweight") for k in keys)
     if request.param == "qwen3_vl_moe":
-        assert "model.language_model.layers.1.mlp.gate_proj.weight" in keys
+        assert "model.language_model.layers.1.mlp.gate.weight" in keys
     return root
 
 
@@ -1001,7 +1004,7 @@ def test_qwen3_vl_moe_layer_partial_factories_are_unbound():
     text = _MoeText(config)
     assert isinstance(text.model.layers[0].mlp, SparseExpertMLP)
     assert text.model.layers[0].mlp.stable_routing is False
-    assert isinstance(text.model.layers[1].mlp.gate_proj, nn.Linear)
+    assert isinstance(text.model.layers[1].mlp.gate, nn.Linear)
 
 
 if __name__ == "__main__":
