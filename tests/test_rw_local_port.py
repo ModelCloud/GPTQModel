@@ -76,7 +76,7 @@ def source_oracle(model, ids, mask=None, positions=None, return_attentions=False
         half = torch.cat([-x[..., dim // 2:], x[..., :dim // 2]], dim=-1)
         return x * angle.cos() + half * angle.sin()
 
-    hidden = F.embedding(ids, state["transformer.word_embeddings.weight"])
+    hidden = F.embedding(ids, state["transformer.token_embedding.weight"])
     attention_weights = []
     for layer in range(c.num_hidden_layers):
         prefix = f"transformer.h.{layer}."
@@ -86,7 +86,7 @@ def source_oracle(model, ids, mask=None, positions=None, return_attentions=False
         else:
             attn_input = norm(hidden, prefix + "input_layernorm")
             mlp_input = attn_input
-        packed = linear(attn_input, prefix + "self_attention.query_key_value")
+        packed = linear(attn_input, prefix + "self_attn.fused_qkv")
         queries, keys, vals = [], [], []
         # Scalar-head indexing states the released packed row layouts without
         # reusing native _split_heads or the adapter under test.
@@ -119,16 +119,16 @@ def source_oracle(model, ids, mask=None, positions=None, return_attentions=False
         probabilities = (scores / math.sqrt(dim)).masked_fill(~allowed, torch.finfo(torch.float64).min).softmax(-1)
         attention_weights.append(probabilities)
         attention = (probabilities @ v).transpose(1, 2).reshape(batch, length, c.hidden_size)
-        attention = linear(attention, prefix + "self_attention.dense")
+        attention = linear(attention, prefix + "self_attn.out")
         residual = hidden
         if not c.new_decoder_architecture and not c.parallel_attn:
             residual = residual + attention
             mlp_input = norm(residual, prefix + "post_attention_layernorm")
-        mlp = linear(F.gelu(linear(mlp_input, prefix + "mlp.dense_h_to_4h")), prefix + "mlp.dense_4h_to_h")
+        mlp = linear(F.gelu(linear(mlp_input, prefix + "mlp.up")), prefix + "mlp.down")
         hidden = residual + mlp
         if c.new_decoder_architecture or c.parallel_attn:
             hidden = hidden + attention
-    logits = linear(norm(hidden, "transformer.ln_f"), "lm_head")
+    logits = linear(norm(hidden, "transformer.final_layernorm"), "lm_head")
     return (logits, attention_weights) if return_attentions else logits
 
 
@@ -341,7 +341,7 @@ def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tm
     wrapped.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1, sort="desc", concat_size=None),
                      backend=BACKEND.TORCH)
     expected = {f"transformer.h.{index}.{name}" for index in range(2) for name in (
-        "self_attention.query_key_value", "self_attention.dense", "mlp.dense_h_to_4h", "mlp.dense_4h_to_h")}
+        "self_attn.fused_qkv", "self_attn.out", "mlp.up", "mlp.down")}
     modules = dict(wrapped.model.named_modules())
     packed = {name for name, module in modules.items() if isinstance(module, BaseQuantLinear)}
     assert packed == expected
@@ -384,7 +384,7 @@ def test_historical_config_selects_exact_native_geometry(tmp_path, model_type):
     assert config.parallel_attn is (model_type.lower() == "refinedweb")
     model = MODEL_MAP_CASEFOLD[model_type.lower()].loader.from_config(config).eval()
     assert type(model) is FalconForCausalLM
-    assert model.transformer.h[0].self_attention.query_key_value.weight.shape == (
+    assert model.transformer.h[0].self_attn.fused_qkv.weight.shape == (
         64 if model_type.lower() == "refinedweb" else 96, 32,
     )
     assert model(torch.tensor([[1, 3, 4]]), use_cache=True).logits.shape == (1, 3, 64)
@@ -426,6 +426,6 @@ def test_legacy_mqa_accepts_only_equivalent_explicit_kv_metadata(kv):
     config = RWConfig(model_type="RefinedWebModel", hidden_size=32, n_head=4, n_layer=1,
                       multi_query=True, n_head_kv=kv)
     model = MODEL_MAP_CASEFOLD["refinedwebmodel"].loader.from_config(config)
-    assert model.transformer.h[0].self_attention.query_key_value.weight.shape == (48, 32)
+    assert model.transformer.h[0].self_attn.fused_qkv.weight.shape == (48, 32)
     with pytest.raises(ValueError, match="MHA/MQA"):
         RWConfig(model_type="RefinedWebModel", hidden_size=32, n_head=4, multi_query=True, n_head_kv=2)
