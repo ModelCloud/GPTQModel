@@ -82,10 +82,12 @@ def mlx_path(hidden: int, batch: int) -> dict | None:
         import mlx.core as mx
     except Exception as exc:  # pragma: no cover - optional dependency
         return {"error": f"mlx unavailable: {exc}"}
+    result: dict = {}
     try:
         mx.set_default_device(mx.gpu)
-    except Exception:
-        pass
+    except Exception as exc:
+        # Keep benchmarking on MLX's default device, but say why we fell back.
+        result["device_warning"] = f"mx.set_default_device(mx.gpu) failed: {exc}"
     x = mx.random.normal((batch, hidden)).astype(mx.float16)
     w = mx.random.normal((hidden, hidden)).astype(mx.float16)
     mx.eval(x, w)
@@ -93,7 +95,8 @@ def mlx_path(hidden: int, batch: int) -> dict | None:
     def run():
         mx.eval(mx.matmul(x, w))
 
-    return {"mlx_gpu_fp16": _time(run)}
+    result["mlx_gpu_fp16"] = _time(run)
+    return result
 
 
 def _coreml_convert(program, shape, ct):

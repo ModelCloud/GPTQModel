@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import os
 import queue
@@ -436,7 +437,6 @@ _INTRAOP_SCOPE_LOCK = threading.RLock()
 
 _CPU_PROCESS_POOL_LOCK = threading.Lock()
 _CPU_PROCESS_POOL: Optional["CpuProcessPool"] = None
-_CPU_POOL_ATEXIT_REGISTERED = False
 
 
 def _env_int(name: str) -> Optional[int]:
@@ -571,7 +571,7 @@ def get_cpu_process_pool(workers: Optional[int] = None) -> Optional[CpuProcessPo
     under ``spawn``) is paid once per quantize instead of once per layer.
     """
 
-    global _CPU_PROCESS_POOL, _CPU_POOL_ATEXIT_REGISTERED
+    global _CPU_PROCESS_POOL
     resolved = cpu_pack_workers() if workers is None else max(0, int(workers))
     if resolved <= 1:
         return None
@@ -582,11 +582,6 @@ def get_cpu_process_pool(workers: Optional[int] = None) -> Optional[CpuProcessPo
         if pool is not None:
             pool.shutdown(wait=True)
         _CPU_PROCESS_POOL = CpuProcessPool(workers=resolved)
-        if not _CPU_POOL_ATEXIT_REGISTERED:
-            import atexit
-
-            atexit.register(shutdown_cpu_process_pool)
-            _CPU_POOL_ATEXIT_REGISTERED = True
         return _CPU_PROCESS_POOL
 
 
@@ -596,6 +591,9 @@ def shutdown_cpu_process_pool(wait: bool = True) -> None:
         pool, _CPU_PROCESS_POOL = _CPU_PROCESS_POOL, None
     if pool is not None:
         pool.shutdown(wait=wait)
+
+
+atexit.register(shutdown_cpu_process_pool)
 
 
 def cpu_parallel_map(

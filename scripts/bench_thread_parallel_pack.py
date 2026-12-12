@@ -58,10 +58,10 @@ def _digest(results) -> str:
 def _pack_job(job):
     """Worker entry point: replay one captured pack job."""
 
-    from gptqmodel.quantization.cptc_yaqa import quantize_calibrated_weight
+    import gptqmodel.quantization.cptc_yaqa as yaqa
 
     weight, spec, sketch, kwargs = job
-    return quantize_calibrated_weight(weight, spec, sketch, **kwargs)
+    return yaqa.quantize_calibrated_weight(weight, spec, sketch, **kwargs)
 
 
 def capture(model_dir: str, jobs_file: str) -> list:
