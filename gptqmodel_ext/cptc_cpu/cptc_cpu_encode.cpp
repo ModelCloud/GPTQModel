@@ -31,6 +31,13 @@
 #define CPTC_CPU_X86 0
 #endif
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define CPTC_CPU_NEON 1
+#else
+#define CPTC_CPU_NEON 0
+#endif
+
 namespace cptc_cpu {
 namespace {
 
@@ -110,6 +117,16 @@ inline void step_scalar(const float* decoded, const float* prev, float* curr, ui
 #undef CPTC_ISA
 #endif
 
+#if CPTC_CPU_NEON
+#define CPTC_ISA 3
+#define CPTC_NS isa_neon
+#define CPTC_TARGET
+#include "cptc_cpu_viterbi.h"
+#undef CPTC_TARGET
+#undef CPTC_NS
+#undef CPTC_ISA
+#endif
+
 using StepFn = void (*)(const float*, const float*, float*, uint8_t*, float, int, int, bool, bool, int);
 using RowFn = void (*)(const float*, const float*, int32_t*, uint8_t*, float*, int, int, StepFn);
 
@@ -176,6 +193,9 @@ int best_isa() {
     return 1;
   }
 #endif
+#if CPTC_CPU_NEON
+  return 3;
+#endif
   return 0;
 }
 
@@ -195,6 +215,11 @@ StepFn step_fn(int isa) {
   }
   if (isa == 1) {
     return isa_avx2::step<Bits>;
+  }
+#endif
+#if CPTC_CPU_NEON
+  if (isa == 3) {
+    return isa_neon::step<Bits>;
   }
 #endif
   return isa_scalar::step<Bits>;
