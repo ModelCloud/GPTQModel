@@ -10,6 +10,7 @@ from torch.nn import functional as F
 from torch.nn.modules.utils import _pair
 from transformers import initialization as init
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_attention as eager_attention_forward
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling, ImageClassifierOutput
@@ -108,15 +109,6 @@ class CLIPTextEmbeddings(nn.Module):
         if position_ids is None:
             position_ids = self.position_ids[:, :length]
         return inputs_embeds + self.position_embedding(position_ids)
-
-
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    scores = (query @ key.transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = scores.softmax(-1, dtype=torch.float32).to(query.dtype)
-    weights = F.dropout(weights, p=dropout, training=module.training)
-    return (weights @ value).transpose(1, 2).contiguous(), weights
 
 
 class CLIPAttention(nn.Module):
