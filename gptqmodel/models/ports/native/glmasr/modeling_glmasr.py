@@ -149,22 +149,12 @@ class GlmAsrModel(VoxtralModel, GlmAsrPreTrainedModel):
         output.pooler_output = projected[keep]
         return output
 
-    def forward(self, input_ids=None, input_features=None, input_features_mask=None, attention_mask=None, position_ids=None,
-                cache=None, inputs_embeds=None, use_cache=None, **kwargs):
-        return super().forward(input_ids, input_features, attention_mask, position_ids, cache, inputs_embeds, use_cache,
-                               input_features_mask=input_features_mask, **kwargs)
-
 
 class GlmAsrForConditionalGeneration(VoxtralForConditionalGeneration, GlmAsrPreTrainedModel):
     config_class = GlmAsrConfig
     model_class = GlmAsrModel
     output_class = GlmAsrCausalLMOutputWithPast
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
-
-    def forward(self, input_ids=None, input_features=None, input_features_mask=None, attention_mask=None, position_ids=None,
-                cache=None, inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
-        return super().forward(input_ids, input_features, attention_mask, position_ids, cache, inputs_embeds, labels, use_cache,
-                               logits_to_keep, input_features_mask=input_features_mask, **kwargs)
 
 
 __all__ = ["GlmAsrEncoder", "GlmAsrPreTrainedModel", "GlmAsrModel", "GlmAsrForConditionalGeneration"]
