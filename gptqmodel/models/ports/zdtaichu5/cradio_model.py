@@ -390,6 +390,8 @@ class FeatureNormalizer(nn.Module):
 
 
 class InnerRADIOModel(nn.Module):
+    external_preprocessing = False
+
     def __init__(
         self,
         model: nn.Module,
@@ -502,7 +504,7 @@ class InnerRADIOModel(nn.Module):
                 "The input resolution must be a multiple of self.min_resolution_step. "
                 f"Input: {x.shape[-2:]}, Nearest: {self.get_nearest_supported_resolution(*x.shape[-2:])}"
             )
-        if not getattr(self, "external_preprocessing", False):
+        if not self.external_preprocessing:
             x = self.input_conditioner(x)
         y = self.model.forward_features(x)
         return self._extract_final(x, y, feature_fmt=feature_fmt)
