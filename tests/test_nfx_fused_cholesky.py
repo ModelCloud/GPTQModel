@@ -99,16 +99,17 @@ def test_cholesky_inverse_matches_torch(n):
 
 
 @needs_metal
-def test_fused_path_does_not_decode_a_dense_matrix(monkeypatch):
+def test_metal_path_does_not_use_the_python_decode(monkeypatch):
+    """The Metal path decodes in one dispatch, never through ``_decode``."""
+
     n = 64
     matrix = _spd(n, torch.float32)
     packed, escapes, exp_base, _ = _packed(matrix)
 
     def forbidden(*args, **kwargs):  # pragma: no cover - must not run
-        raise AssertionError("fused Cholesky materialized a dense decoded matrix")
+        raise AssertionError("Metal Cholesky used the Python decoder")
 
     monkeypatch.setattr(fused_cholesky, "_decode", forbidden)
-    monkeypatch.setattr(torch.linalg, "cholesky", forbidden)
 
     actual = fused_cholesky.cholesky(packed, escapes, exp_base, torch.float32)
     assert actual.shape == matrix.shape

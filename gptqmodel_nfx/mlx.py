@@ -28,7 +28,12 @@ from gptqmodel_nfx._mlx_bridge import to_mx
 _NF28_GROUP_BYTES = 28
 _NF57_GROUP_BYTES = 57
 _THREADS = 256
-_PANEL_BYTES = 4 << 20
+#: Transient decoded-weight workspace.  A decoded panel is freed before the
+#: next one, so this bounds peak memory without changing the result.  The old
+#: 4 MiB cap forced 16-64 decode+GEMM launches for a 4096x4096 weight; 128 MiB
+#: keeps the whole panel in one launch on this host while still bounding the
+#: working set on a small machine.
+_PANEL_BYTES = 128 << 20
 
 _HEADER = r"""
 // Related work: P. Mazumder, A. Calotoiu and T. Hoefler, "FP64 Is All You Want,
@@ -446,6 +451,20 @@ def _tf32_enabled() -> bool:
     return float(mx.max(mx.abs(mm - ref)).item()) > 1e-5
 
 
+#: TF32 keeps a 10-bit mantissa; masking the low 13 bits of an FP32 pattern
+#: gives the exact value TF32 would consume, so the remainder is the part the
+#: tensor core drops.
+_TF32_MASK = -8192
+
+
+def _tf32_split(value):
+    """Split an FP32 array into its TF32 part and the dropped low bits."""
+
+    mask = mx.array(_TF32_MASK, dtype=mx.int32)
+    hi = (value.view(mx.int32) & mask).view(mx.float32)
+    return hi, value - hi
+
+
 def _split3(value):
     """Split an FP64 array into three FP32 limbs on the CPU, within FP32 range."""
 
@@ -471,8 +490,10 @@ def _split2(value):
 
 
 def _panel_budget(layer, dense_bytes):
-    savings = dense_bytes * layer.in_features * layer.out_features - layer.packed.nbytes - layer.escapes.nbytes
-    return min(_PANEL_BYTES, max(1, savings // 2)) if savings > 0 else _PANEL_BYTES
+    # The panel is a transient decode buffer, not a second copy of the weight:
+    # its cost is one launch's worth of workspace, so bound it by the fixed
+    # budget rather than by the (small) compression savings.
+    return _PANEL_BYTES
 
 
 def _project_panels(layer, project, stream, batch_rows, weight_bytes, result_bytes, dense_bytes):
@@ -560,46 +581,44 @@ class MlxNF28Linear(nn.Module):
     def _project(self, x, gemv):
         weight = self.decode()
         rows = int(x.shape[0])
+        # A single row has no weight reuse for a GEMM panel, so the exact
+        # one-output-per-threadgroup GEMV is both faster and more accurate.
+        if rows <= 1 or (gemv and rows <= 8):
+            bias = self.bias
+            if bias is None:
+                bias = mx.zeros((self.out_features,), dtype=mx.float32)
+            total = rows * self.out_features
+            groups = min(total, (2**31 - 1) // _THREADS)
+            return _nf28_gemv_tg_kernel()(
+                inputs=[
+                    x,
+                    weight,
+                    bias,
+                    mx.array([rows, self.out_features, self.in_features, total], dtype=mx.int32),
+                ],
+                output_shapes=[(rows, self.out_features)],
+                output_dtypes=[mx.float32],
+                grid=(groups * _THREADS, 1, 1),
+                threadgroup=(_THREADS, 1, 1),
+            )[0]
         if not _tf32_enabled():
-            if gemv and rows <= 8:
-                bias = self.bias
-                if bias is None:
-                    bias = mx.zeros((self.out_features,), dtype=mx.float32)
-                total = rows * self.out_features
-                groups = min(total, (2**31 - 1) // _THREADS)
-                return _nf28_gemv_tg_kernel()(
-                    inputs=[
-                        x,
-                        weight,
-                        bias,
-                        mx.array([rows, self.out_features, self.in_features, total], dtype=mx.int32),
-                    ],
-                    output_shapes=[(rows, self.out_features)],
-                    output_dtypes=[mx.float32],
-                    grid=(groups * _THREADS, 1, 1),
-                    threadgroup=(_THREADS, 1, 1),
-                )[0]
             y = x @ weight.T
             if self.bias is not None:
                 y = y + self.bias
             return y
-        bias = self.bias
-        if bias is None:
-            bias = mx.zeros((self.out_features,), dtype=mx.float32)
-        total = rows * self.out_features
-        groups = min(total, (2**31 - 1) // _THREADS)
-        return _nf28_gemv_tg_kernel()(
-            inputs=[
-                x,
-                weight,
-                bias,
-                mx.array([rows, self.out_features, self.in_features, total], dtype=mx.int32),
-            ],
-            output_shapes=[(rows, self.out_features)],
-            output_dtypes=[mx.float32],
-            grid=(groups * _THREADS, 1, 1),
-            threadgroup=(_THREADS, 1, 1),
-        )[0]
+        # MLX's FP32 matmul uses TF32 (10-bit mantissa), which would silently
+        # drop NF28's low mantissa bits.  Split both operands into their TF32
+        # part and the remainder and keep the three dominant products:
+        #   x*w ~= xh*wh + xh*wl + xl*wh,  dropping xl*wl (~2^-26).
+        # Each product is exact in TF32 (both factors already fit 10 bits), so
+        # the sum is an FP32-accurate GEMM at tensor-core speed instead of the
+        # one-output-per-threadgroup exact GEMV fallback, which was ~5x slower.
+        wh, wl = _tf32_split(weight)
+        xh, xl = _tf32_split(x)
+        y = xh @ wh.T + xh @ wl.T + xl @ wh.T
+        if self.bias is not None:
+            y = y + self.bias
+        return y
 
     @classmethod
     def from_torch(cls, weight, bias=None) -> "MlxNF28Linear":

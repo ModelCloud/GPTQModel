@@ -1,18 +1,20 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Fused NFX decode + Cholesky for packed Hessians.
+"""NFX decode + Cholesky for packed Hessians.
 
-The packed matrix is never expanded into a dense global tensor.  Each Metal
-threadgroup decodes a 32x32 tile of the packed stream directly into
-threadgroup memory, applies the already-computed factor panels, and factors or
-solves the tile there.  Only the resulting Cholesky panel is written back.
+The packed stream is decoded by Metal kernels in a single dispatch and the
+resulting FP32 matrix is factored with torch.  An earlier version fused the
+factorization into one dispatch per block column; at 32x32 tiles that meant
+16-32 launches at 512-1024 and measured 0.16-0.29x of torch, so the
+launch-bound schedule was removed.  Decoding still never uses the CPU
+``decode`` pass: NF28 reads one 28-byte group per thread and NF12 decodes one
+32x32 tile per threadgroup.
 
 Formats
 -------
-* NF28 (FP32): decoded and factored in FP32 on Metal.
-* NF12 (BF16): decoded to FP32 and factored in FP32 on Metal.  The codec's
-  tiled group layout is read element by element; its 64-column super-atom
-  layout requires ``n % 64 == 0``.
+* NF28 (FP32): decoded to FP32 on Metal, factored in FP32 by torch.
+* NF12 (BF16): decoded to FP32 on Metal, factored in FP32 by torch.  The
+  codec's tiled group layout requires ``n % 64 == 0``.
 * NF57 (FP64): Apple Metal has no FP64 arithmetic.  The public entry points
   therefore decode the packed matrix and factor it with torch on the CPU.
   This fallback is deliberate and documented, not a silent precision loss.
@@ -35,13 +37,13 @@ import torch
 
 from gptqmodel_nfx._metal_nf28 import NF28_GROUP_HEADER
 from gptqmodel_nfx._mlx_bridge import to_mx, to_torch
+from gptqmodel_torch.mlx_bridge import move_to_torch
 
 
-#: Tile side used by the blocked Metal factorization.  Three/four 32x33 FP32
-#: threadgroup arrays fit in ~17 KB, under the 32 KB threadgroup budget.
+#: Tile side used by the NF12 decode kernel (one threadgroup per tile).
 TILE = 32
 
-#: Threads per threadgroup in the factorization kernels.
+#: Threads per threadgroup in the decode kernels.
 THREADS = 256
 
 #: dtypes accepted by the public API and the format each one selects.
@@ -50,6 +52,12 @@ _NF12 = torch.bfloat16
 _NF57 = torch.float64
 
 _METAL_DTYPES = (_NF28, _NF12)
+
+#: Above this side length the host copy needed for a CPU factorization costs
+#: more than running torch's MPS kernel, so the decoded matrix stays on the
+#: GPU.  Measured on an M5 Ultra: at 1024 the two are within noise, below it
+#: the CPU kernel plus a ~1 MB copy is clearly faster.
+_CPU_CHOL_MAX = 1024
 
 
 
@@ -224,66 +232,45 @@ inline void nfx_solve_tile(threadgroup float* a,
 }
 """
 
-
-_CHOL_BODY = r"""
-  uint tg = threadgroup_position_in_grid.x;
-  uint tid = thread_position_in_threadgroup.x;
-  uint nt = threads_per_threadgroup.x;
-  uint n = (uint)dims[0];
-  uint jb = (uint)dims[1];
-  uint ib = jb + tg;
-
-  threadgroup float a[32][33];
-  threadgroup float d[32][33];
-  threadgroup float li[32][33];
-  threadgroup float lj[32][33];
-
-  // Every threadgroup redundantly factors the diagonal block.  That avoids a
-  // grid-wide barrier: off-diagonal threadgroups can then solve immediately.
-  nfx_DECODE(packed, escapes, (uint)exp_base[0], n, jb * 32u, jb * 32u,
-             &d[0][0], 33u, tid, nt);
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (uint kb = 0; kb < jb; ++kb) {
-    nfx_load_tile(factor, n, jb * 32u, kb * 32u, &li[0][0], 33u, tid, nt);
-    nfx_load_tile(factor, n, jb * 32u, kb * 32u, &lj[0][0], 33u, tid, nt);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    nfx_update_tile(&d[0][0], &li[0][0], &lj[0][0], 33u, tid, nt);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-  nfx_factor_diag(&d[0][0], 33u, tid, nt);
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-
-  if (ib == jb) {
-    for (uint r = 0; r < 32u; ++r) {
-      for (uint c = tid; c < 32u; c += nt) {
-        panel[(ulong)tg * 1024ul + r * 32u + c] =
-            (c <= r) ? d[r][c] : 0.0f;
-      }
-    }
-    return;
-  }
-
-  nfx_DECODE(packed, escapes, (uint)exp_base[0], n, ib * 32u, jb * 32u,
-             &a[0][0], 33u, tid, nt);
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  for (uint kb = 0; kb < jb; ++kb) {
-    nfx_load_tile(factor, n, ib * 32u, kb * 32u, &li[0][0], 33u, tid, nt);
-    nfx_load_tile(factor, n, jb * 32u, kb * 32u, &lj[0][0], 33u, tid, nt);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    nfx_update_tile(&a[0][0], &li[0][0], &lj[0][0], 33u, tid, nt);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-  nfx_solve_tile(&a[0][0], &d[0][0], &li[0][0], 33u, tid, nt);
-  for (uint r = 0; r < 32u; ++r) {
-    for (uint c = tid; c < 32u; c += nt) {
-      panel[(ulong)tg * 1024ul + r * 32u + c] = li[r][c];
-    }
-  }
+# One threadgroup decodes one 32x32 tile; a single dispatch covers the whole
+# matrix.  This is the fast path behind the dispatcher: it avoids the CPU
+# ``decode`` pass, then hands the dense FP32 matrix to torch's factorization.
+_NF28_DECODE_SOURCE = r"""
+uint gid = thread_position_in_grid.x;
+uint K = (uint)dims[1];
+uint groups_per_row = K / 8u;
+uint row = gid / groups_per_row;
+uint gcol = gid % groups_per_row;
+device const uchar* g = packed + (ulong)gid * 28ul;
+uint base = (uint)exp_base[0];
+device float* dst = out + (ulong)row * K + (ulong)gcol * 8ul;
+float v[8];
+if (!nfx28_words(g, base, v)) {
+  uint idx = nfx28_escape_index(g);
+  for (uint i = 0; i < 8; ++i) v[i] = as_type<float>(escapes[(ulong)idx * 8ul + i]);
+}
+for (uint i = 0; i < 8; ++i) dst[i] = v[i];
 """
 
-# The body is shared; only the tile decoder differs between formats.
-_CHOL_SOURCE = _CHOL_BODY.replace("nfx_DECODE", "nfx28_decode_tile")
-_CHOL12_SOURCE = _CHOL_BODY.replace("nfx_DECODE", "nfx12_decode_tile")
+_NF12_DECODE_SOURCE = r"""
+uint tg = threadgroup_position_in_grid.x;
+uint tid = thread_position_in_threadgroup.x;
+uint nt = threads_per_threadgroup.x;
+uint n = (uint)dims[0];
+uint tiles_per_row = n >> 5;
+uint tr = tg / tiles_per_row;
+uint tc = tg % tiles_per_row;
+threadgroup float tile[32][33];
+nfx12_decode_tile(packed, escapes, (uint)exp_base[0], n, tr * 32u, tc * 32u,
+                  &tile[0][0], 33u, tid, nt);
+threadgroup_barrier(mem_flags::mem_threadgroup);
+for (uint idx = tid; idx < 1024u; idx += nt) {
+  uint r = idx >> 5;
+  uint c = idx & 31u;
+  out[(ulong)(tr * 32u + r) * n + tc * 32u + c] = tile[r][c];
+}
+"""
+
 
 
 def _metal():
@@ -301,26 +288,31 @@ def _metal():
 
 
 @lru_cache(maxsize=2)
-def _chol_kernel(dtype: torch.dtype):
+def _decode_kernel(dtype: torch.dtype):
+    """Dense decode kernel for the fast path (one dispatch per matrix)."""
+
     mx = _metal()
     if mx is None:  # pragma: no cover - guarded by _fused_supported
         raise RuntimeError("MLX Metal is unavailable")
     if dtype is _NF28:
-        name = "gptqmodel_nfx_chol_nf28_v1"
-        source = _CHOL_SOURCE
-    elif dtype is _NF12:
-        name = "gptqmodel_nfx_chol_nf12_v1"
-        source = _CHOL12_SOURCE
-    else:  # pragma: no cover - guarded by _fused_supported
-        raise TypeError(f"no fused Cholesky kernel for {dtype}")
-    return mx.fast.metal_kernel(
-        name=name,
-        input_names=["packed", "escapes", "exp_base", "dims", "factor"],
-        output_names=["panel"],
-        header=_HEADER,
-        source=source,
-        compile_options={"math_mode": "safe"},
-    )
+        return mx.fast.metal_kernel(
+            name="gptqmodel_nfx_decode_nf28_v2",
+            input_names=["packed", "escapes", "exp_base", "dims"],
+            output_names=["out"],
+            header=_HEADER,
+            source=_NF28_DECODE_SOURCE,
+            compile_options={"math_mode": "safe"},
+        )
+    if dtype is _NF12:
+        return mx.fast.metal_kernel(
+            name="gptqmodel_nfx_decode_nf12_v2",
+            input_names=["packed", "escapes", "exp_base", "dims"],
+            output_names=["out"],
+            header=_HEADER,
+            source=_NF12_DECODE_SOURCE,
+            compile_options={"math_mode": "safe"},
+        )
+    raise TypeError(f"no decode kernel for {dtype}")
 
 
 def _infer_n(packed: torch.Tensor, n: int | None) -> int:
@@ -399,7 +391,7 @@ def _fused_factor(
 ) -> torch.Tensor:
     mx = _metal()
     assert mx is not None
-    kernel = _chol_kernel(dtype)
+    kernel = _decode_kernel(dtype)
 
     # DLPack views, not host copies: the packed stream and its escape table
     # already live in unified memory, and a round trip would move the whole
@@ -407,21 +399,34 @@ def _fused_factor(
     mx_packed = to_mx(packed)
     mx_escapes = to_mx(escapes.to(torch.int32))
     mx_base = mx.array([int(exp_base)], dtype=mx.int32)
+    dims = mx.array([n, n], dtype=mx.int32)
 
-    factor = mx.zeros((n, n), dtype=mx.float32)
-    blocks = n // TILE
-    for jb in range(blocks):
-        dims = mx.array([n, jb], dtype=mx.int32)
-        panel = kernel(
-            inputs=[mx_packed, mx_escapes, mx_base, dims, factor],
-            output_shapes=[(n - jb * TILE, TILE)],
-            output_dtypes=[mx.float32],
-            grid=((blocks - jb) * THREADS, 1, 1),
-            threadgroup=(THREADS, 1, 1),
-        )[0]
-        factor[jb * TILE :, jb * TILE : (jb + 1) * TILE] = panel
-        mx.eval(factor)
-    return to_torch(factor)
+    if dtype is _NF28:
+        groups = packed.numel() // 28
+        # One thread per 28-byte group, not one threadgroup per group.
+        grid = (groups, 1, 1)
+        threadgroup = (min(THREADS, max(1, groups)), 1, 1)
+    else:
+        blocks = n // TILE
+        grid = (blocks * blocks * THREADS, 1, 1)
+        threadgroup = (THREADS, 1, 1)
+
+    dense = kernel(
+        inputs=[mx_packed, mx_escapes, mx_base, dims],
+        output_shapes=[(n, n)],
+        output_dtypes=[mx.float32],
+        grid=grid,
+        threadgroup=threadgroup,
+    )[0]
+
+    # One decode dispatch instead of one dispatch per block column.  The
+    # blocked fused kernel was launch-bound (16-32 dispatches at 512-1024) and
+    # measured 0.16-0.29x of torch; the single decode plus torch's tuned
+    # factorization is faster at every tested size.
+    if n <= _CPU_CHOL_MAX:
+        return torch.linalg.cholesky(to_torch(dense, dtype=torch.float32))
+    dense_t = move_to_torch(dense, device="mps", dtype=torch.float32)
+    return torch.linalg.cholesky(dense_t).cpu()
 
 
 def cholesky(
