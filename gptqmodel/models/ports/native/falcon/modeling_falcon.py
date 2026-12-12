@@ -136,7 +136,8 @@ class FalconDecoderLayer(GradientCheckpointingLayer):
 
         if config.new_decoder_architecture and config.ln_in_parallel_attn is None:
             config.ln_in_parallel_attn = 2
-        if config.new_decoder_architecture and config.ln_in_parallel_attn == 2:
+        self.has_separate_norms = config.new_decoder_architecture and config.ln_in_parallel_attn == 2
+        if self.has_separate_norms:
             self.ln_attn = norm()
             self.ln_mlp = norm()
         else:
@@ -155,7 +156,7 @@ class FalconDecoderLayer(GradientCheckpointingLayer):
         position_embeddings=None,
         **kwargs,
     ):
-        normalized = self.ln_attn(hidden_states) if hasattr(self, "ln_attn") else self.input_layernorm(hidden_states)
+        normalized = self.ln_attn(hidden_states) if self.has_separate_norms else self.input_layernorm(hidden_states)
         attended, _ = self.self_attn(
             normalized,
             attention_mask,
@@ -168,7 +169,7 @@ class FalconDecoderLayer(GradientCheckpointingLayer):
             return hidden_states + F.dropout(
                 self.mlp(self.post_attention_layernorm(hidden_states)), self.config.hidden_dropout, self.training
             )
-        feed = self.mlp(self.ln_mlp(hidden_states) if hasattr(self, "ln_mlp") else normalized)
+        feed = self.mlp(self.ln_mlp(hidden_states) if self.has_separate_norms else normalized)
         return F.dropout(feed + attended, self.config.hidden_dropout, self.training) + hidden_states
 
 

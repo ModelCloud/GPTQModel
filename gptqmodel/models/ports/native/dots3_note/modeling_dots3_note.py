@@ -53,6 +53,7 @@ class Dots3NoteTextRotaryEmbedding(DeepseekV4RotaryEmbedding):
         nn.Module.__init__(self)
         self.config = config
         self.rope_type = {}
+        self.attention_scaling = {}
         self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
         for layer_type in sorted(set(config.layer_types or ())):
             params = (config.rope_parameters or {}).get(layer_type)
@@ -63,7 +64,7 @@ class Dots3NoteTextRotaryEmbedding(DeepseekV4RotaryEmbedding):
             freq, scale = init(config, device=device, layer_type=layer_type)
             self.register_buffer(layer_type + "_inv_freq", freq, persistent=False)
             self.register_buffer(layer_type + "_original_inv_freq", freq.clone(), persistent=False)
-            setattr(self, layer_type + "_attention_scaling", scale)
+            self.attention_scaling[layer_type] = scale
 
     @staticmethod
     def compute_default_rope_parameters(config, device=None, seq_len=None, layer_type=None):
@@ -75,10 +76,10 @@ class Dots3NoteTextRotaryEmbedding(DeepseekV4RotaryEmbedding):
         return freq, 1.0
 
     def forward(self, x, position_ids, layer_type):
-        freq = getattr(self, layer_type + "_inv_freq")
+        freq = self.get_buffer(layer_type + "_inv_freq")
         phase = position_ids.float().unsqueeze(-1) * freq
         phase = torch.cat((phase, phase), -1)
-        scale = getattr(self, layer_type + "_attention_scaling")
+        scale = self.attention_scaling[layer_type]
         return (phase.cos() * scale).to(x.dtype), (phase.sin() * scale).to(x.dtype)
 
 
@@ -99,7 +100,8 @@ class Dots3NoteTextAttention(mla.DeepseekV3Attention):
         self.kv_a_layernorm = self.norm_class(self.kv_lora_rank, config.rms_norm_eps)
         self.k_rope_only_layernorm = self.norm_class(self.qk_rope_head_dim, config.rms_norm_eps)
         self.g_proj = nn.Linear(config.hidden_size, self.num_heads, bias=False)
-        if self.layer_type == "indexed_attention":
+        self.has_indexer = self.layer_type == "indexed_attention"
+        if self.has_indexer:
             self.indexer = Dots3NoteTextIndexer(per_layer, layer_idx)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
@@ -120,7 +122,7 @@ class Dots3NoteTextAttention(mla.DeepseekV3Attention):
         query = torch.cat((q0, qr), -1)
         key, value = self.expand_kv(kv, kr)
         mask = attention_mask[self.layer_type] if isinstance(attention_mask, dict) else attention_mask
-        if hasattr(self, "indexer"):
+        if self.has_indexer:
             mask = self.indexed_mask(hidden_states, latent, rotary, mask, cache)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attention_forward)
         y, w = attend(

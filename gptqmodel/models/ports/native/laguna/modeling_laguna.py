@@ -51,14 +51,15 @@ class LagunaSparseMoeBlock(nn.Module):
         self.experts.act_fn = ACT2FN[c.hidden_act]
         self.experts.weight_on_input = c.moe_apply_router_weight_on_input
         self.router = LagunaTopKRouter(c)
-        if c.shared_expert_intermediate_size:
+        self.has_shared_experts = bool(c.shared_expert_intermediate_size)
+        if self.has_shared_experts:
             self.shared_experts = LagunaMLP(c, c.shared_expert_intermediate_size)
 
     def forward(self, x):
         tokens = x.reshape(-1, x.size(-1))
         _, weights, indices = self.router(tokens)
         out = self.experts(tokens, indices, weights).reshape_as(x)
-        return out + self.shared_experts(x) if hasattr(self, "shared_experts") else out
+        return out + self.shared_experts(x) if self.has_shared_experts else out
 
 
 class LagunaDecoderLayer(GradientCheckpointingLayer):

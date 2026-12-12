@@ -118,7 +118,8 @@ class XverseMoEMLP(nn.Module):
         self.num_experts = config.experts
         self.router = nn.Linear(config.hidden_size, config.experts, bias=False, dtype=torch.float32)
         self.experts = nn.ModuleList([XverseMLP(config) for _ in range(config.experts)])
-        if config.shared_experts is not None:
+        self.has_shared_experts = config.shared_experts is not None
+        if self.has_shared_experts:
             self.shared_experts = XverseMLP(config, config.intermediate_size * config.shared_experts)
 
     def forward(self, x):
@@ -132,7 +133,7 @@ class XverseMoEMLP(nn.Module):
             if tokens.numel():
                 result.index_add_(0, tokens, expert(flat[tokens]) * weights[tokens, slots, None])
         result = result.view_as(x)
-        if hasattr(self, "shared_experts"):
+        if self.has_shared_experts:
             result = result + self.shared_experts(x)
         return result, logits
 

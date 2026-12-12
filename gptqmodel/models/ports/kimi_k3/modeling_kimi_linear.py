@@ -827,11 +827,12 @@ class KimiDecoderLayer(nn.Module):
             self.self_attn = KimiMLAAttention(config=config, layer_idx=layer_idx)
         else:
             raise NotImplementedError
-        if (
+        self.is_moe = (
             config.experts is not None
             and layer_idx >= config.first_k_dense_replace
             and layer_idx % config.moe_layer_freq == 0
-        ):
+        )
+        if self.is_moe:
             self.block_sparse_moe = KimiSparseMoeBlock(config)
         else:
             self.mlp = KimiMLP(config)
@@ -895,7 +896,7 @@ class KimiDecoderLayer(nn.Module):
         # Fully Connected
         residual = hidden_states
         hidden_states = self.post_attention_layernorm(hidden_states)
-        if hasattr(self, "block_sparse_moe"):
+        if self.is_moe:
             hidden_states = self.block_sparse_moe(hidden_states)
         else:
             hidden_states = self.mlp(hidden_states)
@@ -962,7 +963,7 @@ class KimiDecoderLayer(nn.Module):
         ).view(batch_size, seq_len, hidden_size)
 
         hidden_states = self.post_attention_layernorm(hidden_states)
-        if hasattr(self, "block_sparse_moe"):
+        if self.is_moe:
             hidden_states = self.block_sparse_moe(hidden_states)
         else:
             hidden_states = self.mlp(hidden_states)
