@@ -39,8 +39,10 @@ compilation, no `.item()`, no GPU synchronisation.
 
 ## Shared primitives
 
-- `_bridge.py`: DLPack transfer, `kernel()` cache, dtype/device predicates,
-  `metal_available()` / `metal_enabled()`.
+- `_bridge.py`: `kernel()` cache, dtype/device predicates,
+  `metal_available()` / `metal_enabled()`. The torch <-> MLX transfer is
+  re-exported from `gptqmodel_torch.mlx_bridge`, which `gptqmodel_nfx` also
+  uses; see [package layering](../../docs/package-layering.md).
 - `gemm.py`: exact-FP32 `fp32_gemm`, batched GEMM, block assembly, and
   `inverse_diagonal_blocks`.
 - `tri_inv.py`: divide-and-conquer `inverse_lower`.

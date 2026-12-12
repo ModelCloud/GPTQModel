@@ -176,7 +176,7 @@ def decode(
 ) -> torch.Tensor:
     """Decode NF12 tiled bytes back to the exact BF16 ``[N, K]`` matrix."""
 
-    from gptqmodel.utils.torch import dynamo_is_compiling
+    from gptqmodel_torch.compile_state import dynamo_is_compiling
 
     if packed.dtype != torch.uint8 or packed.dim() != 2:
         raise TypeError("packed must be a 2-D uint8 tensor")
