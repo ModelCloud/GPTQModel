@@ -11,6 +11,7 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from ...rotary import PatternRotaryEmbedding
 from ..deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3DecoderLayer,
     DeepseekV3MLP,
@@ -24,14 +25,9 @@ from ..mixtral.modeling_mixtral import MixtralForCausalLM, MixtralModel
 from .configuration_mimo_v2_flash import MiMoV2FlashConfig
 
 
-class MiMoV2FlashRotaryEmbedding(nn.Module):
+class MiMoV2FlashRotaryEmbedding(PatternRotaryEmbedding):
     def __init__(self, config):
-        super().__init__()
-        self.config = config
-        for kind in dict.fromkeys(config.layer_types):
-            freq = self.frequencies(kind)
-            self.register_buffer(kind + "_inv_freq", freq, persistent=False)
-            self.register_buffer(kind + "_original_inv_freq", freq.clone(), persistent=False)
+        super().__init__(config, layer_types=list(dict.fromkeys(config.layer_types)))
 
     def frequencies(self, kind, device=None):
         spec = self.config.rope_parameters[kind]
@@ -39,10 +35,8 @@ class MiMoV2FlashRotaryEmbedding(nn.Module):
         powers = torch.arange(0, dim, 2, dtype=torch.float32, device=device) / dim
         return 1 / (spec["rope_theta"] ** powers)
 
-    def forward(self, x, position_ids, layer_type):
-        angles = position_ids.float().unsqueeze(-1) * self.get_buffer(layer_type + "_inv_freq")
-        angles = torch.cat((angles, angles), dim=-1)
-        return angles.cos().to(x.dtype), angles.sin().to(x.dtype)
+    def compute_frequencies(self, kind, device=None):
+        return self.frequencies(kind, device), 1.0
 
 
 class MiMoV2FlashMLP(DeepseekV3MLP):
@@ -157,10 +151,7 @@ class MiMoV2FlashPreTrainedModel(DeepseekV3PreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, MiMoV2FlashRotaryEmbedding):
-            for kind in dict.fromkeys(module.config.layer_types):
-                freq = getattr(module, kind + "_inv_freq")
-                freq.copy_(module.frequencies(kind, freq.device))
-                getattr(module, kind + "_original_inv_freq").copy_(freq)
+            module.reset_frequencies()
 
 
 class MiMoV2FlashModel(MiMoV2FlashPreTrainedModel, MixtralModel):

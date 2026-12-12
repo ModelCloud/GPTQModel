@@ -9,7 +9,6 @@ from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
 from transformers.modeling_layers import GenericForSequenceClassification, GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
@@ -22,6 +21,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb_cast as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ...rotary import PatternRotaryEmbedding
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import PostNormDecoderForward
@@ -29,37 +29,9 @@ from ..dense_mlp import DenseDecoderMLP
 from .configuration_olmo3 import Olmo3Config
 
 
-class Olmo3RotaryEmbedding(nn.Module):
+class Olmo3RotaryEmbedding(PatternRotaryEmbedding):
     def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.original_max_seq_len = self.max_seq_len_cached = config.max_position_embeddings
-        self.layer_types = list(dict.fromkeys(config.layer_types))
-        self.rope_type = {kind: config.rope_parameters[kind]["rope_type"] for kind in self.layer_types}
-        self.attention_scaling = {}
-        for kind in self.layer_types:
-            freq, scale = self.parameters_for_layer(kind)
-            self.register_buffer(f"{kind}_inv_freq", freq, persistent=False)
-            self.register_buffer(f"{kind}_original_inv_freq", freq.clone(), persistent=False)
-            self.attention_scaling[kind] = scale
-
-    def parameters_for_layer(self, layer_type):
-        initialize = ROPE_INIT_FUNCTIONS.get(self.rope_type[layer_type], self.compute_default_rope_parameters)
-        return initialize(self.config, layer_type=layer_type)
-
-    @staticmethod
-    def compute_default_rope_parameters(config, layer_type=None, **kwargs):
-        width = config.head_dim
-        powers = torch.arange(0, width, 2, dtype=torch.float32, device=kwargs.get("device"))
-        return 1 / (config.rope_parameters[layer_type]["rope_theta"] ** (powers / width)), 1.0
-
-    @torch.no_grad()
-    @dynamic_rope_update
-    def forward(self, x, position_ids, layer_type):
-        angles = position_ids.float().unsqueeze(-1) * self.get_buffer(f"{layer_type}_inv_freq").float()
-        phase = torch.cat((angles, angles), dim=-1)
-        scale = self.attention_scaling[layer_type]
-        return phase.cos() * scale, phase.sin() * scale
+        super().__init__(config, layer_types=list(dict.fromkeys(config.layer_types)))
 
 
 class Olmo3Attention(nn.Module):
@@ -133,11 +105,7 @@ class Olmo3PreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Olmo3RotaryEmbedding):
-            for kind in module.layer_types:
-                freq, scale = module.parameters_for_layer(kind)
-                getattr(module, f"{kind}_inv_freq").copy_(freq)
-                getattr(module, f"{kind}_original_inv_freq").copy_(freq)
-                setattr(module, f"{kind}_attention_scaling", scale)
+            module.reset_frequencies()
 
 
 class Olmo3Model(Olmo3PreTrainedModel):
