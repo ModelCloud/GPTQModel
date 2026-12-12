@@ -120,3 +120,34 @@ def test_reset_frequencies_rebuilds_the_buffers():
         module.reset_frequencies()
     torch.testing.assert_close(module.inv_freq, expected)
     torch.testing.assert_close(module.original_inv_freq, expected)
+
+
+def test_decoder_rotary_exports_every_consumer_symbol():
+    """Every symbol a port imports from ``decoder_rotary`` must exist."""
+
+    from gptqmodel.models.ports.llada2 import modeling_llada2_moe  # noqa: F401
+    from gptqmodel.models.ports.mimo_v2 import modeling_mimo_v2  # noqa: F401
+    from gptqmodel.models.ports.native import decoder_rotary
+    from gptqmodel.models.ports.native.qwen3_vl import modeling_qwen3_vl  # noqa: F401
+
+    for name in ("BatchedRotaryForward", "DecoderRotaryEmbedding", "default_rotary_frequencies"):
+        assert hasattr(decoder_rotary, name), name
+
+
+def test_batched_rotary_forward_matches_the_shared_phase():
+    from gptqmodel.models.ports.rotary import BatchedRotaryForward
+
+    class Module(BatchedRotaryForward):
+        pass
+
+    module = Module()
+    module.inv_freq = LlamaRotaryEmbedding(_config()).inv_freq
+    module.attention_scaling = 1.0
+    module.rope_type = "default"
+    position_ids = torch.arange(6).unsqueeze(0)
+    cos, sin = module.forward(torch.zeros(1, 6, 8), position_ids)
+    expected_cos, expected_sin = _reference(
+        position_ids[0], module.inv_freq, torch.float32, 1.0, interleaved=False
+    )
+    torch.testing.assert_close(cos[0], expected_cos)
+    torch.testing.assert_close(sin[0], expected_sin)

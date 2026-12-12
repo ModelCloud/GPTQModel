@@ -27,6 +27,13 @@ SPLIT_HALF = "split_half"
 INTERLEAVED = "interleaved"
 
 
+def default_rotary_frequencies(head_dim, theta, device=None):
+    """Inverse frequencies of the default rope for an explicit width and base."""
+
+    powers = torch.arange(0, head_dim, 2, dtype=torch.float32, device=device)
+    return 1.0 / (theta ** (powers / head_dim)), 1.0
+
+
 def default_rope_frequencies(config, device=None, layer_type=None):
     """Inverse frequencies of the default rope, honoring partial rotation."""
 
@@ -129,3 +136,25 @@ class PatternRotaryEmbedding(nn.Module):
             self.attention_scaling[layer_type],
             interleaved=self.layout == INTERLEAVED,
         )
+
+
+class BatchedRotaryForward:
+    """Standard batched phase for a module that owns ``inv_freq`` itself.
+
+    Families with stateful or per-request frequency state (dynamic NTK, SWA
+    variants) keep their own buffers and reuse this forward instead of copying
+    the phase.
+    """
+
+    @torch.no_grad()
+    @dynamic_rope_update
+    def forward(self, x, position_ids):
+        inv_freq = self.inv_freq[None, :, None].float().expand(position_ids.shape[0], -1, 1).to(x.device)
+        positions = position_ids[:, None, :].float()
+        device_type = x.device.type if isinstance(x.device.type, str) and x.device.type != "mps" else "cpu"
+        with torch.autocast(device_type=device_type, enabled=False):
+            freqs = (inv_freq.float() @ positions.float()).transpose(1, 2)
+            phase = torch.cat((freqs, freqs), dim=-1)
+            cos = phase.cos() * self.attention_scaling
+            sin = phase.sin() * self.attention_scaling
+        return cos.to(dtype=x.dtype), sin.to(dtype=x.dtype)
