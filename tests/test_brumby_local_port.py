@@ -205,7 +205,7 @@ def _model_oracle(model, ids, mask):
     """Functional checkpoint-weight oracle; never invokes a port forward."""
     c = model.config
     weights = model.state_dict()
-    x = F.embedding(ids, weights["model.embed_tokens.weight"]).double()
+    x = F.embedding(ids, weights["model.token_embedding.weight"]).double()
     positions = (mask.cumsum(-1) - 1).clamp_min(0)
     inv = c.rope_parameters["rope_theta"] ** (-torch.arange(0, c.head_dim, 2).double() / c.head_dim)
     angles = positions[..., None] * inv
@@ -226,13 +226,13 @@ def _model_oracle(model, ids, mask):
             )
 
         z = norm(x, prefix + "input_layernorm")
-        q = linear(z, "self_attn.q_proj").view(*ids.shape, -1, c.head_dim)
-        k = linear(z, "self_attn.k_proj").view(*ids.shape, -1, c.head_dim)
+        q = linear(z, "self_attn.q").view(*ids.shape, -1, c.head_dim)
+        k = linear(z, "self_attn.k").view(*ids.shape, -1, c.head_dim)
         q = norm(q, prefix + "self_attn.q_norm").transpose(1, 2)
         k = norm(k, prefix + "self_attn.k_norm").transpose(1, 2)
         q = q * cos + torch.cat((-q[..., c.head_dim // 2 :], q[..., : c.head_dim // 2]), -1) * sin
         k = k * cos + torch.cat((-k[..., c.head_dim // 2 :], k[..., : c.head_dim // 2]), -1) * sin
-        v = linear(z, "self_attn.v_proj").view(*ids.shape, -1, c.head_dim).transpose(1, 2)
+        v = linear(z, "self_attn.v").view(*ids.shape, -1, c.head_dim).transpose(1, 2)
         gates = F.logsigmoid(linear(z, "self_attn.g_proj")).transpose(1, 2)
         attn = retention_oracle(
             q,
@@ -243,9 +243,9 @@ def _model_oracle(model, ids, mask):
             c.use_exp,
             c.sliding_window if c.layer_types[index] == "sliding_attention" and c.use_exp else None,
         )
-        x = x + linear(attn.transpose(1, 2).reshape(*ids.shape, -1), "self_attn.o_proj")
+        x = x + linear(attn.transpose(1, 2).reshape(*ids.shape, -1), "self_attn.out")
         z = norm(x, prefix + "post_attention_layernorm")
-        x = x + linear(F.silu(linear(z, "mlp.gate_proj")) * linear(z, "mlp.up_proj"), "mlp.down_proj")
+        x = x + linear(F.silu(linear(z, "mlp.gate")) * linear(z, "mlp.up"), "mlp.down")
     return F.linear(norm(x, "model.norm"), weights["lm_head.weight"].double()).float()
 
 
@@ -406,10 +406,10 @@ def test_native_modules_and_init_preserve_partially_loaded_tensors():
     assert type(layer.mlp) is modeling_qwen3.Qwen3MLP
     assert type(layer.self_attn.q_norm) is modeling_qwen3.Qwen3RMSNorm
     assert type(model.model.rotary_emb) is modeling_qwen3.Qwen3RotaryEmbedding
-    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert model.lm_head.weight is model.model.token_embedding.weight
     # Transformers 5 initializes only tensors that were not loaded: a module
     # with a loaded weight and a missing bias must keep the loaded weight.
-    proj = layer.self_attn.q_proj
+    proj = layer.self_attn.q
     proj.weight.fill_(0.5)
     proj.bias.fill_(7.0)
     proj.weight._is_hf_initialized = True
@@ -491,13 +491,13 @@ def test_awq_quantizes_and_packs_every_supported_linear(tmp_path, hidden_size, f
         backend=BACKEND.TORCH,
     )
     expected = {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     }
     actual = {name for name, module in layer.named_modules() if isinstance(module, AwqTorchLinear)}
     assert actual == expected
