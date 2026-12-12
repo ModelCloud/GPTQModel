@@ -129,7 +129,7 @@ def bounded_threads():
 def oracle(model, ids, mask=None, positions=None, past=None):
     """Functional transcription of pinned Dream's equations; no modeling helpers/SDPA."""
     config, state = model.config, model.state_dict()
-    x = F.embedding(ids, state["model.embed_tokens.weight"])
+    x = F.embedding(ids, state["model.token_embedding.weight"])
     dim = config.hidden_size // config.num_attention_heads
     offset = 0 if past is None else past[0][0].shape[-2]
     if positions is None:
@@ -152,7 +152,7 @@ def oracle(model, ids, mask=None, positions=None, past=None):
         hidden = norm(x, state[prefix + "input_layernorm.weight"])
         qkv = []
         for name, heads in [("q", config.num_attention_heads), ("k", config.num_key_value_heads), ("v", config.num_key_value_heads)]:
-            value = F.linear(hidden, state[prefix + f"self_attn.{name}_proj.weight"], state[prefix + f"self_attn.{name}_proj.bias"])
+            value = F.linear(hidden, state[prefix + f"self_attn.{name}.weight"], state[prefix + f"self_attn.{name}.bias"])
             qkv.append(value.reshape(ids.shape[0], ids.shape[1], heads, dim).transpose(1, 2))
         q, k, v = rotate(qkv[0]), rotate(qkv[1]), qkv[2]
         if past is not None:
@@ -166,11 +166,11 @@ def oracle(model, ids, mask=None, positions=None, past=None):
             scores = scores.masked_fill(~mask, float("-inf")) if mask.dtype == torch.bool else scores + mask
         probabilities = torch.nan_to_num(scores.float().softmax(-1).to(q.dtype), nan=0.0)
         attention = (probabilities @ v).transpose(1, 2).reshape_as(hidden)
-        x = x + F.linear(attention, state[prefix + "self_attn.o_proj.weight"])
+        x = x + F.linear(attention, state[prefix + "self_attn.out.weight"])
         hidden = norm(x, state[prefix + "post_attention_layernorm.weight"])
-        gate = F.silu(F.linear(hidden, state[prefix + "mlp.gate_proj.weight"]))
-        up = F.linear(hidden, state[prefix + "mlp.up_proj.weight"])
-        x = x + F.linear(gate * up, state[prefix + "mlp.down_proj.weight"])
+        gate = F.silu(F.linear(hidden, state[prefix + "mlp.gate.weight"]))
+        up = F.linear(hidden, state[prefix + "mlp.up.weight"])
+        x = x + F.linear(gate * up, state[prefix + "mlp.down.weight"])
     return F.linear(norm(x, state["model.norm.weight"]), state["lm_head.weight"]), present
 
 
@@ -303,7 +303,7 @@ def test_safetensors_round_trip_and_direct_reload_equivalence(tmp_path, tied):
         model = DreamQModel.loader.from_pretrained(tmp_path, trust_remote_code=True).eval()
         assert model.config.head_dim == expected_head_dim
         torch.testing.assert_close(model(ids).logits, expected, atol=0, rtol=0)
-        assert (model.lm_head.weight is model.model.embed_tokens.weight) is tied
+        assert (model.lm_head.weight is model.model.token_embedding.weight) is tied
         assert isinstance(model.generation_config, DreamGenerationConfig)
     assert model.generate(ids, max_new_tokens=2, steps=1).shape == (1, 5)
 
@@ -374,7 +374,7 @@ def test_public_checkpoint_load_uses_packaged_model_and_diffusion_generate(tmp_p
     torch.manual_seed(31)
     expected = original.diffusion_generate(ids, max_new_tokens=3, steps=2)
     torch.testing.assert_close(actual, expected)
-    assert loaded.module_plan().find("self_attn.v_proj").quantize
+    assert loaded.module_plan().find("self_attn.v").quantize
     assert not marker.exists()
 
 

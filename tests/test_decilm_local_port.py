@@ -122,7 +122,7 @@ def reference_forward(model, ids, mask=None, positions=None):
     """Functional state-dict oracle; never calls a port forward/helper."""
     c = model.config
     weights = model.state_dict()
-    x = F.embedding(ids, weights["model.embed_tokens.weight"])
+    x = F.embedding(ids, weights["model.token_embedding.weight"])
     batch, length = ids.shape
     positions = torch.arange(length)[None] if positions is None else positions
     head_dim = c.hidden_size // c.num_attention_heads
@@ -149,7 +149,7 @@ def reference_forward(model, ids, mask=None, positions=None):
             else:
                 heads = c.num_attention_heads
                 group = a["n_heads_in_group"]
-                q, k, v = [linear(value, prefix + "self_attn." + name + "_proj") for name in ("q", "k", "v")]
+                q, k, v = [linear(value, prefix + "self_attn." + name) for name in ("q", "k", "v")]
                 q = q.view(batch, length, heads, head_dim).transpose(1, 2)
                 k = k.view(batch, length, heads // group, head_dim).transpose(1, 2)
                 v = v.view(batch, length, heads // group, head_dim).transpose(1, 2)
@@ -170,15 +170,15 @@ def reference_forward(model, ids, mask=None, positions=None):
                 probs = torch.softmax(q @ k.transpose(-1, -2) / head_dim ** 0.5 + additive,
                                       dim=-1, dtype=torch.float32).to(x.dtype)
                 value = (probs @ v).transpose(1, 2).reshape(batch, length, c.hidden_size)
-                value = linear(value, prefix + "self_attn.o_proj")
+                value = linear(value, prefix + "self_attn.out")
             x = x + value
         if not f.get("no_op"):
             value = norm(x, prefix + "post_attention_layernorm")
             if f.get("replace_with_linear"):
                 value = linear(value, prefix + "mlp.linear_mlp")
             else:
-                value = F.silu(linear(value, prefix + "mlp.gate_proj")) * linear(value, prefix + "mlp.up_proj")
-                value = linear(value, prefix + "mlp.down_proj")
+                value = F.silu(linear(value, prefix + "mlp.gate")) * linear(value, prefix + "mlp.up")
+                value = linear(value, prefix + "mlp.down")
             x = x + value
     return linear(norm(x, "model.norm"), "lm_head").float()
 

@@ -78,7 +78,7 @@ def test_definition_loading_ignores_checkpoint_python(tmp_path, monkeypatch, mod
 def _oracle(model, ids, mask=None):
     """Direct equations from upstream; no port forward/helpers or HF attention/cache."""
     c, state = model.config, model.state_dict()
-    x = F.embedding(ids, state["model.embed_tokens.weight"])
+    x = F.embedding(ids, state["model.token_embedding.weight"])
     b, length = ids.shape
     positions = torch.arange(length)
     frequencies = positions[:, None].float() / (
@@ -96,16 +96,16 @@ def _oracle(model, ids, mask=None):
         return state[name + ".weight"] * y.to(x.dtype)
 
     def mlp(x, name):
-        return linear(F.silu(linear(x, name + ".gate_proj")) * linear(x, name + ".up_proj"), name + ".down_proj")
+        return linear(F.silu(linear(x, name + ".gate")) * linear(x, name + ".up"), name + ".down")
 
     routers = []
     for index in range(c.num_hidden_layers):
         prefix = f"model.layers.{index}"
         residual, y = x, norm(x, prefix + ".input_layernorm")
         attn = prefix + ".self_attn"
-        q = norm(linear(y, attn + ".q_proj").reshape(b, length, c.num_attention_heads, c.head_dim), attn + ".q_norm")
-        k = norm(linear(y, attn + ".k_proj").reshape(b, length, c.num_key_value_heads, c.head_dim), attn + ".k_norm")
-        v = linear(y, attn + ".v_proj").reshape(b, length, c.num_key_value_heads, c.head_dim).transpose(1, 2)
+        q = norm(linear(y, attn + ".q").reshape(b, length, c.num_attention_heads, c.head_dim), attn + ".q_norm")
+        k = norm(linear(y, attn + ".k").reshape(b, length, c.num_key_value_heads, c.head_dim), attn + ".k_norm")
+        v = linear(y, attn + ".v").reshape(b, length, c.num_key_value_heads, c.head_dim).transpose(1, 2)
         q, k = q.transpose(1, 2), k.transpose(1, 2)
         q = q * angles.cos() + torch.cat([-q[..., c.head_dim // 2:], q[..., :c.head_dim // 2]], -1) * angles.sin()
         k = k * angles.cos() + torch.cat([-k[..., c.head_dim // 2:], k[..., :c.head_dim // 2]], -1) * angles.sin()
@@ -119,14 +119,14 @@ def _oracle(model, ids, mask=None):
             allowed = allowed & mask[:, None, None, :].bool()
         scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
         y = (scores.float().softmax(-1).to(v.dtype) @ v).transpose(1, 2).reshape(b, length, -1)
-        x = residual + linear(y, attn + ".o_proj")
+        x = residual + linear(y, attn + ".out")
         residual, y = x, norm(x, prefix + ".post_attention_layernorm")
         block = prefix + ".mlp"
-        if block + ".gate.weight" not in state:
+        if block + ".router.weight" not in state:
             y = mlp(y, block)
             routers.append(None)
         else:
-            logits = F.linear(y.float(), state[block + ".gate.weight"].float())
+            logits = F.linear(y.float(), state[block + ".router.weight"].float())
             routers.append(logits.reshape(-1, c.num_experts))
             probabilities = logits.sigmoid()
             selected = (probabilities + state[block + ".expert_bias"]).topk(c.num_experts_per_tok, -1).indices
@@ -215,7 +215,7 @@ def test_safetensors_roundtrip_outputs_and_direct_state_replacement(tmp_path, dt
         assert reference.router_logits[0].dtype == torch.float32
         assert reference.logits.dtype == dtype
         assert torch.isfinite(reference.logits).all()
-    assert model.lm_head.weight is model.model.embed_tokens.weight if tied else model.lm_head.weight is not model.model.embed_tokens.weight
+    assert model.lm_head.weight is model.model.token_embedding.weight if tied else model.lm_head.weight is not model.model.token_embedding.weight
     for attempt in range(2):
         path = tmp_path / str(attempt)
         model.save_pretrained(path, safe_serialization=True)
@@ -348,19 +348,20 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
                           dtype=torch.float16, attn_implementation="eager", trust_remote_code=False)
     # AWQ folds its scales into the two decoder norms and compensates the
     # router/mixer inputs; every other dense tensor must stay bit-identical.
+    folded = ("q.weight", "k.weight", "v.weight", "out.weight",
+              "gate.weight", "up.weight", "down.weight",
+              "input_layernorm.weight", "post_attention_layernorm.weight",
+              "router.weight", "coefficient.weight")
     unchanged = {name: value.clone() for name, value in model.model.state_dict().items()
-                 if not name.endswith(("q_proj.weight", "k_proj.weight", "v_proj.weight", "o_proj.weight",
-                                       "gate_proj.weight", "up_proj.weight", "down_proj.weight",
-                                       "input_layernorm.weight", "post_attention_layernorm.weight",
-                                       "mlp.gate.weight", "mlp.coefficient.weight"))}
+                 if not name.endswith(folded)}
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
     )
     searched = {(int(row["layer"]), str(row["module"])) for row in model.quant_log if row["loss"] != "not applicable"}
     for index, layer in enumerate(source.model.layers):
-        first = "mlp.experts.0.gate_proj" if hasattr(layer.mlp, "experts") else "mlp.gate_proj"
-        assert {(index, "self_attn.q_proj"), (index, first)} <= searched, sorted(searched)
+        first = "mlp.experts.0.gate" if hasattr(layer.mlp, "experts") else "mlp.gate"
+        assert {(index, "self_attn.q"), (index, first)} <= searched, sorted(searched)
     packed = {name: module for name, module in model.model.named_modules() if isinstance(module, AwqTorchLinear)}
     expected = sum(4 + (3 * config.num_experts + 3 if hasattr(layer.mlp, "experts") else 3)
                    for layer in source.model.layers)
