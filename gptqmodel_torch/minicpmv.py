@@ -104,6 +104,7 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
         if version not in self.decoder_classes:
             raise ValueError(self.version_error)
         self.config = config
+        self.vpm = None
         self.version = version
         self.query_num = _positive_int(config.get("query_num", 64), "query_num")
         self.vision_batch_size = _positive_int(config.get("vision_batch_size", 16), "vision_batch_size")

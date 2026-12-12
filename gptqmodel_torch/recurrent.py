@@ -27,6 +27,8 @@ class _RecurrentCache:
 class RecurrentDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
     """Store the state of each recurrent layer on its owning request. Blocks return hidden and next state."""
 
+    layer_windows = None
+
     @property
     def device(self):
         return self.get_input_embeddings().weight.device
@@ -75,7 +77,7 @@ class RecurrentDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
             device=self.device,
             dtype=self.dtype,
             vocab_size=self.get_input_embeddings().num_embeddings,
-            layer_count=len(self.layer_windows) if hasattr(self, "layer_windows") else len(self.get_blocks()),
+            layer_count=len(self.layer_windows) if self.layer_windows is not None else len(self.get_blocks()),
             model_masks=True,
             page_size=page_size,
             max_batch_size=max_batch_size,

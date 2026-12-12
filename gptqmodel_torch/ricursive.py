@@ -28,6 +28,7 @@ def ripple_rotary(x, cos, sin):
 class _RippleAttention(_Attention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
+        self.g_proj = None
         self.per_head_qk_norm = True
         self._init_qk_norms(head_dim, config["rms_norm_eps"])
         self.rotates = config["layer_types"][index] == "sliding_attention"
@@ -52,7 +53,7 @@ class _RippleAttention(_Attention):
 
     def attention_context(self, x, q, k, v, mask):
         result = super().attention_context(x, q, k, v, mask)
-        if hasattr(self, "g_proj"):
+        if self.g_proj is not None:
             gate = self.g_proj(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
             result = ripple_attention_gate(result, gate, self.gate_full_precision)
         return result
