@@ -77,7 +77,13 @@ and link any corresponding repository issues.
   fixture gets its input. A port's own export or an already-normalized config
   can skip the translation used by a released checkpoint. Check the [released
   checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
+  For expert banks, trace one nonzero expert index from source rows to
+  standalone weights and back from a canonical lazy leaf to its source.
+  Check whether the fixture represents direct parameters or child linears.
 
+- For measurement changes, check that padding reaches the scorer in a
+  separate test from row trimming. For overlap workspace, inspect allocations
+  at both top-1 and large k. See the [measurement fixtures](../gptqmodel-regression-test-design/SKILL.md#measurement-windows-batching-and-logit-capture).
 - Trace the violated invariant back to the code that owns it. Search for
   callers, sibling implementations, and shared helpers outside the diff before
   proposing a fix. A bad output can originate in an earlier stage.
