@@ -21,6 +21,8 @@ def _canonical_name(name):
     if not name.startswith(_VISION_PREFIX):
         return name
     field = name.removeprefix(_VISION_PREFIX)
+    if field.startswith("mid.attn_1."):
+        return f"{_VISION_PREFIX}mid.self_attn.{field.removeprefix('mid.attn_1.')}"
     match = _RELEASE_STAGES.match(field)
     if match is None:
         return name

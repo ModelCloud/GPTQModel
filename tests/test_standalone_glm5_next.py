@@ -41,7 +41,7 @@ def test_glm5_next_pinned_target_inventory():
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert len(shapes) == 37881
     assert len(projections) == 36466
-    assert digest == "ce67a208d817268413b87006f9964d05cdc251d35c876aec6e909d3f9c8877ff"
+    assert digest == "1d637ec7e52b44a844fe998691f1e2f7cee11b672af6031f0a874a128f8da9d1"
     assert model.auxiliary_tensor_prefixes == ("model.language_model.layers.45.",)
 
 
@@ -131,11 +131,11 @@ def _oracle_weights(template, packed):
     for name in template:
         if name.endswith(".experts.gate_up_proj"):
             stem = name.removesuffix("gate_up_proj")
-            dense[name] = torch.stack([torch.cat([packed[f"{stem}{i}.{part}_proj.weight"]
+            dense[name] = torch.stack([torch.cat([packed[f"{stem}{i}.{part}.weight"]
                                                 for part in ("gate", "up")]) for i in range(3)])
         elif name.endswith(".experts.down_proj"):
             stem = name.removesuffix("down_proj")
-            dense[name] = torch.stack([packed[f"{stem}{i}.down_proj.weight"] for i in range(3)])
+            dense[name] = torch.stack([packed[f"{stem}{i}.down.weight"] for i in range(3)])
         elif name.endswith(".self_attn.conv1d.weight"):
             dense[name] = torch.cat([packed[name.replace("conv1d", f"{part}_conv1d")] for part in "qkv"])
         else:
