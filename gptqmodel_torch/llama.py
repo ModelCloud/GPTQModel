@@ -453,7 +453,13 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
 
     @property
     def token_embedding(self):
-        return getattr(self.text_backbone, self.token_embedding_name)
+        backbone = self.text_backbone
+        if backbone is self:
+            try:
+                return self._modules[self.token_embedding_name]
+            except KeyError:
+                raise AttributeError(self.token_embedding_name) from None
+        return getattr(backbone, self.token_embedding_name)
 
     def tie_weights(self):
         if not self.backbone_only and self.config.get("tie_word_embeddings", False):
