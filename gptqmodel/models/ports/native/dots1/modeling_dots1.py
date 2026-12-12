@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dots1 checkpoint decoder implemented for GPT-QModel."""
 
-from torch import nn
 from transformers.masking_utils import create_masks_for_generate
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.output_capturing import OutputRecorder
 
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
+from ..dense_attention import DenseGqaAttention
 from ..llama.modeling_llama import LlamaRotaryEmbedding
 from ..mistral import modeling_mistral as mistral
 from ..qwen3 import modeling_qwen3 as qwen
@@ -30,27 +30,13 @@ class Dots1Experts(mla.DeepseekV3Experts):
     pass
 
 
-class Dots1Attention(nn.Module):
+class Dots1Attention(DenseGqaAttention):
     norm_class = Dots1RMSNorm
 
     def __init__(self, config, layer_idx):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
-        self.scaling = self.head_dim**-0.5
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
-        self.attention_dropout = config.attention_dropout
+        super().__init__(config, layer_idx)
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
-        self.is_causal = True
-        query_width = config.attention_heads * self.head_dim
-        kv_width = config.key_value_heads * self.head_dim
-        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
-
         self.q_norm = self.norm_class(self.head_dim, config.rms_norm_eps)
         self.k_norm = self.norm_class(self.head_dim, config.rms_norm_eps)
 

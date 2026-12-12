@@ -22,6 +22,7 @@ from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import PreNormDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
+from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import DenseDecoderMLP
 from ..qwen2.modeling_qwen2 import Qwen2Model
 from .configuration_qwen3 import Qwen3Config
@@ -31,25 +32,11 @@ class Qwen3RotaryEmbedding(DecoderRotaryEmbedding):
     pass
 
 
-class Qwen3Attention(nn.Module):
+class Qwen3Attention(DenseGqaAttention):
     def __init__(self, config, layer_idx):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
-        self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
-        self.attention_dropout = config.attention_dropout
+        super().__init__(config, layer_idx)
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
-        self.is_causal = True
-        query_width = config.attention_heads * self.head_dim
-        kv_width = config.key_value_heads * self.head_dim
-        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
-
         self.q_norm = Qwen3RMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Qwen3RMSNorm(self.head_dim, config.rms_norm_eps)
 

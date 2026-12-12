@@ -25,6 +25,7 @@ from ...rotary import PatternRotaryEmbedding
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import PostNormDecoderForward
+from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import DenseDecoderMLP
 from .configuration_olmo3 import Olmo3Config
 
@@ -34,27 +35,13 @@ class Olmo3RotaryEmbedding(PatternRotaryEmbedding):
         super().__init__(config, layer_types=list(dict.fromkeys(config.layer_types)))
 
 
-class Olmo3Attention(nn.Module):
+class Olmo3Attention(DenseGqaAttention):
     def __init__(self, config, layer_idx):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
-        self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
-        self.attention_dropout = config.attention_dropout
+        super().__init__(config, layer_idx)
         self.attention_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.attention_type == "sliding_attention" else None
-        self.is_causal = True
-        query_width = config.attention_heads * self.head_dim
-        kv_width = config.key_value_heads * self.head_dim
-        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
-
-        self.q_norm = Olmo3RMSNorm(query_width, config.rms_norm_eps)
-        self.k_norm = Olmo3RMSNorm(kv_width, config.rms_norm_eps)
+        self.q_norm = Olmo3RMSNorm(config.attention_heads * self.head_dim, config.rms_norm_eps)
+        self.k_norm = Olmo3RMSNorm(config.key_value_heads * self.head_dim, config.rms_norm_eps)
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
