@@ -17,7 +17,7 @@
 click==8.3.1
 Cython==3.3.2
 datashoal==0.1.5
-device-smi==0.5.7
+device-smi==0.5.9
 dill==0.4.1
 jax==0.7.1
 jaxlib==0.7.1

@@ -2,7 +2,7 @@ torch>=2.15.0
 transformers[chat-template]>=5.26.0
 threadpoolctl>=3.8.0
 packaging>=26.3
-device-smi>=0.5.7
+device-smi>=0.5.9
 pypcre>=0.6.6
 # Tokenicer owns tokenizer loading, normalization, encode/decode, and chat
 # templates. Its native kernels compile on first use.
