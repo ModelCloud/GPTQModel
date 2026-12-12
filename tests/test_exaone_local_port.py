@@ -49,7 +49,7 @@ def upstream_computation(weights, config, tokens, positions, padding=None, past=
     Apache-2.0 attribution are recorded in the port's PROVENANCE.md.
     """
     batch, length = tokens.shape
-    hidden = F.embedding(tokens, weights["transformer.wte.weight"])
+    hidden = F.embedding(tokens, weights["transformer.token_embedding.weight"])
     dim, heads, kv_heads = config.head_dim, config.num_attention_heads, config.num_key_value_heads
     params = config.rope_parameters
     base, kind = params["rope_theta"], params["rope_type"]
@@ -100,9 +100,9 @@ def upstream_computation(weights, config, tokens, positions, padding=None, past=
     new_cache = []
     for index in range(config.num_layers):
         prefix = f"transformer.h.{index}."
-        x = norm(hidden, prefix + "ln_1")
-        q, k, v = [linear(x, prefix + "attn.attention." + name).view(batch, length, count, dim).transpose(1, 2)
-                   for name, count in [("q_proj", heads), ("k_proj", kv_heads), ("v_proj", kv_heads)]]
+        x = norm(hidden, prefix + "input_layernorm")
+        q, k, v = [linear(x, prefix + "self_attn.attention." + name).view(batch, length, count, dim).transpose(1, 2)
+                   for name, count in [("q", heads), ("k", kv_heads), ("v", kv_heads)]]
         q, k = rotate(q), rotate(k)
         if past is not None:
             k, v = torch.cat((past[index][0], k), -2), torch.cat((past[index][1], v), -2)
@@ -116,10 +116,10 @@ def upstream_computation(weights, config, tokens, positions, padding=None, past=
             allowed = allowed & padding[:, None, None, :].bool()
         scores = (q @ key.transpose(-1, -2) / dim ** .5).masked_fill(~allowed, torch.finfo(q.dtype).min)
         attended = scores.float().softmax(-1).to(q.dtype) @ value
-        hidden = hidden + linear(attended.transpose(1, 2).reshape(batch, length, -1), prefix + "attn.attention.out_proj")
-        x = norm(hidden, prefix + "ln_2")
+        hidden = hidden + linear(attended.transpose(1, 2).reshape(batch, length, -1), prefix + "self_attn.attention.out")
+        x = norm(hidden, prefix + "post_attention_layernorm")
         hidden = hidden + linear(F.silu(linear(x, prefix + "mlp.c_fc_0")) * linear(x, prefix + "mlp.c_fc_1"), prefix + "mlp.c_proj")
-    return linear(norm(hidden, "transformer.ln_f"), "lm_head").float(), new_cache
+    return linear(norm(hidden, "transformer.final_layernorm"), "lm_head").float(), new_cache
 
 
 @pytest.mark.parametrize("rope", ROPE)
@@ -178,7 +178,7 @@ def test_generation_cache_causality_safetensors_reload(tmp_path, implementation,
     restored = ExaOneQModel.loader.from_pretrained(tmp_path, attn_implementation=implementation).eval()
     torch.testing.assert_close(restored(tokens).logits, baseline, atol=2e-7, rtol=1e-5)
     assert set(restored.state_dict()) == set(model.state_dict())
-    assert (restored.lm_head.weight is restored.transformer.wte.weight) is tied
+    assert (restored.lm_head.weight is restored.transformer.token_embedding.weight) is tied
 
 
 def write_tokenizer(path):
@@ -262,7 +262,7 @@ def test_gradient_checkpointing_backward_disables_cache():
     output = model(ids, labels=ids, use_cache=True)
     assert output.past_key_values is None and torch.isfinite(output.loss)
     output.loss.backward()
-    assert model.transformer.h[0].attn.attention.q_proj.weight.grad.abs().sum() > 0
+    assert model.transformer.h[0].self_attn.attention.q.weight.grad.abs().sum() > 0
 
 
 @pytest.mark.parametrize("implementation", ["eager", "sdpa"])
@@ -351,8 +351,8 @@ def test_failure_after_cache_writes_rolls_back_and_retries(monkeypatch, static, 
             from transformers.modeling_outputs import CausalLMOutputWithPast
             patch.setattr(CausalLMOutputWithPast, "to_tuple", fail_after_write)
         else:
-            target = {"decoder": model.transformer.h[1].attn.attention.out_proj,
-                      "norm": model.transformer.ln_f, "head": model.lm_head}[failure_site]
+            target = {"decoder": model.transformer.h[1].self_attn.attention.out,
+                      "norm": model.transformer.final_layernorm, "head": model.lm_head}[failure_site]
             handles.append(target.register_forward_hook(fail_after_write))
         with pytest.raises(RuntimeError, match="injected after cache write"):
             try:
