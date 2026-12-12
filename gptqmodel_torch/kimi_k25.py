@@ -22,8 +22,10 @@ _PROJECTOR = "model.mm_projector."
 _RELEASE_VISION_LAYERS = {
     "norm0": "input_layernorm", "norm1": "post_attention_layernorm",
     "attn.q_proj": "self_attn.q", "attn.k_proj": "self_attn.k", "attn.v_proj": "self_attn.v",
-    "attn.proj": "self_attn.out", "wo": "self_attn.out",
-    "mlp.fc0": "mlp.fc1", "mlp.fc1": "mlp.fc2",
+    # The MoonViT runtime registers the canonical split projections and a
+    # ``proj`` output, and its vision MLP keeps the canonical ``up``/``down``.
+    "attn.proj": "self_attn.proj", "wo": "self_attn.proj",
+    "mlp.fc0": "mlp.up", "mlp.fc1": "mlp.down",
 }
 
 

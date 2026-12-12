@@ -37,7 +37,7 @@ def test_mage_vl_published_weight_inventory():
         shapes, projections = _source_shapes(StandaloneMageVL(config))
     assert len(shapes) == 696 and len(projections) == 252
     wire = json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()
-    assert hashlib.sha256(wire).hexdigest() == "a3479df8cd696075b9d1b24efeaf20cb569c0770f46425b4170c9debca7c9533"
+    assert hashlib.sha256(wire).hexdigest() == "0689669a4c80c8a424f02342b89994db2a295fa86251154c841cea537b4a7ecb"
 
 
 def _requests(device):
@@ -108,7 +108,7 @@ def _worker(source, packed, mode, device):
     projections = [name for name in weights if name.endswith(".qweight")]
     assert len(projections) == 14 and all(name.startswith("model.language_model.layers.") for name in projections)
     if mode == "calibrated":
-        groups = weights["model.language_model.layers.0.self_attn.q_proj.g_idx"]
+        groups = weights["model.language_model.layers.0.self_attn.q.g_idx"]
         assert not torch.equal(groups, torch.arange(len(groups), dtype=groups.dtype) // _GROUP)
     model = load_checkpoint(packed, device=device, dtype=torch.float32)
     traces, expected = _trace(model, device, standalone=True)
@@ -166,8 +166,13 @@ def test_mage_vl_packed_prepared_media_and_dispatch(tmp_path, mode, device):
         (source / name).write_text('{"patch_size":2}\n')
     subprocess.run([sys.executable, "-m", __name__, str(source), str(packed), mode, device], check=True, timeout=120)
     weights = dict(checkpoint_tensors(packed))
-    model.load_state_dict(unpack_weights(weights, "gemm" if mode == "gemm" else "gptq_v2", _GROUP, torch.float32),
-                          strict=True)
+    # The CLIP vision runtime keeps the released ``fc1``/``fc2`` spellings while
+    # the vendored oracle uses the canonical ``up``/``down`` names.
+    unpacked = {
+        key.replace(".mlp.fc1.", ".mlp.up.").replace(".mlp.fc2.", ".mlp.down."): value
+        for key, value in unpack_weights(weights, "gemm" if mode == "gemm" else "gptq_v2", _GROUP, torch.float32).items()
+    }
+    model.load_state_dict(unpacked, strict=True)
     model.to(device)
     expected, _ = _trace(model, device, standalone=False)
     with SafeTensors.load(tmp_path / "standalone.safetensors") as result:

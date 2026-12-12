@@ -150,7 +150,7 @@ def test_minimax_m3_expert_accepts_gated_mlp_activation_argument():
 
     config = {"hidden_size": 2, "intermediate_size": 2, "swiglu_alpha": 1.5, "swiglu_limit": 2.0}
     expert = _MLPWithSwiGLU(config, group=None)
-    for projection in (expert.gate_proj, expert.up_proj, expert.down_proj):
+    for projection in (expert.gate, expert.up, expert.down):
         projection.weight.copy_(torch.eye(2))
     x = torch.tensor([[-3.0, 4.0], [0.5, -0.25]])
     gate = x.clamp(max=2.0)
@@ -216,7 +216,7 @@ def test_minimax_m3_released_text_manifest():
     assert len(shapes) == 22893 and len(packable) == 22422
     external = {_release_names(name): shape for name, shape in shapes.items()}
     digest = hashlib.sha256(json.dumps(external, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "319946133a47b530de603e69f3e7ca30f1504f1034aa4100ddca24b3eb1a9d42"
+    assert digest == "b508c6209e8eb3e9eb704d167e167208bafb0a26337823fa8e8de9509199b1bf"
 
 
 @torch.inference_mode()
