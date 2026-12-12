@@ -72,7 +72,9 @@ class StandaloneGemma3nText(StandaloneGemma4Text):
         unused = {
             "k_norm.weight": (dim,),
             "k.weight": (kv, self.config["hidden_size"]),
+            "k_proj.weight": (kv, self.config["hidden_size"]),
             "v.weight": (kv, self.config["hidden_size"]),
+            "v_proj.weight": (kv, self.config["hidden_size"]),
         }
         for i in range(first, len(self.schedule)):
             for suffix, shape in unused.items():

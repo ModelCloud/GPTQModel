@@ -9,7 +9,7 @@ from torch.nn import functional as F
 
 from .checkpoint import rename_checkpoint_keys
 from .deepseek_vl import _SiglipEncoder
-from .llama import _LlamaBackbone, StandaloneQwen2, StandaloneQwen3, _positive_int
+from .llama import StandaloneQwen2, StandaloneQwen3, _LlamaBackbone, _positive_int
 from .llava import _ImageTokenDecoder
 from .minicpm import StandaloneMiniCPM
 from .minicpmv_resampler import Resampler
@@ -139,7 +139,12 @@ class StandaloneMiniCPMV(_ImageTokenDecoder):
 
     def normalize_checkpoint_index(self, index):
         if self.version >= 2.5:
-            return index
+            return rename_checkpoint_keys(
+                index,
+                lambda key: key.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+                if key.startswith("vpm.") else key,
+                "MiniCPM-V vision MLP",
+            )
         return rename_checkpoint_keys(index, lambda key: tile_checkpoint_name(key, "vpm.blocks."), "MiniCPM-V")
 
     def checkpoint_export_key(self, name):
