@@ -23,6 +23,7 @@ from ...rotary import RotaryEmbedding
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward
+from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import DenseDecoderMLP
 from .configuration_gemma import GemmaConfig
 
@@ -45,24 +46,12 @@ class GemmaRotaryEmbedding(RotaryEmbedding):
     pass
 
 
-class GemmaAttention(nn.Module):
+class GemmaAttention(DenseGqaAttention):
     rotate = staticmethod(apply_rotary_pos_emb)
 
     def __init__(self, config, layer_idx=None):
-        super().__init__()
-        self.config = config
-        self.layer_idx = layer_idx
-        self.head_dim = config.head_dim
-        self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        super().__init__(config, layer_idx)
         self.is_causal = not config.use_bidirectional_attention
-        self.attention_dropout = config.attention_dropout
-        query_width = self.head_dim * config.attention_heads
-        kv_width = self.head_dim * config.key_value_heads
-        self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
-        self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_bias)
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
