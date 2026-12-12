@@ -4,7 +4,6 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from .nn import rms_norm, rms_norm_with_float32_gain
 
@@ -54,56 +53,36 @@ def gate_up_product(gate, up, *, post_activation_limit=None):
 
 
 class GatedMLP(nn.Module):
-    """Construct the three checkpoint-named projections using the caller's linear factory."""
-
-    gate_name = "gate"
-    up_name = "up"
-    down_name = "down"
+    """Register the canonical ``gate``/``up``/``down`` projections with the caller's linear factory."""
 
     def __init__(self, hidden_size, intermediate_size, *, bias, linear, down_bias=None):
         super().__init__()
         self.hidden_size = hidden_size
         self.intermediate_size = intermediate_size
-        self.add_module(self.gate_name, linear(hidden_size, intermediate_size, bias=bias))
-        self.add_module(self.up_name, linear(hidden_size, intermediate_size, bias=bias))
-        self.add_module(self.down_name, linear(intermediate_size, hidden_size, bias=bias if down_bias is None else down_bias))
+        self.gate = linear(hidden_size, intermediate_size, bias=bias)
+        self.up = linear(hidden_size, intermediate_size, bias=bias)
+        self.down = linear(intermediate_size, hidden_size, bias=bias if down_bias is None else down_bias)
 
     def _gate_up_product(self, x, activation, *, post_activation_limit=None):
-        gate = activation(getattr(self, self.gate_name)(x))
-        up = getattr(self, self.up_name)(x)
+        gate = activation(self.gate(x))
+        up = self.up(x)
         return gate_up_product(gate, up, post_activation_limit=post_activation_limit)
 
     def forward(self, x, activation, *, post_activation_limit=None):
-        hidden = self._gate_up_product(x, activation, post_activation_limit=post_activation_limit)
-        return getattr(self, self.down_name)(hidden)
+        return self.down(self._gate_up_product(x, activation, post_activation_limit=post_activation_limit))
 
 
 class TwoProjectionMLP(nn.Module):
-    """Bias-configurable up/down projections with a caller-owned activation."""
+    """Bias-configurable ``up``/``down`` projections with a caller-owned activation."""
 
     act_fn: nn.Module
-    up_name = "up"
-    down_name = "down"
-    up_multiplier = 1
 
     def __init__(self, hidden_size, intermediate_size, *, bias, linear):
         super().__init__()
         self.hidden_size = hidden_size
         self.intermediate_size = intermediate_size
-        self.add_module(self.up_name, linear(hidden_size, self.up_multiplier * intermediate_size, bias=bias))
-        self.add_module(self.down_name, linear(intermediate_size, hidden_size, bias=bias))
+        self.up = linear(hidden_size, intermediate_size, bias=bias)
+        self.down = linear(intermediate_size, hidden_size, bias=bias)
 
     def forward(self, x):
-        return getattr(self, self.down_name)(self.act_fn(getattr(self, self.up_name)(x)))
-
-
-class FusedSwiGLU(TwoProjectionMLP):
-    """Pack the gate and up projection in one checkpoint tensor."""
-
-    up_name = "gate_up_proj"
-    up_multiplier = 2
-
-    @staticmethod
-    def act_fn(projected):
-        gate, up = projected.chunk(2, dim=-1)
-        return F.silu(gate) * up
+        return self.down(self.act_fn(self.up(x)))

@@ -15,7 +15,7 @@ from .checkpoint import _weight_map_digest, rename_checkpoint_keys
 from .deepseek_vl import _SiglipEncoder
 from .gemma import StandaloneGemma2
 from .llama import StandaloneQwen2, _LlamaBackbone, _positive_int
-from .llama_layers import GatedMLP, LlamaRMSNorm
+from .llama_layers import GatedMLP, LlamaRMSNorm, gate_up_product
 from .llava import _ClipVision, _ImageTokenDecoder, _ModalPrefill, _ModalRequest, _VisionAttention
 from .llava_config import clip_vision_config
 from .vision_patches import merge_square_patches
@@ -44,7 +44,23 @@ class _AIMAttention(_VisionAttention):
 
 
 class _AIMFeedForward(GatedMLP):
-    gate_name, up_name, down_name = "fc1", "fc3", "fc2"
+    """Released AIMv2 vision feed-forward spells the projections ``fc1``/``fc3``/``fc2``."""
+
+    def __init__(self, hidden_size, intermediate_size, *, bias, linear, down_bias=None):
+        nn.Module.__init__(self)
+        self.hidden_size = hidden_size
+        self.intermediate_size = intermediate_size
+        self.fc1 = linear(hidden_size, intermediate_size, bias=bias)
+        self.fc3 = linear(hidden_size, intermediate_size, bias=bias)
+        self.fc2 = linear(intermediate_size, hidden_size, bias=bias if down_bias is None else down_bias)
+
+    def _gate_up_product(self, x, activation, *, post_activation_limit=None):
+        gate = activation(self.fc1(x))
+        up = self.fc3(x)
+        return gate_up_product(gate, up, post_activation_limit=post_activation_limit)
+
+    def forward(self, x, activation, *, post_activation_limit=None):
+        return self.fc2(self._gate_up_product(x, activation, post_activation_limit=post_activation_limit))
 
 
 class _AIMBlock(nn.Module):
