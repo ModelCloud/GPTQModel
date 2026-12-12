@@ -22,17 +22,17 @@ class _LagunaExperts(nn.Module):
         self.normalize = config["norm_topk_prob"]
         self.softcap = config["moe_router_logit_softcapping"]
         self.scale = config["moe_routed_scaling_factor"]
-        self.gate = LagunaLinear(config["hidden_size"], count, bias=False)
-        self.gate.register_buffer("e_score_correction_bias", torch.zeros(count))
+        self.router = LagunaLinear(config["hidden_size"], count, bias=False)
+        self.router.register_buffer("e_score_correction_bias", torch.zeros(count))
         expert = dict(config, intermediate_size=config["moe_intermediate_size"])
         self.experts = nn.ModuleList(_MLP(expert, group) for _ in range(count))
         shared_width = config["shared_expert_intermediate_size"]
         self.shared_experts = _MLP(dict(config, intermediate_size=shared_width), group) if shared_width else None
 
     def route(self, tokens):
-        logits = softcap_logits(self.gate(tokens).float(), self.softcap or None)
+        logits = softcap_logits(self.router(tokens).float(), self.softcap or None)
         scores = logits.sigmoid()
-        ranking = scores + self.gate.e_score_correction_bias
+        ranking = scores + self.router.e_score_correction_bias
         experts = ranking.argsort(dim=-1, descending=True, stable=True)[..., :self.top_k]
         weights = scores.gather(-1, experts)
         if self.normalize:
@@ -117,7 +117,7 @@ class StandaloneLaguna(_StandaloneDecoder):
         config = self.config
         index = rename_checkpoint_keys(
             index, lambda name: name.replace(".mlp.shared_expert.", ".mlp.shared_experts.").replace(
-                ".mlp.experts.e_score_correction_bias", ".mlp.gate.e_score_correction_bias",
+                ".mlp.experts.e_score_correction_bias", ".mlp.router.e_score_correction_bias",
             ), "Laguna",
         )
         return normalize_expert_index(

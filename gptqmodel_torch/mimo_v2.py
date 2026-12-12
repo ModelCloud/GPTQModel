@@ -42,13 +42,13 @@ class _MiMoV2FusedDecoder(_MiMoV2TextDecoder):
         # The release stores rank-local Q, K, and V rows together. Packed
         # checkpoints use one canonical Q/K/V split after the fused projection.
         for index, layer in enumerate(self.model.layers):
-            sizes = layer.self_attn.qkv_sizes
+            sizes = layer.self_attn.fused_qkv_sizes
             geometry = self.config[layer.self_attn.kind]
             if geometry.attention_heads % tp or geometry.key_value_heads % tp:
                 raise ValueError("MiMo V2 Q and KV heads must divide the release tensor-parallel layout")
             widths = tuple(size // tp for size in sizes)
             rank_rows = sum(widths)
-            name = f"model.layers.{index}.self_attn.qkv.weight"
+            name = f"model.layers.{index}.self_attn.fused_qkv.weight"
             self.fp8_row_segments[name] = rank_rows
             self.fp8_row_orders[name] = tuple(
                 (offset * tp + rank * width, rank * rank_rows + offset, width)

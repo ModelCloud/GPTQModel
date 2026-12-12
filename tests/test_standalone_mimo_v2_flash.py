@@ -81,7 +81,9 @@ def packed_mimo(request, tmp_path_factory):
                 (weight * scale.repeat_interleave(12, dim=0)[:rank_rows].repeat_interleave(16, dim=1)).split(rank_widths)
                 for weight, scale in zip(weights, scales)
             ]
-            canonical[name] = torch.cat([part for same_projection in zip(*parts) for part in same_projection]).bfloat16()
+            canonical[attention + ".fused_qkv"] = torch.cat(
+                [part for same_projection in zip(*parts) for part in same_projection]
+            ).bfloat16()
         else:
             projection(attention + ".q_proj", q_rows, 64)
             projection(attention + ".k_proj", k_rows, 64, row_segment=16 if i == 0 else None)
@@ -138,7 +140,7 @@ def test_mimo_v2_window_head_layout_and_dispatch(packed_mimo, tmp_path, device):
 
     model = load_checkpoint(packed_mimo, device=device, dtype=torch.bfloat16)
     assert model.layer_windows == (None, 5)
-    assert model.model.layers[1].mlp.gate.weight.dtype == torch.float32
+    assert model.model.layers[1].mlp.router.weight.dtype == torch.float32
     ids = (torch.arange(19, device=device) * 43 % 96)[None]
     positions = torch.arange(109, 128, device=device)[None]
     before = model(ids, position_ids=positions).logits

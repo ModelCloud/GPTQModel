@@ -88,7 +88,7 @@ def _release_weights(weights):
                     tensors[f"{prefix}.{expert}.{stem}.weight"] = weight.clone()
         else:
             name = name.replace(".shared_experts.", ".shared_expert.").replace(
-                ".mlp.gate.e_score_correction_bias", ".mlp.experts.e_score_correction_bias",
+                ".mlp.router.e_score_correction_bias", ".mlp.experts.e_score_correction_bias",
             )
             tensors[name] = tensor
     return tensors
@@ -125,7 +125,7 @@ def _save_dense(directory, gating):
             layer.self_attn.q_norm.weight.uniform_(0.7, 1.4)
             layer.self_attn.k_norm.weight.uniform_(0.6, 1.3)
             layer.self_attn.g_proj.weight.uniform_(-0.12, 0.10)
-        router = model.model.layers[1].mlp.gate
+        router = model.model.layers[1].mlp.router
         router.e_score_correction_bias.copy_(torch.tensor([0.0, -0.03, 0.07, -0.1]))
     weights = model.state_dict()
     if gating == "per-head":
@@ -163,9 +163,9 @@ def test_laguna_packed_cache_and_dispatch(laguna_packed, tmp_path, gating, devic
     model = load_checkpoint(packed, device=device)
     assert model.layer_windows == (None, 4)
     for layer, heads in zip(model.model.layers, _HEADS[gating], strict=True):
-        assert layer.self_attn.q_proj.out_features == heads * _HEAD_DIM
+        assert layer.self_attn.q.out_features == heads * _HEAD_DIM
         assert layer.self_attn.g_proj.out_features == (heads if gating == "per-head" else heads * _HEAD_DIM)
-    assert model.model.layers[1].mlp.gate.e_score_correction_bias.shape == (4,)
+    assert model.model.layers[1].mlp.router.e_score_correction_bias.shape == (4,)
     compare_request_state(model, device, atol=2e-3, rtol=4e-3)
     padded = padding_probe(model, device)["padded"]
     unpadded = torch.cat([
@@ -184,9 +184,9 @@ def test_laguna_bf16_routing_matches_release_rounding(laguna_packed):
     generator = torch.Generator().manual_seed(1447)
     hidden = torch.randn((1, 13, 64), generator=generator, dtype=torch.float32).mul_(2.0).bfloat16()
     rows = hidden.flatten(0, 1)
-    logits = F.linear(rows, mlp.gate.weight.to(rows)).float()
+    logits = F.linear(rows, mlp.router.weight.to(rows)).float()
     scores = ((logits / 1.3).tanh() * 1.3).sigmoid()
-    chosen = (scores + mlp.gate.e_score_correction_bias.float()).argsort(descending=True, stable=True)[:, :2]
+    chosen = (scores + mlp.router.e_score_correction_bias.float()).argsort(descending=True, stable=True)[:, :2]
     assert not torch.equal(chosen, scores.argsort(descending=True, stable=True)[:, :2])
     normalized = scores.gather(-1, chosen)
     normalized = normalized / normalized.sum(-1, keepdim=True)
@@ -235,11 +235,11 @@ def test_laguna_reverse_load_order_preserves_both_attention_gate_layouts(laguna_
     "layers,width,expert,local_heads,top_k,gating,original,factor,beta,amplitude,count,packed_count,digest",
     [
         (40, 2048, 512, 64, 8, True, 4096, 64, 64, 1.4158883083359672, 30513, 30232,
-         "f1a85c0a774f42eba0b6915bfc0622a11f29067eb59eedec4807a47e6898486d"),
+         "db04f030ffc58be7b28dd9d557ae3a20ac9838d567863569f79c9fcfedd36d48"),
         (40, 2048, 512, 64, 8, "per-head", 8192, 32, 64, 1.3465735902799727, 30513, 30232,
-         "f1a85c0a774f42eba0b6915bfc0622a11f29067eb59eedec4807a47e6898486d"),
+         "db04f030ffc58be7b28dd9d557ae3a20ac9838d567863569f79c9fcfedd36d48"),
         (48, 3072, 1024, 72, 10, "per-head", 8192, 128, 32, 1.4852030263919618, 36769, 36432,
-         "23f2a993b85aa13193160f4747f0d0e388cdc6b8a425608d0c1c13f7b2fbb5f3"),
+         "aa486a143f8d731df1d0f802659a5dc2f889ac9ec2b90cba5ec22624cd9892f1"),
     ],
     ids=["XS.2", "XS-2.1", "S-2.1"],
 )
@@ -271,7 +271,7 @@ def test_released_laguna_checkpoint_inventories(
     shapes, packed = _source_shapes(model)
     released = {
         name.replace(".mlp.shared_experts.", ".mlp.shared_expert.").replace(
-            ".mlp.gate.e_score_correction_bias", ".mlp.experts.e_score_correction_bias",
+            ".mlp.router.e_score_correction_bias", ".mlp.experts.e_score_correction_bias",
         ): shape for name, shape in shapes.items()
     }
     assert model.normalize_checkpoint_index(CheckpointIndexView(released)).refs == shapes

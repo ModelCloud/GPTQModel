@@ -72,9 +72,11 @@ def test_packed_minicpmv46_prepared_image_and_video(minicpmv46_source, fmt, devi
         if name.endswith(".qweight"):
             projection = name.removesuffix(".qweight")
             dense[projection + ".weight"] = _dequantize(state, projection, fmt == "gemm", group)
-    dense["lm_head.weight"] = dense["model.language_model.embed_tokens.weight"]
+    dense["lm_head.weight"] = dense["model.language_model.token_embedding.weight"]
+    from tests.test_standalone_llama import released_state_dict
+
     oracle = MiniCPMV4_6ForConditionalGeneration._from_config(config, attn_implementation="sdpa").eval()
-    oracle.load_state_dict(dense)
+    oracle.load_state_dict(released_state_dict(oracle, dense))
     oracle.to(device)
     model = load_checkpoint(packed, device=device)
     pixels = pixels.to(device)

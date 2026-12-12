@@ -36,22 +36,52 @@ def _write_source(directory, model):
         current = f"model.language_model.layers.{layer}."
         original = f"model.transformer.blocks.{layer}."
         state[original + "att_proj.weight"] = torch.cat([
-            state.pop(current + f"self_attn.{part}_proj.weight") for part in "qkv"
+            state.pop(current + f"self_attn.{part}.weight") for part in "qkv"
         ])
         state[original + "ff_proj.weight"] = torch.cat([
-            state.pop(current + f"mlp.{part}_proj.weight") for part in ("up", "gate")
+            state.pop(current + f"mlp.{part}.weight") for part in ("up", "gate")
         ])
     for canonical, original in {
-        "model.vision_tower.layers.0.self_attn.k_proj.weight": "model.vit.transformer.resblocks.0.attention.wk.weight",
+        "model.vision_tower.layers.0.self_attn.k.weight": "model.vit.transformer.resblocks.0.attention.wk.weight",
         "model.multi_modal_projector.positional_embeddings.bias": "model.connector.positional_embeddings.bias",
         "model.patch_position_embedding.proj.weight": "model.subpatch_pos_embed.proj.weight",
         "model.language_model.layers.0.input_layernorm.weight": "model.transformer.blocks.0.attn_norm.weight",
         "model.grounding.head.pooled_patch_q_proj.weight": "model.patch_q.weight",
     }.items():
         state[original] = state.pop(canonical)
-    base, extra = state.pop("model.language_model.embed_tokens.weight").split((60, 4))
+    for name in list(state):
+        release = name
+        if ".vision_tower.layers." in name:
+            release = release.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+        release = release.replace(
+            "model.grounding.image_encoder.subpatch_location_k_mlp.subpatch_gate_up_proj.",
+            "model.subpatch_loc_k.w_in1.",
+        ).replace(
+            "model.grounding.image_encoder.subpatch_location_k_mlp.pooled_patch_gate_up_proj.",
+            "model.subpatch_loc_k.w_in2.",
+        ).replace(
+            "model.grounding.image_encoder.subpatch_location_k_mlp.down.",
+            "model.subpatch_loc_k.w_out.",
+        )
+        if release != name:
+            state[release] = state.pop(name)
+    base, extra = state.pop("model.language_model.token_embedding.weight").split((60, 4))
     state.update({"model.transformer.wte.embedding": base, "model.transformer.wte.new_embedding": extra})
     SafeTensors.save(directory / "model.safetensors", state, metadata={"format": "pt"})
+
+
+def _to_oracle_names(weights):
+    renamed = {}
+    for name, value in weights.items():
+        target = name
+        if ".vision_tower.layers." in name:
+            target = target.replace(".mlp.fc1.", ".mlp.up.").replace(".mlp.fc2.", ".mlp.down.")
+        target = target.replace(
+            "model.grounding.image_encoder.subpatch_location_k_mlp.down_proj.",
+            "model.grounding.image_encoder.subpatch_location_k_mlp.down.",
+        )
+        renamed[target] = value
+    return renamed
 
 
 def _media(device):
@@ -94,8 +124,11 @@ def test_molmo3_packed_visual_generation_and_cache(tmp_path, device, fmt):
     assert sum(name.endswith(".qweight") for name in exported) == 14
     expected = oracle.state_dict()
     assert torch.equal(exported["model.grounding.head.pooled_patch_q_proj.weight"], expected["model.grounding.head.pooled_patch_q_proj.weight"])
-    assert torch.equal(exported["model.language_model.embed_tokens.weight"], expected["model.language_model.embed_tokens.weight"])
-    projections = unpack_weights(exported, fmt, 16, torch.float32)
+    assert torch.equal(
+        exported["model.language_model.token_embedding.weight"],
+        expected["model.language_model.token_embedding.weight"],
+    )
+    projections = _to_oracle_names(unpack_weights(exported, fmt, 16, torch.float32))
     expected.update(projections)
     oracle.load_state_dict(expected, strict=True)
     oracle.to(device)
@@ -147,7 +180,8 @@ def test_molmo3_text_calibration_preserves_vision_weights(tmp_path):
     weights = dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".g_idx") for name in weights) == 14
     torch.testing.assert_close(weights["model.vision_tower.patch_embedding.weight"], oracle.model.vision_tower.patch_embedding.weight)
-    oracle.load_state_dict(oracle.state_dict() | unpack_weights(weights, "gptq_v2", 16, torch.float32), strict=True)
+    unpacked = _to_oracle_names(unpack_weights(weights, "gptq_v2", 16, torch.float32))
+    oracle.load_state_dict(oracle.state_dict() | unpacked, strict=True)
     native = load_checkpoint(packed, device="cpu", dtype=torch.float32)
     ids, media = _media("cpu")
     torch.testing.assert_close(native(ids, **media).logits, oracle(ids, **media).logits, atol=3e-6, rtol=3e-5)
