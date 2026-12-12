@@ -61,7 +61,7 @@ def oracle(model, ids, mask=None, positions=None):
     """Independent released equations: float64 math, no port layers/cache/helpers."""
     c = model.config
     s = {k: v.detach().double() for k, v in model.state_dict().items()}
-    x = F.embedding(ids, s["model.embed_tokens.weight"])
+    x = F.embedding(ids, s["model.token_embedding.weight"])
     batch, length = ids.shape
     if positions is None:
         positions = torch.arange(length).expand(batch, -1)
@@ -81,17 +81,17 @@ def oracle(model, ids, mask=None, positions=None):
             prefix = f"model.layers.{i}."
             n = norm(x, prefix + "input_layernorm")
             q = (
-                linear(n, prefix + "self_attn.q_proj")
+                linear(n, prefix + "self_attn.q")
                 .view(batch, length, c.num_attention_heads, c.head_dim)
                 .transpose(1, 2)
             )
             k = (
-                linear(n, prefix + "self_attn.k_proj")
+                linear(n, prefix + "self_attn.k")
                 .view(batch, length, c.num_key_value_heads, c.head_dim)
                 .transpose(1, 2)
             )
             v = (
-                linear(n, prefix + "self_attn.v_proj")
+                linear(n, prefix + "self_attn.v")
                 .view(batch, length, c.num_key_value_heads, c.head_dim)
                 .transpose(1, 2)
             )
@@ -114,11 +114,11 @@ def oracle(model, ids, mask=None, positions=None):
             scores = (q @ k.transpose(-1, -2)) / c.head_dim**0.5
             probs = scores.masked_fill(~valid, torch.finfo(torch.float64).min).softmax(-1)
             attention = (probs @ v).transpose(1, 2).reshape(batch, length, -1)
-            x = x + norm(linear(attention, prefix + "self_attn.o_proj"), prefix + "input_layernorm_2")
+            x = x + norm(linear(attention, prefix + "self_attn.out"), prefix + "input_layernorm_2")
             n = norm(x, prefix + "post_attention_layernorm")
             mlp = linear(
-                F.silu(linear(n, prefix + "mlp.gate_proj")) * linear(n, prefix + "mlp.up_proj"),
-                prefix + "mlp.down_proj",
+                F.silu(linear(n, prefix + "mlp.gate")) * linear(n, prefix + "mlp.up"),
+                prefix + "mlp.down",
             )
             x = x + norm(mlp, prefix + "post_attention_layernorm_2")
         x = norm(x, "model.norm")
@@ -386,7 +386,7 @@ def test_weight_assignment_logits_slices_and_embedding_inputs(assign, tied):
         expected = model(ids, use_cache=False).logits
         torch.testing.assert_close(replacement(ids, use_cache=False).logits, expected)
         torch.testing.assert_close(
-            model(inputs_embeds=model.model.embed_tokens(ids), use_cache=False).logits, expected
+            model(inputs_embeds=model.model.token_embedding(ids), use_cache=False).logits, expected
         )
         torch.testing.assert_close(model(ids, use_cache=False, logits_to_keep=1).logits, expected[:, -1:])
         torch.testing.assert_close(
@@ -436,14 +436,14 @@ def test_awq_folds_preserve_recurrent_output_across_all_loops(kv_heads):
         return model(ids, use_cache=False).logits
 
     expected = [
-        ("input_layernorm", ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]),
-        ("self_attn.v_proj", ["self_attn.o_proj"]),
-        ("post_attention_layernorm", ["mlp.gate_proj", "mlp.up_proj"]),
-        ("mlp.up_proj", ["mlp.down_proj"]),
+        ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
+        ("self_attn.v", ["self_attn.out"]),
+        ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+        ("mlp.up", ["mlp.down"]),
     ]
     if kv_heads != 4:
         # GQA: the value width differs from `o_proj`'s input.
-        expected.remove(("self_attn.v_proj", ["self_attn.o_proj"]))
+        expected.remove(("self_attn.v", ["self_attn.out"]))
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(OuroQModel, model, layer, forward)
         # The sandwich post-norms `input_layernorm_2` / `post_attention_layernorm_2`
@@ -502,13 +502,13 @@ def test_public_awq_all_reused_linears_two_exact_reloads(tmp_path, kv_heads, off
         f"model.layers.{i}.{name}"
         for i in range(2)
         for name in (
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
         )
     }
     actual_names = {name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)}
@@ -602,13 +602,13 @@ def test_public_gptq_eora_calibrates_each_processor_on_its_own_capture(tmp_path)
         f"model.layers.{i}.{name}"
         for i in range(2)
         for name in (
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
         )
     }
     assert set(eora_model.lora_results) == expected_adapters

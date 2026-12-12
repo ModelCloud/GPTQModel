@@ -83,7 +83,7 @@ def test_rejects_unsupported_attention_backends(implementation):
 def test_input_validation_and_return_forms():
     model = tiny_model()
     with pytest.raises(ValueError):
-        model(input_ids=IDS, inputs_embeds=model.model.embed_tokens(IDS))
+        model(input_ids=IDS, inputs_embeds=model.model.token_embedding(IDS))
     with pytest.raises(ValueError):
         model()
     legacy = tuple((torch.zeros(2, 2, 1, 8), torch.zeros(2, 2, 1, 8)) for _ in range(2))
@@ -133,7 +133,7 @@ def test_cache_continuation_causality_and_generation(dtype, implementation, rope
 def test_safetensors_round_trip_restores_cold_rope(tmp_path, tied, implementation):
     model = tiny_model(attn_implementation=implementation, tie_word_embeddings=tied, max_position_embeddings=8,
                        rope_scaling={"type": "dynamic", "factor": 2.0}, rope_theta=5000.0)
-    assert (model.lm_head.weight is model.model.embed_tokens.weight) is tied
+    assert (model.lm_head.weight is model.model.token_embedding.weight) is tied
     cold = model.model.layers[0].self_attn.rotary_emb.inv_freq.clone()
     baseline = model(IDS[:, :6], use_cache=False).logits
     model(IDS, use_cache=False)  # 10 > 8 positions: warms every layer's buffer
@@ -143,7 +143,7 @@ def test_safetensors_round_trip_restores_cold_rope(tmp_path, tied, implementatio
     saved = json.loads((tmp_path / "config.json").read_text())
     assert "rope_scaling" not in saved and saved["rope_theta"] == 5000.0
     restored = InstellaQModel.loader.from_pretrained(tmp_path, attn_implementation=implementation).eval()
-    assert (restored.lm_head.weight is restored.model.embed_tokens.weight) is tied
+    assert (restored.lm_head.weight is restored.model.token_embedding.weight) is tied
     assert set(restored.state_dict()) == set(model.state_dict())
     for layer in restored.model.layers:
         torch.testing.assert_close(layer.self_attn.rotary_emb.inv_freq, cold, atol=0, rtol=0)
@@ -160,7 +160,7 @@ def test_load_state_dict_strict_bit_exact(tied, assign):
     other = InstellaForCausalLM._from_config(model.config, attn_implementation="eager").eval()
     other.load_state_dict({k: v.clone() for k, v in model.state_dict().items()}, strict=True, assign=assign)
     other.tie_weights()
-    assert (other.lm_head.weight is other.model.embed_tokens.weight) is tied
+    assert (other.lm_head.weight is other.model.token_embedding.weight) is tied
     torch.testing.assert_close(other(IDS).logits, model(IDS).logits, atol=0, rtol=0)
 
 

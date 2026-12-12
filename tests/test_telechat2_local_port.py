@@ -103,13 +103,13 @@ def _source_forward(state, config, ids, past=None, padding=None):
     """Independent equations from pinned Tele-AI eager code; no port helpers."""
     batch, length = ids.shape
     offset = 0 if past is None else past[0][0].shape[2]
-    x = F.embedding(ids, state["transformer.word_embeddings.weight"])
+    x = F.embedding(ids, state["transformer.token_embedding.weight"])
     def norm(value, name):
         fp32 = value.float()
         return state[name + ".weight"] * (fp32 * torch.rsqrt(
             fp32.pow(2).mean(-1, keepdim=True) + config.layer_norm_epsilon)).to(value.dtype)
     if config.embed_layernorm:
-        x = norm(x, "transformer.word_embeddings_layernorm")
+        x = norm(x, "transformer.token_embedding_layernorm")
     result, all_states, all_probs = [], [x], []
     for index in range(config.n_layer):
         root = f"transformer.h.{index}."
@@ -118,8 +118,8 @@ def _source_forward(state, config, ids, past=None, padding=None):
         normalized = norm(x, root + "input_layernorm")
         residual = normalized if config.apply_residual_connection_post_layernorm else x
         heads, kvheads, dim = config.n_head, config.num_key_value_heads, config.hidden_size // config.n_head
-        q = linear(normalized, "self_attention.query").reshape(batch, length, heads, dim).transpose(1, 2)
-        combined = linear(normalized, "self_attention.key_value").reshape(batch, length, kvheads, 2, dim)
+        q = linear(normalized, "self_attn.q").reshape(batch, length, heads, dim).transpose(1, 2)
+        combined = linear(normalized, "self_attn.fused_kv").reshape(batch, length, kvheads, 2, dim)
         k, v = combined[:, :, :, 0].transpose(1, 2), combined[:, :, :, 1].transpose(1, 2)
         seq = max(length + offset, config.training_seqlen)
         alpha = max(2 ** math.ceil(math.log(seq / config.base_seqlen, 2) + 1) - 1, 1)
@@ -150,13 +150,13 @@ def _source_forward(state, config, ids, past=None, padding=None):
         probs = scores.masked_fill(mask, torch.finfo(scores.dtype).min).softmax(-1).to(dtype)
         all_probs.append(probs)
         context = torch.einsum("bhqk,bhkd->bhqd", probs, v).transpose(1, 2).reshape(batch, length, -1)
-        x = residual + linear(context, "self_attention.dense")
+        x = residual + linear(context, "self_attn.out")
         normalized = norm(x, root + "post_attention_layernorm")
         residual = normalized if config.apply_residual_connection_post_layernorm else x
-        x = residual + linear(F.silu(linear(normalized, "mlp.gate_proj")) * linear(normalized, "mlp.up_proj"), "mlp.down_proj")
+        x = residual + linear(F.silu(linear(normalized, "mlp.gate")) * linear(normalized, "mlp.up"), "mlp.down")
         if index + 1 != config.n_layer:
             all_states.append(x)
-    x = norm(x, "transformer.ln_f")
+    x = norm(x, "transformer.final_layernorm")
     return F.linear(x, state["lm_head.weight"]), result, all_states + [x], all_probs
 
 
@@ -270,7 +270,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
     wrapper.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     quantized = {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)}
     expected = {f"transformer.h.{index}.{suffix}" for index in range(2) for suffix in (
-        "self_attention.query", "self_attention.key_value", "self_attention.dense", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")}
+        "self_attn.q", "self_attn.fused_kv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down")}
     assert quantized == expected
     state = {name: value.detach().clone() for name, value in wrapper.model.state_dict().items()}
     folded = set()
