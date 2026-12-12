@@ -915,9 +915,12 @@ plus the Metal inverse still beat the CPU LAPACK chain by a wide margin. The
 factor is FP32 and returns on the caller's device, so nothing downstream
 changes.
 
-The host path only engages from 2048 rows. Below that the exact-symmetry check
-that gates it -- a full host scan, 8.5 ms at 4096 -- is most of the work, and a
-1024-row matrix only nets about 1.0x.
+The host path engages from 768 rows. That is a deliberately thin margin: the
+staging hand-off costs about what the shorter LAPACK chain saves, so 768 rows
+measures 1.03-1.15x end to end. It is the floor because 768 is the Qwen3-MoE
+expert width, and keeping those Hessians on the native kernels is worth more
+than the last few percent. The factorization itself also runs on the JIT
+kernel up to 1536 rows, which is what lifts 1024 from break-even to 1.67x.
 
 | Hessian | Torch CPU vs FP64 | Metal vs FP64 | Metal vs Torch CPU |
 | --- | ---: | ---: | ---: |
@@ -929,9 +932,10 @@ Full `recover_damped_hessian_factor`, median of 15 warm runs on M5 Ultra:
 
 | Hessian | Torch CPU | Metal | Speedup |
 | --- | ---: | ---: | ---: |
-| 1024x1024 | 5.67 ms | 5.69 ms | 1.00x |
-| 2048x2048 | 31.12 ms | **8.95 ms** | **3.48x** |
-| 4096x4096 | 179.80 ms | **25.99 ms** | **6.92x** |
+| 768x768 | 2.82 ms | 2.47 ms | 1.14x |
+| 1024x1024 | 5.86 ms | **3.50 ms** | **1.67x** |
+| 2048x2048 | 32.18 ms | **7.07 ms** | **4.55x** |
+| 4096x4096 | 179.29 ms | **24.63 ms** | **7.28x** |
 
 Reproduce with `.venv/bin/python -m tests.benchmark_mlx_linalg_mps --host --verify`.
 
@@ -945,10 +949,11 @@ block-float GPTQ solve (`_inverse_upper_factor` in
 `gptqmodel/utils/tt_blockfloat_quant.py`) uses it for its FP32 Hessian and
 keeps the `inv` plus upper Cholesky pair only as the fallback.
 
-The Metal path only engages when the matrix is FP32 and exactly symmetric, at
-least 1024 rows on MPS or 2048 rows on the host. Anything else -- including an
-asymmetric Hessian, where mirroring would read the other triangle -- falls
-back to the torch sequence, so the factor stays reproducible. Set
+The Metal path only engages when the matrix is FP32, exactly symmetric and a
+multiple of 32 wide, at least 1024 rows on MPS or 768 rows on the host. Anything
+else -- an asymmetric Hessian, where mirroring would read the other triangle,
+or an unaligned one, which the triangular inverse cannot tile -- falls back to
+the torch sequence, so the factor stays reproducible. Set
 `GPTQMODEL_DISABLE_MLX_LINALG=1` to force the torch path. A factor that turns
 non-finite raises `torch._C._LinAlgError`, exactly like `cholesky_inverse`, so
 the damp-retry walk selects the same `damp` value on both paths.

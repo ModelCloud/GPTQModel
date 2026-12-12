@@ -330,9 +330,12 @@ def test_metal_factor_supported_gates(monkeypatch):
 
     assert metal_factor_supported(H.to("mps")) is True
     assert metal_factor_supported(host) is True  # host Hessians are staged to MPS
-    assert metal_factor_supported(H) is False  # below MIN_HOST_METAL_DIM
+    assert metal_factor_supported(H) is True  # at MIN_HOST_METAL_DIM and above
+    assert metal_factor_supported(_spd(512, seed=5).float()) is False  # below MIN_HOST_METAL_DIM
     assert metal_factor_supported(_spd(512, seed=5).float().to("mps")) is False  # below MIN_METAL_DIM
     assert metal_factor_supported(H.double()) is False  # FP64 unsupported
+    # The triangular inverse needs a BLOCK-aligned side length.
+    assert metal_factor_supported(_spd(808, seed=5).float()) is False
 
     asymmetric = H.clone()
     asymmetric[0, 1] += 1e-3
@@ -390,6 +393,45 @@ def test_recover_damped_hessian_factor_stages_a_host_hessian(monkeypatch):
     assert metal_damp == torch_damp
     assert torch.equal(metal_factor, torch.triu(metal_factor))
     assert _rel(metal_factor, torch_factor) < 1e-6
+
+
+def test_moe_expert_width_takes_the_metal_path(monkeypatch):
+    """A 768-wide host Hessian (Qwen3-MoE expert) must not fall back to LAPACK."""
+
+    n = 768  # moe_intermediate_size for Qwen3-30B-A3B
+    H = _spd(n, seed=12).float()
+    assert metal_factor_supported(H) is True
+
+    monkeypatch.setenv(DISABLE_ENV, "1")
+    torch_factor, torch_damp = recover_damped_hessian_factor(
+        H.clone(), damp_percent=0.01, damp_auto_increment=0.0, name="test"
+    )
+
+    monkeypatch.setenv(DISABLE_ENV, "0")
+    metal_factor, metal_damp = recover_damped_hessian_factor(
+        H.clone(), damp_percent=0.01, damp_auto_increment=0.0, name="test"
+    )
+
+    assert metal_factor.device.type == "cpu"
+    assert metal_damp == torch_damp
+    assert torch.equal(metal_factor, torch.triu(metal_factor))
+    assert _rel(metal_factor, torch_factor) < 1e-6
+
+
+def test_unaligned_host_hessian_stays_on_torch(monkeypatch):
+    """The triangular inverse needs BLOCK alignment; the gate must refuse it."""
+
+    monkeypatch.setenv(DISABLE_ENV, "0")
+    aligned = _spd(1024, seed=13).float()
+    unaligned = _spd(808, seed=13).float()  # 808 % 32 != 0
+    assert metal_factor_supported(aligned) is True
+    assert metal_factor_supported(unaligned) is False
+
+    factor, damp = recover_damped_hessian_factor(
+        unaligned.clone(), damp_percent=0.01, damp_auto_increment=0.0, name="test"
+    )
+    assert factor is not None
+    assert torch.equal(factor, torch.triu(factor))
 
 
 def test_blockfloat_inverse_upper_factor_matches_the_torch_sequence(monkeypatch):

@@ -54,10 +54,10 @@ from ._bridge import (
 #: Smallest supported matrix.
 MIN_DIM = 64
 
-#: Largest measured winner.  The CPU stream still beats torch MPS at 1280
-#: (1.48x) and 1536 (1.08x), but those margins are close enough to machine
-#: variance that the envelope stops at 1024 (1.76x) to keep the gate honest.
-MAX_DIM = 1024
+#: Largest measured winner.  Against torch MPS on an M5 Ultra: 1024 1.97x,
+#: 1280 1.50-1.59x, 1536 1.20-1.41x, then it turns over (2048 0.72x, 4096
+#: 0.39x), so the envelope stops at 1536.
+MAX_DIM = 1536
 
 #: Supported dimensions are a multiple of this.
 DIM_STEP = 32
