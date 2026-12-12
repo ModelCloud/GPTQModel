@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .attention import repeat_kv, split_heads
+from .checkpoint import rename_checkpoint_keys
 from .llama import _Layer, _positive_float, _positive_int, _RMSNorm, _rotary, _rotary_inv_freq
 from .llama_layers import GatedMLP
 from .llava import _ImageTokenDecoder, _ModalPrefill
@@ -222,6 +223,15 @@ class StandaloneMiMoV2Media(_MiMoV2FusedDecoder):
     """Decode expanded prompt IDs with prepared patches, audio codes, or features."""
 
     processor_options = frozenset(key for _, embeds, raw in _MEDIA_INPUTS for key in (embeds, *raw))
+
+    def normalize_checkpoint_index(self, index):
+        index = super().normalize_checkpoint_index(index)
+        return rename_checkpoint_keys(
+            index,
+            lambda name: name.removesuffix("attention_sink_bias") + "sinks"
+            if name.startswith("visual.") and name.endswith(".self_attn.attention_sink_bias") else name,
+            self.family,
+        )
 
     def __init__(self, config):
         vision, audio = config.get("vision_config"), config.get("audio_config")
