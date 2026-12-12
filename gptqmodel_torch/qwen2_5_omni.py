@@ -6,7 +6,9 @@ import torch
 from torch import nn
 
 from .activations import ACT2FN
+from .attention_keys import default_checkpoint_attention_key
 from .checkpoint import rename_checkpoint_prefixes
+from .checkpoint_keys import default_checkpoint_leaf
 from .llama import _positive_float
 from .llava import _ImageTokenDecoder
 from .log_mel_encoder import _AudioLayer, audio_sinusoids, chunk_log_mel_frames, log_mel_convolutions, log_mel_frames
@@ -67,6 +69,30 @@ _THINKER_CHECKPOINT = (
     ("thinker.audio_tower.", "model.audio_tower."),
     ("thinker.lm_head.", "lm_head."),
 )
+_AUDIO_EXPORT_SEGMENTS = (
+    (".self_attn.q.", ".self_attn.q_proj."),
+    (".self_attn.k.", ".self_attn.k_proj."),
+    (".self_attn.v.", ".self_attn.v_proj."),
+    (".self_attn.out.", ".self_attn.out_proj."),
+    (".up.", ".fc1."),
+    (".down.", ".fc2."),
+    (".final_layernorm.", ".final_layer_norm."),
+)
+_VISION_EXPORT_SEGMENTS = (
+    (".self_attn.fused_qkv.", ".attn.qkv."),
+    (".self_attn.", ".attn."),
+    (".mlp.gate.", ".mlp.gate_proj."),
+    (".mlp.up.", ".mlp.up_proj."),
+    (".mlp.down.", ".mlp.down_proj."),
+    (".input_layernorm.", ".norm1."),
+    (".post_attention_layernorm.", ".norm2."),
+)
+
+
+def _rewrite_segments(name, replacements):
+    for source, target in replacements:
+        name = name.replace(source, target)
+    return name
 
 
 class _OmniThinker(_ImageTokenDecoder):
@@ -112,9 +138,20 @@ class _OmniThinker(_ImageTokenDecoder):
 
     @staticmethod
     def checkpoint_export_key(name):
-        for original, local in _THINKER_CHECKPOINT[3:]:
-            if name.startswith(local):
-                return original + name[len(local):]
+        if name.startswith("model.language_model."):
+            mapped = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+            mapped = mapped.replace(".mlp.router.", ".mlp.gate.")
+            return "thinker.model." + mapped[len("model.language_model."):]
+        if name.startswith("model.audio_tower."):
+            return "thinker.audio_tower." + _rewrite_segments(
+                name[len("model.audio_tower."):], _AUDIO_EXPORT_SEGMENTS,
+            )
+        if name.startswith("model.visual."):
+            return "thinker.visual." + _rewrite_segments(
+                name[len("model.visual."):], _VISION_EXPORT_SEGMENTS,
+            )
+        if name.startswith("lm_head."):
+            return "thinker." + name
         return name
 
     def _audio_recordings(self, features, mask, lengths):

@@ -522,14 +522,20 @@ def _glm_unpacked_state(path, device):
 
 
 def _glm_fuse_reference_experts(state, count):
-    for name in tuple(state):
-        if name.endswith(".mlp.experts.0.gate.weight"):
-            prefix = name.removesuffix("0.gate.weight")
-            state[prefix + "gate_up_proj"] = torch.stack([
-                torch.cat([state.pop(f"{prefix}{i}.{kind}.weight") for kind in ("gate", "up")])
-                for i in range(count)
-            ])
-            state[prefix + "down_proj"] = torch.stack([state.pop(f"{prefix}{i}.down.weight") for i in range(count)])
+    for suffix, gate_up, down in (
+        ("0.gate.weight", ("gate", "up"), "down"),
+        ("0.gate_proj.weight", ("gate_proj", "up_proj"), "down_proj"),
+    ):
+        for name in tuple(state):
+            if name.endswith(f".mlp.experts.{suffix}"):
+                prefix = name.removesuffix(suffix)
+                state[prefix + "gate_up_proj"] = torch.stack([
+                    torch.cat([state.pop(f"{prefix}{i}.{kind}.weight") for kind in gate_up])
+                    for i in range(count)
+                ])
+                state[prefix + "down_proj"] = torch.stack(
+                    [state.pop(f"{prefix}{i}.{down}.weight") for i in range(count)]
+                )
 
 
 def _glm_vision_packed_reference(path, device, family):
