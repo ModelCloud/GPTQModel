@@ -307,11 +307,15 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
 
     mapping = {}
     for key in checkpoint_keys:
-        attention = canonicalize_attention_key(canonicalize_container_key(key, exists=has_module))
+        container = canonicalize_container_key(key, exists=has_module)
+        attention = canonicalize_attention_key(container)
         candidates = (
             canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
             canonicalize_checkpoint_leaf(attention),
+            canonicalize_moe_router(attention),
             attention,
+            canonicalize_moe_router(container),
+            container,
         )
         for candidate in candidates:
             if candidate != key and candidate in runtime:

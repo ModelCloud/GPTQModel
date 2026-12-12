@@ -129,3 +129,31 @@ def test_loader_converter_preserves_bert_attention_container():
 
     assert converter("encoder.layer.0.attention.self.query.weight") == "encoder.layer.0.attention.self.q.weight"
     assert converter("encoder.layer.0.attention.output.dense.weight") == "encoder.layer.0.attention.output.out.weight"
+
+
+def test_loader_and_standalone_preserve_leaf_under_renamed_moe_router():
+    from gptqmodel.models.loader import _checkpoint_key_converter
+    from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
+    from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
+
+    runtime = (
+        "model.layers.0.mlp.router.down.weight",
+        "model.layers.0.mlp.router.router_mlp.fc1.weight",
+        "model.layers.0.mlp.router.router_mlp.fc1.bias",
+        "model.layers.0.mlp.router.router_mlp.fc2.weight",
+        "model.layers.0.mlp.router.router_mlp.fc2.bias",
+        "model.layers.0.mlp.router.router_mlp.out_proj.weight",
+    )
+    checkpoint = tuple(key.replace(".mlp.router.", ".mlp.gate.") for key in runtime)
+    model = _model_with_parameters(runtime)
+
+    converter = _checkpoint_key_converter(_Definition, model, to_runtime=True)
+    for source, target in zip(checkpoint, runtime, strict=True):
+        assert converter(source) == target
+        assert converter(target) == target
+
+    native = native_checkpoint_key_mapping(runtime, checkpoint)
+    assert native == dict(zip(checkpoint, runtime, strict=True))
+
+    standalone = runtime_checkpoint_key_map(model, checkpoint)
+    assert standalone == dict(zip(checkpoint, runtime, strict=True))
