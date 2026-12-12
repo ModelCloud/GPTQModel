@@ -10,7 +10,6 @@ from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeModelOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
@@ -20,6 +19,7 @@ from gptqmodel_torch.ernie45_layers import Ernie4_5_MoeStatics, Ernie4_5_MoeTopK
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balancing_loss_func
 
+from ...rotary import RotaryEmbedding
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
@@ -29,28 +29,12 @@ from ..expert_forward import GatedExpertsForward
 from .configuration_ernie4_5_moe import Ernie4_5_MoeConfig
 
 
-class Ernie4_5_MoeRotaryEmbedding(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.original_max_seq_len = self.max_seq_len_cached = config.max_position_embeddings
-        self.rope_type = config.rope_parameters["rope_type"]
-        initialize = ROPE_INIT_FUNCTIONS.get(self.rope_type, self.compute_default_rope_parameters)
-        inv_freq, self.attention_scaling = initialize(config)
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
-        self.register_buffer("original_inv_freq", inv_freq.clone(), persistent=False)
-
+class Ernie4_5_MoeRotaryEmbedding(RotaryEmbedding):
     @staticmethod
     def compute_default_rope_parameters(config, **kwargs):
-        powers = torch.arange(0, (config.hidden_size // config.attention_heads), 2, dtype=torch.float32, device=kwargs.get("device"))
-        return 1 / (config.rope_parameters["rope_theta"] ** (powers / (config.hidden_size // config.attention_heads))), 1.0
-
-    @torch.no_grad()
-    @dynamic_rope_update
-    def forward(self, x, position_ids):
-        angles = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
-        phase = torch.cat((angles, angles), dim=-1)
-        return (phase.cos() * self.attention_scaling).to(x.dtype), (phase.sin() * self.attention_scaling).to(x.dtype)
+        width = config.hidden_size // config.attention_heads
+        powers = torch.arange(0, width, 2, dtype=torch.float32, device=kwargs.get("device"))
+        return 1 / config.rope_parameters["rope_theta"] ** (powers / width), 1.0
 
 
 class Ernie4_5_MoeAttention(Ernie4_5Attention):

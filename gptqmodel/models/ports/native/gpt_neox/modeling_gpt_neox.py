@@ -15,7 +15,6 @@ from transformers.modeling_layers import (
     GradientCheckpointingLayer,
 )
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -27,28 +26,13 @@ from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ...rotary import RotaryEmbedding
 from ..auto import NativePreTrainedModel
-from ..rotary_forward import RotaryEmbeddingForward
 from .configuration_gpt_neox import GPTNeoXConfig
 
 
-class GPTNeoXRotaryEmbedding(RotaryEmbeddingForward, nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.original_max_seq_len = self.max_seq_len_cached = config.max_position_embeddings
-        self.rope_type = config.rope_parameters["rope_type"]
-        initialize = ROPE_INIT_FUNCTIONS.get(self.rope_type, self.compute_default_rope_parameters)
-        frequencies, self.attention_scaling = initialize(config)
-        self.register_buffer("inv_freq", frequencies, persistent=False)
-        self.register_buffer("original_inv_freq", frequencies.clone(), persistent=False)
-
-    @staticmethod
-    def compute_default_rope_parameters(config, device=None, seq_len=None, layer_type=None):
-        width = config.head_dim
-        width = int(width * config.rope_parameters.get("partial_rotary_factor", 1.0))
-        exponent = torch.arange(0, width, 2, device=device).float() / width
-        return 1.0 / (config.rope_parameters["rope_theta"] ** exponent), 1.0
+class GPTNeoXRotaryEmbedding(RotaryEmbedding):
+    pass
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):

@@ -1,10 +1,18 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Shared per-layer-type rotary embedding.
+"""The single rotary-embedding standard.
 
-One family declares its rope types and buffers once; every forward reads the
-``<layer_type>_inv_freq`` pair. Families override ``compute_frequencies`` when
-their scaling or partial-rotation layout differs, never the buffer plumbing.
+Every port uses one of two shapes:
+
+* :class:`RotaryEmbedding` — one rope pattern for the whole model, with plain
+  ``inv_freq`` / ``original_inv_freq`` buffers.
+* :class:`PatternRotaryEmbedding` — one rope pattern per layer type, with
+  ``<layer_type>_inv_freq`` / ``<layer_type>_original_inv_freq`` buffer pairs.
+
+Families vary only through declared hooks: ``layout`` (split-half or
+interleaved), ``compute_frequencies`` (scaling, partial rotation, zero tail),
+and an optional ``position_scale``. Buffer registration, scaling, the cos/sin
+phase, and meta-device reset live here and are never reimplemented per family.
 """
 
 import torch
@@ -12,9 +20,69 @@ from torch import nn
 from transformers import initialization as init
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 
+from gptqmodel_torch.nn import rotary_cos_sin
+
+
+SPLIT_HALF = "split_half"
+INTERLEAVED = "interleaved"
+
+
+def default_rope_frequencies(config, device=None, layer_type=None):
+    """Inverse frequencies of the default rope, honoring partial rotation."""
+
+    params = config.rope_parameters[layer_type] if layer_type is not None else config.rope_parameters
+    head_dim = config.head_dim or config.hidden_size // config.attention_heads
+    width = int(head_dim * params.get("partial_rotary_factor", 1.0))
+    powers = torch.arange(0, width, 2, dtype=torch.float32, device=device) / width
+    return (params["rope_theta"] ** powers).reciprocal(), 1.0
+
+
+class RotaryEmbedding(nn.Module):
+    """One rope pattern for the whole model."""
+
+    layout = SPLIT_HALF
+
+    def __init__(self, config, device=None):
+        super().__init__()
+        self.config = config
+        self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
+        self.rope_type = config.rope_parameters["rope_type"]
+        frequencies, self.attention_scaling = self.compute_frequencies(device)
+        self.register_buffer("inv_freq", frequencies, persistent=False)
+        self.register_buffer("original_inv_freq", frequencies.clone(), persistent=False)
+
+    def compute_frequencies(self, device=None):
+        initialize = ROPE_INIT_FUNCTIONS.get(self.rope_type, self.compute_default_rope_parameters)
+        return initialize(self.config, device=device)
+
+    @staticmethod
+    def compute_default_rope_parameters(config, device=None, **kwargs):
+        return default_rope_frequencies(config, device)
+
+    @torch.no_grad()
+    def reset_frequencies(self):
+        """Rebuild the nonpersistent buffers after meta-device loading."""
+
+        frequencies, _ = self.compute_frequencies(self.inv_freq.device)
+        init.copy_(self.inv_freq, frequencies)
+        init.copy_(self.original_inv_freq, frequencies)
+
+    @torch.no_grad()
+    @dynamic_rope_update
+    def forward(self, x, position_ids):
+        return rotary_cos_sin(
+            position_ids,
+            self.inv_freq,
+            x.dtype,
+            self.attention_scaling,
+            interleaved=self.layout == INTERLEAVED,
+        )
+
 
 class PatternRotaryEmbedding(nn.Module):
-    """Rotary embedding with one nonpersistent frequency buffer per layer type."""
+    """One rope pattern per layer type, selected by ``layer_type``."""
+
+    layout = SPLIT_HALF
 
     def __init__(self, config, device=None, layer_types=None):
         super().__init__()
@@ -40,9 +108,7 @@ class PatternRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(config, layer_type=None, **kwargs):
-        head_dim = config.head_dim or config.hidden_size // config.attention_heads
-        powers = torch.arange(0, head_dim, 2, dtype=torch.float32, device=kwargs.get("device")) / head_dim
-        return (config.rope_parameters[layer_type]["rope_theta"] ** powers).reciprocal(), 1.0
+        return default_rope_frequencies(config, kwargs.get("device"), layer_type)
 
     @torch.no_grad()
     def reset_frequencies(self):
@@ -56,8 +122,10 @@ class PatternRotaryEmbedding(nn.Module):
     @torch.no_grad()
     @dynamic_rope_update
     def forward(self, x, position_ids, layer_type):
-        frequencies = self.get_buffer(f"{layer_type}_inv_freq")
-        angles = position_ids.float().unsqueeze(-1) * frequencies.float()
-        phase = torch.cat([angles, angles], dim=-1)
-        scale = self.attention_scaling[layer_type]
-        return (phase.cos() * scale).to(x.dtype), (phase.sin() * scale).to(x.dtype)
+        return rotary_cos_sin(
+            position_ids,
+            self.get_buffer(f"{layer_type}_inv_freq"),
+            x.dtype,
+            self.attention_scaling[layer_type],
+            interleaved=self.layout == INTERLEAVED,
+        )

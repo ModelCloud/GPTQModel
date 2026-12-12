@@ -354,26 +354,32 @@ def project_qkv(self, hidden):
 
 ### Rotary embeddings
 
-RoPE has one contract. A family supplies its parameters; it does not
-reimplement the buffer or phase plumbing.
+RoPE has one implementation, in `gptqmodel/models/ports/rotary.py`. A family
+supplies its parameters and declared variation; it does not reimplement the
+buffer, scaling, or phase plumbing.
 
-- Per-layer-type families subclass `PatternRotaryEmbedding`
-  (`gptqmodel/models/ports/rotary.py`). Single-pattern families use
-  `DecoderRotaryEmbedding` (`gptqmodel/models/ports/native/decoder_rotary.py`).
-- The base registers one nonpersistent `<layer_type>_inv_freq` and
-  `<layer_type>_original_inv_freq` buffer pair per rope type, owns
-  `rope_type` and `attention_scaling` dicts keyed by layer type, and
-  implements the cos/sin phase.
-- Override only `compute_frequencies(kind, device)` or
-  `compute_default_rope_parameters` when scaling, partial rotation,
-  interleaving, or multi-axis merging differs. Do not re-register buffers,
-  rebuild the phase, or use `setattr`/`getattr` for frequency buffers.
-- Meta loading rebuilds the buffers through `reset_frequencies()` from
-  `_init_weights`. Do not write a family-specific reset loop.
-- The forward signature is `forward(x, position_ids, layer_type)`. A
-  per-layer-type model passes its rope type; it does not default silently.
-- The config field is `rope_parameters`, keyed by layer type, with
-  `rope_type` and `rope_theta` inside each entry.
+- `RotaryEmbedding` is the single-pattern shape: plain `inv_freq` and
+  `original_inv_freq` buffers, `forward(x, position_ids)`.
+  `DecoderRotaryEmbedding` is its decoder alias.
+- `PatternRotaryEmbedding` is the per-layer-type shape: one
+  `<layer_type>_inv_freq` / `<layer_type>_original_inv_freq` pair per rope
+  type, `rope_type` and `attention_scaling` dicts, and
+  `forward(x, position_ids, layer_type)`.
+- Variation is declared, never re-implemented:
+  - `layout = SPLIT_HALF | INTERLEAVED` selects adjacent-pair vs split-half
+    channel order. `INTERLEAVED` families also use the matching
+    `apply_rotary_pos_emb` rotation helper.
+  - `compute_frequencies(...)` (or `compute_default_rope_parameters`) covers
+    scaling, partial rotation, zero-tail layouts, and multi-axis merging. The
+    default honors `partial_rotary_factor`.
+  - `attention_scaling` is read from the initializer; do not hardcode `1.0`
+    when the config can scale it.
+- `reset_frequencies()` rebuilds the nonpersistent buffers after meta-device
+  loading and is called from `_init_weights`. Do not write a family-specific
+  reset loop.
+- The config field is `rope_parameters`, keyed by layer type for the pattern
+  shape and flat for the single shape, with `rope_type` and `rope_theta` in
+  each entry.
 
 ## Blocks, embeddings, and routing
 

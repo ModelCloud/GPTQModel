@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native PyTorch decoder and prediction heads for Exaone4."""
 
-import torch
 from torch import nn
 from transformers.generation import GenerationMixin
 from transformers.modeling_layers import (
@@ -11,7 +10,6 @@ from transformers.modeling_layers import (
     GenericForTokenClassification,
     GradientCheckpointingLayer,
 )
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 
@@ -21,6 +19,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ...rotary import RotaryEmbedding
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import LayerTypeMaskDecoderForward
@@ -33,29 +32,8 @@ class Exaone4RMSNorm(LlamaRMSNorm):
         return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
 
 
-class Exaone4RotaryEmbedding(nn.Module):
-    def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.rope_type = config.rope_parameters["rope_type"]
-        self.original_max_seq_len = self.max_seq_len_cached = config.max_position_embeddings
-        initialize = ROPE_INIT_FUNCTIONS.get(self.rope_type, self.compute_default_rope_parameters)
-        frequencies, self.attention_scaling = initialize(config)
-        self.register_buffer("inv_freq", frequencies, persistent=False)
-        self.register_buffer("original_inv_freq", frequencies.clone(), persistent=False)
-
-    @staticmethod
-    def compute_default_rope_parameters(config, **kwargs):
-        dimension = config.head_dim
-        powers = torch.arange(0, dimension, 2, dtype=torch.float32, device=kwargs.get("device")) / dimension
-        return (config.rope_parameters["rope_theta"] ** powers).reciprocal(), 1.0
-
-    @torch.no_grad()
-    @dynamic_rope_update
-    def forward(self, x, position_ids):
-        angles = position_ids.float().unsqueeze(-1) * self.inv_freq.float()
-        phase = torch.cat([angles, angles], dim=-1)
-        return (phase.cos() * self.attention_scaling).to(x.dtype), (phase.sin() * self.attention_scaling).to(x.dtype)
+class Exaone4RotaryEmbedding(RotaryEmbedding):
+    pass
 
 
 class Exaone4Attention(nn.Module):
