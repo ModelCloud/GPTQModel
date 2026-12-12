@@ -243,6 +243,36 @@ canonical term.
 Alias matching belongs in the checkpoint loader. Modeling code must not try
 several spellings or inspect whether a module exists.
 
+### Known runtime deviations
+
+These modules still register a released spelling at runtime. They are the
+migration queue, not precedent: each needs a checkpoint-boundary adapter
+before its runtime name can move to the canonical leaf. Do not add a new
+entry here, and do not copy their `*_name` indirection into new code.
+
+| Module | Released runtime names | Canonical target |
+| --- | --- | --- |
+| `gptqmodel_torch/llama.py::_W1W3W2MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
+| `gptqmodel_torch/exaone.py::_ReleasedMLP` | `c_fc_0`, `c_fc_1`, `c_proj` | `gate`, `up`, `down` |
+| `gptqmodel_torch/dbrx.py::_Expert` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
+| `gptqmodel_torch/ovis_legacy.py::_AIMFeedForward` | `fc1`, `fc3`, `fc2` | `gate`, `up`, `down` |
+| `gptqmodel_torch/omniasr.py::_AudioFeedForward` | `intermediate_dense`, `output_dense` | `up`, `down` |
+| `gptqmodel_torch/phi3.py::_FusedPhi3MLP` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
+| `gptqmodel_torch/dots3_note_media.py` (inline `FusedSwiGLU`) | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
+| `gptqmodel_torch/gpt_oss.py::_GptOssExpert` (native branch) | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
+| `gptqmodel_torch/zamba2.py::_AdaptedMLP` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
+| `gptqmodel_torch/chatglm.py::_ChatGLMMLP` | fused `up` (2x width), `down` | `fused_gate_up`, `down` |
+| `gptqmodel_torch/moshi.py::_MoshiMLP` | fused `up` (2x width), `down` | `fused_gate_up`, `down` |
+
+`GatedMLP` and `TwoProjectionMLP` expose `gate_name` / `up_name` /
+`down_name` / `up_multiplier` class attributes so the deviations above can
+register their released spelling. Canonical families use the defaults and
+must not restate them. `FusedSwiGLU` uses `up_multiplier = 2` because the
+fused gate and up live in one tensor. Migrating a deviation means adding its
+released spellings to `gptqmodel_torch/checkpoint_keys.py` (or the family's
+own checkpoint adapter), proving a save/load round trip, then deleting the
+override.
+
 ## Module identity
 
 Give each module a `node_name` and a root-relative `node_path` when assembling

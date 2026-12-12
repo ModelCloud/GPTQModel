@@ -52,9 +52,6 @@ class _Attention(nn.Module):
 
 
 class _MLP(TwoProjectionMLP):
-    up_name = "up"
-    down_name = "down"
-
     def __init__(self, config, group):
         super().__init__(
             config["hidden_size"], config["intermediate_size"], bias=config["model_type"] != "gpt_neox_japanese",

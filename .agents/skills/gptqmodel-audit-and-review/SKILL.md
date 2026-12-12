@@ -74,7 +74,14 @@ and link any corresponding repository issues.
   or checkpoint adapters. Reject alternate-key and optional-attribute probing
   in a forward path. Verify that replacement modules retain the node name and
   path of their slot. When a boundary spelling changes, trace where the
-  fixture gets its input. A port's own export or an already-normalized config
+  fixture gets its input. Check that a module registers the canonical leaf
+  rather than a released spelling; the *Known runtime deviations* table in
+  [MODELING_VOCABULARY.md](../../../MODELING_VOCABULARY.md) lists the
+  remaining exceptions and their canonical targets. A PR that adds a new
+  released runtime name, or a new `gate_name` / `up_name` / `down_name` /
+  `up_multiplier` override, is a regression. A PR that migrates one entry
+  must add the checkpoint adapter and a save/load round-trip test in the same
+  change. A port's own export or an already-normalized config
   can skip the translation used by a released checkpoint. Check the [released
   checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
   For expert banks, trace one nonzero expert index from source rows to

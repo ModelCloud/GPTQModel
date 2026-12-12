@@ -56,14 +56,9 @@ class _NanoChatAttention(_Attention):
         self.k_norm = _unweighted_rms_norm(head_dim, config["rms_norm_eps"])
 
 
-class _NanoChatMLP(_TwoProjectionMLP):
-    up_name = "up"
-    down_name = "down"
-
-
 class _NanoChatLayer(_Layer):
     attention_class = _NanoChatAttention
-    mlp_class = _NanoChatMLP
+    mlp_class = _TwoProjectionMLP
     norm_class = staticmethod(_unweighted_rms_norm)
 
 
