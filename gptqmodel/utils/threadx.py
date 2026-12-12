@@ -31,6 +31,7 @@ from ..utils.ctx import ctx
 from ..utils.device_telemetry import capture_device_telemetry
 from ..utils.logger import setup_logger
 from ..utils.torch import HAS_NPU, accelerator_context_claimed, torch_empty_cache_any
+from .python import has_gil_disabled
 
 
 log = setup_logger()
@@ -415,6 +416,214 @@ def split_intraop_threads(worker_count: int, total: Optional[int] = None) -> int
 
 
 _INTRAOP_SCOPE_LOCK = threading.RLock()
+
+
+# --------------------------- CPU process pool ---------------------------
+# CPU-side packing (CPTC/GGUF/BnB checkpoint assembly) is pure Python plus
+# single-threaded native encoders, so with the GIL enabled a thread pool only
+# interleaves the work instead of running it in parallel. Independent
+# per-module packing is therefore dispatched to worker *processes*.
+#
+# Requirements that shaped this helper:
+#   * deterministic: ``map`` returns results in input order and the caller
+#     merges them by module name, so a fixed checkpoint always produces the
+#     same state dict;
+#   * no oversubscription: each worker caps its own intra-op team, because
+#     ``torch.get_num_threads()`` is inherited from the parent;
+#   * safe start method: macOS ``fork`` deadlocks once torch/MLX/Metal have
+#     spawned their threads, so the default there is ``spawn`` (Linux uses
+#     ``forkserver`` for cheap, thread-free worker startup).
+
+_CPU_PROCESS_POOL_LOCK = threading.Lock()
+_CPU_PROCESS_POOL: Optional["CpuProcessPool"] = None
+_CPU_POOL_ATEXIT_REGISTERED = False
+
+
+def _env_int(name: str) -> Optional[int]:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        log.warn.once("Ignoring non-integer %s=%r", name, raw)
+        return None
+
+
+def cpu_pack_workers(total: Optional[int] = None) -> int:
+    """Return the process count for CPU packing (``0`` means run serially).
+
+    ``GPTQMODEL_CPU_PACK_WORKERS`` overrides the policy (``0`` disables the
+    pool, ``1`` forces the serial path). Free-threaded builds keep the serial
+    path by default: without the GIL a thread pool is cheaper than processes.
+    """
+
+    configured = _env_int("GPTQMODEL_CPU_PACK_WORKERS")
+    if configured is not None:
+        return max(0, configured)
+    if has_gil_disabled():
+        return 0
+    if total is None:
+        total = os.cpu_count() or 1
+    # Leave headroom for the quantizing thread, torch's own intra-op team and
+    # the sampler/progress threads; the native encoders are memory-bound.
+    return max(0, min(16, int(total) - 2))
+
+
+def cpu_pack_enabled(total: Optional[int] = None) -> bool:
+    """Whether CPU packing should run in worker processes on this build."""
+
+    return cpu_pack_workers(total) > 1
+
+
+def _cpu_pack_default_start_method() -> str:
+    configured = os.environ.get("GPTQMODEL_CPU_PACK_START_METHOD")
+    if configured:
+        return configured
+    if sys.platform == "darwin" or sys.platform.startswith("win"):
+        return "spawn"
+    return "forkserver"
+
+
+def _cpu_pack_worker_init(intraop_threads: int) -> None:
+    """Cap each worker's intra-op team so N processes do not open N * T threads."""
+
+    try:
+        torch.set_num_threads(max(1, int(intraop_threads)))
+    except Exception:  # pragma: no cover - defensive
+        pass
+
+
+class CpuProcessPool:
+    """Deterministic process pool for GIL-bound CPU packing.
+
+    ``map`` keeps the input order (``multiprocessing.Pool.map`` semantics), so
+    callers can zip results back onto the sorted module list and merge in a
+    stable order. Worker functions must be importable module-level callables:
+    ``spawn`` re-imports the module instead of inheriting the parent's memory.
+    """
+
+    def __init__(
+        self,
+        workers: Optional[int] = None,
+        *,
+        start_method: Optional[str] = None,
+        intraop_threads: int = 1,
+        maxtasksperchild: Optional[int] = None,
+    ):
+        import multiprocessing as mp
+
+        resolved = cpu_pack_workers() if workers is None else max(1, int(workers))
+        method = start_method or _cpu_pack_default_start_method()
+        self.workers = resolved
+        self.start_method = method
+        self.intraop_threads = max(1, int(intraop_threads))
+        self._ctx = mp.get_context(method)
+        self._pool = self._ctx.Pool(
+            processes=resolved,
+            initializer=_cpu_pack_worker_init,
+            initargs=(self.intraop_threads,),
+            maxtasksperchild=maxtasksperchild,
+        )
+
+    def map(self, fn: Callable[..., Any], items: Iterable[Any], *, chunksize: int = 1) -> List[Any]:
+        """Apply ``fn`` to every item and return the results in input order."""
+
+        return self._pool.map(fn, list(items), chunksize=max(1, int(chunksize)))
+
+    def starmap(self, fn: Callable[..., Any], items: Iterable[Iterable[Any]], *, chunksize: int = 1) -> List[Any]:
+        return self._pool.starmap(fn, [tuple(item) for item in items], chunksize=max(1, int(chunksize)))
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.close()
+
+    def join(self) -> None:
+        if self._pool is not None:
+            self._pool.join()
+
+    def terminate(self) -> None:
+        if self._pool is not None:
+            self._pool.terminate()
+
+    def shutdown(self, wait: bool = True) -> None:
+        pool, self._pool = self._pool, None
+        if pool is None:
+            return
+        try:
+            pool.terminate() if not wait else pool.close()
+        finally:
+            if wait:
+                pool.join()
+
+    def __enter__(self) -> "CpuProcessPool":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        self.shutdown(wait=True)
+        return False
+
+
+def get_cpu_process_pool(workers: Optional[int] = None) -> Optional[CpuProcessPool]:
+    """Return the lazily built process-wide packing pool (``None`` = serial).
+
+    One pool is reused across layers so worker startup (which re-imports torch
+    under ``spawn``) is paid once per quantize instead of once per layer.
+    """
+
+    global _CPU_PROCESS_POOL, _CPU_POOL_ATEXIT_REGISTERED
+    resolved = cpu_pack_workers() if workers is None else max(0, int(workers))
+    if resolved <= 1:
+        return None
+    with _CPU_PROCESS_POOL_LOCK:
+        pool = _CPU_PROCESS_POOL
+        if pool is not None and pool.workers == resolved and pool._pool is not None:
+            return pool
+        if pool is not None:
+            pool.shutdown(wait=True)
+        _CPU_PROCESS_POOL = CpuProcessPool(workers=resolved)
+        if not _CPU_POOL_ATEXIT_REGISTERED:
+            import atexit
+
+            atexit.register(shutdown_cpu_process_pool)
+            _CPU_POOL_ATEXIT_REGISTERED = True
+        return _CPU_PROCESS_POOL
+
+
+def shutdown_cpu_process_pool(wait: bool = True) -> None:
+    global _CPU_PROCESS_POOL
+    with _CPU_PROCESS_POOL_LOCK:
+        pool, _CPU_PROCESS_POOL = _CPU_PROCESS_POOL, None
+    if pool is not None:
+        pool.shutdown(wait=wait)
+
+
+def cpu_parallel_map(
+    fn: Callable[..., Any],
+    items: Iterable[Any],
+    *,
+    workers: Optional[int] = None,
+    chunksize: int = 1,
+) -> List[Any]:
+    """Map ``fn`` over ``items`` in processes when that is worth it.
+
+    Falls back to ``list(map(...))`` for small batches, when the pool is
+    disabled, or on free-threaded builds. Order is preserved in both paths.
+
+    Typical per-module packing use (caller merges in the same sorted order it
+    submitted, so the resulting state dict is deterministic)::
+
+        jobs = sorted(jobs, key=lambda job: job.name)
+        packed = cpu_parallel_map(_pack_one_module, jobs)
+        for job, result in zip(jobs, packed):
+            install_buffers(job.name, result)
+    """
+
+    items = list(items)
+    pool = get_cpu_process_pool(workers)
+    if pool is None or len(items) <= 1:
+        return [fn(item) for item in items]
+    return pool.map(fn, items, chunksize=chunksize)
 
 
 def _restore_global_intraop_threads(ambient: int) -> None:
