@@ -7,6 +7,24 @@ import torch
 _DEFAULT_CHOLESKY_BLOCK_SIZE = 64
 
 
+def npu_linalg_available() -> bool:
+    """Return True when a usable torch_npu backend is attached.
+
+    Apple Silicon has no ``npu`` device: the Neural Engine is reachable only
+    through Core ML, and Core ML's compute plan places matmul / 1x1-conv
+    (i.e. linear-layer) shapes on the CPU rather than the ANE. Callers on such
+    hosts must stay on the CPU/MLX linalg path instead of importing the
+    torch-npu fallbacks below.
+    """
+
+    if not hasattr(torch, "npu"):
+        return False
+    try:
+        return bool(torch.npu.is_available())
+    except Exception:  # pragma: no cover - defensive: broken torch_npu install
+        return False
+
+
 def _raise_linalg_error(message: str) -> None:
     raise torch._C._LinAlgError(message)
 
