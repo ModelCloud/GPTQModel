@@ -177,7 +177,10 @@ forward-path hits that discover model geometry or select a module.
      hand-label physical rows in released checkpoint order. Use distinct gate
      and up values and a fractional routing weight that distinguishes BF16
      rounding before and after multiplication. Compare each executable route
-     with the same hand-computed output. For packed vision, use unequal image
+     with the same hand-computed output. For checkpoint changes, test
+     [fused expert banks](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields)
+     against the actual registered projection names before routing can skip
+     an incorrectly loaded expert. For packed vision, use unequal image
      lengths and an explicit per-image, per-head attention oracle. Mark learned
      positions on a rectangular patch grid that spans two merge blocks.
    - **Isolation:** loads without `trust_remote_code` and without the bypass,

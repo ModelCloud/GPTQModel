@@ -105,6 +105,22 @@ leave an initialized weight in place, and checking the translator's candidate
 names alone stops before the copy. The [lazy mapping fixtures](../../../tests/test_lazy_turtle_conversion_mapping.py)
 provide small shells and local shard helpers.
 
+**Fused expert banks.** Vary the source layout and target names independently.
+A shell with only `gate_proj`, `up_proj` and `down_proj` children can pass
+while canonical children stay on meta. For a dense, gate-first bank, write
+`experts.gate_up_proj` shaped `[2, 6, 4]` and `experts.down_proj` shaped
+`[2, 4, 3]` with distinct values at every coordinate. For each expert `e`,
+expect `gate.weight` from `gate_up[e, :3]`, `up.weight` from `gate_up[e, 3:]`
+and `down.weight` from `down[e]`. Check all six tensors by name and value.
+
+On the lazy path, materialize a canonical meta shell on CPU. On standalone,
+pass the model to `checkpoint_tensors` so the family splits the bank and
+the loader resolves the final names. Repeat with equivalent per-expert
+weights as a control. For shared experts, mirror the real owner in the
+fixture. A direct parameter can disappear from a lookup that walks only
+child modules. See the [Mixtral split control](../../../tests/test_standalone_mixtral.py)
+and [lazy checkpoint helpers](../../../tests/test_lazy_turtle_conversion_mapping.py).
+
 **Flat fields at the consumer.** When checkpoint fields move into a typed
 group, pass a literal flat dictionary to the entry point that accepts it.
 Build the equivalent grouped input separately. Starting both cases with
@@ -207,6 +223,21 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   windows and the short tail. Use a position-local model with unequal losses
   to compare the public PPL against the unsliced-row calculation. Real models
   can change their predictions when their available context changes.
+- Check padding twice. Pass left- and right-padded mapping rows through
+  `build_token_rows` and compare window IDs and scored counts with the
+  unpadded row. Keep a real token equal to the pad ID. Separately give
+  `mean_negative_log_likelihood` the padded tensors directly. With mask
+  `[0, 1, 1, 0]` only position 1 predicts position 2 (zero-based). Compare
+  both loss sum and count with that isolated pair. Trimming at ingestion
+  can hide a scorer that checks only the target mask.
+  [Window tests](../../../tests/test_measure_windows.py) · [Metric tests](../../../tests/test_measure_metrics.py)
+- For top-k overlap, roll ascending logits over 64 vocabulary entries by
+  one place. At `k=1, 4, 32` the expected overlap is `(k-1)/k`. Record the
+  shapes of temporary comparison tensors. A full vocabulary mask wastes
+  memory at top-1, while a pairwise comparison at `k=32` uses 1,024 booleans
+  per position. Check that the largest comparison uses at most
+  `min(k², 64)` booleans per position. Include mask creation in the check
+  since an in-place scatter can report zero allocated bytes.
 - For sampled metrics, hold the input rows and sampling cap fixed. Put the
   only changed prediction in a short row beside longer rows, then vary batch
   size to include a partial final batch. Check the sampled position count
