@@ -106,7 +106,7 @@ def test_released_safetensors_key_and_shape_inventory(family, count, sha):
         model = loader.from_config(loader.load_config(path))
     physical = {key: list(tensor.shape) for key, tensor in model.state_dict().items()}
     if family == "exaone":
-        assert model.lm_head.weight is model.transformer.wte.weight
+        assert model.lm_head.weight is model.transformer.token_embedding.weight
         del physical["lm_head.weight"]
     else:
         aliases = MODEL_MAP[family].HF_CONVERSION_MAP_REVERSED
