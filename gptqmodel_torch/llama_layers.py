@@ -27,6 +27,9 @@ class LlamaRMSNorm(nn.Module):
     def forward(self, hidden_states):
         return self.weight * rms_norm(hidden_states, self.variance_epsilon)
 
+    def extra_repr(self):
+        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+
 
 def gate_up_product(gate, up, *, post_activation_limit=None):
     if post_activation_limit is not None:

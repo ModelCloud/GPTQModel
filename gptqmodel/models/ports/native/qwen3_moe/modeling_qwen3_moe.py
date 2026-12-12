@@ -87,8 +87,7 @@ class Qwen3MoeMLP(ActivatedGatedMLP):
 
 
 class Qwen3MoeRMSNorm(LlamaRMSNorm):
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+    pass
 
 
 @use_experts_implementation

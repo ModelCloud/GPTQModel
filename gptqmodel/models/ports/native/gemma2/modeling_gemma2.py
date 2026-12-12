@@ -39,11 +39,7 @@ class Gemma2TextScaledWordEmbedding(nn.Embedding):
 
 
 class Gemma2RMSNorm(OffsetRMSNorm):
-    def forward(self, hidden_states):
-        return super().forward(hidden_states)
-
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.eps}"
+    pass
 
 
 class Gemma2RotaryEmbedding(RotaryEmbedding):

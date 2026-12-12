@@ -175,6 +175,9 @@ class OffsetRMSNorm(nn.Module):
         normalized = values * torch.rsqrt(values.square().mean(-1, keepdim=True) + self.eps)
         return (normalized * (1.0 + self.weight.float())).to(x.dtype)
 
+    def extra_repr(self):
+        return f"{tuple(self.weight.shape)}, eps={self.eps}"
+
 
 class GatedRMSNorm(nn.Module):
     def __init__(self, hidden_size, eps=1e-6, **kwargs):
