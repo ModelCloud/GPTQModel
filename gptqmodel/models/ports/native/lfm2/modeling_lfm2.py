@@ -191,12 +191,13 @@ class Lfm2RotaryEmbedding(nn.Module):
         super().__init__()
         self.config = c
         self.labels = [kind for kind in c.rope_parameters if isinstance(c.rope_parameters[kind], dict)] or [None]
+        self.scales = {}
         for kind in self.labels:
             freqs, scale = self.frequencies(kind, torch.device("cpu"))
             prefix = kind + "_" if kind else ""
             for name in ("inv_freq", "original_inv_freq"):
                 self.register_buffer(prefix + name, freqs.clone(), persistent=False)
-            setattr(self, prefix + "scale", scale)
+            self.scales[prefix] = scale
 
     def frequencies(self, kind, device=None, seq_len=None):
         c = self.config
@@ -218,15 +219,15 @@ class Lfm2RotaryEmbedding(nn.Module):
     def forward(self, x, position_ids, layer_type=None):
         label = layer_type if layer_type in self.labels else None
         prefix = label + "_" if label else ""
-        frequencies = getattr(self, prefix + "inv_freq")
+        frequencies = self.get_buffer(prefix + "inv_freq")
         if frequencies.is_meta:
             for kind in self.labels:
                 stem = kind + "_" if kind else ""
                 freq, _ = self.frequencies(kind, x.device)
                 setattr(self, stem + "inv_freq", freq)
                 setattr(self, stem + "original_inv_freq", freq.clone())
-            frequencies = getattr(self, prefix + "inv_freq")
-        scale = getattr(self, prefix + "scale")
+            frequencies = self.get_buffer(prefix + "inv_freq")
+        scale = self.scales[prefix]
         angles = position_ids.float().unsqueeze(-1) * frequencies
         angles = torch.cat((angles, angles), dim=-1)
         dtype = self.output_dtype or x.dtype
@@ -274,6 +275,9 @@ class Lfm2Model(Lfm2PreTrainedModel):
         self.gradient_checkpointing = False
         self.post_init()
 
+    def final_norm(self, x):
+        return self.embedding_norm(x)
+
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
@@ -314,7 +318,7 @@ class Lfm2Model(Lfm2PreTrainedModel):
                 position_ids=position_ids,
                 **kwargs,
             )
-        return self.output_class(last_hidden_state=getattr(self, self.norm_name)(x), cache=cache)
+        return self.output_class(last_hidden_state=self.final_norm(x), cache=cache)
 
 
 class Lfm2ForCausalLM(Lfm2PreTrainedModel, GenerationMixin):
