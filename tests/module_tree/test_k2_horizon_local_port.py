@@ -4,7 +4,6 @@
 
 import hashlib
 import json
-import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,18 +34,12 @@ def test_full_meta_keyset_matches_pinned_upstream_checkpoint(layout):
     config = K2HorizonConfig(**layout["config"])
     with torch.device("meta"):
         model = K2HorizonForCausalLM(config)
-    moe_layers = {
-        int(match.group(1))
-        for key in model.state_dict()
-        if (match := re.search(r"\.layers\.(\d+)\.mlp\.experts\.", key))
-    }
     keys = []
     for key in model.state_dict():
         released = default_checkpoint_attention_key(key)
-        layer = re.match(r"model\.layers\.(\d+)\.mlp\.gate\.", released)
-        # A MoE layer's `mlp.gate` is the released router key; only a dense
-        # layer's `mlp.gate` is the published `mlp.gate_proj` projection.
-        if not (layer and int(layer.group(1)) in moe_layers):
+        if ".mlp.router." in released:
+            released = released.replace(".mlp.router.", ".mlp.gate.")
+        else:
             released = default_checkpoint_leaf(released)
         keys.append(released)
     keys.sort()
@@ -200,9 +193,8 @@ def test_awq_scale_folds_preserve_dense_moe_and_mova_layer_outputs(variant):
             targets, consumers = groups["post_attention_layernorm"]
             assert targets == [
                 f"mlp.experts.{i}.{name}" for i in range(3) for name in ("gate", "up")
-            ] + ["mlp.shared_experts.gate", "mlp.shared_experts.up", "mlp.gate"]
-            # The biased router reads the same norm and is folded as a target.
-            assert consumers == []
+            ] + ["mlp.shared_experts.gate", "mlp.shared_experts.up"]
+            assert consumers == ["mlp.router"]
             assert groups["mlp.shared_experts.up"] == (["mlp.shared_experts.down"], [])
             assert any(source.startswith("mlp.experts.") for source in groups)
         else:

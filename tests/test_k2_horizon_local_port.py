@@ -200,7 +200,7 @@ def _reference_logits(model, ids, position_ids):
 
     def routed(x, path, count, topk, mova=False):
         flat = x.reshape(-1, c.hidden_size)
-        router = path + (".v_router" if mova else ".gate")
+        router = path + (".v_router" if mova else ".router")
         logits = linear(flat, router, bias=False).float()
         scores = logits.sigmoid() if c.router_score_func == "sigmoid" else logits.softmax(-1)
         choice = scores + weights.get(router + ".bias", torch.zeros(count))
@@ -411,7 +411,7 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
     if variant == "mova":
         assert "model.layers.1.self_attn.v_experts.3" in quantized_names
         assert "model.layers.1.mlp.experts.2.down_proj" in quantized_names
-        assert isinstance(wrapper.model.model.layers[1].mlp.gate, torch.nn.Linear)
+        assert isinstance(wrapper.model.model.layers[1].mlp.router, torch.nn.Linear)
     with torch.inference_mode():
         expected = wrapper.model(**calibration[0], use_cache=False).logits
         assert torch.isfinite(expected).all()
