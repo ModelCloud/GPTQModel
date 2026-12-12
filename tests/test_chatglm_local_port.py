@@ -305,7 +305,7 @@ def test_chatglm_definition_owns_config_and_model(tmp_path, monkeypatch, trust, 
     with torch.device("meta"):
         model = ChatGLMQModel.loader.from_config(config, trust_remote_code=trust)
     assert type(model).__module__ == "gptqmodel.models.ports.chatglm.modeling_chatglm"
-    assert model.transformer.encoder.layers[0].self_attention.query_key_value.weight.is_meta
+    assert model.transformer.encoder.layers[0].self_attn.fused_qkv.weight.is_meta
     assert not marker.exists()
 
 
@@ -346,7 +346,7 @@ def _oracle(weights, config, ids, positions, padding):
         rotated = torch.view_as_real(paired * factor).flatten(-2).to(x.dtype)
         return torch.cat((rotated, x[..., rotary_dim:]), -1)
 
-    hidden = F.embedding(ids, weights["transformer.embedding.word_embeddings.weight"])
+    hidden = F.embedding(ids, weights["transformer.embedding.token_embedding.weight"])
     if config.fp32_residual_connection:
         hidden = hidden.float()
     cache = []
@@ -356,7 +356,7 @@ def _oracle(weights, config, ids, positions, padding):
     for index in range(config.num_layers):
         prefix = f"transformer.encoder.layers.{index}."
         normalized = norm(hidden, prefix + "input_layernorm")
-        packed = linear(normalized, prefix + "self_attention.query_key_value")
+        packed = linear(normalized, prefix + "self_attn.fused_qkv")
         if config.multi_query_attention:
             q, k, v = packed.split((heads * dim, groups * dim, groups * dim), -1)
             q = q.reshape(batch, length, heads, dim).transpose(1, 2)
@@ -369,12 +369,12 @@ def _oracle(weights, config, ids, positions, padding):
         scores = (q.float() @ k.float().transpose(-1, -2)) / dim ** 0.5
         probabilities = scores.masked_fill(~allowed, float("-inf")).softmax(-1).to(v.dtype)
         context = (probabilities @ v).transpose(1, 2).reshape(batch, length, heads * dim)
-        attention = linear(context, prefix + "self_attention.dense")
+        attention = linear(context, prefix + "self_attn.out")
         residual = normalized if config.apply_residual_connection_post_layernorm else hidden
         hidden = attention + (residual.float() if config.fp32_residual_connection else residual)
         normalized = norm(hidden, prefix + "post_attention_layernorm")
-        gate, up = linear(normalized, prefix + "mlp.dense_h_to_4h").chunk(2, -1)
-        output = linear(F.silu(gate) * up, prefix + "mlp.dense_4h_to_h")
+        gate, up = linear(normalized, prefix + "mlp.up").chunk(2, -1)
+        output = linear(F.silu(gate) * up, prefix + "mlp.down")
         residual = normalized if config.apply_residual_connection_post_layernorm else hidden
         hidden = output + (residual.float() if config.fp32_residual_connection else residual)
     if config.post_layer_norm:
@@ -403,7 +403,7 @@ def test_chatglm_public_resize_safetensors_reload_resave(tmp_path, rope_ratio, t
         assert current.get_input_embeddings().weight.shape[0] == current.get_output_embeddings().weight.shape[0] == rows
         assert (current.get_input_embeddings().weight is current.get_output_embeddings().weight) == tied
         kept = min(rows, 64)
-        for name in ("transformer.embedding.word_embeddings.weight", "transformer.output_layer.weight"):
+        for name in ("transformer.embedding.token_embedding.weight", "transformer.output_layer.weight"):
             torch.testing.assert_close(current.state_dict()[name][:kept], original[name][:kept], atol=0, rtol=0)
         with torch.no_grad():
             torch.testing.assert_close(current(ids).logits, expected, atol=0, rtol=0)
@@ -461,7 +461,7 @@ def test_chatglm_fp32_residual_compute_dtype_oracle_and_cache(
     for layer in model.transformer.encoder.layers:
         handles.append(layer.register_forward_hook(
             lambda module, args, output: residual_dtypes.append(output[0].dtype)))
-        handles.append(layer.self_attention.query_key_value.register_forward_pre_hook(
+        handles.append(layer.self_attn.fused_qkv.register_forward_pre_hook(
             lambda module, args: projection_dtypes.append(args[0].dtype)))
     tolerance = 4e-6 if dtype == torch.float32 else 2e-3
     try:
@@ -508,7 +508,7 @@ def test_chatglm_public_load_fp32_residual_dtype_roundtrip(tmp_path, rope_ratio,
     assert not marker.exists()
     output = loaded(ids, labels=ids)
     output.loss.backward()
-    gradient = loaded.transformer.encoder.layers[0].self_attention.query_key_value.weight.grad
+    gradient = loaded.transformer.encoder.layers[0].self_attn.fused_qkv.weight.grad
     assert torch.isfinite(gradient).all() and gradient.norm() > 0
     loaded.zero_grad(set_to_none=True)
     second = tmp_path / "second"
@@ -685,7 +685,7 @@ def test_chatglm_checkpointed_training_disables_cache_and_backpropagates(rope_ra
     output = model(ids, labels=ids, use_cache=True)
     assert output.past_key_values is None
     output.loss.backward()
-    qkv = model.transformer.encoder.layers[0].self_attention.query_key_value
+    qkv = model.transformer.encoder.layers[0].self_attn.fused_qkv
     assert torch.isfinite(qkv.weight.grad).all() and qkv.weight.grad.norm() > 0
 
 
