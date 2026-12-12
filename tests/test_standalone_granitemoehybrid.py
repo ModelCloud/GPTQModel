@@ -94,8 +94,40 @@ def test_packed_granite_hybrid(packed, device, tmp_path):
     compare_hybrid_checkpoint(packed, device, tmp_path)
 
 
+def test_granite_hybrid_rotary_emb_not_shadowed():
+    from gptqmodel.models.ports.native.granitemoehybrid.configuration_granitemoehybrid import GraniteMoeHybridConfig
+    from gptqmodel.models.ports.native.granitemoehybrid.modeling_granitemoehybrid import (
+        GraniteMoeHybridModel,
+        GraniteMoeHybridRotaryEmbedding,
+    )
+
+    base = {
+        "vocab_size": 32,
+        "hidden_size": 32,
+        "intermediate_size": 16,
+        "num_hidden_layers": 2,
+        "layer_types": ["mamba", "attention"],
+        "num_attention_heads": 2,
+        "num_key_value_heads": 2,
+        "mamba_n_heads": 4,
+        "mamba_d_head": 16,
+        "mamba_d_state": 8,
+        "mamba_n_groups": 2,
+        "mamba_chunk_size": 4,
+        "num_local_experts": 0,
+        "shared_intermediate_size": 32,
+    }
+    rope_model = GraniteMoeHybridModel(GraniteMoeHybridConfig(**base, position_embedding_type="rope"))
+    assert isinstance(rope_model.rotary_emb, GraniteMoeHybridRotaryEmbedding)
+
+    nope_model = GraniteMoeHybridModel(GraniteMoeHybridConfig(**base, position_embedding_type="nope"))
+    assert nope_model.rotary_emb is None
+
+
 def test_published_granite_h_tiny_headers():
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
     from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
     from gptqmodel_torch.granitemoehybrid import StandaloneGraniteMoeHybrid
 
     config = release_config()
@@ -104,6 +136,7 @@ def test_published_granite_h_tiny_headers():
         model = StandaloneGraniteMoeHybrid(config)
     shapes, _ = _source_shapes(model)
     assert model.lm_head.weight is model.model.token_embedding.weight
+    shapes = {default_checkpoint_leaf(default_checkpoint_attention_key(name)): shape for name, shape in shapes.items()}
     shapes.pop("lm_head.weight")  # The release serializes only its tied embedding.
     for i in range(config["num_hidden_layers"]):
         prefix = f"model.layers.{i}.block_sparse_moe"

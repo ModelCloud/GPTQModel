@@ -115,7 +115,6 @@ class GraniteMoeHybridModel(GraniteMoeHybridPreTrainedModel):
     output_class = MoeModelOutputWithPast
     has_cache_layers = True
     embedding_multiplier = 1.0
-    rotary_emb = None
 
     def __init__(self, config):
         super().__init__(config)
