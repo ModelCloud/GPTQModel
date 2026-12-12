@@ -101,6 +101,9 @@ class LagunaModel(Lfm2MoeModel, LagunaPreTrainedModel):
     layer_class = LagunaDecoderLayer
     norm_name = "norm"
 
+    def final_norm(self, x):
+        return self.norm(x)
+
 
 class LagunaForCausalLM(Lfm2MoeForCausalLM, LagunaPreTrainedModel):
     config_class = LagunaConfig

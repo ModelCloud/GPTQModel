@@ -292,6 +292,7 @@ class Inkling2LoopPackedExperts(nn.Module):
         self.config = config
         self.fmt = fmt
         self._defused = False
+        self._defused_experts = []
         self.num_experts = config.n_routed_experts
         self.hidden_dim = config.hidden_size
         self.intermediate_dim = config.moe_intermediate_size
@@ -423,9 +424,9 @@ class Inkling2LoopPackedExperts(nn.Module):
                 if down_amax is None
                 else down_amax[expert_idx] / down_outer.reshape(()),
             )
-            self.add_module(
-                str(expert_idx), Inkling2LoopExpertProjections(gate, up, down)
-            )
+            projections = Inkling2LoopExpertProjections(gate, up, down)
+            self.add_module(str(expert_idx), projections)
+            self._defused_experts.append(projections)
 
         for name in (
             "gate_up_weight",
@@ -512,6 +513,7 @@ class Inkling2LoopPackedExperts(nn.Module):
 
         for expert_idx in range(self.num_experts):
             delattr(self, str(expert_idx))
+        self._defused_experts = []
         self._defused = False
         return self
 
@@ -528,7 +530,7 @@ class Inkling2LoopPackedExperts(nn.Module):
             current = hidden_states[tokens]
             routing_weight = top_k_weights[tokens, slots, None]
             if self._defused:
-                expert = getattr(self, str(expert_idx))
+                expert = self._defused_experts[expert_idx]
                 current = self.act_fn(expert.gate(current), expert.up(current), routing_weight)
                 current = expert.down(current)
                 final_hidden_states.index_add_(
