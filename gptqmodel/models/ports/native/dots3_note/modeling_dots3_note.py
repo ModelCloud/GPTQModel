@@ -19,7 +19,6 @@ from transformers.modeling_outputs import (
     MultimodalMoeBaseModelOutputWithPast,
     MultimodalMoeCausalLMOutputWithPast,
 )
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
@@ -27,8 +26,8 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ...rotary import PatternRotaryEmbedding
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
-from ..deepseek_v4.modeling_deepseek_v4 import DeepseekV4RotaryEmbedding
 from ..deepseek_v32 import modeling_deepseek_v32 as indexed
 from ..mistral import modeling_mistral as mistral
 from .configuration_dots3_note import (
@@ -43,28 +42,9 @@ class Dots3NoteRMSNorm(mistral.MistralRMSNorm):
     pass
 
 
-class Dots3NoteTextRotaryEmbedding(DeepseekV4RotaryEmbedding):
+class Dots3NoteTextRotaryEmbedding(PatternRotaryEmbedding):
     def __init__(self, config, device=None):
-        # ``DeepseekV4RotaryEmbedding`` iterates ``rope_parameters`` keys, but this
-        # port keys RoPE parameters by layer type and released configs can carry a
-        # type no layer uses (for example ``sliding_attention`` on an
-        # ``indexed_attention``-only checkpoint). Iterate the declared layer types
-        # instead, and skip types without RoPE parameters.
-        nn.Module.__init__(self)
-        self.config = config
-        self.rope_type = {}
-        self.attention_scaling = {}
-        self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
-        for layer_type in sorted(set(config.layer_types or ())):
-            params = (config.rope_parameters or {}).get(layer_type)
-            if params is None:
-                continue
-            self.rope_type[layer_type] = params["rope_type"]
-            init = ROPE_INIT_FUNCTIONS.get(params["rope_type"], self.compute_default_rope_parameters)
-            freq, scale = init(config, device=device, layer_type=layer_type)
-            self.register_buffer(layer_type + "_inv_freq", freq, persistent=False)
-            self.register_buffer(layer_type + "_original_inv_freq", freq.clone(), persistent=False)
-            self.attention_scaling[layer_type] = scale
+        super().__init__(config, device=device, layer_types=sorted(set(config.layer_types or ())))
 
     @staticmethod
     def compute_default_rope_parameters(config, device=None, seq_len=None, layer_type=None):
@@ -74,14 +54,6 @@ class Dots3NoteTextRotaryEmbedding(DeepseekV4RotaryEmbedding):
             ** (torch.arange(0, width, 2, device=device).float() / width)
         )
         return freq, 1.0
-
-    def forward(self, x, position_ids, layer_type):
-        freq = self.get_buffer(layer_type + "_inv_freq")
-        phase = position_ids.float().unsqueeze(-1) * freq
-        phase = torch.cat((phase, phase), -1)
-        scale = self.attention_scaling[layer_type]
-        return (phase.cos() * scale).to(x.dtype), (phase.sin() * scale).to(x.dtype)
-
 
 class Dots3NoteTextIndexer(indexed.DeepseekV32Indexer):
     rotate = staticmethod(mla.apply_rotary_pos_emb_interleave)
@@ -194,11 +166,7 @@ class Dots3NotePreTrainedModel(mla.DeepseekV3PreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Dots3NoteTextRotaryEmbedding):
-            for kind, rope_type in module.rope_type.items():
-                fn = ROPE_INIT_FUNCTIONS.get(rope_type, module.compute_default_rope_parameters)
-                freq, _ = fn(module.config, layer_type=kind)
-                getattr(module, kind + "_inv_freq").copy_(freq)
-                getattr(module, kind + "_original_inv_freq").copy_(freq)
+            module.reset_frequencies()
 
     config_class = Dots3NoteConfig
     _no_split_modules = ["Dots3NoteTextDecoderLayer", "Dots3NoteAudioLayer", "Dots3NoteVisionBlock"]

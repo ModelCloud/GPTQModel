@@ -16,7 +16,6 @@ from transformers.modeling_outputs import (
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
 )
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -29,6 +28,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 
+from ...rotary import PatternRotaryEmbedding
 from ..auto import AutoModel, NativePreTrainedModel
 from ..dense_mlp import ActivatedGatedMLP
 from ..gemma2.modeling_gemma2 import Gemma2DecoderLayer, Gemma2ForCausalLM
@@ -53,41 +53,9 @@ class Gemma3RMSNorm(OffsetRMSNorm):
         return f"{tuple(self.weight.shape)}, eps={self.eps}"
 
 
-class Gemma3RotaryEmbedding(nn.Module):
+class Gemma3RotaryEmbedding(PatternRotaryEmbedding):
     def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.layer_types = sorted(set(config.layer_types))
-        self.rope_type = {}
-        self.attention_scaling = {}
-        self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
-        for kind in self.layer_types:
-            params = config.rope_parameters.get(kind)
-            if params is None:
-                # Some configs (Ergo/Dory) declare no rotary for full-attention layers.
-                continue
-            algorithm = params["rope_type"]
-            self.rope_type[kind] = algorithm
-            initialize = ROPE_INIT_FUNCTIONS.get(algorithm, self.compute_default_rope_parameters)
-            frequencies, scale = initialize(config, layer_type=kind)
-            self.attention_scaling[kind] = scale
-            self.register_buffer(kind + "_inv_freq", frequencies, persistent=False)
-            self.register_buffer(kind + "_original_inv_freq", frequencies.clone(), persistent=False)
-
-    @staticmethod
-    def compute_default_rope_parameters(config, layer_type=None, **kwargs):
-        head_dim = config.head_dim or config.hidden_size // config.attention_heads
-        powers = torch.arange(0, head_dim, 2, device=kwargs.get("device")).float() / head_dim
-        return (config.rope_parameters[layer_type]["rope_theta"] ** powers).reciprocal(), 1.0
-
-    @torch.no_grad()
-    @dynamic_rope_update
-    def forward(self, x, position_ids, layer_type):
-        frequencies = self.get_buffer(layer_type + "_inv_freq")
-        angles = position_ids.float().unsqueeze(-1) * frequencies.float()
-        phase = torch.cat([angles, angles], dim=-1)
-        scale = self.attention_scaling[layer_type]
-        return (phase.cos() * scale).to(x.dtype), (phase.sin() * scale).to(x.dtype)
+        super().__init__(config, layer_types=sorted(set(config.layer_types)))
 
 
 class Gemma3Attention(nn.Module):
@@ -168,12 +136,7 @@ class Gemma3PreTrainedModel(NativePreTrainedModel):
         if isinstance(module, Gemma3RMSNorm):
             module.weight.zero_()
         elif isinstance(module, Gemma3RotaryEmbedding):
-            for kind in module.layer_types:
-                target = getattr(module, kind + "_inv_freq")
-                initialize = ROPE_INIT_FUNCTIONS.get(module.rope_type[kind], module.compute_default_rope_parameters)
-                frequencies, _ = initialize(module.config, device=target.device, layer_type=kind)
-                target.copy_(frequencies)
-                getattr(module, kind + "_original_inv_freq").copy_(frequencies)
+            module.reset_frequencies()
         elif isinstance(module, Gemma3MultiModalProjector):
             module.mm_input_projection_weight.zero_()
         elif isinstance(module, Gemma3TextScaledWordEmbedding):

@@ -352,6 +352,29 @@ def project_qkv(self, hidden):
     return self.q(hidden), self.k(hidden), self.v(hidden)
 ```
 
+### Rotary embeddings
+
+RoPE has one contract. A family supplies its parameters; it does not
+reimplement the buffer or phase plumbing.
+
+- Per-layer-type families subclass `PatternRotaryEmbedding`
+  (`gptqmodel/models/ports/rotary.py`). Single-pattern families use
+  `DecoderRotaryEmbedding` (`gptqmodel/models/ports/native/decoder_rotary.py`).
+- The base registers one nonpersistent `<layer_type>_inv_freq` and
+  `<layer_type>_original_inv_freq` buffer pair per rope type, owns
+  `rope_type` and `attention_scaling` dicts keyed by layer type, and
+  implements the cos/sin phase.
+- Override only `compute_frequencies(kind, device)` or
+  `compute_default_rope_parameters` when scaling, partial rotation,
+  interleaving, or multi-axis merging differs. Do not re-register buffers,
+  rebuild the phase, or use `setattr`/`getattr` for frequency buffers.
+- Meta loading rebuilds the buffers through `reset_frequencies()` from
+  `_init_weights`. Do not write a family-specific reset loop.
+- The forward signature is `forward(x, position_ids, layer_type)`. A
+  per-layer-type model passes its rope type; it does not default silently.
+- The config field is `rope_parameters`, keyed by layer type, with
+  `rope_type` and `rope_theta` inside each entry.
+
 ## Blocks, embeddings, and routing
 
 | Identifier | Meaning |

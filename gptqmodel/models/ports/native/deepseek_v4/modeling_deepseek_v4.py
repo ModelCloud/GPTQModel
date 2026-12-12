@@ -17,7 +17,7 @@ from transformers.modeling_outputs import (
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
 )
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
+from transformers.modeling_rope_utils import dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
@@ -57,25 +57,15 @@ from gptqmodel_torch.deepseek_v4_ops import (
 )
 from gptqmodel_torch.nn import rotary_cos_sin
 
+from ...rotary import PatternRotaryEmbedding
 from ..auto import NativePreTrainedModel
 from ..mixtral.modeling_mixtral import load_balancing_loss_func
 from .configuration_deepseek_v4 import DeepseekV4Config
 
 
-class DeepseekV4RotaryEmbedding(nn.Module):
+class DeepseekV4RotaryEmbedding(PatternRotaryEmbedding):
     def __init__(self, config, device=None):
-        super().__init__()
-        self.config = config
-        self.rope_type = {}
-        self.attention_scaling = {}
-        self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
-        for layer_type, params in config.rope_parameters.items():
-            self.rope_type[layer_type] = params["rope_type"]
-            init = ROPE_INIT_FUNCTIONS.get(params["rope_type"], self.compute_default_rope_parameters)
-            freq, scale = init(config, device=device, layer_type=layer_type)
-            self.register_buffer(layer_type + "_inv_freq", freq, persistent=False)
-            self.register_buffer(layer_type + "_original_inv_freq", freq.clone(), persistent=False)
-            self.attention_scaling[layer_type] = scale
+        super().__init__(config, device=device, layer_types=list(config.rope_parameters))
 
     @staticmethod
     def compute_default_rope_parameters(config, device=None, seq_len=None, layer_type=None):
@@ -218,12 +208,7 @@ class DeepseekV4PreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, DeepseekV4RotaryEmbedding):
-            for kind, params in module.config.rope_parameters.items():
-                buffer = getattr(module, kind + "_inv_freq")
-                initialize = ROPE_INIT_FUNCTIONS.get(params["rope_type"], module.compute_default_rope_parameters)
-                freq, _ = initialize(module.config, device=buffer.device, layer_type=kind)
-                buffer.copy_(freq)
-                getattr(module, kind + "_original_inv_freq").copy_(freq)
+            module.reset_frequencies()
         if isinstance(
             module,
             (DeepseekV4Experts, _Router, DeepseekV4HyperHead, DeepseekV4HyperConnection, DeepseekV4GroupedLinear),

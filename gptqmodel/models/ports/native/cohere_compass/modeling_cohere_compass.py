@@ -8,7 +8,6 @@ from math import isqrt
 
 import torch
 from torch import nn
-from transformers import initialization as init
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
@@ -40,6 +39,7 @@ from gptqmodel_torch.qwen3_vl_ops import (
     timestamped_video_grids,
 )
 
+from ...rotary import PatternRotaryEmbedding
 from ..cohere.modeling_cohere import (
     CohereAttention,
     CohereForCausalLM,
@@ -61,26 +61,15 @@ class CohereCompassLayerNorm(CohereLayerNorm):
     pass
 
 
-class CohereCompassRotaryEmbedding(nn.Module):
+class CohereCompassRotaryEmbedding(PatternRotaryEmbedding):
     def __init__(self, config):
-        super().__init__()
-        self.config = config
-        self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
-        self.rope_type = {}
-        self.mrope_section = {}
-        self.attention_scaling = {}
-        self.layer_types = list(dict.fromkeys(config.layer_types))
-        for kind in self.layer_types:
-            params = config.rope_parameters.get(kind)
-            if params is None:
-                continue
-            mode = params["rope_type"]
-            self.rope_type[kind] = mode
-            self.mrope_section[kind] = params.get("mrope_section")
-            freq, scale = self.frequencies(kind)
-            self.attention_scaling[kind] = scale
-            self.register_buffer(kind + "_inv_freq", freq, persistent=False)
-            self.register_buffer(kind + "_original_inv_freq", freq.clone(), persistent=False)
+        super().__init__(config, layer_types=list(dict.fromkeys(config.layer_types)))
+        self.mrope_section = {
+            kind: self.config.rope_parameters[kind].get("mrope_section") for kind in self.rope_type
+        }
+
+    def compute_frequencies(self, kind, device=None):
+        return self.frequencies(kind)
 
     @staticmethod
     def compute_default_rope_parameters(config, layer_type=None, **kwargs):
@@ -142,10 +131,7 @@ class CohereCompassPreTrainedModel(CoherePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, CohereCompassRotaryEmbedding):
-            for kind in module.rope_type:
-                freq, _ = module.frequencies(kind)
-                init.copy_(getattr(module, kind + "_inv_freq"), freq)
-                init.copy_(getattr(module, kind + "_original_inv_freq"), freq)
+            module.reset_frequencies()
 
 
 class CohereCompassTextModel(CohereModel, CohereCompassPreTrainedModel):

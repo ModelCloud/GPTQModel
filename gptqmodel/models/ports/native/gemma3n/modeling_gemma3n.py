@@ -33,7 +33,6 @@ from transformers.modeling_outputs import (
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
 )
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -81,12 +80,7 @@ class Gemma3nPreTrainedModel(NativePreTrainedModel):
         elif isinstance(module, Gemma3TextScaledWordEmbedding):
             module.embed_scale.fill_(module.scalar_embed_scale)
         elif isinstance(module, Gemma3RotaryEmbedding):
-            for kind in module.layer_types:
-                target = getattr(module, kind + "_inv_freq")
-                initialize = ROPE_INIT_FUNCTIONS.get(module.rope_type[kind], module.compute_default_rope_parameters)
-                values, _ = initialize(module.config, device=target.device, layer_type=kind)
-                target.copy_(values)
-                getattr(module, kind + "_original_inv_freq").copy_(values)
+            module.reset_frequencies()
         elif isinstance(module, _ClippedAudioModule):
             module.gradient_clipping.fill_(module.clip_value)
         elif isinstance(module, Gemma3nAudioAttention):
