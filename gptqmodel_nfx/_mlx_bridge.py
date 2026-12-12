@@ -14,9 +14,6 @@ DLPack view for a Metal destination to stay inside their speed envelope.
 
 from __future__ import annotations
 
-from gptqmodel_torch.mlx_bridge import _MLX_TO_TORCH as _MLX_TO_TORCH
-from gptqmodel_torch.mlx_bridge import _TORCH_TO_MLX as _TORCH_TO_MLX
-from gptqmodel_torch.mlx_bridge import _mlx_dtype as _mlx_dtype
 from gptqmodel_torch.mlx_bridge import copy_to_torch
 from gptqmodel_torch.mlx_bridge import to_mx as to_mx
 
