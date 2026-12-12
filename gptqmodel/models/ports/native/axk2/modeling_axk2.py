@@ -97,7 +97,7 @@ class AXK2Attention(indexed.DeepseekV32Attention):
             kv, kr = cache.update(kv, kr, self.layer_idx)
         key, value = self.expand_kv(kv, kr)
         query = torch.cat((q, qr), -1)
-        if hasattr(self, "indexer"):
+        if self.has_indexer:
             attention_mask = self.indexed_mask(hidden_states, latent_q, position_embeddings, attention_mask, cache)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attention_forward)
         result, weights = attend(
