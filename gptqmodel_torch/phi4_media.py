@@ -142,10 +142,25 @@ _NATIVE_AUDIO_PROJECTIONS = {
     "up_proj_for_vision_speech": "audio_projection.vision.0",
     "down_proj_for_vision_speech": "audio_projection.vision.2",
 }
-_NATIVE_AUDIO_ATTENTION = {"q": "linear_q", "k": "linear_k", "v": "linear_v", "out": "linear_out"}
+_NATIVE_AUDIO_ATTENTION = {
+    "q": "linear_q",
+    "k": "linear_k",
+    "v": "linear_v",
+    "out": "linear_out",
+    "q_proj": "linear_q",
+    "k_proj": "linear_k",
+    "v_proj": "linear_v",
+    "o_proj": "linear_out",
+}
+_NATIVE_AUDIO_FFN = {
+    "gate_up_proj": "net.0.linear",
+    "fused_gate_up": "net.0.linear",
+    "down": "net.2",
+    "down_proj": "net.2",
+}
 
 
-def _native_name(name):
+def _media_checkpoint_name(name, *, legacy=False):
     root = "model.embed_tokens_extend."
     if not name.startswith(root):
         return name
@@ -153,14 +168,24 @@ def _native_name(name):
     if not path:
         return name
     if section == "image_embed":
-        path[0] = _NATIVE_IMAGE_NAMES.get(path[0], path[0])
+        if not legacy:
+            path[0] = _NATIVE_IMAGE_NAMES.get(path[0], path[0])
+        if path[0] == "img_processor":
+            joined = ".".join(path)
+            joined = (
+                joined.replace(".head.self_attn.", ".head.attention.")
+                .replace(".mlp.up.", ".mlp.fc1.")
+                .replace(".mlp.down.", ".mlp.fc2.")
+            )
+            return f"{root}{section}.{joined}"
     elif section == "audio_embed":
-        path[0] = _NATIVE_AUDIO_PROJECTIONS.get(path[0], path[0])
+        if not legacy:
+            path[0] = _NATIVE_AUDIO_PROJECTIONS.get(path[0], path[0])
         if path[:2] == ["encoder", "encoders"] and len(path) == 6:
             if path[3] == "self_attn":
                 path[4] = _NATIVE_AUDIO_ATTENTION.get(path[4], path[4])
-            elif path[3] in ("feed_forward_in", "feed_forward_out"):
-                path[4] = {"gate_up_proj": "net.0.linear", "down": "net.2"}.get(path[4], path[4])
+            elif not legacy and path[3] in ("feed_forward_in", "feed_forward_out"):
+                path[4] = _NATIVE_AUDIO_FFN.get(path[4], path[4])
     return root + ".".join((section, *path))
 
 
@@ -282,7 +307,11 @@ class StandalonePhi4Media(_Phi3Backbone):
         return cls(config)
 
     def normalize_checkpoint_index(self, index):
-        return index if self.legacy else rename_checkpoint_keys(index, _native_name, "Phi-4 multimodal")
+        return rename_checkpoint_keys(
+            index,
+            lambda name: _media_checkpoint_name(name, legacy=self.legacy),
+            "Phi-4 multimodal",
+        )
 
     @staticmethod
     def select_input_mode(inputs):
