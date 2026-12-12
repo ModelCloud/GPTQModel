@@ -45,7 +45,7 @@ def _model(config, **changes):
 def _reference(model, ids, mask=None, positions=None, cache=None, rope_state=None):
     """Independent source equations; no port forward/cache/rotary helpers."""
     config, state = model.config, model.state_dict()
-    x = F.embedding(ids, state["model.embed_tokens.weight"])
+    x = F.embedding(ids, state["model.token_embedding.weight"])
     batch, length = ids.shape
     offset = 0 if not cache else cache[0][0].shape[1]
     positions = torch.arange(offset, offset + length)[None] if positions is None else positions
@@ -83,9 +83,9 @@ def _reference(model, ids, mask=None, positions=None, cache=None, rope_state=Non
         for repeat in range(2 if config.layer_sharing else 1):
             all_hidden.append(x)
             normalized = norm(x, state[root + "input_layernorm.weight"])
-            q = project(normalized, root + "self_attn.q_proj").view(batch, length, config.num_attention_heads, -1)
-            k = project(normalized, root + "self_attn.k_proj").view(batch, length, config.num_key_value_heads, -1)
-            v = project(normalized, root + "self_attn.v_proj").view(batch, length, config.num_key_value_heads, -1)
+            q = project(normalized, root + "self_attn.q").view(batch, length, config.num_attention_heads, -1)
+            k = project(normalized, root + "self_attn.k").view(batch, length, config.num_key_value_heads, -1)
+            v = project(normalized, root + "self_attn.v").view(batch, length, config.num_key_value_heads, -1)
             q = rotary(q.transpose(1, 2)).transpose(1, 2)
             k = rotary(k.transpose(1, 2)).transpose(1, 2)
             slot = layer * (2 if config.layer_sharing else 1) + repeat
@@ -105,14 +105,14 @@ def _reference(model, ids, mask=None, positions=None, cache=None, rope_state=Non
                 probabilities = scores.float().softmax(-1).to(x.dtype)
                 heads.append(probabilities @ v[:, :, kv])
             attended = torch.stack(heads, dim=2).flatten(2)
-            x = x + project(attended, root + "self_attn.o_proj")
+            x = x + project(attended, root + "self_attn.out")
             normalized = norm(x, state[root + "post_attention_layernorm.weight"])
             assert config.hidden_act == "silu"
-            activated = F.silu(project(normalized, root + "mlp.gate_proj"))
-            x = x + project(activated * project(normalized, root + "mlp.up_proj"), root + "mlp.down_proj")
+            activated = F.silu(project(normalized, root + "mlp.gate"))
+            x = x + project(activated * project(normalized, root + "mlp.up"), root + "mlp.down")
     x = norm(x, state["model.norm.weight"])
     all_hidden.append(x)
-    head = "model.embed_tokens.weight" if config.share_embedding else "lm_head.weight"
+    head = "model.token_embedding.weight" if config.share_embedding else "lm_head.weight"
     return F.linear(x, state[head]).float(), all_hidden
 
 
@@ -502,7 +502,7 @@ def test_public_pretraining_tp_quantization_rejects_dense_slice_path_before_pack
             CalibrationConfig(dataset=[{"input_ids": torch.tensor([[1, 4, 9, 13, 7, 8, 4, 5]])}], min_length=1),
             backend=BACKEND.TORCH,
         )
-    assert all(isinstance(layer.mlp.down_proj, torch.nn.Linear) for layer in wrapper.model.model.layers)
+    assert all(isinstance(layer.mlp.down, torch.nn.Linear) for layer in wrapper.model.model.layers)
 
 
 @pytest.mark.parametrize("shared_embedding", [False, True])
@@ -511,12 +511,12 @@ def test_optional_standard_embedding_tie_safetensors(tiny_config, tmp_path, shar
     if shared_embedding:
         assert not hasattr(model, "lm_head")
     else:
-        assert model.lm_head.weight is model.model.embed_tokens.weight
+        assert model.lm_head.weight is model.model.token_embedding.weight
     ids = torch.tensor([[1, 4, 9]])
     expected = model(ids, use_cache=False).logits
     model.save_pretrained(tmp_path)
     reloaded = MobileLLMQModel.loader.from_pretrained(tmp_path)
-    assert reloaded.get_output_embeddings().weight is reloaded.model.embed_tokens.weight
+    assert reloaded.get_output_embeddings().weight is reloaded.model.token_embedding.weight
     assert set(reloaded.state_dict()) == set(model.state_dict())
     torch.testing.assert_close(reloaded(ids, use_cache=False).logits, expected, rtol=0, atol=0)
 
@@ -528,12 +528,12 @@ def test_partial_checkpoint_keeps_loaded_weights_of_partially_missing_module(tin
     model = _model(tiny_config, attention_bias=True)
     model.save_pretrained(tmp_path)
     state = load_file(tmp_path / "model.safetensors")
-    missing = state.pop("model.layers.0.self_attn.q_proj.bias")
+    missing = state.pop("model.layers.0.self_attn.q.bias")
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
     reloaded = MobileLLMQModel.loader.from_pretrained(tmp_path)
     attention = reloaded.model.layers[0].self_attn
-    torch.testing.assert_close(attention.q_proj.weight, state["model.layers.0.self_attn.q_proj.weight"], rtol=0, atol=0)
-    assert torch.count_nonzero(attention.q_proj.bias) == 0 and missing.shape == attention.q_proj.bias.shape
+    torch.testing.assert_close(attention.q.weight, state["model.layers.0.self_attn.q.weight"], rtol=0, atol=0)
+    assert torch.count_nonzero(attention.q.bias) == 0 and missing.shape == attention.q.bias.shape
     torch.testing.assert_close(reloaded.model.norm.weight, state["model.norm.weight"], rtol=0, atol=0)
 
 
@@ -582,8 +582,8 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tiny_config, 
     packed = {name: module for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)}
     assert len(packed) == 14
     expected_linears = {f"model.layers.{index}.{name}" for index in range(2) for name in
-                        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                         "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"]}
+                        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                         "mlp.gate", "mlp.up", "mlp.down"]}
     assert set(packed) == expected_linears
     for name, module in packed.items():
         assert module.qweight.numel() > 0 and torch.count_nonzero(module.qweight) > 0, name
