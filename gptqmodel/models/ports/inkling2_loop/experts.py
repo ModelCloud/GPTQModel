@@ -465,7 +465,7 @@ class Inkling2LoopPackedExperts(nn.Module):
         leaves = []
         labelled = []
         for expert_idx in range(self.num_experts):
-            expert = getattr(self, str(expert_idx))
+            expert = self._modules[str(expert_idx)]
             projections = (expert.gate, expert.up, expert.down)
             leaves.append(projections)
             labelled.extend(
