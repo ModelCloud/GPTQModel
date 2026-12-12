@@ -19,10 +19,10 @@ _GROUP = 16
 
 # Sorted physical source names and shapes from the pinned safetensors headers.
 _RELEASES = {
-    "2B": (751, 196, "1989ed38a2aa11885516d29312f4a248883fa77a7f7ec3cedcbe9f4038b44ba3"),
-    "9B": (840, 252, "88280e5593c7d619b9cb4f46a04cc613f4fbb689d0ac868c395ec2bc6bf803c8"),
-    "30B": (19308, 18624, "f8b7f51cd00271be8eefbf22723a8ad4f1f23d629139b96bd7758d1ed1daddbf"),
-    "80B": (74832, 73992, "f02b75a7e605566ba31f1e46c6cbc9d594bdf1e7d974c3a669cbca3209edd2c2"),
+    "2B": (751, 196, "1b04554550458a6000ed15d26c7723c8a5cac2c9e9acf405c1c9207725f67d16"),
+    "9B": (840, 252, "9b53b3db9ef7dd2691406420c2c181d5a1fcac72bb2413f3e3df713199f70a64"),
+    "30B": (19308, 18624, "8236dd5e8bf53c9f06dfc91d7597e5650f070e211150c4dc50ab2b2d933fbe6c"),
+    "80B": (74832, 73992, "a5ffc55fe0bde1aef05c979a89367c9ab576e8f09af8e66566ee4c3bd34068fd"),
 }
 
 
@@ -187,16 +187,39 @@ def _oracle_tensors(unpacked, expected, variant):
             state[name] = unpacked["vte.weight"].T
             continue
         key = _community_names(name) if variant == "community" else name
+        if key.startswith("visual_tokenizer."):
+            key = key.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+            if variant == "community":
+                key = key.replace(".layer_norm1.", ".input_layernorm.").replace(
+                    ".layer_norm2.", ".post_attention_layernorm."
+                )
+                for released, canonical in (
+                    (".q_proj.", ".q."), (".k_proj.", ".k."), (".v_proj.", ".v."),
+                    (".o_proj.", ".out."), (".out_proj.", ".out."),
+                ):
+                    key = key.replace(released, canonical)
+                key = key.replace(".post_layernorm.", ".post_attention_layernorm.")
+        if key == "llm.model.embed_tokens.weight":
+            key = "llm.model.token_embedding.weight"
+        if variant == "community" and key.startswith("llm.model.layers."):
+            for released, canonical in (
+                (".q_proj.", ".q."), (".k_proj.", ".k."), (".v_proj.", ".v."),
+                (".o_proj.", ".out."), (".out_proj.", ".out."),
+                (".gate_proj.", ".gate."), (".up_proj.", ".up."), (".down_proj.", ".down."),
+            ):
+                key = key.replace(released, canonical)
+        if key.endswith(".experts.down"):
+            key = key.removesuffix("down") + "down_proj"
         prefix, experts, projection = key.rpartition(".experts.")
         if experts and projection in ("gate_up_proj", "down_proj"):
-            parts = ("gate_proj", "up_proj") if projection == "gate_up_proj" else (projection,)
+            parts = ("gate", "up") if projection == "gate_up_proj" else ("down",)
             state[name] = torch.stack([
                 torch.cat([unpacked[f"{prefix}.experts.{i}.{part}.weight"] for part in parts], dim=0)
                 for i in range(value.size(0))
             ])
             continue
         if key == "llm.lm_head.weight" and key not in unpacked:
-            key = "llm.model.embed_tokens.weight"
+            key = "llm.model.token_embedding.weight"
         state[name] = unpacked[key]
     return state
 
@@ -285,8 +308,8 @@ def test_pack_reload_and_dispatch(tmp_path, variant, fmt, device):
     assert len(matrices) == {"publisher": 14, "community": 14, "moe": 26, "next": 30}[variant]
     assert all(name.startswith("llm.model.layers.") for name in matrices)
     if fmt == "calibrated":
-        group_map = saved["llm.model.layers.0.mlp.down_proj.g_idx" if variant in ("publisher", "community")
-                          else "llm.model.layers.0.mlp.experts.0.down_proj.g_idx"]
+        group_map = saved["llm.model.layers.0.mlp.down.g_idx" if variant in ("publisher", "community")
+                          else "llm.model.layers.0.mlp.experts.0.down.g_idx"]
         assert not group_map.equal(torch.arange(len(group_map), dtype=group_map.dtype) // _GROUP)
     unpacked = unpack_weights(saved, "gptq_v2" if fmt == "calibrated" else fmt, _GROUP, torch.float32)
     for name, value in reference.state_dict().items():
