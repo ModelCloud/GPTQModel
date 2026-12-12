@@ -58,7 +58,7 @@ def media_checkpoint(request, tmp_path_factory):
         source, destination, group_size=16, checkpoint_format="gptq_v2" if calibration else request.param, **calibration,
     )
     packed = _checkpoint_index(destination).refs
-    assert "model.layers.0.self_attn.qkv_proj.qweight" in packed
+    assert "model.layers.0.self_attn.fused_qkv.qweight" in packed
     for name in (key for key in weights if key.startswith(("visual.", "audio_encoder.", "speech_embeddings."))):
         tensor = packed[name].load()
         assert tensor.dtype == weights[name].dtype and torch.equal(tensor, weights[name])
