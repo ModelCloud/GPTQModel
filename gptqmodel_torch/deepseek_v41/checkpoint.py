@@ -20,16 +20,36 @@ from .layers import V41PackedLinear
 from .model import StandaloneDeepseekV41
 
 
+_VISION_RENAMES = (
+    (".attn.wqkv.", ".self_attn.fused_qkv."),
+    (".attn.wo.", ".self_attn.out."),
+    (".mlp.w1.", ".mlp.fused_gate_up."),
+    (".mlp.w2.", ".mlp.down."),
+    (".norm1.", ".input_layernorm."),
+    (".norm2.", ".post_attention_layernorm."),
+)
+
+
 def runtime_key(name):
-    parts = name.split(".", 2)
-    if len(parts) == 3 and parts[0] in ("layers", "mtp"):
+    if name.startswith("vision."):
+        if name == "vision.norm.weight":
+            return "vision.final_layernorm.weight"
+        for published, canonical in _VISION_RENAMES:
+            if published in name:
+                return name.replace(published, canonical)
+        return name.replace(".attn.", ".self_attn.")
+    if name.startswith(("layers.", "mtp.")):
+        layer, index, leaf = name.split(".", 2)
+        if leaf.startswith("attn."):
+            return f"{layer}.{index}.self_attn.{leaf[len('attn.'):]}"
         for branch in ("attn", "ffn"):
-            if parts[2].startswith("hc_" + branch + "_"):
-                return f"{parts[0]}.{parts[1]}.{branch}_hc." + parts[2][len(branch) + 4 :]
-        if parts[2].startswith(("ffn.experts.", "ffn.shared_experts.")):
+            prefix = f"hc_{branch}_"
+            if leaf.startswith(prefix):
+                return f"{layer}.{index}.{branch}_hc.{leaf[len(prefix):]}"
+        if leaf.startswith(("ffn.experts.", "ffn.shared_experts.")):
             for published, canonical in ((".w1.", ".gate."), (".w3.", ".up."), (".w2.", ".down.")):
-                if published in parts[2]:
-                    return f"{parts[0]}.{parts[1]}." + parts[2].replace(published, canonical)
+                if published in leaf:
+                    return f"{layer}.{index}." + leaf.replace(published, canonical)
     return name
 
 

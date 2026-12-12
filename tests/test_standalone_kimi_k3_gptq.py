@@ -15,7 +15,7 @@ from tests.test_standalone_kimi_k3_media import _media_requests, _tiny_media_sou
 
 
 _TARGETS = {
-    (2, "self_attn.q_proj"): "self_attn.q_proj",
+    (2, "self_attn.q"): "self_attn.q",
     (3, "self_attn.kv_b_proj"): "self_attn.kv_b_proj",
     (3, "mlp.routed_expert_down_proj"): "block_sparse_moe.routed_expert_down_proj",
 }
@@ -66,7 +66,7 @@ def test_kimi_k3_attention_residual_calibration(tmp_path, media):
     assert json.loads((packed / "quantize_config.json").read_text())["true_sequential"]
 
     text = dense.language_model if media else dense
-    q_key = "model.layers.2.self_attn.q_proj"
+    q_key = "model.layers.2.self_attn.q"
     q_weight = original[q_key + ".weight"].clone()
     text.load_state_dict(_converted_reference(packed, "gptq_v2", original), strict=True)
     observed = defaultdict(list)
@@ -93,7 +93,7 @@ def test_kimi_k3_attention_residual_calibration(tmp_path, media):
         assert count == inputs.size(0)
         torch.testing.assert_close(covariance, inputs.T @ inputs / count, rtol=5e-4, atol=5e-6)
 
-    inputs = torch.cat(observed[(2, "self_attn.q_proj")])
+    inputs = torch.cat(observed[(2, "self_attn.q")])
     values = dict(checkpoint_tensors(packed))
     for key, expected in _direct_gptq(q_weight, inputs.T @ inputs / inputs.size(0)).items():
         assert torch.equal(values[f"language_model.{q_key}.{key}"], expected)
