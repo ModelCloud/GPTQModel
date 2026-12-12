@@ -40,7 +40,7 @@ class MiMoV2FlashRotaryEmbedding(nn.Module):
         return 1 / (spec["rope_theta"] ** powers)
 
     def forward(self, x, position_ids, layer_type):
-        angles = position_ids.float().unsqueeze(-1) * getattr(self, layer_type + "_inv_freq")
+        angles = position_ids.float().unsqueeze(-1) * self.get_buffer(layer_type + "_inv_freq")
         angles = torch.cat((angles, angles), dim=-1)
         return angles.cos().to(x.dtype), angles.sin().to(x.dtype)
 

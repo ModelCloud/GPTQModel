@@ -36,11 +36,12 @@ class Olmo3RotaryEmbedding(nn.Module):
         self.original_max_seq_len = self.max_seq_len_cached = config.max_position_embeddings
         self.layer_types = list(dict.fromkeys(config.layer_types))
         self.rope_type = {kind: config.rope_parameters[kind]["rope_type"] for kind in self.layer_types}
+        self.attention_scaling = {}
         for kind in self.layer_types:
             freq, scale = self.parameters_for_layer(kind)
             self.register_buffer(f"{kind}_inv_freq", freq, persistent=False)
             self.register_buffer(f"{kind}_original_inv_freq", freq.clone(), persistent=False)
-            setattr(self, f"{kind}_attention_scaling", scale)
+            self.attention_scaling[kind] = scale
 
     def parameters_for_layer(self, layer_type):
         initialize = ROPE_INIT_FUNCTIONS.get(self.rope_type[layer_type], self.compute_default_rope_parameters)
@@ -55,9 +56,9 @@ class Olmo3RotaryEmbedding(nn.Module):
     @torch.no_grad()
     @dynamic_rope_update
     def forward(self, x, position_ids, layer_type):
-        angles = position_ids.float().unsqueeze(-1) * getattr(self, f"{layer_type}_inv_freq").float()
+        angles = position_ids.float().unsqueeze(-1) * self.get_buffer(f"{layer_type}_inv_freq").float()
         phase = torch.cat((angles, angles), dim=-1)
-        scale = getattr(self, f"{layer_type}_attention_scaling")
+        scale = self.attention_scaling[layer_type]
         return phase.cos() * scale, phase.sin() * scale
 
 

@@ -41,13 +41,14 @@ class Cohere2MLP(CohereMLP):
 
 class Cohere2Attention(CohereAttention):
     _supports_qk_norm = False
+    force_rope = False
 
     def __init__(self, config, layer_idx=None):
         super().__init__(config, layer_idx)
         self.sliding_window = config.sliding_window if config.layer_types[layer_idx] == "sliding_attention" else None
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
-        if self.sliding_window is None and not getattr(self, "force_rope", False):
+        if self.sliding_window is None and not self.force_rope:
             position_embeddings = None
         return super().forward(
             hidden_states, position_embeddings, attention_mask, cache, sliding_window=self.sliding_window, **kwargs

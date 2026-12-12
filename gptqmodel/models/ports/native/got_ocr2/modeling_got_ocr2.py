@@ -57,6 +57,8 @@ class GotOcr2MLPBlock(nn.Module):
 
 
 class GotOcr2VisionAttention(nn.Module):
+    dispatch_sdpa = False
+
     def __init__(self, config, window_size):
         super().__init__()
         self.config = config
@@ -95,7 +97,7 @@ class GotOcr2VisionAttention(nn.Module):
         bias = None
         if self.rel_pos_h is not None:
             bias = self.get_decomposed_rel_pos(q, self.rel_pos_h, self.rel_pos_w, (h, w), (h, w))
-        if getattr(self, "dispatch_sdpa", False):
+        if self.dispatch_sdpa:
             values = F.scaled_dot_product_attention(
                 q.view(b, self.heads, h * w, -1),
                 k.view(b, self.heads, h * w, -1),
