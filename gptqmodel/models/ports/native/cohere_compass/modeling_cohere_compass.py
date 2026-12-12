@@ -68,6 +68,7 @@ class CohereCompassRotaryEmbedding(nn.Module):
         self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
         self.rope_type = {}
         self.mrope_section = {}
+        self.attention_scaling = {}
         self.layer_types = list(dict.fromkeys(config.layer_types))
         for kind in self.layer_types:
             params = config.rope_parameters.get(kind)
@@ -77,7 +78,7 @@ class CohereCompassRotaryEmbedding(nn.Module):
             self.rope_type[kind] = mode
             self.mrope_section[kind] = params.get("mrope_section")
             freq, scale = self.frequencies(kind)
-            setattr(self, kind + "_attention_scaling", scale)
+            self.attention_scaling[kind] = scale
             self.register_buffer(kind + "_inv_freq", freq, persistent=False)
             self.register_buffer(kind + "_original_inv_freq", freq.clone(), persistent=False)
 
@@ -95,7 +96,7 @@ class CohereCompassRotaryEmbedding(nn.Module):
     @torch.no_grad()
     @dynamic_rope_update
     def forward(self, x, position_ids, layer_type):
-        freq = getattr(self, layer_type + "_inv_freq").float()
+        freq = self.get_buffer(layer_type + "_inv_freq").float()
         phase = position_ids.float().unsqueeze(-1) * freq
         sections = self.mrope_section[layer_type]
         if sections:
@@ -106,7 +107,7 @@ class CohereCompassRotaryEmbedding(nn.Module):
         else:
             angle = phase[0]
         angle = torch.cat([angle, angle], -1)
-        scale = getattr(self, layer_type + "_attention_scaling")
+        scale = self.attention_scaling[layer_type]
         return (angle.cos() * scale).to(x.dtype), (angle.sin() * scale).to(x.dtype)
 
 

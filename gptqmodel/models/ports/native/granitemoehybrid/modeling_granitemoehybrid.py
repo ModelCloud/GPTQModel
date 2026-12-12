@@ -113,6 +113,9 @@ class GraniteMoeHybridPreTrainedModel(granite.GraniteMoePreTrainedModel):
 
 class GraniteMoeHybridModel(GraniteMoeHybridPreTrainedModel):
     output_class = MoeModelOutputWithPast
+    has_cache_layers = True
+    embedding_multiplier = 1.0
+    rotary_emb = None
 
     def __init__(self, config):
         super().__init__(config)
@@ -145,16 +148,16 @@ class GraniteMoeHybridModel(GraniteMoeHybridPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply exactly one of input_ids and inputs_embeds")
-        if (use_cache or cache is not None) and not getattr(self, "has_cache_layers", True):
+        if (use_cache or cache is not None) and not self.has_cache_layers:
             raise ValueError("get_seq_length requires an Attention or recurrent layer to track cached tokens")
         x = self.get_input_embeddings()(input_ids) if inputs_embeds is None else inputs_embeds
-        x = x * getattr(self, "embedding_multiplier", 1.0)
+        x = x * self.embedding_multiplier
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
             start = cache.get_seq_length() if cache is not None else 0
             position_ids = (torch.arange(x.size(1), device=x.device) + start).unsqueeze(0)
-        rotations = self.rotary_emb(x, position_ids) if getattr(self, "rotary_emb", None) is not None else None
+        rotations = self.rotary_emb(x, position_ids) if self.rotary_emb is not None else None
         masks = (
             attention_mask
             if isinstance(attention_mask, dict)

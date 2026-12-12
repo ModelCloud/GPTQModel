@@ -59,6 +59,7 @@ class Gemma3RotaryEmbedding(nn.Module):
         self.config = config
         self.layer_types = sorted(set(config.layer_types))
         self.rope_type = {}
+        self.attention_scaling = {}
         self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
         for kind in self.layer_types:
             params = config.rope_parameters.get(kind)
@@ -69,7 +70,7 @@ class Gemma3RotaryEmbedding(nn.Module):
             self.rope_type[kind] = algorithm
             initialize = ROPE_INIT_FUNCTIONS.get(algorithm, self.compute_default_rope_parameters)
             frequencies, scale = initialize(config, layer_type=kind)
-            setattr(self, kind + "_attention_scaling", scale)
+            self.attention_scaling[kind] = scale
             self.register_buffer(kind + "_inv_freq", frequencies, persistent=False)
             self.register_buffer(kind + "_original_inv_freq", frequencies.clone(), persistent=False)
 
@@ -82,10 +83,10 @@ class Gemma3RotaryEmbedding(nn.Module):
     @torch.no_grad()
     @dynamic_rope_update
     def forward(self, x, position_ids, layer_type):
-        frequencies = getattr(self, layer_type + "_inv_freq")
+        frequencies = self.get_buffer(layer_type + "_inv_freq")
         angles = position_ids.float().unsqueeze(-1) * frequencies.float()
         phase = torch.cat([angles, angles], dim=-1)
-        scale = getattr(self, layer_type + "_attention_scaling")
+        scale = self.attention_scaling[layer_type]
         return (phase.cos() * scale).to(x.dtype), (phase.sin() * scale).to(x.dtype)
 
 

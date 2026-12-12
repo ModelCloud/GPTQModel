@@ -78,13 +78,14 @@ class Lfm3RotaryEmbedding(nn.Module):
         self.config = config
         self.layer_types = sorted(set(config.layer_types) & set(config.rope_parameters))
         self.rope_type = {}
+        self.attention_scaling = {}
         for layer_type in self.layer_types:
             rope_params = self.config.rope_parameters[layer_type]
             self.rope_type[layer_type] = rope_params["rope_type"]
             curr_inv_freq, curr_attention_scaling = self.compute_rope_parameters(config, device, layer_type=layer_type)
             setattr(self, f"{layer_type}_inv_freq", nn.Buffer(curr_inv_freq, persistent=False))
             setattr(self, f"{layer_type}_original_inv_freq", nn.Buffer(curr_inv_freq.clone(), persistent=False))
-            setattr(self, f"{layer_type}_attention_scaling", curr_attention_scaling)
+            self.attention_scaling[layer_type] = curr_attention_scaling
 
     @staticmethod
     def compute_default_rope_parameters(
@@ -109,8 +110,8 @@ class Lfm3RotaryEmbedding(nn.Module):
     @torch.no_grad()
     @dynamic_rope_update  # power user: used with advanced RoPE types (e.g. dynamic rope)
     def forward(self, x, position_ids, layer_type):
-        inv_freq = getattr(self, f"{layer_type}_inv_freq")
-        attention_scaling = getattr(self, f"{layer_type}_attention_scaling")
+        inv_freq = self.get_buffer(f"{layer_type}_inv_freq")
+        attention_scaling = self.attention_scaling[layer_type]
 
         freqs = position_ids[..., None].float() * inv_freq.to(device=x.device, dtype=torch.float)
         emb = torch.cat((freqs, freqs), dim=-1)

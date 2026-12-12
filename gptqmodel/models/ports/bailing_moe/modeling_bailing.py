@@ -493,7 +493,8 @@ class BailingModel(BailingPreTrainedModel):
         ])
         self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = RotaryEmbedding(config)
-        if any(isinstance(layer.self_attn, MLAttention) for layer in self.layers):
+        self.has_mla_rotary = any(isinstance(layer.self_attn, MLAttention) for layer in self.layers)
+        if self.has_mla_rotary:
             self.rotary_emb_mla = RotaryEmbedding(config, mla=True)
         self.post_init()
 
@@ -524,7 +525,7 @@ class BailingModel(BailingPreTrainedModel):
         if position_ids is None:
             position_ids = torch.arange(seen, seen + length, device=hidden.device).unsqueeze(0)
         positions = self.rotary_emb(hidden, position_ids)
-        mla_positions = self.rotary_emb_mla(hidden, position_ids) if hasattr(self, "rotary_emb_mla") else positions
+        mla_positions = self.rotary_emb_mla(hidden, position_ids) if self.has_mla_rotary else positions
         active_cache = cache if use_cache else None
         if use_cache and active_cache is None:
             active_cache = BailingCache(self.config)
