@@ -54,7 +54,15 @@ def _mlx_rtn_quantization_available() -> bool:
 
 
 def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
-    return torch.from_dlpack(value).to(device=device).contiguous()
+    from gptqmodel_torch.linalg._bridge import array_to_torch
+
+    return array_to_torch(value, device=device).contiguous()
+
+
+def _to_mx(tensor: torch.Tensor):
+    from gptqmodel_torch.linalg._bridge import to_mx as convert
+
+    return convert(tensor)
 
 
 def _quantize_rtn_weight_mlx_to_torch(
@@ -65,14 +73,13 @@ def _quantize_rtn_weight_mlx_to_torch(
     sym: bool,
     value_limit: float | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    import mlx.core as mx
 
     from .mlx_rtn import quantize_rtn_weight_mlx
 
     if weight.device.type == "mps":
         torch.mps.synchronize()
     result = quantize_rtn_weight_mlx(
-        mx.from_dlpack(weight.contiguous()),
+        _to_mx(weight),
         bits=bits,
         group_size=group_size,
         sym=sym,

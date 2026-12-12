@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import torch
 
-from ._bridge import kernel, metal_enabled, mx, to_mx
+from ._bridge import kernel, metal_enabled, move_to_torch, mx, to_mx
 
 
 #: Side length of the single validated shape (see the module docstring).
@@ -259,7 +259,7 @@ def _launch(A: torch.Tensor, *, need_info: bool):
 
 
 def _to_torch(array, like: torch.Tensor) -> torch.Tensor:
-    return torch.from_dlpack(array).to(device=like.device, dtype=like.dtype)
+    return move_to_torch(array, device=like.device, dtype=like.dtype)
 
 
 def inv_supported(A) -> bool:

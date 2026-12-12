@@ -470,23 +470,21 @@ def _to_mx(tensors):
 
     if prepared[0].device.type == "mps":
         torch.mps.synchronize()
-    return [mx.from_dlpack(tensor) for tensor in prepared], prepared
+    # Host tensors are copied into MLX-owned memory; a DLPack view of a CPU
+    # tensor leaves both allocators owning one buffer.
+    return [
+        mx.array(tensor) if tensor.device.type == "cpu" else mx.from_dlpack(tensor)
+        for tensor in prepared
+    ], prepared
 
 
 def _to_torch(arrays, like):
-    """Move evaluated MLX arrays back to ``like``'s device and dtype."""
+    """Copy evaluated MLX arrays back to ``like``'s device and dtype."""
 
-    import torch
+    from gptqmodel_torch.linalg._bridge import array_to_torch
 
-    # One flush for the whole hand-off: every array shares the same command
-    # queue, so a per-array synchronize only adds round-trips.
-    mx.eval(*arrays)
-    mx.synchronize()
-    # ``from_dlpack`` aliases MLX-owned storage; the capsule keeps that storage
-    # alive for as long as the returned tensors hold the view, which
-    # ``test_returned_tensors_survive_later_launches`` pins down.
     return [
-        torch.from_dlpack(array).to(device=like.device, dtype=like.dtype)
+        array_to_torch(array, device=like.device, dtype=like.dtype)
         for array in arrays
     ]
 

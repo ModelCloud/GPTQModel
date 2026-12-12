@@ -41,7 +41,15 @@ def exl3_mlx_quantization_available() -> bool:
 
 
 def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
-    return torch.from_dlpack(value).to(device=device).contiguous()
+    from gptqmodel_torch.linalg._bridge import array_to_torch
+
+    return array_to_torch(value, device=device).contiguous()
+
+
+def _to_mx(tensor: torch.Tensor):
+    from gptqmodel_torch.linalg._bridge import to_mx as convert
+
+    return convert(tensor)
 
 
 def exl3_quantize_weight_mlx_to_torch(
@@ -56,7 +64,6 @@ def exl3_quantize_weight_mlx_to_torch(
     seed: int,
 ):
     """Bridge Torch processor tensors through the native MLX EXL3 pipeline."""
-    import mlx.core as mx
 
     from gptqmodel_nfx._mlx_bridge import to_mx
 
@@ -75,8 +82,8 @@ def exl3_quantize_weight_mlx_to_torch(
         .float()
     )
     result = exl3_quantize_weight_mlx(
-        mx.from_dlpack(weight.contiguous()),
-        mx.from_dlpack(hessian.contiguous()),
+        _to_mx(weight),
+        _to_mx(hessian),
         to_mx(input_signs[:, None]),
         to_mx(output_signs[None, :]),
         sample_count=sample_count,

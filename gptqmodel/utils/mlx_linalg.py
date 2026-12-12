@@ -339,6 +339,10 @@ def _to_mx(tensor):
     import torch
 
     tensor = tensor.detach().float().contiguous()
+    if tensor.device.type == "cpu":
+        # Owned copy: DLPack of a host tensor would leave MLX aliasing torch's
+        # buffer, and the two allocators corrupt one another on free.
+        return mx.array(tensor)
     # The copy above is asynchronous on MPS and ``from_dlpack`` reads the raw
     # buffer, so the barrier has to come *after* it: synchronising first lets
     # MLX consume a half-written tensor (all zeros in practice).
@@ -351,14 +355,11 @@ def _to_mx(tensor):
 
 
 def _to_torch(array, like):
-    """Move an MLX array back to ``like``'s device and dtype."""
+    """Copy an MLX array back to ``like``'s device and dtype."""
 
-    import torch
+    from gptqmodel_torch.linalg._bridge import array_to_torch
 
-    mx.eval(array)
-    # Flush MLX's command queue before torch touches the same Metal device.
-    mx.synchronize()
-    return torch.from_dlpack(array).to(device=like.device, dtype=like.dtype)
+    return array_to_torch(array, device=like.device, dtype=like.dtype)
 
 
 def reversed_cholesky(H):

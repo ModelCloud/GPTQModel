@@ -257,7 +257,15 @@ def _triton_backend():
 
 
 def _mlx_array_to_cpu_tensor(value) -> torch.Tensor:
-    return to_cpu(torch.from_dlpack(value)).contiguous()
+    from gptqmodel_torch.linalg._bridge import array_to_torch
+
+    return array_to_torch(value).contiguous()
+
+
+def _to_mx(tensor: torch.Tensor):
+    from gptqmodel_torch.linalg._bridge import to_mx as convert
+
+    return convert(tensor)
 
 
 def _quantize_4bit_weight_mlx_to_torch(
@@ -268,12 +276,11 @@ def _quantize_4bit_weight_mlx_to_torch(
     block_size: int,
     compress_statistics: bool,
 ):
-    import mlx.core as mx
 
     from ...quantization.mlx_bitsandbytes import quantize_4bit_weight_mlx
 
     packed, absmax = quantize_4bit_weight_mlx(
-        mx.from_dlpack(weight),
+        _to_mx(weight),
         quant_type=quant_type,
         block_size=block_size,
         compress_statistics=False,
@@ -309,11 +316,10 @@ def _quantize_4bit_weight_mlx_to_torch(
 
 
 def _quantize_int8_weight_mlx_to_torch(weight: torch.Tensor):
-    import mlx.core as mx
 
     from ...quantization.mlx_bitsandbytes import quantize_int8_weight_mlx
 
-    packed, scales = quantize_int8_weight_mlx(mx.from_dlpack(weight))
+    packed, scales = quantize_int8_weight_mlx(_to_mx(weight))
     return _mlx_array_to_cpu_tensor(packed), _mlx_array_to_cpu_tensor(scales)
 
 

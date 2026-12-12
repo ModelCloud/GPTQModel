@@ -34,7 +34,7 @@ from functools import lru_cache
 import torch
 
 from gptqmodel_nfx._metal_nf28 import NF28_GROUP_HEADER
-from gptqmodel_nfx._mlx_bridge import to_mx
+from gptqmodel_nfx._mlx_bridge import to_mx, to_torch
 
 
 #: Tile side used by the blocked Metal factorization.  Three/four 32x33 FP32
@@ -421,7 +421,7 @@ def _fused_factor(
         )[0]
         factor[jb * TILE :, jb * TILE : (jb + 1) * TILE] = panel
         mx.eval(factor)
-    return torch.from_dlpack(factor).cpu()
+    return to_torch(factor)
 
 
 def cholesky(

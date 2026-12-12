@@ -6,7 +6,7 @@ The standalone ``gptqmodel-torch`` wheel must not import ``gptqmodel``, so
 this module owns the small amount of glue the per-op kernels need:
 
 * lazy ``mlx.core`` import (non-Apple hosts keep working),
-* DLPack transfer in both directions (zero-copy on Apple unified memory),
+* torch -> MLX zero-copy DLPack, and an owned buffer copy back to torch,
 * a process-wide, lock-guarded ``mx.fast.metal_kernel`` cache, and
 * operand predicates every dispatcher uses to decide whether to take the
   Metal path or fall back to ``torch.linalg``.
@@ -44,6 +44,26 @@ _TRUTHY = ("1", "true", "on", "yes")
 # cached kernel within one process.
 _KERNEL_LOCK = threading.RLock()
 _KERNELS: dict[str, object] = {}
+
+#: MLX dtype name -> torch dtype. ``str(mx.float32)`` is ``"mlx.core.float32"``;
+#: only the tail after the last dot is significant.
+_MLX_TO_TORCH = {
+    "bool": torch.bool,
+    "uint8": torch.uint8,
+    "uint16": torch.uint16,
+    "uint32": torch.uint32,
+    "uint64": torch.uint64,
+    "int8": torch.int8,
+    "int16": torch.int16,
+    "int32": torch.int32,
+    "int64": torch.int64,
+    "float16": torch.float16,
+    "bfloat16": torch.bfloat16,
+    "float32": torch.float32,
+    "float64": torch.float64,
+}
+
+_FLOAT64_NAME = "mlx.core.float64"
 
 
 def _env_flag(name: str) -> bool:
@@ -101,9 +121,15 @@ def to_mx(tensor: torch.Tensor):
     ``mx.array(mps_tensor)`` silently reads the wrong memory, so the MPS path
     must go through DLPack. The returned view keeps ``tensor`` alive; callers
     must keep the source in scope until the kernel result has been evaluated.
+
+    A host tensor is copied instead: ``mx.from_dlpack`` on a CPU tensor leaves
+    MLX aliasing torch's buffer, and the two allocators corrupt one another
+    when either frees it.
     """
 
     tensor = tensor.detach().contiguous()
+    if tensor.device.type == "cpu":
+        return mx.array(tensor)
     if tensor.device.type == "mps":
         # The copy above is asynchronous; ``from_dlpack`` reads the raw buffer.
         torch.mps.synchronize()
@@ -147,12 +173,82 @@ def diagonal_first_nonpositive(array) -> int:
     return int(index.item()) + 1
 
 
-def to_torch(array, like: torch.Tensor) -> torch.Tensor:
-    """Move an MLX array back to ``like``'s device and dtype."""
+def move_to_torch(array, *, device=None, dtype=None) -> torch.Tensor:
+    """Move a GPU-resident MLX kernel result to ``device``/``dtype``.
 
-    mx.eval(array)
-    mx.synchronize()
-    return torch.from_dlpack(array).to(device=like.device, dtype=like.dtype)
+    A host destination gets an owned copy: it is faster than DLPack plus a
+    device copy, and it never leaves a torch view aliasing MLX storage. A
+    Metal destination keeps the zero-copy DLPack view, which the kernels need
+    to hit their speed target.
+    """
+
+    if device is not None and torch.device(device).type == "cpu":
+        return array_to_torch(array, device=device, dtype=dtype)
+    # ``torch.from_dlpack`` synchronizes the producing MLX stream itself; a
+    # blanket ``mx.synchronize()`` can block on an unrelated stuck stream.
+    result = torch.from_dlpack(array)
+    if dtype is not None:
+        result = result.to(dtype=dtype)
+    if device is not None:
+        result = result.to(device=device)
+    return result
+
+
+def to_torch(array, like: torch.Tensor) -> torch.Tensor:
+    """Move an MLX kernel result to ``like``'s device and dtype."""
+
+    return move_to_torch(array, device=like.device, dtype=like.dtype)
+
+
+def _torch_dtype_of(array) -> torch.dtype:
+    """Return the torch dtype matching ``array``'s MLX dtype."""
+
+    name = str(array.dtype).rsplit(".", 1)[-1]
+    try:
+        return _MLX_TO_TORCH[name]
+    except KeyError as exc:
+        raise TypeError(f"no torch dtype for MLX {array.dtype}") from exc
+
+
+def array_to_torch(array, *, device=None, dtype=None) -> torch.Tensor:
+    """Copy an MLX array into a torch tensor that owns its memory.
+
+    ``torch.from_dlpack`` on an MLX array hands the same unified-memory block
+    to two allocators: whichever frees last walks a corrupted free list, and
+    the damage surfaces later as a segfault inside Metal's shader compiler
+    (``MTLCompilerFSCache``). Copy through the buffer protocol instead: one
+    memcpy, no NumPy, and the result belongs entirely to torch. The copy is
+    faster than ``from_dlpack(...).cpu()`` above 2K rows.
+    """
+
+    if mx is None:
+        raise RuntimeError("mlx.core is required to convert MLX arrays")
+
+    def capture() -> bytearray:
+        mx.eval(array)
+        mx.synchronize()
+        # ``contiguous`` may materialize a fresh buffer; keep it alive until
+        # the bytes have been copied out.
+        return bytearray(memoryview(mx.contiguous(array)))
+
+    # float64 has no GPU representation, so every op on it stays on the CPU.
+    if str(array.dtype) == _FLOAT64_NAME:
+        with mx.stream(mx.cpu):
+            raw = capture()
+    else:
+        raw = capture()
+
+    natural = _torch_dtype_of(array)
+    shape = tuple(array.shape)
+    if raw:
+        result = torch.frombuffer(raw, dtype=natural).reshape(shape)
+    else:
+        result = torch.empty(shape, dtype=natural)
+    if dtype is not None:
+        result = result.to(dtype=dtype)
+    if device is not None:
+        result = result.to(device=device)
+    return result
 
 
 def same_float_dtype(*tensors: torch.Tensor) -> bool:
@@ -191,10 +287,12 @@ __all__ = [
     "DISABLE_ENV",
     "LEGACY_DISABLE_ENV",
     "aligned",
+    "array_to_torch",
     "kernel",
     "matrix_ok",
     "metal_available",
     "metal_enabled",
+    "move_to_torch",
     "mx",
     "require_metal",
     "same_device",

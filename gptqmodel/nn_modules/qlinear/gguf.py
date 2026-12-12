@@ -217,12 +217,13 @@ def _mlx_quantization_available() -> bool:
 
 
 def _gguf_quantize_weight_mlx_to_torch(weight: torch.Tensor, tensor_qtype: str) -> torch.Tensor:
-    import mlx.core as mx
+
+    from gptqmodel_torch.linalg._bridge import array_to_torch, to_mx
 
     from ...quantization.mlx_gguf import gguf_quantize_weight_mlx
 
-    packed = gguf_quantize_weight_mlx(mx.from_dlpack(weight), tensor_qtype)
-    return to_cpu(torch.from_dlpack(packed)).contiguous()
+    packed = gguf_quantize_weight_mlx(to_mx(weight), tensor_qtype)
+    return array_to_torch(packed).contiguous()
 
 
 def _normalize_gguf_bits(bits) -> tuple[GGUFBits, str]:

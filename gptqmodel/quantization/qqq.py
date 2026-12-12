@@ -74,7 +74,15 @@ def _mlx_qqq_quantization_available() -> bool:
 
 
 def _mlx_array_to_torch(value, device: torch.device) -> torch.Tensor:
-    return torch.from_dlpack(value).to(device=device).contiguous()
+    from gptqmodel_torch.linalg._bridge import array_to_torch
+
+    return array_to_torch(value, device=device).contiguous()
+
+
+def _to_mx(tensor: torch.Tensor):
+    from gptqmodel_torch.linalg._bridge import to_mx as convert
+
+    return convert(tensor)
 
 
 def _qqq_quantize_weight_mlx_to_torch(
@@ -84,15 +92,14 @@ def _qqq_quantize_weight_mlx_to_torch(
     group_size: int,
     value_limit: float | None = None,
 ):
-    import mlx.core as mx
 
     from .mlx_qqq import qqq_quantize_weight_mlx_with_loss
 
     if weight.device.type == "mps":
         torch.mps.synchronize()
     result = qqq_quantize_weight_mlx_with_loss(
-        mx.from_dlpack(weight.contiguous()),
-        mx.from_dlpack(inverse_hessian.contiguous()),
+        _to_mx(weight),
+        _to_mx(inverse_hessian),
         group_size=group_size,
         value_limit=value_limit,
     )

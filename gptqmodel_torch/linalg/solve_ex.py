@@ -42,6 +42,7 @@ from ._bridge import (
     aligned,
     kernel,
     metal_enabled,
+    move_to_torch,
     mx,
     same_device,
     same_float_dtype,
@@ -377,10 +378,10 @@ def solve_ex(A, B, *, left: bool = True, check_errors: bool = False):
     # no-op ``.to`` copies (the DLPack tensors already have the caller's
     # device and dtype).
     mx.eval(x, info)
-    result = torch.from_dlpack(x)
+    result = move_to_torch(x)
     if result.dtype is not A.dtype or result.device != A.device:
         result = result.to(device=A.device, dtype=A.dtype)
-    info_t = torch.from_dlpack(info)
+    info_t = move_to_torch(info)
     if info_t.dtype is not torch.int32 or info_t.device != A.device:
         info_t = info_t.to(device=A.device, dtype=torch.int32)
     if left:
