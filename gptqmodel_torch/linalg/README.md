@@ -60,6 +60,7 @@ design, the per-op optimization notes, and the NFX fused kernels.
 | `cholesky_inverse` | FP32 CPU/MPS square, `n >= 1024`, `n % 64 == 0` | 2.4x MPS at n=2048 |
 | `inverse_cholesky_factor` | FP32 symmetric CPU/MPS, `n >= 512`, `n % 64 == 0` | 2.4x at n=2048 |
 | `solve_triangular` | FP32 contiguous MPS, `256 <= n <= 512`, `batch * rhs >= 1024` | 7.0x at n=256, k=1024, b=8 |
+| `solve_triangular` | host FP64, `n` in `[8, 16]`, `rhs >= 640`, `batch >= 16`, `batch*n*rhs >= 98304` | 1.3-1.7x on the CPTC YAQA shapes |
 | `vector_norm` | Generic p-norm, MPS, `numel >= 64 Mi` | 3.7x at 8192x8192 |
 | `qr` | FP32 MPS tall-skinny, `n` in `[64, 256]`, `m >= 2048` | 8.5x at 4096x128 |
 | `svd` | FP32 MPS, `n == 64`, `m in {64, 96, 128}`, thin only | 1.8x at 64x64 |
@@ -69,6 +70,31 @@ design, the per-op optimization notes, and the NFX fused kernels.
 
 Most `vector_norm` orders (`0`, `1`, `2`, `+inf`, `-inf`) stay on torch, where
 they are faster. `eigh` is correct but opted out on every shape measured.
+
+## What stays on torch, and why
+
+The CPTC YAQA audit (a `torch.linalg` call counter around one Qwen3-MoE
+quantize: 2048 hidden, 768 expert width, 4 experts, CPU device) counts every
+`torch.linalg` call the pipeline makes. After the host
+FP64 triangular solve above, the calls that remain are all measured losers or
+trivial warmup, and none of them gets a path:
+
+| Remaining call | Shapes | MLX vs torch | Verdict |
+| --- | --- | --- | --- |
+| `cholesky` | 12x 768x768, 2x 512x512, FP64 host | 0.97-1.06x at 768, 1.02-1.21x at 512 | wash |
+| `cholesky` | 13x 4x4 | — | `linalg_warmup` only |
+| `vector_norm` | 16x FP32 host, 512-2048 wide | 0.11-0.22x | MLX loses badly |
+| `svd` | 13x 4x3 | — | `linalg_warmup` only |
+| `eigh` / `qr` | 4x 4x4 | — | `linalg_warmup` only |
+| `solve_triangular` | 2x 64 groups, n=8, k=512 | 1.04-1.09x | inside the noise band |
+
+The FP64 Cholesky is a wash at 768 rows for a structural reason: torch's
+host path already calls the same Accelerate LAPACK, so the only difference is
+two buffer copies. MLX only wins above ~1536 rows, where a blocked
+factorization amortises (see `fp64_cholesky.py`). `vector_norm` at these
+sizes is bandwidth-bound at ~120 GB/s in torch; MLX's CPU reduction is 5-9x
+slower. The 4x4 calls all come from `run_torch_linalg_warmup`, which exists
+to pay one-time library init, not to do work.
 
 ## Testing
 

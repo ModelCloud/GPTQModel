@@ -191,3 +191,156 @@ def test_beats_native_torch_on_documented_shape():
         f"Metal solve {metal:.3f} ms is only {speedup:.2f}x faster than torch "
         f"{native:.3f} ms; the target is 6.36x (<= 0.358 ms)"
     )
+
+
+# ---------------------------------------------------------------------------
+# Host FP64 envelope (CPTC YAQA feedback)
+# ---------------------------------------------------------------------------
+#
+# These cases run on the MLX CPU stream, so they need ``mlx.core`` but not an
+# MPS device: ``tests.metal_linalg_helpers`` already skips the module when MLX
+# is missing, and the host path itself only touches the CPU.
+
+
+def qa_feedback_layout(width, tile, *, seed=0):
+    """The exact CPTC YAQA operands: a permuted-view factor and right side.
+
+    ``_solve_triangular(diagonal.mT, columns, upper=True)`` is called with
+    ``columns`` as a permuted view of the contiguous ``width x width``
+    Cholesky factor, which is what makes the naive ``.contiguous()`` a scatter.
+    """
+
+    generator = torch.Generator().manual_seed(seed)
+    chol = torch.randn(width, width, generator=generator, dtype=torch.float64)
+    chol = torch.tril(chol)
+    chol.diagonal().add_(3.0)
+    groups = width // tile
+    diagonal = chol.reshape(groups, tile, groups, tile).diagonal(dim1=0, dim2=2).movedim(-1, 0)
+    columns = chol.reshape(width, groups, tile).permute(1, 2, 0)
+    return diagonal.mT, columns
+
+
+@pytest.mark.parametrize(("width", "tile"), [(768, 16), (768, 8), (2048, 16), (2048, 8)])
+def test_host_fp64_matches_torch_on_qa_layout(width, tile):
+    a, b = qa_feedback_layout(width, tile)
+    assert not b.is_contiguous()  # the permuted view is what makes this hard
+
+    actual = solve_triangular(a, b, upper=True)
+    expected = torch.linalg.solve_triangular(a, b, upper=True)
+
+    assert actual.device.type == "cpu"
+    assert actual.dtype is torch.float64
+    assert actual.shape == expected.shape
+    assert actual.is_contiguous()
+    assert rel(actual, expected) < 1e-12
+
+
+@pytest.mark.parametrize("upper", [False, True])
+@pytest.mark.parametrize(("width", "tile"), [(768, 16), (2048, 8)])
+def test_host_fp64_lower_and_upper_match_torch(upper, width, tile):
+    generator = torch.Generator().manual_seed(11)
+    chol = torch.randn(width, width, generator=generator, dtype=torch.float64)
+    chol = torch.tril(chol)
+    chol.diagonal().add_(3.0)
+    groups = width // tile
+    diagonal = chol.reshape(groups, tile, groups, tile).diagonal(dim1=0, dim2=2).movedim(-1, 0)
+    a = diagonal.mT if upper else diagonal
+    b = chol.reshape(width, groups, tile).permute(1, 2, 0)
+
+    assert solve_triangular_supported(a, b, upper=upper)
+    actual = solve_triangular(a, b, upper=upper)
+    expected = torch.linalg.solve_triangular(a, b, upper=upper)
+
+    assert rel(actual, expected) < 1e-12
+
+
+def test_host_fp64_accepts_contiguous_operands():
+    generator = torch.Generator().manual_seed(5)
+    a = torch.triu(torch.randn(128, 16, 16, generator=generator, dtype=torch.float64))
+    a.diagonal(dim1=-2, dim2=-1).add_(2.0)
+    b = torch.randn(128, 16, 2048, generator=generator, dtype=torch.float64)
+
+    assert solve_triangular_supported(a, b, upper=False)
+    actual = solve_triangular(a, b, upper=False)
+    expected = torch.linalg.solve_triangular(a, b, upper=False)
+    assert rel(actual, expected) < 1e-12
+
+
+def test_host_fp64_does_not_mutate_its_inputs():
+    a, b = qa_feedback_layout(768, 16)
+    a_copy, b_copy = a.clone(), b.clone()
+
+    solve_triangular(a, b, upper=True)
+
+    assert torch.equal(a, a_copy)
+    assert torch.equal(b, b_copy)
+
+
+def test_blocked_rows_contiguous_is_bit_identical():
+    from gptqmodel_torch.linalg.solve_triangular import _blocked_rows_contiguous
+
+    for width, tile in ((768, 16), (2048, 8)):
+        _, b = qa_feedback_layout(width, tile)
+        assert torch.equal(_blocked_rows_contiguous(b), b.contiguous())
+        # A layout the fast path cannot reason about still lands on .contiguous().
+        odd = b.transpose(0, 1)
+        assert torch.equal(_blocked_rows_contiguous(odd), odd.contiguous())
+
+
+def test_host_fp64_envelope_rejects_non_winning_shapes():
+    from gptqmodel_torch.linalg.solve_triangular import host_fp64_supported
+
+    def tri(batch, n):
+        t = torch.triu(torch.randn(batch, n, n, dtype=torch.float64))
+        t.diagonal(dim1=-2, dim2=-1).add_(2.0)
+        return t
+
+    # The 512-column YAQA call: 2 calls in the audit, measured ~1.0x, so torch
+    # keeps it.
+    assert not host_fp64_supported(tri(64, 8), torch.randn(64, 8, 512, dtype=torch.float64))
+    # n = 32 measures 0.59-0.71x.
+    assert not host_fp64_supported(tri(64, 32), torch.randn(64, 32, 2048, dtype=torch.float64))
+    # Not enough batch to amortise two transfers.
+    assert not host_fp64_supported(tri(4, 16), torch.randn(4, 16, 2048, dtype=torch.float64))
+    # Thin-but-wide: below the element floor.
+    assert not host_fp64_supported(tri(16, 8), torch.randn(16, 8, 640, dtype=torch.float64))
+    # Only the left, non-unit, FP64, host form is advertised.
+    assert not host_fp64_supported(tri(64, 16), torch.randn(64, 16, 2048, dtype=torch.float64), unitriangular=True)
+    assert not host_fp64_supported(tri(64, 16), torch.randn(64, 2048, 16, dtype=torch.float64), left=False)
+    assert not host_fp64_supported(tri(64, 16).float(), torch.randn(64, 16, 2048))
+    # A CUDA/ROCm/NPU device never reaches MLX even with an FP64 dtype; this
+    # host has no such device, so the CPU gate is asserted directly.
+    assert host_fp64_supported(torch.triu(torch.randn(48, 16, 16, dtype=torch.float64)), torch.randn(48, 16, 768, dtype=torch.float64))
+
+
+@pytest.mark.parametrize(("width", "tile"), [(768, 16), (2048, 16), (2048, 8)])
+def test_host_fp64_is_not_slower_than_torch(width, tile):
+    """The product gate: an exposed path must never lose to torch."""
+
+    a, b = qa_feedback_layout(width, tile)
+    assert solve_triangular_supported(a, b, upper=True)
+
+    native = torch.linalg.solve_triangular
+    metal = solve_triangular
+
+    def best_of(fn, *, inner):
+        best = float("inf")
+        for _ in range(inner):
+            start = time.perf_counter()
+            fn()
+            best = min(best, time.perf_counter() - start)
+        return best
+
+    # Interleave the two arms so a load spike cannot favour one of them.
+    for _ in range(2):
+        native(a, b, upper=True)
+        metal(a, b, upper=True)
+    native_best = metal_best = float("inf")
+    for _ in range(6):
+        native_best = min(native_best, best_of(lambda: native(a, b, upper=True), inner=20))
+        metal_best = min(metal_best, best_of(lambda: metal(a, b, upper=True), inner=20))
+
+    assert metal_best <= native_best, (
+        f"host FP64 solve {metal_best * 1e3:.3f} ms is slower than torch "
+        f"{native_best * 1e3:.3f} ms at width={width}, n={tile}"
+    )

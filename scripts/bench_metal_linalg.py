@@ -86,6 +86,24 @@ def _triangular(batch: int, n: int, *, seed: int = 0) -> torch.Tensor:
     return tri
 
 
+def _qa_feedback(width: int, tile: int, *, seed: int = 0):
+    """The CPTC YAQA host operands: a permuted-view factor and right side.
+
+    ``columns`` is a permuted view of the contiguous ``width x width`` factor,
+    which is what makes the transfer repack expensive (see
+    ``solve_triangular._blocked_rows_contiguous``).
+    """
+
+    generator = torch.Generator().manual_seed(seed)
+    chol = torch.randn(width, width, generator=generator, dtype=torch.float64)
+    chol = torch.tril(chol)
+    chol.diagonal().add_(3.0)
+    groups = width // tile
+    diagonal = chol.reshape(groups, tile, groups, tile).diagonal(dim1=0, dim2=2).movedim(-1, 0)
+    columns = chol.reshape(width, groups, tile).permute(1, 2, 0)
+    return diagonal.mT, columns
+
+
 def _build_cases(linalg, *, include_eigh: bool) -> list[Case]:
     cases: list[Case] = []
 
@@ -135,6 +153,23 @@ def _build_cases(linalg, *, include_eigh: bool) -> list[Case]:
             lambda: torch.linalg.solve_triangular(factor, rhs, upper=False),
         )
     )
+
+    # Host FP64 envelope: the CPTC YAQA feedback layout on the CPU stream.
+    for width, tile in ((768, 16), (2048, 8)):
+        host_factor, host_rhs = _qa_feedback(width, tile)
+        cases.append(
+            Case(
+                "solve_triangular",
+                f"host fp64, groups={width // tile}, n={tile}, k={width}",
+                lambda f=host_factor, r=host_rhs: linalg.solve_triangular_supported(
+                    f, r, upper=True
+                ),
+                lambda f=host_factor, r=host_rhs: linalg.solve_triangular(f, r, upper=True),
+                lambda f=host_factor, r=host_rhs: torch.linalg.solve_triangular(
+                    f, r, upper=True
+                ),
+            )
+        )
 
     norm_input = torch.randn(8192, 8192, device="mps")
     cases.append(

@@ -12,6 +12,11 @@ install, a non-MPS host, an unsupported dtype/shape, a failed JIT compile or a
 The dispatcher is deliberately separate from ``gptqmodel.utils.mlx_linalg``:
 that module owns the exact-FP32 Hessian factor, while this one covers the
 general ops (Cholesky, triangular solve, eig/SVD/QR, inverse, solve, norms).
+
+``solve_triangular`` has two envelopes: the FP32 MPS Metal kernel and a host
+FP64 one for the CPTC YAQA feedback solve. The latter is gated on
+``device.type == "cpu"`` *and* ``torch.float64``, so CUDA, ROCm and NPU
+tensors keep torch's solver regardless of their dtype.
 """
 
 from __future__ import annotations
