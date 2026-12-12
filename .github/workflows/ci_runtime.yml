@@ -28,7 +28,9 @@ jobs:
       - name: Test CI runtime contracts
         run: |
           python .github/scripts/ci_assert_free_threaded.py --python-only
-          python -m pip install pytest pyyaml
+          # ``ci_tests.py`` and ``ci_workflow.py`` import ``pcre`` since the
+          # PyPcre-only refactor, so the contract job has to install it.
+          python -m pip install pytest pyyaml pypcre
           python -m pytest --noconftest tests/test_ci_release_runtime.py tests/test_ci_free_threaded_lane.py -q -rs -k 'not test_gate_passes_with_gil0'
 
   validate-sdist:
