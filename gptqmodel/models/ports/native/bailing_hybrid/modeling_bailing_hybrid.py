@@ -218,6 +218,9 @@ class BailingHybridPreTrainedModel(mla.DeepseekV3PreTrainedModel):
 class BailingHybridModel(BailingHybridPreTrainedModel, mla.DeepseekV3Model):
     output_class = mla.MoeModelOutputWithPast
     layer_class = BailingHybridDecoderLayer
+    # Full-attention and linear-attention layers both track cached tokens;
+    # the shared Granite hybrid forward reads this flag from ``self``.
+    has_cache_layers = True
     forward = GraniteMoeHybridModel.forward
 
 

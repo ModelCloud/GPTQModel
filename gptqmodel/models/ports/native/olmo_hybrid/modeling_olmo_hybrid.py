@@ -66,6 +66,9 @@ class OlmoHybridPreTrainedModel(olmo.Olmo2PreTrainedModel):
 class OlmoHybridModel(OlmoHybridPreTrainedModel):
     forward = GraniteMoeHybridModel.forward
     output_class = BaseModelOutputWithPast
+    # Both attention and linear-attention layers track cached tokens; the
+    # shared Granite hybrid forward reads this flag from ``self``.
+    has_cache_layers = True
     # The shared forward scales embeddings; OLMo Hybrid has no multiplier field.
     embedding_multiplier = 1.0
 

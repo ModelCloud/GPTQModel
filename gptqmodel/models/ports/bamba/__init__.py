@@ -89,6 +89,10 @@ class BambaModel(GraniteMoeHybridPreTrainedModel):
     output_class = BaseModelOutputWithPast
     config_class = BambaConfig
     _no_split_modules = ["BambaBlock"]
+    # Every Bamba layer is full attention or a mamba recurrent layer; both
+    # track cached tokens. `GraniteMoeHybridModel.forward`, reused below, reads
+    # this flag from `self`.
+    has_cache_layers = True
     embedding_multiplier = 1.0
 
     def __init__(self, config):

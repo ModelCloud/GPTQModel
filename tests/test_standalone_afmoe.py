@@ -32,7 +32,7 @@ def packed_models(tmp_path_factory):
         for layer in model.model.layers:
             layer.self_attn.q_norm.weight.uniform_(0.7, 1.4)
             layer.self_attn.k_norm.weight.uniform_(0.6, 1.3)
-            layer.self_attn.gate_proj.weight.uniform_(-0.1, 0.12)
+            layer.self_attn.gate.weight.uniform_(-0.1, 0.12)
             layer.post_attention_layernorm.weight.uniform_(0.8, 1.2)
             layer.post_mlp_layernorm.weight.uniform_(0.8, 1.2)
         model.model.layers[1].mlp.router.gate.weight.normal_(std=0.16)

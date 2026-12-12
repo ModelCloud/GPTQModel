@@ -118,8 +118,8 @@ def test_selected_probability_mass(renormalize):
     }
     moe = StandaloneQwen3Moe(config).model.layers[0].mlp
     with torch.no_grad():
-        moe.gate.weight.zero_()
-        moe.gate.weight[:, 0] = torch.tensor([2.0, 4.0, -1.0, 3.0])
+        moe.router.weight.zero_()
+        moe.router.weight[:, 0] = torch.tensor([2.0, 4.0, -1.0, 3.0])
         for index in range(4):
             module = torch.nn.Linear(16, 16, bias=False)
             module.weight.copy_(torch.eye(16) * (index + 1))
