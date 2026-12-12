@@ -47,9 +47,6 @@ class MiniMaxText01Cache(MiniMaxCache):
     def get_mask_sizes(self, query_length, layer_idx):
         return self.get_seq_length() + query_length, 0
 
-    def get_linear_cache(self, layer_idx):
-        return self.linear_cache[layer_idx] if layer_idx < len(self.linear_cache) else None
-
     def reorder_cache(self, beam_idx):
         super().reorder_cache(beam_idx)
         self.linear_cache = [

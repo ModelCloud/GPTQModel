@@ -49,10 +49,6 @@ class DiffusionGemmaBlockDiffusionOutputWithPast(CausalLMOutputWithPast):
 class DiffusionGemmaPreTrainedModel(Gemma4PreTrainedModel):
     config_class = DiffusionGemmaConfig
 
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
-
     _no_split_modules = ["DiffusionGemmaEncoderTextLayer", "DiffusionGemmaDecoderTextLayer"]
 
 

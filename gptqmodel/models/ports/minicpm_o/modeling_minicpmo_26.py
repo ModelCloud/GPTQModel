@@ -104,12 +104,6 @@ class MiniCPMO26(MiniCPMO):
     def set_input_embeddings(self, value):
         self.llm.token_embedding = value
 
-    def get_output_embeddings(self):
-        return self.llm.lm_head
-
-    def set_output_embeddings(self, new_embeddings):
-        self.llm.lm_head = new_embeddings
-
     def subsequent_chunk_mask(
         self,
         size: int,
@@ -509,18 +503,6 @@ class MiniCPMO26(MiniCPMO):
 
     def _decode_stream(self, *args, **kwargs):
         raise NotImplementedError("Threaded text streaming is not qualified for local MiniCPM-o.")
-
-    def _decode_text(self, result_ids, tokenizer):
-        terminators = [tokenizer.convert_tokens_to_ids(i) for i in self.terminators]
-        result_text = []
-        for result in result_ids:
-            result = result[result != 0]
-            if result[0] == tokenizer.bos_id:
-                result = result[1:]
-            if result[-1] in terminators:
-                result = result[:-1]
-            result_text.append(tokenizer.decode(result))
-        return result_text
 
     def get_sys_prompt(self, ref_audio=None, mode="default", language="zh"):
         """
