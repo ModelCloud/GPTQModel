@@ -17,9 +17,13 @@ unavailable, every format falls back to the reference Torch codec path.
 
 from __future__ import annotations
 
+import threading
+import weakref
 from functools import lru_cache
 
 import torch
+
+from gptqmodel_nfx._mlx_bridge import to_mx, to_torch
 
 
 _GROUP = 8
@@ -112,50 +116,84 @@ def _check_escapes(escapes: torch.Tensor, dtype: torch.dtype) -> None:
         raise TypeError(f"escapes for {dtype} must be {expected}, got {escapes.dtype}")
 
 
+#: Escape-index validation is a full pass over the packed buffer, so it is
+#: memoized per live packed tensor. The key carries the tensor's address, size,
+#: dtype and mutation counter; the stored weakref proves the entry still
+#: belongs to the same object, so an address reused after a free cannot hit.
+_VALIDATED: dict = {}
+_VALIDATED_LOCK = threading.Lock()
+
+
+def _validation_key(packed, escapes, dtype):
+    return (
+        packed.data_ptr(),
+        packed.numel(),
+        packed.dtype,
+        packed._version,
+        escapes.data_ptr(),
+        int(escapes.shape[0]),
+        dtype,
+    )
+
+
 def _check_escape_indices(
     packed: torch.Tensor, escapes: torch.Tensor, dtype: torch.dtype
 ) -> None:
     """Reject corrupt escape indexes before a kernel reads out of bounds."""
+
+    # No early return for an empty table: a corrupt group can zero its meta
+    # plane and claim to be escaped, which would index an empty table.
+    key = _validation_key(packed, escapes, dtype)
+    with _VALIDATED_LOCK:
+        ref = _VALIDATED.get(key)
+        if ref is not None and ref() is packed:
+            return
+    _scan_escape_indices(packed, escapes, dtype)
+    with _VALIDATED_LOCK:
+        if len(_VALIDATED) > 128:
+            _VALIDATED.clear()
+        _VALIDATED[key] = weakref.ref(packed)
+
+
+def _scan_escape_indices(
+    packed: torch.Tensor, escapes: torch.Tensor, dtype: torch.dtype
+) -> None:
+    """One vectorized pass: the slow part, run at most once per tensor."""
 
     limit = int(escapes.shape[0])
     if dtype == torch.bfloat16:
         super_atom = packed.reshape(-1, 3, 512)
         meta = super_atom[:, 0].reshape(-1, 32, 4, 4).permute(0, 2, 1, 3).reshape(-1, 4)
         escaped = (meta == 0).all(1)
-        if bool(escaped.any()):
-            low = (
-                super_atom[:, 1:]
-                .reshape(-1, 2, 32, 2, 8)
-                .permute(0, 1, 3, 2, 4)
-                .reshape(-1, 8)
-            )
-            rows = low[escaped].to(torch.int64)
-            index = (
-                rows[:, 0]
-                | (rows[:, 1] << 8)
-                | (rows[:, 2] << 16)
-                | (rows[:, 3] << 24)
-            )
-            if int(index.max()) >= limit:
-                raise ValueError("escape index out of range")
+        low = (
+            super_atom[:, 1:]
+            .reshape(-1, 2, 32, 2, 8)
+            .permute(0, 1, 3, 2, 4)
+            .reshape(-1, 8)
+        )
+        index = (
+            low[:, 0].to(torch.int64)
+            | (low[:, 1].to(torch.int64) << 8)
+            | (low[:, 2].to(torch.int64) << 16)
+            | (low[:, 3].to(torch.int64) << 24)
+        )
+        if bool(((index >= limit) & escaped).any()):
+            raise ValueError("escape index out of range")
         return
 
     group_bytes = _group_bytes(dtype)
     rows = packed.reshape(-1, group_bytes)
     meta_bytes = _GROUP * (1 + 4) // 8
-    for chunk in rows.split(1 << 16):
-        escaped = (chunk[:, :meta_bytes] == 0).all(1)
-        if not bool(escaped.any()):
-            continue
-        index_bytes = chunk[escaped][:, meta_bytes : meta_bytes + 4].to(torch.int64)
-        index = (
-            index_bytes[:, 0]
-            | (index_bytes[:, 1] << 8)
-            | (index_bytes[:, 2] << 16)
-            | (index_bytes[:, 3] << 24)
-        )
-        if int(index.max()) >= limit:
-            raise ValueError("escape index out of range")
+    index_bytes = rows[:, meta_bytes : meta_bytes + 4].to(torch.int64)
+    index = (
+        index_bytes[:, 0]
+        | (index_bytes[:, 1] << 8)
+        | (index_bytes[:, 2] << 16)
+        | (index_bytes[:, 3] << 24)
+    )
+    escaped = (rows[:, :meta_bytes] == 0).all(1)
+    if bool(((index >= limit) & escaped).any()):
+        raise ValueError("escape index out of range")
 
 
 def _validate(ord, dim, keepdim) -> None:
@@ -195,25 +233,10 @@ uint base = (uint)exp_base[0];
 float acc = 0.0f;
 for (uint g = tid; g < groups_per_row; g += tgs) {{
   device const uchar* p = packed + ((ulong)row * groups_per_row + g) * 28ul;
-  uint meta[8];
-  uint mant[8];
-  bool escaped = true;
-  for (uint i = 0; i < 8; ++i) {{
-    meta[i] = nfx_load_bits(p, i * 5u, 5u);
-    mant[i] = nfx_load_bits(p + 5, i * 23u, 23u);
-    if (meta[i] != 0u) escaped = false;
-  }}
   float v[8];
-  if (escaped) {{
-    uint idx = (uint)p[5] | ((uint)p[6] << 8) | ((uint)p[7] << 16) | ((uint)p[8] << 24);
+  if (!nfx28_words(p, base, v)) {{
+    uint idx = nfx28_escape_index(p);
     for (uint i = 0; i < 8; ++i) v[i] = as_type<float>(escapes[(ulong)idx * 8ul + i]);
-  }} else {{
-    for (uint i = 0; i < 8; ++i) {{
-      uint sign = meta[i] >> 4;
-      uint off = meta[i] & 15u;
-      uint exp = 2u * base + off;
-      v[i] = as_type<float>((sign << 31) | (exp << 23) | mant[i]);
-    }}
   }}
   for (uint i = 0; i < 8; ++i) {{
     float x = v[i];
@@ -343,24 +366,22 @@ def _mlx_vector_norm(
     n: int,
     k: int,
 ) -> torch.Tensor:
-    import numpy as np
-
     mx = _load_mlx()
     assert mx is not None
 
-    packed_cpu = packed.detach().cpu().contiguous()
-    escapes_cpu = escapes.detach().cpu().contiguous()
-    if dtype == torch.bfloat16:
-        escape_bits = escapes_cpu.numpy().view(np.uint16)
-        kernel = _nf12_kernel(ord)
-    else:
-        escape_bits = escapes_cpu.numpy().view(np.uint32)
-        kernel = _nf28_kernel(ord)
+    kernel = _nf12_kernel(ord) if dtype == torch.bfloat16 else _nf28_kernel(ord)
+
+    # Keep both operands on their own device. DLPack hands MLX a view of the
+    # unified-memory buffer the caller already owns; a host round trip would
+    # move the whole packed matrix to the CPU and back on every call, which
+    # costs more than the kernel (235 MB at 8192 rows).
+    packed_mx = to_mx(packed)
+    escapes_mx = to_mx(escapes)
 
     out = kernel(
         inputs=[
-            mx.array(packed_cpu.numpy()),
-            mx.array(escape_bits),
+            packed_mx,
+            escapes_mx,
             mx.array([exp_base], dtype=mx.int32),
             mx.array([n, k], dtype=mx.int32),
         ],
@@ -373,21 +394,15 @@ def _mlx_vector_norm(
     if dim is None:
         total = mx.sum(out)
         value = mx.sqrt(total) if ord == 2 else mx.power(total, 1.0 / 3.0)
-        result = np.array(value)
-        tensor = torch.from_numpy(result)
+        tensor = to_torch(value, device=packed.device, dtype=dtype)
         if keepdim:
             tensor = tensor.reshape(1, 1)
     else:
         value = mx.sqrt(out) if ord == 2 else mx.power(out, 1.0 / 3.0)
-        tensor = torch.from_numpy(np.array(value))
+        tensor = to_torch(value, device=packed.device, dtype=dtype)
         if keepdim:
             tensor = tensor.unsqueeze(-1)
-
-    if dtype == torch.bfloat16:
-        tensor = tensor.to(torch.bfloat16)
-    else:
-        tensor = tensor.to(dtype)
-    return tensor.to(packed.device)
+    return tensor
 
 
 def _torch_fallback(

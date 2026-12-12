@@ -33,6 +33,8 @@ from functools import lru_cache
 
 import torch
 
+from gptqmodel_nfx._metal_nf28 import NF28_GROUP_HEADER
+
 
 #: Tile side used by the blocked Metal factorization.  Three/four 32x33 FP32
 #: threadgroup arrays fit in ~17 KB, under the 32 KB threadgroup budget.
@@ -49,16 +51,8 @@ _NF57 = torch.float64
 _METAL_DTYPES = (_NF28, _NF12)
 
 
-_HEADER = r"""
-inline uint nfx_load_bits(device const uchar* p, uint bit_off, uint width) {
-  uint v = 0;
-  for (uint k = 0; k < width; ++k) {
-    uint b = bit_off + k;
-    uint bit = (p[b >> 3] >> (b & 7)) & 1u;
-    v |= bit << (width - 1 - k);
-  }
-  return v;
-}
+
+_HEADER = NF28_GROUP_HEADER + r"""
 
 // Decode one 32x32 NF28 tile.  Eight consecutive columns share a 28-byte
 // group, so a thread decodes a whole group and writes eight values.
@@ -79,30 +73,13 @@ inline void nfx28_decode_tile(device const uchar* packed,
     uint gc = idx & 3u;
     ulong gid = (ulong)(r0 + rr) * groups_per_row + (c0 >> 3) + gc;
     device const uchar* g = packed + gid * 28ul;
-    uint meta[8];
-    uint mant[8];
-    bool escaped = true;
-    for (uint i = 0; i < 8u; ++i) {
-      meta[i] = nfx_load_bits(g, i * 5u, 5u);
-      mant[i] = nfx_load_bits(g + 5, i * 23u, 23u);
-      if (meta[i] != 0u) escaped = false;
-    }
     uint col = gc << 3;
-    if (escaped) {
-      uint index = (uint)g[5] | ((uint)g[6] << 8) | ((uint)g[7] << 16) |
-                   ((uint)g[8] << 24);
-      for (uint i = 0; i < 8u; ++i) {
-        dst[rr * stride + col + i] = as_type<float>(escapes[(ulong)index * 8ul + i]);
-      }
-    } else {
-      for (uint i = 0; i < 8u; ++i) {
-        uint sign = meta[i] >> 4;
-        uint off = meta[i] & 15u;
-        uint exp = 2u * exp_base + off;
-        dst[rr * stride + col + i] =
-            as_type<float>((sign << 31) | (exp << 23) | mant[i]);
-      }
+    float v[8];
+    if (!nfx28_words(g, exp_base, v)) {
+      uint index = nfx28_escape_index(g);
+      for (uint i = 0; i < 8u; ++i) v[i] = as_type<float>(escapes[(ulong)index * 8ul + i]);
     }
+    for (uint i = 0; i < 8u; ++i) dst[rr * stride + col + i] = v[i];
   }
 }
 
