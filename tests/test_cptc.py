@@ -202,6 +202,41 @@ def test_packing_and_decoder_match_independent_oracle(bits, block_size):
         torch.testing.assert_close(decode_weight(*operands, spec, k), _decode_oracle(*operands, spec, k), atol=0, rtol=0)
 
 
+@pytest.mark.parametrize("bits", range(1, 7))
+@pytest.mark.parametrize("block_size", (128, 256))
+def test_pack_states_matches_wide_word_oracle(bits, block_size):
+    """The byte-sliced fast path must equal the plain shift-and-sum packing."""
+    spec = CPTCSpec(bits=bits, block_size=block_size)
+    states = torch.randint(0, 1 << spec.trellis_depth, (5, block_size), generator=torch.Generator().manual_seed(17))
+    expected = states.reshape(5, spec.block_size // 8, 8).long() & ((1 << bits) - 1)
+    code_shifts = torch.arange(8) * bits
+    byte_shifts = torch.arange(bits) * 8
+    words = (expected << code_shifts).sum(dim=-1, keepdim=True)
+    oracle = (words >> byte_shifts).to(torch.uint8).flatten(-2)
+    assert torch.equal(pack_states(states, spec), oracle)
+
+
+def test_min_index_split_matches_fused_reduction_with_ties():
+    from gptqmodel.quantization.cptc import _min_index
+
+    values = torch.tensor([
+        [[3.0, 1.0, 1.0], [2.0, 2.0, 0.0]],
+        [[5.0, 4.0, 4.0], [7.0, 6.0, 6.0]],
+    ])
+    expected_values, expected_indices = values.min(dim=-1)
+    actual_values, actual_indices = _min_index(values, -1)
+    assert torch.equal(actual_values, expected_values)
+    assert torch.equal(actual_indices, expected_indices)
+    # Exercise the large-tensor branch too: both must pick the first minimum.
+    large = torch.zeros((8, 2, 128, 16))
+    large[..., 3] = -1.0
+    large[..., 7] = -1.0
+    expected_values, expected_indices = large.min(dim=-1)
+    actual_values, actual_indices = _min_index(large, -1)
+    assert torch.equal(actual_values, expected_values)
+    assert torch.equal(actual_indices, expected_indices)
+
+
 def test_scalar_trellis_threshold_and_tail_biting():
     scalar = CPTCSpec(bits=1, trellis_depth=1, table_q=1)
     midpoint = torch.tensor(0.5)
@@ -865,7 +900,7 @@ def test_cpu_native_encoder_matches_torch_reference(bits, block_size):
     ops = cptc.cpu_ops()
     if ops is None:
         pytest.skip("CPTC CPU encoder could not be built on this host")
-    assert ops.isa() in (0, 1, 2)
+    assert ops.isa() in (0, 1, 2, 3)
 
     spec = CPTCSpec(bits=bits, block_size=block_size)
     table = gaussian_table(spec, "cpu")
@@ -880,7 +915,7 @@ def test_cpu_native_encoder_matches_torch_reference(bits, block_size):
     assert torch.equal(viterbi_encode(targets, decoded, spec, native=ops), torch_path)
     # Every ISA computes the same discrete path; requesting one the host does
     # not provide falls back to its best available path.
-    for isa in (0, 1, 2):
+    for isa in (0, 1, 2, 3):
         assert torch.equal(ops.encode(targets.contiguous(), decoded.contiguous(), bits, isa), torch_path)
 
 

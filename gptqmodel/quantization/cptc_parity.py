@@ -5,6 +5,8 @@
 
 import torch
 
+from .cptc import _min_index
+
 
 SCALE_GROUP = 64
 PARITY_GROUP = SCALE_GROUP // 8
@@ -37,14 +39,20 @@ def _exact_parity_search(blocks, decoded, spec, codes):
     choices = 1 << spec.bits
     prefixes = 1 << (spec.trellis_depth - spec.bits)
     device = blocks.device
-    suffix = torch.arange(decoded.numel(), device=device) & (prefixes - 1)
+    states = torch.arange(decoded.numel(), device=device)
+    suffix = states & (prefixes - 1)
     symbol_parity = torch.tensor([i.bit_count() % 2 for i in range(choices)], device=device)
     symbol_parity = symbol_parity.repeat(prefixes)
+    # cost[q_out, s] = error[s] + best[q_out ^ parity(s), s & (prefixes-1)].
+    # That mapping is static, so resolve it once into a flat gather instead of
+    # rebuilding a broadcast index tensor on all 128 forward steps.
     lanes = torch.arange(2, device=device)[:, None]
+    gather = ((lanes ^ symbol_parity) * prefixes + suffix).flatten()
     batch = torch.arange(count, device=device)
     back = torch.empty((length, count, 2, prefixes), device=device, dtype=torch.uint8)
     shifts = torch.arange(8, device=device)
     metadata = ((codes[..., None] >> shifts) & 1).flatten(1)
+    lanes_size = 2 * prefixes
 
     def search(targets, constraints, seam=None):
         best = torch.full((count, 2, prefixes), torch.inf, device=device)
@@ -53,9 +61,11 @@ def _exact_parity_search(blocks, decoded, spec, codes):
         else:
             best[batch, 0, seam] = 0
         for step in range(length):
-            error = (targets[:, step, None] - decoded).square()
-            cost = error[:, None, :] + best[:, lanes ^ symbol_parity, suffix]
-            best, previous = cost.reshape(count, 2, prefixes, choices).min(dim=-1)
+            error = targets[:, step, None] - decoded
+            error.square_()
+            cost = best.reshape(count, lanes_size).index_select(1, gather).view(count, 2, -1)
+            cost.add_(error.unsqueeze(1))
+            best, previous = _min_index(cost.view(count, 2, prefixes, choices), -1)
             if (step + 1) % PARITY_GROUP == 0:
                 required = constraints[:, step // PARITY_GROUP]
                 previous[:, 0] = previous[batch, required]
@@ -129,7 +139,11 @@ def encode_scaled_parity(blocks, counts, loading, limits, decoded, spec, native,
     codes = _scale_codes(scales, anchor)
     scales = decode_scale_codes(codes, anchor)
     targets = groups / torch.where(scales > 0, scales, 1).unsqueeze(-1)
-    targets = torch.nan_to_num(targets, nan=0, posinf=2048, neginf=-2048).clamp(-2048, 2048)
+    torch.nan_to_num_(targets, nan=0.0, posinf=2048.0, neginf=-2048.0)
+    targets.clamp_(-2048, 2048)
     paths = encode_parity(targets.flatten(1), decoded, spec, native, codes)
-    reconstructed = decoded[paths.long()].float().reshape_as(groups) * scales.unsqueeze(-1)
+    values = decoded[paths]
+    if values.dtype != torch.float32:
+        values = values.float()
+    reconstructed = values.reshape_as(groups) * scales.unsqueeze(-1)
     return paths, reconstructed.flatten(1), finite & torch.isfinite(reconstructed).all()

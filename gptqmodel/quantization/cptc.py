@@ -147,6 +147,19 @@ def _lookup(indices: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
     return torch.where(mirrored, -table[indices], table[indices])
 
 
+def _min_index(values: torch.Tensor, dim: int):
+    """Return ``values.min(dim)``, split into ``amin``/``argmin`` when cheaper.
+
+    On CPU the combined values+indices reduction is far slower than two
+    separate reductions for small tensors. Both pick the first minimal index,
+    so the split is bit-identical; large reductions and accelerators keep the
+    fused kernel.
+    """
+    if values.device.type == "cpu" and values.numel() <= 16384:
+        return values.amin(dim), values.argmin(dim)
+    return values.min(dim)
+
+
 def unpack_states(packed: torch.Tensor, spec: CPTCSpec) -> torch.Tensor:
     """Algorithm 2, reading each little-endian window relative to its own block."""
     positions = torch.arange(spec.block_size, device=packed.device) * spec.bits
@@ -160,9 +173,26 @@ def unpack_states(packed: torch.Tensor, spec: CPTCSpec) -> torch.Tensor:
 def pack_states(states: torch.Tensor, spec: CPTCSpec) -> torch.Tensor:
     """Write the low K bits of each state into the byte stream."""
     # Each eight consecutive codes fill exactly K bytes. No scatter/atomics.
-    codes = states.reshape(*states.shape[:-1], spec.block_size // 8, 8).long() & ((1 << spec.bits) - 1)
-    code_shifts = torch.arange(8, device=states.device) * spec.bits
-    byte_shifts = torch.arange(spec.bits, device=states.device) * 8
+    bits = spec.bits
+    if 8 % bits == 0:
+        # When K divides 8 every byte is a disjoint slice of whole codes, so
+        # OR the shifted codes byte-by-byte instead of building a wide word.
+        per_byte = 8 // bits
+        codes = states.reshape(*states.shape[:-1], spec.block_bytes, per_byte)
+        codes = codes & ((1 << bits) - 1)
+        packed = codes[..., 0]
+        for index in range(1, per_byte):
+            packed = packed | (codes[..., index] << (index * bits))
+        return packed.to(torch.uint8)
+    # Eight codes span 8*K bits, so int32 is enough through K=4 and halves the
+    # element traffic of the shift/sum on the packing hot path.
+    dtype = torch.int32 if bits <= 4 else torch.int64
+    codes = states.reshape(*states.shape[:-1], spec.block_size // 8, 8)
+    if codes.dtype != dtype:
+        codes = codes.to(dtype)
+    codes = codes & ((1 << bits) - 1)
+    code_shifts = torch.arange(8, device=states.device, dtype=dtype) * bits
+    byte_shifts = torch.arange(bits, device=states.device, dtype=dtype) * 8
     words = (codes << code_shifts).sum(dim=-1, keepdim=True)
     return (words >> byte_shifts).to(torch.uint8).flatten(-2)
 
@@ -199,12 +229,13 @@ def _viterbi_pass(blocks, decoded, spec, back, overlap=None):
         cost.masked_fill_(suffixes != overlap.unsqueeze(1), float("inf"))
     first = 0 if overlap is not None else length // 2
     for step in range(length):
-        best, low_bits = cost.reshape(count, prefixes, choices).min(dim=2)
+        best, low_bits = _min_index(cost.reshape(count, prefixes, choices), 2)
         if step >= first:
             back[step].copy_(low_bits)
         if step + 1 < length:
-            error = (blocks[:, step + 1:step + 2] - decoded).square()
-            cost = (error.view(count, choices, prefixes) + best[:, None, :]).view(count, -1)
+            error = blocks[:, step + 1:step + 2] - decoded
+            error.square_()
+            cost = error.view(count, choices, prefixes).add_(best[:, None, :]).view(count, -1)
     prefix = best.argmin(dim=1) if overlap is None else overlap
     if overlap is not None:
         path = torch.empty_like(blocks, dtype=torch.int32)
@@ -235,16 +266,22 @@ def viterbi_encode(blocks: torch.Tensor, decoded: torch.Tensor, spec: CPTCSpec, 
     if blocks.shape[0] == 0:
         return torch.empty_like(blocks, dtype=torch.int32)
     paths = []
+    # The codebook is shared by every chunk; the native encoder only reads it,
+    # so normalize it once instead of re-checking contiguity per dispatch.
+    codebook = decoded.contiguous() if native is not None else decoded
     for chunk in blocks.split(_encode_batch_size(spec)):
         if spec.trellis_depth == spec.bits:
             # No carry bits link successive symbols. Avoid adding a running
             # cost that can erase the difference between adjacent values.
-            paths.append((chunk.float().unsqueeze(-1) - decoded).abs().argmin(dim=-1).int())
+            error = chunk.float().unsqueeze(-1) - decoded
+            paths.append(error.abs_().argmin(dim=-1).int())
         elif native is None:
             paths.append(_viterbi_reference(chunk.float(), decoded, spec))
         else:
-            paths.append(native.encode(chunk.float().contiguous(), decoded.contiguous(), spec.bits))
-    return torch.cat(paths, dim=0)
+            paths.append(native.encode(chunk.float().contiguous(), codebook, spec.bits))
+    # One chunk is the common case (and every YAQA tile wavefront); avoid the
+    # extra allocate-and-copy that ``cat`` performs for a single element.
+    return paths[0] if len(paths) == 1 else torch.cat(paths, dim=0)
 
 
 def _starting_table(spec, indices):
@@ -420,15 +457,20 @@ def fit_projection_codebook(weight, spec, *, device, native, tile_rows=1, seed=0
 
 
 def encode_absolute_blocks(blocks, decoded, spec, native, units):
-    targets = torch.nan_to_num(blocks * units, nan=0.0, posinf=2048.0, neginf=-2048.0)
-    return viterbi_encode(targets.clamp(-2048, 2048), decoded, spec, native=native)
+    # ``blocks * units`` is already a fresh tensor, so sanitize and clamp in
+    # place instead of materializing two more full-size copies per call.
+    targets = blocks * units
+    torch.nan_to_num_(targets, nan=0.0, posinf=2048.0, neginf=-2048.0)
+    targets.clamp_(-2048, 2048)
+    return viterbi_encode(targets, decoded, spec, native=native)
 
 
 def _block_scales(blocks, count, loading, limits):
     low, high = torch.aminmax(blocks, dim=-1)
     maximum = torch.maximum(low.abs(), high.abs())
     normalized = blocks / torch.where(maximum > 0, maximum, 1).unsqueeze(-1)
-    rms = (normalized.square().sum(dim=-1) / count).sqrt() * maximum
+    normalized.square_()
+    rms = (normalized.sum(dim=-1) / count).sqrt() * maximum
     negative_limit, positive_limit = limits
     range_scale = torch.maximum(-low / negative_limit, high / positive_limit)
     scale = torch.maximum(rms / loading, range_scale)
@@ -444,7 +486,8 @@ def _encode_scaled_blocks(blocks, scales, decoded, spec, native):
     targets = blocks / torch.where(scales > 0, scales, 1).unsqueeze(-1)
     # Bound the FP32 squared-error cost for extreme inputs and defer reporting
     # invalid source values to the caller's end-of-pack validation.
-    targets = torch.nan_to_num(targets, nan=0, posinf=2048, neginf=-2048).clamp(-2048, 2048)
+    torch.nan_to_num_(targets, nan=0.0, posinf=2048.0, neginf=-2048.0)
+    targets.clamp_(-2048, 2048)
     return viterbi_encode(targets, decoded, spec, native=native)
 
 
@@ -460,7 +503,13 @@ def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
     scale, finite = _block_scales(blocks, count, loading, limits)
     paths = _encode_scaled_blocks(blocks, scale, decoded, spec, native)
     if bool(finite):
-        decoded_values = scale.unsqueeze(-1) * decoded[paths.long()]
+        # ``paths`` is int32; indexing accepts it directly, and the gathered
+        # values are a fresh tensor we can scale in place.
+        decoded_values = decoded[paths]
+        if decoded_values.dtype == scale.dtype:
+            decoded_values.mul_(scale.unsqueeze(-1))
+        else:
+            decoded_values = decoded_values * scale.unsqueeze(-1)
         if not bool(torch.isfinite(decoded_values).all()):
             peak = decoded_values.abs().max()
             raise ValueError(
@@ -558,13 +607,16 @@ def quantize_weight(
     if instream:
         starts = torch.arange(0, blocks_per_row * spec.block_size, SCALE_GROUP, device=device)
         counts = (in_features - starts).clamp(1, SCALE_GROUP).view(blocks_per_row, -1)
+        counts_all = counts.repeat(out_features, 1)
     elif not fitted:
         counts = torch.full((blocks_per_row,), spec.block_size, device=device, dtype=torch.float32)
         counts[-1] -= padding
+        counts_all = counts.repeat(out_features)
     invalid = torch.zeros((), device=device, dtype=torch.bool)
     rows_per_batch = max(1, batch_size // blocks_per_row)
     for start in range(0, out_features, rows_per_batch):
         end = min(start + rows_per_batch, out_features)
+        block_start, block_end = start * blocks_per_row, end * blocks_per_row
         rows = weight[start:end].to(device=device, dtype=torch.float32)
         blocks = torch.nn.functional.pad(rows, (0, padding)).view(-1, spec.block_size)
         if fitted:
@@ -572,12 +624,12 @@ def quantize_weight(
             path = encode_absolute_blocks(blocks, decoded, spec, native, units)
         elif instream:
             path, _, finite = encode_scaled_parity(
-                blocks, counts.repeat(end - start, 1), loading, limits, decoded, spec, native, anchor,
+                blocks, counts_all[block_start:block_end], loading, limits, decoded, spec, native, anchor,
             )
             invalid |= ~finite
         else:
             scale, path, finite = _encode_block_batch(
-                blocks, counts.repeat(end - start), _TABLE_STORAGE_SCALE, limits, decoded, spec, native,
+                blocks, counts_all[block_start:block_end], _TABLE_STORAGE_SCALE, limits, decoded, spec, native,
             )
             invalid |= ~finite
             scales[start:end].copy_(scale.view(end - start, blocks_per_row))
