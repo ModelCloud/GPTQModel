@@ -168,7 +168,7 @@ def _full_float64_oracle(model, input_ids):
     def norm(x, key, eps=None):
         return x / torch.sqrt(torch.mean(x * x, dim=-1, keepdim=True) + (eps or c.rms_norm_eps)) * weights[key + ".weight"]
 
-    hidden = F.embedding(input_ids, weights["model.embed_tokens.weight"])
+    hidden = F.embedding(input_ids, weights["model.token_embedding.weight"])
     mem = c.num_memory_tokens
     if mem:
         hidden = torch.cat((weights["model.memory_tokens"][None].expand(hidden.shape[0], -1, -1), hidden), 1)
@@ -245,9 +245,9 @@ def _full_float64_oracle(model, input_ids):
             contributions = []
             for expert in range(c.num_experts):
                 prefix = root + f".moe.experts.{expert}"
-                up = linear(x, prefix + ".up_proj")
-                up = F.silu(linear(x, prefix + ".gate_proj")) * up if c.mlp_hidden_act == "silu" else up.relu().square()
-                contributions.append(linear(up, prefix + ".down_proj"))
+                up = linear(x, prefix + ".up")
+                up = F.silu(linear(x, prefix + ".gate")) * up if c.mlp_hidden_act == "silu" else up.relu().square()
+                contributions.append(linear(up, prefix + ".down"))
             if c.num_experts == 1:
                 hidden += contributions[0]
             else:
@@ -395,7 +395,7 @@ def test_safetensors_save_reload_resave_equivalence(tmp_path, tied):
         for key, value in model.state_dict().items():
             torch.testing.assert_close(loaded.state_dict()[key], value, rtol=0, atol=0)
         torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, rtol=0, atol=0)
-        assert (loaded.lm_head.weight is loaded.model.embed_tokens.weight) == tied
+        assert (loaded.lm_head.weight is loaded.model.token_embedding.weight) == tied
         model = loaded
 
 

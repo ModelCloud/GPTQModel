@@ -116,7 +116,7 @@ def reference_routing(scores, epsilon):
 def reference_forward(model, ids, mask, positions, *, window=None):
     """Functional source-equation oracle; does not call port modules or cache helpers."""
     state, config = model.state_dict(), model.config
-    hidden = F.embedding(ids, state["model.embed_tokens.weight"])
+    hidden = F.embedding(ids, state["model.token_embedding.weight"])
     states, routers = [hidden], []
     batch, seq, width = hidden.shape
     heads, kv_heads = config.num_attention_heads, config.num_key_value_heads
@@ -136,9 +136,9 @@ def reference_forward(model, ids, mask, positions, *, window=None):
                                 state[prefix + name + ".bias"], config.rms_norm_eps)
 
         x = norm(hidden, "input_layernorm")
-        q = linear(x, "self_attn.q_proj").reshape(batch, seq, heads, dim).transpose(1, 2)
-        k = linear(x, "self_attn.k_proj").reshape(batch, seq, kv_heads, dim).transpose(1, 2)
-        v = linear(x, "self_attn.v_proj").reshape(batch, seq, kv_heads, dim).transpose(1, 2)
+        q = linear(x, "self_attn.q").reshape(batch, seq, heads, dim).transpose(1, 2)
+        k = linear(x, "self_attn.k").reshape(batch, seq, kv_heads, dim).transpose(1, 2)
+        v = linear(x, "self_attn.v").reshape(batch, seq, kv_heads, dim).transpose(1, 2)
         q = q * cos + torch.cat([-q[..., dim // 2:], q[..., :dim // 2]], -1) * sin
         k = k * cos + torch.cat([-k[..., dim // 2:], k[..., :dim // 2]], -1) * sin
         k = k.repeat_interleave(heads // kv_heads, 1)
@@ -151,7 +151,7 @@ def reference_forward(model, ids, mask, positions, *, window=None):
         scores = scores + torch.zeros_like(scores).masked_fill(~valid, torch.finfo(hidden.dtype).min)
         probabilities = scores.float().softmax(-1).to(hidden.dtype)
         attention = (probabilities @ v).transpose(1, 2).reshape(batch, seq, width)
-        hidden = hidden + linear(attention, "self_attn.o_proj")
+        hidden = hidden + linear(attention, "self_attn.out")
         x = norm(hidden, "post_attention_layernorm").reshape(-1, width)
         router = linear(x, "block_sparse_moe.gate")
         weights, experts = reference_routing(router, config.router_jitter_noise)
@@ -371,7 +371,7 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
     )
-    expected = {"self_attn." + name + "_proj" for name in ("q", "k", "v", "o")}
+    expected = {"self_attn." + name for name in ("q", "k", "v", "out")}
     expected |= {f"block_sparse_moe.experts.{i}.{name}" for i in range(3) for name in ("w1", "w2", "w3")}
     layer = wrapper.model.model.layers[0]
     packed = {name for name, module in layer.named_modules() if isinstance(module, AwqTorchLinear)}
