@@ -51,7 +51,7 @@ from ..quantization.config import (
 )
 from ..utils import has_gil_disabled
 from ..utils.device import get_device
-from ..utils.device_telemetry import emit_device_telemetry
+from ..utils.device_telemetry import device_telemetry_enabled, emit_device_telemetry
 from ..utils.kernel import configure_kernel, resolve_kernel_config
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.looper_helpers import (
@@ -393,13 +393,29 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         qcfg = getattr(self.processor, "qcfg", None)
         return bool(qcfg is not None and encoder_stages_on_host(qcfg))
 
-    def _prepare_named_module_for_quantization(self, named: NamedModule, target_device: torch.device) -> None:
-        """Move a weight-only module to the assigned quantization device."""
+    def _prepare_named_module_for_quantization(
+        self,
+        named: NamedModule,
+        target_device: torch.device,
+        *,
+        device_assigned: bool = False,
+    ) -> None:
+        """Move a weight-only module to the assigned quantization device.
 
-        try:
-            previous_device = get_device(named.module)
-        except Exception:
-            previous_device = None
+        ``device_assigned`` lets ``_quantize_subset_modules`` hand over the
+        device it already resolved, so the per-module scheduler lock is taken
+        once instead of twice. The scheduler's cache-hit telemetry event is
+        still emitted, in the same order, so diagnostics are unchanged.
+        """
+
+        # ``previous_device`` only feeds the telemetry event below; skip the
+        # parameter walk entirely when telemetry is disabled (the default).
+        previous_device = None
+        if device_telemetry_enabled():
+            try:
+                previous_device = get_device(named.module)
+            except Exception:
+                previous_device = None
         host_encoder = self._encoder_stages_on_host()
         with device_ctx(target_device):
             if not host_encoder:
@@ -412,6 +428,13 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             named.state["quant_device"] = target_device
             named.target_device = target_device
             named.module.target_device = target_device
+        if device_assigned:
+            key = getattr(named, "full_name", None) or named.name
+            emit_device_telemetry(
+                self._quant_device_event_prefix + "quant_device_cache_hit",
+                module=key,
+                target_device=target_device,
+            )
         emit_device_telemetry(
             "weight_only_quant_prepare",
             module=getattr(named, "full_name", named.name),
@@ -420,14 +443,24 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
             host_encoder=host_encoder,
         )
 
-    def _move_named_module_to_cpu(self, named: NamedModule) -> None:
-        """Return a processed weight-only module to CPU before finalization."""
+    def _move_named_module_to_cpu(
+        self,
+        named: NamedModule,
+        *,
+        previous_device: Optional[torch.device] = None,
+    ) -> None:
+        """Return a processed weight-only module to CPU before finalization.
+
+        ``previous_device`` lets ``_finalize_quantized_module`` reuse the
+        device it already read instead of walking the module again.
+        """
 
         module_label = getattr(named, "full_name", named.name)
-        try:
-            previous_device = get_device(named.module)
-        except Exception:
-            previous_device = None
+        if previous_device is None:
+            try:
+                previous_device = get_device(named.module)
+            except Exception:
+                previous_device = None
 
         start = time.perf_counter()
         if previous_device != CPU:
@@ -462,13 +495,19 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         self,
         named: NamedModule,
         target_device: torch.device,
+        *,
+        device_assigned: bool = False,
     ) -> Tuple[
         NamedModule,
         Optional[WeightOnlyProcessorConfig],
     ]:
         """Run one module's weight-only quantization on its assigned device."""
 
-        self._prepare_named_module_for_quantization(named, target_device)
+        self._prepare_named_module_for_quantization(
+            named,
+            target_device,
+            device_assigned=device_assigned,
+        )
         with device_ctx(target_device):
             active_qcfg = self.processor.quantize_module(named, device=target_device)
         self._move_named_module_to_cpu(named)
@@ -491,7 +530,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         except Exception:
             current_device = None
         if current_device != CPU:
-            self._move_named_module_to_cpu(named)
+            self._move_named_module_to_cpu(named, previous_device=current_device)
         else:
             named.target_device = CPU
             named.module.target_device = CPU
@@ -674,7 +713,11 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
 
         if len(self._quant_devices) <= 1 or len(task_specs) <= 1:
             for named, target_device in task_specs:
-                quantized, active_qcfg = self._quantize_named_module(named, target_device)
+                quantized, active_qcfg = self._quantize_named_module(
+                    named,
+                    target_device,
+                    device_assigned=True,
+                )
                 if active_qcfg is not None:
                     results_by_name[quantized.full_name] = (quantized, active_qcfg)
         else:
@@ -684,6 +727,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                     self._quantize_named_module,
                     named,
                     target_device,
+                    device_assigned=True,
                 ): named
                 for named, target_device in task_specs
             }

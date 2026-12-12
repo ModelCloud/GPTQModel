@@ -48,7 +48,7 @@ from ..quantization.config import (
 )
 from ..utils.attn_mask import apply_keep_mask_bt
 from ..utils.device import get_device
-from ..utils.device_telemetry import emit_device_telemetry
+from ..utils.device_telemetry import device_telemetry_enabled, emit_device_telemetry
 from ..utils.disk import estimate_disk_io_speed
 from ..utils.kernel import configure_kernel, resolve_kernel_config
 from ..utils.logger import setup_logger
@@ -1475,10 +1475,14 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
     ) -> torch.device:
         """Place a named module and its processor task on the chosen device."""
 
+        # Read the current placement once: the telemetry event and the deferred
+        # source check below used to walk the module's parameters twice.
         try:
-            previous_device = get_device(named_module.module)
+            current_device = get_device(named_module.module)
         except Exception:
-            previous_device = None
+            current_device = None
+        # Only telemetry consumes the previous placement.
+        previous_device = current_device if device_telemetry_enabled() else None
 
         target_device = self._assign_quant_device_for_module(
             named_module,
@@ -1490,12 +1494,20 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             isinstance(decoder_plan, dict)
             and named_module.state.get("auto_module_decoder_forward_mode") == "native"
         )
-        deferred_quant_source = (
+        if (
             isinstance(named_module.state.get("quant_source_module"), torch.nn.Module)
             or named_module.state.get("auto_dtype_cast_source_spec") is not None
             or needs_deferred_quant_source
-            or get_device(named_module.module) == META
-        )
+        ):
+            deferred_quant_source = True
+        else:
+            # An unreadable placement still raises here, exactly as before, but
+            # only when no earlier condition already selected the deferred path.
+            deferred_quant_source = (
+                current_device
+                if current_device is not None
+                else get_device(named_module.module)
+            ) == META
         auto_dtype_cast_source = named_module.state.get("auto_dtype_cast_source_spec")
         if deferred_quant_source:
             prepared = self.gptq_model.shell_module_materialize(

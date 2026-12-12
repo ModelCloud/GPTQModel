@@ -698,6 +698,10 @@ class LoopProcessor:
         self.log = []
         self.log_call_count = 0
         self._log_column_labels: List[str] = []
+        # Key tuple of the last row that resolved the column layout. Rows of one
+        # module family repeat the same keys, so this skips rebuilding and
+        # comparing the label list for every row.
+        self._log_stat_keys: tuple = ()
         self._log_columns = None
         self._log_header_interval = 20
         current_time = datetime.now().strftime("%m_%d_%Y_%Hh_%Mm_%Ss")
@@ -1246,15 +1250,21 @@ class LoopProcessor:
     def _ensure_log_columns(self, stat: Dict[str, Any]) -> bool:
         """Expands the CLI log table to include any new stat keys."""
 
+        stat_keys = tuple(stat)
+        if self._log_columns is not None and stat_keys == self._log_stat_keys:
+            return False
+
         desired_labels = list(DEFAULT_LOG_COLUMNS)
-        for key in stat.keys():
+        for key in stat_keys:
             if key not in desired_labels:
                 desired_labels.append(key)
 
         if self._log_columns is not None and desired_labels == self._log_column_labels:
+            self._log_stat_keys = stat_keys
             return False
 
         self._log_column_labels = desired_labels
+        self._log_stat_keys = stat_keys
         column_specs = [{"label": label, "width": "fit"} for label in self._log_column_labels]
         self._log_columns = log.columns(cols=column_specs, padding=1)
         # simulate some data to snap columns on first print
