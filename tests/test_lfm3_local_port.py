@@ -130,8 +130,12 @@ def test_public_native_load_ignores_auto_map_and_converts_gate(tmp_path, monkeyp
         torch.testing.assert_close(getattr(runtime_owner, name.rsplit(".", 1)[1]), tensor, rtol=0, atol=0)
     assert set(conv_keys) == {f"model.layers.{i}.conv.conv.{suffix}" for i in (0, 1)
                               for suffix in ("weight", "bias")}
+    from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
+
+    runtime_state = wrapper.model.state_dict()
+    mapping = native_checkpoint_key_mapping(set(runtime_state), set(reference.state_dict()))
     for name, tensor in reference.state_dict().items():
-        torch.testing.assert_close(wrapper.model.state_dict()[name], tensor, rtol=0, atol=0)
+        torch.testing.assert_close(runtime_state[mapping.get(name, name)], tensor, rtol=0, atol=0)
     ids = torch.tensor([[4, 5, 6, 7, 4, 6]])
     with torch.inference_mode():
         torch.testing.assert_close(wrapper.model(ids, use_cache=False).logits,
@@ -256,7 +260,7 @@ def test_public_awq_quantizes_every_linear_and_roundtrips(tmp_path, kv_heads, bi
     quantized = {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)}
     expected = {f"model.layers.{i}.{name}" for i in range(3) for name in (
         ["conv.in_proj", "conv.out_proj"] if i == 0 else
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj"])}
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"])}
     expected |= {f"model.layers.{i}.mlp.w{j}" for i in range(3) for j in (1, 2, 3)}
     assert quantized == expected
     scaled_norms = {f"model.layers.{index}.ffn_norm.weight" for index in range(3)}
