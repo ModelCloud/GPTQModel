@@ -16,6 +16,7 @@ import torch
 mx = pytest.importorskip("mlx.core")
 
 import gptqmodel_nfx._mlx_bridge as bridge
+import gptqmodel_torch.mlx_bridge as core
 
 
 _DTYPES = (
@@ -40,7 +41,7 @@ def test_round_trip_is_bit_exact_for_every_supported_dtype(dtype):
         source = torch.arange(64, dtype=torch.int64).to(dtype)
 
     on_device = bridge.to_mx(source)
-    assert on_device.dtype == bridge._mlx_dtype(dtype)
+    assert on_device.dtype == core._mlx_dtype(dtype)
 
     back = bridge.to_torch(on_device, dtype=dtype)
     assert torch.equal(back.cpu(), source.cpu())
@@ -66,17 +67,17 @@ def test_empty_tensor_round_trips():
 
 def test_unknown_dtype_is_rejected_rather_than_guessed():
     with pytest.raises(TypeError):
-        bridge._mlx_dtype(torch.complex64)
+        core._mlx_dtype(torch.complex64)
 
 
 def test_dtype_map_covers_every_declared_entry():
-    for _dtype, name in bridge._TORCH_TO_MLX.items():
+    for _dtype, name in core._TORCH_TO_MLX.items():
         assert hasattr(mx, name), f"missing MLX dtype {name}"
 
 
 def test_transfer_layer_does_not_reference_numpy():
     """The conversion path must not fall back to NumPy."""
 
-    source = pathlib.Path(bridge.__file__).read_text(encoding="utf-8")
+    source = pathlib.Path(core.__file__).read_text(encoding="utf-8")
     assert "numpy" not in source
     assert "np." not in source
