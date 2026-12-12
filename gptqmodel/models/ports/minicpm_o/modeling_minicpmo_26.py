@@ -98,12 +98,6 @@ class MiniCPMO26(MiniCPMO):
             "Legacy 2.6 Vocos codec loading is not qualified. The checkpoint-owned TTS/DVAE remains available."
         )
 
-    def get_input_embeddings(self):
-        return self.llm.get_input_embeddings()
-
-    def set_input_embeddings(self, value):
-        self.llm.token_embedding = value
-
     def subsequent_chunk_mask(
         self,
         size: int,

@@ -142,3 +142,31 @@ def test_codegen_tokenizer_model_input_names_are_per_instance():
         "token_type_ids",
     ]
     assert CodeGenTokenizer.model_input_names == ["input_ids", "attention_mask"]
+
+
+def test_minicpmo26_set_input_embeddings_replaces_the_forward_table():
+    """``MiniCPMO26`` assigned ``self.llm.token_embedding``, which registers a
+    stray module on the decoder wrapper; the decoder kept its own table, so the
+    replacement never reached the forward pass."""
+
+    class Decoder(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = nn.Module()
+            self.model.token_embedding = nn.Embedding(8, 4)
+
+        def get_input_embeddings(self):
+            return self.model.token_embedding
+
+        def set_input_embeddings(self, value):
+            self.model.token_embedding = value
+
+    decoder = Decoder()
+    replacement = nn.Embedding(8, 4)
+
+    modeling_minicpmo_26.MiniCPMO26.set_input_embeddings(
+        types.SimpleNamespace(llm=decoder), replacement
+    )
+
+    assert decoder.model.token_embedding is replacement
+    assert decoder.get_input_embeddings() is replacement
