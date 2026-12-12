@@ -27,7 +27,11 @@ rows.
 ``float64`` is the one dtype MLX cannot represent on its GPU device: arrays
 can be *created* but evaluating them raises "float64 is not supported on the
 GPU", so a float64 operand is built on the CPU stream with an explicit dtype
-and must stay on the CPU stream.
+and must stay on the CPU stream. That stream does run real FP64, but its
+``mx.linalg.cholesky`` is nondeterministically corrupt from 2048 rows up
+(MLX 0.32.2: hundreds to thousands of NaNs, sometimes a heap fault on exit)
+and no faster than torch below that, so FP64 factorization stays on torch.
+The byte-level transfer below only moves values across the boundary.
 
 ``torch.mps.synchronize()`` must run *after* any producer copy and *before*
 ``mx.from_dlpack`` reads the raw buffer; otherwise MLX can consume a
@@ -35,6 +39,8 @@ half-written tensor.
 """
 
 from __future__ import annotations
+
+import ctypes
 
 import torch
 
@@ -117,11 +123,14 @@ def _rebuild(tensor: torch.Tensor, target):
 
     import mlx.core as mx
 
-    # ``clone`` gives the tensor its own storage sized exactly to ``numel``;
-    # ``untyped_storage`` of a view would otherwise include the whole parent.
-    raw = bytes(tensor.detach().cpu().contiguous().clone().untyped_storage())
-    packed = mx.array(raw, dtype=mx.uint8)
-    return mx.view(packed, dtype=target)
+    # Read exactly ``numel`` bytes from the start of the tensor; ``bytes`` of a
+    # view's storage would drag in the whole parent and is element-at-a-time
+    # slow. MLX copies the buffer, so it need not outlive this call.
+    tensor = tensor.detach().to("cpu").contiguous()
+    nbytes = tensor.numel() * tensor.element_size()
+    buffer = (ctypes.c_char * nbytes).from_address(tensor.data_ptr())
+    packed = mx.array(memoryview(buffer), dtype=mx.uint8)
+    return mx.view(packed, dtype=target).reshape(tuple(tensor.shape))
 
 
 def to_mx(tensor: torch.Tensor):
@@ -137,10 +146,9 @@ def to_mx(tensor: torch.Tensor):
     target = _mlx_dtype(tensor.dtype)
 
     # float64 has no GPU representation: the array can be built but not
-    # evaluated off the CPU stream. Construct it there with the dtype stated.
+    # evaluated off the CPU stream. Construct it there from raw bytes.
     if tensor.dtype == torch.float64:
-        with mx.stream(mx.cpu):
-            return mx.array(tensor.tolist(), dtype=target)
+        return _fp64_to_mx(tensor)
 
     # A host tensor is copied into MLX-owned memory. ``mx.from_dlpack`` on a
     # CPU tensor leaves MLX aliasing torch's buffer, and the two allocators
@@ -228,6 +236,29 @@ def to_torch(array, like=None, *, device=None, dtype=None) -> torch.Tensor:
 
 #: Historical name used by the linalg kernels for the owned-copy variant.
 array_to_torch = copy_to_torch
+
+
+def _fp64_to_mx(tensor: torch.Tensor):
+    """Return an MLX FP64 array for ``tensor`` on the CPU stream.
+
+    ``mx.array(float64_tensor)`` narrows, ``tolist`` is slow, and
+    ``bytes(storage)`` walks the storage one element at a time (seconds for a
+    few MB). The raw host buffer is handed to MLX, which copies it and never
+    aliases it, so the tensor can die as soon as ``mx.eval`` returns.
+    ``mx.view`` keeps the byte buffer's 1-D shape, hence the reshape.
+    """
+
+    mx = _require_mx()
+    tensor = tensor.detach().to("cpu").contiguous()
+    shape = tuple(tensor.shape)
+    nbytes = tensor.numel() * tensor.element_size()
+    if nbytes == 0:
+        return mx.zeros(shape, dtype=mx.float64)
+    buffer = (ctypes.c_char * nbytes).from_address(tensor.data_ptr())
+    with mx.stream(mx.cpu):
+        array = mx.view(mx.array(memoryview(buffer), dtype=mx.uint8), dtype=mx.float64).reshape(shape)
+        mx.eval(array)
+    return array
 
 
 __all__ = [
