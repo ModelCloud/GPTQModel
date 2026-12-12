@@ -38,14 +38,14 @@ def tied_checkpoint(tmp_path):
     return tmp_path, {key: torch.ones(t.shape, dtype=t.dtype) for key, t in template.items()}
 
 
-@pytest.mark.parametrize("omit", ["lm_head.weight", "model.embed_tokens.weight", None])
+@pytest.mark.parametrize("omit", ["lm_head.weight", "model.token_embedding.weight", None])
 def test_shared_weight_can_be_stored_under_either_name(tied_checkpoint, omit):
     folder, tensors = tied_checkpoint
     if omit:
         del tensors[omit]
     save_file(tensors, folder / "model.safetensors")
     model = load_llama_checkpoint(folder, dtype=torch.bfloat16)
-    assert model.lm_head.weight is model.model.embed_tokens.weight
+    assert model.lm_head.weight is model.model.token_embedding.weight
     assert model.lm_head.weight.dtype == torch.bfloat16
     assert model.model.layers[0].self_attn.q.qweight.dtype == torch.int32
 
@@ -108,7 +108,7 @@ def test_external_awq_checkpoint_with_dense_down_projection(tmp_path):
 
     oracle = _build_awq_checkpoint(str(tmp_path))
     model = load_llama_checkpoint(tmp_path)
-    assert isinstance(model.model.layers[0].mlp.down_proj, torch.nn.Linear)
+    assert isinstance(model.model.layers[0].mlp.down, torch.nn.Linear)
     ids = torch.tensor([[1, 11, 13, 9], [5, 8, 7, 12]])
     torch.testing.assert_close(model(ids).logits, oracle(ids).logits, atol=6e-4, rtol=3e-3)
 

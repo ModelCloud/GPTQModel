@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from tests.test_standalone_beam import unpack_weights
+from tests.test_standalone_llama import released_state_dict
 
 
 _CONV1D = ("attn.c_attn.weight", "attn.c_proj.weight", "mlp.c_fc.weight", "mlp.c_proj.weight")
@@ -50,10 +51,12 @@ def test_packed_decision_transformer_trajectory(tmp_path, mode, device):
         calibration_data=[rows] if mode == "calibrated" else None,
     )
     packed = dict(checkpoint_tensors(target))
-    assert "encoder.h.0.attn.c_attn.qweight" in packed
+    assert "encoder.h.0.self_attn.fused_qkv.qweight" in packed
     assert "encoder.h.0.attn.bias" not in packed
     assert "predict_action.0.weight" in packed
-    expected = unpack_weights(packed, fmt, 16, torch.float32)
+    # The packed writer emits the canonical slots; the stock GPT-2 Conv1D
+    # oracle keeps the released ``attn.c_attn``/``mlp.c_fc`` spellings.
+    expected = released_state_dict(oracle, unpack_weights(packed, fmt, 16, torch.float32))
     expected = {key: value.T.contiguous() if key.endswith(_CONV1D) else value for key, value in expected.items()}
     oracle.load_state_dict(expected, strict=True)
     oracle.to(device)

@@ -158,6 +158,12 @@ def test_kimi_k25_packed_runtime(source, packed, tmp_path, device):
             experts += 1
             original = name.removesuffix("weight_packed")
             owner = original.replace("language_model.model.", "model.language_model.")
+            # Published experts keep the released ``*_proj`` leaves; the
+            # runtime registers the canonical ``gate``/``up``/``down``.
+            for released, canonical in (
+                (".gate_proj.", ".gate."), (".up_proj.", ".up."), (".down_proj.", ".down."),
+            ):
+                owner = owner.replace(released, canonical)
             assert torch.equal(state[owner + "qweight"], words.T)
             assert torch.equal(state[owner + "scales"], publisher[original + "weight_scale"].T)
             assert (state[owner + "qzeros"] == -2004318072).all()

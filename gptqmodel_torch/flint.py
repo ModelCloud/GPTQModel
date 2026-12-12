@@ -58,7 +58,7 @@ class StandaloneFlint(_StandaloneDecoder):
     def __init__(self, config):
         super().__init__(flint_config(config))
         self.keep_in_fp32 = {"sinks"} | {
-            f"model.layers.{i}.mlp.gate.weight" for i, layer in enumerate(self.model.layers)
+            f"model.layers.{i}.mlp.router.weight" for i, layer in enumerate(self.model.layers)
             if isinstance(layer.mlp, _FlintMoE)
         }
 

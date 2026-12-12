@@ -61,7 +61,8 @@ def glm_checkpoint(request, tmp_path_factory):
     ).save_pretrained(dense)
     _worker("convert" if mode == "awq" else "calibrate_gptq_v2", dense, "cpu", packed)
     state = load_file(packed / "model.safetensors")
-    assert any(key.endswith(".mlp.gate_proj.qweight") for key in state)
+    # The standalone runtime writes the canonical ``mlp.gate`` slot.
+    assert any(key.endswith(".mlp.gate.qweight") for key in state)
     assert all(".gate_up_proj." not in key for key in state)
     save_torch_state_dict(state, packed, max_shard_size="16KB", metadata={"format": "pt"})
     assert (packed / "model.safetensors.index.json").is_file()

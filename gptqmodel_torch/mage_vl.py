@@ -5,11 +5,12 @@
 import torch
 from torch import nn
 
+from .checkpoint import rename_checkpoint_keys
 from .llama import StandaloneQwen3
 from .llava import _ImageTokenDecoder, _VisionAttention, _VisionLayer
 from .model_config import _positive_float, _positive_int
 from .nn import rotate_adjacent_pairs
-from .qwen2_vl import _VisionPatchMerger, _segmented_vision_attention, _vision_grid_sizes
+from .qwen2_vl import _segmented_vision_attention, _vision_grid_sizes, _VisionPatchMerger
 
 
 class _MageAttention(_VisionAttention):
@@ -101,6 +102,16 @@ class StandaloneMageVL(_ImageTokenDecoder):
     vision_options = frozenset({
         "image_grid_thw", "patch_positions", "pixel_values_videos", "video_grid_thw", "second_per_grid_ts",
     })
+
+    def normalize_checkpoint_index(self, index):
+        # Canonical vision towers spell the patch-merger MLP ``up``/``down``;
+        # the shared CLIP runtime keeps the released ``fc1``/``fc2`` names.
+        def rename(name):
+            if name.startswith("model.visual.") and ".mlp." in name:
+                return name.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+            return name
+
+        return rename_checkpoint_keys(index, rename, self.family)
 
     def __init__(self, config):
         super().__init__()

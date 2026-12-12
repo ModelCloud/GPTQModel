@@ -80,7 +80,7 @@ class StandaloneMiniMaxM3Text(_StandaloneDecoder):
         config = minimax_m3_text_config(config)
         self.rotary_width = config["rotary_width"]
         self.keep_in_fp32 = ("e_score_correction_bias",) + tuple(
-            f"model.layers.{i}.mlp.gate.weight" for i, kind in enumerate(config["mlp_layer_types"]) if kind == "sparse"
+            f"model.layers.{i}.mlp.router.weight" for i, kind in enumerate(config["mlp_layer_types"]) if kind == "sparse"
         )
         super().__init__(config)
 

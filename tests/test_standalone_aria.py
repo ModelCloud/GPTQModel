@@ -193,8 +193,8 @@ def test_aria_text_matches_multimodal_decoder_and_rotary_cache(aria_checkpoints,
 
 
 @pytest.mark.parametrize(("vision_kind", "text_kind", "digest"), [
-    ("idefics3_vision", "aria_text", "beb0bed709a5a64c666f021561bcf93763c30b5029f9fcb5d492873d6e2d74e9"),
-    ("aria_vision_model", "aria_moe_lm", "4109184d5fa3e73c15861b175350904f315529e51660243e67e547be1b088ca0"),
+    ("idefics3_vision", "aria_text", "aaa782c5c47289ed48e6bda003cded5df8b5d6dea4820136c1d752a7efa48a28"),
+    ("aria_vision_model", "aria_moe_lm", "4fb6705e0a7a5d117651dd697dff815643e0775d86ef2c2138124c46aea4b8eb"),
 ])
 def test_released_aria_canonical_shapes(vision_kind, text_kind, digest):
     from gptqmodel_torch.aria import StandaloneAria
@@ -246,7 +246,7 @@ def test_aria_vision_projector_preserves_bf16_probability_rounding(device):
 
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(71)
-        expected = _CrossAttention(SimpleNamespace(hidden_size=128, num_attention_heads=16))
+        expected = _CrossAttention(SimpleNamespace(hidden_size=128, attention_heads=16))
         actual = _VisionCrossAttention(128, 16)
         actual.load_state_dict(expected.state_dict())
         queries = torch.randn((2, 19, 128))

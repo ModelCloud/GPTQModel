@@ -47,7 +47,7 @@ def test_flint_cached_and_paged_decode(packed, tmp_path, device):
     assert model.layer_windows == (None, 5, None)
     assert [layer.self_attn.use_rope for layer in model.model.layers] == [False, True, False]
     assert all(layer.self_attn.sinks.dtype == torch.float32 for layer in model.model.layers)
-    assert model.model.layers[1].mlp.gate.weight.dtype == torch.float32
+    assert model.model.layers[1].mlp.router.weight.dtype == torch.float32
 
 
 def test_published_flint_inventory():
@@ -61,5 +61,5 @@ def test_published_flint_inventory():
         model = StandaloneFlint(config)
         shapes, projections = _source_shapes(model)
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "3c22a409f1e6b1d110d9e48043b21b9c3fdf4c0d33ca96672c233317ddc4e68a"
+    assert digest == "315914b789066c78f8acbf3ee1cc7aa8d1eae8278fde765a88d1fddc86ab91f4"
     assert (len(shapes), len(projections), model.layer_windows.count(513)) == (36734, 36439, 35)

@@ -29,15 +29,26 @@ def released_key_map(target, weights):
     from gptqmodel_torch.attention_keys import canonicalize_attention_key
     from gptqmodel_torch.checkpoint_keys import (
         canonicalize_checkpoint_leaf,
+        canonicalize_container_key,
         canonicalize_moe_router,
     )
 
+    module_paths = set()
+    for name in weights:
+        parts = name.split(".")
+        for index in range(1, len(parts)):
+            module_paths.add(".".join(parts[:index]))
+
     def canonical(name):
-        attention = canonicalize_attention_key(name)
+        # Container canonicalization only renames a container that exists in
+        # the runtime tree (``attn`` -> ``self_attn``, ``mlp`` -> ``feed_forward``).
+        container = canonicalize_container_key(name, exists=module_paths.__contains__)
+        attention = canonicalize_attention_key(container)
         for candidate in (
             canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
             canonicalize_checkpoint_leaf(attention),
             attention,
+            container,
             name,
         ):
             if candidate in weights:
@@ -276,13 +287,17 @@ def _run(mode, checkpoint, device, destination):
         model = load(checkpoint, device=device, dtype=torch.float16).eval()
 
     if family == "qwen2":
+        # Both the standalone runtime and the integrated loader register the
+        # canonical attention slots.
+        slots = ("q", "k", "v")
+        out_slot = "out"
         for layer_index, layer in enumerate(model.model.layers):
-            for projection_index, name in enumerate(("q_proj", "k_proj", "v_proj")):
+            for projection_index, name in enumerate(slots):
                 projection = getattr(layer.self_attn, name)
                 assert projection.qweight.dtype == torch.int32
                 expected = _qwen2_bias(projection.bias, layer_index, projection_index).half()
                 torch.testing.assert_close(projection.bias.cpu(), expected, atol=0, rtol=0)
-            assert layer.self_attn.o_proj.bias is None
+            assert getattr(layer.self_attn, out_slot).bias is None
 
     # A longer distinct prompt exercises the scaled frequencies past the original
     # context of the Llama 3 fixture. Retain logits at every position and token.
