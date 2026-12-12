@@ -34,6 +34,7 @@ from functools import lru_cache
 import torch
 
 from gptqmodel_nfx._metal_nf28 import NF28_GROUP_HEADER
+from gptqmodel_nfx._mlx_bridge import to_mx as _to_mx
 
 
 _NF28_GROUP_BYTES = 28
@@ -345,29 +346,22 @@ def _check_operands(packed, escapes, exp_base, dtype, n):
     return fmt, n
 
 
-def _to_mx(tensor):
-    mx = _mlx()
-    tensor = tensor.detach().contiguous()
-    if tensor.device.type == "mps":
-        torch.mps.synchronize()
-        return mx.from_dlpack(tensor)
-    return mx.array(tensor.cpu().numpy())
-
-
 def _escape_arrays(escapes, fmt):
-    """Return ``(escapes32, escapes16)`` padded so MLX treats them as device buffers."""
-    import numpy as np
+    """Return ``(escapes32, escapes16)``; the unused one is a padded dummy.
+
+    The kernel takes both widths because the format is a template parameter.
+    Each is a DLPack view of the caller's escape table reinterpreted at the
+    matching width, so nothing is copied to the host.
+    """
 
     mx = _mlx()
-    zeros32 = mx.array(np.zeros(8, dtype=np.uint32))
-    zeros16 = mx.array(np.zeros(8, dtype=np.uint16))
+    zeros32 = mx.zeros((8,), dtype=mx.uint32)
+    zeros16 = mx.zeros((8,), dtype=mx.uint16)
     if escapes.numel() == 0:
         return zeros32, zeros16
     if fmt == "nf28":
-        raw = escapes.detach().cpu().to(torch.int32).contiguous().numpy()
-        return mx.array(raw.view(np.uint32)), zeros16
-    raw = escapes.detach().cpu().to(torch.int16).contiguous().numpy()
-    return zeros32, mx.array(raw.view(np.uint16))
+        return _to_mx(escapes.to(torch.int32).contiguous().view(torch.uint32)), zeros16
+    return zeros32, _to_mx(escapes.to(torch.int16).contiguous().view(torch.uint16))
 
 
 @lru_cache(maxsize=2)

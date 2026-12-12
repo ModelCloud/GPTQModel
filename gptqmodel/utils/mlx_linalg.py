@@ -344,13 +344,10 @@ def _to_mx(tensor):
     # MLX consume a half-written tensor (all zeros in practice).
     if tensor.device.type == "mps":
         torch.mps.synchronize()
-    try:
-        # Zero-copy: the DLPack capsule keeps ``tensor`` alive for as long as
-        # MLX holds the view, and every caller keeps the source factor in
-        # scope until the inverse has been evaluated.
-        return mx.from_dlpack(tensor)
-    except Exception:  # pragma: no cover - older MLX without DLPack consumers
-        return mx.array(tensor.cpu().numpy())
+    # Zero-copy: the DLPack capsule keeps ``tensor`` alive for as long as MLX
+    # holds the view, and every caller keeps the source factor in scope until
+    # the inverse has been evaluated.
+    return mx.from_dlpack(tensor)
 
 
 def _to_torch(array, like):

@@ -39,11 +39,11 @@ package is a clean-room implementation of that math.
 
 from __future__ import annotations
 
-import numpy as np
 import torch
 
 from ._bridge import (
     aligned,
+    diagonal_first_nonpositive,
     kernel,
     matrix_ok,
     metal_enabled,
@@ -232,13 +232,13 @@ def _check_cpu_factor(factor) -> None:
 
     MLX's LAPACK binding returns the partial factor without an ``info``
     probe, so a non-PD block shows up as a non-positive or non-finite
-    diagonal entry.  ``np.asarray`` materialises the CPU-resident factor and
-    doubles as the explicit CPU-stream barrier before the GPU inverse runs;
-    mixing the MLX CPU and Metal streams without it can deadlock.
+    diagonal entry.  The probe reduces on the MLX CPU stream, which both keeps
+    the work off the Metal queue and acts as the explicit CPU-stream barrier
+    before the GPU inverse runs; mixing the two streams without it can
+    deadlock.
     """
 
-    diag = np.diagonal(np.asarray(factor))
-    if not np.isfinite(diag).all() or (diag <= 0.0).any():
+    if diagonal_first_nonpositive(factor) != 0:
         raise torch.linalg.LinAlgError(
             "torch.linalg.cholesky: The factorization could not be completed "
             "because the input is not positive-definite."

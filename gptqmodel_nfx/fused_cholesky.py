@@ -34,6 +34,7 @@ from functools import lru_cache
 import torch
 
 from gptqmodel_nfx._metal_nf28 import NF28_GROUP_HEADER
+from gptqmodel_nfx._mlx_bridge import to_mx
 
 
 #: Tile side used by the blocked Metal factorization.  Three/four 32x33 FP32
@@ -400,10 +401,11 @@ def _fused_factor(
     assert mx is not None
     kernel = _chol_kernel(dtype)
 
-    packed_np = packed.detach().cpu().contiguous().numpy()
-    escapes_np = escapes.detach().cpu().contiguous().to(torch.int32).numpy()
-    mx_packed = mx.array(packed_np)
-    mx_escapes = mx.array(escapes_np)
+    # DLPack views, not host copies: the packed stream and its escape table
+    # already live in unified memory, and a round trip would move the whole
+    # matrix twice per call.
+    mx_packed = to_mx(packed)
+    mx_escapes = to_mx(escapes.to(torch.int32))
     mx_base = mx.array([int(exp_base)], dtype=mx.int32)
 
     factor = mx.zeros((n, n), dtype=mx.float32)

@@ -203,8 +203,9 @@ def exl3_finalize_hessian_mlx(
     else:
         # Metal lacks FP64. Share the calibrated transform with the Torch
         # quantizer on host, then return its symmetric FP32 result to MLX LDLQ.
-        import numpy as np
         import torch
+
+        from gptqmodel_nfx._mlx_bridge import to_mx, to_torch
 
         from ..exllamav3.modules.quant.exl3_lib.quantize import (
             _normalize_su_for_hessian,
@@ -215,17 +216,22 @@ def exl3_finalize_hessian_mlx(
             raise ValueError("input_scales must be float32 with shape (input_features, 1)")
         if not _all_finite(input_scales, stream=mx.cpu):
             raise ValueError("input_scales must contain finite values")
+        # ``clone`` matters: a DLPack view of a CPU-stream array aliases the
+        # MLX buffer, and the transform below mutates its input in place.
         signed, _ = _normalize_su_for_hessian(
-            torch.from_numpy(np.array(input_scales)),
-            torch.from_numpy(np.array(signs)).reshape(-1, 1),
+            to_torch(mx.contiguous(input_scales), device="cpu", dtype=torch.float32).clone(),
+            to_torch(mx.contiguous(signs), device="cpu", dtype=torch.float32)
+            .reshape(-1, 1)
+            .clone(),
         )
-        mean_h = torch.from_numpy(np.array(hessian)).div_(sample_count)
+        mean_h = to_torch(mx.contiguous(hessian), device="cpu", dtype=torch.float32).clone()
+        mean_h.div_(sample_count)
         effective_mean = (mean_h.diagonal().double() * signed[:, 0].double().square()).mean()
         fallback = effective_mean.item() < 1e-20
         regularize_and_transform_hessian_(
             mean_h, su=signed, diag_mean=effective_mean, quant_args={"sigma_reg": sigma_reg},
         )
-        transformed = mx.array(mean_h.numpy())
+        transformed = to_mx(mean_h)
     mx.eval(diagonal)
     if not _all_finite(transformed, stream=mx.gpu) or not _all_finite(
         diagonal, stream=mx.cpu

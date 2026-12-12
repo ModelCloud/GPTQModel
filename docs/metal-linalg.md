@@ -179,6 +179,63 @@ Two transfers had to be fixed for the win to appear at all:
   the tensor's mutation counter, with a weakref proving the entry still
   belongs to the same object.
 
+### Owned torch <-> MLX conversion
+
+`gptqmodel_nfx/_mlx_bridge.py` is the only place a tensor crosses between
+torch and MLX. It exists because MLX *infers* a dtype on import and that
+inference cannot be trusted.
+
+Measured on MLX 0.32.2 (Apple M5 Ultra), fresh process each time:
+
+| Call | Result |
+| --- | --- |
+| `mx.array(np.float64_array)` | `float32` — value already truncated, no warning |
+| `mx.from_dlpack(torch.float64_tensor)` | `float32` — value already truncated, no warning |
+| `mx.array(x, dtype=mx.float64)` | `float64` array, but any evaluation raises `ValueError: float64 is not supported on the GPU` |
+| `mx.view(uint8_array, dtype=mx.float64)` | raises the same error, even inside a CPU stream |
+
+So MLX has no usable FP64 on this device, and the two import paths disagree
+about it: the explicit-dtype path preserves the dtype and then fails at
+evaluation, while the inferred path silently narrows and succeeds. That
+silent narrowing is the hazard: it corrupts FP64 numerics with no signal. It
+is a limitation of the dependency, not a GPT-QModel bug, but we must not
+depend on either behavior.
+
+Every conversion therefore:
+
+1. resolves the target dtype from an explicit table (`_TORCH_TO_MLX`), so MLX
+   is never asked to infer one;
+2. transfers through DLPack for bulk data, where zero-copy matters;
+3. **verifies** the resulting dtype and, on any mismatch, rebuilds the array
+   through the buffer protocol at the dtype we chose;
+4. keeps `float64` on the CPU stream, constructed with an explicit dtype,
+   because it has no GPU representation at all.
+
+The controlled path is NumPy-free: `bytes(tensor.untyped_storage())` →
+`mx.array(..., dtype=uint8)` → `mx.view(..., dtype=...)` inbound, and
+`torch.frombuffer` / `torch.tensor(values, dtype=...)` outbound. There is no
+NumPy left in the Metal kernel paths, the transfer layer, or
+`gptqmodel_torch.linalg`.
+
+`tests/test_nfx_mlx_transfer.py` pins the contract: bit-exact round-trip for
+every supported dtype, float64 preserved rather than narrowed, empty tensors,
+an unknown dtype rejected instead of guessed, and no NumPy reference in the
+module.
+
+### Remaining NumPy
+
+The Metal kernel paths, the transfer layer, `gptqmodel_torch.linalg` and
+`gptqmodel/utils/mlx_linalg.py` contain no NumPy. What is left is outside the
+conversion path:
+
+- **Codec lookup tables** (`mlx_llvq.py`, `mlx_tetra.py`): small constant
+  tables built with `np.astype` and handed to MLX constructors. They are
+  built once and are not on any per-call path.
+- **Constructor arguments** (`mlx_paro_optimize.py`, `utils/mlx.py`): the
+  MLX module constructors are typed to accept NumPy arrays, so those call
+  sites pass NumPy. Converting them means changing the MLX module APIs, which
+  is a separate change.
+
 ### Dynamic selection
 
 `gptqmodel_nfx.autotune` picks the path per shape. It does not guess from a
