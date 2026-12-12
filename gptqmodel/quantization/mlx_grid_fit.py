@@ -192,7 +192,9 @@ def fit_grid_mlx(
     prepared = [t.detach().contiguous() for t in (x, scale_min_rows, limit_rows)]
     if x.device.type == "mps":
         torch.mps.synchronize()
-    arrays = [mx.from_dlpack(t) for t in prepared]
+    from gptqmodel_torch.linalg._bridge import to_mx as _to_mx
+
+    arrays = [_to_mx(t) for t in prepared]
 
     kernel = _kernel(group)
     outputs = kernel(
@@ -212,9 +214,10 @@ def fit_grid_mlx(
     # ``mx.eval`` blocks until the outputs are materialized, so no separate
     # queue flush is needed before torch reads the buffers.
     mx.eval(*outputs)
+    from gptqmodel_torch.linalg._bridge import array_to_torch
+
     scale, zero, code_lo, code_hi = (
-        torch.from_dlpack(array).to(device=x.device, dtype=x.dtype)
-        for array in outputs
+        array_to_torch(array, device=x.device, dtype=x.dtype) for array in outputs
     )
     if not has_limit:
         return scale, zero, None, None

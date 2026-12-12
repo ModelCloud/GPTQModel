@@ -303,13 +303,14 @@ class MLXInterpolatedLlamaLayers:
     def torch_outputs(self):
         """Return detached Torch probabilities and logits for the common schema."""
         import mlx.core as mx
-        import torch
+
+        from gptqmodel_torch.linalg._bridge import array_to_torch
 
         probabilities = _softmax(self.alpha)
         mx.eval(probabilities, self.alpha)
         return (
-            torch.from_dlpack(probabilities).detach().cpu(),
-            torch.from_dlpack(self.alpha).detach().cpu(),
+            array_to_torch(probabilities).detach().cpu(),
+            array_to_torch(self.alpha).detach().cpu(),
         )
 
 
@@ -629,9 +630,11 @@ def write_mlx_assignment(path, *, probabilities, logits, history, weights, costs
     """Serialize MLX results under the exact Torch allocator schema."""
     import torch
 
+    from gptqmodel_torch.linalg._bridge import array_to_torch
+
     payload = {
-        "probs": torch.from_dlpack(probabilities).detach().cpu(),
-        "logits": torch.from_dlpack(logits).detach().cpu(),
+        "probs": array_to_torch(probabilities).detach().cpu(),
+        "logits": array_to_torch(logits).detach().cpu(),
         "history": history,
         "weights": torch.as_tensor(np.asarray(weights), dtype=torch.float32),
         "costs": torch.as_tensor(np.asarray(costs), dtype=torch.float32),

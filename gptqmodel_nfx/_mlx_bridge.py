@@ -21,7 +21,13 @@ with the explicit-dtype path. So every conversion here:
 
 The controlled path is NumPy-free: ``bytes(tensor.untyped_storage())`` ->
 ``mx.array(..., dtype=uint8)`` -> ``mx.view(..., dtype=...)`` in one
-direction, and ``mx.array.tolist()`` / ``torch.frombuffer`` in the other.
+direction, and the MLX buffer protocol -> ``torch.frombuffer`` in the other.
+
+The return direction never uses ``torch.from_dlpack``. MLX hands the same
+unified-memory block to both allocators, so whichever frees last walks a
+corrupted free list; the damage surfaces later as a segfault inside Metal's
+shader compiler. A single buffer copy makes the result entirely torch's, and
+it is faster than ``from_dlpack(...).cpu()`` above 2K rows.
 
 ``float64`` is the one dtype MLX cannot represent on its GPU device: arrays
 can be *created* but evaluating them raises "float64 is not supported on the
@@ -55,6 +61,23 @@ _TORCH_TO_MLX = {
     torch.float64: "float64",
 }
 
+#: MLX dtype name -> torch dtype. ``str(mx.float32)`` is ``"mlx.core.float32"``.
+_MLX_TO_TORCH = {
+    "bool": torch.bool,
+    "uint8": torch.uint8,
+    "uint16": torch.uint16,
+    "uint32": torch.uint32,
+    "uint64": torch.uint64,
+    "int8": torch.int8,
+    "int16": torch.int16,
+    "int32": torch.int32,
+    "int64": torch.int64,
+    "float16": torch.float16,
+    "bfloat16": torch.bfloat16,
+    "float32": torch.float32,
+    "float64": torch.float64,
+}
+
 
 def _mlx_dtype(dtype: torch.dtype):
     """Return the MLX dtype for ``dtype`` without letting MLX infer it."""
@@ -77,13 +100,19 @@ def _rebuild(tensor: torch.Tensor, target):
 
     import mlx.core as mx
 
-    raw = bytes(tensor.cpu().contiguous().untyped_storage())
+    # ``clone`` gives the tensor its own storage sized exactly to ``numel``;
+    # ``untyped_storage`` of a view would otherwise include the whole parent.
+    raw = bytes(tensor.detach().cpu().contiguous().clone().untyped_storage())
     packed = mx.array(raw, dtype=mx.uint8)
     return mx.view(packed, dtype=target)
 
 
 def to_mx(tensor: torch.Tensor):
-    """Return an MLX view of ``tensor`` with the dtype resolved explicitly."""
+    """Return an MLX array for ``tensor`` with the dtype resolved explicitly.
+
+    A host tensor is copied into MLX-owned memory; a Metal tensor is a
+    zero-copy DLPack view that the caller must keep alive.
+    """
 
     import mlx.core as mx
 
@@ -96,6 +125,12 @@ def to_mx(tensor: torch.Tensor):
         with mx.stream(mx.cpu):
             return mx.array(tensor.tolist(), dtype=target)
 
+    # A host tensor is copied into MLX-owned memory. ``mx.from_dlpack`` on a
+    # CPU tensor leaves MLX aliasing torch's buffer, and the two allocators
+    # then corrupt one another when either frees it.
+    if tensor.device.type == "cpu":
+        return mx.array(tensor)
+
     if tensor.device.type == "mps":
         torch.mps.synchronize()
     result = mx.from_dlpack(tensor)
@@ -106,26 +141,34 @@ def to_mx(tensor: torch.Tensor):
 
 
 def to_torch(array, *, device=None, dtype=None) -> torch.Tensor:
-    """Return ``array`` as a torch tensor on ``device`` with ``dtype``.
+    """Copy ``array`` into a torch tensor on ``device`` with ``dtype``.
 
-    ``device`` defaults to the MLX array's own device mapping and ``dtype`` to
-    the array's dtype, so a caller that needs a specific output type passes it
-    explicitly (the packed input's dtype is ``uint8``, never the result type).
+    ``device`` defaults to the host and ``dtype`` to the array's own dtype, so
+    a caller that needs a specific output type passes it explicitly (the packed
+    input's dtype is ``uint8``, never the result type). The result owns its
+    memory: no MLX buffer is aliased.
     """
 
     import mlx.core as mx
 
-    mx.eval(array)
-    mx.synchronize()
-    if dtype is None:
-        result = torch.from_dlpack(array)
-    elif array.dtype == _mlx_dtype(dtype):
-        result = torch.from_dlpack(array)
-        if result.dtype != dtype:
-            # The protocol retyped the buffer; rebuild at the dtype we chose.
-            result = torch.tensor(array.tolist(), dtype=dtype)
+    def capture() -> bytearray:
+        mx.eval(array)
+        mx.synchronize()
+        return bytearray(memoryview(mx.contiguous(array)))
+
+    # float64 has no GPU representation, so every op on it stays on the CPU.
+    if str(array.dtype) == "mlx.core.float64":
+        with mx.stream(mx.cpu):
+            raw = capture()
     else:
-        result = torch.tensor(array.tolist(), dtype=dtype)
+        raw = capture()
+
+    natural = _MLX_TO_TORCH[str(array.dtype).rsplit(".", 1)[-1]]
+    shape = tuple(array.shape)
+    if raw:
+        result = torch.frombuffer(raw, dtype=natural).reshape(shape)
+    else:
+        result = torch.empty(shape, dtype=natural)
     if dtype is not None:
         result = result.to(dtype=dtype)
     if device is not None:

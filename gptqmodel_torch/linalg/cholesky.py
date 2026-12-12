@@ -44,6 +44,7 @@ from ._bridge import (
     diagonal_first_nonpositive,
     matrix_ok,
     metal_enabled,
+    move_to_torch,
     mx,
     same_float_dtype,
     to_mx,
@@ -122,7 +123,7 @@ def _factorize(matrix: torch.Tensor, *, upper: bool, need_info: bool = True):
     # ``diagonal_extrema`` already evaluated the graph; this is a no-op guard
     # so the DLPack export below can never read a half-built factor.
     mx.eval(factor_mx)
-    factor = torch.from_dlpack(factor_mx).to(device=matrix.device, dtype=matrix.dtype)
+    factor = move_to_torch(factor_mx, device=matrix.device, dtype=matrix.dtype)
     if upper:
         factor = factor.transpose(-1, -2)
     return factor, info

@@ -229,21 +229,19 @@ def _to_mx(tensor):
 def encode_torch(rows, bits, book):
     """Torch-facing SealKV encoder backed by MLX/Metal."""
 
-    import torch
-
     result = encode(
         _to_mx(rows),
         bits,
         _to_mx(book.detach().float()),
     )
     mx.eval(result)
-    return torch.from_dlpack(result)
+    from gptqmodel_torch.linalg._bridge import array_to_torch
+
+    return array_to_torch(result, device=rows.device)
 
 
 def replay_torch(chunk, name, bits, book, signs, dtype):
     """Torch-facing SealKV replay backed by MLX/Metal."""
-
-    import torch
 
     codes = chunk[name + "_codes"]
     result = replay(
@@ -257,7 +255,9 @@ def replay_torch(chunk, name, bits, book, signs, dtype):
         dtype=_TORCH_TO_MLX[str(dtype).removeprefix("torch.")],
     )
     mx.eval(result)
-    return torch.from_dlpack(result).to(codes.device)
+    from gptqmodel_torch.linalg._bridge import array_to_torch
+
+    return array_to_torch(result, device=codes.device)
 
 
 __all__ = ["encode", "encode_torch", "replay", "replay_torch"]

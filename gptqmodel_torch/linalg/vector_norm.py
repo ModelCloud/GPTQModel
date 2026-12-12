@@ -45,7 +45,7 @@ from typing import Optional
 
 import torch
 
-from ._bridge import kernel, metal_enabled, mx, to_mx
+from ._bridge import kernel, metal_enabled, move_to_torch, mx, to_mx
 
 
 #: Threads per reduction threadgroup.  A power of two keeps the tree reduction
@@ -627,7 +627,7 @@ def _vector_norm_metal(
         )[0]
 
     mx.eval(output)
-    result = torch.from_dlpack(output)
+    result = move_to_torch(output)
     if result.device != x.device or result.dtype != out_dtype:
         result = result.to(device=x.device, dtype=out_dtype)
     if axis is None:

@@ -620,24 +620,27 @@ def optimize_paro_linear_mlx_to_torch(
     **kwargs,
 ):
     """Bridge processor tensors through MLX and return the Torch result contract."""
-    import mlx.core as mx
 
     from .paro.optimization import ParoOptimizationResult
 
     if weight.device.type == "mps":
         torch.mps.synchronize()
     input_rows = inputs.detach().float().reshape(-1, inputs.shape[-1]).contiguous()
+    from gptqmodel_torch.linalg._bridge import to_mx as _to_mx
+
     result = optimize_paro_linear_mlx(
-        mx.from_dlpack(weight.detach().float().contiguous()),
-        None if bias is None else mx.from_dlpack(bias.detach().float().contiguous()),
-        mx.from_dlpack(input_rows),
+        _to_mx(weight.detach().float()),
+        None if bias is None else _to_mx(bias.detach().float()),
+        _to_mx(input_rows),
         pairs.detach().cpu().numpy(),
         theta_mask.detach().cpu().numpy(),
         **kwargs,
     )
 
     def to_torch(value):
-        return torch.from_dlpack(value).to(device=weight.device).contiguous()
+        from gptqmodel_torch.linalg._bridge import array_to_torch as _copy
+
+        return _copy(value, device=weight.device).contiguous()
 
     pseudo_weight, pack_weight, q_scales, q_zeros, theta, channel_scales = (
         to_torch(value) for value in result[:6]

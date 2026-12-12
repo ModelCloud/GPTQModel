@@ -36,7 +36,7 @@ from importlib import import_module
 
 import torch
 
-from ._bridge import metal_enabled, same_float_dtype
+from ._bridge import metal_enabled, move_to_torch, same_float_dtype
 
 
 # ``gptqmodel_torch.linalg.__init__`` re-exports the ``inv`` *function*, which
@@ -87,7 +87,7 @@ def inv_ex(A: torch.Tensor, *, check_errors: bool = False):
 
     out, info = _inv._launch(A, need_info=True)
     inverse = _inv._to_torch(out, like=A).reshape(A.shape)
-    info = torch.from_dlpack(info).to(device=A.device).reshape(A.shape[:-2])
+    info = move_to_torch(info, device=A.device).reshape(A.shape[:-2])
     if check_errors and bool((info != 0).any()):
         raise torch.linalg.LinAlgError("inv_ex: matrix is singular")
     return inverse, info

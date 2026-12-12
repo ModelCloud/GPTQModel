@@ -35,6 +35,7 @@ import torch
 
 from gptqmodel_nfx._metal_nf28 import NF28_GROUP_HEADER
 from gptqmodel_nfx._mlx_bridge import to_mx as _to_mx
+from gptqmodel_nfx._mlx_bridge import to_torch as _to_torch
 
 
 _NF28_GROUP_BYTES = 28
@@ -420,13 +421,13 @@ def _run_metal(packed, escapes, exp_base, rhs, *, fmt, n, transpose):
             output_dtypes=[mx.float32, mx.int32, mx.float32],
         )
         mx.eval(x, info)
-    info_value = int(torch.from_dlpack(info).cpu()[0])
+    info_value = int(_to_torch(info)[0])
     if info_value:
         raise torch.linalg.LinAlgError(
             "NFX fused solve: the input matrix is singular "
             f"(zero pivot at position {info_value})"
         )
-    return torch.from_dlpack(x).to(device=rhs.device)
+    return _to_torch(x, device=rhs.device)
 
 
 def _decode_fallback(packed, escapes, exp_base, dtype, n):
