@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Solar Open grouped-query decoder with shared and routed experts."""
 
-import torch
 from transformers.utils.output_capturing import OutputRecorder
 
 from ..deepseek_v3 import modeling_deepseek_v3 as moe
@@ -50,12 +49,9 @@ class SolarOpenRMSNorm(moe.DeepseekV3RMSNorm):
 
 
 class SolarOpenRotaryEmbedding(moe.DeepseekV3RotaryEmbedding):
-    @staticmethod
-    def compute_default_rope_parameters(config, **kwargs):
-        params = config.rope_parameters
-        width = int(config.head_dim * params.get("partial_rotary_factor", 1.0))
-        powers = torch.arange(0, width, 2, dtype=torch.float32, device=kwargs.get("device")) / width
-        return (params["rope_theta"] ** powers).reciprocal(), 1.0
+    pass
+
+
 
 
 class SolarOpenDecoderLayer(MistralDecoderLayer):
