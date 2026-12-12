@@ -114,9 +114,9 @@ def test_supported_envelope():
 
     assert not cholesky_supported(_mps(spd(32)))
     assert not cholesky_supported(_mps(spd(48)))
-    # The measured winner stops at 1024; 1056 is still a multiple of 32 but
+    # The measured winner stops at 1536; 1568 is still a multiple of 32 but
     # the CPU stream no longer beats torch MPS there.
-    assert not cholesky_supported(_mps(spd(1056)))
+    assert not cholesky_supported(_mps(spd(1568)))
     assert not cholesky_supported(torch.randn(64, 64))
     assert not cholesky_supported(torch.randn(64, 64).double())
     assert not cholesky_supported(torch.randn(64, 65, device="mps"))

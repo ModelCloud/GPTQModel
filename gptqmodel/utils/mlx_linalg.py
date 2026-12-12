@@ -93,10 +93,13 @@ except ImportError:  # pragma: no cover - non-Apple host without the package
 #: Smallest Hessian side length where the Metal path beats the torch MPS chain.
 MIN_METAL_DIM = 1024
 
-#: Smallest host Hessian staged to MPS.  The staging copy is free but the
-#: symmetry check that gates it is a full host scan, so a 1024-row matrix only
-#: nets ~1.1x.  From 2048 rows the win is 3.5x and up.
-MIN_HOST_METAL_DIM = 2048
+#: Smallest host Hessian staged to MPS.  Measured end to end through
+#: ``recover_damped_hessian_factor`` on an M5 Ultra: 768 rows 1.03-1.15x (the
+#: 0.5 ms staging hand-off costs about what the shorter LAPACK chain saves),
+#: 1024 1.67x, 2048 4.55x, 4096 7.28x.  The floor is 768 because that is the
+#: Qwen3-MoE expert width: it stays above 1.0x and keeps the expert Hessians
+#: on the native kernels instead of LAPACK.
+MIN_HOST_METAL_DIM = 768
 
 #: Env switch to force the pure-torch sequence (``1`` disables the Metal path).
 DISABLE_ENV = "GPTQMODEL_DISABLE_MLX_LINALG"
@@ -362,25 +365,70 @@ def _to_torch(array, like):
     return array_to_torch(array, device=like.device, dtype=like.dtype)
 
 
-def reversed_cholesky(H):
-    """Return ``chol_lower(P @ H @ P)`` for the anti-diagonal permutation ``P``."""
+def _native_cholesky():
+    """Return the JIT Cholesky module, or ``None`` when it is unavailable."""
+
+    try:
+        # The package re-exports the ``cholesky`` *function*, which shadows the
+        # submodule attribute, so import the module by name.
+        from importlib import import_module
+
+        module = import_module("gptqmodel_torch.linalg.cholesky")
+    except ImportError:  # pragma: no cover - non-Apple host without the package
+        return None
+    return module
+
+
+def _cholesky_lower(matrix):
+    """``torch.linalg.cholesky`` through the JIT kernel when it covers ``matrix``."""
 
     import torch
 
+    module = _native_cholesky()
+    if module is not None and module.cholesky_supported(matrix):
+        try:
+            return module.cholesky(matrix)
+        except (RuntimeError, ValueError):
+            pass
+    return torch.linalg.cholesky(matrix)
+
+
+def _cholesky_lower_ex(matrix):
+    """``torch.linalg.cholesky_ex`` through the JIT kernel when it applies."""
+
+    import torch
+
+    module = _native_cholesky()
+    if module is not None and module.cholesky_supported(matrix):
+        try:
+            # ``cholesky`` probes with a min/max pair instead of the exact
+            # leading-minor index, so the success path is ~0.2 ms cheaper at
+            # 768 rows. The index is only needed when the probe fails.
+            factor = module.cholesky(matrix)
+            info = torch.zeros((), dtype=torch.int32, device=matrix.device)
+            return factor, info
+        except torch.linalg.LinAlgError:
+            try:
+                return module.cholesky_ex(matrix, check_errors=False)
+            except (RuntimeError, ValueError):
+                pass
+        except (RuntimeError, ValueError):
+            pass
+    return torch.linalg.cholesky_ex(matrix, check_errors=False)
+
+
+def reversed_cholesky(H):
+    """Return ``chol_lower(P @ H @ P)`` for the anti-diagonal permutation ``P``."""
+
     # One two-axis flip, not two single-axis copies: at 8192 rows the pair
     # doubled the Hessian's footprint (268 MB) for the same permutation.
-    return torch.linalg.cholesky(_staged(H).flip((0, 1)))
+    return _cholesky_lower(_staged(H).flip((0, 1)))
 
 
 def reversed_cholesky_ex(H):
     """``cholesky_ex`` variant of :func:`reversed_cholesky` (never raises)."""
 
-    import torch
-
-    factor, info = torch.linalg.cholesky_ex(
-        _staged(H).flip((0, 1)), check_errors=False
-    )
-    return factor, info
+    return _cholesky_lower_ex(_staged(H).flip((0, 1)))
 
 
 def _staged(H):
@@ -422,7 +470,7 @@ def inverse_from_reversed_cholesky(factor, like):
     return _to_torch(inverse, like)
 
 
-def metal_factor_supported(H, *, min_dim: int = MIN_METAL_DIM) -> bool:
+def metal_factor_supported(H, *, min_dim: int | None = None) -> bool:
     """Whether the Metal inverse-Cholesky path reproduces the torch result for ``H``.
 
     The reversal identity reads the mirrored triangle of ``H``, so it is only
@@ -430,7 +478,12 @@ def metal_factor_supported(H, *, min_dim: int = MIN_METAL_DIM) -> bool:
     back to the torch sequence rather than silently changing the factor.  A
     host (CPU) Hessian is accepted too: it is staged to MPS for the
     factorization and the factor is moved back, which is faster than the CPU
-    LAPACK chain from :data:`MIN_HOST_METAL_DIM` rows up.
+    LAPACK chain from :data:`MIN_HOST_METAL_DIM` rows up.  The triangular
+    inverse needs a side length that is a multiple of :data:`BLOCK`; an
+    unaligned matrix must stay on torch instead of raising from the kernel.
+
+    ``min_dim`` overrides the device floor; by default a Metal operand uses
+    :data:`MIN_METAL_DIM` and a host operand uses :data:`MIN_HOST_METAL_DIM`.
     """
 
     import torch
@@ -440,10 +493,14 @@ def metal_factor_supported(H, *, min_dim: int = MIN_METAL_DIM) -> bool:
     if H.device.type == "cpu":
         if not torch.backends.mps.is_available():
             return False
-        min_dim = max(min_dim, MIN_HOST_METAL_DIM)
+        floor = MIN_HOST_METAL_DIM if min_dim is None else min_dim
+    else:
+        floor = MIN_METAL_DIM if min_dim is None else min_dim
     if H.dtype is not torch.float32 or H.dim() != 2 or H.shape[0] != H.shape[1]:
         return False
-    if H.shape[0] < min_dim:
+    if H.shape[0] < floor:
+        return False
+    if H.shape[0] % BLOCK:
         return False
     from ..utils.env import env_flag
 
