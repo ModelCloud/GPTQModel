@@ -68,6 +68,24 @@ def test_fp64_cholesky_matches_torch_factor(n):
 
 
 @requires_metal
+@pytest.mark.parametrize("n", [2048, 2049, 2050, 2100])
+def test_fp64_cholesky_handles_unaligned_sizes(n):
+    """The gate is a floor, not an alignment: every ``n >= MIN_DIM`` factors.
+
+    Blocks are chosen so that no ``mx.linalg.cholesky`` call reaches the
+    corrupt ``>= 2048`` range, which is what lets an odd width work at all.
+    """
+
+    matrix = _damped(n)
+    factor = fp64_cholesky(matrix)
+
+    assert factor.shape == (n, n)
+    assert torch.count_nonzero(torch.triu(factor, diagonal=1)) == 0
+    assert bool(torch.isfinite(factor).all())
+    assert rel(factor @ factor.mT, matrix) < 1e-13
+
+
+@requires_metal
 def test_direct_block_stays_inside_the_exact_range():
     # MLX 0.32.2 returns NaNs from 2048 rows up, so no block may reach it.
     assert DIRECT_MAX < 2048

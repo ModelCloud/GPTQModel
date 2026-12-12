@@ -33,8 +33,12 @@ _EXTENSION = TorchOpsJitExtension(
     default_build_root=lambda: default_torch_ops_build_root("cptc_cpu"),
     display_name="CPTC CPU encoder",
     # -ffp-contract=off keeps the costs identical to the FP32 Torch reference.
-    extra_cflags=lambda: ["-O3", f"-std={_jit_cxx_standard()}", "-fopenmp", "-ffp-contract=off"],
-    extra_ldflags=["-fopenmp"],
+    # No OpenMP: rows are parallelised through ``at::parallel_for``, which uses
+    # torch's own thread pool. Asking for ``-fopenmp`` anyway made the build
+    # fail outright on Apple clang (no ``-fopenmp``) and require libomp
+    # elsewhere, which sent every macOS user to the slow Torch fallback.
+    extra_cflags=lambda: ["-O3", f"-std={_jit_cxx_standard()}", "-ffp-contract=off"],
+    extra_ldflags=[],
     verbose_env="GPTQMODEL_EXT_VERBOSE",
     requires_cuda=False,
     python_abi_dependent=False,
