@@ -148,7 +148,7 @@ def _converted_reference(target, mode, reference):
     result = {}
     for key in reference:
         canonical = key.replace(".block_sparse_moe.", ".mlp.")
-        for bank, name in ((1, "gate_proj"), (2, "down_proj"), (3, "up_proj")):
+        for bank, name in ((1, "gate"), (2, "down"), (3, "up")):
             if ".experts." in canonical and canonical.endswith(f".w{bank}.weight"):
                 canonical = canonical.removesuffix(f"w{bank}.weight") + name + ".weight"
         result[key] = weights["language_model." + canonical]

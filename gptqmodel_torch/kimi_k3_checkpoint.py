@@ -13,7 +13,9 @@ from .mx import MxFp4Weight
 
 
 _FORMAT = "mxfp4-pack-quantized"
-_EXPERT = pcre.compile(r"language_model\.model\.layers\.\d+\.mlp\.experts\.\d+\.(gate_proj|up_proj|down_proj)")
+_EXPERT = pcre.compile(
+    r"language_model\.model\.layers\.\d+\.mlp\.experts\.\d+\.(gate|up|down)(?:_proj)?"
+)
 
 
 def native_k3_quantization(config):
@@ -60,7 +62,7 @@ def k3_expert_geometry(owner, width, inner):
     expert = _EXPERT.fullmatch(owner)
     if expert is None:
         raise ValueError(f"Unexpected Kimi K3 MXFP4 projection {owner}")
-    return (inner, width) if expert[1] == "down_proj" else (width, inner)
+    return (inner, width) if expert[1] == "down" else (width, inner)
 
 
 def inspect_k3_projections(refs, config):
