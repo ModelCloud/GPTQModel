@@ -28,8 +28,7 @@ from .configuration_exaone4 import Exaone4Config
 
 
 class Exaone4RMSNorm(LlamaRMSNorm):
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+    pass
 
 
 class Exaone4RotaryEmbedding(RotaryEmbedding):

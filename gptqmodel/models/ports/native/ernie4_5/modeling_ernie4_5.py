@@ -69,8 +69,7 @@ class Ernie4_5MLP(ActivatedGatedMLP):
 
 
 class Ernie4_5RMSNorm(LlamaRMSNorm):
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+    pass
 
 
 class Ernie4_5DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):

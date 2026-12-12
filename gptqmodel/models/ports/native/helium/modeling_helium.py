@@ -24,8 +24,7 @@ from .configuration_helium import HeliumConfig
 
 
 class HeliumRMSNorm(LlamaRMSNorm):
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+    pass
 
 
 class HeliumRotaryEmbedding(DecoderRotaryEmbedding):

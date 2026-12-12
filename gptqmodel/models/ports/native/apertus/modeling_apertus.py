@@ -22,8 +22,7 @@ from .configuration_apertus import ApertusConfig
 
 
 class ApertusRMSNorm(LlamaRMSNorm):
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+    pass
 
 
 class ApertusRotaryEmbedding(RotaryEmbedding):

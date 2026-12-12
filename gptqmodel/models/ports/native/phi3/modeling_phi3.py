@@ -90,8 +90,7 @@ class Phi3MLP(nn.Module):
 
 
 class Phi3RMSNorm(LlamaRMSNorm):
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+    pass
 
 
 class Phi3DecoderLayer(GradientCheckpointingLayer):
