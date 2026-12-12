@@ -19,7 +19,8 @@ def docling_checkpoint(request, tmp_path_factory):
     from safetensors.torch import save_file
     from transformers import GraniteDoclingConfig, GraniteDoclingForConditionalGeneration
 
-    from gptqmodel_torch.checkpoint import checkpoint_tensors
+    from gptqmodel_torch.checkpoint import checkpoint_tensors, runtime_checkpoint_key_map
+    from gptqmodel_torch.granite_docling import StandaloneGraniteDocling
 
     fmt, has_fine = request.param
     config = GraniteDoclingConfig(
@@ -42,16 +43,24 @@ def docling_checkpoint(request, tmp_path_factory):
     packed = source / "packed"
     _worker("convert" if fmt == "gemm" else "convert_gptq_v2", source, "cpu", packed)
     tensors = dict(checkpoint_tensors(packed))
-    plan = {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-            "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}
+    plan = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+            "mlp.gate", "mlp.up", "mlp.down"}
     projected = {f"model.text_model.layers.{i}.{entry}.qweight" for i in range(2) for entry in plan}
     assert {name for name in tensors if name.endswith(".qweight")} == projected
-    assert all(torch.equal(tensors[name], value) for name, value in state.items()
-               if name.removesuffix(".weight") + ".qweight" not in projected)
+    runtime_config = config.to_dict() | {
+        "quantization_config": {"quant_method": "awq", "bits": 4, "group_size": 32, "zero_point": True},
+    }
+    with torch.device("meta"):
+        runtime = StandaloneGraniteDocling(runtime_config)
+    mapping = runtime_checkpoint_key_map(runtime, state.keys())
+    assert all(torch.equal(tensors[mapping[name]], value) for name, value in state.items()
+               if name in mapping and mapping[name].removesuffix(".weight") + ".qweight" not in projected)
     dense = unpack_weights(tensors, fmt, 32, torch.float32)
     dense.pop(aux)
-    dense["lm_head.weight"] = dense["model.text_model.embed_tokens.weight"]
-    oracle.load_state_dict(dense, strict=True)
+    dense["lm_head.weight"] = dense["model.text_model.token_embedding.weight"]
+    from tests.test_standalone_llama import released_state_dict
+
+    oracle.load_state_dict(released_state_dict(oracle, dense), strict=True)
     return packed, oracle, has_fine
 
 
@@ -106,8 +115,8 @@ def test_docling_release_tensor_inventory(small):
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     # Both digests describe the released physical keys and shapes outside the auxiliary MTP heads.
     assert digest == (
-        "e05b4ac9249145f2c0fb231fd19ab4febe1e064ee8c6b2538130425fc9da033b" if small
-        else "c0f0f5200d427cd3f308c0bf66bde0599bf1341549497d136cec9723777c805d"
+        "f7b97731419becad375064049f4bc85054c29f329d7ecfc1c955e75e96491b2c" if small
+        else "fbe2c0de52ace95fc9c4b369eb3e62e4c764a784a999ba934165203a71c32b00"
     )
 
 
