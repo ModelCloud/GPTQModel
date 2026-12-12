@@ -35,9 +35,6 @@ class DeepseekV2Attention(mla.DeepseekV3Attention):
     norm_class = DeepseekV2RMSNorm
     rotate_queries_keys = staticmethod(apply_rotary_emb)
 
-    def forward(self, hidden_states, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
-        return super().forward(hidden_states, position_embeddings, attention_mask, cache, **kwargs)
-
 
 class DeepseekV2TopkRouter(mla.DeepseekV3TopkRouter):
     norm_topk_prob = False
