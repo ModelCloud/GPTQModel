@@ -67,6 +67,7 @@ class DeepseekV4RotaryEmbedding(nn.Module):
         super().__init__()
         self.config = config
         self.rope_type = {}
+        self.attention_scaling = {}
         self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
         for layer_type, params in config.rope_parameters.items():
             self.rope_type[layer_type] = params["rope_type"]
@@ -74,7 +75,7 @@ class DeepseekV4RotaryEmbedding(nn.Module):
             freq, scale = init(config, device=device, layer_type=layer_type)
             self.register_buffer(layer_type + "_inv_freq", freq, persistent=False)
             self.register_buffer(layer_type + "_original_inv_freq", freq.clone(), persistent=False)
-            setattr(self, layer_type + "_attention_scaling", scale)
+            self.attention_scaling[layer_type] = scale
 
     @staticmethod
     def compute_default_rope_parameters(config, device=None, seq_len=None, layer_type=None):
@@ -86,8 +87,8 @@ class DeepseekV4RotaryEmbedding(nn.Module):
     @torch.no_grad()
     @dynamic_rope_update
     def forward(self, x, position_ids, layer_type):
-        freq = getattr(self, layer_type + "_inv_freq")
-        scale = getattr(self, layer_type + "_attention_scaling")
+        freq = self.get_buffer(layer_type + "_inv_freq")
+        scale = self.attention_scaling[layer_type]
         return rotary_cos_sin(position_ids, freq, x.dtype, scale, interleaved=True)
 
 

@@ -225,6 +225,8 @@ class NemotronHModel(NemotronHPreTrainedModel):
     _input_embed_layer = "embeddings"
     output_class = MoeModelOutputWithPast
     forward = GraniteMoeHybridModel.forward
+    embedding_multiplier = 1.0
+    rotary_emb = None
 
     def __init__(self, config):
         super().__init__(config)
