@@ -107,10 +107,44 @@ def to_mx(tensor: torch.Tensor):
     if tensor.device.type == "mps":
         # The copy above is asynchronous; ``from_dlpack`` reads the raw buffer.
         torch.mps.synchronize()
-    try:
-        return mx.from_dlpack(tensor)
-    except Exception:  # pragma: no cover - older MLX without DLPack consumers
-        return mx.array(tensor.cpu().numpy())
+    return mx.from_dlpack(tensor)
+
+
+def diagonal_extrema(array):
+    """Return ``(min, max)`` of ``array``'s diagonal, reduced on the CPU stream.
+
+    A Cholesky factor from LAPACK is CPU resident. Reducing it inside an MLX
+    CPU stream keeps the work on the CPU; exporting the factor to torch first
+    would place it on the MPS device, where each probe op costs a kernel
+    launch (~0.4 ms, which dominates the whole factorization at small sizes).
+    Only the two scalars cross back to Python.
+    """
+
+    with mx.stream(mx.cpu):
+        diagonal = mx.diagonal(array)
+        low = mx.min(diagonal)
+        high = mx.max(diagonal)
+        mx.eval(low, high)
+    return float(low.item()), float(high.item())
+
+
+def diagonal_first_nonpositive(array) -> int:
+    """1-based index of the first non-finite or non-positive diagonal entry.
+
+    Returns ``0`` when every entry is finite and positive. Only the failure
+    path of the Cholesky probes calls this, so its extra dispatch is free in
+    practice.
+    """
+
+    with mx.stream(mx.cpu):
+        diagonal = mx.diagonal(array)
+        bad = mx.logical_or(mx.logical_not(mx.isfinite(diagonal)), mx.less_equal(diagonal, 0.0))
+        any_bad = mx.any(bad)
+        index = mx.argmax(bad.astype(mx.int32))
+        mx.eval(any_bad, index)
+    if not bool(any_bad.item()):
+        return 0
+    return int(index.item()) + 1
 
 
 def to_torch(array, like: torch.Tensor) -> torch.Tensor:

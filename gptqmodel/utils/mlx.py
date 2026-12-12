@@ -16,6 +16,8 @@ import torch
 from huggingface_hub import snapshot_download
 from transformers import PreTrainedModel
 
+from gptqmodel_nfx._mlx_bridge import to_mx
+
 from ..models import BaseQModel
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from ..nn_modules.qlinear.bitsandbytes import BitsAndBytesLinear
@@ -372,9 +374,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
         if vptq_children and name.startswith(vptq_children):
             continue
         if name in exl3_native:
-            weights[f"{name}.trellis"] = mx.array(
-                module.trellis.detach().to("cpu").contiguous().numpy()
-            )
+            weights[f"{name}.trellis"] = to_mx(module.trellis.detach())
             weights[f"{name}.suh"] = mx.array(
                 _exl3_signs(module, "suh", "su", module.in_features)
             )
@@ -546,13 +546,13 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
             prefix = f"{name}.linear" if name in paro or name in qqq or name in gptq_dtype or name in awq_dtype or name in gguf_dtype else name
             weights[f"{prefix}.weight"] = mx.array(weight)
             if name in paro:
-                weights[f"{name}.channel_scales"] = mx.array(
-                    module.channel_scales.detach().to("cpu", torch.float16).numpy()
+                weights[f"{name}.channel_scales"] = to_mx(
+                    module.channel_scales.detach().to(torch.float16)
                 )
             if name in qqq:
                 _, channel_scale = module._dequantize_weight_for_torch()
-                weights[f"{name}.channel_scale"] = mx.array(
-                    channel_scale.detach().to("cpu", torch.float32).numpy()
+                weights[f"{name}.channel_scale"] = to_mx(
+                    channel_scale.detach().to(torch.float32)
                 )
             if name in group16:
                 weights[f"{prefix}.scales_even"] = mx.array(scale[:, ::2]).astype(mx.float32)
@@ -571,9 +571,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
             # Tied embedding weights are supplied by the embedding module.
             if tied_embeddings and name == lm_head_name:
                 continue
-            weights[f"{name}.weight"] = mx.array(
-                module.weight.detach().to("cpu", torch.float16).numpy()
-            )
+            weights[f"{name}.weight"] = to_mx(module.weight.detach().to(torch.float16))
         if (getattr(module, "bias", None) is not None
                 and name not in bitsandbytes_native
                 and name not in macaq_native and name not in nf12_native
@@ -583,9 +581,7 @@ def _packed_mlx_weights(model, config, lm_head_name, *, stock_compatible: bool =
                 and name not in vptq_native and name not in tt_blockfloat_native
                 and name not in tt_blockfloat_embedding):
             prefix = f"{name}.linear" if name in paro or name in gptq_dtype or name in awq_dtype or name in gguf_dtype else name
-            weights[f"{prefix}.bias"] = mx.array(
-                module.bias.detach().to("cpu", torch.float16).numpy()
-            )
+            weights[f"{prefix}.bias"] = to_mx(module.bias.detach().to(torch.float16))
             if name in qqq:
                 weights[f"{name}.linear.bias"] = mx.zeros((module.out_features,), dtype=mx.float16)
 
@@ -1001,9 +997,7 @@ def _build_mlx_model_from_checkpoint(
             n += 1
         # Handle normal layers with weight (exclude lm_head if embeddings tied)
         elif hasattr(module, "weight") and not (config["tie_word_embeddings"] and name == lm_head_name):
-            weights[f"{name}.weight"] = mx.array(
-                module.weight.detach().to("cpu", torch.float16).numpy()
-            )
+            weights[f"{name}.weight"] = to_mx(module.weight.detach().to(torch.float16))
 
             n += 1
 

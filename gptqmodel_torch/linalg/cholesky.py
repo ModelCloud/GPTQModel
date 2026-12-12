@@ -36,11 +36,12 @@ from __future__ import annotations
 
 import math
 
-import numpy as np
 import torch
 
 from ._bridge import (
     aligned,
+    diagonal_extrema,
+    diagonal_first_nonpositive,
     matrix_ok,
     metal_enabled,
     mx,
@@ -94,39 +95,33 @@ def _factorize(matrix: torch.Tensor, *, upper: bool, need_info: bool = True):
     # context manager only adds Python overhead on this hot path.
     factor_mx = mx.linalg.cholesky(a, stream=mx.cpu)
 
-    # The factor already lives on the CPU (LAPACK stream).  ``__array__`` is a
-    # zero-copy view that also materialises the lazy array, so the tiny
-    # diagonal reduction below costs microseconds instead of an extra MLX
-    # dispatch plus a scalar ``.item()`` sync.
-    diag = np.diagonal(np.asarray(factor_mx))
+    # The factor already lives on the CPU (LAPACK stream). Reduce the
+    # diagonal inside an MLX CPU stream: exporting the factor to torch first
+    # would place it on the MPS device, and each probe op there costs a kernel
+    # launch that dominates the factorization at small sizes.
     info = 0
     if need_info:
         # LAPACK reports the 1-based order of the first leading minor that is
         # not positive definite, i.e. the first non-positive (or non-finite)
         # diagonal entry of the factor.
-        bad = ~np.isfinite(diag) | (diag <= 0.0)
-        if bool(bad.any()):
-            info = int(np.argmax(bad)) + 1
+        info = diagonal_first_nonpositive(factor_mx)
     else:
-        # ``cholesky`` only needs to know whether to raise, not *where*.  The
-        # detailed index is recomputed only on the rare failure path.  A
+        # ``cholesky`` only needs to know whether to raise, not *where*. A
         # finite min and max is equivalent to "every entry finite and > 0"
         # (min catches NaN/negatives, max catches +inf) without allocating a
-        # full boolean mask.
-        smallest = float(diag.min())
-        largest = float(diag.max())
+        # full boolean mask. The index is recomputed only on the rare failure
+        # path.
+        smallest, largest = diagonal_extrema(factor_mx)
         if (
             not math.isfinite(smallest)
             or smallest <= 0.0
             or not math.isfinite(largest)
         ):
-            bad = ~np.isfinite(diag) | (diag <= 0.0)
-            info = int(np.argmax(bad)) + 1
+            info = diagonal_first_nonpositive(factor_mx)
 
-    # The numpy view above already materialised ``factor_mx``, so a second
-    # ``mx.eval`` + ``mx.synchronize`` (what ``to_torch`` does) is redundant
-    # here and would add a stream round-trip.  DLPack then hands the buffer to
-    # torch, which moves it to the caller's MPS device in one copy.
+    # ``diagonal_extrema`` already evaluated the graph; this is a no-op guard
+    # so the DLPack export below can never read a half-built factor.
+    mx.eval(factor_mx)
     factor = torch.from_dlpack(factor_mx).to(device=matrix.device, dtype=matrix.dtype)
     if upper:
         factor = factor.transpose(-1, -2)

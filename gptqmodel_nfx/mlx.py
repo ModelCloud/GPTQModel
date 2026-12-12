@@ -19,9 +19,10 @@ from functools import lru_cache
 
 import mlx.core as mx
 import mlx.nn as nn
-import numpy as np
+import torch
 
 from gptqmodel_nfx._metal_nf28 import NF28_GROUP_HEADER
+from gptqmodel_nfx._mlx_bridge import to_mx
 
 
 _NF28_GROUP_BYTES = 28
@@ -607,12 +608,12 @@ class MlxNF28Linear(nn.Module):
 
         packed, escapes, exp_base = encode_matrix(weight.detach().cpu(), nf28.SPEC, chunk_groups=8192)
         return cls(
-            mx.array(packed.numpy()),
-            mx.array(escapes.numpy().view(np.uint32)),
+            to_mx(packed),
+            to_mx(escapes.view(torch.uint32)),
             exp_base,
             weight.shape[1],
             weight.shape[0],
-            None if bias is None else mx.array(bias.detach().cpu().numpy()),
+            None if bias is None else to_mx(bias),
         )
 
 
@@ -807,12 +808,12 @@ class MlxNF57Linear(nn.Module):
 
         packed, escapes, exp_base = encode_matrix(weight.detach().cpu(), nf57.SPEC, chunk_groups=8192)
         return cls(
-            mx.array(packed.numpy()),
-            mx.array(escapes.numpy().view(np.uint64)),
+            to_mx(packed),
+            to_mx(escapes.view(torch.uint64)),
             exp_base,
             weight.shape[1],
             weight.shape[0],
-            None if bias is None else mx.array(bias.detach().cpu().numpy(), dtype=mx.float64),
+            None if bias is None else to_mx(bias.to(torch.float64)),
         )
 
 

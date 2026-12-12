@@ -58,6 +58,8 @@ def exl3_quantize_weight_mlx_to_torch(
     """Bridge Torch processor tensors through the native MLX EXL3 pipeline."""
     import mlx.core as mx
 
+    from gptqmodel_nfx._mlx_bridge import to_mx
+
     if weight.device.type == "mps":
         torch.mps.synchronize()
     generator = torch.Generator(device="cpu").manual_seed(seed)
@@ -75,8 +77,8 @@ def exl3_quantize_weight_mlx_to_torch(
     result = exl3_quantize_weight_mlx(
         mx.from_dlpack(weight.contiguous()),
         mx.from_dlpack(hessian.contiguous()),
-        mx.array(input_signs[:, None].numpy()),
-        mx.array(output_signs[None, :].numpy()),
+        to_mx(input_signs[:, None]),
+        to_mx(output_signs[None, :]),
         sample_count=sample_count,
         bits=bits,
         codebook=codebook,

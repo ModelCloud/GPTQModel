@@ -300,6 +300,8 @@ def hadamard_mlx(x, *, transpose: bool = False):
 
     import mlx.core as mx
 
+    from gptqmodel_nfx._mlx_bridge import to_mx
+
     from ..quantization.rotation.hadamard_utils import get_hadK
 
     width = x.shape[-1]
@@ -315,7 +317,7 @@ def hadamard_mlx(x, *, transpose: bool = False):
             values.shape[0], values.shape[1], -1,
         )
     if k > 1:
-        values = mx.matmul(mx.array(hadk.numpy()), values)
+        values = mx.matmul(to_mx(hadk), values)
     return values.reshape(x.shape) / (width ** 0.5)
 
 
