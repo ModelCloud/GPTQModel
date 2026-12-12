@@ -65,6 +65,27 @@ def test_empty_tensor_round_trips():
     assert bridge.to_torch(on_device, dtype=torch.uint8).shape == (0, 8)
 
 
+def test_large_float64_host_transfer_is_exact_and_shape_preserving():
+    # ``bytes(storage)`` walks the storage one element at a time (seconds per
+    # MB), so the FP64 path reads the raw buffer instead. It must still keep
+    # the 2-D shape and every bit.
+    source = torch.randn(1024, 512, dtype=torch.float64)
+
+    on_device = core.to_mx(source)
+    assert on_device.dtype == mx.float64
+    assert tuple(on_device.shape) == tuple(source.shape)
+    assert torch.equal(core.copy_to_torch(on_device), source)
+
+
+def test_rebuild_restores_shape_and_bits():
+    # ``mx.view`` leaves the byte buffer 1-D, so the rebuild must reshape back.
+    source = torch.randn(7, 5, dtype=torch.float32)
+
+    rebuilt = core._rebuild(source, mx.float32)
+    assert tuple(rebuilt.shape) == tuple(source.shape)
+    assert torch.equal(core.copy_to_torch(rebuilt), source)
+
+
 def test_unknown_dtype_is_rejected_rather_than_guessed():
     with pytest.raises(TypeError):
         core._mlx_dtype(torch.complex64)
