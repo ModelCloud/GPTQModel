@@ -85,7 +85,10 @@ def test_nonfinite_unused_norm_is_preserved_and_active_vision_weights_are_reject
     source_model = definition.loader.from_config(config_class.from_dict(config), dtype=torch.bfloat16)
     tensors = source_model.state_dict()
     prefix = "visual_tokenizer.vit.vision_model"
-    archive = f"{prefix}.post_layernorm.bias"
+    # #7759 renamed the preserved-but-unused norm to the canonical spelling.
+    # The released archive keeps ``post_layernorm``; both must be allowed.
+    archive = f"{prefix}.post_attention_layernorm.bias"
+    released_archive = f"{prefix}.post_layernorm.bias"
     active = f"{prefix}.embeddings.patch_embedding.bias"
     tensors[archive][0] = float("nan")
     source = tmp_path / "source"
@@ -104,6 +107,7 @@ def test_nonfinite_unused_norm_is_preserved_and_active_vision_weights_are_reject
         quantize_checkpoint(source, rejected, group_size=_GROUP)
     assert not rejected.exists()
     model = load_checkpoint(packed, device="cpu", dtype=torch.bfloat16)
+    assert model.allows_nonfinite_dense(released_archive, tensors[archive])
     assert not model.allows_nonfinite_dense(archive, tensors[archive].float())
     assert not model.allows_nonfinite_dense(archive, tensors[archive][:1])
 

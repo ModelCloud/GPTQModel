@@ -8,8 +8,6 @@ from pathlib import Path
 
 import pcre
 from datashoal import SafeTensors
-from tokenicer.chat_template import Unsupported
-from tokenicer.chat_template import parse as parse_chat_template
 
 from .checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 
@@ -141,6 +139,9 @@ def _inspect_template(source, origin):
             reject("embedded command or instruction override")
 
     inspect_text(source)
+    from tokenicer.chat_template import Unsupported
+    from tokenicer.chat_template import parse as parse_chat_template
+
     try:
         tree = parse_chat_template(source)
     except (TypeError, RecursionError, ValueError, OverflowError, Unsupported):

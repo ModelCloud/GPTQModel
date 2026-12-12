@@ -6,10 +6,15 @@
 import json
 from pathlib import Path
 
-from .chat_asset import load_chat_template
-
 
 __all__ = ["load_chat_template", "load_qwen_bpe", "load_sentencepiece", "load_serialized", "load_tiktoken"]
+
+
+def load_chat_template(*args, **kwargs):
+    """Render a local chat template, importing the Tokenicer engine on demand."""
+    from .chat_asset import load_chat_template as _load_chat_template
+
+    return _load_chat_template(*args, **kwargs)
 
 _QWEN_PRETOKENIZE = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"

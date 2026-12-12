@@ -20,13 +20,21 @@ import torch
 from datashoal import Dataset as RowStream
 from datashoal.hf_compat import Dataset as HFDataset
 from datashoal.hf_compat import IterableDataset as HFIterableDataset
-from tokenicer.chat_template import Template
-
-from gptqmodel_torch.tokenization import render_chat
 
 from .attn_mask import normalize_seq_mask
 from .data import collate_data
 from .logger import setup_logger
+
+
+def __getattr__(name):
+    # ``tokenicer`` is optional on the owned tokenizer path: import its chat
+    # template compiler only when a caller (or test) asks for it.
+    if name == "Template":
+        from tokenicer.chat_template import Template
+
+        globals()["Template"] = Template
+        return Template
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _hf_dataset_types() -> tuple:
@@ -865,7 +873,10 @@ def _message_template(tokenizer):
                 except Exception:
                     chat_template = None
         if chat_template is not None:
-            return partial(render_chat, tokenizer, compile_template=Template), "apply_chat_template"
+            from gptqmodel_torch.tokenization import render_chat
+
+            template_class = getattr(sys.modules[__name__], "Template")
+            return partial(render_chat, tokenizer, compile_template=template_class), "apply_chat_template"
 
     return None, None
 
