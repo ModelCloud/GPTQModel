@@ -59,7 +59,7 @@ def _fuse_expert_weights(weights, expert_count):
         if path + "gate_up_proj" in weights:
             continue
         experts = [
-            [weights.pop(f"{path}{i}.{part}.weight") for part in ("gate_proj", "up_proj", "down_proj")]
+            [weights.pop(f"{path}{i}.{part}.weight") for part in ("gate", "up", "down")]
             for i in range(expert_count)
         ]
         weights[path + "gate_up_proj"] = torch.stack([torch.cat((gate, up)) for gate, up, _ in experts])
@@ -78,10 +78,12 @@ def _reference(directory, fmt, group_size, dtype, device="cpu"):
     weights = unpack_weights(dict(checkpoint_tensors(directory)), fmt, group_size, dtype)
     reference = Gemma4ForConditionalGeneration(config).eval()
     _fuse_expert_weights(weights, config.text_config.num_experts)
-    weights["lm_head.weight"] = weights["model.language_model.embed_tokens.weight"]
+    weights["lm_head.weight"] = weights["model.language_model.token_embedding.weight"]
     # Match the loader's parameter dtype without narrowing computed rotary buffers.
     weights = {key: value.to(dtype) if value.is_floating_point() else value for key, value in weights.items()}
-    reference.load_state_dict(weights, strict=True, assign=True)
+    from tests.test_standalone_llama import released_state_dict
+
+    reference.load_state_dict(released_state_dict(reference, weights), strict=True, assign=True)
     return reference.to(device)
 
 
@@ -143,7 +145,7 @@ def checkpoint(request, tmp_path_factory):
         path = "model.language_model.layers.0.experts"
         for j in (0, 2):
             gate, up = dense[f"{path}.gate_up_proj"][j].chunk(2)
-            for projection, source_weight in (("gate_proj", gate), ("up_proj", up), ("down_proj", dense[f"{path}.down_proj"][j])):
+            for projection, source_weight in (("gate", gate), ("up", up), ("down", dense[f"{path}.down_proj"][j])):
                 expected = quantize_awq_weight(source_weight, group_size=16)
                 for key, value in expected.items():
                     torch.testing.assert_close(tensors[f"{path}.{j}.{projection}.{key}"], value, rtol=0, atol=0)

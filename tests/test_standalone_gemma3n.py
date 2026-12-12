@@ -97,9 +97,9 @@ def test_shared_cache_and_per_layer_embeddings(checkpoint):
     "layers,shared,intermediate,count,digest",
     [
         # unsloth/gemma-3n-E2B-it@c4291af6285b4f90d88bdf6f9a634a8d2f262cc8
-        (30, 10, 8192, 731, "70a7522e78fe35bd7176d8dad360fe10d7701ba83d5ff6339ac1090c7bda9e49"),
+        (30, 10, 8192, 731, "719ed41f9bed6f0581caee62ee3bbd0a16d3f674e75b47edd8a9db4f0fc824fe"),
         # unsloth/gemma-3n-E4B-it@45e9fb1dd0e34db5ff9db1f43a49ac5d8e8b8778
-        (35, 15, 16384, 851, "93a936add5b6fe5cf1795a2374eb59539dd80fcfa2d8ebeb0f432642b11a5634"),
+        (35, 15, 16384, 851, "6ac0336ab35328a1d278f98b0cecf73b4e84c8198d30cfb8971568c4ecd469d0"),
     ],
 )
 def test_text_release_schema(layers, shared, intermediate, count, digest):
@@ -119,8 +119,8 @@ def test_text_release_schema(layers, shared, intermediate, count, digest):
         model = StandaloneGemma3nText(cfg)
     shapes, _ = _source_shapes(model)
     assert shapes["model.embed_tokens_per_layer.weight"] == (262144, layers * 256)
-    assert shapes["model.layers.19.self_attn.k_proj.weight"] == (512, 2048)
-    assert "model.layers.20.self_attn.k_proj.weight" not in shapes
+    assert shapes["model.layers.19.self_attn.k.weight"] == (512, 2048)
+    assert "model.layers.20.self_attn.k.weight" not in shapes
     from types import SimpleNamespace
 
     from gptqmodel_torch.checkpoint import CheckpointIndexView
@@ -129,8 +129,8 @@ def test_text_release_schema(layers, shared, intermediate, count, digest):
     for i in range(layers - shared, layers):
         for suffix, shape in (
             ("k_norm.weight", (256,)),
-            ("k_proj.weight", (512, 2048)),
-            ("v_proj.weight", (512, 2048)),
+            ("k.weight", (512, 2048)),
+            ("v.weight", (512, 2048)),
         ):
             release_shapes[f"model.layers.{i}.self_attn.{suffix}"] = SimpleNamespace(shape=shape, dtype=torch.bfloat16)
     assert set(model.normalize_checkpoint_index(CheckpointIndexView(release_shapes)).refs) == set(shapes)
