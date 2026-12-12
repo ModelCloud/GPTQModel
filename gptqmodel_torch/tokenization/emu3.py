@@ -11,8 +11,6 @@ from pathlib import Path
 
 from transformers.tokenization_python import PythonBackend
 
-from .engines import Encoding, load_tiktoken_bpe
-
 
 _TEXT_PATTERN = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 
@@ -22,6 +20,8 @@ class Emu3Tokenizer(PythonBackend):
     model_input_names = ["input_ids", "attention_mask"]
 
     def __init__(self, vocab_file, vision_file, errors="replace", **kwargs):
+        from .engines import Encoding, load_tiktoken_bpe
+
         self.errors = errors
         self.ranks = load_tiktoken_bpe(vocab_file)
         self.visual_tokens = Path(vision_file).read_text(encoding="utf-8").splitlines()

@@ -8,8 +8,6 @@ from pathlib import Path
 
 from tokenizers import AddedToken
 
-from .engines.sentencepiece_model_pb2 import ModelProto
-
 
 def _configure_sentencepiece_backend(extractor, options):
     from transformers.convert_slow_tokenizer import SpmConverter
@@ -45,6 +43,8 @@ def _configure_sentencepiece_backend(extractor, options):
 
 def _sentencepiece(cls, filename, options):
     from transformers.convert_slow_tokenizer import SLOW_TO_FAST_CONVERTERS, SentencePieceExtractor
+
+    from .engines.sentencepiece_model_pb2 import ModelProto
 
     extractor = SentencePieceExtractor.__new__(SentencePieceExtractor)
     extractor.proto = ModelProto.FromString(Path(filename).read_bytes())

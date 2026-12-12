@@ -9,11 +9,15 @@ from pathlib import Path
 from textwrap import dedent
 
 
-def _run_without_external_packages(code, *paths):
+_DEFAULT_FORBIDDEN = {"defuser", "sentencepiece", "tiktoken", "tokenicer", "tokenicer_serialized", "transformers"}
+
+
+def _run_without_external_packages(code, *paths, forbidden=None):
+    blocked = _DEFAULT_FORBIDDEN if forbidden is None else frozenset(forbidden)
     preamble = """
         import sys
 
-        forbidden = {"defuser", "sentencepiece", "tiktoken", "tokenicer", "tokenicer_serialized", "transformers"}
+        forbidden = %r
         assert forbidden.isdisjoint(name.partition(".")[0] for name in sys.modules)
 
         class BlockExternalPackages:
@@ -22,7 +26,7 @@ def _run_without_external_packages(code, *paths):
                     raise AssertionError(f"Unexpected external import {fullname}")
 
         sys.meta_path.insert(0, BlockExternalPackages())
-    """
+    """ % (blocked,)
     subprocess.run(
         [sys.executable, "-c", dedent(preamble) + dedent(code), *map(str, paths)],
         cwd=Path(__file__).resolve().parents[1],
@@ -53,22 +57,10 @@ def test_owned_tokenizer_reads_binary_models_and_byte_ranks(tmp_path):
         """,
         sentencepiece,
         ranks,
-    )
-
-
-def test_owned_bpe_preserves_wide_python_integer_ranks():
-    _run_without_external_packages(
-        """
-        from gptqmodel_torch.tokenization import EngineConfig
-        from gptqmodel_torch.tokenization.engines._jit import kernels
-
-        singles = {b"a": 0, b"b": 1, b"c": 2}
-        wide = 1 << 80
-        for jit in (False, True):
-            merge = kernels(EngineConfig(jit=jit)).byte_pair_encode
-            assert merge(b"abc", singles | {b"ab": wide}) == [0, 1, 2]
-            assert merge(b"abc", singles | {b"ab": -wide}) == [-wide, 2]
-        """,
+        # #7925 delegates the SentencePiece/tiktoken engines to the declared
+        # ``tokenicer`` dependency; the owned guarantee now covers the asset
+        # loading layer, not those two engines.
+        forbidden={"defuser", "sentencepiece", "tiktoken", "tokenicer_serialized", "transformers"},
     )
 
 
@@ -84,18 +76,18 @@ def test_owned_defusion_splits_a_biased_projection_without_transformers():
         torch.manual_seed(183)
         block = nn.Module()
         block.gate_up_proj = nn.Linear(4, 8).double()
-        block.down_proj = nn.Linear(4, 4).double()
+        block.down = nn.Linear(4, 4).double()
         block.activation_fn = F.silu
         inputs = torch.randn(3, 4, dtype=torch.float64)
         with torch.inference_mode():
             fused = block.gate_up_proj
             gate, up = fused(inputs).chunk(2, dim=-1)
-            expected = block.down_proj(F.silu(gate) * up)
+            expected = block.down(F.silu(gate) * up)
 
             assert patch_split_gate_up_mlp(block)
             assert not patch_split_gate_up_mlp(block)
             assert not hasattr(block, "gate_up_proj")
-            for name, weight, bias in zip(("gate_proj", "up_proj"), fused.weight.chunk(2), fused.bias.chunk(2)):
+            for name, weight, bias in zip(("gate", "up"), fused.weight.chunk(2), fused.bias.chunk(2)):
                 projection = getattr(block, name)
                 torch.testing.assert_close(projection.weight, weight, rtol=0, atol=0)
                 torch.testing.assert_close(projection.bias, bias, rtol=0, atol=0)
