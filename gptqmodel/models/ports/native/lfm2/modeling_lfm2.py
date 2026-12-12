@@ -244,10 +244,10 @@ class Lfm2PreTrainedModel(NativePreTrainedModel):
         if isinstance(module, Lfm2RotaryEmbedding):
             for label in module.labels:
                 prefix = label + "_" if label else ""
-                target = getattr(module, prefix + "inv_freq")
+                target = module.get_buffer(prefix + "inv_freq")
                 freq, _ = module.frequencies(label, target.device)
                 target.copy_(freq)
-                getattr(module, prefix + "original_inv_freq").copy_(freq)
+                module.get_buffer(prefix + "original_inv_freq").copy_(freq)
         else:
             super()._init_weights(module)
 
@@ -259,7 +259,6 @@ class Lfm2Model(Lfm2PreTrainedModel):
     rotary_class = Lfm2RotaryEmbedding
     layer_class = Lfm2DecoderLayer
     output_class = BaseModelOutputWithPast
-    norm_name = "embedding_norm"
 
     def __init__(self, config):
         normalize_liquid_decoder_config(config)
@@ -267,16 +266,9 @@ class Lfm2Model(Lfm2PreTrainedModel):
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(self.layer_class(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = self.rotary_class(config)
-        setattr(
-            self,
-            self.norm_name,
-            Lfm2RMSNorm(config.hidden_size, eps=config.norm_eps),
-        )
+        self.embedding_norm = Lfm2RMSNorm(config.hidden_size, eps=config.norm_eps)
         self.gradient_checkpointing = False
         self.post_init()
-
-    def final_norm(self, x):
-        return self.embedding_norm(x)
 
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
@@ -318,7 +310,7 @@ class Lfm2Model(Lfm2PreTrainedModel):
                 position_ids=position_ids,
                 **kwargs,
             )
-        return self.output_class(last_hidden_state=self.final_norm(x), cache=cache)
+        return self.output_class(last_hidden_state=self.embedding_norm(x), cache=cache)
 
 
 class Lfm2ForCausalLM(Lfm2PreTrainedModel, GenerationMixin):
