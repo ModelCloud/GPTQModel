@@ -12,6 +12,7 @@ from .checkpoint import (
     CheckpointIndexView,
     TransposedCheckpointWeight,
     _ovis26_archive_norm,
+    rename_checkpoint_keys,
     rename_checkpoint_prefixes,
 )
 from .llama import StandaloneQwen3, _positive_int
@@ -248,6 +249,12 @@ class StandaloneOvisNaViT(_ImageTokenDecoder):
             ("model.multi_modal_projector.visual_tokenizer.norm.", "visual_tokenizer.head.1."),
         )
         index = rename_checkpoint_prefixes(index, names, "Ovis")
+        index = rename_checkpoint_keys(
+            index,
+            lambda name: name.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+            if name.startswith(_VISION_PREFIX) else name,
+            "Ovis vision MLP",
+        )
         if _VISUAL_TABLE in index.refs:
             refs = dict(index.refs)
             if "vte.weight" in refs:
