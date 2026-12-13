@@ -394,9 +394,22 @@ def dequantize_to_torch(
     if resolved_qtype == GGMLQuantizationType.F32:
         tensor = torch.from_numpy(np.array(data, dtype=np.float32, copy=True, order="C"))
     elif resolved_qtype == GGMLQuantizationType.F16:
-        tensor = torch.from_numpy(np.array(data, dtype=np.float16, copy=True, order="C")).to(torch.float32)
+        narrow = torch.from_numpy(np.array(data, dtype=np.float16, copy=True, order="C"))
+        # A same-dtype destination needs only the owned narrow copy; widening to
+        # FP32 first doubles the traffic for no precision gain (#8697).
+        tensor = narrow if dtype == torch.float16 else narrow.to(torch.float32)
     elif resolved_qtype == GGMLQuantizationType.BF16:
-        tensor = torch.from_numpy(_decode_gguf_bf16(data).copy())
+        if dtype == torch.bfloat16:
+            # BF16 bit patterns pass through unchanged; NumPy's FP32 expansion
+            # would allocate a full-width copy only to narrow it again (#8697).
+            raw = np.asarray(data)
+            if raw.dtype == np.uint8:
+                bits = np.ascontiguousarray(raw).view(np.uint16)
+            else:
+                bits = np.ascontiguousarray(raw, dtype=np.uint16)
+            tensor = torch.from_numpy(bits.copy()).view(torch.bfloat16)
+        else:
+            tensor = torch.from_numpy(_decode_gguf_bf16(data).copy())
     else:
         tensor = torch.from_numpy(np.ascontiguousarray(_dequantize_gguf_tensor_numpy(np.asarray(data), resolved_qtype)))
 
