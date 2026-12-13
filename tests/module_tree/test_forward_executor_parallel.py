@@ -12,6 +12,7 @@ data-parallel executors must keep positional slots.
 import copy
 import gc
 import weakref
+from asyncio import CancelledError
 from types import MethodType, SimpleNamespace
 
 import pytest
@@ -332,7 +333,7 @@ class _DeferredPool:
     submit_serial = submit
 
 
-@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt, SystemExit, GeneratorExit, CancelledError])
 def test_parallel_forward_drains_every_submitted_worker_before_raising(error_type):
     drained = []
 
