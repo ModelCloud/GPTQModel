@@ -249,7 +249,7 @@ Global layers omit rotary position transforms. Local layers rotate Q and K in FP
 
 ## Tokenize text from local checkpoint assets
 
-Use `gptqmodel_torch.load_tokenizer` with local checkpoint assets. The wheel includes loaders for serialized tokenizer graphs, binary SentencePiece models, and tiktoken-format rank files. The first native asset load compiles the Cython engine on supported CPython installations with a C compiler and Python headers. For local chat templates, use `gptqmodel_torch.tokenization.load_chat_template`. The wheel's `moses` and `roformer` extras supply the legacy text processing required by the corresponding checkpoints.
+Use `gptqmodel_torch.load_tokenizer` with local checkpoint assets. The wheel includes loaders for serialized tokenizer graphs, binary SentencePiece models, and tiktoken-format rank files. TokeNicer compiles its native engine on supported CPython installations with a C compiler and Python headers. For local chat templates, use `gptqmodel_torch.tokenization.load_chat_template`. The wheel's `moses` and `roformer` extras supply the legacy text processing required by the corresponding checkpoints.
 
 ```python
 from pathlib import Path
@@ -267,6 +267,9 @@ input_ids = tokenizer.encode("Hello", add_special_tokens=True)
 | Binary SentencePiece model | `sentencepiece` | Pass `add_bos` or `add_eos` to select special-token insertion. |
 | BPE rank file | `tiktoken` | Supply the checkpoint's `pattern` and `special_tokens`. Pass `expected_hash` to verify the vocabulary. |
 | Qwen BPE `vocab.json` | `qwen_bpe` | Pass local `merges_file` and `tokenizer_config_file` paths. |
+
+The explicit serialized loader prefers TokeNicer for Qwen2, Qwen3, and Qwen4 graphs that match the released byte-level split, normalization, and plain added-token settings. The installed TokeNicer version must expose its native BPE eligibility check and initialize both native BPE encoding and ByteLevel decoding for the graph. Other explicit graphs continue through Hugging Face Tokenizers. Both providers return token IDs from `encode` and text from `decode`.
+
 
 Standalone conversion now copies `spiece.model`, `sentencepiece.bpe.model`, `source.spm`, `target.spm` and `target_vocab.json` into the packed directory alongside the previously supported tokenizer assets. Pass the local file and its format explicitly. For raw engines, apply the checkpoint's vocabulary mapping and prompt formatting when the model requires them.
 
