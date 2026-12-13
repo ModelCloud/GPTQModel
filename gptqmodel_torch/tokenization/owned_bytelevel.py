@@ -55,31 +55,44 @@ class _CompactDecode:
 def _released_bytelevel_decoder(pieces):
     """Pack effective ByteLevel spellings for the released native encoder."""
     try:
-        from tokenicer.engines import EngineConfig
-        from tokenicer.engines._jit import native
         from transformers.convert_slow_tokenizer import bytes_to_unicode
     except ImportError:
         return None
-    backend = native(EngineConfig())
-    if backend is None or not hasattr(backend.Encoder, "decode_small_batch") or not pieces:
-        return None
 
     charmap = {ord(symbol): byte for byte, symbol in bytes_to_unicode().items()}
+
+    def piece_bytes(piece):
+        try:
+            raw, _ = charmap_encode(piece, "strict", charmap)
+            return raw
+        except UnicodeEncodeError:
+            # ByteLevel leaves the entire token literal when a character
+            # falls outside the byte alphabet.
+            return piece.encode("utf-8")
+
+    return _build_released_decode_table(pieces, piece_bytes)
+
+
+def _build_released_decode_table(pieces, piece_bytes):
+    try:
+        from tokenicer.engines import EngineConfig
+        from tokenicer.engines._jit import native
+    except ImportError:
+        return None
+    backend = native(EngineConfig())
+    encoder = getattr(backend, "Encoder", None)
+    if not hasattr(encoder, "decode_small_batch") or not pieces:
+        return None
+
     blob = bytearray()
     offsets = array("I", [0])
     token_ids = array("I")
     try:
         for token_id, piece in pieces.items():
-            try:
-                raw, _ = charmap_encode(piece, "strict", charmap)
-            except UnicodeEncodeError:
-                # The ByteLevel decoder leaves the entire token literal if
-                # any character is outside the byte alphabet.
-                raw = piece.encode("utf-8")
-            blob.extend(raw)
+            blob.extend(piece_bytes(piece))
             offsets.append(len(blob))
             token_ids.append(token_id)
-        return backend.Encoder(r"(?!)", blob, offsets, token_ids)
+        return encoder(r"(?!)", blob, offsets, token_ids)
     except (OverflowError, UnicodeEncodeError, ValueError):
         return None
 
@@ -111,6 +124,8 @@ class _DecodeVocabulary:
 
 
 class _OwnedDecode:
+    build_limit = sys.maxsize
+
     def __init__(self, backend, build_decoder):
         self.backend = backend
         self.build_decoder = build_decoder
@@ -247,7 +262,7 @@ class OwnedByteLevelDecode:
                     decode = state.get_or_build(
                         self,
                         skip_special_tokens,
-                        allow_build=len(ids) >= _MIN_IDS_TO_BUILD,
+                        allow_build=_MIN_IDS_TO_BUILD <= len(ids) <= state.build_limit,
                     )
                     if decode is not None and (text := decode(ids)) is not None:
                         return text

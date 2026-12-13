@@ -3,6 +3,7 @@
 """Warm native decoding for owned Unigram graphs with ByteFallback."""
 
 import json
+import sys
 from functools import partial
 from itertools import islice
 
@@ -17,7 +18,9 @@ def _native_decoder_builders():
     try:
         from tokenicer.engines._saved_graph import _decode_skip_bits, _native_byte_fallback_decoder
     except ImportError:
-        return None
+        from .owned_byte_fallback_legacy import _released_native_builders
+
+        return _released_native_builders()
     return _native_byte_fallback_decoder, _decode_skip_bits
 
 
@@ -54,8 +57,9 @@ def _decode_row(decode, strip, ids, *, skip_bits=None):
 
 
 class _OwnedByteFallbackDecode(_OwnedDecode):
-    def __init__(self, backend, build_decoder, build_skip_mask):
+    def __init__(self, backend, build_decoder, build_skip_mask, build_limit=sys.maxsize):
         super().__init__(backend, build_decoder)
+        self.build_limit = build_limit
         self._build_locks[True] = self._build_locks[False]
         self._build_skip_mask = build_skip_mask
         self._shared = _UNSET
