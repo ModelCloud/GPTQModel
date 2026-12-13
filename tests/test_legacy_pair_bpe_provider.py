@@ -80,7 +80,9 @@ def test_blenderbot_unavailable_pair_engine_uses_original_word_merges(tmp_path, 
     from tokenicer.engines import _jit
 
     _checkpoint(tmp_path)
-    monkeypatch.setattr(_jit, "native", lambda _config: None)
+    monkeypatch.setattr(_jit, "native", lambda _config: pytest.fail("must not build the native engine"))
+    monkeypatch.setattr(_jit, "_native_backend", None, raising=False)
+    monkeypatch.setattr(_jit, "_backend", None, raising=False)
     provider = _load(tmp_path).tokenizer
 
     assert provider("AB!", add_special_tokens=False).input_ids == [4, 7]
