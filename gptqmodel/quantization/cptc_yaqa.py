@@ -10,7 +10,7 @@ import zlib
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..utils.cptc import encoder_ops
 from ..utils.hadamard import hadamard_available, hadamard_transform
@@ -159,13 +159,13 @@ def _cholesky(matrix):
     try:
         from gptqmodel_torch.linalg import fp64_cholesky, fp64_cholesky_supported
     except ImportError:  # pragma: no cover - standalone runtime without gptqmodel_torch
-        return gpu_or_torch("cholesky", matrix)
+        return linalg_dispatch("cholesky", matrix)
     if fp64_cholesky_supported(matrix):
         try:
             return fp64_cholesky(matrix)
         except (RuntimeError, ValueError):
             pass
-    return gpu_or_torch("cholesky", matrix)
+    return linalg_dispatch("cholesky", matrix)
 
 
 def block_feedback(sketch, signs, tile, damping):

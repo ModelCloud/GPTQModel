@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from gptqmodel_torch.linalg._gpu_bridge import supported_device
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch, try_gpu
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 from gptqmodel_torch.linalg._gpu_qr import qr, qr_supported
 
 
@@ -126,7 +126,7 @@ def test_blocked_qr_gpu_dispatch(gpu_device, size):
     else:
         assert qr_supported(matrix)
         assert try_gpu("qr", matrix) is not None
-    q, r = gpu_or_torch("qr", matrix)
+    q, r = linalg_dispatch("qr", matrix)
     _check_factors(matrix, q, r, 1e-13)
 
 

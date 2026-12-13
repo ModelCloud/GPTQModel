@@ -10,7 +10,7 @@ import time
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch, try_gpu
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 from gptqmodel_torch.linalg._gpu_qr import qr_supported
 
 
@@ -70,7 +70,7 @@ def main():
                 continue
             if try_gpu("qr", matrix) is None:
                 raise RuntimeError(f"Native QR unavailable for {dtype} {shape}")
-            calls = (lambda: torch.linalg.qr(matrix), lambda: gpu_or_torch("qr", matrix))
+            calls = (lambda: torch.linalg.qr(matrix), lambda: linalg_dispatch("qr", matrix))
             for call in calls:
                 for _ in range(5):
                     call()

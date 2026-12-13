@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from gptqmodel_torch.linalg._gpu_bridge import supported_device
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch, try_gpu
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 from gptqmodel_torch.linalg._gpu_vector_norm import vector_norm, vector_norm_supported
 
 
@@ -77,7 +77,7 @@ def test_empty_grad_strided_and_unaligned_dispatch(device):
     for x in (source[:0], source[:, ::2], unaligned, source.requires_grad_()):
         assert not vector_norm_supported(x, dim=-1)
         assert try_gpu("vector_norm", x, dim=-1) is None
-        torch.testing.assert_close(gpu_or_torch("vector_norm", x, dim=-1), torch.linalg.vector_norm(x, dim=-1))
+        torch.testing.assert_close(linalg_dispatch("vector_norm", x, dim=-1), torch.linalg.vector_norm(x, dim=-1))
     with pytest.raises(ValueError, match="validated CUDA/ROCm envelope"):
         vector_norm(source[:0], dim=-1)
 

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import torch
 
-from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 
 # Appendix A.2, 16-bit coefficients in rate order, then the unified pair.
@@ -363,7 +363,7 @@ def gaussian_table(spec: CPTCSpec, device) -> torch.Tensor:
 
 def _projection_rms(weight):
     dtype = torch.float64 if weight.dtype == torch.float64 else torch.float32
-    rms = (gpu_or_torch("vector_norm", weight, dtype=dtype) / math.sqrt(weight.numel())).float()
+    rms = (linalg_dispatch("vector_norm", weight, dtype=dtype) / math.sqrt(weight.numel())).float()
     if bool(torch.isfinite(rms) & (rms > 0)):
         return rms
     low, high = torch.aminmax(weight)
