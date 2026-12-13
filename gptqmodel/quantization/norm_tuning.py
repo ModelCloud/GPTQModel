@@ -396,9 +396,14 @@ def tune_norm_params(
                         cached_target = target
                         previous_batch = batch_index
                 mask = attention_mask.to(student_device).float()
-                student = F.log_softmax(
-                    _logits(model, input_ids.to(student_device), attention_mask.to(student_device)).float(), dim=-1
-                )
+                student_logits = _logits(model, input_ids.to(student_device), attention_mask.to(student_device))
+                if target.shape != student_logits.shape:
+                    raise ValueError(
+                        "Norm tuning: teacher and student logits must have the same shape, "
+                        f"got {tuple(target.shape)} and {tuple(student_logits.shape)}."
+                    )
+                student = F.log_softmax(student_logits.float(), dim=-1)
+                del student_logits
                 token_kl = (target.exp() * (target - student)).sum(-1)
                 kl = (token_kl * mask).sum() / mask.sum().clamp_min(1.0)
                 kl.backward()
