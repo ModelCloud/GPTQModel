@@ -47,6 +47,37 @@ _VISION = {
     "patch_size": 2, "spatial_merge_size": 1, "temporal_patch_size": 1, "out_hidden_size": 32, "num_position_embeddings": 16,
 }
 
+# The native port uses canonical runtime names. The pinned oracle and checkpoint
+# manifests were produced from the released Transformers spelling, so map back
+# before seeding parameters or hashing a manifest.
+_UPSTREAM_RENAMES = (
+    (".self_attn.fused_qkv.", ".attn.qkv."),
+    (".self_attn.proj.", ".attn.proj."),
+    (".input_layernorm.", ".norm1."),
+    (".post_attention_layernorm.", ".norm2."),
+    (".token_embedding.", ".embed_tokens."),
+    (".mlp.gate.", ".mlp.gate_proj."),
+    (".mlp.up.", ".mlp.up_proj."),
+    (".mlp.down.", ".mlp.down_proj."),
+    (".self_attn.q.", ".self_attn.q_proj."),
+    (".self_attn.k.", ".self_attn.k_proj."),
+    (".self_attn.v.", ".self_attn.v_proj."),
+    (".self_attn.out.", ".self_attn.o_proj."),
+    (".indexer.q_norm.", ".indexer.q_layernorm."),
+    (".indexer.k_norm.", ".indexer.k_layernorm."),
+    (".mlp.router.", ".mlp.gate."),
+    (".experts.down", ".experts.down_proj"),
+    (".shared_expert.gate.", ".shared_expert.gate_proj."),
+    (".shared_expert.up.", ".shared_expert.up_proj."),
+    (".shared_expert.down.", ".shared_expert.down_proj."),
+)
+
+
+def upstream_name(name):
+    for runtime, released in _UPSTREAM_RENAMES:
+        name = name.replace(runtime, released)
+    return name
+
 
 def text_config(moe, **overrides):
     options = dict(_TEXT)
@@ -77,10 +108,10 @@ def test_upstream_text_inventory_and_logits_with_cached_decode(moe):
     model_cls = Qwen4MoeForCausalLM if moe else Qwen4ForCausalLM
     model = model_cls._from_config(text_config(moe), attn_implementation="eager").eval()
     generator = torch.Generator().manual_seed(91)
-    for _, param in sorted(model.named_parameters()):
+    for _, param in sorted(model.named_parameters(), key=lambda item: upstream_name(item[0])):
         param.copy_(torch.rand(param.shape, generator=generator) * .2 - .1)
     expected = _REFERENCE["cases"]["moe" if moe else "dense"]
-    manifest = {k: list(v.shape) for k, v in model.state_dict().items()}
+    manifest = {upstream_name(k): list(v.shape) for k, v in model.state_dict().items()}
     assert hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest() == expected["manifest_sha256"]
 
     ids = torch.tensor([[0, 0, 6, 7, 13, 9], [0, 14, 4, 22, 5, 11]])
@@ -99,7 +130,7 @@ def test_upstream_vision_logits_and_generation(moe):
     cls = Qwen4MoeForConditionalGeneration if moe else Qwen4ForConditionalGeneration
     model = cls._from_config(multimodal_config(moe), attn_implementation="eager").eval()
     generator = torch.Generator().manual_seed(91)
-    for _, param in sorted(model.named_parameters()):
+    for _, param in sorted(model.named_parameters(), key=lambda item: upstream_name(item[0])):
         param.copy_(torch.rand(param.shape, generator=generator) * .2 - .1)
     ids = torch.tensor([[9, 38, 36, 36, 36, 36, 39, 6, 7]])
     inputs = {
@@ -138,7 +169,7 @@ def test_public_35b_checkpoint_manifest(tmp_path):
     config = definition.loader.load_config(tmp_path)
     with torch.device("meta"):
         model = definition.loader.from_config(config)
-    shapes = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
+    shapes = {upstream_name(name): list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert len(shapes) == 1308
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == release["runtime_shapes_sha256"]
 
