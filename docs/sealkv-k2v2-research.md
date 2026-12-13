@@ -825,3 +825,36 @@ work. Full-model serving latency remains unmeasured.
 [Raw quality pairs](../research/sealkv_value_contrast_quality.csv) ·
 [Raw timing pairs](../research/sealkv_value_contrast_amortization.csv) ·
 [Timing benchmark](../scripts/benchmark_sealkv_value_contrast.py)
+
+### Metal two-direction scale fit
+
+The first custom kernel uses a 32-lane SIMD group for each 16-token block.
+Sixteen lanes update the value Gram matrix and sixteen accumulate the
+eigenvectors during Jacobi rotations. Register shuffles exchange columns
+without an intermediate CPU read. The kernel writes only the two leading
+directions. The second kernel uses SIMD shuffles to eliminate the damped
+16-by-16 key-scale system and writes the adjusted BF16 scales. Gram
+products and the right-hand side use MLX GPU operations.
+
+On the Apple M5 Ultra, the following are median times in milliseconds for
+a single 16-token seal (32 trials), or for a fresh cache build (six trials).
+Methods were interleaved on identical inputs. The final column compares
+the paired total of cache build plus 512 one-token decode steps with stock
+K2V2, including new seals.
+
+| Tokens | Stock K2V2 | Shared rate-2 | CPU-assisted fit | Metal fit | Fit speedup | Total overhead vs stock |
+|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 0.286 | 0.286 | 0.806 | 0.524 | 1.50× | — |
+| 32,768 | 15.636 | 15.640 | 57.276 | 17.835 | 3.21× | +3.6% |
+| 65,536 | 31.155 | 31.147 | 113.349 | 36.132 | 3.14× | +3.3% |
+| 131,072 | 62.104 | 62.136 | 239.373 | 72.071 | 3.32× | +3.1% |
+
+On fixed Qwen3.6-35B-A3B activations, median output-error reductions
+against stock K2V2 were 13.1% at 768 tokens and 14.3%, 18.1%, and 14.3%
+at 32K, 64K and 128K. The Metal fit won 31/40 short and 12/12 long
+comparisons. Both KL and output NMSE differed by less than 0.002%
+relative to the CPU-assisted fit on every pair. These are per-layer
+measurements. Full-model serving throughput remains unmeasured.
+
+[Paired Metal timings](../research/sealkv_value_contrast_metal_timing.csv) ·
+[Paired Metal quality](../research/sealkv_value_contrast_metal_quality.csv)
