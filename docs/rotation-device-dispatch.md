@@ -44,6 +44,27 @@ flowchart TD
 `_HadamardAutograd.backward` always differentiates through the portable FP64
 butterfly, so a gradient path never depends on which forward backend ran.
 
+## Reusing the normalization scalar
+
+`matmul_hadU_cuda` resolves the normalization once per width and default
+floating dtype. The bounded host cache retains Python scalars and gives
+pure and mixed widths the same square-root and reciprocal rounding as
+the original launch path.
+
+| Stage | Previous flow | Current flow |
+| --- | --- | --- |
+| Resolve normalization | Create a scalar tensor and take its square root and reciprocal on every forward | Compute the same scalar on the CPU on a cache miss |
+| Warmed forward | Extract a scalar before dispatch | Pass the cached scalar for pure or mixed width |
+
+```mermaid
+flowchart TD
+    A["matmul_hadU_cuda"] --> B["_online_hadamard_scale using width and default dtype"]
+    B --> C{"Host scalar cached?"}
+    C -->|Yes| E["_hadamard_with_grad"]
+    C -->|No| D["Compute sqrt then reciprocal and retain the scalar"]
+    D --> E
+```
+
 ## Wide accumulation for range-risky Walsh inputs
 
 | Stage | Before | After |
