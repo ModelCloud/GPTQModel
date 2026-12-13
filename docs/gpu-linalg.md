@@ -109,6 +109,49 @@ PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --matrix-sweep --r
 PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --feedback-sweep --repetitions 15
 ```
 
+### Padded RHS views and intermediate orders
+
+The direct rank-2 solver reads the actual leading stride of a row-major
+or column-major RHS view. Each CTA determines once per factor row
+whether it can multiply by its reciprocal. A dedicated 28-row capacity
+also reduces substitution work around the 24- and 32-row boundaries.
+
+| Input or stage | Before | Current |
+| --- | --- | --- |
+| RHS with padding along its leading dimension | General solver or PyTorch | Native loads through the RHS stride |
+| Order 28 | Pad the substitution to a 32-row capacity | Dedicated 28-row capacity |
+| Reciprocal validation | Each RHS repeats the finite/normal check | Factor load makes the decision once per row |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{solve_triangular_supported}
+    G -- Rank-2 factor and eligible RHS stride --> S[solve_matrix]
+    S --> L[Load factor and classify diagonal reciprocals]
+    L --> R[Read RHS using its leading stride]
+    R --> O[Write the row-major solution]
+    G -- Qualified CPTC batch --> B[solve_triangular batched kernel]
+    G -- Otherwise --> T[PyTorch fallback]
+```
+
+The public dispatch qualification swept 15 factor orders through 32,
+RHS widths 1–16384, FP32 and FP64, both triangles, both diagonal modes,
+and dense and padded row-major and column-major RHS views. On R9700, the
+new FP64 order-29–31 path requires more than one RHS column. On RTX 4090,
+FP64 orders 29–32 use the direct solver with row-major RHS views.
+
+| GPU | Cases with padded RHS | Median / minimum vs Torch | Newly selected dense cases | Median / minimum vs Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 2,480 | 2.33× / 1.04× | 304 | 1.38× / 1.03× |
+| Radeon AI PRO R9700 | 2,616 | 2.00× / 1.06× | 1,208 | 1.97× / 1.15× |
+
+The padded solutions matched the preceding dense native solver bitwise on
+the same logical operands. Maximum normalized error against an FP64
+Torch oracle was below `6.4e-8` for the newly enabled shapes.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --padded-rhs-sweep --repetitions 15
+```
+
 ## Tall and blocked QR
 
 Reduced QR uses the compact Householder kernel for measured tall matrix

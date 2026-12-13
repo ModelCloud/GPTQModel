@@ -174,7 +174,7 @@ template <typename T, int Capacity, bool Upper, bool Exact>
 __global__ void solve_matrix_columns(
     const T* __restrict__ factor, const T* __restrict__ rhs, T* __restrict__ output,
     int order, int width, int64_t factor_row_stride, int64_t factor_col_stride,
-    bool column_major, bool unitriangular) {
+    int64_t rhs_row_stride, int64_t rhs_col_stride, bool column_major, bool unitriangular) {
   constexpr int threads = 64;
   const int rows = Exact ? Capacity : order;
   __shared__ T triangle[Capacity][Capacity];
@@ -184,13 +184,17 @@ __global__ void solve_matrix_columns(
 
   const int lane = threadIdx.x;
   const int start = blockIdx.x * threads;
-  for (int i = lane; i < rows * rows; i += threads) {
-    const int row = i / rows;
-    const int column = i % rows;
+  for (int i = lane; i < Capacity * Capacity; i += threads) {
+    const int row = i / Capacity;
+    const int column = i % Capacity;
+    if (row >= rows || column >= rows) continue;
     if (row == column) {
       const T value = unitriangular ? T(1) : factor[row * factor_row_stride + column * factor_col_stride];
       triangle[row][column] = value;
-      reciprocal[row] = T(1) / value;
+      const T inverse = T(1) / value;
+      // The zero sentinel keeps exceptional divisors on the exact divide
+      // path and lets every RHS share the same per-row decision.
+      reciprocal[row] = isfinite(inverse) && fabs(inverse) >= std::numeric_limits<T>::min() ? inverse : T(0);
     } else if (Upper ? row < column : row > column) {
       triangle[row][column] = factor[row * factor_row_stride + column * factor_col_stride];
     }
@@ -199,7 +203,8 @@ __global__ void solve_matrix_columns(
     for (int i = lane; i < threads * rows; i += threads) {
       const int column = i / rows;
       if (start + column < width) {
-        tile[i % rows][column] = rhs[start * rows + i];
+        const int row = i % rows;
+        tile[row][column] = rhs[(start + column) * rhs_col_stride + row];
       }
     }
   }
@@ -222,10 +227,9 @@ __global__ void solve_matrix_columns(
         const int pivot = Upper ? rows - 1 - prev : prev;
         sum = fma(triangle[row][pivot], solved[prev], sum);
       }
-      const T residual = (column_major ? tile[row][lane] : rhs[row * width + column]) - sum;
+      const T residual = (column_major ? tile[row][lane] : rhs[row * rhs_row_stride + column]) - sum;
       const T inverse = reciprocal[row];
-      solved[step] = isfinite(inverse) && fabs(inverse) >= std::numeric_limits<T>::min()
-          ? residual * inverse : residual / triangle[row][row];
+      solved[step] = inverse != T(0) ? residual * inverse : residual / triangle[row][row];
       output[row * width + column] = solved[step];
     }
   }
@@ -244,7 +248,7 @@ void launch_matrix(const torch::Tensor& factor, const torch::Tensor& rhs,
       : (upper ? solve_matrix_columns<T, Capacity, true, false> : solve_matrix_columns<T, Capacity, false, false>);
   kernel<<<(width + threads - 1) / threads, threads, shared, stream>>>(
       factor.const_data_ptr<T>(), rhs.const_data_ptr<T>(), output.mutable_data_ptr<T>(),
-      rows, width, factor.stride(0), factor.stride(1), column_major, unitriangular);
+      rows, width, factor.stride(0), factor.stride(1), rhs.stride(0), rhs.stride(1), column_major, unitriangular);
 }
 
 torch::Tensor solve_matrix(const torch::Tensor& factor, const torch::Tensor& rhs,
@@ -260,8 +264,8 @@ torch::Tensor solve_matrix(const torch::Tensor& factor, const torch::Tensor& rhs
   const auto width = rhs.size(1);
   TORCH_CHECK(rows > 0 && rows <= 32 && width > 0 && width <= 16384 &&
               factor.size(0) == rows && factor.size(1) == rows, "unsupported triangular solve dimensions");
-  const bool column_major = !rhs.is_contiguous();
-  TORCH_CHECK(!column_major || (rhs.stride(0) == 1 && rhs.stride(1) == rows), "expected a dense RHS matrix");
+  const bool column_major = !rhs.is_contiguous() && rhs.stride(1) != 1;
+  TORCH_CHECK(!column_major || rhs.stride(0) == 1, "expected unit stride along one RHS dimension");
   const c10::cuda::CUDAGuard guard(factor.device());
   auto output = torch::empty(rhs.sizes(), rhs.options());
   AT_DISPATCH_FLOATING_TYPES(factor.scalar_type(), "triangular_solve_matrix", [&] {
@@ -271,6 +275,8 @@ torch::Tensor solve_matrix(const torch::Tensor& factor, const torch::Tensor& rhs
       launch_matrix<scalar_t, 16>(factor, rhs, output, upper, unitriangular, column_major);
     } else if (rows <= 24) {
       launch_matrix<scalar_t, 24>(factor, rhs, output, upper, unitriangular, column_major);
+    } else if (rows <= 28) {
+      launch_matrix<scalar_t, 28>(factor, rhs, output, upper, unitriangular, column_major);
     } else {
       launch_matrix<scalar_t, 32>(factor, rhs, output, upper, unitriangular, column_major);
     }

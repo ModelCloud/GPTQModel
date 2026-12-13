@@ -81,6 +81,38 @@ def test_matrix_solve_reads_sliced_factor_and_dense_rhs(device, dtype, rows, wid
     torch.testing.assert_close(result.cpu().double(), expected, atol=tolerance, rtol=tolerance)
 
 
+@pytest.mark.parametrize("rows,width", [(25, 7), (28, 65), (28, 1025)])
+@pytest.mark.parametrize("column_major", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_matrix_solve_reads_padded_rhs_views(device, dtype, rows, width, column_major):
+    stream = torch.cuda.Stream(device=device)
+    with torch.cuda.stream(stream):
+        rng = torch.Generator(device=device).manual_seed(697)
+        factor = torch.randn((rows, rows), device=device, dtype=dtype, generator=rng) * 0.04
+        factor.diagonal().fill_(1.5)
+        if column_major:
+            storage = torch.full((width + 2, rows + 5), torch.nan, device=device, dtype=dtype)
+            rhs = storage[1:-1, 2:rows + 2].mT
+        else:
+            storage = torch.full((rows + 2, width + 5), torch.nan, device=device, dtype=dtype)
+            rhs = storage[1:-1, 2:width + 2]
+        rhs.copy_(torch.randn(rhs.shape, device=device, dtype=dtype, generator=rng))
+        assert not rhs.is_contiguous()
+        actual = try_gpu("solve_triangular", factor, rhs, upper=column_major)
+    stream.synchronize()
+    assert actual is not None and actual.is_contiguous()
+    expected = torch.linalg.solve_triangular(factor.cpu().double(), rhs.cpu().double(), upper=column_major)
+    tolerance = 1e-6 if dtype == torch.float32 else 1e-13
+    torch.testing.assert_close(actual.cpu().double(), expected, rtol=tolerance, atol=tolerance)
+    assert storage[0].isnan().all() and storage[-1].isnan().all()
+
+
+def test_triangular_rejects_rhs_without_a_unit_stride(device):
+    matrix = torch.eye(28, device=device)
+    rhs = torch.empty((56, 128), device=device)[::2, ::2]
+    assert not native.solve_triangular_supported(matrix, rhs)
+
+
 @pytest.mark.parametrize("dtype,exponents", [(torch.float32, (-130, 127)), (torch.float64, (-1025, 1023))])
 def test_matrix_solve_extreme_reciprocal_preserves_quotient(device, dtype, exponents):
     diagonal = torch.tensor([2.0**power for power in exponents] * 2, dtype=dtype, device=device)

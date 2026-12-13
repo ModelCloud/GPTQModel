@@ -1565,6 +1565,13 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             if not torch.equal(matrix_output, matrix_rhs):
                 raise AssertionError("CUDA/HIP triangular solve changed the strided matrix result")
 
+            order = 28
+            padded = torch.full((259, order + 5), scale, device=device, dtype=dtype)
+            matrix_rhs = padded[1:-1, 2:order + 2].mT if device.index == 0 else padded[:order, 2:-1]
+            matrix_output = solve_triangular(torch.eye(order, device=device, dtype=dtype), matrix_rhs)
+            if not torch.equal(matrix_output, matrix_rhs):
+                raise AssertionError("CUDA/HIP triangular solve changed the padded RHS result")
+
             cholesky = torch.eye(width, dtype=torch.float64, device=device).mul_(2)
             cholesky[rows:, :rows].fill_(2 * scale)
             if device.index == 1:
