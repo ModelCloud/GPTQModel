@@ -238,3 +238,20 @@ def test_cpu_bf16_rescale_keeps_pre_bias_product_finite(compiled):
     assert torch.equal(ordinary, bias.to(x.dtype).expand_as(ordinary))
     assert torch.isfinite(expected).all()
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_pack_keeps_bias_independent_of_dense_source():
+    source = torch.nn.Linear(32, 4, bias=True, dtype=torch.float32)
+    with torch.no_grad():
+        source.weight.fill_(0.5)
+        source.bias.fill_(1.25)
+    packed = TTBlockfloatLinear(
+        bits=8, in_features=32, out_features=4, bias=True,
+        dtype=torch.float32, backend=BACKEND.TT_BLOCKFLOAT,
+    ).pack(source).eval()
+    with torch.no_grad():
+        source.bias.fill_(2.5)
+        got = packed(torch.ones(1, 32))
+    torch.testing.assert_close(got, torch.full((1, 4), 17.25), rtol=0, atol=0)
+    torch.testing.assert_close(packed.state_dict()["bias"], torch.full((4,), 1.25), rtol=0, atol=0)
+    assert packed.bias.data_ptr() != source.bias.data_ptr()
