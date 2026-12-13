@@ -364,10 +364,11 @@ class NfxDeviceLinear(NativeLinear):
         if x.data_ptr() % 16:
             # An offset view can be contiguous yet unaligned for vector loads.
             x = x.clone()
-        if bias is None:
-            bias = torch.zeros(self.out_features, dtype=self.dtype, device=x.device)
-        else:
+        if bias is not None:
             bias = bias.resolve_neg().contiguous()
+        elif torch.version.hip is not None:
+            # The separately tuned ROCm extension still takes a bias tensor.
+            bias = torch.zeros(self.out_features, dtype=self.dtype, device=x.device)
         mod = self.load_kernel()
         if self.dtype == torch.float32:
             out = mod.linear28(x, packed, escapes, self.exp_base, bias, self.mtile)
