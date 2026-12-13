@@ -30,7 +30,12 @@ def _released_experts(state):
 
 def _packed_oracle_weight(oracle, name):
     if ".mlp.experts." not in name:
-        return oracle.get_submodule(name).weight
+        try:
+            return oracle.get_submodule(name).weight
+        except AttributeError:
+            if name.endswith(".mlp.fused_gate_up"):
+                return oracle.get_submodule(name.removesuffix("fused_gate_up") + "gate_up_proj").weight
+            raise
     owner, _, selector = name.partition(".mlp.experts.")
     index, projection = selector.split(".")
     experts = oracle.get_submodule(owner + ".mlp.experts")

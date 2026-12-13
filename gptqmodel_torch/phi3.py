@@ -6,6 +6,7 @@ from functools import partial
 
 from .attention_keys import FUSED_PROJECTION_ALIASES
 from .checkpoint import split_gate_up_index
+from .checkpoint_keys import canonicalize_checkpoint_key
 from .llama import _MLP, _Attention, _CanonicalAttention, _Layer, _rotary, _StandaloneDecoder, packed_linear
 from .llama_layers import FusedSwiGLU
 from .model_nodes import describe_text_model
@@ -89,7 +90,12 @@ class StandalonePhi3(_Phi3Backbone):
 
 def fused_gate_up_layers(config, index, prefix="model.layers"):
     # A packed gate/up operand may share AWQ words or a GPTQ group map.
+    canonical = {
+        canonicalize_checkpoint_key(name)
+        for name in index.refs
+        if name.endswith(".qweight")
+    }
     return [
         i for i in range(config["layers_hidden"])
-        if f"{prefix}.{i}.mlp.gate_up_proj.qweight" in index.refs
+        if f"{prefix}.{i}.mlp.fused_gate_up.qweight" in canonical
     ]
