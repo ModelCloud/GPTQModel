@@ -9,6 +9,7 @@ import pcre
 from transformers.core_model_loading import WeightConverter, WeightRenaming, apply_renamings
 
 from gptqmodel.weight_loader import safe_open
+from gptqmodel_torch.attention_keys import ATTENTION_PROJECTION_ALIASES
 from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 
 
@@ -20,6 +21,22 @@ def _checkpoint_keys(state_dict, checkpoint_files):
         if str(path).endswith(".safetensors"):
             with safe_open(path, framework="pt") as checkpoint:
                 yield from checkpoint.keys()
+
+
+def _scoped_attention_target(suffix, scope, runtime):
+    # A scoped QKV split may specify only q_proj.weight. Recover the missing
+    # attention container from the receiver before canonicalizing that suffix.
+    projection, _, parameter = suffix.partition(".")
+    if not scope or projection not in ATTENTION_PROJECTION_ALIASES or parameter not in {"weight", "bias"}:
+        return None
+    source = f".{suffix}"
+    canonical = f"{ATTENTION_PROJECTION_ALIASES[projection]}.{parameter}"
+    scoped = [name for name in runtime if f".{scope}." in f".{name}"]
+    if any(name.endswith(source) for name in scoped):
+        return None
+    if any(name.endswith(f".self_attn.{canonical}") or name.endswith(f".cross_attn.{canonical}") for name in scoped):
+        return canonical
+    return None
 
 
 def _canonical_converter_targets(conversions, runtime):
@@ -46,7 +63,10 @@ def _canonical_converter_targets(conversions, runtime):
         for pattern in conversion.target_patterns:
             suffix = pattern.lstrip(".")
             separator = pattern[:len(pattern) - len(suffix)]
-            targets.append(separator + mapping.get(suffix, suffix))
+            target = mapping.get(suffix)
+            if target is None:
+                target = _scoped_attention_target(suffix, conversion.scope_prefix, runtime)
+            targets.append(separator + (target or suffix))
         if targets == conversion.target_patterns:
             yield conversion
         else:
