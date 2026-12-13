@@ -947,6 +947,10 @@ def test_instream_scale_trellis_roundtrip_and_decode(bits, block_size, depth, ac
     assert torch.equal(packed_scale_codes(packed, bits), codes)
     if accelerated:
         exact = ops.encode_parity(targets, values, bits, codes, True)
+        prepared = ops.prepare_encode_table(values, bits)
+        assert torch.equal(ops.encode(targets, prepared, bits), ops.encode(targets, values, bits))
+        assert torch.equal(encode_parity(targets, values, spec, ops, codes, prepared), paths)
+        assert torch.equal(ops.encode_parity(targets, prepared, bits, codes, True), exact)
         torch.testing.assert_close(exact.long(), unpack_states(pack_states(exact, spec), spec).long())
         assert torch.equal(packed_scale_codes(pack_states(exact, spec), bits), codes)
 
@@ -1121,6 +1125,31 @@ def test_yaqa_feedback_reuses_the_validated_e2m5_block(device):
         if event.key == "aten::index" and event.input_shapes[0] == [1 << spec.trellis_depth]
     )
     assert gathers == 47
+
+
+def test_yaqa_reuses_native_l16_search_table_layout(cptc_gpu):
+    device, _ = cptc_gpu
+    rng = torch.Generator().manual_seed(8907)
+    weight = torch.randn((256, 256), generator=rng).bfloat16().to(device)
+    sketch = HessianSketch(torch.eye(256, device=device), torch.eye(256, device=device))
+    spec = CPTCSpec(bits=4, trellis_depth=16)
+    options = {"device": device, "seed": 7, "name": "layout", "codebook_format": CPTC_CODEBOOK_E2M5}
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        packed, table, coeffs, scales, input_signs, output_signs = quantize_calibrated_weight(
+            weight, spec, sketch, **options
+        )
+
+    tiles = _decode_oracle(packed.cpu(), table.cpu(), coeffs.cpu(), scales.cpu(), spec, 256 * 8)
+    rotated = tiles.view(32, 16, 8, 16).transpose(1, 2).reshape(256, 256)
+    u = _walsh(256) * input_signs.cpu()
+    v = _walsh(256) * output_signs.cpu()
+    error = v.T @ rotated.double() @ u - weight.cpu().double()
+    assert error.square().mean() / weight.double().cpu().square().mean() < 0.05
+    copies = sum(
+        event.count for event in profile.key_averages(group_by_input_shape=True)
+        if event.key == "aten::copy_" and event.input_shapes[:2] == [[8, 4096, 2], [8, 4096, 2]]
+    )
+    assert copies == 1
 
 
 def test_yaqa_partial_trace_and_tile_feedback():

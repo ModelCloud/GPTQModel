@@ -261,9 +261,23 @@ def _encode_batch_size(spec: CPTCSpec) -> int:
     return min(4096, max(1, _SCRATCH_BYTES // per_block))
 
 
+def prepare_encode_table(decoded: torch.Tensor, spec: CPTCSpec, native):
+    """Prepare the cached search layout while the caller owns the codebook."""
+    if native is not None and decoded.is_cuda and decoded.dtype == torch.float16 and spec.trellis_depth == 16:
+        return native.prepare_encode_table(decoded.contiguous(), spec.bits)
+    return decoded
+
+
 def viterbi_encode(blocks: torch.Tensor, decoded: torch.Tensor, spec: CPTCSpec, *, native=None) -> torch.Tensor:
     """Run the two-pass tail-biting search and return its L-bit windows."""
-    if blocks.ndim != 2 or blocks.shape[1] != spec.block_size or decoded.shape != (1 << spec.trellis_depth,):
+    prepared_shape = (1 << (spec.bits - 1), 1 << (spec.trellis_depth - spec.bits), 2)
+    prepared = (
+        native is not None and decoded.is_cuda and decoded.dtype == torch.float16
+        and spec.trellis_depth == 16 and decoded.shape == prepared_shape
+    )
+    if blocks.ndim != 2 or blocks.shape[1] != spec.block_size or (
+        decoded.shape != (1 << spec.trellis_depth,) and not prepared
+    ):
         raise ValueError("CPTC Viterbi input geometry does not match the spec")
     if blocks.shape[0] == 0:
         return torch.empty_like(blocks, dtype=torch.int32)
@@ -459,14 +473,15 @@ def fit_projection_codebook(weight, spec, *, device, native, tile_rows=1, seed=0
     best_loss = torch.full((), math.inf, device=device)
     for step in range(7):
         decoded = absolute_search_table(table, indices, spec, native, units)
-        paths = viterbi_encode(validation, decoded, spec, native=native)
+        search_table = prepare_encode_table(decoded, spec, native)
+        paths = viterbi_encode(validation, search_table, spec, native=native)
         loss = (validation - decoded[paths.long()].float()).square().mean()
         improved = loss < best_loss
         best = torch.where(improved, table, best)
         best_loss = torch.where(improved, loss, best_loss)
         if step == 6:
             break
-        paths = viterbi_encode(train, decoded, spec, native=native)
+        paths = viterbi_encode(train, search_table, spec, native=native)
         cells = indices[paths.long()].flatten()
         mirrored = cells >= spec.table_size
         cells = torch.where(mirrored, 2 * (spec.table_size - 1) - cells, cells)
@@ -523,7 +538,7 @@ def _encode_scaled_blocks(blocks, scales, decoded, spec, native):
     return viterbi_encode(targets, decoded, spec, native=native)
 
 
-def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
+def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native, search_table=None):
     """Encode a batch of blocks without letting a decoded code overflow FP32.
 
     The RMS scale is a codebook loading heuristic; it can exceed the scale
@@ -533,7 +548,7 @@ def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
     instead of emitting silently distorted weights.
     """
     scale, finite = _block_scales(blocks, count, loading, limits)
-    paths = _encode_scaled_blocks(blocks, scale, decoded, spec, native)
+    paths = _encode_scaled_blocks(blocks, scale, decoded if search_table is None else search_table, spec, native)
     # ``paths`` is int32; indexing accepts it directly, and the gathered
     # values are a fresh tensor we can scale in place.
     decoded_values = decoded[paths]
@@ -631,6 +646,7 @@ def quantize_weight(
             decoded = decoded.half()
         scales = (anchor.to(storage_device) if instream else
                   torch.empty((out_features, blocks_per_row), dtype=torch.float32, device=storage_device))
+    search_table = prepare_encode_table(decoded, spec, native)
     packed = torch.empty((out_features, blocks_per_row, spec.block_bytes), dtype=torch.uint8, device=storage_device)
     batch_size = _encode_batch_size(spec)
     padding = blocks_per_row * spec.block_size - in_features
@@ -653,15 +669,15 @@ def quantize_weight(
         blocks = torch.nn.functional.pad(rows, (0, padding)).view(-1, spec.block_size)
         if fitted:
             invalid |= ~torch.isfinite(blocks).all()
-            path = encode_absolute_blocks(blocks, decoded, spec, native, units)
+            path = encode_absolute_blocks(blocks, search_table, spec, native, units)
         elif instream:
             path, _, finite = encode_scaled_parity(
-                blocks, counts_all[block_start:block_end], loading, limits, decoded, spec, native, anchor,
+                blocks, counts_all[block_start:block_end], loading, limits, decoded, spec, native, anchor, search_table,
             )
             invalid |= ~finite
         else:
             scale, path, finite, block_overflow, block_peak, decoded_values = _encode_block_batch(
-                blocks, counts_all[block_start:block_end], _TABLE_STORAGE_SCALE, limits, decoded, spec, native,
+                blocks, counts_all[block_start:block_end], _TABLE_STORAGE_SCALE, limits, decoded, spec, native, search_table,
             )
             del decoded_values
             invalid |= ~finite
