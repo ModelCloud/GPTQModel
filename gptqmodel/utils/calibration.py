@@ -330,15 +330,23 @@ def _pin_binary_attention_masks(rows: List[Any]) -> List[Any]:
     Collections without a binary 0/1 sentinel are returned unchanged.
     """
 
-    masks: List[Any] = []
+    masks: List[torch.Tensor | None] = []
+    has_float_mask = False
     for row in rows:
-        masks.append(row.get("attention_mask") if isinstance(row, Mapping) else None)
-    if not _columnar_attention_mask_is_binary(masks):
+        mask = row.get("attention_mask") if isinstance(row, Mapping) else None
+        if mask is not None:
+            try:
+                mask = torch.as_tensor(mask)
+            except (TypeError, ValueError):
+                return rows
+            has_float_mask = has_float_mask or mask.is_floating_point()
+        masks.append(mask)
+    if not has_float_mask or not _columnar_attention_mask_is_binary(masks):
         return rows
     pinned = []
     for row, mask in zip(rows, masks):
         pinned.append(
-            row if mask is None else {**row, "attention_mask": torch.as_tensor(mask).gt(0).to(torch.int64)}
+            row if mask is None else {**row, "attention_mask": mask.gt(0).to(torch.int64)}
         )
     return pinned
 
