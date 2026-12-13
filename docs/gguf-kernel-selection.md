@@ -126,6 +126,26 @@ flowchart TD
 bitwise equality with the copy path, the unaligned fallback, and the
 `post_init()` alignment of a safetensors mmap tensor.
 
+### CPU single-row graph reuse
+
+CPU decode previously constructed and freed an entire GGML graph and I/O
+allocation for each call. With a wrapped packed weight and compact graph
+support, each layer now keeps one single-row graph. The graph references the
+original packed tensor and owns only its metadata and one row of input and
+output scratch. Calls validate the packed storage address before reusing a
+graph. Copies and serialized modules rebuild the graph on their own first
+forward. Multi-row calls and older GGML builds use the transient path.
+
+```mermaid
+flowchart LR
+    A[Native CPU matmul] --> B{Single row and compact zero-copy support}
+    B -->|No| C[Build and free transient graph]
+    B -->|Yes| D{Current graph matches packed storage}
+    D -->|No| E[Build compact graph and bind packed storage]
+    D -->|Yes| F[Upload activation and compute]
+    E --> F
+```
+
 ### mmap pages after the aligned copy
 
 The aligned copy cut a Llama-3.2-1B q4_k_m token from 169 ms to 27 ms (#4395),
