@@ -371,7 +371,9 @@ def tetra_triton_forward(
     if out.numel() == 0:
         return out
 
-    block_m = 1
+    # Decode once for several activation rows on NVIDIA prefill. Keep the
+    # one-row tile for decode and the largest register-resident rotations.
+    block_m = 4 if torch.version.hip is None and rows >= 16 and kp <= 4096 else 1
     block_n = 64
     grid = (triton.cdiv(out_features, block_n) * triton.cdiv(rows, block_m),)
     sec, coord, values, had16 = index_tensors
