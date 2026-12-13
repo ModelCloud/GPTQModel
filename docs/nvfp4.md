@@ -68,6 +68,22 @@ factor when device and damping match. Low-sample fallback rounds each block
 independently and computes its loss directly from squared residuals and source
 weights. The factor cache is released when the cohort's tasks finish.
 
+### Gathering the initial scale statistics
+
+Previously, scale fitting scanned the same dense absolute weights separately
+for its projection maximum and its block maxima.
+
+```mermaid
+flowchart LR
+    A[FP32 weights after any calibration mask] --> B[Reduce each sixteen-column block to its absolute maximum]
+    B --> C[Reduce the block maxima to the projection maximum]
+    C --> D[Create the FP32 global multiplier]
+    B --> E[Project block scales onto the E4M3 grid]
+    D --> E
+```
+
+The GPTQ and RTN paths share these scale statistics.
+
 ## Load and save lifecycle
 
 ```mermaid

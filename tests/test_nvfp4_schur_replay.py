@@ -59,6 +59,31 @@ def _objective(quantized: torch.Tensor, weight: torch.Tensor, hessian: torch.Ten
     return (torch.trace(delta @ hessian @ delta.T) / weight.shape[0]).item()
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("selector", ["max", "schur_replay"])
+def test_nvfp4_initial_scale_fit_reduces_blocks_without_expanding_abs_weight(device, selector):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    generator = torch.Generator().manual_seed(8665)
+    weights = torch.randn(12, 64, generator=generator).bfloat16().to(device)
+    hessian = _spd_hessian(64, seed=8665).to(device)
+    hessian[0, :] = 0
+    hessian[:, 0] = 0
+    weights[:, 0] = 1024
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        result = gptq_nvfp4_quantize(weights, hessian, selector=selector)
+
+    expected_amax = max(abs(float(value)) for row in weights.cpu().tolist() for value in row[1:])
+    assert result.global_scale.item() == torch.tensor(expected_amax / (448 * 6), dtype=torch.float32).item()
+    assert result.packed.shape == (12, 32)
+    block_abs = [
+        event for event in profile.key_averages(group_by_input_shape=True)
+        if event.key == "aten::abs" and event.input_shapes[0] == [12, 4, 16]
+    ]
+    assert not block_abs
+
+
 def test_e4m3_grid_is_the_126_positive_finite_values():
     grid = e4m3_positive_values()
     assert grid.numel() == 126
