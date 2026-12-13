@@ -564,6 +564,15 @@ flowchart LR
     B --> C["Combine the bias and causal mask"]
 ```
 
+## MPT native attention layout
+
+MPT previously allocated a multihead fused projection for every model
+variant. The native multi-query layout now uses separate query and key/value
+widths, including a single cached key/value head. Attention broadcasts that
+head across queries. The shared attention uses the default score scale only
+when the config leaves it unset, so an explicit zero applies ALiBi without
+query-key scores. Standalone retains its existing multihead admission.
+
 ## Geometry overrides and decoder schedules
 
 Model config loading accepts the published and canonical spellings for a
