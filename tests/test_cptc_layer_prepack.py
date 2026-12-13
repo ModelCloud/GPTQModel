@@ -10,9 +10,11 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CPTCConfig, GPTQModel
+from gptqmodel.looper import weight_only_looper
 from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 from gptqmodel.quantization.config import CalibrationConfig
+from gptqmodel.weight_loader import load_state_dict
 
 
 TEXTS = [
@@ -51,7 +53,7 @@ def _fixture(tmp_path):
     return fast
 
 
-def _quantize_state(path, tokenizer, workers, monkeypatch):
+def _quantize_and_save(path, output, tokenizer, workers, monkeypatch):
     monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda total=None: workers)
     calibration = [
         {
@@ -63,20 +65,38 @@ def _quantize_state(path, tokenizer, workers, monkeypatch):
     qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=True, offload_to_disk=False, device="cpu")
     model = GPTQModel.load(str(path), quantize_config=qcfg, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
-    return {name: tensor.detach().cpu().clone() for name, tensor in model.model.state_dict().items()}
+    in_session = {name: tensor.detach().cpu().clone() for name, tensor in model.model.state_dict().items()}
+    model.save(str(output))
+    return in_session, load_state_dict(output / "model.safetensors")
 
 
-def test_layer_wide_pack_matches_serial_checkpoint(tmp_path, monkeypatch):
-    tokenizer = _fixture(tmp_path)
-
-    serial = _quantize_state(tmp_path, tokenizer, 0, monkeypatch)
-    worker = _quantize_state(tmp_path, tokenizer, 4, monkeypatch)
-
+def _assert_same_payload(serial, worker):
     assert set(serial) == set(worker)
-    packed = [name for name in serial if "cptc_" in name]
-    assert packed, "fixture must produce CPTC buffers"
+    assert any("cptc_" in name for name in serial), "fixture must produce CPTC buffers"
     for name, expected in serial.items():
         actual = worker[name]
         assert actual.dtype == expected.dtype, name
         assert actual.shape == expected.shape, name
         assert torch.equal(actual, expected), name
+
+
+def test_layer_wide_pack_matches_serial_checkpoint(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    tokenizer = _fixture(source)
+    prepared_by_layer = []
+    emit = weight_only_looper.emit_device_telemetry
+
+    def record_prepack(event, **fields):
+        if event == "weight_only_layer_prepack":
+            prepared_by_layer.append(fields["module_count"])
+        return emit(event, **fields)
+
+    monkeypatch.setattr(weight_only_looper, "emit_device_telemetry", record_prepack)
+    serial_state, serial_file = _quantize_and_save(source, tmp_path / "serial", tokenizer, 0, monkeypatch)
+    assert prepared_by_layer == []
+    worker_state, worker_file = _quantize_and_save(source, tmp_path / "worker", tokenizer, 4, monkeypatch)
+    # Each layer has four attention projections and three projections per expert.
+    assert prepared_by_layer == [16, 16]
+
+    _assert_same_payload(serial_state, worker_state)
+    _assert_same_payload(serial_file, worker_file)
