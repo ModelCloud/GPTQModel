@@ -9,6 +9,7 @@ only to GPT-QModel's vendored classes and fails loudly for anything else. It
 never registers anything with Transformers.
 """
 
+from copy import deepcopy
 from importlib import import_module
 
 from torch import nn
@@ -408,10 +409,10 @@ class _NativeModel:
         if text_config_class is None or getattr(model_class, "config_class", None) != text_config_class:
             return config
         parent_config = config
-        config = config.get_text_config()
+        config = deepcopy(config.get_text_config())
         parent_quant = getattr(parent_config, "quantization_config", None)
         if parent_quant is not None:
-            config.quantization_config = parent_quant
+            config.quantization_config = deepcopy(parent_quant)
         return config
 
     @classmethod
