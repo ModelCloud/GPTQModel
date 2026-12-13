@@ -223,7 +223,7 @@ class MobileOneBlock(nn.Module):
         # Delete un-used branches
         self.__delattr__("rbr_conv")
         self.__delattr__("rbr_scale")
-        if hasattr(self, "rbr_skip"):
+        if self.rbr_skip is not None:
             self.__delattr__("rbr_skip")
 
         self.inference_mode = True
@@ -391,6 +391,8 @@ class ReparamLargeKernelConv(nn.Module):
         self.kernel_size = kernel_size
         self.small_kernel = small_kernel
         self.padding = kernel_size // 2
+        self.inference_mode = inference_mode
+        self.has_small_conv = small_kernel is not None and not inference_mode
 
         # Check if SE is requested
         if use_se:
@@ -423,11 +425,11 @@ class ReparamLargeKernelConv(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Apply forward pass."""
-        if hasattr(self, "lkb_reparam"):
+        if self.inference_mode:
             out = self.lkb_reparam(x)
         else:
             out = self.lkb_origin(x)
-            if hasattr(self, "small_conv"):
+            if self.has_small_conv:
                 out += self.small_conv(x)
 
         return self.activation(self.se(out))
@@ -440,7 +442,7 @@ class ReparamLargeKernelConv(nn.Module):
             Tuple of (kernel, bias) after fusing branches.
         """
         eq_k, eq_b = self._fuse_bn(self.lkb_origin.conv, self.lkb_origin.bn)
-        if hasattr(self, "small_conv"):
+        if self.has_small_conv:
             small_k, small_b = self._fuse_bn(self.small_conv.conv, self.small_conv.bn)
             eq_b += small_b
             eq_k += nn.functional.pad(
@@ -470,8 +472,9 @@ class ReparamLargeKernelConv(nn.Module):
         self.lkb_reparam.weight.data = eq_k
         self.lkb_reparam.bias.data = eq_b
         self.__delattr__("lkb_origin")
-        if hasattr(self, "small_conv"):
+        if self.has_small_conv:
             self.__delattr__("small_conv")
+        self.inference_mode = True
 
     @staticmethod
     def _fuse_bn(
