@@ -239,6 +239,29 @@ operands, and direct codes/scales handoff between selected layers. Full decoder
 coverage is required by default; the commands above explicitly opt out for
 those partial-model checkpoints.
 
+### Packed Llama projection binding
+
+The stream installer resolves each projection role to a registered child name
+before validating the packed layer. Forward methods and headroom reference
+refresh use those resolved names on the active layer. Producer scale keys
+retain their published checkpoint spelling.
+
+| Stage | Previous lookup | Current lookup |
+| --- | --- | --- |
+| Validate a packed decoder layer | Released checkpoint names | Registered children resolved from projection roles |
+| Run attention, MLP, or replicated headroom consumers | Released checkpoint names | Names resolved at installation on each live module |
+
+```mermaid
+flowchart TD
+    A["install_w4a_llama_stream"] --> B["_resolve_projection_names"]
+    B --> C{"Projection roles available?"}
+    C -->|Missing| D["Raise before forward binding"]
+    C -->|Complete| E["Validate width and packed policy"]
+    E --> F["Bind forward to the resolved child names"]
+    F --> G["_attention_forward and _mlp_forward"]
+    F --> H["_refresh_headroom_consumers"]
+```
+
 ## Configuration
 
 ```python
