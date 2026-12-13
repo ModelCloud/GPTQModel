@@ -300,7 +300,6 @@ entry here, and do not copy their `*_name` indirection into new code.
 | `gptqmodel/models/ports/grinmoe/modeling_grinmoe.py::GRINMoEBlockSparseTop2MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel/models/ports/kimi_k3/modeling_kimi_linear.py::KimiBlockSparseMLP` | `w1`, `w2`, `w3` | `gate`, `down`, `up` |
 | `gptqmodel/models/ports/dbrx_converted/modeling_dbrx.py::DbrxMLP` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel/models/ports/modernbert_decoder/__init__.py::ModernBertEmbeddings` | `tok_embeddings` | `token_embedding` |
 
 `GatedMLP` and `TwoProjectionMLP` expose `gate_name` / `up_name` /
 `down_name` / `up_multiplier` class attributes so the deviations above can

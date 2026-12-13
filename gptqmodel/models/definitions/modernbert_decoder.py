@@ -21,6 +21,8 @@ class ModernBertDecoderQModel(BaseQModel):
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
         """Emit the published ``Wi``/``Wo`` leaves for ModernBERT checkpoints."""
+        if ".token_embedding." in name:
+            return name.replace(".token_embedding.", ".tok_embeddings.")
         if ".self_attn.out." in name:
             return name.replace(".self_attn.out.", ".self_attn.Wo.")
         if ".mlp.fused_gate_up." in name:
