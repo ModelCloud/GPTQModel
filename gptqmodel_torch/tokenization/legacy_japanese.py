@@ -8,7 +8,7 @@ from pathlib import Path
 import pcre
 from transformers.tokenization_python import PythonBackend
 
-from .legacy_bpe import copy_assets
+from .legacy_bpe import _native_bpe_decoder, copy_assets
 
 
 # ABEJA's released tokenizer identifies these content classes, including bare
@@ -65,6 +65,12 @@ _DECODE = {
 }
 
 
+def _render_token(token, emoji_inv):
+    if token.startswith("<|byte") and token.endswith("|>"):
+        return bytes([int(token[6:-2])]).decode("utf-8", errors="replace")
+    return emoji_inv.get(token, _DECODE.get(token, token))
+
+
 class GPTNeoXJapaneseTokenizer(PythonBackend):
     vocab_files_names = {"vocab_file": "vocab.txt", "emoji_file": "emoji.json"}
     model_input_names = ["input_ids", "attention_mask"]
@@ -83,23 +89,26 @@ class GPTNeoXJapaneseTokenizer(PythonBackend):
         self.files = {"vocab.txt": vocab_file, "emoji.json": emoji_file}
         lines = Path(vocab_file).read_text(encoding="utf-8").splitlines()
         self.raw = dict(zip(lines, range(len(lines))))
-        self.ids, self.canonical, self.lengths = {}, [], set()
+        self.ids, canonical, self.lengths = {}, [], set()
         for index, line in enumerate(lines):
             variants = line.split(",")
-            self.canonical.append(variants[0])
+            canonical.append(variants[0])
             for token in variants:
                 if token:
                     self.ids[token] = index
                     self.lengths.add(len(token))
+        self._canonical = canonical
         self.lengths = sorted(self.lengths, reverse=True)
         emoji = json.loads(Path(emoji_file).read_text(encoding="utf-8"))
         self.emoji = emoji["emoji"]
-        self.emoji_inv = emoji["emoji_inv"]
+        self._emoji_inv = emoji["emoji_inv"]
         # Match sequences in asset order, including variation selectors and joiners.
         self.emoji_by_initial = {}
         for token in self.emoji:
             self.emoji_by_initial.setdefault(token[0], []).append(token)
         self.clean = do_clean_text
+        self._native_decoder = None
+        self._native_rendered = None
         super().__init__(
             bos_token=bos_token,
             eos_token=eos_token,
@@ -108,10 +117,51 @@ class GPTNeoXJapaneseTokenizer(PythonBackend):
             do_clean_text=do_clean_text,
             **kwargs,
         )
+        self._native_decoder, self._native_rendered = self._build_native_decoder()
+
+    def _build_native_decoder(self):
+        if type(self) is not GPTNeoXJapaneseTokenizer:
+            return None, None
+        try:
+            rendered = [
+                _render_token(token, self._emoji_inv) for token in self._canonical
+            ]
+        except (TypeError, ValueError):
+            return None, None
+        decoder = _native_bpe_decoder(dict(enumerate(rendered)))
+        if decoder is None:
+            return None, None
+        return decoder, rendered
+
+    @property
+    def canonical(self):
+        # Callers may mutate the returned list in place.
+        self._native_decoder = None
+        self._native_rendered = None
+        return self._canonical
+
+    @canonical.setter
+    def canonical(self, value):
+        self._native_decoder = None
+        self._native_rendered = None
+        self._canonical = value
+
+    @property
+    def emoji_inv(self):
+        # Callers may mutate the returned mapping in place.
+        self._native_decoder = None
+        self._native_rendered = None
+        return self._emoji_inv
+
+    @emoji_inv.setter
+    def emoji_inv(self, value):
+        self._native_decoder = None
+        self._native_rendered = None
+        self._emoji_inv = value
 
     @property
     def vocab_size(self):
-        return len(self.canonical)
+        return len(self._canonical)
 
     def get_vocab(self):
         return self.raw | self.added_tokens_encoder
@@ -120,10 +170,59 @@ class GPTNeoXJapaneseTokenizer(PythonBackend):
         return self.ids.get(token, self.ids[self.unk_token])
 
     def _convert_id_to_token(self, index):
-        token = self.canonical[index]
-        if token.startswith("<|byte") and token.endswith("|>"):
-            return bytes([int(token[6:-2])]).decode("utf-8", errors="replace")
-        return self.emoji_inv.get(token, _DECODE.get(token, token))
+        return _render_token(self._canonical[index], self._emoji_inv)
+
+    def _decode(
+        self,
+        token_ids,
+        skip_special_tokens=False,
+        clean_up_tokenization_spaces=None,
+        **kwargs,
+    ):
+        native = self._native_decoder
+        rendered = self._native_rendered
+        if (
+            native is not None
+            and rendered is not None
+            and not kwargs
+            and type(token_ids) in (list, tuple)
+            and "convert_tokens_to_string" not in self.__dict__
+            and "_convert_id_to_token" not in self.__dict__
+        ):
+            n_vocab = len(rendered)
+            added = self._added_tokens_decoder
+            if all(
+                rendered[token_id] == token.content
+                for token_id, token in added.items()
+                if 0 <= token_id < n_vocab
+            ):
+                try:
+                    if skip_special_tokens:
+                        special_ids = set(self.all_special_ids)
+                        selected = [
+                            token_id
+                            for token_id in token_ids
+                            if token_id not in special_ids
+                        ]
+                    else:
+                        selected = token_ids
+                    raw = native.decode_str(selected)
+                except (KeyError, OverflowError, TypeError):
+                    pass
+                else:
+                    text = self.convert_tokens_to_string([raw])
+                    cleanup = (
+                        self.clean_up_tokenization_spaces
+                        if clean_up_tokenization_spaces is None
+                        else clean_up_tokenization_spaces
+                    )
+                    return self.clean_up_tokenization(text) if cleanup else text
+        return super()._decode(
+            token_ids,
+            skip_special_tokens=skip_special_tokens,
+            clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            **kwargs,
+        )
 
     def _tokenize(self, text, **kwargs):
         text = text.replace("\r\n", "\n")
