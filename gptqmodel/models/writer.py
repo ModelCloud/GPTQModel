@@ -19,6 +19,8 @@ from transformers import PreTrainedTokenizerFast, ProcessorMixin
 from transformers.decision.configuration_utils import DecisionConfig
 from transformers.dynamic_module_utils import custom_object_save
 
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
 from .._quant_methods import (
     REFUSED_HF_QUANT_METHODS,
     SINQ_EXPORT_QUANT_METHOD,
@@ -284,6 +286,13 @@ def _merge_missing_config_fields(saved: Dict[str, Any], source: Dict[str, Any]) 
 
 _PER_EXPERT_MODULE_PATTERN = pcre.compile(r"(?:^|\.)experts\.\d+\.")
 
+_FUSED_GATE_UP = "gate_up_proj"
+_RELEASED_GATE_UP_LEAVES = FUSED_PROJECTION_UNITS[_FUSED_GATE_UP]
+_CANONICAL_GATE_UP_LEAVES = tuple(
+    canonicalize_checkpoint_leaf(f"mlp.{leaf}").rsplit(".", 1)[-1]
+    for leaf in _RELEASED_GATE_UP_LEAVES
+)
+
 
 def _defuser_split_gate_up_class_names() -> frozenset:
     """Return Defuser's dense fused gate/up module classes.
@@ -299,30 +308,27 @@ def _defuser_split_gate_up_class_names() -> frozenset:
     return frozenset(path.rsplit(".", 1)[-1] for path in _STANDARD_SPLIT_GATE_UP_CLASSES)
 
 
-def _defused_dense_gate_up_modules(model: Optional[torch.nn.Module]) -> List[str]:
-    """Return parents whose fused dense MLP Defuser split into gate/up.
-
-    ``patch_split_gate_up_mlp()`` marks the parent module after replacing its
-    fused ``gate_up_proj`` with ``gate_proj`` + ``up_proj``. The class-name
-    fallback covers a source checkpoint that was already defused before the
-    loader saw it, where no split happened and therefore no marker was set.
-    """
+def _defused_dense_gate_up_modules(
+    model: Optional[torch.nn.Module],
+) -> List[tuple[str, tuple[str, ...]]]:
+    """Return defused dense MLP parents and their live split projection names."""
 
     if model is None:
         return []
     split_classes = _defuser_split_gate_up_class_names()
-    parents: List[str] = []
+    parents = []
     for name, module in model.named_modules():
-        if not hasattr(module, "gate_proj") or not hasattr(module, "up_proj"):
-            continue
-        if getattr(module, "gate_up_proj", None) is not None:
+        if getattr(module, _FUSED_GATE_UP, None) is not None:
             continue
         if not (
             getattr(module, "_defuser_split_gate_up_runtime", False)
             or type(module).__name__ in split_classes
         ):
             continue
-        parents.append(name)
+        for leaves in (_CANONICAL_GATE_UP_LEAVES, _RELEASED_GATE_UP_LEAVES):
+            if all(leaf in module._modules and module._modules[leaf] is not None for leaf in leaves):
+                parents.append((name, leaves))
+                break
     return parents
 
 
@@ -424,22 +430,14 @@ def hf_compat_warnings(
         )
     defused_gate_up = _defused_dense_gate_up_modules(model)
     if defused_gate_up:
-        fused_suffix, shard_suffixes = next(
-            (
-                (fused, shards)
-                for fused, shards in FUSED_PROJECTION_UNITS.items()
-                if set(shards) == {"gate_proj", "up_proj"}
-            ),
-            ("gate_up_proj", ("gate_proj", "up_proj")),
-        )
-        example = defused_gate_up[0]
+        example, shard_suffixes = defused_gate_up[0]
         split_names = ", ".join(
             f"`{example}.{suffix}.*`" for suffix in shard_suffixes
         )
         warnings.append(
             f"This checkpoint stores {len(defused_gate_up)} defused dense MLP "
             f"projection(s) ({split_names}) instead of the single "
-            f"`{example}.{fused_suffix}` module the Transformers model declares. "
+            f"`{example}.{_FUSED_GATE_UP}` module the Transformers model declares. "
             "`AutoModelForCausalLM.from_pretrained` reports the split tensors as "
             "UNEXPECTED and the fused projection as MISSING, so it "
             "random-initializes the projection and returns garbage (or fails on "
