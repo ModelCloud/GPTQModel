@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 from importlib import import_module
+from typing import Callable
 
 
 _OPTIONAL_MODULE_EXTRAS = {
@@ -78,6 +79,8 @@ class LocalModelLoader:
     # only the tokenizer may run checkpoint code, and only with both
     # ``trust_remote_code=True`` and the safety bypass.
     remote_tokenizer_model_types: tuple[str, ...] = ()
+    # Family-specific eager aliases take precedence if the runtime slot exists.
+    checkpoint_key_for_load: Callable[[str], str] | None = None
 
     def __post_init__(self):
         if not isinstance(self.tokenicer_options, tuple) or any(
@@ -164,7 +167,15 @@ class LocalModelLoader:
             runtime = set(model.state_dict())
         except Exception:
             return None
-        return native_checkpoint_key_mapping(runtime, keys) or None
+        mapping = native_checkpoint_key_mapping(runtime, keys)
+        if self.checkpoint_key_for_load is not None:
+            for key in keys:
+                if key in runtime:
+                    continue
+                candidate = self.checkpoint_key_for_load(key)
+                if candidate in runtime:
+                    mapping[key] = candidate
+        return mapping or None
 
     def load_processor(self, model_id_or_path, **kwargs):
         if self.processor_class is None:

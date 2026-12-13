@@ -4,18 +4,29 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 from typing import List
 
+import pcre
 import torch
+
+from gptqmodel_torch.checkpoint_keys import (
+    CHATGLM_FUSED_GATE_UP,
+    CHATGLM_FUSED_GATE_UP_ALIASES,
+    chatglm_checkpoint_key_for_load,
+    chatglm_checkpoint_key_for_save,
+)
 
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 
 
 class ChatGLMQModel(BaseQModel):
-    lazy_checkpoint_aliases = ((r"\.fused_gate_up\.", ".dense_h_to_4h."),)
+    lazy_checkpoint_aliases = tuple(
+        (pcre.escape(CHATGLM_FUSED_GATE_UP), source) for source in CHATGLM_FUSED_GATE_UP_ALIASES
+    )
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig",
         model_class="gptqmodel.models.ports.chatglm.modeling_chatglm.ChatGLMForConditionalGeneration",
         tokenizer_class="gptqmodel.models.ports.chatglm.tokenization_chatglm.ChatGLMTokenizer",
+        checkpoint_key_for_load=chatglm_checkpoint_key_for_load,
     )
 
     pre_lm_head_norm_module = "transformer.encoder.final_layernorm"
@@ -33,15 +44,8 @@ class ChatGLMQModel(BaseQModel):
         },
     ]
 
-    @classmethod
-    def checkpoint_key_for_load(cls, name: str) -> str:
-        return name.replace(".mlp.dense_h_to_4h.", ".mlp.fused_gate_up.").replace(
-            ".mlp.up.", ".mlp.fused_gate_up."
-        )
-
-    @classmethod
-    def checkpoint_key_for_save(cls, name: str) -> str:
-        return name.replace(".mlp.fused_gate_up.", ".mlp.dense_h_to_4h.")
+    checkpoint_key_for_load = staticmethod(chatglm_checkpoint_key_for_load)
+    checkpoint_key_for_save = staticmethod(chatglm_checkpoint_key_for_save)
 
     lm_head = "transformer.output_layer"
 
