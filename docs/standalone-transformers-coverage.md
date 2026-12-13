@@ -2600,6 +2600,8 @@ The standard GPT-QModel loaders for Qwen2 and Qwen3 can use TokeNicer for compac
 
 The released Qwen2-VL, dense Qwen3-VL, and Qwen2-Audio providers can use the same native decoder when the loader selects the vendored Qwen2 tokenizer. Their processors retain the selected tokenizer and its image, video, or audio metadata. Caller-supplied pipelines and TokeNicer releases without compact decode use the existing provider.
 
+Qwen2.5-VL, Qwen3-VL MoE, Qwen2.5-Omni, and Qwen3-Omni MoE use the same decoder under the same provider condition. Qwen2.5-VL retains the serialized graph when that graph is authoritative for the checkpoint.
+
 | Checkpoint model type | Previous standalone route | Current standalone route |
 | --- | --- | --- |
 | `qwen4`, `qwen4_dense`, `qwen4dense` | Unsupported | Dense vision and text |

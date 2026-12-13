@@ -298,7 +298,7 @@ def test_owned_qwen_decode_preserves_standard_provider(tmp_path, monkeypatch, mo
     assert fallback.decode(ids) == reference.decode(ids)
 
 
-@pytest.mark.parametrize("model_type", ["qwen2_vl_text", "qwen3_vl_moe"])
+@pytest.mark.parametrize("model_type", ["qwen2_vl_text", "qwen2_5_vl_text"])
 def test_unqualified_qwen_multimodal_alias_preserves_vendored_provider(tmp_path, monkeypatch, model_type):
     from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as VendoredQwen2Tokenizer
     from gptqmodel.models.ports.qwen import tokenization_qwen2
