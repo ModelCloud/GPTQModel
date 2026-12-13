@@ -4052,3 +4052,46 @@ def test_vptq_per_layer_compile_runs_when_the_gil_is_enabled(monkeypatch):
 
     assert module.optimized is True
     assert len(calls) == 1
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA for the large-codebook screening path")
+def test_vptq_prepares_one_screen_per_fixed_codebook_group(monkeypatch):
+    """Two distinct fixed codebooks should each be prepared once for the pass."""
+    device = torch.device("cuda")
+    rows, cols, vector_len, group_size = 576, 12, 8, 6
+    layer = torch.nn.Linear(cols, rows, bias=False, device=device)
+    solver = VPTQ(layer, VPTQConfig(vector_lens=[-1, vector_len], num_centroids=[-1, 8192]))
+    solver._outlier_size = 0
+    solver._group_size = group_size
+    generator = torch.Generator(device=device).manual_seed(8374)
+    codebooks = {
+        group: torch.randn((8192, vector_len), generator=generator, device=device)
+        for group in (1, 2)
+    }
+    expected = torch.arange(rows // vector_len, device=device)[:, None] + torch.arange(cols, device=device)
+    weight = torch.cat([
+        codebooks[group][expected[:, (group - 1) * group_size : group * group_size]]
+        .transpose(1, 2).reshape(rows, group_size)
+        for group in (1, 2)
+    ], dim=1)
+    calls = []
+    prepare = vptq_module._screen_setup
+
+    def record(centroids, data):
+        calls.append(centroids.data_ptr())
+        return prepare(centroids, data)
+
+    monkeypatch.setattr(vptq_module, "_screen_setup", record)
+    actual, _, indices, _ = solver._vptq_pass(
+        weight=weight,
+        inv_hessian=torch.eye(cols, device=device),
+        group_bounds=[(0, 0), (0, group_size), (group_size, cols)],
+        vector_lens=(-1, vector_len),
+        centroids=codebooks,
+        res_centroids=None,
+        enable_residual=False,
+    )
+
+    torch.testing.assert_close(actual, weight, rtol=0, atol=0)
+    torch.testing.assert_close(torch.cat((indices[1], indices[2]), dim=1), expected, rtol=0, atol=0)
+    assert calls == [codebooks[group].data_ptr() for group in (1, 2)]

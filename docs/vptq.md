@@ -304,7 +304,9 @@ flowchart TD
     A["_chunked_assign(data, centroids)"] --> B{"rows * centroids * dim <= work bound"}
     B -- yes --> C["_exact_assign: float64 (x - c)^2, tiled"]
     C --> R["return index, direct distance"]
-    B -- no --> D["_screen_setup: shift by codebook mean"]
+    B -- no --> S{"Prepared operands for this fixed codebook?"}
+    S -- no --> D["_screen_setup: shift by codebook mean"]
+    S -- yes --> E
     D --> E["float32 screen + AM-GM rounding bound"]
     E --> F{"runner-up - best <= bound?"}
     F -- no --> G["keep screened index"]
@@ -340,6 +342,16 @@ The screen decides the common case without a host read. The work bound chooses
 the direct pass for the small per-column assignments of the sequential pass,
 where a single scalar read per chunk would drain the device pipeline; large
 codebook fits stay on the screen and pay one read per chunk.
+
+The sequential pass reuses the centered operands and bounds for the current
+group's fixed primary and residual codebooks. It releases the operands when
+the group changes or the pass ends. Codebook fitting prepares fresh operands
+for each assignment because Lloyd updates can change the centers.
+
+| Sequential pass | Before | After |
+| --- | --- | --- |
+| Large codebook lookup | Prepare centered operands on every column | Prepare once per fixed codebook and data dtype in the current group |
+| Small assignment and ambiguous rows | Evaluate direct distances | Evaluate direct distances with the same precision and tie handling |
 
 ## Inference and checkpoint compatibility
 
