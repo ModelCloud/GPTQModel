@@ -27,7 +27,11 @@ HOLDOUT = ("README.md", "docs/cptc.md", "docs/transformers5-model-ports.md")
 def load_codec():
     # These two source files also run independently of GPT-QModel's model
     # loader, compiled extensions, and optional checkpoint dependencies.
-    for package, folder in (("_probe", "gptqmodel"), ("_probe.utils", "gptqmodel/utils")):
+    for package, folder in (
+        ("_probe", "gptqmodel"),
+        ("_probe.utils", "gptqmodel/utils"),
+        ("_probe.quantization", "gptqmodel/quantization"),
+    ):
         module = ModuleType(package)
         module.__path__ = [str(ROOT / folder)]
         sys.modules[package] = module
@@ -138,11 +142,104 @@ def encode_weighted(codec, rows, book, column_weights, *, two_sided=False):
     return codec._pack_codes(torch.cat(paths), 2)
 
 
+def refit_block_records(rows, codes, mean, step, scales, mode):
+    """Refit existing BF16 records for a fixed trellis path."""
+    basis = None
+    if mode == "gram_scales":
+        basis = rows * 8**0.5 / rows.square().sum((-2, -1), keepdim=True).sqrt().clamp_min(1e-12)
+    elif mode in ("local_scales", "local_joint"):
+        axis = rows.mean(-2, keepdim=True)
+        axis = axis / axis.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+        early, late = rows.chunk(2, dim=-2)
+        drift = late.mean(-2, keepdim=True) - early.mean(-2, keepdim=True)
+        drift -= (drift * axis).sum(-1, keepdim=True) * axis
+        drift = drift / drift.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+        basis = 2 * torch.cat((axis, drift), dim=-2)
+
+    def metric(x):
+        return x if basis is None else x + (x @ basis.transpose(-2, -1)) @ basis
+
+    def inner(x, y):
+        return (x * y).sum(-1, keepdim=True)
+
+    weighted_codes = metric(codes)
+    code_energy = inner(weighted_codes, codes).clamp_min(1e-20)
+    code_rows = inner(weighted_codes, rows)
+    levels = (mean / step.clamp_min(1e-30)).round()
+
+    def fit(levels, current_step, current_scales):
+        code_mean = inner(weighted_codes, levels)
+        weighted_mean = metric(levels)
+        if mode == "ridge_joint":
+            # Penalize deviations from the existing records in the units of
+            # their contribution to reconstructed energy, with unit strength.
+            residual = rows - current_step * levels - codes * current_scales
+            code_residual = inner(weighted_codes, residual)
+            projection = code_mean / (2 * code_energy)
+            curvature = (2 * inner(weighted_mean, levels) - code_mean * projection).sum(-2, keepdim=True)
+            correlation = (inner(weighted_mean, residual) - code_residual * projection).sum(-2, keepdim=True)
+            offset = (correlation / curvature.clamp_min(1e-20)).where(curvature > 1e-20, 0)
+            candidate_step = (current_step + offset).clamp_min(0).bfloat16().float()
+            delta = (code_residual - (candidate_step - current_step) * code_mean) / (2 * code_energy)
+            target = (current_scales + delta).clamp_min(0).bfloat16().float()
+            return levels * candidate_step, candidate_step, target
+        if mode == "centered_joint":
+            count = rows.shape[-2]
+            token_sum = rows.sum(-2, keepdim=True)
+            # Half weight on the shared token error and full weight on its
+            # centered component. Build the (token count + 1) normal system.
+            row_gram = torch.diag_embed(code_energy.squeeze(-1)) - (codes @ codes.transpose(-2, -1)) / (2 * count)
+            cross = code_mean * 0.5
+            mean_gram = inner(weighted_mean, levels) * (count * 0.5)
+            system = torch.cat((torch.cat((row_gram, cross), -1), torch.cat((cross.transpose(-2, -1), mean_gram), -1)), -2)
+            system.diagonal(dim1=-2, dim2=-1).clamp_min_(1e-12)
+            rhs = torch.cat((code_rows - inner(codes, token_sum) / (2 * count), inner(weighted_mean, token_sum) * 0.5), -2)
+            solution, info = torch.linalg.solve_ex(system, rhs)
+            solution = solution.clamp_min(0).bfloat16().float()
+            valid = (info == 0)[:, None, None] & solution.isfinite().all(-2, keepdim=True)
+            candidate_step = torch.where(valid, solution[:, -1:], current_step)
+            target = torch.where(valid, solution[:, :-1], current_scales)
+            return levels * candidate_step, candidate_step, target
+        if mode in ("joint", "joint_codes", "local_joint"):
+            # Eliminate each row scale from the normal equations and solve
+            # the remaining scalar equation for the shared mean step.
+            projection = code_mean / code_energy
+            curvature = (inner(weighted_mean, levels) - code_mean * projection).sum(-2, keepdim=True)
+            correlation = (inner(weighted_mean, rows) - code_rows * projection).sum(-2, keepdim=True)
+            target = (correlation / curvature.clamp_min(1e-20)).clamp_min(0).bfloat16().float()
+            valid = (curvature > 1e-20) & target.isfinite()
+            current_step = torch.where(valid, target, current_step)
+        target = ((code_rows - current_step * code_mean) / code_energy).clamp_min(0).bfloat16().float()
+        return levels * current_step, current_step, torch.where(target.isfinite(), target, current_scales)
+
+    def choose(candidate, incumbent):
+        def error(mean, _, scales):
+            residual = rows - mean - codes * scales
+            if mode == "centered_joint":
+                averaged = residual.mean(-2, keepdim=True)
+                return (
+                    (residual - averaged).square().sum((-2, -1), keepdim=True)
+                    + (rows.shape[-2] * 0.5) * averaged.square().sum(-1, keepdim=True)
+                )
+            return inner(residual, metric(residual)).sum(-2, keepdim=True)
+
+        improves = error(*candidate) < error(*incumbent)
+        return tuple(torch.where(improves, new, old) for new, old in zip(candidate, incumbent))
+
+    best = choose(fit(levels, step, scales), (mean, step, scales))
+    if mode == "joint_codes":
+        fitted_mean, fitted_step, fitted_scales = best
+        offset = (rows - codes * fitted_scales).mean(-2, keepdim=True)
+        updated = (offset / fitted_step.clamp_min(1e-30)).round().clamp(-8, 7)
+        best = choose(fit(updated, fitted_step, fitted_scales), (fitted_mean, fitted_step, fitted_scales))
+    return best[0], best[2]
+
+
 def reconstruct(
     codec, x, bits, signs, book, start, end, *, fit=False, gain=1.0, weights=None, rms=False,
     exact_mean=False, refit_mean=False, pre_sign=False, scale_covariance=None, scale_factor=None,
     optimize_mean=False, two_sided=False, radial=None, scale_mean=False, peak_floor=False, stored_scale=False,
-    trim_mean=False,
+    trim_mean=False, relative_mean=False, block_refit=None, encoder=None,
 ):
     dim = x.shape[-1]
     encode_rotation, decode_rotation = (
@@ -161,6 +258,10 @@ def reconstruct(
         total = mean * rotated.shape[-2]
         trimmed = total - rotated.amin(-2, keepdim=True) - rotated.amax(-2, keepdim=True)
         mean = trimmed / (rotated.shape[-2] - 2)
+    if relative_mean:
+        energy = (rotated - mean).square().mean(-1, keepdim=True)
+        row_weights = (energy + 0.25 * energy.mean(-2, keepdim=True)).clamp_min(1e-12).reciprocal()
+        mean = (rotated * row_weights).sum(-2, keepdim=True) / row_weights.sum(-2, keepdim=True)
     if not exact_mean:
         step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16().float()
         rounded_mean = (mean / step.clamp_min(1e-30)).round().clamp(-8, 7) * step
@@ -185,7 +286,8 @@ def reconstruct(
         scale = scale.bfloat16().float()
     normalized = residual / scale
     if weights is None and not two_sided:
-        packed = codec._encode(normalized, bits, book)
+        encode = codec._encode if encoder is None else encoder
+        packed = encode(normalized, bits, book)
     else:
         column_weights = normalized.new_ones(dim) if weights is None else weights
         packed = encode_weighted(codec, normalized, book, column_weights, two_sided=two_sided)
@@ -228,7 +330,11 @@ def reconstruct(
         gain = torch.where(gain.isfinite() & (gain > 0), gain, scale)
         # Use a half-step toward the target and bound the change on unusual rows.
         scale = torch.lerp(scale, gain, 0.5).clamp(0.85 * scale, 1.15 * scale).bfloat16().float()
-    decoded = (codes * scale).unflatten(0, (-1, 16))
+    codes = codes.unflatten(0, (-1, 16))
+    scale = scale.unflatten(0, (-1, 16))
+    if block_refit:
+        mean, scale = refit_block_records(rotated, codes, mean, step, scale, block_refit)
+    decoded = codes * scale
     if refit_mean:
         optimum_mean = (rotated - decoded).mean(dim=-2, keepdim=True)
         mean = (optimum_mean / step.clamp_min(1e-30)).round().clamp(-8, 7) * step
@@ -241,8 +347,8 @@ def reconstruct(
 
 
 def attention_metrics(q, k, v, kq, vq, start, end, query_count):
-    q, k, v, kq, vq = (x.double() for x in (q, k, v, kq, vq))
     q = q[:, -query_count:]
+    q, k, v, kq, vq = (x.double() for x in (q, k, v, kq, vq))
     positions = torch.arange(k.shape[0])
     causal = positions[None, :] > positions[-query_count:, None]
     ref = (q @ k.T) / math.sqrt(k.shape[-1])
@@ -325,6 +431,9 @@ def main():
     variants.add_argument("--budgeted-keys", action="store_true", help="measure bounded K3 and alternate-table allocation")
     variants.add_argument("--strict-k2v2", action="store_true", help="measure one-pass, calibration-free K2V2 variants")
     variants.add_argument("--strict-centering", action="store_true", help="measure K2V2 with locally trimmed key means")
+    variants.add_argument("--block-refit", action="store_true", help="measure one-pass K2V2 block record refits")
+    variants.add_argument("--regularized-refit", action="store_true", help="measure K2V2 ridge and token-centered refits")
+    variants.add_argument("--relative-mean", action="store_true", help="measure K2V2 with a weighted block mean")
     args = parser.parse_args()
     query_count, start = 32, 128
     end = (args.tokens - query_count - 256) // 16 * 16
@@ -417,9 +526,40 @@ def main():
             ("rate2_trimmed_mean_key", 2, 2, tuned, tuned, {"trim_mean": True}, {}),
             ("rate2_trimmed_mean_and_clip_key", 2, 2, tuned, tuned, {"trim_mean": True, "optimize_mean": True}, {}),
         )
+    if args.block_refit or args.regularized_refit:
+        clips = {"optimize_mean": True}
+        joint = {"block_refit": "joint"}
+        cases = (
+            cases[0],
+            ("rate2_gaussian", 2, 2, tuned, tuned, {}, {}),
+            ("rate2_gaussian_mean", 2, 2, tuned, tuned, clips, {}),
+            ("rate2_joint_key", 2, 2, tuned, tuned, joint, {}),
+            ("rate2_mean_joint_key", 2, 2, tuned, tuned, {**clips, **joint}, {}),
+            ("rate2_mean_joint_both", 2, 2, tuned, tuned, {**clips, **joint}, joint),
+            ("rate2_mean_joint_codes_key", 2, 2, tuned, tuned, {**clips, "block_refit": "joint_codes"}, {}),
+            ("rate2_mean_local_scales", 2, 2, tuned, tuned, {**clips, "block_refit": "local_scales"}, {}),
+            ("rate2_mean_local_joint", 2, 2, tuned, tuned, {**clips, "block_refit": "local_joint"}, {}),
+            ("rate2_mean_gram_scales", 2, 2, tuned, tuned, {**clips, "block_refit": "gram_scales"}, {}),
+        )
+        if args.regularized_refit:
+            cases = (
+                cases[0], cases[2],
+                ("rate2_mean_ridge_key", 2, 2, tuned, tuned, {**clips, "block_refit": "ridge_joint"}, {}),
+                ("rate2_mean_centered_key", 2, 2, tuned, tuned, {**clips, "block_refit": "centered_joint"}, {}),
+            )
     calibration_free = (
         args.calibration_free or args.scaled_mean or args.budgeted_keys or args.strict_k2v2 or args.strict_centering
+        or args.block_refit or args.regularized_refit or args.relative_mean
     )
+    if args.relative_mean:
+        clips = {"optimize_mean": True}
+        relative = {**clips, "relative_mean": True}
+        cases = (
+            cases[0],
+            ("rate2_gaussian_mean", 2, 2, tuned, tuned, clips, {}),
+            ("rate2_relative_mean_key", 2, 2, tuned, tuned, relative, {}),
+            ("rate2_relative_mean_ridge_key", 2, 2, tuned, tuned, {**relative, "block_refit": "ridge_joint"}, {}),
+        )
     holdout = args.prompt or HOLDOUT
     prompts = holdout if calibration_free else (TRAIN, *holdout)
     captures = qwen_captures(prompts, args.tokens, args.revision, args.local_only)

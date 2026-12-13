@@ -2,6 +2,8 @@
 
 Audited GPT-QModel `main` at `ac4215c77c04281d09315c2e58046497f3820c9e`. The subsequent key allocation sweep uses `bc5d02fb8897748e69e9cfb40fdd6e1b222bd521`. The experiments test alternate encoders on fixed Qwen3-0.6B activations.
 
+The research branch incorporates upstream `13cc464`, including [the batched CUDA replay update](https://github.com/ModelCloud/GPTQModel/pull/8817). That update combines replay launches during dense materialization. The CPU attention replay below cannot measure its CUDA performance.
+
 **Prioritize calibration-free candidates with bounded seal-time work.** Start with a uniform rate-2 CPTC table, then add a local search over the existing 4-bit key-mean scale. Both use the existing packed format and attention kernel. The four-direction key-scale experiment reduced median attention KL by 35% and attention-output NMSE by 22%, but requires offline query calibration. It remains a comparison point for the calibration-free work. The experiments measure fixed activations. Native GPU timings and end-to-end generation on the target workloads are still needed.
 
 The primary target is **2-bit keys and 2-bit values throughout the sealed cache**, with the stock metadata footprint and BF16 protection policy. At head width 128 the sealed rate remains 2.3828125 bits per K/V coordinate, before arena slack and protected regions. K3V3 and K4V4 are reference points for the remaining quality gap. The mixed-rate and calibrated results below are historical comparisons.
@@ -44,6 +46,62 @@ python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d814
   --strict-centering --prompt README.md --prompt docs/cptc.md --prompt docs/transformers5-model-ports.md \
   --prompt gptqmodel/utils/sealkv_cuda.py --prompt AGENTS.md --prompt docs/weight-loader.md \
   > research/sealkv_k2v2_strict_centering.csv
+```
+
+## Joint block-record refits
+
+After encoding one trellis path, write each rotated row as \(x_i\approx a m+s_i c_i\), where \(m\) is the existing INT4 block-mean vector, \(a\) is its BF16 step, \(c_i\) is the decoded trellis row, and \(s_i\) is the existing BF16 row scale. Solve for \(s_i(a)=c_i^\top(x_i-am)/\lVert c_i\rVert^2\), then substitute it into the mean-step normal equation. This leaves a single scalar solve with a Schur complement. Recompute the row scales using the BF16-rounded mean step, and compare the actual BF16 records to the incumbent under the fitting objective.
+
+The extensions use the current block alone. One variant alternates once with an INT4 mean-code update. A second applies ridge shrinkage toward the incumbent records, in units of reconstructed energy. A third downweights error shared across the tokens of a block and solves a 17-variable normal system. The low-rank variants use either the block mean and the orthogonalized early-to-late change, or the normalized Gram matrix of the current keys, to weight the scale fit. These are query-free geometry proxies. All variants use one encode per row and the existing metadata. The fit work is seal-time overhead, with more effort for the token-centered solve than for the scalar Schur complement.
+
+| Added to the Gaussian rate-2 table and mean-scale search | Median output NMSE ratio | Output improved | Worst output NMSE ratio |
+|---|---:|---:|---:|
+| No additional refit | 0.762 | 14/18 | 1.660 |
+| Joint key mean-step and row-scale refit | 0.740 | 13/18 | 2.042 |
+| Joint refit on K and V | 0.747 | 13/18 | 2.049 |
+| Joint refit with one INT4 mean-code update | 0.750 | 13/18 | 2.042 |
+| Key scale refit using two local directions | 0.981 | 10/18 | 2.931 |
+| Key scale refit using the current block's Gram matrix | 0.912 | 11/18 | 2.649 |
+| Ridge-regularized joint key refit | 0.760 | 14/18 | 1.639 |
+| Token-centered joint key refit | 0.747 | 13/18 | 2.061 |
+| Key block mean weighted by inverse residual energy with a floor | 1.175 | 5/18 | 4.892 |
+| Residual-weighted mean plus ridge-regularized joint key refit | 1.139 | 5/18 | 4.585 |
+
+Ratios use the same 18 short-context samples and are relative to stock K2V2. The unconstrained joint refit made a small median improvement over the prior stack and a much larger regression in one sample. The ridge fit improved median attention KL relative to the prior stack, from 0.964 to 0.900 of stock, with almost the same median output error. Weighting the initial block mean by inverse residual energy worsened median output NMSE, with or without ridge. The closed-form, ridge and token-centered solvers matched independent FP64 normal-system solutions after BF16 rounding on a seeded block. The short-probe switches `--block-refit`, `--regularized-refit`, and `--relative-mean` reproduce these ablations with the same prompts as the strict sweep.
+
+## 32K, 64K and 128K attention replay
+
+The long probe uses real Qwen3-0.6B layer-0 Q, K and V projections, KV heads 0, 2, 4 and 7, and both query heads mapped to each. It uses a contiguous 131,072-token stream from repository documents and fixed YaRN factor 4, taking prefixes at each of the three context lengths. The 32 evaluation queries per head attend over their full causal histories. The first 128 keys and values and the recent window stay dense, with the sealed prefix reconstructed at its actual length for each query group. The standalone SIMD bench encoder checks packed-byte parity against the repository's Torch encoder at widths 2, 3 and 4. The attention calculation uses FP64. The benchmark exercises one layer and a single corpus, without autoregressive error accumulation or CUDA attention. [Qwen3 long-context configuration](https://huggingface.co/Qwen/Qwen3-32B#processing-long-texts)
+
+Median output NMSE ratios across four heads at each context length, paired to stock K2V2. Lower is better.
+
+| Variant | 32,768 | 65,536 | 131,072 | Improved head–length pairs |
+|---|---:|---:|---:|---:|
+| Stock K2V2 | 1.000 | 1.000 | 1.000 | — |
+| Rate-2 Gaussian table | 1.082 | 0.943 | 1.021 | 7/12 |
+| Gaussian table plus mean-scale search | 1.008 | 0.960 | 1.028 | 7/12 |
+| Add joint key refit | 1.021 | 0.943 | 1.024 | 7/12 |
+| Add ridge-regularized joint key refit | 1.015 | 0.954 | 1.023 | 7/12 |
+| Add local two-direction scale fit | 1.026 | 0.961 | 1.033 | 7/12 |
+| K4V4 reference | 0.046 | 0.080 | 0.261 | 12/12 |
+
+The short-context stack's output gains did not carry consistently across the long heads and lengths. The best pooled median among the strict K2V2 candidates was the Gaussian table alone at 0.959 of stock, with a worst case of 1.970. The joint fit reduced pooled attention KL to 0.895 and had little effect on the pooled output median versus the prior stack. Keep the table-only candidate as the first native comparison and retain the stacks as ablations until long-context generation and performance confirm a winner.
+
+```sh
+mkdir -p research
+for kv_probe_head in 0 2 4 7; do
+  python scripts/benchmark_sealkv_long_context.py --revision c1899de289a04d12100db370d81485cdf75e47ca \
+    --corpus-ref 1e57ae9 --contexts 32768 65536 131072 --head "$kv_probe_head" --encoder cpu-simd --threads 8 \
+    > "research/sealkv_k2v2_long_context_cpu_head${kv_probe_head}.csv"
+done
+```
+
+For the next CUDA run use the same three cache lengths for matched prefill, steady decode and seal-step timing. For end-to-end generation at the model's maximum RoPE span, reserve continuation positions inside the requested span or configure a span that covers both the input and generation. Keep the same setting for stock K2V2, each candidate, and K4V4.
+
+```sh
+python scripts/benchmark_sealkv_attention.py --prefill-seal --batch 1 8 --context 32768 65536 131072 --bits 2 4
+python scripts/benchmark_sealkv_attention.py --materialize --batch 1 8 --context 32768 65536 131072 --bits 2 4
+python scripts/benchmark_sealkv_attention.py --decode-step --batch 1 8 --context 32768 65536 131072 --bits 2 4
 ```
 
 ## What the source and papers show
