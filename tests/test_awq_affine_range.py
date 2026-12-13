@@ -192,8 +192,11 @@ def test_awq_gemv_fast_stages_the_stored_rounded_offset(device, native):
     simulated = torch.empty_like(staged)
     processor._pseudo_quantize_tensor_into(weight, simulated, group_size=128, sym=False)
     source = torch.nn.Linear(128, 128, bias=False, dtype=weight.dtype, device=device)
-    with torch.no_grad():
-        source.weight.copy_(staged if processor.pack_weight is None else processor.pack_weight)
+    if processor.pack_weight is None:
+        with torch.no_grad():
+            source.weight.copy_(staged)
+    else:
+        source.weight = torch.nn.Parameter(processor.pack_weight)
     kernel_cls = AwqGEMVFastLinear if native else AwqGEMVFastTorchLinear
     kernel = kernel_cls(bits=4, group_size=128, sym=False, desc_act=False,
                         in_features=128, out_features=128, dtype=weight.dtype).to(device)
@@ -203,8 +206,9 @@ def test_awq_gemv_fast_stages_the_stored_rounded_offset(device, native):
     torch.testing.assert_close(kernel.qweight.cpu(), expected_words, rtol=0, atol=0)
     offset = kernel.qzeros[:1].T.double()
     expected = (codes * kernel.scales[:1].T.double() + offset).to(weight.dtype)
-    x = torch.zeros((1, 128), dtype=weight.dtype, device=device)
-    x[:, 2] = 64
+    x = torch.zeros((2, 128), dtype=weight.dtype, device=device)
+    x[0, 2] = 64
+    x[1, 1] = 1
     with torch.inference_mode():
         actual = kernel(x)
     torch.testing.assert_close(actual, (x.double() @ expected.double().T).half(), rtol=0, atol=0)

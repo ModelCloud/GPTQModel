@@ -599,3 +599,26 @@ flowchart TD
     F --> C["Score candidate reconstructions"]
     R --> C
 ```
+
+## Asymmetric AWQ scaled offsets in GEMV_FAST and LLM-AWQ
+
+These formats store the affine zero as an FP16 offset. Rounding that offset
+can leave a small residual even when a code equals the logical zero point.
+The native decoder uses a half-precision FMA with the stored scale and offset.
+AWQ scale and clip simulations now use that same weight reconstruction.
+Previously they scored an integer-zero grid and could rank a candidate using
+a different weight than its checkpoint decoded.
+
+```mermaid
+flowchart TD
+    A["Fit asymmetric AWQ integer codes"] --> C{"Scaled-offset format?"}
+    C -- no --> Z["Decode integer-zero grid"]
+    C -- yes --> F["_awq_scaled_offset_replay<br/>reconstruct the native FP16 grid"]
+    F --> R["Replay and score"]
+    C -- yes --> P["Retain original code grid for packing"]
+    P --> K["Pack the existing codes, scale, and rounded offset"]
+```
+
+The asymmetric scaled-offset path uses the existing temporary packing-weight
+handoff to preserve the exact preselected code when replay values include the
+rounded offset. The packed checkpoint stores only its original payload.
