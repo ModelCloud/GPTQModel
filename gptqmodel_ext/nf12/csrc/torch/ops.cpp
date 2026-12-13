@@ -33,6 +33,7 @@
 
 #include "nf12/nf12.h"
 #include "torch/fused_decode.h"
+#include "torch/linear_range.h"
 
 // Embedding-only row-major transform and lookup. This source is linked into
 // libnf12_torch rather than the canonical matrix C API: matrix kernels keep
@@ -193,19 +194,24 @@ Tensor run_linear(const Tensor& x, int64_t n, int64_t k, const std::optional<Ten
     bias_ptr = bias_buf->data_ptr();
   }
   const int64_t rows = w != nullptr && !staged_b1 ? nf12_linear_decode_gemm_rows(m, n, k, device) : 0;
-  if (rows > 0) {
-    decode_gemm(x2, *w, bias_buf, y.dim() == 2 ? y : torch::stable::reshape(y, {m, n}), rows, current_stream(device));
-    return y;
-  }
-
-  const size_t ws_bytes = staged_b1 ? nf12_linear_staged_b1_workspace_bytes(m, n, k, device)
-                                    : nf12_linear_workspace_bytes(m, n, k, device);
-  std::optional<Tensor> ws;
-  if (ws_bytes > 0) ws = byte_buffer(x, ws_bytes);
   const int64_t ldx = m == 1 ? k : x2.stride(0);
-  check_status(launch(x2.data_ptr(), m, ldx, bias_ptr, y.data_ptr(), n, ws ? ws->data_ptr() : nullptr, ws_bytes,
-                      current_stream(device)),
-               op);
+  const cudaStream_t stream = current_stream(device);
+  if (rows > 0) {
+    decode_gemm(x2, *w, bias_buf, y.dim() == 2 ? y : torch::stable::reshape(y, {m, n}), rows, stream);
+  } else {
+    const size_t ws_bytes = staged_b1 ? nf12_linear_staged_b1_workspace_bytes(m, n, k, device)
+                                     : nf12_linear_workspace_bytes(m, n, k, device);
+    std::optional<Tensor> ws;
+    if (ws_bytes > 0) ws = byte_buffer(x, ws_bytes);
+    check_status(launch(x2.data_ptr(), m, ldx, bias_ptr, y.data_ptr(), n, ws ? ws->data_ptr() : nullptr,
+                        ws_bytes, stream),
+                 op);
+  }
+  if (w != nullptr && bias_ptr != nullptr) {
+    const auto status = nf12::torch_detail::repair_biased_linear_range(
+        *w, x2.data_ptr(), m, ldx, bias_ptr, y.data_ptr(), stream);
+    STD_TORCH_CHECK(status == cudaSuccess, "nf12.", op, ": range repair launch failed: ", cudaGetErrorString(status));
+  }
   return y;
 }
 

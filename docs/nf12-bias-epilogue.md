@@ -117,3 +117,22 @@ hold no values; decoding them or reading `exp_base` would raise
 shape/dtype-correct empty output from `empty_linear_output()` before the online
 rotation and before the decode path, matching the zero-row contract and the
 other quant-linear layers.
+
+### NVIDIA packed output range
+
+The native BF16 dot and decoded prefill dot accumulate in FP32.
+Their biased output can still be nonfinite when the pre-bias FP32 product
+overflows, even if adding the checkpoint bias gives a finite BF16 value.
+The PyTorch native operator now checks biased packed outputs on device.
+Only nonfinite entries are recomputed from the packed checkpoint with an
+FP64 dot and bias, then rounded directly to BF16. The repair uses no
+dense weight, temporary buffer or host read.
+
+```mermaid
+flowchart LR
+    A["Packed NF12 linear or decoded prefill dot"] --> B["Write BF16 output"]
+    B --> C{"Biased packed output is nonfinite?"}
+    C -- Yes --> D["Decode requested weights and reduce in FP64"]
+    D --> E["Add BF16 bias and round to BF16"]
+    C -- No --> F["Keep native output"]
+```
