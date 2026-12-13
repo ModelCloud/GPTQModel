@@ -183,6 +183,7 @@ def vptq_cuda_linear(
     index_bits: int,
     res_bits: int,
     norm_dim: int,
+    validate_on_device: bool = False,
 ):
     return _extension_api().op("vptq", "vptq_linear")(
         x,
@@ -206,6 +207,7 @@ def vptq_cuda_linear(
         index_bits,
         res_bits,
         norm_dim,
+        validate_on_device,
     )
 
 

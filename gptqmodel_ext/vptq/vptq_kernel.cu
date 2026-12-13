@@ -430,6 +430,38 @@ void launch_linear(
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+__device__ void record_packed_bounds_error(int32_t* flag) {
+  if (flag != nullptr) {
+    atomicExch(flag, 1);
+  } else {
+    CUDA_KERNEL_ASSERT_MSG(false, "VPTQ CUDA packed index is outside the codebook range");
+  }
+}
+
+__global__ void check_index_vector_kernel(const int32_t* values, int64_t count, int64_t bound, bool permutation) {
+  const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < count) {
+    const int32_t value = values[index];
+    if (permutation) {
+      CUDA_KERNEL_ASSERT_MSG(value >= 0 && value < bound,
+                             "VPTQ CUDA inverse_perm is outside the feature range");
+    } else {
+      CUDA_KERNEL_ASSERT_MSG(value >= 0 && value < bound,
+                             "VPTQ CUDA outlier index is outside the codebook range");
+    }
+  }
+}
+
+static void check_index_vector_on_stream(const at::Tensor& values, int64_t bound, bool permutation) {
+  const int64_t count = values.numel();
+  if (count == 0) return;
+  const int64_t blocks = (count + kThreads - 1) / kThreads;
+  check_index_vector_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
+                              at::cuda::getCurrentCUDAStream()>>>(
+      values.data_ptr<int32_t>(), count, bound, permutation);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
 __global__ void check_packed_indices_kernel(
     const int32_t* indices,
     int32_t* out_of_range,
@@ -466,7 +498,7 @@ __global__ void check_packed_indices_kernel(
     const uint32_t main_mask = index_bits == 32 ? 0xffffffffu : ((1u << index_bits) - 1u);
     const uint32_t main_index = packed_index & main_mask;
     if (main_index >= static_cast<uint32_t>(num_centroids)) {
-      atomicExch(out_of_range, 1);
+      record_packed_bounds_error(out_of_range);
       return;
     }
   }
@@ -474,7 +506,7 @@ __global__ void check_packed_indices_kernel(
     const uint32_t res_mask = res_bits == 32 ? 0xffffffffu : ((1u << res_bits) - 1u);
     const uint32_t residual_index = (packed_index >> index_bits) & res_mask;
     if (residual_index >= static_cast<uint32_t>(num_res_centroids)) {
-      atomicExch(out_of_range, 1);
+      record_packed_bounds_error(out_of_range);
     }
   }
 }
@@ -489,7 +521,7 @@ static void check_outlier_indices(const c10::optional<at::Tensor>& outlier_indic
                                   int64_t out_features,
                                   int64_t outlier_size,
                                   int64_t outlier_vector_len,
-                                  bool capturing) {
+                                  bool device_checks) {
   if (!outlier_indices.has_value()) return;
   TORCH_CHECK(outlier_centroids.has_value() && outlier_vector_len > 0,
               "VPTQ CUDA outlier indices need an outlier codebook with positive vector_len");
@@ -502,12 +534,11 @@ static void check_outlier_indices(const c10::optional<at::Tensor>& outlier_indic
   const int64_t count = outlier_centroids->numel() / outlier_vector_len;
   TORCH_CHECK(count > 0 && outlier_centroids->numel() >= count * outlier_vector_len,
               "VPTQ CUDA outlier codebook is empty");
-  const auto [min_index, max_index] = at::aminmax(*outlier_indices);
-  if (capturing) {
-    at::_assert_async(min_index.ge(0).logical_and(max_index.lt(count)),
-                      "VPTQ CUDA outlier index is outside the codebook range");
+  if (device_checks) {
+    check_index_vector_on_stream(*outlier_indices, count, false);
     return;
   }
+  const auto [min_index, max_index] = at::aminmax(*outlier_indices);
   const int64_t low = min_index.item<int64_t>();
   const int64_t high = max_index.item<int64_t>();
   TORCH_CHECK(low >= 0 && high < count,
@@ -524,7 +555,7 @@ static void check_packed_indices_bounds(
     int64_t num_res_centroids,
     int64_t index_bits,
     int64_t res_bits,
-    bool capturing) {
+    bool device_checks) {
   if (main_channels <= 0 || expected_num_indices <= 0) return;
   const bool check_main =
       (index_bits == 32) || (static_cast<uint64_t>(num_centroids) < (1ULL << index_bits));
@@ -534,12 +565,12 @@ static void check_packed_indices_bounds(
   if (!check_main && !check_res) return;
 
   const int64_t total = main_channels * expected_num_indices;
-  auto flag = at::zeros({1}, indices.options().dtype(at::kInt));
+  auto flag = device_checks ? at::Tensor() : at::zeros({1}, indices.options().dtype(at::kInt));
   const int64_t blocks = (total + kThreads - 1) / kThreads;
   check_packed_indices_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
                                 at::cuda::getCurrentCUDAStream()>>>(
       indices.data_ptr<int32_t>(),
-      flag.data_ptr<int32_t>(),
+      device_checks ? nullptr : flag.data_ptr<int32_t>(),
       static_cast<int>(main_channels),
       static_cast<int>(group_size),
       static_cast<int>(indices.size(1)),
@@ -551,12 +582,10 @@ static void check_packed_indices_bounds(
       check_main,
       check_res);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
-  if (capturing) {
-    at::_assert_async(flag.eq(0), "VPTQ CUDA packed index is outside the codebook range");
-    return;
+  if (!device_checks) {
+    TORCH_CHECK(flag.item<int32_t>() == 0,
+                "VPTQ CUDA packed index is outside the codebook range");
   }
-  TORCH_CHECK(flag.item<int32_t>() == 0,
-              "VPTQ CUDA packed index is outside the codebook range");
 }
 
 static void validate_vptq_inputs(
@@ -578,7 +607,7 @@ static void validate_vptq_inputs(
     int64_t num_res_centroids,
     int64_t index_bits,
     int64_t res_bits,
-    int64_t norm_dim) {
+    int64_t norm_dim, bool validate_on_device = false) {
   TORCH_CHECK(indices.is_cuda() && indices.is_contiguous() && indices.dim() == 3 &&
                   indices.scalar_type() == at::kInt,
               "VPTQ CUDA indices must be contiguous 3D int32 on CUDA");
@@ -666,18 +695,18 @@ static void validate_vptq_inputs(
                 " elements, need at least ", expected_norm);
   }
 
-  // During graph replay, validate values on the stream before any kernel
-  // consumes them. Reading a CUDA scalar on the host would invalidate capture.
-  const bool capturing = at::cuda::currentStreamCaptureStatus() != at::cuda::CaptureStatus::None;
+  // Check values on the stream before the kernel consumes them. Both a
+  // prepared module and a graph can use asynchronous device assertions.
+  const bool device_checks = validate_on_device ||
+      at::cuda::currentStreamCaptureStatus() != at::cuda::CaptureStatus::None;
   if (inverse_perm.has_value()) {
     TORCH_CHECK(inverse_perm->numel() == in_features,
                 "VPTQ CUDA inverse_perm must have ", in_features, " elements, got ",
                 inverse_perm->numel());
-    const auto [min_index, max_index] = at::aminmax(*inverse_perm);
-    if (capturing) {
-      at::_assert_async(min_index.ge(0).logical_and(max_index.lt(in_features)),
-                        "VPTQ CUDA inverse_perm is outside the feature range");
+    if (device_checks) {
+      check_index_vector_on_stream(*inverse_perm, in_features, true);
     } else {
+      const auto [min_index, max_index] = at::aminmax(*inverse_perm);
       const int64_t perm_min = min_index.item<int64_t>();
       const int64_t perm_max = max_index.item<int64_t>();
       TORCH_CHECK(perm_min >= 0 && perm_max < in_features,
@@ -687,9 +716,9 @@ static void validate_vptq_inputs(
   }
 
   check_outlier_indices(outlier_indices, outlier_centroids, out_features,
-                        outlier_size, outlier_vector_len, capturing);
+                        outlier_size, outlier_vector_len, device_checks);
   check_packed_indices_bounds(indices, main_channels, group_size, expected_num_indices,
-                              num_centroids, num_res_centroids, index_bits, res_bits, capturing);
+                              num_centroids, num_res_centroids, index_bits, res_bits, device_checks);
 }
 
 at::Tensor vptq_dequantize_cuda(
@@ -736,7 +765,7 @@ at::Tensor vptq_linear_cuda(
     int64_t in_features, int64_t out_features, int64_t vector_len,
     int64_t outlier_size, int64_t outlier_vector_len, int64_t num_centroids,
     int64_t num_res_centroids, int64_t index_bits, int64_t res_bits,
-    int64_t norm_dim) {
+    int64_t norm_dim, bool validate_on_device) {
   TORCH_CHECK(x.is_cuda() && x.is_contiguous(), "VPTQ CUDA expects contiguous CUDA activations");
   TORCH_CHECK(x.dim() >= 1, "VPTQ CUDA activations must have at least one dimension");
   TORCH_CHECK(in_features > 0 && out_features > 0, "VPTQ CUDA feature sizes must be positive");
@@ -749,7 +778,7 @@ at::Tensor vptq_linear_cuda(
       indices, centroids, res_centroids, outlier_indices, outlier_centroids,
       inverse_perm, weight_scale, weight_bias, group_size, in_features,
       out_features, vector_len, outlier_size, outlier_vector_len, num_centroids,
-      num_res_centroids, index_bits, res_bits, norm_dim);
+      num_res_centroids, index_bits, res_bits, norm_dim, validate_on_device);
   if (bias.has_value()) {
     TORCH_CHECK(bias->is_cuda() && bias->device() == x.device() && bias->is_contiguous(),
                 "VPTQ CUDA bias must be contiguous and on the activation device");
