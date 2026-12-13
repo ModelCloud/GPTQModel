@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import numpy as np  # noqa: F401  (used by the extracted reference below)
+import pytest
 import torch
 from torch import nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, pack_intweight
 from gptqmodel.utils.gemv import calculate_zeros_width
@@ -131,3 +133,26 @@ def test_gemv_fast_pack_matches_scalar_fp32_reference():
 
         assert torch.equal(module.qweight, expected_qweight)
         assert torch.equal(getattr(module, module.zeros_name), expected_qzeros)
+
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_pack_intweight_masks_only_one_nibble_lane_at_a_time(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    class MaskInputs(TorchDispatchMode):
+        def __init__(self):
+            self.sizes = []
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func in (torch.ops.aten.bitwise_and.Scalar, torch.ops.aten.bitwise_and_.Scalar):
+                self.sizes.append(args[0].numel())
+            return func(*args, **(kwargs or {}))
+
+    codes = torch.arange(-41, 8 * 128 - 41, dtype=torch.int32, device=device).view(8, 128)
+    expected = _reference_pack_intweight(codes & 15, interleave=4, kstride=64)
+    with MaskInputs() as masks:
+        packed = pack_intweight(codes, interleave=4, kstride=64)
+    assert torch.equal(packed, expected)
+    assert masks.sizes and max(masks.sizes) <= codes.numel() // 4

@@ -8,6 +8,8 @@
 #include <cuda_fp16.h>
 #include <cuda_bf16.h>
 #include <iostream>
+#include <type_traits>
+#include <cmath>
 
 namespace allspark {
 
@@ -58,11 +60,47 @@ struct alignas(16) BlockTileSplitkParams {
   bool EnableFuse;
 };
 
+// Recover an exceptional output directly from the original N32K16 bytes.
+// Keep the cold loop out of the ordinary tensor-core epilogue.
+static __device__ __noinline__ half recover_fp16_decoded_coefficient(
+    float current, const half* activations, const uint8_t* packed,
+    const half* scales, const half* zeros, const void* bias, bool bias32,
+    int row, int column, int k) {
+  const int n_lane = column % 32;
+  const int params_idx = column - n_lane + (n_lane % 8) * 4 + n_lane / 8;
+  const float scale = __half2float(scales[params_idx]);
+  const float zero = zeros == nullptr ? 0.0f : __half2float(zeros[params_idx]);
+  const float max_delta = fmaxf(fabsf(-128.0f - zero), fabsf(127.0f - zero));
+  if (!(fabsf(scale) * max_delta > 65504.0f)) return __float2half_rn(current);
+
+  // Invert the input-lane swizzle written by the AllSpark repack.
+  const int packed_row = (column / 32) * 8 + n_lane % 8;
+  const int64_t packed_base = int64_t(packed_row) * k * 4 +
+      (n_lane / 16) * 8 + ((n_lane % 16) / 8) * 4;
+  const half* input_row = activations + int64_t(row) * k;
+  double sum = 0.0;
+  for (int input = 0; input < k; ++input) {
+    const int k_lane = input % 16;
+    const int packed_offset = (input / 16) * 64 +
+        ((k_lane % 8) / 2) * 16 + (k_lane / 8) * 2 + k_lane % 2;
+    const double weight = (double(packed[packed_base + packed_offset]) - 128.0 - zero) * scale;
+    sum += double(__half2float(input_row[input])) * weight;
+  }
+  if (bias != nullptr) {
+    sum += bias32 ? static_cast<const float*>(bias)[column]
+                  : __half2float(static_cast<const half*>(bias)[column]);
+  }
+  return __double2half(sum);
+}
+
 template <typename FType, int BLOCK, int N_MATRIX>
 __global__ void f16_gemm_splitk_reduce_kernel(const float* C_split, FType* C,
                                               uint32_t n, uint32_t n_matrix,
                                               uint32_t matrix_size,
-                                              const void* bias, int bias32) {
+                                              const void* bias, int bias32,
+                                              const FType* a, const uint8_t* packed,
+                                              const FType* scales, const FType* zeros,
+                                              int k) {
   int idx = blockIdx.x * BLOCK + threadIdx.x;
 
   if (idx >= matrix_size) {
@@ -88,20 +126,29 @@ __global__ void f16_gemm_splitk_reduce_kernel(const float* C_split, FType* C,
     }
   }
 
+  if constexpr (std::is_same_v<FType, half>) {
+    if (!isfinite(sum)) {
+      C[idx] = recover_fp16_decoded_coefficient(
+          sum, a, packed, scales, zeros, bias, bias32, idx / n, idx % n, k);
+      return;
+    }
+  }
   C[idx] = static_cast<FType>(sum);
 }
 
 template <typename FType>
 void f16_gemm_splitk_reduce(const float* C_split, FType* C, const uint32_t m,
                             const uint32_t n, const uint32_t n_matrix,
-                            cudaStream_t stream, const void* bias = nullptr,
-                            int bias32 = 0) {
+                            cudaStream_t stream, const void* bias, int bias32,
+                            const FType* a, const uint8_t* packed,
+                            const FType* scales, const FType* zeros, int k) {
   const int BLOCK = 128;
   uint32_t matrix_size = m * n;
   int grid = (matrix_size + BLOCK - 1) / BLOCK;
 
   void (*kernel)(const float*, FType*, uint32_t, uint32_t, uint32_t,
-                 const void*, int) = nullptr;
+                 const void*, int, const FType*, const uint8_t*,
+                 const FType*, const FType*, int) = nullptr;
 
   switch (n_matrix) {
     case 4:
@@ -137,7 +184,7 @@ void f16_gemm_splitk_reduce(const float* C_split, FType* C, const uint32_t m,
   }
 
   kernel<<<grid, BLOCK, 0, stream>>>(C_split, C, n, n_matrix, matrix_size, bias,
-                                    bias32);
+                                    bias32, a, packed, scales, zeros, k);
 }
 
 template <typename T>

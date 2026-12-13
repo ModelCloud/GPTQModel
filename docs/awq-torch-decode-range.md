@@ -134,3 +134,29 @@ unchanged checkpoint buffers and the zero-scale case); with the change they
 pass. The AWQ CPU regression baseline from the AWQ safety skill and the Torch
 oracle suites (`test_awq_dequantize_tiling.py`,
 `test_awq_runtime_dtype_storage.py`, `test_paro.py`) also pass.
+
+## Standalone AWQ weight range
+
+A stored FP16 scale can be finite even when multiplying it by an INT4 code
+difference exceeds the FP16 range. For example, a scale of 8192 gives a
+coefficient of 122880 at code difference 15. A small activation can still
+produce the exactly representable FP16 result 3.75.
+
+The previous standalone projection reconstructed in the live scale buffer's
+dtype before multiplying by the activation. The loader could also round the
+saved scale into the activation dtype before the projection saw it. The
+standalone loader now preserves packed scales and computes the decode dtype
+once from their stored range. A raw tensor call to `awq_linear` determines the
+same range at the call boundary.
+
+```mermaid
+flowchart LR
+    A["Checkpoint scales"] --> B["_AWQLinear.set_scales"]
+    B --> C["Keep scales in checkpoint dtype"]
+    B --> D["Choose decode dtype from scale extremes"]
+    C --> E["awq_linear"]
+    D --> E
+    E --> F["dequantize_gemm with call-local scale operand"]
+    F --> G["Reduce projection and add bias"]
+    G --> H["Round to activation dtype"]
+```

@@ -38,6 +38,7 @@ from .gptq import (
     accumulate_native_hessian_products,
     conv_patch_matrix,
     gather_symmetric_permutation,
+    native_correction_precision,
 )
 
 
@@ -468,6 +469,10 @@ class FOEM(GPTQ):
             self.dXXT = None
             return self._fallback_quantize(strategy, blocksize)
 
+        with native_correction_precision(self.H.device):
+            return self._quantize_calibrated(blocksize)
+
+    def _quantize_calibrated(self, blocksize: int):
         # self.H = self.H.to(device=CUDA_0)
         # log.info(f"Quantization `{self.name}` using samples: `{self.nsamples}`")
         start = time.time()
@@ -554,7 +559,8 @@ class FOEM(GPTQ):
             raise ValueError("FOEM requires `foem` configuration.")
         result_device = torch.device(self.module.weight.data.device)
 
-        W_raw = W.detach().clone()
+        beta = self.qcfg.foem.beta
+        W_raw = W.detach().clone() if beta != 0 else None
 
         # The block loss is only consumed as one scalar, so keep a block-sized
         # fp32 scratch plus a device scalar instead of a full rows x columns
@@ -589,7 +595,8 @@ class FOEM(GPTQ):
             W = W.to(device=cdu_device)
             # FOEM's beta correction reads the pre-pass weight, and
             # ``Q``/``loss_scratch`` were sized from the accelerator weight.
-            W_raw = W_raw.to(device=cdu_device)
+            if W_raw is not None:
+                W_raw = W_raw.to(device=cdu_device)
             Q = torch.zeros_like(W)
             loss_scratch = torch.empty(
                 (W.shape[0], min(blocksize, self.columns)),
@@ -688,7 +695,7 @@ class FOEM(GPTQ):
             count = i2 - i1
 
             W1 = W[:, i1:i2].clone()
-            W1_raw = W_raw[:, i1:i2].clone()
+            W1_raw = W_raw[:, i1:i2].clone() if W_raw is not None else None
             Q1 = torch.zeros_like(W1)
             Err1 = torch.zeros_like(W1)
             Losses1 = loss_scratch[:, :count]
@@ -706,7 +713,6 @@ class FOEM(GPTQ):
                 w = W1[:, i]
                 if self.gptaq:
                     W1_pre[:, i] = w
-                w_raw = W1_raw[:, i]
                 d = Hinv1[i, i]
 
                 if self.qcfg.group_size != -1:
@@ -729,14 +735,17 @@ class FOEM(GPTQ):
                 Q1[:, i] = q
                 Losses1[:, i] = (w - q) ** 2 / d ** 2
 
-                err1 = ((w - q) - (w - w_raw) * self.qcfg.foem.beta) / d
+                err1 = w - q
+                if W1_raw is not None:
+                    err1 = err1 - (w - W1_raw[:, i]) * beta
+                err1 = err1 / d
 
                 if self.gptaq:
                     W1[:, i:] -= err1.unsqueeze(1).matmul(Hinv1[i, i:].unsqueeze(0)) - w.unsqueeze(1).matmul(P1[i, i:].unsqueeze(0))
                 else:
                     W1[:, i:] -= err1.unsqueeze(1).matmul(Hinv1[i, i:].unsqueeze(0))
-                if i+1 < count:
-                    W1[:, i+1] -= self.qcfg.foem.beta * (W1[:, i+1]-W1_raw[:, i+1])
+                if W1_raw is not None and i + 1 < count:
+                    W1[:, i + 1] -= beta * (W1[:, i + 1] - W1_raw[:, i + 1])
                 Err1[:, i] = err1
 
             Q[:, i1:i2] = Q1
@@ -753,13 +762,13 @@ class FOEM(GPTQ):
             # boundary; the previous form targeted `W[:, i2+1]` after the loop
             # left `i == count - 1`, so it never ran and every block after the
             # first skipped beta for its first column.
-            if i2 < self.columns:
-                W[:, i2] -= self.qcfg.foem.beta * (W[:, i2] - W_raw[:, i2])
+            if W_raw is not None and i2 < self.columns:
+                W[:, i2] -= beta * (W[:, i2] - W_raw[:, i2])
 
         del Hinv
         if self.gptaq:
             del P
-        del W_raw, W1_raw, w_raw
+        del W_raw, W1_raw
 
         torch_sync()
 

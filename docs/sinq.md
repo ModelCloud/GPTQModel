@@ -293,6 +293,14 @@ Sinkhorn walk.
 - `"module"`: one decision per linear layer, using the kurtosis of the whole
   weight. A gated layer is bit-identical to RTN.
 
+```mermaid
+flowchart LR
+    A["Before: per-tile mask"] --> B["Read all and any decisions separately"]
+    B --> C["For mixed tiles, read each partition's nonempty flag"]
+    D["Now: per-tile mask"] --> E["Read the enabled tile count once"]
+    E --> F["Route all, none, or two nonempty partitions"]
+```
+
 ### 5. Inference dispatch
 
 `SinqLinear.forward` routes the 1D uniform affine path through the shared
@@ -470,6 +478,24 @@ for example) keeps plain SINQ, and so does a module whose best candidate is the
 calibration-free result. The pre-pass moves the dense model to the calibration
 device for the capture, so A-SINQ requires the model to fit on that device; the
 weight-only quantization itself still streams layer by layer.
+
+#### Calibration score range
+
+Previously, the search squared projection residuals in their original FP32
+units. Large finite calibration rows could make every candidate score
+infinite before the winner was chosen.
+
+```mermaid
+flowchart LR
+    A[Calibration rows and source weights] --> B[Choose a power-of-two unit for each operand]
+    B --> C[Score dense and fitted projections in common units]
+    C --> D[Select the lowest calibration error]
+    D --> E[Restore the winning score to the original squared units]
+```
+
+Ordinary scores stay in their original units. When the range check needs
+normalization, candidate construction still uses the original input-channel
+statistics, and the two-stage proxy uses the same units as the dense reference.
 
 #### Search strategy
 

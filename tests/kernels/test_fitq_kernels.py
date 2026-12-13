@@ -82,6 +82,23 @@ def test_native_matches_torch_activation_dtype(dtype):
     assert nat._native_state is not None and "ops" in nat._native_state
 
 
+def test_native_uses_subnormal_fp16_checkpoint_scales():
+    _ops()
+    result = _result("t4", 32, 32)
+    result.s_row.fill_(2.0**-20)
+    source = torch.nn.Linear(32, 32, bias=False)
+    reference = FITQLinear(bits=4, in_features=32, out_features=32)
+    native = FITQCudaLinear(bits=4, in_features=32, out_features=32)
+    for kernel in (reference, native):
+        kernel.pack(source, fitq_result=result)
+        kernel.cuda()
+    x = torch.eye(32, device="cuda")[:5] * 2.0**15
+    expected = x.double() @ reference.dequantize_weight().double().mT
+    assert torch.count_nonzero(expected)
+    torch.testing.assert_close(native(x).double(), expected, rtol=1e-5, atol=1e-7)
+    assert native._native_state is not None and "ops" in native._native_state
+
+
 @pytest.mark.parametrize("name", sorted(codec.CODES))
 @pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16))
 def test_native_mma_matches_torch(name, dtype):

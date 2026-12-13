@@ -3,6 +3,7 @@
 
 """Device-side recovery for range failures in mixed-width Hadamard transforms."""
 
+import torch
 import triton
 import triton.language as tl
 
@@ -60,8 +61,9 @@ def _repair_mixed_output(
 
 def repair_mixed_output(original, factor, output, scale):
     width = original.shape[-2] * original.shape[-1]
-    _repair_mixed_output[(triton.cdiv(output.numel(), 128),)](
-        original, factor, output, output.numel(), width, original.shape[-1],
-        *factor.stride(), scale, 128, min(1024, triton.next_power_of_2(width)), num_warps=4,
-    )
+    with torch.cuda.device(output.device):
+        _repair_mixed_output[(triton.cdiv(output.numel(), 128),)](
+            original, factor, output, output.numel(), width, original.shape[-1],
+            *factor.stride(), scale, 128, min(1024, triton.next_power_of_2(width)), num_warps=4,
+        )
     return output

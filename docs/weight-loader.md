@@ -204,6 +204,11 @@ suspended, so its import-time Accelerate bindings match an ordinary import.
 
 ## WeightLoader
 
+An omitted `modules` selection loads the full checkpoint for the model.
+An explicit empty sequence selects no tensors. A nonempty sequence limits
+reports and assignments to those modules and their descendants.
+
+
 ```python
 import torch
 from gptqmodel.weight_loader import Placement, WeightLoader
@@ -305,6 +310,30 @@ layout. `index.json` maps a name to `{"dtype", "shape"}` and `<name>.dat`
 holds the raw bytes: `bfloat16` is stored as `int16` words and `float8_*` as
 `int8` words. An entry may instead reference a tensor inside a safetensors file
 (`safetensors_file`, `weight_name`). No NumPy is used.
+
+
+### Indexed tensor ownership
+
+When the caller selects a safetensors index, the read plan takes its tensor
+names and file ownership from that index. A shared shard can physically store
+other payloads. Direct safetensors requests still read the selected file's
+physical inventory. The loader validates each declared tensor against its
+owning shard before changing target weights.
+
+| Input | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Index naming a subset of a shard | Treat every physical tensor as selected | Read the declared tensor owners |
+| Direct safetensors file | Read its physical inventory | Read its physical inventory |
+
+```mermaid
+flowchart TD
+    S["read_checkpoint, WeightLoader.load, or load_into_existing"] --> I["_checkpoint_selection"]
+    I -->|Index| V["_selected_checkpoint_index verifies declared shard owners"]
+    I -->|File| F["CheckpointIndex reads the physical tensor inventory"]
+    V -->|Missing declared tensor| E["Report the index and shard error"]
+    V -->|Valid owners| L["Read selected tensor ranges"]
+    F --> L
+```
 
 ## Checkpoint safety
 

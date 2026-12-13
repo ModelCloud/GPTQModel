@@ -522,7 +522,7 @@ def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
     # the last wave (#8574).
     peak = decoded_values.abs().amax()
     overflow = finite & ~torch.isfinite(peak)
-    return scale, paths, finite, overflow, peak
+    return scale, paths, finite, overflow, peak, decoded_values
 
 
 def _resolve_storage_device(weight_device, device, storage_device):
@@ -635,9 +635,10 @@ def quantize_weight(
             )
             invalid |= ~finite
         else:
-            scale, path, finite, block_overflow, block_peak = _encode_block_batch(
+            scale, path, finite, block_overflow, block_peak, decoded_values = _encode_block_batch(
                 blocks, counts_all[block_start:block_end], _TABLE_STORAGE_SCALE, limits, decoded, spec, native,
             )
+            del decoded_values
             invalid |= ~finite
             overflow |= block_overflow
             overflow_peak = torch.maximum(

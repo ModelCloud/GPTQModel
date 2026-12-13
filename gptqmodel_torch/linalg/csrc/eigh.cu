@@ -85,8 +85,17 @@ __global__ void symmetric_eigh(
         const double aqq = matrix[q * stride + q];
         const double apq = matrix[p * stride + q];
         const double pivot = fabs(apq);
+        const double large_diagonal = fmax(fabs(app), fabs(aqq));
+        const double small_diagonal = fmin(fabs(app), fabs(aqq));
+        const double cutoff = kPivotEpsilon * large_diagonal;
+        // A globally small pivot can still shift the smaller eigenvalue by
+        // pivot^2 / large_diagonal. Divide first to keep the estimate finite.
+        // When the diagonals are comparable, the old cutoff already bounds it.
+        const bool rotate = pivot > cutoff ||
+                            (pivot > 0.0 && small_diagonal < cutoff &&
+                             (pivot / large_diagonal) * pivot > kPivotEpsilon * small_diagonal);
         Rotation j{p, q, 1.0, 0.0};
-        if (pivot > kPivotEpsilon * fmax(fabs(app), fabs(aqq))) {
+        if (rotate) {
           double d = 0.5 * aqq - 0.5 * app;
           double b = apq;
           const double magnitude = fmax(fabs(d), pivot);

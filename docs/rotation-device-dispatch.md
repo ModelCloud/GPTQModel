@@ -17,6 +17,29 @@ for CPU inference of a rotated checkpoint and for CPU-only quantization, and the
 MPS path in `models/base.py` — which deliberately rotates on the CPU because MPS
 lacks float64 — could not run at all.
 
+## Checking the norm folds before writing weights
+
+`fuse_layer_norms` resolves each normalization and its projection consumers.
+A conservative bound covers normal folded weights without materializing an
+extra full tensor. When the bound is inconclusive, the exact calculation
+checks whether each result is finite in its storage dtype. All folds pass
+before the output head is untied or any source weight is written.
+
+```mermaid
+flowchart TD
+    A["Resolve every norm and projection in the declared plan"] --> B["_validate_norm_fold checks each source dtype"]
+    B -->|Bound inconclusive| C["Evaluate exact wide fold and check the stored result"]
+    C -->|Unrepresentable| X["Raise with weights and ties intact"]
+    B -->|All folds fit| D["Untie the head if requested"]
+    C -->|All folds fit| D
+    D --> E["fuse_ln_linear and reset_ln"]
+    style X fill:#fee2e2,stroke:#dc2626
+```
+
+Previously the fold wrote each narrowed result immediately, including
+infinities created by the cast. Purely representable folds keep the same
+weights and logits.
+
 ## Dispatch flow
 
 `_transform_for` resolves the backend from `x.device.type` on every call.
@@ -158,6 +181,27 @@ the recovery loop. Each dot product uses bounded tiles. The Torch path keeps
 the same finite coefficients and computes the wide correction when needed.
 This recovery can cost more when many outputs overflow, and the usual CUDA
 path incurs one additional launch.
+
+## Placement after packed checkpoint load
+
+`_setup_rotation_online_had` derives the factor after packed placement. It
+installs the nonpersistent buffer on the actual packed device, or on the
+resolved execution device when the checkpoint payload is offloaded to meta.
+The chosen model dtype determines the factor dtype. CUDA range recovery
+launches on the result's CUDA ordinal and uses that ordinal's current stream.
+
+```mermaid
+flowchart TD
+    A["Inspect the placed packed module"] --> B{"Checkpoint payload on meta?"}
+    B -->|No| C["Use the runtime tensor device"]
+    B -->|Yes| D["Resolve placement execution device"]
+    C --> E["Install nonpersistent had_K before forward"]
+    D --> E
+    E --> F["Online rotation uses the projection's CUDA ordinal"]
+```
+
+The previous loader installed a CPU factor after placement. A pageable
+transfer on every CUDA call also prevented graph capture.
 
 ## Before and after
 

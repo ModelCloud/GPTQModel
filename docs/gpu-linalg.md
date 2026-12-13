@@ -29,6 +29,28 @@ loaded kernel follow that operation's status and exception contract. A kernel
 is enabled only for envelopes measured against the matching PyTorch operation
 with accuracy and warmed performance checks on the target GPU.
 
+## Symmetric Jacobi pivot cutoff
+
+| Step | Previous | Current |
+| --- | --- | --- |
+| Candidate pivot | Compare to machine epsilon times the larger diagonal magnitude | Keep the same test |
+| Pivot below the cutoff on an imbalanced pair | Skip the rotation | Estimate the smaller diagonal's correction as `(pivot / large_diagonal) * pivot` and rotate if it exceeds the smaller diagonal's rounding threshold |
+| Finish | Return sorted diagonal entries and rotate the eigenvectors when a pivot is applied | Keep the same result layout and convergence status |
+
+Dividing before multiplying keeps the correction estimate within range. For
+`[[2**120, 2**65], [2**65, 256]]`, the relative pivot is `2**-55`, and a
+rotation changes the smaller eigenvalue from the input diagonal of `256`
+to `-768`.
+
+```mermaid
+flowchart TD
+    Pair[symmetric_eigh reads one pivot and its two diagonals] --> Global{Pivot exceeds the larger diagonal cutoff}
+    Global -- yes --> Rotate[Apply the Jacobi rotation]
+    Global -- no --> Correction{Imbalanced pair with a significant smaller-diagonal correction}
+    Correction -- yes --> Rotate
+    Correction -- no --> Keep[Keep the current diagonal pair]
+```
+
 ## Vector norm row coverage
 
 The vector norm dispatcher selects supported row shapes separately for
@@ -154,4 +176,33 @@ or pseudoinverse error against the FP64 reference was below `5.2e-8`.
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-small-batches --iterations 5
 PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op pinv --sweep-small-batches --iterations 5
+```
+
+## Single-RHS LU solve coverage
+
+On R9700, the single-RHS LU kernel packs two order-9–16 systems into a
+wave and four order-6–8 FP64 systems into a wave at batches of 256 or more.
+Each subgroup keeps the previous pivot and arithmetic order. Its shuffle
+mask accounts for partial groups at the end of a batch. RTX 4090 uses
+full-warp systems for these orders.
+
+The single-RHS dispatcher also qualifies additional orders 33, 36, 40,
+44, 48, 52, 56, 60 and 64 at measured batch counts from 64 through 512.
+Qualification covered FP32 and FP64 and both row-major and column-major
+matrix storage. The batch limits depend on GPU and dtype because the
+Torch solver crossover differs across these configurations.
+
+| GPU | Newly enabled wide `solve_ex` cases | Median versus Torch | Newly enabled checked `solve` cases | Median versus Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 204 | 1.82× | 204 | 1.63× |
+| Radeon AI PRO R9700 | 128 | 1.42× | 128 | 1.29× |
+
+The R9700 packed subgroup sweep showed a 1.06× median for orders 9–16
+against the previous native path. The wide-system sweep matched that
+path exactly on identical operands. The largest observed normalized
+batch error was below `2.5e-7` against a FP64 reference.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_lu.py --small
+PYTHONPATH=. python scripts/bench_gpu_lu.py
 ```

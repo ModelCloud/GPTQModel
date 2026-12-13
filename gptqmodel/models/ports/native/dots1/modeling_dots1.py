@@ -109,7 +109,7 @@ class Dots1Model(Dots1PreTrainedModel, mla.DeepseekV3Model):
     norm_class = Dots1RMSNorm
 
     @staticmethod
-    def prepare_attention_mask(config, states, mask, cache, position_ids):
+    def prepare_attention_mask(config, states, mask, cache, position_ids, *, cu_seq_lens_q=None):
         return create_masks_for_generate(config, states, mask, cache, position_ids=position_ids)
 
 

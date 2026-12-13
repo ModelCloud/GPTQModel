@@ -1005,6 +1005,37 @@ def test_yaqa_packed_payload_is_independent_of_autocast(device):
         torch.testing.assert_close(result, reference, rtol=0.0, atol=0.0)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_yaqa_feedback_reuses_the_validated_e2m5_block(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    device = torch.device(device)
+    rng = torch.Generator().manual_seed(8761)
+    weight = torch.randn((256, 256), generator=rng).bfloat16().to(device)
+    sketch = HessianSketch(torch.eye(256, device=device), torch.eye(256, device=device))
+    spec = CPTCSpec(bits=4, trellis_depth=4)
+    options = {"device": device, "seed": 42, "name": "replay"}
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        packed, table, coeffs, scales, input_signs, output_signs = quantize_calibrated_weight(
+            weight, spec, sketch, **options,
+        )
+
+    tile_rows = spec.block_size // 16
+    n, k = weight.shape
+    tiles = _decode_oracle(packed.cpu(), table.cpu(), coeffs.cpu(), scales.cpu(), spec, k * tile_rows)
+    rotated = tiles.view(n // tile_rows, k // 16, tile_rows, 16).transpose(1, 2).reshape(n, k)
+    u = _walsh(k) * input_signs.cpu()
+    v = _walsh(n) * output_signs.cpu()
+    reconstructed = v.T @ rotated.double() @ u
+    source = weight.cpu().double()
+    assert ((source - reconstructed).square().mean() / source.square().mean()).item() < 0.05
+    gathers = sum(
+        event.count for event in profile.key_averages(group_by_input_shape=True)
+        if event.key == "aten::index" and event.input_shapes[0] == [1 << spec.trellis_depth]
+    )
+    assert gathers == 47
+
+
 def test_yaqa_partial_trace_and_tile_feedback():
     rng = torch.Generator().manual_seed(519)
     x = torch.randn((2, 11, 48), generator=rng)
@@ -1119,6 +1150,35 @@ def test_yaqa_short_partial_trace_detects_local_cancellation_with_nonzero_remain
     sketch.add(inputs, grads)
     torch.testing.assert_close(sketch.input.double(), expected_input, rtol=1e-6, atol=0)
     torch.testing.assert_close(sketch.output.double(), expected_output, rtol=1e-6, atol=0)
+
+
+@pytest.mark.parametrize("device_type", ["cpu", "cuda"])
+def test_yaqa_long_weight_gradient_keeps_a_cancelled_residual(device_type):
+    if device_type == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    device = torch.device(device_type)
+    width = 32
+    inputs = torch.zeros(1, width, width, device=device, dtype=torch.bfloat16)
+    gradients = torch.zeros_like(inputs)
+    inputs[0, :3, 0] = torch.tensor([2**20, 1, 2**20], device=device)
+    gradients[0, :3, 0] = torch.tensor([2**20, 1, -(2**20)], device=device)
+    # The only nonzero gradient entry is fsum(2**40, 1, -(2**40)) == 1.
+    expected = torch.zeros(width, width, device=device)
+    expected[0, 0] = math.fsum((2**40, 1, -(2**40))) ** 2
+    reference = HessianSketch(expected.clone(), expected)
+    actual = HessianSketch.empty(width, width, device)
+    actual.add(inputs, gradients)
+
+    torch.testing.assert_close(actual.input, reference.input, rtol=0, atol=0)
+    torch.testing.assert_close(actual.output, reference.output, rtol=0, atol=0)
+    weight = torch.randn(width, width, generator=torch.Generator().manual_seed(8590))
+    weight = weight.to(device=device, dtype=torch.bfloat16)
+    spec = CPTCSpec(bits=4, trellis_depth=4)
+    kwargs = {"device": device, "seed": 42, "name": "sensitivity"}
+    payload = quantize_calibrated_weight(weight, spec, actual, **kwargs)
+    expected_payload = quantize_calibrated_weight(weight, spec, reference, **kwargs)
+    for observed, canonical in zip(payload, expected_payload, strict=True):
+        torch.testing.assert_close(observed, canonical, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("shape", ((32, 64), (64, 32), (64, 64)))

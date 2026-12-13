@@ -396,3 +396,26 @@ def test_awq_module_export_keeps_checkpoint_layout(dtype):
     fresh.load_state_dict(checkpoint, strict=True)
     fresh.post_init()
     torch.testing.assert_close(fresh(x), baseline, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("bias_dtype", [None, torch.float16, torch.float32])
+def test_awq_wide_coefficients_preserve_zero_point_and_bias(bias_dtype):
+    from gptqmodel.utils.allspark import ALLSPARK_M_CUBLAS_THRESHOLD
+
+    assert prewarm_allspark_extension()
+    k, n = (512, 512) if bias_dtype is not None else (80, 272)
+    zeros = (torch.arange(n, device="cuda", dtype=torch.int32) % 200 + 10).view(1, n)
+    delta = torch.arange(k, device="cuda", dtype=torch.int32).view(k, 1) % 7 - 3
+    codes = zeros + delta
+    scales = torch.full((1, n), 32768.0, dtype=torch.float16, device="cuda")
+    bias = (torch.full((n,), -32768.0, dtype=bias_dtype, device="cuda")
+            if bias_dtype is not None else None)
+    qweight, qzeros = pack_awq(codes, zeros, 8)
+    packed, pscales, pzeros = allspark_repack_awq(qweight, qzeros, scales, n, k, -1)
+    x = torch.zeros((ALLSPARK_M_CUBLAS_THRESHOLD + 1, k), dtype=torch.float16, device="cuda")
+    x[:, 13] = 0.5  # delta = 3; the exact unrounded dot is 49152.
+    expected = x.double() @ ((codes - zeros).double() * scales.double())
+    if bias is not None:
+        expected += bias.double()
+    out = allspark_gemm(x, packed, pscales, n, b_qzeros=pzeros, bias=bias)
+    torch.testing.assert_close(out, expected.to(x.dtype), rtol=0, atol=0)

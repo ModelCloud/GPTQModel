@@ -553,14 +553,20 @@ def schur_replay_group(
 
     # Fixed-code proposal: J iterations from the incoming scale.
     scale = old_scale.clone()
+    # Scale each row before its numerator reduction, then restore its units
+    # after division. A finite proposed scale can have an FP32-overflowing
+    # numerator even when the curvature is already normalized.
+    # Keep the divisor an exact power of two even when the next power exceeds FP32.
+    proposal_divisor = _pow2_divisor(w0.abs().amax(dim=1)).clamp_max_(2.0**127)
+    proposal_target = w0 / proposal_divisor[:, None]
     # Autocast can narrow the FP32 matmul that sets the candidate window.
     with torch.autocast(device.type, enabled=False):
         for _ in range(max(1, int(iterations))):
             codes = round_fn(w0 / scale[:, None])
             weighted = codes @ normalized_curvature
-            numerator = (weighted * w0).sum(-1)
+            numerator = (weighted * proposal_target).sum(-1)
             denominator = (weighted * codes).sum(-1)
-            updated = numerator / denominator.clamp_min(_SCORE_FLOOR)
+            updated = (numerator / denominator.clamp_min(_SCORE_FLOOR)) * proposal_divisor
             usable = (
                 (denominator > 1e-12)
                 & torch.isfinite(updated)
@@ -766,11 +772,9 @@ def gptq_nvfp4_quantize(
         units[:, start:stop] = torch.stack(group_units, dim=1)
 
     codes = e2m1_codes(units)
-    # Broadcast each block scale over its 16 columns in place of a dense
-    # ``repeat_interleave``: the expansion allocated one FP32 element per
-    # weight and doubled the finalization's peak allocation (#8554). The
-    # elementwise products and their bit patterns are unchanged.
-    quantized = (units.reshape(rows, groups, NVFP4_BLOCK) * scales.unsqueeze(-1)).reshape(rows, columns)
+    # The codes already own their storage. Broadcast scales over the
+    # 16-column groups in the now-unused replay buffer.
+    units.view(rows, groups, NVFP4_BLOCK).mul_(scales.unsqueeze(-1))
 
     stats = None
     if selector == "schur_replay":
@@ -781,7 +785,7 @@ def gptq_nvfp4_quantize(
             new_score=float(new_score_total.item()) * hessian_scale,
         )
     return NVFP4QuantResult(
-        weight=quantized,
+        weight=units,
         packed=pack_e2m1_codes(codes),
         scale_codes=encode_e4m3_codes(scales, global_scale),
         global_scale=global_scale.detach(),
@@ -1018,11 +1022,18 @@ class NVFP4Task:
                 damp_percent=float(self.qcfg.damp_percent),
                 _factor_cache=self._shared_hessian_cache,
             )
-            delta = (result.weight - weight).double()
             metric = hessian.double()
-            source = weight.double()
-            error = float((delta @ metric * delta).sum().item())
-            energy = float((source @ metric * source).sum().item())
+            # The quadratic form is independent across output rows. Keep its
+            # FP64 reduction while bounding projection-sized scratch space.
+            error_sum = metric.new_zeros(())
+            energy_sum = metric.new_zeros(())
+            for source_rows, replay_rows in zip(weight.split(256), result.weight.split(256), strict=True):
+                delta = (replay_rows - source_rows).double()
+                source = source_rows.double()
+                error_sum += (delta @ metric * delta).sum()
+                energy_sum += (source @ metric * source).sum()
+            error = float(error_sum.item())
+            energy = float(energy_sum.item())
         loss = error / energy if energy > 0.0 else error
         duration = time.time() - started
         return result, duration, loss
