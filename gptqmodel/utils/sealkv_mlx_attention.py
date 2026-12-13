@@ -39,7 +39,7 @@ def _packed_tile_kernel(matrix, storage_tile):
             float scale = softmax_scale[0];
         """
     return mx.fast.metal_kernel(
-        name=f"gptqmodel_sealkv_packed_accumulate_tile_v15_{int(matrix)}_{storage_tile}",
+        name=f"gptqmodel_sealkv_packed_accumulate_tile_v22_{int(matrix)}_{storage_tile}",
         input_names=[
             "q", "book", "signs", *geometry_inputs,
             "kc", "km", "ks", "kt", "vc", "vm", "vs", "vt",
@@ -89,7 +89,9 @@ def _packed_tile_kernel(matrix, storage_tile):
             uint splits = packed_start + (packed_length + TILE - 1u) / TILE;
             threadgroup ushort values_half[VALUES_HALF_SIZE];
             threadgroup float values_float[VALUES_FLOAT_SIZE];
-            threadgroup float weights[MATRIX ? 8 : GROUP][TILE];
+            threadgroup float weights[
+                (MATRIX && KB == 2) ? GROUP : (MATRIX ? 8 : GROUP)
+            ][TILE];
             threadgroup float tile_peaks[GROUP];
             threadgroup float normalizer[GROUP];
             float query[GROUP][4];
@@ -97,7 +99,7 @@ def _packed_tile_kernel(matrix, storage_tile):
             for (uint g = 0u; g < GROUP; ++g) {
                 ulong base = (ulong(head) * GROUP + g) * 128u;
                 #pragma unroll
-                for (uint i = 0u; i < 4u; ++i) query[g][i] = float(q[base + i * 32u + lane]);
+                for (uint i = 0u; i < 4u; ++i) query[g][i] = float(q[base + i * 32u + lane]) * scale;
             }
 
             bool in_sink = tile < sink_tiles;
@@ -167,10 +169,10 @@ def _packed_tile_kernel(matrix, storage_tile):
                 }
                 if (lane == 0u) {
                     #pragma unroll
-                    for (uint g = 0u; g < GROUP; ++g) weights[g][local] = scores[g] * scale;
+                    for (uint g = 0u; g < GROUP; ++g) weights[g][local] = scores[g];
                 }
             }
-            if (MATRIX) {
+            if (MATRIX && KB != 2) {
                 for (uint i = tid; i < (8u - GROUP) * TILE; i += SIMDS * 32u) {
                     weights[GROUP + i / TILE][i % TILE] = 0.0f;
                 }
@@ -217,8 +219,10 @@ def _packed_tile_kernel(matrix, storage_tile):
                     uint quadrant = lane / 4u;
                     uint matrix_row = (quadrant & 4u) + (lane / 2u) % 4u;
                     uint matrix_col = (quadrant & 2u) * 2u + (lane & 1u) * 2u;
-                    p.thread_elements()[0] = weights[matrix_row][token + matrix_col];
-                    p.thread_elements()[1] = weights[matrix_row][token + matrix_col + 1u];
+                    p.thread_elements()[0] = MATRIX && KB == 2 && matrix_row >= GROUP
+                        ? 0.0f : weights[matrix_row][token + matrix_col];
+                    p.thread_elements()[1] = MATRIX && KB == 2 && matrix_row >= GROUP
+                        ? 0.0f : weights[matrix_row][token + matrix_col + 1u];
                     #pragma unroll
                     for (uint f = 0u; f < fragments; ++f) {
                         simdgroup_float8x8 v;

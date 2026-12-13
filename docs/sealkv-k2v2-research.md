@@ -513,6 +513,12 @@ then reduced K2V2 by another 0.9–2.7% and K3V2 by 9.4–10.5% across the
 same three lengths. Median K3V2 times fell from 1.277 to 1.167 ms at 32K,
 2.330 to 2.123 ms at 64K, and 4.456 to 4.034 ms at 128K.
 
+Folding the softmax scale into the query registers and retaining only the
+four real score rows for K2V2 added a final 0.5–1.1% K2V2 improvement and
+a smaller 0.2–0.4% reduction for K3V2. The K3V2 fragment retains all eight
+score rows because that layout measured slightly faster for its 3-bit
+decode path.
+
 The 32K parity test compares the mixed matrix and scalar result with an
 FP32 reconstruction of the packed cache and verifies the appended cache
 against the replay path. These timings cover the layer kernel. Full-model
