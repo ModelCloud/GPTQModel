@@ -552,11 +552,13 @@ class LeapQuantState:
         residual = state - approx
 
         if self.config.smooth:
-            key_scale = residual.abs().mean(dim=-1).sqrt().clamp_min(_EPS)
+            key_scale = residual.abs().mean(dim=-1).sqrt()
+            key_scale = torch.where(key_scale == 0, _EPS, key_scale)
         else:
             key_scale = torch.ones_like(residual[..., 0])
         scaled = residual / key_scale[..., :, None]
-        value_scale = scaled.abs().amax(dim=-2).clamp_min(_EPS)
+        value_scale = scaled.abs().amax(dim=-2)
+        value_scale = torch.where(value_scale == 0, _EPS, value_scale)
         codes = torch.round(scaled / value_scale[..., None, :] * qmax).clamp(-qmax, qmax)
         self._require_finite(
             ("key scale", key_scale),

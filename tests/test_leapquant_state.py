@@ -228,6 +228,28 @@ def test_packed_code_container_pads_partial_rows(bits, value_dim):
     assert torch.equal(_unpack_codes(packed, bits, value_dim), logical)
 
 
+@pytest.mark.parametrize("device", _devices())
+@pytest.mark.parametrize(("smooth", "power"), [(False, -55), (True, -100)])
+def test_leapquant_keeps_small_nonzero_state_through_the_next_step(device, smooth, power):
+    config = LeapQuantConfig(bits=4, rank=0, window=4, smooth=smooth, use_triton=False)
+    state = LeapQuantState(1, 1, 4, 4, config, gate_dim=1, device=device)
+    source = torch.full((1, 1, 4, 4), 2.0**power, device=device)
+    source[..., -1] = 0.0
+    source[..., -1, :] = 0.0
+    state.quantize_(source)
+    assert (state.value_scale > 0).all()
+    assert (state.key_scale > 0).all()
+    torch.testing.assert_close(state.dequantize(), source, rtol=1e-7, atol=0)
+
+    query = torch.ones((1, 1, 4), device=device)
+    zero = torch.zeros_like(query)
+    alpha = torch.ones((1, 1), device=device)
+    beta = torch.zeros_like(alpha)
+    actual = state.step(query, zero, zero, alpha, beta)
+    expected = (source.double() * query.double().unsqueeze(-1)).sum(dim=-2)
+    torch.testing.assert_close(actual.double(), expected, rtol=1e-7, atol=0)
+
+
 @pytest.mark.parametrize("bits", [4, 6])
 @pytest.mark.parametrize("device", _devices())
 def test_packed_codes_match_quantization_oracle(device, bits):
