@@ -248,9 +248,6 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PreTrainedTokenizer):
     def vocab_size(self) -> int:
         return self.n_words
 
-    def get_vocab(self) -> Dict[str, int]:
-        return self.encoder
-
     def _tokenize(self, text: str, **kwargs) -> List[str]:
         return [self.decoder[t] for t in self.encode(text)]
 
@@ -263,12 +260,6 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PreTrainedTokenizer):
     @staticmethod
     def clean_up_tokenization(out_string: str) -> str:
         return out_string
-
-    def convert_tokens_to_string(self, tokens: List[str]) -> str:
-        text = ''.join(tokens)
-        text = bytearray([self.byte_decoder[c]
-                          for c in text]).decode('utf-8', 'replace')
-        return text
 
     def save_vocabulary(self,
                         save_directory: str,

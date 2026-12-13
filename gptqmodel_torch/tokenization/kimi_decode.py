@@ -66,6 +66,29 @@ class KimiNativeDecodeMixin:
             **kwargs,
         )
 
+    def get_vocab(self) -> dict[str, int]:
+        added = getattr(self, "_added_tokens_encoder", None)
+        if not added:
+            return dict(self.encoder)
+        return self.encoder | added
+
+    def convert_tokens_to_string(self, tokens: list[str]) -> str:
+        added = getattr(self, "_added_tokens_encoder", ())
+        byte_decoder = self.byte_decoder
+        parts: list[str] = []
+        pending = bytearray()
+        for token in tokens:
+            if token in added:
+                if pending:
+                    parts.append(pending.decode("utf-8", "replace"))
+                    pending.clear()
+                parts.append(token)
+            else:
+                pending.extend(byte_decoder[char] for char in token)
+        if pending:
+            parts.append(pending.decode("utf-8", "replace"))
+        return "".join(parts)
+
     def _encode_with_transformers_options(self, text, allow_special_tokens, options):
         # Passing IDs lets Transformers apply padding, truncation and sequence
         # preparation without interpreting literal marker strings again.

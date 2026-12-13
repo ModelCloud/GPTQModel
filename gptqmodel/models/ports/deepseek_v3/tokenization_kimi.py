@@ -109,9 +109,6 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
     def vocab_size(self) -> int:
         return self.n_words
 
-    def get_vocab(self) -> dict[str, int]:
-        return self.encoder
-
     def _tokenize(self, text: str, **kwargs) -> list[str]:
         return [self.decoder[token] for token in self.encode(text)]
 
@@ -124,9 +121,6 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
     @staticmethod
     def clean_up_tokenization(out_string: str) -> str:  # pyright: ignore[reportIncompatibleMethodOverride]
         return out_string
-
-    def convert_tokens_to_string(self, tokens: list[str]) -> str:
-        return bytearray(self.byte_decoder[char] for char in "".join(tokens)).decode("utf-8", "replace")
 
     def save_vocabulary(self, save_directory: str, filename_prefix: str | None = None):
         if not os.path.isdir(save_directory):
