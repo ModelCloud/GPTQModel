@@ -220,9 +220,10 @@ def fit_gain_centroids(
     for _ in range(iters):
         assignment = (gains.unsqueeze(1) - centroids.unsqueeze(0)).abs().argmin(dim=1)
         for index in range(2):
-            mask = assignment == index
-            if bool(mask.any()):
-                centroids[index] = gains[mask].mean()
+            assigned = gains[assignment == index]
+            if assigned.numel():
+                centroids[index] = assigned.mean()
+            del assigned
         centroids, _ = torch.sort(centroids, stable=True)
     return centroids.to(torch.float32)
 

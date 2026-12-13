@@ -60,6 +60,15 @@ the sampling limit, it uses a stratified sample of the sorted gains instead of
 the global RNG, so re-quantizing the same weights and configuration produces
 bit-identical centroids.
 
+```mermaid
+flowchart LR
+    A["Before: one cluster mask"] --> B["Read the mask's any flag"]
+    B --> C["Gather the assigned gains"]
+    D["Now: one cluster mask"] --> E["Gather and use the resulting length"]
+    C --> F["Average a nonempty cluster"]
+    E --> F
+```
+
 Block norms are computed in tiles of whole blocks using up to 16 MiB of
 float64 weight scratch, including for rows wider than that budget. The fit
 keeps one gain per block for filtering and sorting.

@@ -189,6 +189,25 @@ def test_gain_centroids_match_the_whole_layer_fp64_fit(shape):
     assert torch.equal(actual, expected)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_gain_centroids_only_resolve_each_cluster_length_once(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    weights = torch.ones((2, 48), device=device)
+    weights[1].mul_(3)
+    row_scales = torch.ones(2, device=device)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        centroids = fit_gain_centroids(weights, row_scales, iters=3)
+
+    root = math.sqrt(24)
+    expected = torch.tensor([root, 3 * root], device=device)
+    torch.testing.assert_close(centroids, expected, rtol=0, atol=0)
+    torch.testing.assert_close(
+        fit_gain_centroids(weights[:1], row_scales[:1], iters=3), expected[0].expand(2), rtol=0, atol=0
+    )
+    assert all(event.key != "aten::_local_scalar_dense" for event in profile.key_averages())
+
+
 def test_gain_centroid_fit_preserves_fp64_weights():
     weight = torch.linspace(-2.0, 3.0, 147, dtype=torch.float64).reshape(49, 3).t()
     original = weight.clone()
