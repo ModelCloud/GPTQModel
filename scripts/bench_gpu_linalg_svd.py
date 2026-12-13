@@ -10,6 +10,7 @@ from functools import partial
 import torch
 
 from gptqmodel_torch.linalg import _gpu_svd
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 
 def _measure(call, iterations):
@@ -40,25 +41,36 @@ def main():
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--iterations", type=int, default=10)
     parser.add_argument("--low-rank", action="store_true")
+    parser.add_argument("--sweep-small-batches", action="store_true",
+                        help="Sweep rectangular inputs in both orientations at batches 1 through 7")
     args = parser.parse_args()
     torch.manual_seed(17)
     if args.op == "svd":
         supported = partial(_gpu_svd.svd_supported, full_matrices=False)
-        native_op = partial(_gpu_svd.svd, full_matrices=False)
+        native_op = partial(linalg_dispatch, "svd", full_matrices=False)
         baseline_op = partial(torch.linalg.svd, full_matrices=False)
     else:
         supported = _gpu_svd.pinv_supported
-        native_op = _gpu_svd.pinv
+        native_op = partial(linalg_dispatch, "pinv")
         baseline_op = torch.linalg.pinv
     with torch.cuda.device(args.device):
         print(f"{torch.cuda.get_device_name()}  Torch {torch.__version__}")
         print(f"{'batch':>5} {'m':>4} {'n':>4} {'event us':>10} {'torch us':>10} {'speedup':>8} "
               f"{'wall us':>10} {'torch us':>10} {'speedup':>8}")
-        for batch, rows, cols in (
+        cases = (
             (1, 4, 3), (1, 8, 8), (16, 16, 8), (128, 8, 8), (16, 32, 64), (16, 64, 32),
             (8, 64, 64), (8, 128, 128), (16, 128, 128), (32, 128, 128),
-        ):
-            shape = (rows, cols) if batch == 1 else (batch, rows, cols)
+        )
+        if args.sweep_small_batches:
+            cases = (
+                (batch, rows, cols)
+                for long in (48, 49, 56, 64, 72, 80, 96, 112, 128)
+                for short in (16, 24, 32)
+                for rows, cols in ((long, short), (short, long))
+                for batch in range(1, 8)
+            )
+        for batch, rows, cols in cases:
+            shape = (rows, cols) if batch == 1 and not args.sweep_small_batches else (batch, rows, cols)
             matrix = torch.randn(shape, device=args.device)
             if args.low_rank:
                 rank = min(rows, cols) // 2
