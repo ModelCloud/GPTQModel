@@ -2639,6 +2639,40 @@ def test_sinq_quantize_save_reload_round_trip(
         GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
 
 
+@pytest.mark.parametrize(
+    ("affine_scale", "column_scale", "expected"),
+    [(4.0, 2.0**126, 2.0**130), (2.0**-24, 2.0**-128, 2.0**-150)],
+)
+def test_sinq_dense_fp64_export_preserves_scale_product(tmp_path, affine_scale, column_scale, expected):
+    from safetensors.torch import load_file, save_file
+
+    source = tmp_path / "source"
+    source.mkdir()
+    config = {
+        "model_type": "qwen2",
+        "quantization_config": {"quant_method": SINQ_EXPORT_QUANT_METHOD, "bits": 4, "group_size": 8},
+    }
+    (source / "config.json").write_text(json.dumps(config))
+    # Independent 4-bit words: code 12 in the first input and 8 elsewhere.
+    word = torch.tensor(0x8888888C, dtype=torch.int64).to(torch.int32)
+    packed = {
+        "proj.qweight": word.repeat(1, 3),
+        "proj.qzeros": torch.full((1, 1), 0x888, dtype=torch.int32),
+        "proj.qzeros_format": torch.tensor(2),
+        "proj.scales": torch.full((1, 3), affine_scale, dtype=torch.float32),
+        "proj.g_idx": torch.zeros(8, dtype=torch.int32),
+        "proj.sinq_scale": torch.tensor([column_scale] + [1.0] * 7, dtype=torch.float32),
+    }
+    save_file(packed, source / "model.safetensors")
+
+    output = tmp_path / "dense"
+    dequantize_checkpoint(source, output, target_dtype=torch.float64)
+    weight = load_file(output / "model.safetensors")["proj.weight"]
+    reference = torch.zeros(3, 8, dtype=torch.float64)
+    reference[:, 0] = expected
+    torch.testing.assert_close(weight, reference, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("sharded", [False, True])
 def test_sinq_dense_checkpoint_export_folds_column_scale(tmp_path, sharded):
     from safetensors.torch import load_file, save_file
