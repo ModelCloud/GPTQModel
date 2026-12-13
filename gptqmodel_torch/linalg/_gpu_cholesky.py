@@ -63,3 +63,19 @@ def cholesky_ex(
     if check_errors:
         torch._linalg_check_errors(info, "linalg.cholesky_ex", is_matrix=matrix.ndim == 2)
     return torch.return_types.linalg_cholesky_ex((factor, info))
+
+
+def cholesky_supported(matrix: torch.Tensor, *, upper: bool = False) -> bool:
+    """Check the operand envelope for the checked Cholesky factorization."""
+
+    return _supported(matrix, check_errors=True)
+
+
+def cholesky(matrix: torch.Tensor, *, upper: bool = False) -> torch.Tensor:
+    """Return the triangular Cholesky factor and check positive definiteness."""
+
+    if not cholesky_supported(matrix, upper=upper):
+        raise ValueError("unsupported input for CUDA/HIP cholesky")
+    factor, info = load_kernel("cholesky").factor(matrix, upper)
+    torch._linalg_check_errors(info, "linalg.cholesky", is_matrix=matrix.ndim == 2)
+    return factor
