@@ -204,3 +204,56 @@ def test_parallel_prepack_never_dispatches_a_gpu_encode(monkeypatch):
     # worker pool; a CUDA/ROCm/NPU encode must stay on the serial path.
     assert processor.parallel_prepack(tasks, SimpleNamespace(model=_FakeModel(linear))) == 0
     assert dispatched == []
+
+
+def test_parallel_prepack_layer_encodes_all_subsets_in_one_batch(monkeypatch):
+    dispatched = []
+
+    def spy(fn, items, **kwargs):
+        dispatched.append(list(items))
+        return [(object(), 0.0) for _ in items]
+
+    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda total=None: 8)
+    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_parallel_map", spy)
+
+    k, n = 64, 32
+    linear = torch.nn.Linear(k, n, bias=False)
+    layer = CPTCLinear(4, k, n, False, block_size=128, yaqa=False)
+
+    processor = object.__new__(WeightOnlyProcessor)
+    processor.qcfg = SimpleNamespace(method=METHOD.CPTC, device="cpu", dynamic_get=lambda **kwargs: None)
+    processor.cptc_hessian_sketches = {}
+    monkeypatch.setattr(
+        WeightOnlyProcessor, "_build_finalize_module", lambda self, *args, **kwargs: (layer, CPTCLinear)
+    )
+
+    named = {name: SimpleNamespace(full_name=name, name=name, state={}) for name in ("q", "k", "v", "o")}
+    model = SimpleNamespace(model=_FakeModel(linear))
+
+    prepared = processor.parallel_prepack_layer(named.__getitem__, [["q", "k", "v"], ["o"]], model)
+
+    assert prepared == 4
+    assert len(dispatched) == 1
+    assert len(dispatched[0]) == 4
+    assert all("_cptc_prepack" in module.state for module in named.values())
+
+    # The per-subset prepack must find the payloads already encoded.
+    dispatched.clear()
+    tasks = [(named["q"], processor.qcfg, None), (named["k"], processor.qcfg, None)]
+    assert processor.parallel_prepack(tasks, model) == 0
+    assert dispatched == []
+
+
+def test_parallel_prepack_layer_declines_without_resolving(monkeypatch):
+    resolved = []
+
+    def resolve(name):
+        resolved.append(name)
+        return None
+
+    processor = object.__new__(WeightOnlyProcessor)
+    processor.qcfg = SimpleNamespace(method=METHOD.GPTQ, device="cpu", dynamic_get=lambda **kwargs: None)
+    processor.cptc_hessian_sketches = {}
+
+    assert processor.parallel_prepack_layer(resolve, [["q", "k"]], None) == 0
+    assert resolved == []

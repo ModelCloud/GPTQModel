@@ -711,6 +711,26 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
         )
         return prepared
 
+    def _prepack_layer_modules(self, subsets, resolve) -> int:
+        """Ask the processor to encode a whole layer's pack payloads at once.
+
+        Subsets finalize one at a time, so their batches are small and leave
+        most workers idle. One layer-wide batch keeps every worker busy; the
+        per-subset prepack then finds the payloads already encoded.
+        """
+
+        prepack = getattr(self.processor, "parallel_prepack_layer", None)
+        if prepack is None or not subsets:
+            return 0
+        try:
+            prepared = int(prepack(resolve, subsets, self.gptq_model) or 0)
+        except Exception as error:  # pragma: no cover - defensive: serial fallback
+            log.warn.once("Layer parallel pack skipped (%s); using the serial pack path", error)
+            return 0
+        if prepared:
+            emit_device_telemetry("weight_only_layer_prepack", module_count=prepared)
+        return prepared
+
     def _quantize_subset_modules(
         self,
         named_modules: List[NamedModule],
@@ -1242,6 +1262,22 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
 
                 self.processor.collect_memory_info(layer_index)
                 group_steps = subset_steps.get(layer_index)
+                pending_subsets = [
+                    subset_names
+                    for group, subset_names in enumerate(subsets)
+                    if not (group_steps and group_steps[group] in committed)
+                ]
+                self._prepack_layer_modules(
+                    pending_subsets,
+                    resolve=lambda module_name: self._resolve_named_module(
+                        layer_module=module,
+                        full=full,
+                        layer_index=layer_index,
+                        layer_path=layer_name,
+                        module_name=module_name,
+                        is_lm_head_module=is_lm_head_module,
+                    ),
+                )
                 for group, subset_names in enumerate(subsets):
                     if group_steps and group_steps[group] in committed:
                         # Packed and restored by the checkpoint before this run.

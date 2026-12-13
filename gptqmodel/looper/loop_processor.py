@@ -2016,6 +2016,16 @@ class LoopProcessor:
 
         return 0
 
+    def parallel_prepack_layer(self, resolve, subsets, model: BaseQModel) -> int:
+        """Optionally encode one layer's pack payloads before its subsets finalize.
+
+        ``resolve(name)`` returns the layer's ``NamedModule`` for a declared
+        module name; ``subsets`` are the layer's module-name lists. Returning
+        ``0`` keeps the per-subset pack path.
+        """
+
+        return 0
+
     def finalize_deferred_runtime_weights(self, model: BaseQModel) -> None:
         """Publish deferred replay weights a cancelled run will not replay.
 
