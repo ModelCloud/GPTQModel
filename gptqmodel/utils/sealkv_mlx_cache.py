@@ -18,7 +18,7 @@ from .sealkv_mlx import _REPLAY_SPANS, center, encode, replay, replay_cache, unr
 from .sealkv_mlx_attention import packed_attention
 
 
-def _fit_value_contrast_scale(residual, packed, scale, values, book):
+def _value_contrast_scale(residual, packed, scale, values, book):
     # Four 10-bit circular CPTC windows start in each packed byte.
     words = packed.astype(mx.uint32) | (mx.roll(packed, -1, axis=-1).astype(mx.uint32) << 8)
     offsets = mx.arange(4, dtype=mx.uint32) * 2
@@ -51,12 +51,27 @@ def _fit_value_contrast_scale(residual, packed, scale, values, book):
     return mx.maximum(scale + delta, 0).astype(mx.bfloat16)
 
 
-_metal_value_contrast_scale = mx.compile(_fit_value_contrast_scale)
+def _seal_block(block, signs, book, key_bits, value_bits, fit):
+    record = {}
+    for name, bits in (("k", key_bits), ("v", value_bits)):
+        rotated = unrotate(block[name], signs)
+        residual, mean, step = center(rotated)
+        rho = mx.maximum(
+            mx.std(residual, axis=-1, keepdims=True), 1e-12,
+        )
+        scale = (rho / 2.0).astype(mx.bfloat16)
+        record[name + "_codes"] = encode(residual, bits, book, rho=rho)
+        if fit and name == "k":
+            scale = _value_contrast_scale(residual, record["k_codes"], scale, block["v"], book)
+        record[name + "_scale"] = scale
+        record[name + "_mean"] = mean
+        record[name + "_step"] = step
+    return record
 
 
-def _value_contrast_scale(residual, packed, scale, values, book):
-    fit = _metal_value_contrast_scale if mx.default_device() == mx.gpu else _fit_value_contrast_scale
-    return fit(residual, packed, scale, values, book)
+@mx.compile
+def _metal_contrast_seal(block, signs, book):
+    return _seal_block(block, signs, book, 2, 2, True)
 
 
 class SealKVMlxCache:
@@ -82,23 +97,11 @@ class SealKVMlxCache:
 
     # -- codec ---------------------------------------------------------
     def _seal(self, block):
-        record = {}
-        for name, bits in (
-            ("k", self.config.key_bits), ("v", self.config.value_bits),
-        ):
-            rotated = unrotate(block[name], self.signs)
-            residual, mean, step = center(rotated)
-            rho = mx.maximum(
-                mx.std(residual, axis=-1, keepdims=True), 1e-12,
-            )
-            scale = (rho / 2.0).astype(mx.bfloat16)
-            record[name + "_codes"] = encode(residual, bits, self.book, rho=rho)
-            if self.config.fit_value_contrast and name == "k":
-                scale = _value_contrast_scale(residual, record["k_codes"], scale, block["v"], self.book)
-            record[name + "_scale"] = scale
-            record[name + "_mean"] = mean
-            record[name + "_step"] = step
-        return record
+        if self.config.fit_value_contrast and mx.default_device() == mx.gpu:
+            return _metal_contrast_seal(block, self.signs, self.book)
+        return _seal_block(
+            block, self.signs, self.book, self.config.key_bits, self.config.value_bits, self.config.fit_value_contrast,
+        )
 
     def _read(self, chunk, name, bits):
         if name in chunk:
