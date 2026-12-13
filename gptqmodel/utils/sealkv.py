@@ -209,7 +209,9 @@ class SealKVLayer(TurboQuantLayer):
             if cached:
                 packed = {key: self._arena[key][:cached] for key in fields}
                 self.cuda_backend.replay(
-                    packed, name, bits, self.book, self.signs, self.dtype, out=dense, token_offset=start,
+                    packed, name, bits, self.book, self.signs, self.dtype,
+                    out=dense, token_offset=start,
+                    tiled=cached * self.batch_size * self.num_heads * self.block_size >= 1024,
                 )
             for i in range(cached, len(middle), group_size):
                 group = middle[i:i + group_size]
