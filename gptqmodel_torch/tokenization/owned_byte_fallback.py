@@ -1,0 +1,90 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Warm native decoding for owned Unigram graphs with ByteFallback."""
+
+import json
+from functools import partial
+from itertools import islice
+
+from tokenizers import decoders, models
+
+from .owned_bytelevel import _UNSET, _DecodeVocabulary, _OwnedDecode, _supports_compact_decode
+
+
+def _native_decoder_builders():
+    if not _supports_compact_decode():
+        return None
+    try:
+        from tokenicer.engines._saved_graph import _decode_skip_bits, _native_byte_fallback_decoder
+    except ImportError:
+        return None
+    return _native_byte_fallback_decoder, _decode_skip_bits
+
+
+class _ByteFallbackVocabulary(_DecodeVocabulary):
+    def values(self):
+        return (piece for _, piece in self.items())
+
+    def skipped_ids(self):
+        added = self.backend.get_added_tokens_decoder()
+        if not added:
+            return set()
+        # Strip can turn one ordinary metaspace into an empty string.
+        # An ordinary non-byte prefix keeps that Strip away from the probe.
+        for token_id, piece in islice(self.items(), 1024):
+            if piece.startswith("<0x"):
+                continue
+            prefix = self.backend.decode([token_id], skip_special_tokens=True)
+            if prefix:
+                return {
+                    added_id
+                    for added_id in added
+                    if self.backend.decode([token_id, added_id], skip_special_tokens=True) == prefix
+                }
+        return None
+
+
+def _decode_row(decode, strip, ids, *, skip_bits=None):
+    try:
+        decoded = decode(ids) if skip_bits is None else decode(ids, skip_bits, True)
+    except UnicodeDecodeError:
+        # Rust replaces a malformed byte run according to the saved decoder.
+        return None
+    return decoded.removeprefix(" ") if strip and decoded is not None else decoded
+
+
+class _OwnedByteFallbackDecode(_OwnedDecode):
+    def __init__(self, backend, build_decoder, build_skip_mask):
+        super().__init__(backend, build_decoder)
+        self._build_locks[True] = self._build_locks[False]
+        self._build_skip_mask = build_skip_mask
+        self._shared = _UNSET
+
+    def _capture_decoder(self, skip_special_tokens):
+        if self._shared is _UNSET:
+            decoder = self.backend.decoder
+            if type(decoder) is not decoders.Sequence or type(self.backend.model) is not models.Unigram:
+                return None
+            descriptor = json.loads(decoder.__getstate__())
+            pieces = _ByteFallbackVocabulary(self.backend, False)
+            skipped = pieces.skipped_ids()
+            return partial(self._build_shared, pieces, descriptor, skipped, skip_special_tokens)
+        return partial(self._select_decoder, skip_special_tokens)
+
+    def _build_shared(self, pieces, descriptor, skipped, skip_special_tokens):
+        decoder, strip = self.build_decoder(pieces, descriptor)
+        skip_bits = self._build_skip_mask(skipped, pieces.size) if skipped is not None else None
+        self._shared = decoder, strip, skip_bits
+        return self._select_decoder(skip_special_tokens)
+
+    def _select_decoder(self, skip_special_tokens):
+        decoder, strip, skip_bits = self._shared
+        if skip_special_tokens and skip_bits is None:
+            return None
+        if skip_special_tokens and skip_bits:
+            decode = getattr(decoder, "_try_decode_compact_filtered", None)
+            if decode is not None:
+                return partial(_decode_row, decode, strip, skip_bits=skip_bits)
+        elif (decode := getattr(decoder, "_try_decode_compact_strict", None)) is not None:
+            return partial(_decode_row, decode, strip)
+        return None

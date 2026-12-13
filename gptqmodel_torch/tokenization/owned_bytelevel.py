@@ -3,6 +3,7 @@
 """Native ByteLevel decoding for package-owned Rust tokenizer providers."""
 
 import sys
+from functools import partial
 from threading import Lock
 
 from tokenizers import decoders, models
@@ -15,8 +16,12 @@ _MIN_IDS_TO_BUILD = 128
 _UNSET = object()
 
 
+def _supports_compact_decode():
+    return sys.implementation.name == "cpython" and sys.byteorder == "little" and sys.version_info[:2] in {(3, 13), (3, 14)}
+
+
 def _native_decoder_builder():
-    if sys.implementation.name != "cpython" or sys.byteorder != "little" or sys.version_info[:2] not in {(3, 13), (3, 14)}:
+    if not _supports_compact_decode():
         return None
     try:
         from tokenicer.engines._saved_graph import _native_bytelevel_decoder
@@ -70,6 +75,15 @@ class _OwnedDecode:
         else:
             self._decoder_keep = decode
 
+    def _capture_decoder(self, skip_special_tokens):
+        if type(self.backend.decoder) is decoders.ByteLevel and type(self.backend.model) is models.BPE:
+            pieces = _DecodeVocabulary(self.backend, skip_special_tokens)
+            return partial(self._build_compact, pieces)
+        return None
+
+    def _build_compact(self, pieces):
+        return getattr(self.build_decoder(pieces), "_try_decode_compact", None)
+
     def get_or_build(self, owner, skip_special_tokens, *, allow_build):
         decode = self.get_warm(skip_special_tokens)
         if decode is not _UNSET:
@@ -86,13 +100,9 @@ class _OwnedDecode:
                     return None
                 # The skip metadata probes the live decoder. Keep it private
                 # until these calls finish, then build the table outside the lock.
-                pieces = None
-                if type(self.backend.decoder) is decoders.ByteLevel and type(self.backend.model) is models.BPE:
-                    pieces = _DecodeVocabulary(self.backend, skip_special_tokens)
+                build = self._capture_decoder(skip_special_tokens)
 
-            built = None
-            if pieces is not None:
-                built = getattr(self.build_decoder(pieces), "_try_decode_compact", None)
+            built = build() if build is not None else None
 
             with self.publish_lock:
                 if self.released or owner._owned_decode is not self or owner._tokenizer is not self.backend:

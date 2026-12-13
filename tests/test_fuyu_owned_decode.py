@@ -1,0 +1,142 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from concurrent.futures import ThreadPoolExecutor
+
+from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
+from transformers.tokenization_utils_tokenizers import TokenizersBackend as RustTokenizer
+
+from gptqmodel.models.ports.fuyu import FuyuConfig, tokenization_fuyu
+from gptqmodel.utils.hf import load_hf_tokenizer
+
+
+def _fuyu_checkpoint(path):
+    config = FuyuConfig()
+    config.save_pretrained(path)
+    vocab = [(piece, -1.0) for piece in ("<unk>", "▁a", "b", "<0xC3>", "<0xA9>", "<0xFF>")]
+    backend = Tokenizer(models.Unigram(vocab, unk_id=0, byte_fallback=True))
+    backend.pre_tokenizer = pre_tokenizers.Metaspace(split=False)
+    backend.decoder = decoders.Sequence([
+        decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse(), decoders.Strip(" ", 1, 0),
+    ])
+    backend.add_special_tokens([AddedToken("<extra>", special=True, normalized=False)])
+    backend.add_tokens([AddedToken("▁", special=False, normalized=False)])
+    RustTokenizer(
+        tokenizer_object=backend,
+        unk_token="<unk>",
+        pad_token="<unk>",
+        clean_up_tokenization_spaces=False,
+    ).save_pretrained(path)
+    return config
+
+
+def _test_builders(monkeypatch, calls):
+    def native_table(pieces, descriptor):
+        decoder = decoders.Sequence([
+            decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse(),
+        ])
+        table = dict(pieces.items())
+        calls.append(("build", len(table), descriptor["type"]))
+
+        class NativeTable:
+            def _try_decode_compact_strict(self, ids):
+                calls.append(("decode", False))
+                if any(type(i) is not int or i not in table for i in ids):
+                    return None
+                if "<0xFF>" in (table[i] for i in ids):
+                    raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid byte")
+                return decoder.decode([table[i] for i in ids])
+
+            def _try_decode_compact_filtered(self, ids, mask, strict):
+                assert strict is True
+                calls.append(("decode", True))
+                return self._try_decode_compact_strict([
+                    i for i in ids if not (i // 8 < len(mask) and mask[i // 8] & (1 << (i % 8)))
+                ])
+
+        return NativeTable(), True
+
+    def skip_mask(ids, _size):
+        mask = bytearray((max(ids, default=-1) + 8) // 8)
+        for token_id in ids:
+            mask[token_id // 8] |= 1 << (token_id % 8)
+        return bytes(mask)
+
+    monkeypatch.setattr(tokenization_fuyu, "_native_decoder_builders", lambda: (native_table, skip_mask))
+
+
+def test_fuyu_owned_decode_shares_table_and_preserves_tokenizer_contract(tmp_path, monkeypatch):
+    config = _fuyu_checkpoint(tmp_path)
+    baseline = RustTokenizer.from_pretrained(tmp_path)
+    calls = []
+    _test_builders(monkeypatch, calls)
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+
+    options = {
+        "padding": True,
+        "return_offsets_mapping": True,
+        "return_special_tokens_mask": True,
+        "return_attention_mask": True,
+    }
+    actual = tokenizer(["ab", "a"], text_pair=["ab", "ab"], **options)
+    expected = baseline(["ab", "a"], text_pair=["ab", "ab"], **options)
+    assert actual.data == expected.data
+    for index in range(2):
+        assert actual.tokens(index) == expected.tokens(index)
+        assert actual.word_ids(index) == expected.word_ids(index)
+        assert actual.sequence_ids(index) == expected.sequence_ids(index)
+
+    extra = baseline.convert_tokens_to_ids("<extra>")
+    normal, lead, trail, bad = map(baseline.convert_tokens_to_ids, ("▁a", "<0xC3>", "<0xA9>", "<0xFF>"))
+    ids = [normal, lead, extra, trail]
+    assert tokenizer.decode(ids, skip_special_tokens=True) == baseline.decode(ids, skip_special_tokens=True)
+    assert calls == []
+    long_ids = ids[:2] + [trail, extra] * 64
+    with ThreadPoolExecutor(4) as pool:
+        for skip, value in zip(
+            [False, True] * 8,
+            pool.map(lambda skip: tokenizer.decode(long_ids, skip_special_tokens=skip), [False, True] * 8),
+        ):
+            assert value == baseline.decode(long_ids, skip_special_tokens=skip)
+    assert [call[0] for call in calls].count("build") == 1
+    assert ("decode", True) in calls and ("decode", False) in calls
+    # A standalone metaspace decodes to an empty string because the decoder
+    # strips one leading space. Inside the row it is an ordinary space.
+    whitespace = baseline.convert_tokens_to_ids("▁")
+    space_row = [normal, whitespace, normal]
+    assert tokenizer.decode(space_row, skip_special_tokens=True) == baseline.decode(
+        space_row, skip_special_tokens=True
+    ) == "a  a"
+
+    for row in ([normal, bad], [normal, 999_999]):
+        assert tokenizer.decode(row) == baseline.decode(row)
+
+    backend = tokenizer.backend_tokenizer
+    assert tokenizer._owned_decode is None
+    backend.decoder = decoders.Fuse()
+    assert tokenizer.decode(long_ids) == backend.decode(long_ids, skip_special_tokens=False)
+
+    edited = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    assert edited.decode(long_ids) == baseline.decode(long_ids)
+    assert edited._owned_decode is not None
+    assert edited.add_tokens(["<new-fuyu-token>"], special_tokens=True) == 1
+    assert edited._owned_decode is None
+    assert edited.decode([edited.convert_tokens_to_ids("<new-fuyu-token>")]) == "<new-fuyu-token>"
+
+
+def test_fuyu_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, monkeypatch):
+    config = _fuyu_checkpoint(tmp_path)
+    baseline = RustTokenizer.from_pretrained(tmp_path)
+    calls = []
+    _test_builders(monkeypatch, calls)
+    explicit = load_hf_tokenizer(
+        tmp_path, model_config=config, local_files_only=True, tokenizer_file=str(tmp_path / "tokenizer.json"),
+    )
+    assert type(explicit) is RustTokenizer
+    ids = baseline.encode("ab", add_special_tokens=False)
+    assert explicit.decode(ids) == baseline.decode(ids)
+    monkeypatch.setattr(tokenization_fuyu, "_native_decoder_builders", lambda: None)
+    fallback = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    assert type(fallback) is RustTokenizer
+    assert fallback.decode(ids) == baseline.decode(ids)
+    assert calls == []
