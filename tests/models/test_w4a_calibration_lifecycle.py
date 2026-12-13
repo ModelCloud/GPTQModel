@@ -84,6 +84,35 @@ def test_failed_config_commit_restores_runtime_and_metadata(monkeypatch, existin
         assert module.global_scale.item() == 1
 
 
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_observation_rolls_back_all_producers_and_metadata(monkeypatch, bad_value):
+    core, qcfg, specs = _fixture(monkeypatch)
+    previous = qcfg.activation
+    good_sample = torch.full((2, 128), 3.0)
+    bad_sample = torch.full((2, 128), 2.0)
+    bad_sample[0, 5] = bad_value
+    monkeypatch.setattr(
+        calibration,
+        "_capture_inputs",
+        lambda _core, _samples: [
+            calibration._LayerSample(good_sample.clone(), {}),
+            calibration._LayerSample(bad_sample.clone(), {}),
+            calibration._LayerSample(good_sample.clone(), {}),
+        ],
+    )
+    with pytest.raises(ValueError, match="finite"):
+        calibration.calibrate_nvfp4_producers(
+            core, [torch.arange(2), torch.arange(2), torch.arange(2)], quantize_config=qcfg
+        )
+    assert qcfg.activation is previous
+    assert core._w4a_stream_global_scales is None
+    assert not hasattr(core.config, "quantization_config")
+    for owner, name, _key in specs:
+        module = getattr(owner, f"_w4a_{name}_quantizer")
+        assert not module.calibrated and module.observer is None
+        assert module.global_scale.item() == 1
+
+
 @pytest.mark.parametrize("override", [
     {"recipe": "nvidia"},
     {"attention": {"mode": "w4afp8"}},

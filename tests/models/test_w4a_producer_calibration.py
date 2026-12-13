@@ -30,14 +30,63 @@ def test_maximum_scale_fp32_and_zero():
     maximum = BoundaryMaximum()
     with pytest.raises(ValueError, match="unobserved"):
         maximum.scale("nvidia")
+    with pytest.raises(ValueError, match="nonempty"):
+        maximum.observe(torch.zeros(128))
+    with pytest.raises(ValueError, match="nonempty"):
+        maximum.observe(torch.zeros(0, 128))
     maximum.observe(torch.zeros(2, 128))
     assert maximum.scale("nvidia") == 1
     maximum.observe(torch.full((3, 128), 6 * 448, dtype=torch.float32))
     assert maximum.scale("nvidia") == 1
     assert maximum.scale("least_squares") == 1.5
     assert maximum.tokens == 5
+    assert maximum.calls == 2
+    maximum.observe(torch.full((1, 128), float("nan")))
     with pytest.raises(ValueError, match="finite"):
-        maximum.observe(torch.full((1, 128), float("nan")))
+        maximum.scale("nvidia")
+    with pytest.raises(ValueError, match="finite"):
+        _ = maximum.amax
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+def test_maximum_propagates_nonfinite_across_subsequent_finite_samples(bad_value):
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    maximum = BoundaryMaximum()
+    maximum.observe(torch.ones((2, 128), dtype=torch.bfloat16, device=device))
+    bad = torch.ones((2, 128), dtype=torch.bfloat16, device=device)
+    bad[1, 17] = bad_value
+    maximum.observe(bad)
+    maximum.observe(torch.full((2, 128), 10.0, dtype=torch.bfloat16, device=device))
+    assert maximum.tokens == 6
+    assert maximum.calls == 3
+    with pytest.raises(ValueError, match="finite"):
+        maximum.scale("nvidia")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_maximum_cuda_defers_host_scalar_sync_until_scale():
+    from gptqmodel.quantization.activation_floatx import nvfp4_global_scale
+
+    generator = torch.Generator(device="cuda").manual_seed(8232)
+    samples = [
+        torch.randn(512, 4096, generator=generator, dtype=torch.bfloat16, device="cuda")
+        for _ in range(32)
+    ]
+    maximum = BoundaryMaximum()
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof:
+        for value in samples:
+            maximum.observe(value)
+        scale = maximum.scale("nvidia")
+        observed_amax = maximum.amax
+    scalar_reads = sum(
+        event.count for event in prof.key_averages() if event.key == "aten::_local_scalar_dense"
+    )
+    assert scalar_reads <= 4
+    expected_amax = torch.stack([value.abs().amax() for value in samples]).amax().item()
+    assert observed_amax == expected_amax
+    assert scale == float(nvfp4_global_scale(expected_amax, recipe="nvidia"))
+    assert maximum.tokens == 32 * 512
+    assert maximum.calls == 32
 
 
 def test_move_moves_the_reference_with_the_carrier():
