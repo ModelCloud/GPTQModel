@@ -57,7 +57,7 @@ def _measure(calls, repetitions):
     return [(median(d), median(w)) for d, w in zip(device, wall)]
 
 
-def _sweep_matrices(repetitions):
+def _sweep_matrices(repetitions, *, padded=False):
     widths = (1, 7, 31, 64, 127, 192, 256, 257, 384, 512, 1024, 1536, 2048, 4096, 4608, 8192, 12288, 16384)
     print("dtype rows rhs_width layout upper unit torch_us previous_native_us dispatch_us torch_speedup")
     torch.manual_seed(197)
@@ -72,8 +72,12 @@ def _sweep_matrices(repetitions):
                 upper = (rows + width) % 3 == 0
                 unit = (rows + width) % 5 == 0
                 for column_major in (False, True):
-                    shape = (width, rows) if column_major else (rows, width)
-                    rhs = torch.randn(shape, device="cuda", dtype=dtype)
+                    height, length = (width, rows) if column_major else (rows, width)
+                    if padded:
+                        storage = torch.randn((height + 2, length + 5), device="cuda", dtype=dtype)
+                        rhs = storage[1:-1, 2:length + 2]
+                    else:
+                        rhs = torch.randn((height, length), device="cuda", dtype=dtype)
                     if column_major:
                         rhs = rhs.mT
                     if not solve_triangular_supported(system, rhs, upper=upper, unitriangular=unit):
@@ -90,7 +94,7 @@ def _sweep_matrices(repetitions):
                     torch.testing.assert_close(calls[-1]().double(), reference, rtol=tolerance, atol=tolerance)
                     ((_, torch_us), (_, previous_us), (_, dispatch_us)) = _measure(calls, repetitions)
                     print(
-                        f"{str(dtype).removeprefix('torch.')} {rows} {width} {'F' if column_major else 'C'} "
+                        f"{str(dtype).removeprefix('torch.')} {rows} {width} {'padded-' if padded else ''}{'F' if column_major else 'C'} "
                         f"{int(upper)} {int(unit)} {torch_us:.2f} {previous_us:.2f} {dispatch_us:.2f} "
                         f"{torch_us / dispatch_us:.2f}x",
                         flush=True,
@@ -134,14 +138,15 @@ def main():
     group.add_argument("--yaqa-output", action="store_true", help="measure the full YAQA solve, diagonal clearing and FP32 output")
     group.add_argument("--matrix-sweep", action="store_true", help="sweep small single systems with dense RHS layouts")
     group.add_argument("--feedback-sweep", action="store_true", help="sweep the quantizer solve and feedback multiply")
+    group.add_argument("--padded-rhs-sweep", action="store_true", help="sweep padded row-major and column-major RHS views")
     parser.add_argument("--repetitions", type=int, default=40)
     args = parser.parse_args()
     if args.repetitions <= 0:
         parser.error("--repetitions must be positive")
 
     print(torch.cuda.get_device_name(), torch.__version__)
-    if args.matrix_sweep:
-        _sweep_matrices(args.repetitions)
+    if args.matrix_sweep or args.padded_rhs_sweep:
+        _sweep_matrices(args.repetitions, padded=args.padded_rhs_sweep)
         return
     if args.feedback_sweep:
         _sweep_feedback(args.repetitions)

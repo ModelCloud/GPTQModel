@@ -35,15 +35,13 @@ def solve_triangular_supported(
         rows, width = B.shape
         if A.shape != (rows, rows) or not (2 <= rows <= 32 and 1 <= width <= 16384):
             return False
-        contiguous = B.is_contiguous()
-        if not contiguous and B.stride() != (1, rows):
+        row_major = B.stride(1) == 1 or B.is_contiguous()
+        if not row_major and B.stride(0) != 1:
             return False
-        # Exact order 32 specializes both substitution and shared-memory
-        # addressing. Intermediate orders use a padded 32-row kernel.
-        if torch.version.hip is not None:
-            return rows <= 24 or rows == 32
-        if A.dtype == torch.float64:
-            return rows <= 24 or (contiguous and (rows <= 28 or rows == 32))
+        if A.dtype == torch.float64 and rows > 28:
+            if torch.version.hip is None:
+                return row_major
+            return rows == 32 or width > 1
         return True
     if A.ndim != 3 or B.ndim != 3 or A.dtype != torch.float64:
         return False
