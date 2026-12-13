@@ -287,7 +287,9 @@ FalconMamba stores the depthwise convolution tail and the selective scan's
 recurrent state separately. The convolution consumes the prior window and all
 new tokens, and the scan starts from the stored state on every continuation.
 When a sequence mask is supplied, the mixer applies its rightmost active
-positions before the input projection and after the convolution.
+positions before the input projection and after the convolution. The mixer
+previously ran every scan sequentially. With associative scan enabled, long
+CUDA queries compose the same state transitions in bounded windows.
 
 | Input | Previous behavior | Current behavior |
 | --- | --- | --- |
@@ -307,7 +309,11 @@ flowchart TD
     Initial --> S["mamba_scan_forward"]
     Step --> S
     Chunk --> S
-    S --> State["Use saved recurrent state when present<br/>Write the final state back to the cache"]
+    S --> Eligible{"Flag enabled, NVIDIA CUDA, no gradients, and at least 64 query tokens?"}
+    Eligible -->|Yes| Parallel["Compose affine updates in windows of up to 256 tokens"]
+    Eligible -->|No| Sequential["Apply the sequential recurrence"]
+    Parallel --> State["Carry the last state between windows and write the final state to the cache"]
+    Sequential --> State
 ```
 
 ## DBRX router query scope
