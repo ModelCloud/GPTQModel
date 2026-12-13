@@ -51,6 +51,55 @@ flowchart TD
     Correction -- no --> Keep[Keep the current diagonal pair]
 ```
 
+## Tall and blocked QR
+
+Reduced QR uses the compact Householder kernel for measured tall matrix
+families through 256 rows and 96 columns. The dispatcher checks dtype,
+row and column bounds, and batch count for each GPU. On R9700, unbatched
+FP64 square matrices use blocked QR at all 64-aligned orders from 256
+through 2048.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Compact factorization | Fuse QR outputs through 32 rows | Also fuse both outputs through 64 rows for up to 16 columns |
+| Reflector scaling | Divide each entry by the pivot scale | Reuse a guarded reciprocal for HIP and CUDA FP64 |
+| Blocked FP64 panel | Materialize triangular `T`, then multiply it by the stored reflectors `V` | Form `T` in shared memory and emit `W` from a single `wy_kernel` launch |
+
+```mermaid
+flowchart TD
+    Dispatch[linalg_dispatch] --> Eligible{qr_supported}
+    Eligible -- otherwise --> Torch[torch.linalg.qr]
+    Eligible -- compact --> Factor[factor_kernel]
+    Factor --> Narrow{Small or narrow matrix?}
+    Narrow -- yes --> Result[Return Q and R]
+    Narrow -- otherwise --> Form[form_q_kernel] --> Result
+    Eligible -- blocked --> Panel[panel_kernel and Gram projection]
+    Panel --> WY[wy_kernel forms T and W]
+    WY --> Update[Apply reflector updates]
+    Update --> Result
+```
+
+The warm dispatch sweep covered FP32 and FP64, batches 1, 2, 4, 8, and 32,
+and tall shapes near the row and column boundaries as well as square
+matrices. The blocked sweep covered all 29 orders from 256 through 2048
+in steps of 64.
+
+| Newly enabled cases | Shape and dtype combinations | Minimum vs Torch | Median vs Torch | Maximum vs Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 compact | 668 | 1.13× | 5.44× | 31.80× |
+| Radeon AI PRO R9700 compact | 904 | 1.66× | 15.18× | 84.29× |
+| Radeon AI PRO R9700 blocked FP64 | 23 | 1.27× | 1.83× | 2.90× |
+
+Across the six previously dispatched blocked FP64 orders, median speedup
+over the previous native path was 1.06×. The reconstructed input and
+orthogonality errors, normalized by the input and identity norms
+respectively, stayed below `4.8e-7` for FP32 and `1.8e-15` for FP64.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-tall
+PYTHONPATH=. python scripts/bench_gpu_qr.py --blocked
+```
+
 ## Vector norm row coverage
 
 The vector norm dispatcher selects supported row shapes separately for

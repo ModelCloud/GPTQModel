@@ -34,7 +34,14 @@ SHAPES = (
     (256, 256),
     (8, 256, 256),
 )
-BLOCKED_SHAPES = tuple((size, size) for size in (256, 512, 768, 1024, 1536, 2048))
+TALL_SHAPES = tuple(
+    (rows, columns) if batch == 1 else (batch, rows, columns)
+    for rows in (65, 96, 112, 127, 128, 129, 160, 191, 224, 256)
+    for columns in (16, 32, 48, 64, 80, 96)
+    if columns < rows
+    for batch in (1, 2, 4, 8, 32)
+)
+BLOCKED_SHAPES = tuple((size, size) for size in range(256, 2049, 64))
 
 
 def _sample(call, iterations):
@@ -55,7 +62,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--iterations", type=int, default=20)
     parser.add_argument("--samples", type=int, default=5)
-    parser.add_argument("--blocked", action="store_true", help="Only benchmark blocked FP64 QR")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--blocked", action="store_true", help="Only benchmark blocked FP64 QR")
+    group.add_argument("--sweep-tall", action="store_true", help="Include tall matrices through 256 rows")
     args = parser.parse_args()
     if min(args.iterations, args.samples) <= 0:
         parser.error("iterations and samples must be positive")
@@ -63,8 +72,13 @@ def main():
     torch.manual_seed(17)
     print(f"{torch.cuda.get_device_name()} | torch {torch.__version__}", flush=True)
     print("dtype shape torch_event_us native_event_us event_speedup torch_host_us native_host_us host_speedup")
+    shapes = SHAPES
+    if args.blocked:
+        shapes = BLOCKED_SHAPES
+    elif args.sweep_tall:
+        shapes = tuple(dict.fromkeys(SHAPES + TALL_SHAPES))
     for dtype in (torch.float32, torch.float64):
-        for shape in BLOCKED_SHAPES if args.blocked else SHAPES:
+        for shape in shapes:
             matrix = torch.randn(shape, dtype=dtype, device="cuda")
             if not qr_supported(matrix):
                 continue
