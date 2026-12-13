@@ -207,6 +207,78 @@ def test_owned_gpt_bytelevel_preserves_authoritative_serialized_provider(tmp_pat
     assert actual.decode([2] * 128) == backend.decode([2] * 128, skip_special_tokens=False)
 
 
+def test_owned_whisper_decode_preserves_timestamp_processing(tmp_path, monkeypatch):
+    from gptqmodel.models.ports import gpt_bytelevel
+    from gptqmodel.models.ports.native.whisper.tokenization_whisper import WhisperTokenizer
+    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+
+    special = ["<|startoftranscript|>", "<|startofprev|>", "<|notimestamps|>"]
+    path = _write(tmp_path / "ckpt", "whisper", {
+        "tokenizer_class": "WhisperTokenizer",
+        "bos_token": "<|endoftext|>",
+        "eos_token": "<|endoftext|>",
+        "unk_token": "<|endoftext|>",
+        "pad_token": "<|endoftext|>",
+        "additional_special_tokens": special,
+    })
+    pieces = ["a", "b", "Ġ", "Ġa", "Ġb", "<|endoftext|>", *special, "<|0.00|>", "<|0.02|>"]
+    vocab = {piece: token_id for token_id, piece in enumerate(pieces)}
+    (tmp_path / "ckpt" / "config.json").write_text(json.dumps({
+        "model_type": "whisper",
+        "architectures": ["WhisperForConditionalGeneration"],
+        "vocab_size": len(vocab),
+        "bos_token_id": 5,
+        "eos_token_id": 5,
+        "pad_token_id": 5,
+        "decoder_start_token_id": 6,
+    }))
+    backend = Tokenizer(models.BPE(vocab, [("Ġ", "a"), ("Ġ", "b")]))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.save(os.path.join(path, "tokenizer.json"))
+    config = load_model_config(path)
+    reference = WhisperTokenizer.from_pretrained(path)
+    native_calls = []
+
+    class Decoder:
+        def __init__(self, pieces):
+            self.pieces = dict(pieces.items())
+
+        def _try_decode_compact(self, ids):
+            native_calls.append(tuple(ids))
+            return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
+
+    monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: Decoder)
+    tokenizer = load_hf_tokenizer(path, model_config=config)
+    assert type(tokenizer) is WhisperTokenizer
+    text_ids = [0, 4, 3, 1]
+    assert tokenizer.decode(text_ids) == reference.decode(text_ids)
+    assert native_calls == []
+
+    long_ids = text_ids * 48
+    timestamp = reference.all_special_ids[-1] + 1
+    stamped = [timestamp, *long_ids, timestamp + 1]
+    for row, options in [
+        (long_ids, {}),
+        (stamped, {"decode_with_timestamps": True}),
+        (stamped, {"output_offsets": True}),
+        ([7, 1, 6, *stamped], {"skip_special_tokens": True, "basic_normalize": True}),
+    ]:
+        previous_calls = len(native_calls)
+        assert tokenizer.decode(row, **options) == reference.decode(row, **options)
+        assert len(native_calls) > previous_calls
+
+    saved = tmp_path / "saved"
+    tokenizer.save_pretrained(saved)
+    restored = load_hf_tokenizer(saved, model_config=config)
+    assert restored.decode(stamped, decode_with_timestamps=True) == reference.decode(stamped, decode_with_timestamps=True)
+    previous_calls = len(native_calls)
+    raw = restored.backend_tokenizer
+    raw.decoder = decoders.WordPiece()
+    assert restored.decode(long_ids) == raw.decode(long_ids, skip_special_tokens=False)
+    assert len(native_calls) == previous_calls
+
+
 def test_owned_bytelevel_keeps_native_cache_with_transformers_cleanup(monkeypatch):
     from transformers.tokenization_utils_tokenizers import TokenizersBackend, logger
 

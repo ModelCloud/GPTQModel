@@ -66,6 +66,29 @@ The same provider uses TokeNicer's native ByteLevel decoder when available.
 Offsets, token insertion, padding and truncation use the saved framework
 provider.
 
+## Whisper transcript decode
+
+The vendored Whisper tokenizer uses the shared native ByteLevel table for
+eligible transcript IDs. Its existing provider still strips prompts, handles
+timestamp tokens and offsets, and applies optional transcript normalization.
+Explicit tokenizer pipelines and an exposed mutable decoder use the
+framework's decoder.
+
+```mermaid
+flowchart TD
+    A["WhisperTokenizer.decode"] --> B["Existing prompt and timestamp handling"]
+    B --> C{"Owned ByteLevel table accepts the IDs?"}
+    C -->|Yes| D["TokeNicer text reconstruction"]
+    C -->|No| E["Framework text reconstruction"]
+    D --> F["Existing normalization and timestamp output"]
+    E --> F
+```
+
+| Case | Earlier provider | Updated provider |
+| --- | --- | --- |
+| Eligible transcript IDs | Framework ByteLevel decoder | TokeNicer ByteLevel decoder |
+| Explicit pipeline or exposed mutable decoder | Framework decoder | Framework decoder |
+
 ## Marian, PLBART, and BertGeneration decode
 
 The original Marian and PLBART providers remap ordinary token IDs to TokeNicer

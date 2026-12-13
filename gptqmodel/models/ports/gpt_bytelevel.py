@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Owned native ByteLevel decode for the vendored GPT-2 and GPT-NeoX providers."""
+"""Owned native ByteLevel decode for vendored tokenizer providers."""
 
 from gptqmodel_torch.tokenization.equivalence import register_transformers_equivalent
 from gptqmodel_torch.tokenization.owned_bytelevel import (
@@ -31,6 +31,12 @@ def select_owned_provider(provider, options):
         owned_provider = GPT2Tokenizer
     elif provider is _VendoredGPTNeoXTokenizer:
         owned_provider = GPTNeoXTokenizer
+    elif provider.__module__ == "gptqmodel.models.ports.native.whisper.tokenization_whisper":
+        from .native.whisper.tokenization_whisper import WhisperTokenizer
+
+        if provider is not WhisperTokenizer:
+            return provider, None
+        owned_provider = provider
     else:
         return provider, None
     if not _EXPLICIT_PIPELINE.intersection(options) and (builder := _native_decoder_builder()) is not None:

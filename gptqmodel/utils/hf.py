@@ -867,6 +867,7 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
     if provider.__module__ in {
         "gptqmodel.models.ports.native.gpt2.tokenization_gpt2",
         "gptqmodel.models.ports.native.gpt_neox.tokenization_gpt_neox",
+        "gptqmodel.models.ports.native.whisper.tokenization_whisper",
     }:
         from ..models.ports.gpt_bytelevel import select_owned_provider
 
