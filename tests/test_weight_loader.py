@@ -802,6 +802,29 @@ def test_misaligned_tensor_offsets_are_read_correctly(tmp_path):
         assert torch.equal(got[name], value)
 
 
+@pytest.mark.parametrize("modules", [[], ()])
+def test_empty_module_selection_loads_no_checkpoint_tensors(tmp_path, modules):
+    checkpoint = tmp_path / "model.safetensors"
+    save_file({"left.weight": torch.full((2, 2), 3.0), "right.weight": torch.full((2, 2), 7.0)}, checkpoint)
+    target = nn.ModuleDict({
+        "left": nn.Linear(2, 2, bias=False),
+        "right": nn.Linear(2, 2, bias=False),
+    })
+    with torch.no_grad():
+        for parameter in target.parameters():
+            parameter.zero_()
+    loader = WeightLoader(Placement.single("cpu"), strict=True)
+    report = loader.load(target, checkpoint, modules=modules)
+
+    assert report.loaded == report.missing == report.unexpected == report.offloaded == []
+    assert all(torch.count_nonzero(parameter).item() == 0 for parameter in target.parameters())
+
+    report = loader.load(target, checkpoint, modules=["left"])
+    assert report.loaded == ["left.weight"]
+    assert torch.equal(target["left"].weight, torch.full((2, 2), 3.0))
+    assert torch.count_nonzero(target["right"].weight).item() == 0
+
+
 @linux_only
 def test_module_scoped_load_maps_only_that_layer(tmp_path):
     torch.manual_seed(0)

@@ -241,7 +241,7 @@ class WeightLoader:
         tied = find_tied_parameters(model)
         state = model.state_dict(keep_vars=True)
         buffer_names = {name for name, _ in model.named_buffers()}
-        scope = tuple(modules) if modules else None
+        scope = None if modules is None else tuple(modules)
 
         def in_scope(name: str) -> bool:
             return scope is None or any(p == "" or name == p or name.startswith(f"{p}.") for p in scope)

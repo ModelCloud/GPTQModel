@@ -204,6 +204,11 @@ suspended, so its import-time Accelerate bindings match an ordinary import.
 
 ## WeightLoader
 
+An omitted `modules` selection loads the full checkpoint for the model.
+An explicit empty sequence selects no tensors. A nonempty sequence limits
+reports and assignments to those modules and their descendants.
+
+
 ```python
 import torch
 from gptqmodel.weight_loader import Placement, WeightLoader
