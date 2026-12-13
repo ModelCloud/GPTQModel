@@ -597,6 +597,12 @@ class StageInputsCapture:
                     embedding_device = get_device(input_embeddings)
                     if embedding_device != META:
                         forward_device = embedding_device
+                # Device movers may replace mapping entries and list items.
+                # Keep processor-owned source inputs on their original devices.
+                example = {
+                    key: value.copy() if isinstance(value, list) else value
+                    for key, value in example.items()
+                }
                 example = self.gptq_model.move_input_capture_example(example, forward_device)
                 if (
                     embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)

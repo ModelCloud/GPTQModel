@@ -266,3 +266,19 @@ AFTER   layer-0 hidden, attention mask and position embeddings equal HF exactly
 - Quality sweeps of the affected families after quantization.
 - Qwen3-Omni audio replay; the shared DeepStack hooks are wired but the audio
   path was not exercised in this change.
+
+## Lifetime of staged source inputs
+
+Before the capture stage calls a device mover, it creates a local mapping
+and copies any list containers that a model-specific mover can update. The
+original prepared input keeps its source tensors on their original devices.
+Previously, moving the entries in place kept every image or video batch on
+the GPU until the processor released the entire calibration dataset.
+
+```mermaid
+flowchart LR
+    A["Prepared CPU token or multimodal batch"] --> B["Copy the mapping and mutable list containers"]
+    B --> C["Stage the current batch on its execution device"]
+    C --> D["Capture first-layer inputs for replay"]
+    C --> E["Release transient source tensors after capture"]
+```
