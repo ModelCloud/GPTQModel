@@ -25,7 +25,8 @@ def test_normal_word_pair_bpe_uses_native_engine_when_available(make_provider, m
     module = pytest.importorskip("tokenicer.engines._jit", exc_type=ImportError)
     from tokenicer import EngineConfig
 
-    if getattr(module.native(EngineConfig()), "PairBPE", None) is None:
+    native = getattr(module, "native", None)
+    if native is None or getattr(native(EngineConfig()), "PairBPE", None) is None:
         pytest.skip("TokeNicer native pair engine is unavailable")
 
     fallback = EndOfWordBPE._split
