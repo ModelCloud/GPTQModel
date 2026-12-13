@@ -27,39 +27,40 @@ def _compiled_variants(kernel, device):
 
 @requires_cuda
 @pytest.mark.cuda
-def test_gguf_wide_output_restore_reuses_one_compilation_across_m():
+def test_gguf_bias_cast_reuses_one_compilation_across_m():
     from gptqmodel.nn_modules.qlinear import gguf_triton
     from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
     from gptqmodel.nn_modules.qlinear.gguf_triton import GGUFTritonKernel
 
     in_features, out_features = 256, 64
-    linear = torch.nn.Linear(in_features, out_features, bias=False, dtype=torch.float32)
+    linear = torch.nn.Linear(in_features, out_features, bias=True, dtype=torch.float32)
     with torch.no_grad():
         linear.weight.fill_(1.0)
+        linear.bias.zero_()
     source = GGUFTorchLinear(
         bits="q4_k", group_size=-1, sym=True, desc_act=False,
         in_features=in_features, out_features=out_features,
-        bias=False, register_buffers=False,
+        bias=True, register_buffers=False,
     )
     source.pack_original(linear, scales=None, zeros=None)
     source.post_init()
     module = GGUFTritonKernel(
         bits="q4_k", group_size=-1, sym=True, desc_act=False,
         in_features=in_features, out_features=out_features,
-        bias=False, register_buffers=True,
+        bias=True, register_buffers=True,
     )
     module.load_state_dict(source.state_dict(), strict=True)
     module = module.to("cuda").eval()
 
-    kernel = gguf_triton._gguf_restore_wide_output_kernel
+    kernel = gguf_triton._gguf_bias_cast_output_kernel
     device = torch.cuda.current_device()
     before = _compiled_variants(kernel, device) if kernel.device_caches else 0
 
     for rows in (16, 17, 33, 64):
-        # BF16 without a bias is the wide-input path that runs the restore kernel.
         module(torch.full((rows, in_features), 300.0, device="cuda", dtype=torch.bfloat16))
 
-    assert _compiled_variants(kernel, device) - before <= 1
+    after = _compiled_variants(kernel, device)
+    assert after > 0 and after - before <= 1
 
 
 @requires_cuda
