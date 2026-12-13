@@ -63,13 +63,19 @@ def _awq_affine_qparams(
         if range_device.type not in ("cpu", "cuda"):
             range_device = torch.device("cpu")
     span = maximum.to(range_device).to(wide) - minimum.to(range_device).to(wide)
-    scales = span.clamp_(min=1e-5).div_(max_code).to(device=w.device, dtype=w.dtype)
+    # A tensor divisor uses division on CUDA. A rounded scalar reciprocal
+    # can push an exact checkpoint midpoint to the adjacent scale.
+    scales = span.clamp_(min=1e-5).div_(span.new_tensor(max_code)).to(device=w.device, dtype=w.dtype)
 
     # A finite input range can overflow its low-precision subtraction. The
     # maximum code can also decode outside the dtype even when the scale itself
     # is finite (for example 15 * 4368 > FP16_MAX).
     scale_limit = limits.max / max_code
-    repair_mask = None if range_is_safe else ~torch.isfinite(scales) | (scales.float() > scale_limit)
+    repair_mask = None
+    if not range_is_safe:
+        repair_mask = ~(scales * max_code).isfinite()
+        if scaled_zero_offset:
+            repair_mask |= scales.float() > scale_limit
     repair = repair_mask is not None and bool(repair_mask.any())
     if repair:
         if w.dtype == torch.bfloat16:
@@ -145,7 +151,19 @@ def _quantize_affine_groups(weight, bits, *, scaled_zero_offset=False, minimum=N
     )
     codes = _awq_round_affine_codes(weight, scales, zeros, max_code)
     if repair:
-        codes = _awq_bound_affine_codes(codes, zeros, scales, max_code)
+        # Affine grids are monotone. When both ends fit, every used code
+        # in that group fits. Keep the contiguous path for dense repairs.
+        distance = torch.maximum(zeros, max_code - zeros)
+        rows = (distance * scales).isinf().squeeze(1).nonzero(as_tuple=True)[0]
+        del distance
+        if rows.numel() > codes.shape[0] // 2:
+            del rows
+            codes = _awq_bound_affine_codes(codes, zeros, scales, max_code)
+        elif rows.numel():
+            repaired = _awq_bound_affine_codes(
+                codes.index_select(0, rows), zeros.index_select(0, rows), scales.index_select(0, rows), max_code,
+            )
+            codes.index_copy_(0, rows, repaired)
     return codes, scales, zeros
 
 
