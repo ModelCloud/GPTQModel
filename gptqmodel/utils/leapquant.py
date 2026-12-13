@@ -383,6 +383,9 @@ class LeapQuantState:
             dtype=_code_dtype(cfg.bits),
             device=self.device,
         )
+        # An unindexed accelerator selector denotes the current device only
+        # at allocation time. Subsequent operations follow the actual tensor.
+        self.device = self.codes.device
         self.key_scale = torch.ones((b, h, k), dtype=torch.float32, device=self.device)
         self.value_scale = torch.ones((b, h, v), dtype=torch.float32, device=self.device)
         self.factors_key = torch.zeros((b, h, k, r), dtype=torch.float16, device=self.device)
@@ -911,10 +914,11 @@ class LeapQuantState:
         return self.checkpoint_bytes() + self.buffer_bytes()
 
     def to(self, device: torch.device | str) -> "LeapQuantState":
-        device = torch.device(device)
-        tensors = {name: getattr(self, name).to(device) for name in _STATE_TENSORS}
+        codes = self.codes.to(device)
+        tensors = {name: getattr(self, name).to(codes.device) for name in _STATE_TENSORS if name != "codes"}
+        tensors["codes"] = codes
         self.__dict__.update(tensors)
-        self.device = device
+        self.device = codes.device
         self._omega = None
         self._omega_key = None
         self._scratch = {}
@@ -964,6 +968,8 @@ class LeapQuantLinearAttentionLayer(LinearAttentionLayer):
     ) -> LeapQuantState:
         shape = (int(num_sequences), int(num_heads), int(key_dim), int(value_dim), int(gate_dim))
         device = torch.device(device)
+        if device.index is None and device.type != "cpu":
+            device = torch.empty(0, device=device).device
         if self._leapquant is None:
             if self.state_quant is None:
                 raise RuntimeError("LeapQuant cache layer has no state_quant config")
