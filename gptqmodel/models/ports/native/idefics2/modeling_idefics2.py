@@ -245,9 +245,18 @@ class Idefics2Model(Idefics2PreTrainedModel):
             mask = (inputs_embeds == token).all(-1)
         else:
             mask = input_ids == self.image_token_id
-        if isinstance(image_hidden_states, (list, tuple)):
-            image_hidden_states = torch.cat(image_hidden_states)
-        return inputs_embeds.masked_scatter(mask.unsqueeze(-1), image_hidden_states.to(inputs_embeds))
+        batch, _, width = inputs_embeds.shape
+        if isinstance(image_hidden_states, torch.Tensor):
+            if image_hidden_states.numel() % (batch * width):
+                raise ValueError("Image features must match placeholder tokens in each batch row.")
+            image_hidden_states = image_hidden_states.reshape(batch, -1, width).unbind(0)
+        if len(image_hidden_states) != batch or any(item.shape[-1] != width for item in image_hidden_states):
+            raise ValueError("Image features must match placeholder tokens in each batch row.")
+        counts = mask.new_tensor([item.numel() // width for item in image_hidden_states], dtype=torch.long)
+        if not torch.equal(mask.sum(-1), counts):
+            raise ValueError("Image features must match placeholder tokens in each batch row.")
+        features = torch.cat(image_hidden_states).to(inputs_embeds)
+        return inputs_embeds.masked_scatter(mask.unsqueeze(-1), features)
 
     def project_patches(self, hidden, patch_mask):
         return self.connector(hidden, attention_mask=patch_mask.flatten(1))
@@ -256,21 +265,27 @@ class Idefics2Model(Idefics2PreTrainedModel):
     def get_image_features(self, pixel_values, pixel_attention_mask=None, **kwargs):
         b, n, _, h, w = pixel_values.shape
         flat = pixel_values.flatten(0, 1)
-        keep = flat.ne(0).flatten(1).any(1)
-        if self.keep_empty_image and not keep.any():
-            keep[0] = True
-        counts = keep.view(b, n).sum(-1)
+        pixel_masks = None if pixel_attention_mask is None else pixel_attention_mask.flatten(0, 1).bool()
+        keep = flat.ne(0).flatten(1).any(1) if pixel_masks is None else pixel_masks.flatten(1).any(1)
+        counts = keep.view(b, n).sum(-1).tolist()
+        total = sum(counts)
+        if total == 0:
+            if self.keep_empty_image and len(flat):
+                keep[0] = True
+            else:
+                width = self.config.text_config.hidden_size
+                return BaseModelOutputWithPooling(pooler_output=[flat.new_empty((0, width)) for _ in range(b)])
         pixels = flat[keep].to(self.vision_model.dtype)
         mask = (
             torch.ones((len(pixels), h, w), dtype=torch.bool, device=pixels.device)
-            if pixel_attention_mask is None
-            else pixel_attention_mask.flatten(0, 1)[keep].bool()
+            if pixel_masks is None
+            else pixel_masks[keep]
         )
         p = self.config.vision_config.patch_size
         patch_mask = mask.unfold(1, p, p).unfold(2, p, p).any(-1).any(-1)
         vision = self.vision_model(pixel_values=pixels, patch_attention_mask=patch_mask, return_dict=True, **kwargs)
         projected = self.project_patches(vision.last_hidden_state, patch_mask)
-        vision.pooler_output = [group.flatten(0, 1) for group in projected.split(counts.tolist())]
+        vision.pooler_output = [group.flatten(0, 1) for group in projected[:total].split(counts)]
         return vision
 
     @can_return_tuple

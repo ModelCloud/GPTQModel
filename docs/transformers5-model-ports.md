@@ -213,6 +213,14 @@ context at every step. The decoder now builds the table for the current
 key axis. A static cache still uses its full masked capacity, while dynamic
 decode builds only the live suffix.
 
+## Idefics2 image batch membership
+
+Idefics2 and SmolVLM now use an explicit pixel mask, when supplied, to decide
+which image slots belong to the image tower. Pixel values are used as a
+padding sentinel only when no mask was given. The native merger validates
+projected features against each text row before scattering them into the
+prompt, including calls with precomputed features.
+
 ## Optional dependencies
 
 | Extra | Packages | Used by |
