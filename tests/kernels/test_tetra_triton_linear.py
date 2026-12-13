@@ -301,3 +301,23 @@ def test_explicit_backend_resolves_to_the_fused_kernel():
     ) is TetraTritonLinear
     auto_kernels = importer.get_auto_backend_kernel_mapping()
     assert auto_kernels[METHOD.TETRA][FORMAT.TETRA] == {BACKEND.TETRA_TORCH: TetraLinear}
+
+
+@requires_gpu
+def test_fused_tetra_reads_a_strided_bias_loaded_by_assignment():
+    linear = nn.Linear(32, 64, bias=True)
+    _, layer = _build_pair(linear, _synthetic_result(32, 64), torch.bfloat16)
+    layer = layer.cuda().eval()
+    bias = torch.arange(128, device="cuda", dtype=torch.float32)[::2]
+    state = {**layer.state_dict(), "bias": bias}
+    layer.load_state_dict(state, assign=True)
+    layer.post_init()
+    assert layer.bias.stride() == (2,)
+    x = torch.zeros((2, 32), dtype=torch.bfloat16, device="cuda")
+    expected = bias.to(x.dtype).expand(2, -1)
+
+    with torch.inference_mode():
+        actual = layer(x)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert layer.bias is bias
