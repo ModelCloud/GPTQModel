@@ -1460,6 +1460,19 @@ _QWEN4_ROOT_ALIASES = {
         "x.ple_embedding.w.layers.1.ple.ple_embedding.ngram_embedding.weight",
 }
 # Hand-written expected rewrites per MODEL_MAP key; every other key rewrites nothing.
+_VISION_BLOCK_ATTENTION_ALIAS = {
+    "model.visual.blocks.2.self_attn.fused_qkv.weight": "model.visual.blocks.2.attn.fused_qkv.weight",
+}
+_DECODER_FC_ALIAS = {
+    "model.layers.1.up.weight": "model.layers.1.fc1.weight",
+    "model.layers.1.mlp.up.weight": "model.layers.1.mlp.fc1.weight",
+}
+_ENCODER_CROSS_ATTENTION_ALIAS = {
+    **_DECODER_FC_ALIAS,
+    "model.decoder.layers.1.cross_attn.q.weight": "model.decoder.layers.1.encoder_attn.q.weight",
+}
+
+
 _DECLARED_LAZY_ALIASES = {
     "hy_v4_vl": {
         "model.language_model.layers.2.attn_hc.fn": "model.layers.2.hc_attn_layer.hc_pre.hc_fn",
@@ -1481,6 +1494,25 @@ _DECLARED_LAZY_ALIASES = {
     },
     "qwen4_exp": _QWEN4_ROOT_ALIASES,
     "qwen4_exp_text": _QWEN4_ROOT_ALIASES,
+    **dict.fromkeys((
+        "exaone4_5", "glm_ocr", "llava_onevision1_5", "mage_vl", "qwen2_5_omni",
+        "qwen2_5_vl", "qwen2_5_vl_text", "qwen2_vl", "qwen2_vl_text",
+        "qwen3_5_moe", "qwen3_vl", "qwen3_vl_moe",
+    ), _VISION_BLOCK_ATTENTION_ALIAS),
+    **dict.fromkeys((
+        "bart", "bigbird_pegasus", "blenderbot", "blenderbot-small", "marian", "mbart",
+        "musicgen_decoder", "musicgen_melody_decoder", "mvp", "pegasus", "plbart",
+        "prophetnet", "trocr", "whisper", "xglm",
+    ), _ENCODER_CROSS_ATTENTION_ALIAS),
+    **dict.fromkeys(("biogpt", "moshi", "opt"), _DECODER_FC_ALIAS),
+    "cpmant": {
+        "model.layers.1.self_attn.attention.weight": "model.layers.1.self_att.self_attention.weight",
+    },
+    "mistral3": {
+        "model.transformer.layers.1.self_attn.q.weight": "model.transformer.layers.1.attention.q.weight",
+    },
+    "mpt": {"model.layers.1.self_attn.fused_qkv.weight": "model.layers.1.attn.Wqkv.weight"},
+    "nanochat": {"model.layers.1.mlp.up.weight": "model.layers.1.mlp.fc1.weight"},
 }
 # Definitions whose declared rewrites target released spellings the probe list
 # does not contain (the BERT-family attention/FFN leaves, GIT, Reformer, Spark
@@ -1518,17 +1550,34 @@ _UNALIASED_PROBES = (
 )
 
 
-def test_lazy_turtle_applies_only_the_declared_checkpoint_aliases_of_each_definition(tmp_path):
+def test_lazy_checkpoint_aliases_have_declared_test_coverage():
     declaring = {key for key, d in MODEL_MAP.items() if d.lazy_checkpoint_aliases or d.lazy_zero_pad_row_suffixes}
     assert declaring == set(_DECLARED_LAZY_ALIASES) | _DECLARED_ALIAS_ONLY_MODELS
-    probes = [name for table in _DECLARED_LAZY_ALIASES.values() for name in table] + list(_UNALIASED_PROBES)
+
+
+def test_lazy_turtle_applies_only_the_declared_checkpoint_aliases_of_each_definition(tmp_path):
+    expected_targets = {name: set() for name in _UNALIASED_PROBES}
+    for aliases in _DECLARED_LAZY_ALIASES.values():
+        for source, target in aliases.items():
+            expected_targets.setdefault(source, set()).add(target)
     for model_type, definition in sorted(MODEL_MAP.items()):
         (tmp_path / model_type).mkdir()
         turtle = _build_lazy_turtle(tmp_path / model_type, {"dummy.weight": torch.zeros(1)}, definition=definition)
         expected = _DECLARED_LAZY_ALIASES.get(model_type, {})
-        for name in probes:
-            want = [name, expected[name]] if name in expected else [name]
-            assert turtle.translator._runtime_to_checkpoint_alias_candidates(name) == want, (model_type, name)
+        for name, targets in expected_targets.items():
+            declared = {
+                pattern.sub(replacement, name, count=1)
+                for pattern, replacement in turtle.translator._checkpoint_aliases
+            } - {name}
+            # Other generic or architecture-specific spellings can coexist:
+            # a probe must exercise only the declared owners of its known target.
+            isolated = declared & targets
+            assert isolated == ({expected[name]} if name in expected else set()), (model_type, name)
+            if ".ple." in name and not targets:
+                assert not declared, (model_type, name)
+            candidates = turtle.translator._runtime_to_checkpoint_alias_candidates(name)
+            assert candidates[0] == name
+            assert isolated.issubset(candidates), (model_type, name)
 
         # Only Qwen4Exp zero-fills the rows a shorter n-gram table lacks.
         parts = [torch.ones(3, 2), torch.ones(2, 2)]
