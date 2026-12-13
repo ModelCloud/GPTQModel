@@ -467,13 +467,15 @@ class BailingPreTrainedModel(TypedPreTrainedModel):
     def _init_weights(self, module):
         if isinstance(module, (nn.Linear, nn.Embedding, Gate)):
             nn.init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
-            if getattr(module, "bias", None) is not None:
-                nn.init.zeros_(module.bias)
+            bias = module._parameters.get("bias")
+            if bias is not None:
+                nn.init.zeros_(bias)
             if isinstance(module, nn.Embedding) and module.padding_idx is not None:
                 with torch.no_grad():
                     module.weight[module.padding_idx].zero_()
-            if isinstance(module, Gate) and hasattr(module, "expert_bias"):
-                nn.init.zeros_(module.expert_bias)
+            # `expert_bias` is registered only by the non-legacy routing variant.
+            if isinstance(module, Gate) and "expert_bias" in module._buffers:
+                nn.init.zeros_(module._buffers["expert_bias"])
         elif isinstance(module, RMSNorm):
             nn.init.ones_(module.weight)
         elif isinstance(module, RotaryEmbedding):
