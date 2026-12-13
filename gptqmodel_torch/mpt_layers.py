@@ -27,11 +27,15 @@ class MptAttention(nn.Module):
         self.layer_idx = layer_idx
         self.n_heads = config.attention_heads
         self.head_dim = config.d_model // self.n_heads
-        self.softmax_scale = config.attn_config.softmax_scale or self.head_dim**-0.5
+        is_multiquery = getattr(config.attn_config, "attn_type", None) == "multiquery_attention"
+        self.kv_heads = 1 if is_multiquery else self.n_heads
+        self.qkv_sizes = (config.d_model, self.kv_heads * self.head_dim, self.kv_heads * self.head_dim)
+        scale = config.attn_config.softmax_scale
+        self.softmax_scale = self.head_dim**-0.5 if scale is None else scale
         self.clip_qkv = config.attn_config.clip_qkv
         self.attn_dropout_p = config.attn_config.attn_pdrop
         use_bias = not getattr(config, "no_bias", True)
-        self.fused_qkv = linear(config.d_model, config.d_model * 3, bias=use_bias)
+        self.fused_qkv = linear(config.d_model, sum(self.qkv_sizes), bias=use_bias)
         self.out = linear(config.d_model, config.d_model, bias=use_bias)
 
     def forward(self, hidden_states, position_bias, cache=None, attention_mask=None, **kwargs):
@@ -39,7 +43,7 @@ class MptAttention(nn.Module):
         if self.clip_qkv is not None:
             packed = packed.clamp(-self.clip_qkv, self.clip_qkv)
         q, k, v = (
-            part.unflatten(-1, (self.n_heads, self.head_dim)).transpose(1, 2) for part in packed.chunk(3, dim=-1)
+            part.unflatten(-1, (-1, self.head_dim)).transpose(1, 2) for part in packed.split(self.qkv_sizes, dim=-1)
         )
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
@@ -54,10 +58,11 @@ class MptAttention(nn.Module):
 class MptMLP(nn.Module):
     def __init__(self, config, *, linear=nn.Linear):
         super().__init__()
+        width = config.d_model * getattr(config, "expansion_ratio", 4)
         use_bias = not getattr(config, "no_bias", True)
-        self.up = linear(config.d_model, config.d_model * 4, bias=use_bias)
+        self.up = linear(config.d_model, width, bias=use_bias)
         self.act = nn.GELU()
-        self.down = linear(config.d_model * 4, config.d_model, bias=use_bias)
+        self.down = linear(width, config.d_model, bias=use_bias)
         self.dropout = config.attn_config.attn_pdrop
 
     def forward(self, hidden_states, residual):

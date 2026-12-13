@@ -46,6 +46,17 @@ row-scale fitting and block Hessian compensation in GPT-QModel.
 
 ## Accuracy checks
 
+Quiet-column equalization takes the median over output rows with nonzero
+weights. A live row can still contribute a zero in an individual column.
+An entirely zero projection uses unit column multipliers.
+
+```mermaid
+flowchart LR
+    A["Before: every output row"] --> B["Normalize rows and take the column medians"]
+    C["Now: live output rows"] --> D["Normalize rows and take the column medians"]
+    E["Entirely zero projection"] --> F["Use unit column multipliers"]
+```
+
 The one-gain-bit row of Table 8 uses shells 2 through 12. Equation (1)
 gives squared norm `2m` on shell `m`, or `16m` in checkpoint coordinates.
 The balanced encoder probes radii from shells 12, 11, 9 and 6 and keeps four

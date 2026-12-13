@@ -483,7 +483,28 @@ class G2PTQ(GPTQ):
 
         # Symmetrize before writes, since the grouped input may be a shared
         # expansion or a tensor held by the processor.
-        hessians = 0.5 * (hessians + hessians.transpose(1, 2))
+        transpose = hessians.transpose(1, 2)
+        symmetric = (hessians + transpose).mul_(0.5)
+        minimum, maximum = torch.aminmax(symmetric)
+        inverse_scale = None
+        if not bool(torch.isfinite(minimum) & torch.isfinite(maximum)):
+            overflow = torch.isinf(symmetric)
+            # Average before adding only at overflowed entries. Summing
+            # first keeps the original FP32 rounding for subnormal entries.
+            symmetric[overflow] = 0.5 * hessians[overflow] + 0.5 * transpose[overflow]
+            # The finite average can still make a FP32 inverse subnormal.
+            # Factor those groups in a power-of-two-scaled domain, then
+            # restore each inverse-Cholesky factor before the solver uses it.
+            affected = overflow.any(dim=-1).any(dim=-1)
+            peak = symmetric.abs().amax(dim=(-2, -1))
+            _, exponent = torch.frexp(peak)
+            exponent = torch.where(affected, (exponent - 1) & ~1, 0)
+            factor_scale = torch.ldexp(torch.ones_like(peak), exponent)
+            symmetric.div_(factor_scale.reshape(-1, 1, 1))
+            inverse_scale = factor_scale.rsqrt()
+        del transpose
+        hessians = symmetric
+        del symmetric
         self.group_hessians = None
         dead = input_energy == 0
         W.masked_fill_(dead, 0)
@@ -567,14 +588,18 @@ class G2PTQ(GPTQ):
                 group_factor, group_damp = self.hessian_inverse(hessians[group_index])
                 if group_factor is None:
                     return None, 1.0
+                if inverse_scale is not None:
+                    group_factor.mul_(inverse_scale[group_index])
                 factors[group_index].copy_(group_factor)
                 del group_factor
                 damps.append(group_damp)
             return factors, max(damps)
 
         def _prepare_cpu(cpu_device):
-            nonlocal hessians, gradient, weight_groups, scale, zero
+            nonlocal hessians, gradient, weight_groups, scale, zero, inverse_scale
             hessians = hessians.to(device=cpu_device)
+            if inverse_scale is not None:
+                inverse_scale = inverse_scale.to(cpu_device)
             gradient = gradient.to(device=cpu_device)
             # Keep the pre-inversion activation ordering and dead-column mask.
             weight_groups = weight_groups.to(device=cpu_device)

@@ -148,6 +148,7 @@ class MptConfig(TokenClassificationConfig):
             self.attn_config = MptAttentionConfig()
         elif isinstance(self.attn_config, dict):
             self.attn_config = MptAttentionConfig(**self.attn_config)
+        self.num_key_value_heads = 1 if self.attn_config.attn_type == "multiquery_attention" else self.n_heads
         super().__post_init__(**kwargs)
 
 

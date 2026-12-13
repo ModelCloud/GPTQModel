@@ -8,7 +8,7 @@ import math
 
 import torch
 
-from .w4a_activation import pack_activation
+from .w4a_activation import _CalibratedNVFP4Scale, pack_activation
 
 
 def llama_nvfp4_boundaries(layers, selected):
@@ -123,7 +123,7 @@ class NVFP4BoundaryQuantizer(torch.nn.Module):
         if self.observer is not None:
             self.observer(x)
         if self.calibrated:
-            kwargs["global_scale"] = self.global_scale
+            kwargs["global_scale"] = _CalibratedNVFP4Scale(self.global_scale)
         return pack_activation(x, mode, **kwargs)
 
 

@@ -38,10 +38,15 @@ def merge_deepstack(x, deepstack):
     return active, levels
 
 
+def add_deepstack_residual(x, visual_pos_masks, visual_embeds):
+    x = x.clone()
+    x[visual_pos_masks] += visual_embeds.to(x)
+    return x
+
+
 def add_deepstack(x, layer, visual_pos_masks, deepstack_visual_embeds):
     if layer < len(deepstack_visual_embeds):
-        x = x.clone()
-        x[visual_pos_masks] += deepstack_visual_embeds[layer].to(x)
+        return add_deepstack_residual(x, visual_pos_masks, deepstack_visual_embeds[layer])
     return x
 
 
