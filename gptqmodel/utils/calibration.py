@@ -1401,7 +1401,6 @@ def prepare_calibration_dataset(
                 f"rows but {len(attention_mask)} attention_mask rows."
             )
 
-        rows_changed = False
         prepared_rows = []
 
         for row_index, (row_ids, row_mask) in enumerate(zip(input_ids, attention_mask)):
@@ -1411,7 +1410,6 @@ def prepare_calibration_dataset(
                 # through the minimum-length filter below so one blank line in
                 # the calibration data cannot abort the whole run.
                 too_short_row_count += 1
-                rows_changed = True
                 continue
             if len(row_ids) != len(row_mask):
                 raise ValueError(
@@ -1438,12 +1436,10 @@ def prepare_calibration_dataset(
                 if first_real != 0 or last_real != row_len - 1:
                     row_ids = row_ids[first_real : last_real + 1]
                     row_mask = row_mask[first_real : last_real + 1]
-                    rows_changed = True
 
             if over_budget:
                 trimmed_row_count += 1
                 longest_trimmed_row = max(longest_trimmed_row, row_len)
-                rows_changed = True
                 if truncation_side == "left":
                     row_ids = row_ids[-max_positions:]
                     row_mask = row_mask[-max_positions:]
@@ -1456,7 +1452,6 @@ def prepare_calibration_dataset(
             # row needed trimming.
             if not any(row_mask):
                 dropped_padded_row_count += 1
-                rows_changed = True
                 continue
 
             # The minimum-length filter is per row and measures real tokens from
@@ -1469,43 +1464,16 @@ def prepare_calibration_dataset(
             # applied to the packed windows instead.
             if not concat_mode and sum(1 for keep in row_mask if keep) <= calibration_data_min_length:
                 too_short_row_count += 1
-                rows_changed = True
                 continue
 
             prepared_rows.append((row_ids, row_mask))
 
-        if rows_changed:
-            if not prepared_rows:
-                too_short_calibration_data_count += 1
-                continue
-
-            # Stripping or dropping rows can leave an item ragged. The batched
-            # path and the concatenation path consume rows one at a time, but
-            # the non-batched path stacks an item into a single tensor, so only
-            # that path needs the item made rectangular again.
-            widths = {len(row_ids) for row_ids, _ in prepared_rows}
-            if not support_batch_quantize and len(widths) > 1:
-                row_width = max(widths)
-                pad_token_id = getattr(tokenizer, "pad_token_id", 0) or 0
-                padded_rows = []
-                for row_ids, row_mask in prepared_rows:
-                    pad_len = row_width - len(row_ids)
-                    if pad_len <= 0:
-                        padded_rows.append((row_ids, row_mask))
-                    elif padding_side == "left":
-                        padded_rows.append(([pad_token_id] * pad_len + row_ids, [0] * pad_len + row_mask))
-                    else:
-                        padded_rows.append((row_ids + [pad_token_id] * pad_len, row_mask + [0] * pad_len))
-                prepared_rows = padded_rows
-
-            input_ids = [row_ids for row_ids, _ in prepared_rows]
-            attention_mask = [row_mask for _, row_mask in prepared_rows]
-
-        new_calibration_dataset.append(
-            {
-                "input_ids": input_ids,
-                "attention_mask": attention_mask,
-            }
+        if not prepared_rows:
+            too_short_calibration_data_count += 1
+            continue
+        new_calibration_dataset.extend(
+            {"input_ids": [row_ids], "attention_mask": [row_mask]}
+            for row_ids, row_mask in prepared_rows
         )
 
     if too_short_calibration_data_count > 0:

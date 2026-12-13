@@ -35,6 +35,23 @@ model.quantize(
 | `adapter_dataset` | `None` | as `dataset`; requires a `Lora` adapter |
 | `spill_path` | `None` | `None` or a path ([spilling layer inputs](#spilling-layer-inputs-to-disk)) |
 
+For token-ID calibration, `batch_size` counts individual decoder rows.
+Each normalized item can hold several rows, for example when the caller
+tokenized its dataset in chunks. Preparation separates the rows before
+sorting and collation. A definition that disables batching receives each
+row on its own. Named-tensor calibration keeps the supplied batch axis.
+
+```mermaid
+flowchart TD
+    A["prepare_calibration_dataset"] --> B{"Named tensor inputs"}
+    B -- "yes" --> C["_prepare_tensor_kwargs_dataset keeps each input batch"]
+    B -- "no" --> D["Normalize, trim and filter each token row"]
+    D --> E["Sort the retained rows or pack concat_size windows"]
+    E --> F{"support_batch_quantize"}
+    F -- "yes" --> G["collate_data uses at most batch_size rows"]
+    F -- "no" --> H["One prepared row per forward"]
+```
+
 The defaults are the previous `quantize()` keyword defaults, so a default
 `CalibrationConfig(dataset=data)` run writes the same checkpoint as the
 previous `quantize(data)` call. Measured on Qwen2.5-0.5B-Instruct (fp16, 64
