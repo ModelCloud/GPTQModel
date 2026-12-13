@@ -118,6 +118,7 @@ from ..utils.backend_config import (
     resolve_quantize_backend,
 )
 from ..utils.calibration import (
+    AUTO_BATCH_MAX_ROWS,
     AUTO_BATCH_SIZE,
     _chat_calibration_row_tokens,
     _columnar_mapping_examples,
@@ -128,6 +129,7 @@ from ..utils.calibration import (
     _messages_char_count,
     auto_batch_size,
     calibration_masked_input_width,
+    calibration_position_budget,
     prepare_calibration_dataset,
 )
 from ..utils.device import get_device
@@ -3273,8 +3275,20 @@ class BaseQModel(nn.Module):
             except Exception:  # pragma: no cover - driver edge cases
                 free_bytes = None
 
-        rows = _calibration_row_count(calibration)
+        # Packed windows may outnumber source documents. Collation applies
+        # the cap to the windows it actually emits.
+        rows = AUTO_BATCH_MAX_ROWS if calibration.concat_size else _calibration_row_count(calibration)
         tokens = _calibration_tokens_per_row(self, calibration)
+        prepare_dataset = getattr(self, "prepare_dataset", None)
+        if (
+            not calibration.concat_size
+            and not getattr(self, "conversation_calibration", False)
+            and getattr(self, "calibration_inputs", None) != "tensor_kwargs"
+            and getattr(prepare_dataset, "__func__", prepare_dataset) in (None, BaseQModel.prepare_dataset)
+        ):
+            max_positions, _ = calibration_position_budget(config)
+            if max_positions is not None:
+                tokens = min(tokens, max_positions)
         batch = auto_batch_size(
             rows=rows,
             tokens_per_row=tokens,
@@ -3285,7 +3299,7 @@ class BaseQModel(nn.Module):
         )
         where = "device unmeasurable" if free_bytes is None else f"free {free_bytes / 1024 ** 3:.1f} GiB"
         log.info(
-            "Calibrate: batch_size=auto -> %d (rows=%d, tokens/row=%d, %s)",
+            "Calibrate: batch_size=auto -> %d (row cap=%d, tokens/row=%d, %s)",
             batch, rows, tokens, where,
         )
         return batch
