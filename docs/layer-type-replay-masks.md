@@ -239,3 +239,18 @@ and `::test_replay_kwargs_match_native_layer_type`).
 - `stage_subset.py:1341` removes hooks outside a `finally`; a failed quantization
   already leaves the model unusable, so this is unchanged.
 - `CalibrationConfig.min_length` still checks the padded length of the first row.
+
+## CUDA stream ownership of normalized masks
+
+The fallback normalizer can cache a compact vector for a versioned mask.
+CUDA cache entries belong to the stream that enqueued their computation.
+Previously, a second stream could clone the cached vector while its producer
+was still filling it. Each stream now normalizes its first request and reuses
+its own cached vector on subsequent requests.
+
+```mermaid
+flowchart LR
+    A["Versioned CUDA mask and current stream"] --> B{"Entry exists for this stream?"}
+    B -- "yes" --> C["Clone the cached compact vector"]
+    B -- "no" --> D["Normalize and queue a private copy on this stream"]
+```
