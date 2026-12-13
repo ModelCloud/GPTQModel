@@ -572,8 +572,8 @@ class NormConfig:
     # value, measured relative to that parameter's mean absolute effective value.
     reg: float = 1e-3
     seed: int = 0
-    # Tagged module names ending with any of these suffixes are left untouched.
-    skip: Tuple[str, ...] = ()
+    # Leave tagged module names ending with the given suffix or suffixes untouched.
+    skip: Union[str, Tuple[str, ...]] = ()
 
     def __post_init__(self):
         if self.teacher is None:
@@ -585,7 +585,10 @@ class NormConfig:
             raise ValueError("NormConfig.lr must be finite and positive.")
         if not math.isfinite(self.reg) or self.reg < 0:
             raise ValueError("NormConfig.reg must be finite and non-negative.")
-        self.skip = tuple(self.skip)
+        if isinstance(self.skip, str):
+            self.skip = (self.skip,) if self.skip else ()
+        else:
+            self.skip = tuple(self.skip)
 
 
 class FallbackStrategy(str, Enum):
