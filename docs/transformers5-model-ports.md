@@ -427,6 +427,13 @@ flowchart TD
     N --> R["Text and vision router assignments"]
 ```
 
+## MPT output logit scaling
+
+The shared causal head previously returned the raw MPT projection even when
+the checkpoint supplied `logit_scale`. MPT now resolves the numeric scale
+at construction, including `inv_sqrt_d_model`, and applies it to the projected
+logits before computing loss or returning scores to generation.
+
 ## Geometry overrides and decoder schedules
 
 Model config loading accepts the published and canonical spellings for a

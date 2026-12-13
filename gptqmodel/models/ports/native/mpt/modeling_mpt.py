@@ -94,8 +94,18 @@ class MptForCausalLM(TransformerCausalLMForward, MptPreTrainedModel, GenerationM
         super().__init__(config)
         self.transformer = MptModel(config)
         self.vocab_size = config.vocab
+        scale = config.logit_scale
+        if scale == "inv_sqrt_d_model":
+            scale = config.d_model**-0.5
+        elif isinstance(scale, str):
+            raise ValueError(f"Unsupported MPT logit_scale {scale!r}.")
+        self.logit_scale = scale
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
+
+    def _project_logits(self, hidden_states):
+        logits = super()._project_logits(hidden_states)
+        return logits if self.logit_scale in (None, 1.0) else logits * self.logit_scale
 
 
 class MptForSequenceClassification(GenericForSequenceClassification, MptPreTrainedModel):
