@@ -93,6 +93,21 @@ def _codec_tables(width, seed, codebook):
     return signs, book.bfloat16().float()
 
 
+class _DenseTail(dict):
+    """Logical tail views over a bounded GPU allocation."""
+
+    __slots__ = ("storage",)
+
+    def __init__(self, storage, length):
+        super().__init__((name, tensor[..., :length, :]) for name, tensor in storage.items())
+        self.storage = storage
+
+    def __setitem__(self, name, tensor):
+        # Reorder/repeat replace the records and their original backing storage.
+        super().__setitem__(name, tensor)
+        self.storage = None
+
+
 class _PackedBlock(dict):
     """A block view with a reference to the contiguous batch that owns it."""
 
@@ -286,6 +301,24 @@ class SealKVLayer(TurboQuantLayer):
         rows_per_block = self.batch_size * self.num_heads * self.block_size
         return max(8, min(32, 4096 // max(1, rows_per_block)))
 
+    def _extend_dense_tail(self, tail, incoming):
+        old_length = tail["k"].shape[-2]
+        length = old_length + incoming["k"].shape[-2]
+        if isinstance(tail, _DenseTail) and tail.storage is not None:
+            storage = tail.storage
+        else:
+            storage = {
+                name: tensor.new_empty((*tensor.shape[:-2], self.window, tensor.shape[-1]))
+                for name, tensor in tail.items()
+            }
+            for name, tensor in storage.items():
+                tensor[..., :old_length, :].copy_(tail[name])
+        # Only write past the published prefix. A failed attention call leaves
+        # every value in the old logical tail intact.
+        for name, tensor in storage.items():
+            tensor[..., old_length:length, :].copy_(incoming[name])
+        return _DenseTail(storage, length)
+
     def _stage(self, key_states, value_states):
         self.lazy_initialization(key_states, value_states)
         self._validate_update(key_states, value_states)
@@ -302,6 +335,12 @@ class SealKVLayer(TurboQuantLayer):
             incoming = {n: x[..., count:, :] for n, x in incoming.items()}
         elif len(chunks) > 1 and "k" in chunks[-1]:
             tail = chunks.pop()
+            if (
+                self.cuda_backend and self.batch_size > 1
+                and 0 < key_states.shape[-2] <= self.window - tail["k"].shape[-2]
+            ):
+                chunks.append(self._extend_dense_tail(tail, incoming))
+                return chunks
             incoming = {n: torch.cat((tail[n], x), -2) for n, x in incoming.items()}
             if incoming["k"].shape[-2] <= self.window:
                 chunks.append(incoming)
@@ -424,6 +463,10 @@ class SealKVLayer(TurboQuantLayer):
 
     def storage_bytes(self):
         size = super().storage_bytes()
+        tail = self._chunks[-1] if self._chunks else None
+        if isinstance(tail, _DenseTail) and tail.storage is not None:
+            length = tail["k"].shape[-2]
+            size += sum(t[..., length:, :].numel() * t.element_size() for t in tail.storage.values())
         if self._arena is not None:
             size += sum(t[self._arena_used :].numel() * t.element_size() for t in self._arena.values())
         return size
