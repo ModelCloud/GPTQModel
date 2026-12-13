@@ -549,10 +549,10 @@ def rotate_for_sealing(rows, signs):
 def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *, workspace=None, strip=None):
     batch, qheads, _, dim = query.shape
     heads = sink["k"].shape[1]
+    context = 384 + blocks * 16
     if strip is None:
         # At small batches, two tiles reduce intermediate writes while
         # keeping more splits available for parallelism than four tiles.
-        context = 384 + blocks * 16
         if batch <= 8 and qheads >= 16 and dim == 128 and 4096 <= context <= 65536:
             strip = 2
         else:
@@ -586,8 +586,9 @@ def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mas
                 workspace[:] = (stream, partials, lse)
         group = qheads // heads
         grouped = query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and dim >= 16
-        # Amortize separate query and output rotations over long contexts.
-        rotated = 384 + blocks * 16 >= 8192
+        # Larger grouped batches amortize separate query and output rotations
+        # at shorter contexts, where repeating the rotation per split costs more.
+        rotated = context >= 8192 or (batch >= 8 and grouped and qheads >= 16 and dim == 128 and context >= 4096)
         q = query.contiguous()
         qr = torch.empty_like(q) if rotated else q
         merged = torch.empty_like(q, dtype=torch.float32) if rotated else out

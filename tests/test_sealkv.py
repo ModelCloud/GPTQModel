@@ -140,20 +140,22 @@ def test_fused_attention_matches_packed_cache(kb, vb, dtype, mask_kind):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("batch, heads, blocks", [(1, 1, 2049), (8, 8, 232)])
 @torch.inference_mode()
-def test_long_fused_attention_rotates_once():
+def test_fused_attention_with_rotated_query(batch, heads, blocks):
     from gptqmodel.utils import sealkv_cuda
 
     torch.manual_seed(42)
-    dim, blocks = 128, 2049
+    dim = 128
+    qheads = heads * 4
     config = LlamaConfig(
-        hidden_size=512, head_dim=dim, num_attention_heads=4, num_key_value_heads=1, num_hidden_layers=1
+        hidden_size=qheads * dim, head_dim=dim, num_attention_heads=qheads, num_key_value_heads=heads, num_hidden_layers=1
     )
     layer = make_kv_quant_cache(config, SealKVConfig(3, 2)).layers[0]
-    q = torch.randn(1, 4, 1, dim, device="cuda", dtype=torch.bfloat16)
+    q = torch.randn(batch, qheads, 1, dim, device="cuda", dtype=torch.bfloat16)
     if not sealkv_cuda.supported(q):
         pytest.skip("requires NVIDIA SM80+ and Triton")
-    sink = {n: torch.randn(1, 1, 128, dim, device=q.device, dtype=q.dtype) for n in ("k", "v")}
+    sink = {n: torch.randn(batch, heads, 128, dim, device=q.device, dtype=q.dtype) for n in ("k", "v")}
     tail = {n: torch.randn_like(t).repeat(1, 1, 2, 1) for n, t in sink.items()}
     layer.lazy_initialization(sink["k"], sink["v"])
     records = [layer._seal({n: t[..., i : i + 16, :] for n, t in sink.items()}) for i in (0, 16)]
@@ -177,6 +179,7 @@ def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch):
     from gptqmodel.models.ports.native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
     from gptqmodel.utils import sealkv_cuda
 
+    torch.manual_seed(0)
     cfg = Qwen3Config(
         num_hidden_layers=2,
         vocab_size=64,
