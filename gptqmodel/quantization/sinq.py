@@ -402,11 +402,15 @@ class SINQ(RTN):
                     "SINQ tile gate must have one entry per tile, got "
                     f"{mask.numel()} entries for {blocks.shape[0]} tiles."
                 )
-            if bool(mask.all()):
+            # One count distinguishes all-on, all-off and mixed; the two halves
+            # of a mixed mask are nonempty, so their fits need no extra probe
+            # (#8785).
+            count = int(mask.sum())
+            if count == mask.numel():
                 return self._fit_tiles(
                     blocks, apply=True, iters=iters, weight_dtype=weight_dtype, codes_out=codes_out
                 )
-            if not bool(mask.any()):
+            if count == 0:
                 return self._fit_tiles(
                     blocks, apply=False, iters=iters, weight_dtype=weight_dtype, codes_out=codes_out
                 )
@@ -424,8 +428,6 @@ class SINQ(RTN):
                 (tiles, 1, width), dtype=torch.float32, device=blocks.device
             )
             for flag, selected in ((True, mask), (False, ~mask)):
-                if not bool(selected.any()):
-                    continue
                 part_blocks = blocks[selected]
                 part_codes = torch.empty_like(part_blocks, dtype=torch.uint8) if codes_out is not None else None
                 part_dequant, part_scale, part_zero, part_col = self._fit_tiles(
