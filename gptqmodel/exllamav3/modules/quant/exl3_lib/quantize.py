@@ -13,6 +13,8 @@ from functools import lru_cache
 
 import torch
 
+from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+
 from .....utils.host import to_cpu
 from .....utils.p2p import safe_move_to
 from ....ext import exllamav3_ext as ext
@@ -629,7 +631,7 @@ def block_ldl(H: torch.Tensor, b: int, verbose: bool):
         retry_cpu = False
         if H.is_cuda:
             _ensure_cuda_linalg_initialized(H.device)
-        L = torch.linalg.cholesky(H)
+        L = gpu_or_torch("cholesky", H)
         # H is not needed after this, move to CPU. Then overwrite H's GPU storage with L, since we can't otherwise
         # free up that VRAM as the tensor is referenced by the parent frame
         H_cpu = to_cpu(H)

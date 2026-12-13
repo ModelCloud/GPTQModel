@@ -90,3 +90,13 @@ def test_cholesky_ex_rejects_autograd_and_invalid_layout(accelerator):
     assert not gpu.cholesky_ex_supported(torch.empty((2, 3), device=accelerator))
     assert not gpu.cholesky_ex_supported(torch.empty((8, 16), device=accelerator)[:, ::2])
     assert not gpu.cholesky_ex_supported(matrix.detach().half())
+
+
+def test_cholesky_checks_status_and_returns_factor(accelerator):
+    lower = torch.tensor([[2.0, 0.0], [0.25, 1.0]], device=accelerator)
+    matrix = lower @ lower.mT
+    assert gpu.cholesky_supported(matrix, upper=True)
+    torch.testing.assert_close(gpu.cholesky(matrix, upper=True), lower.mT, atol=0, rtol=0)
+    matrix[-1, -1] = -1
+    with pytest.raises(torch.linalg.LinAlgError, match="linalg.cholesky.+order 2"):
+        gpu.cholesky(matrix, upper=True)
