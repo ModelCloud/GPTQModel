@@ -98,6 +98,18 @@ instead of recomputed.
 
 ### ILA-AMP: inter-layer aware activation mixed precision
 
+For per-group activation quantization, the range reduction reads complete
+groups and the partial tail in their original storage. The quantization
+buffer still pads the tail to a whole group.
+
+```mermaid
+flowchart LR
+    A["Before: input with a partial group"] --> B["Pad the full input separately for min and max"]
+    C["Now: input with a partial group"] --> D["Reduce the complete groups and the actual tail"]
+    B --> E["Fit per-group ranges"]
+    D --> E
+```
+
 Activation quantization is per-token and per-group: each row is split into
 groups that mirror the weight groups (`group_size`), and every group resolves
 its own asymmetric range `[min, max] * act_clip`.  A whole-row range collapses

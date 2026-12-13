@@ -669,6 +669,25 @@ def test_activation_quantizer_handles_a_partial_last_group():
     torch.testing.assert_close(out[0, 4], x[0, 4], rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_activation_tail_extrema_use_compact_storage(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    group = 32
+    offsets = torch.arange(3 * group + 16, device=device, dtype=torch.float32) // group * 16
+    entries = torch.arange(offsets.numel(), device=device, dtype=torch.float32).remainder(16)
+    x = torch.stack((entries + offsets, -entries - offsets)).repeat(64, 1)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True) as profile:
+        out = quantize_activation(x, 4, group_size=group)
+    # Every group spans 15 consecutive integer steps, with either sign.
+    torch.testing.assert_close(out, x, rtol=0, atol=0)
+    cat_bytes = sum(
+        event.self_cpu_memory_usage + event.self_device_memory_usage
+        for event in profile.key_averages() if event.key == "aten::cat"
+    )
+    assert cat_bytes <= 2 * x.shape[0] * 4 * x.element_size()
+
+
 def test_activation_quantizer_clip_shrinks_range():
     x = torch.tensor([[-10.0, -1.0, 0.0, 10.0]])
     clipped = quantize_activation(x, 8, clip=0.5)
