@@ -136,6 +136,44 @@ def test_standalone_awq_cuda_rounds_once_after_reduction():
             torch.testing.assert_close(actual, expected.to(values.dtype), atol=0, rtol=0)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("bits", [2, 3, 5, 6, 7, 8])
+def test_generic_awq_unpack_allocates_the_requested_code_tile(device, bits):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from gptqmodel_torch.awq import _unpack_columnwise
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    width = 207
+    blocks = (width + 31) // 32
+    words = torch.randint(
+        -(1 << 31), (1 << 31) - 1, (3, (width * bits + 31) // 32),
+        generator=torch.Generator().manual_seed(8887), dtype=torch.int32,
+    )
+    scalar_codes = []
+    mask = (1 << bits) - 1
+    for row in words.tolist():
+        stream = sum((word & 0xFFFFFFFF) << (32 * index) for index, word in enumerate(row))
+        scalar_codes.append([(stream >> (bits * column)) & mask for column in range(width)])
+    expected = torch.tensor(scalar_codes, dtype=torch.int32)
+
+    class CodeTiles(TorchDispatchMode):
+        def __init__(self):
+            self.dtypes = []
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten.empty.memory_format and tuple(args[0]) == (3, blocks, 32):
+                self.dtypes.append(kwargs["dtype"])
+            return func(*args, **(kwargs or {}))
+
+    with CodeTiles() as tiles:
+        output = _unpack_columnwise(words.to(device), bits, width, dtype=torch.int32)
+    assert torch.equal(output.cpu(), expected)
+    assert tiles.dtypes == [torch.int32]
+
+
 @pytest.mark.parametrize("bits", [2, 3, 5, 6, 7, 8])
 @pytest.mark.parametrize("width", [1, 17, 33, 79])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
