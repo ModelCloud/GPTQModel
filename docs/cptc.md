@@ -156,6 +156,18 @@ flowchart TD
 
 ## E2M5 rounding grid
 
+Offline Gaussian table fitting accumulates each Lloyd round by codebook cell.
+When PyTorch enables deterministic algorithms on CUDA or ROCm, the fit uses
+deterministic scatter-add for the weighted cell sums.
+
+```mermaid
+flowchart LR
+    A["Before: weighted cell sums"] --> B["Weighted bincount"]
+    C["Now: weighted cell sums"] --> D{"Accelerator fit with deterministic algorithms?"}
+    D -->|Yes| E["Scatter-add into a zeroed table"]
+    D -->|No| F["Weighted bincount"]
+```
+
 Each call to `fit_gaussian_table` builds one FP32 grid on the calling device
 and reuses it to round every candidate. A standalone `snap_e2m5` call builds
 a grid in its own execution context. CPU calls materialize the grid from
