@@ -523,13 +523,13 @@ class SealKVLayer(TurboQuantLayer):
                 i += 1
                 continue
             # A prefill can contain many independently sealed packed groups.
-            # Merge up to 32 before transforming so each field uses one CUDA
+            # Merge up to 128 before transforming so each field uses one CUDA
             # launch instead of one launch per group while bounding scratch.
             batch = [packed]
             fields = tuple(packed)
             signature = {name: (tensor.shape[1:], tensor.dtype, tensor.device) for name, tensor in packed.items()}
             i += 1
-            while i < len(groups) and len(batch) < 32:
+            while i < len(groups) and len(batch) < 128:
                 _, candidate = groups[i]
                 if candidate is None or tuple(candidate) != fields:
                     break
