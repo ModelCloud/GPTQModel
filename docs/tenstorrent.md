@@ -1282,3 +1282,18 @@ Decode is bit-exact against `TTBlockfloatLinear.dequantize`; the small
 short-token error is the FP32 GEMV rounding difference, and prefill follows
 MLX's reduced-precision matrix multiply. See
 [MLX runtime](mlx-runtime.md#tt-block-float-linear-and-embedding-dispatch).
+
+### Scale storage while packing block-float weights
+
+During exponent recovery, `decompose_blockfloat` checks every 16-value
+block against its candidate scale. Packing previously repeated each
+scale across all sixteen lanes. It now broadcasts one scale per block
+in both the candidate check and final code formation.
+
+```mermaid
+flowchart LR
+    A[Grid-aligned weight] --> B[View as 16-value blocks]
+    B --> C[Compute one scale per candidate block]
+    C --> D[Broadcast scale to check exact recovery]
+    D --> E[Broadcast selected scales to form codes]
+```

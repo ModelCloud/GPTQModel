@@ -255,3 +255,17 @@ def test_pack_keeps_bias_independent_of_dense_source():
     torch.testing.assert_close(got, torch.full((1, 4), 17.25), rtol=0, atol=0)
     torch.testing.assert_close(packed.state_dict()["bias"], torch.full((4,), 1.25), rtol=0, atol=0)
     assert packed.bias.data_ptr() != source.bias.data_ptr()
+
+
+def test_blockfloat_pack_broadcasts_its_scales_across_values():
+    weight = torch.zeros(2, 32)
+    weight[0, :16] = 2.0 ** -128
+    weight[0, 16:] = -0.5
+    weight[1, :16] = 0.75
+    weight[1, 16:] = 1.0
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        codes, exponents = decompose_blockfloat(weight, 4)
+    recovered = torch.ldexp((codes.double() - 7) / 4, exponents.int().unsqueeze(-1).expand(2, 2, 16).reshape(2, 32))
+    torch.testing.assert_close(recovered, weight.double(), rtol=0, atol=0)
+    assert exponents.tolist() == [[-126, -1], [-1, 0]]
+    assert all(evt.key != "aten::repeat_interleave" for evt in profile.key_averages())
