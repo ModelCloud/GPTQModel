@@ -107,6 +107,10 @@ class _DenseTail(dict):
         super().__setitem__(name, tensor)
         self.storage = None
 
+    def __eq__(self, other):
+        # Equality follows the visible records regardless of reserved capacity.
+        return dict.__eq__(self, other)
+
 
 class _PackedBlock(dict):
     """A block view with a reference to the contiguous batch that owns it."""
