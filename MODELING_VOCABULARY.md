@@ -302,6 +302,20 @@ released spellings to `gptqmodel_torch/checkpoint_keys.py` (or the family's
 own checkpoint adapter), proving a save/load round trip, then deleting the
 override.
 
+Two deviations need more than a rename and must not be attempted piecemeal:
+
+- `_W1W3W2MLP` (LFM2, LFM2-MoE, LFM3-VL, Phi-MoE, GRIN-MoE). The runtime
+  rename also needs a save-side released-name export: `quantize_checkpoint`
+  writes runtime names. LFM2-MoE additionally names its router
+  `feed_forward.gate`, the same leaf a canonical dense FFN would use, so the
+  export has to distinguish dense layers from MoE layers. The defused
+  `_ExpertContainer` also materializes its `down` projection from the fused
+  checkpoint bank; that path must be fixed before the runtime rename or the
+  reloaded expert stays on the meta device.
+- `dbrx.py::_Expert` (`w1`, `v1`, `w2`). Renaming changes the order of the
+  routed-expert accumulation, which moves bit-exact logits by ~6e-7. The
+  rename needs deterministic accumulation first, not a tolerance change.
+
 ### Tower final norms
 
 A vision or audio tower's post-encoder norm is a final norm: register it as

@@ -96,6 +96,28 @@ Marlin/BitBLAS formats) as well as GPTQ. A module the loader decided to quantize
 must have its `qweight` in the checkpoint; otherwise the load raises instead of
 leaving a zero-filled placeholder that produces NaN.
 
+### Native dynamic rules on released module paths
+
+When an older GPTQ checkpoint supplies native dynamic rules, the loader
+resolves its real checkpoint owners before constructing quantized modules.
+The first declared rule matching either the published spelling or the live
+owner determines an aliased module's configuration. A saved checkpoint
+carries those decisions under its canonical runtime paths.
+
+| Rule | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Released name excludes a dense owner | Install a packed placeholder and report missing payload | Keep the declared owner dense |
+| Released name changes quantization bits | Apply the default or a later canonical rule | Preserve the first matching override |
+
+```mermaid
+flowchart TD
+    L["GPTQModel builds the dense reload or export shell"] --> D["_canonicalize_checkpoint_dynamic"]
+    D --> A["Resolve physical checkpoint names to live owners"]
+    A --> R["Choose the applicable ordered rule"]
+    R --> Q["Install modules using canonical dynamic rules"]
+    Q --> S["Preserve canonical rules on re-save"]
+```
+
 ### Qwen2-VL and Qwen2.5-VL source-layout exports
 
 The composite Qwen VL definitions export the released checkpoint namespace

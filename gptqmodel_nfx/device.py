@@ -271,15 +271,18 @@ class NfxDeviceLinear(NativeLinear):
         )
         return bits.view(torch.float64)
 
+    def _packed_panel_linear(self, x, packed, escapes):
+        from ._fp64_panels import packed_linear
+
+        mod = self.load_kernel()
+        decode = mod.decode57_bits if self.dtype == torch.float64 else mod.decode28
+        return packed_linear(x, packed, escapes, self.exp_base, self.bias, decode)
+
     def _prefill(self, x: torch.Tensor) -> torch.Tensor:
         if self.in_features * self.out_features >= 2**21 and (
             self.dtype == torch.float64 or (self.fp32_mode == "auto" and self.packed is not None)
         ):
-            from ._fp64_panels import packed_linear
-
-            mod = self.load_kernel()
-            decode = mod.decode57_bits if self.dtype == torch.float64 else mod.decode28
-            return packed_linear(x, self.packed, self.escapes, self.exp_base, self.bias, decode)
+            return self._packed_panel_linear(x, self.packed, self.escapes)
         return torch.nn.functional.linear(x, self.decode(), self.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -299,6 +302,15 @@ class NfxDeviceLinear(NativeLinear):
             raise ValueError("expected activations with final dimension K on the packed weight device")
         shape = (*x.shape[:-1], self.out_features)
         x = x.reshape(-1, self.in_features)
+        bias = self.bias
+        needs_grad = torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad))
+        if needs_grad:
+            packed, escapes = self.packed, self.escapes
+            if packed is None:
+                packed, escapes, _ = self._planes().canonical()
+            with torch.autocast(device.type, enabled=False):
+                return self._packed_panel_linear(x, packed, escapes).reshape(shape)
+
         full_precision = self.dtype == torch.float64 or (
             torch.get_float32_matmul_precision() == "highest"
             and not torch.is_autocast_enabled(x.device.type)
@@ -313,11 +325,9 @@ class NfxDeviceLinear(NativeLinear):
                     self._auto_pending = False
         packed, escapes = self.packed, self.escapes
         if packed is None:
-            bias = self.bias
             if (
                 self._native_plane_gemv and self.fast and full_precision and x.shape[0] == 1
                 and x.is_cuda and torch.cuda.get_device_capability(x.device) == (8, 9)
-                and not (torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad)))
             ):
                 output = _ext.load().tiled28_gemv(
                     x.resolve_neg().contiguous(), self._plane_high, self._plane_mid, self._plane_tail,
@@ -327,7 +337,6 @@ class NfxDeviceLinear(NativeLinear):
             if (
                 self._hip_plane_gemv and self.fast and full_precision and x.shape[0] == 1 and x.is_cuda
                 and torch.cuda.get_device_properties(x.device).gcnArchName.split(":")[0] in ("gfx1200", "gfx1201")
-                and not (torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad)))
             ):
                 from . import hip
 
@@ -351,13 +360,14 @@ class NfxDeviceLinear(NativeLinear):
             packed, escapes, _ = planes.canonical()
         elif self.fast and x.shape[0] >= self.fast_min_rows and full_precision:
             return self._prefill(x).reshape(shape)
-        x = x.contiguous()
+        x = x.resolve_neg().contiguous()
         if x.data_ptr() % 16:
             # An offset view can be contiguous yet unaligned for vector loads.
             x = x.clone()
-        bias = self.bias
         if bias is None:
             bias = torch.zeros(self.out_features, dtype=self.dtype, device=x.device)
+        else:
+            bias = bias.resolve_neg().contiguous()
         mod = self.load_kernel()
         if self.dtype == torch.float32:
             out = mod.linear28(x, packed, escapes, self.exp_base, bias, self.mtile)

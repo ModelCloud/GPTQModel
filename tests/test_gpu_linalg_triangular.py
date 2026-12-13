@@ -6,6 +6,7 @@ import torch
 
 from gptqmodel_torch.linalg import _gpu_solve_triangular as native
 from gptqmodel_torch.linalg._gpu_bridge import KernelBuildError, supported_device
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 
 
 @pytest.fixture
@@ -50,6 +51,58 @@ def test_triangular_matches_cpu_oracle(device, interleaved, width, rows, upper, 
     actual = native.solve_triangular(system, rhs, upper=upper, unitriangular=unit)
     torch.testing.assert_close(actual.cpu(), expected, rtol=1e-13, atol=1e-14)
     assert actual.device == device
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("rows,width", [(7, 31), (16, 257), (24, 1025), (32, 193)])
+@pytest.mark.parametrize("column_major,upper", [(False, False), (True, True)])
+def test_matrix_solve_reads_sliced_factor_and_dense_rhs(device, dtype, rows, width, column_major, upper):
+    generator = torch.Generator().manual_seed(rows)
+    factor = torch.randn((rows * 2 + 1, rows * 3), generator=generator, dtype=dtype).to(device)
+    factor = factor[1::2, ::3].mT
+    factor.mul_(0.05)
+    unused = torch.ones((rows, rows), dtype=torch.bool, device=device)
+    factor.masked_fill_(unused.tril(-1) if upper else unused.triu(1), torch.nan)
+    unit = rows % 2 != 0
+    factor.diagonal().fill_(torch.nan if unit else 1.5)
+    shape = (width, rows) if column_major else (rows, width)
+    rhs = torch.randn(shape, generator=generator, dtype=dtype).to(device)
+    if column_major:
+        rhs = rhs.mT
+    expected = torch.linalg.solve_triangular(factor.cpu().double(), rhs.cpu().double(), upper=upper, unitriangular=unit)
+    result = try_gpu("solve_triangular", factor, rhs, upper=upper, unitriangular=unit)
+    if torch.version.hip is None and dtype == torch.float64 and rows == 32 and column_major:
+        assert result is None
+        result = linalg_dispatch("solve_triangular", factor, rhs, upper=upper, unitriangular=unit)
+    assert result is not None
+    assert result.dtype == dtype and result.device == device and result.stride() == rhs.stride()
+    tolerance = 1e-6 if dtype == torch.float32 else 1e-13
+    torch.testing.assert_close(result.cpu().double(), expected, atol=tolerance, rtol=tolerance)
+
+
+@pytest.mark.parametrize("dtype,exponents", [(torch.float32, (-130, 127)), (torch.float64, (-1025, 1023))])
+def test_matrix_solve_extreme_reciprocal_preserves_quotient(device, dtype, exponents):
+    diagonal = torch.tensor([2.0**power for power in exponents] * 2, dtype=dtype, device=device)
+    factor = torch.diag(diagonal)
+    rhs = diagonal.expand(257, -1).contiguous().mT
+    result = native.solve_triangular(factor, rhs)
+    torch.testing.assert_close(result, torch.ones_like(rhs), atol=0, rtol=0)
+
+
+def test_quantizer_dispatch_uses_matrix_view_kernel(device, monkeypatch):
+    from gptqmodel.utils import triangular
+
+    rows, width = 24, 1025
+    factor = torch.eye(rows + 6, device=device)[3:-3, 3:-3].mT
+    rhs = torch.randn(width, rows, device=device).mT
+
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("the measured matrix should use the direct view kernel")
+
+    monkeypatch.setattr(triangular._native, "triangular_solve", unexpected_fallback)
+    monkeypatch.setattr(torch.linalg, "solve_triangular", unexpected_fallback)
+    result = triangular.solve_triangular(factor, rhs)
+    torch.testing.assert_close(result, rhs, atol=0, rtol=0)
 
 
 def test_triangular_extreme_reciprocal_preserves_quotient(device):

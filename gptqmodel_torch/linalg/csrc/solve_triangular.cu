@@ -6,6 +6,7 @@
 #include <c10/cuda/CUDAException.h>
 #include <torch/extension.h>
 
+#include <limits>
 #include <type_traits>
 
 namespace {
@@ -165,6 +166,131 @@ torch::Tensor solve_triangular(const torch::Tensor& factor, const torch::Tensor&
   return output;
 }
 
+// Quantizer feedback often takes a diagonal view of a larger factor and a
+// transposed RHS. Read both layouts directly and keep substitution in FP32
+// or FP64 registers. The output retains the dense layout of the RHS.
+template <typename T, int Capacity, bool Upper, bool Exact>
+__global__ void solve_matrix_columns(
+    const T* __restrict__ factor, const T* __restrict__ rhs, T* __restrict__ output,
+    int order, int width, int64_t factor_row_stride, int64_t factor_col_stride,
+    bool column_major, bool unitriangular) {
+  constexpr int threads = 64;
+  const int rows = Exact ? Capacity : order;
+  __shared__ T triangle[Capacity][Capacity];
+  __shared__ T reciprocal[Capacity];
+  extern __shared__ __align__(16) unsigned char shared_rhs[];
+  auto* tile = reinterpret_cast<T (*)[threads + 1]>(shared_rhs);
+
+  const int lane = threadIdx.x;
+  const int start = blockIdx.x * threads;
+  for (int i = lane; i < rows * rows; i += threads) {
+    const int row = i / rows;
+    const int column = i % rows;
+    if (row == column) {
+      const T value = unitriangular ? T(1) : factor[row * factor_row_stride + column * factor_col_stride];
+      triangle[row][column] = value;
+      reciprocal[row] = T(1) / value;
+    } else if (Upper ? row < column : row > column) {
+      triangle[row][column] = factor[row * factor_row_stride + column * factor_col_stride];
+    }
+  }
+  if (column_major) {
+    for (int i = lane; i < threads * rows; i += threads) {
+      const int column = i / rows;
+      if (start + column < width) {
+        tile[i % rows][column] = rhs[start * rows + i];
+      }
+    }
+  }
+  __syncthreads();
+
+  const int column = start + lane;
+  if (column < width) {
+    T solved[Capacity];
+    #pragma unroll
+    for (int step = 0; step < Capacity; ++step) {
+      if (step >= rows) {
+        break;
+      }
+      const int row = Upper ? rows - 1 - step : step;
+      T sum = 0;
+      #pragma unroll
+      for (int index = 0; index < step; ++index) {
+        // Accumulate in increasing column order as in the general solver.
+        const int prev = Upper ? step - 1 - index : index;
+        const int pivot = Upper ? rows - 1 - prev : prev;
+        sum = fma(triangle[row][pivot], solved[prev], sum);
+      }
+      const T residual = (column_major ? tile[row][lane] : rhs[row * width + column]) - sum;
+      const T inverse = reciprocal[row];
+      solved[step] = isfinite(inverse) && fabs(inverse) >= std::numeric_limits<T>::min()
+          ? residual * inverse : residual / triangle[row][row];
+      if (column_major) {
+        tile[row][lane] = solved[step];
+      } else {
+        output[row * width + column] = solved[step];
+      }
+    }
+  }
+  if (column_major) {
+    __syncthreads();
+    for (int i = lane; i < threads * rows; i += threads) {
+      const int column = i / rows;
+      if (start + column < width) {
+        output[start * rows + i] = tile[i % rows][column];
+      }
+    }
+  }
+}
+
+template <typename T, int Capacity>
+void launch_matrix(const torch::Tensor& factor, const torch::Tensor& rhs,
+                   torch::Tensor& output, bool upper, bool unitriangular, bool column_major) {
+  constexpr int threads = 64;
+  const int rows = rhs.size(0);
+  const int width = rhs.size(1);
+  const size_t shared = column_major ? rows * (threads + 1) * sizeof(T) : 0;
+  const auto stream = at::cuda::getCurrentCUDAStream();
+  const auto kernel = rows == Capacity
+      ? (upper ? solve_matrix_columns<T, Capacity, true, true> : solve_matrix_columns<T, Capacity, false, true>)
+      : (upper ? solve_matrix_columns<T, Capacity, true, false> : solve_matrix_columns<T, Capacity, false, false>);
+  kernel<<<(width + threads - 1) / threads, threads, shared, stream>>>(
+      factor.const_data_ptr<T>(), rhs.const_data_ptr<T>(), output.mutable_data_ptr<T>(),
+      rows, width, factor.stride(0), factor.stride(1), column_major, unitriangular);
+}
+
+torch::Tensor solve_matrix(const torch::Tensor& factor, const torch::Tensor& rhs,
+                           bool upper, bool unitriangular) {
+  TORCH_CHECK(factor.is_cuda() && rhs.device() == factor.device() &&
+              (factor.scalar_type() == torch::kFloat32 || factor.scalar_type() == torch::kFloat64) &&
+              rhs.scalar_type() == factor.scalar_type(),
+              "expected matching FP32 or FP64 tensors on one CUDA/HIP device");
+  TORCH_CHECK(factor.layout() == torch::kStrided && rhs.layout() == torch::kStrided &&
+              !factor.is_neg() && !rhs.is_neg() && factor.dim() == 2 && rhs.dim() == 2,
+              "expected strided matrices without negative views");
+  const auto rows = rhs.size(0);
+  const auto width = rhs.size(1);
+  TORCH_CHECK(rows > 0 && rows <= 32 && width > 0 && width <= 16384 &&
+              factor.size(0) == rows && factor.size(1) == rows, "unsupported triangular solve dimensions");
+  const bool column_major = !rhs.is_contiguous();
+  TORCH_CHECK(!column_major || (rhs.stride(0) == 1 && rhs.stride(1) == rows), "expected a dense RHS matrix");
+  const c10::cuda::CUDAGuard guard(factor.device());
+  auto output = torch::empty_strided(rhs.sizes(), rhs.strides(), rhs.options());
+  AT_DISPATCH_FLOATING_TYPES(factor.scalar_type(), "triangular_solve_matrix", [&] {
+    if (rows <= 8) {
+      launch_matrix<scalar_t, 8>(factor, rhs, output, upper, unitriangular, column_major);
+    } else if (rows <= 16) {
+      launch_matrix<scalar_t, 16>(factor, rhs, output, upper, unitriangular, column_major);
+    } else if (rows <= 24) {
+      launch_matrix<scalar_t, 24>(factor, rhs, output, upper, unitriangular, column_major);
+    } else {
+      launch_matrix<scalar_t, 32>(factor, rhs, output, upper, unitriangular, column_major);
+    }
+  });
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return output;
+}
+
 template <int Rows>
 void launch_feedback(const torch::Tensor& factor, torch::Tensor& output) {
   const int width = factor.size(0);
@@ -205,5 +331,6 @@ torch::Tensor cptc_feedback(const torch::Tensor& factor, int64_t rows) {
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module, pybind11::mod_gil_not_used()) {
   module.def("solve_triangular", &solve_triangular, "Batched FP64 triangular solve");
+  module.def("solve_matrix", &solve_matrix, "Strided small FP32/FP64 triangular systems");
   module.def("cptc_feedback", &cptc_feedback, "FP32 CPTC feedback from an FP64 Cholesky factor");
 }
