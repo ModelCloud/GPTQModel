@@ -177,6 +177,28 @@ def test_gain_probe_resolves_parameterization():
     assert entry.scale == pytest.approx(1.0, abs=1e-6)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_gain_probe_batches_cuda_scalar_reads():
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaRMSNorm
+
+    module = LlamaRMSNorm(32).cuda().to(torch.bfloat16)
+    with torch.no_grad():
+        module.weight[::2].fill_(1.25)
+    device = module.weight.device
+    expected = module.weight.detach().cpu().double().abs().mean().item()
+    model = nn.Sequential(module)
+    resolve_norm_params(model, ["0"], ())
+    with torch.profiler.profile(activities=[
+        torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA,
+    ]) as profile:
+        entry, = resolve_norm_params(model, ["0"], ())
+    copies = [event for event in profile.events() if "Memcpy DtoH" in event.name]
+    assert entry.offset == 0.0
+    assert entry.scale == expected
+    assert entry.param.device == device
+    assert len(copies) == 3
+
+
 def test_gain_probe_rejects_unknown_parameterization():
     class ScaledRMSNorm(nn.Module):
         """Effective gain is `0.25 * weight`, matching neither supported hypothesis."""

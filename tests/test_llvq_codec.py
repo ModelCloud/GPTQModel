@@ -308,3 +308,22 @@ def test_all_shells_config_round_trip():
     restored = QuantizeConfig.from_quant_config(payload)
     assert type(restored) is LLVQConfig
     assert restored.codebook_search == config.codebook_search
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_llvq_quiet_input_reference_excludes_zero_column_magnitudes(device):
+    from gptqmodel.looper.llvq_processor import LLVQ
+
+    rng = torch.Generator().manual_seed(603)
+    weight = torch.randn((8, 64), generator=rng).to(device) * 0.02
+    weight[:, 7] *= 0.02
+    weight[:, 32:] = 0
+    config = LLVQConfig(codebook_search=CodeBookSearchConfig("fast"))
+    task = LLVQ(torch.nn.Linear(64, 8, bias=False, device=device), config)
+    task.nsamples = 64
+    result, _ = task.quantize_weight(weight, torch.eye(64, device=device), target_dtype=torch.float32)
+    probes = torch.zeros((3, 64), device=device, dtype=torch.float64)
+    probes[:, 7] = torch.tensor([1000, -500, 1500], device=device)
+    err = probes @ (result.quantized_weight.double() - weight.double()).T
+    assert err.square().sum().item() < 2
+    assert result.rotation_signs[7].abs() == 0.03125

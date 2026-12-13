@@ -141,7 +141,8 @@ def _probe_gain_offset(module: nn.Module, name: str) -> float:
     if eps is None:
         eps = torch.finfo(weight.dtype).eps
     unit = unit * torch.rsqrt(unit.square().mean(dim=axes, keepdim=True) + eps)
-    errors = {0.0: 0.0, 1.0: 0.0}
+    finite_checks = [torch.isfinite(unit).all()]
+    offset_errors = {0.0: [], 1.0: []}
     with torch.no_grad():
         try:
             candidate = copy.deepcopy(module).eval()
@@ -166,11 +167,18 @@ def _probe_gain_offset(module: nn.Module, name: str) -> float:
                     f"Norm tuning: `{name}` ({cls.__name__}) returned shape {tuple(output.shape)} for a "
                     f"{tuple(probe.shape)} gain probe."
                 )
-            if not bool(torch.isfinite(output).all()) or not bool(torch.isfinite(unit).all()):
-                raise ValueError(f"Norm tuning: `{name}` ({cls.__name__}) produced non-finite gain probe values.")
-            for offset in errors:
-                errors[offset] = max(errors[offset], (output.float() - (gain + offset) * unit).abs().max().item())
+            finite_checks.append(torch.isfinite(output).all())
+            for offset, errors in offset_errors.items():
+                errors.append((output.float() - (gain + offset) * unit).abs().max())
 
+    # Copy all scalar measurements together before deciding on the host.
+    (
+        finite_unit, finite_low, finite_high,
+        plain_low, plain_high, shifted_low, shifted_high,
+    ) = torch.stack([*finite_checks, *offset_errors[0.0], *offset_errors[1.0]]).tolist()
+    if not (finite_unit and finite_low and finite_high):
+        raise ValueError(f"Norm tuning: `{name}` ({cls.__name__}) produced non-finite gain probe values.")
+    errors = {0.0: max(plain_low, plain_high), 1.0: max(shifted_low, shifted_high)}
     matches = [offset for offset, error in errors.items() if error <= _PROBE_TOLERANCE]
     if len(matches) != 1:
         raise ValueError(

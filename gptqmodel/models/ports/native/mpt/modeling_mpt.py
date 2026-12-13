@@ -58,6 +58,7 @@ class MptModel(MptPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
+        self.embedding_dropout = nn.Dropout(config.emb_pdrop)
         self.blocks = nn.ModuleList(MptBlock(config, index) for index in range(config.layers_hidden))
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon, bias=False)
         self.gradient_checkpointing = False
@@ -85,7 +86,12 @@ class MptModel(MptPreTrainedModel):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Provide exactly one of input_ids and inputs_embeds.")
-        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
+        if inputs_embeds is None:
+            inputs_embeds = self.token_embedding(input_ids)
+            if self.training and self.config.embedding_fraction != 1.0:
+                frozen = inputs_embeds.detach()
+                inputs_embeds = frozen + (inputs_embeds - frozen) * self.config.embedding_fraction
+        hidden = inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         offset = cache.get_seq_length() if cache is not None else 0
@@ -120,6 +126,7 @@ class MptModel(MptPreTrainedModel):
                     blocked = blocked | ~mask
                     mask = hidden.new_zeros(blocked.shape)
                 mask = mask.masked_fill(blocked, minimum)
+        hidden = self.embedding_dropout(hidden)
         for layer in self.blocks:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, position_bias=bias, **kwargs)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)

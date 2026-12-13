@@ -355,6 +355,25 @@ for each assignment because Lloyd updates can change the centers.
 | Large codebook lookup | Prepare centered operands on every column | Prepare once per fixed codebook and data dtype in the current group |
 | Small assignment and ambiguous rows | Evaluate direct distances | Evaluate direct distances with the same precision and tie handling |
 
+### Row-normalized hard assignment
+
+With `enable_norm=True` and `norm_dim=1`, each component of a vector
+represents a different output row. `VPTQ.quantize_weight` puts the target in
+the coordinates of the stored row scales and offsets. `_quantize_column`
+uses the row scales to measure main and residual assignments in the original
+weight space. `_exact_assign` multiplies each component error by its row
+scale before squaring and reducing. Padded output rows contribute zero to the
+distance. Previously the assignment treated unequal rows as equally scaled
+and could select a different packed index.
+
+```mermaid
+flowchart LR
+    A["VPTQ.quantize_weight resolves stored row affine"] --> B["_vptq_pass groups row scales by vector width"]
+    B --> C["_quantize_column prepares main or residual vector"]
+    C --> D["_exact_assign scores scaled component errors"]
+    D --> E["Emit nearest stored code index"]
+```
+
 ## Inference and checkpoint compatibility
 
 Checkpoints saved by GPT-QModel contain `FORMAT.VPTQ`. `BACKEND.AUTO`, the
@@ -499,6 +518,27 @@ token error drops from `4.1e-4` to `1.2e-6` for every batch inside the window
 (up to 48 tokens). With residual,
 outlier, norm and permutation enabled, the same layer drops from 2.08 ms to
 0.31 ms at one token and 2.20 ms to 0.35 ms at eight.
+
+### Dense CUDA prefill validation and bias
+
+The dense prefill path previously used a synchronous value check on every
+native dequantization and then checked whether it could narrow the bias.
+The prepared layer now applies the same stream-local value validation policy
+as packed decode. Direct and unprepared inputs still use the existing
+validation. The prefill reduction receives the stored bias at its original
+precision without a representability probe.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward dense prefill"] --> B["_dequantize_cuda"]
+    B --> C{"Prepared inputs match the native key?"}
+    C -->|Yes| D["Run native value validation on stream"]
+    C -->|No| E["Use existing direct-input validation"]
+    D --> F["Reconstruct weight for this operation"]
+    E --> F
+    F --> G["Wide reduction and canonical bias"]
+    G --> H["Round to activation dtype"]
+```
 
 ### Bias epilogue precision
 

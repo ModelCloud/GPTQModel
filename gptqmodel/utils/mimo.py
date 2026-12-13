@@ -34,7 +34,7 @@ def is_mimo_encoded_weight(config: Any, name: str, weight: torch.Tensor) -> bool
         return False  # Auxiliary predictors are preserved in their source encoding.
     expert = pcre.fullmatch(
         r"model\.layers\.\d+\.mlp\.experts\.\d+\."
-        r"(?:gate_proj|up_proj|down_proj)\.weight",
+        r"(?:gate|up|down)(?:_proj)?\.weight",
         name,
     )
     encoded = weight.dtype == torch.float8_e4m3fn or (
@@ -138,7 +138,9 @@ def decode_mimo_weight(
     ):
         raise ValueError("MiMo FP8 requires two positive weight_block_size values")
     block = tuple(block)
-    match = pcre.fullmatch(r"model\.layers\.(\d+)\.self_attn\.qkv_proj\.weight", name)
+    # The source loader supplies the released key, while layer replay passes
+    # the canonical name after the checkpoint owner has been resolved.
+    match = pcre.fullmatch(r"model\.layers\.(\d+)\.self_attn\.(?:qkv_proj|fused_qkv)\.weight", name)
     if match is None:
         return _decode_fp8_blocks(weight, scale, block, target_dtype)
     if _field(config, "attention_projection_layout") != "fused_qkv":

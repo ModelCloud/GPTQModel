@@ -42,7 +42,10 @@ def llvq_column_scales(weight: torch.Tensor) -> torch.Tensor:
         if normalized.shape[0] == 0:
             return weight.new_ones((weight.shape[1],))
     typical = normalized.median(dim=0).values
-    reference = typical.median()
+    positive_typical = typical[typical > 0]
+    if positive_typical.numel() == 0:
+        return torch.ones_like(typical)
+    reference = positive_typical.median()
     scale = (reference / typical.clamp_min(tiny)).clamp(1, MAX_COLUMN_SCALE)
     # Leave ordinary columns alone. Limit amplification to five binary orders
     # and keep finite source values representable in coding coordinates.

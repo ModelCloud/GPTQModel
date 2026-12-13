@@ -136,3 +136,50 @@ def test_generic_api_rejects_unregistered_model_family(tmp_path):
     with pytest.raises(ValueError, match="Unsupported standalone decoder"):
         quantize_checkpoint(tmp_path, tmp_path / "unpublished")
     assert not (tmp_path / "unpublished").exists()
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("assign", [False, True])
+def test_awq_state_dict_materialization_prepares_decode_dtype(device, assign):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from gptqmodel_torch.llama import _AWQLinear
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    class RangeScans(TorchDispatchMode):
+        def __init__(self):
+            self.scans = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten.amin.default and args[0].device.type == device:
+                self.scans += 1
+            return func(*args, **(kwargs or {}))
+
+    with torch.device("meta" if assign else device):
+        layer = torch.nn.Sequential(_AWQLinear(1024, 1024, 128, False)).eval()
+    if not assign:
+        layer = layer.to(dtype=torch.float16)
+    state = {
+        "0.qweight": torch.full((1024, 128), -1, dtype=torch.int32, device=device),
+        "0.qzeros": torch.zeros((8, 128), dtype=torch.int32, device=device),
+        "0.scales": torch.full((8, 1024), 0.125, dtype=torch.float16, device=device),
+    }
+    layer.load_state_dict(state, assign=assign)
+    # The second checkpoint requires a wide decode. Replacing it before the
+    # first forward must also refresh the prepared dtype.
+    state["0.scales"] = torch.full_like(state["0.scales"], 8192)
+    layer.load_state_dict(state, assign=assign)
+    for key, value in layer.state_dict().items():
+        torch.testing.assert_close(value, state[key], rtol=0, atol=0)
+    assert set(layer.state_dict()) == set(state)
+
+    values = torch.zeros((1, 1024), dtype=torch.float16, device=device)
+    values[0, 17] = 2.0 ** -15
+    with torch.inference_mode(), RangeScans() as probe:
+        for _ in range(3):
+            result = layer(values)
+            expected = torch.full_like(result, 15 * 8192 * 2.0 ** -15)
+            torch.testing.assert_close(result, expected, rtol=0, atol=0)
+    assert probe.scans == 0

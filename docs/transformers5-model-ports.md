@@ -82,6 +82,16 @@ flowchart LR
     T --> D["Build the owned decoder and output head"]
 ```
 
+## BLOOM tensor-parallel partial sums
+
+The BLOOM legacy exact mode reads dense weight slices and accumulates its
+output and FFN down projections in shard order. Those projections do not
+execute their module-level calibration hook. The effective quantization plan
+now explicitly keeps both dense in this configuration. QKV and the FFN up
+projection continue through the normal quantization path. AWQ quantizes
+those eligible projections without scale folding in this variant because
+its usual fold assumes the dense targets execute their module forwards.
+
 ## Porting policy
 
 - **Every supported model is ported.** Each `MODEL_MAP` definition selects its
@@ -157,6 +167,13 @@ flowchart LR
 
 The modeling modules for all 142 native families are maintained in GPT-QModel. They retain their existing native module paths so checkpoint class lookup and downstream imports continue to work. The port generator lists these families in `INDEPENDENT_FAMILIES` and excludes their modeling files from both refresh and patch recording. The [native notice](../gptqmodel/models/ports/native/NOTICE) identifies the behavioral reference. Configuration and processor provenance is tracked separately from the modeling implementation.
 
+## MPT input embedding gradients
+
+MPT previously ignored the checkpoint's input embedding gradient fraction.
+During training, the token embedding lookup now preserves its forward values
+and scales the gradient of that lookup. Inference and explicitly supplied
+embedding tensors continue through the existing path.
+
 ## CohereCompass multimodal position metadata
 
 The prefill used to read CUDA scalars for each text, image or video run.
@@ -170,6 +187,13 @@ flowchart LR
     H --> R["Group modality runs and derive positions"]
     R --> P["Return position IDs and rotary deltas to the input device"]
 ```
+
+## BLOOM key validity in static generation
+
+BLOOM previously computed ALiBi directly from the input padding tensor,
+which mismatched the full allocated static key axis and could misread an
+already-prepared attention mask. BLOOM and Falcon now use the same
+key-validity normalization before constructing their own ALiBi biases.
 
 ## Vendored Transformers families
 
@@ -484,6 +508,14 @@ flowchart TD
     Parallel --> State["Carry the last state between windows and write the final state to the cache"]
     Sequential --> State
 ```
+
+## MPT training dropout
+
+MPT's attention probability dropout now accepts a fractional checkpoint
+value. The decoder applies the separate embedding dropout after input
+embedding lookup and the residual probability to both projected residual
+branches. Attention probability dropout stays inside the attention
+reduction. All three modules use the normal training/evaluation state.
 
 ## CohereCompass generation from an image prefix
 

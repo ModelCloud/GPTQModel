@@ -4139,6 +4139,16 @@ class BaseQModel(nn.Module):
         try:
             result = {}
             if embed_quant_config is not None:
+                if norm is not None:
+                    widths = self._norm_teacher_output_width_mismatch(
+                        prepared_teacher if prepared_teacher is not None else norm.teacher
+                    )
+                    if widths is not None:
+                        teacher_width, student_width = widths
+                        raise ValueError(
+                            "Norm tuning: teacher and student logits must have the same shape, "
+                            f"but their output heads have {teacher_width} and {student_width} features."
+                        )
                 result = self._requantize_embeddings(
                     calibration=calibration,
                     embed_quant_config=embed_quant_config,
@@ -4160,6 +4170,19 @@ class BaseQModel(nn.Module):
             if prepared_teacher is not None:
                 del prepared_teacher
                 torch_empty_cache()
+
+    def _norm_teacher_output_width_mismatch(self, teacher: nn.Module) -> Optional[Tuple[int, int]]:
+        getter = getattr(teacher, "get_output_embeddings", None)
+        if not callable(getter):
+            return None
+        try:
+            teacher_width = getattr(getter(), "out_features", None)
+            student_width = getattr(self.get_output_embeddings(), "out_features", None)
+        except NotImplementedError:
+            return None
+        if isinstance(teacher_width, int) and isinstance(student_width, int) and teacher_width != student_width:
+            return teacher_width, student_width
+        return None
 
     def _validate_requantize_norm(
         self,

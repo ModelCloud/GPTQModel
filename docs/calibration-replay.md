@@ -418,3 +418,24 @@ flowchart LR
     B --> C["Finish or recover the run"]
     C --> D["Restore the original setting"]
 ```
+
+## Base-module placement for input-embedding requantization
+
+Capture keeps an embedding on its dispatch device, or on its resident
+device during input-embedding requantization. That device also supplies
+the fallback for base
+modules in `StageInputsCapture.cache_inputs`, including rotary frequencies
+used before the first decoder hook. Explicit dispatch placement takes
+precedence. The activation cache can still be placed independently. Before
+this change, capture preserved the accelerator embedding but sent unhooked
+base modules to the CPU, causing the first RoPE operation to fail.
+
+```mermaid
+flowchart TD
+    R["StageInputsCapture.cache_inputs"] --> D{"Input embedding placement fixed by dispatch or requantization?"}
+    D -- "yes" --> E["Use the embedding execution device for base-module fallback"]
+    D -- "no" --> C["Use ordinary capture placement"]
+    E --> S["Explicit dispatch hooks keep their execution devices"]
+    C --> S
+    S --> F["Forward into the first-layer capture hook"]
+```

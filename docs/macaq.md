@@ -49,6 +49,11 @@ block-Hadamard. The W4A4 Triton GEMM reads packed tiles directly. The Torch
 fallback and W4A16 path reconstruct a temporary dense weight for the current
 forward and release it afterward; no dense weight cache is retained.
 
+The W4A16 Triton decoder writes that temporary weight directly in the
+consuming dtype. Ordinary FP16 calls store FP16; the range-protected reduction
+stores FP32. Both paths retain the wide reduction and canonical bias and
+release the decoded weight after use.
+
 The W4A4 Triton path also ports Huawei's fused activation transform, native
 `tl.dot_scaled` GEMM, decode-aware launch tiles, and fused bias/output cast.
 It uses separately measured launch tiles on the Radeon AI PRO R9700 (RDNA4

@@ -63,7 +63,7 @@ class MptMLP(nn.Module):
         self.up = linear(config.d_model, width, bias=use_bias)
         self.act = nn.GELU()
         self.down = linear(width, config.d_model, bias=use_bias)
-        self.dropout = config.attn_config.attn_pdrop
+        self.dropout = getattr(config, "resid_pdrop", 0.0)
 
     def forward(self, hidden_states, residual):
         return residual + F.dropout(self.down(self.act(self.up(hidden_states))), self.dropout, self.training)
@@ -76,7 +76,7 @@ class MptBlock(nn.Module):
         self.self_attn = MptAttention(config, layer_idx, linear=linear)
         self.norm_2 = nn.LayerNorm(config.d_model, bias=False, eps=config.layer_norm_epsilon)
         self.mlp = MptMLP(config, linear=linear)
-        self.resid_attn_dropout = nn.Dropout(config.attn_config.attn_pdrop)
+        self.resid_attn_dropout = nn.Dropout(getattr(config, "resid_pdrop", 0.0))
 
     def forward(self, hidden_states, position_bias, attention_mask, layer_past=None, **kwargs):
         attended, _ = self.self_attn(

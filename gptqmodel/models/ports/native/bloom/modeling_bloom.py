@@ -8,6 +8,8 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
+from gptqmodel_torch.attention import alibi_key_padding
+
 from ...runtime import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
@@ -158,11 +160,13 @@ class BloomModel(BloomPreTrainedModel):
         offset = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
             position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
-        mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
-        hidden = self.token_embedding_layernorm(hidden)
-        padding = (
-            attention_mask if attention_mask is not None else hidden.new_ones(hidden.size(0), hidden.size(1) + offset)
+        mask = create_causal_mask(
+            self.config, hidden, attention_mask, cache, position_ids, allow_is_causal_skip=False,
         )
+        padding = alibi_key_padding(attention_mask, mask, hidden.size(0), hidden.size(1) + offset)
+        if mask.dtype == torch.bool:
+            mask = hidden.new_zeros(mask.shape).masked_fill_(~mask, torch.finfo(hidden.dtype).min)
+        hidden = self.token_embedding_layernorm(hidden)
         alibi = build_alibi_tensor(padding, self.config.attention_heads, hidden.dtype)
         for layer in self.h:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, alibi=alibi, **kwargs)
