@@ -130,6 +130,29 @@ def test_integer_search_follows_algorithm_2_on_the_separation_instance():
             assert best_response_error(neighbor) >= error - 1e-12
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_scale_solver_retries_only_unsolved_rows(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    gram = torch.eye(4, device=device, dtype=torch.float64).repeat(64, 1, 1)
+    gram[-1, -1, -1] = 0
+    rhs = torch.full((64, 4), 2.0, device=device, dtype=torch.float64)
+    rhs[-1, -1] = 0
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        value, solved = _solve_scales(gram, rhs, scale_bound=4.0)
+    assert solved.all()
+    expected = rhs.clone()
+    expected[-1] /= 1.01
+    torch.testing.assert_close(value, expected, rtol=0, atol=0)
+    shapes = [
+        event.input_shapes[0]
+        for event in profile.events()
+        if event.name == "aten::linalg_solve_ex"
+    ]
+    if device == "cpu":
+        assert shapes == [[64, 4, 4], [1, 4, 4]]
+
+
 def test_solve_scales_uses_the_exact_solution_and_damps_failures():
     gram = torch.tensor([[[4.0, 1.0], [1.0, 3.0]]], dtype=torch.float64)
     rhs = torch.tensor([[1.0, 2.0]], dtype=torch.float64)
