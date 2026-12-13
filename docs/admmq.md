@@ -108,6 +108,12 @@ its own Hessian for damping and activation ordering.
    family's RTN quantization for that layer. The run continues; only a
    non-finite RTN fallback is an error.
 
+Both grid starts share the configured Hessian damping. The FP32 diagonal
+mean supplies the ordinary damping value. If its internal sum overflows,
+`ADMMQ._admm_weight_solve` recovers the damping from a FP64 diagonal mean.
+The solve still receives FP32 Hessian storage. Previously the initial
+reduction could introduce infinity before either grid reached eigensolve.
+
 ### Grid preparation and retry
 
 | Stage | Before | After |

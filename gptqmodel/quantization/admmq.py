@@ -429,7 +429,11 @@ class ADMMQ(GPTQ):
 
         # Both starts and the reported loss use the same damped Hessian.
         diagonal = hessian.diagonal()
-        diagonal.add_(float(self.qcfg.damp_percent) * diagonal.mean())
+        damp_percent = float(self.qcfg.damp_percent)
+        damping = damp_percent * diagonal.mean()
+        # The FP32 sum inside mean may overflow before damping would.
+        recovered = (damp_percent * diagonal.mean(dtype=torch.float64)).to(diagonal.dtype)
+        diagonal.add_(torch.where(torch.isfinite(damping), damping, recovered))
 
         # Reuse the preconditioned operands once a factorization succeeds.
         # Exceptions do not populate the cache, so an alternate start can retry.
