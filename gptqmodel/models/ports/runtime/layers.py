@@ -172,6 +172,8 @@ class GenericForTokenClassification(_TaskHead):
         inputs_embeds: torch.Tensor | None = None,
         labels: torch.LongTensor | None = None,
         use_cache: bool | None = None,
+        *,
+        num_items_in_batch: torch.Tensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ):
         outputs = getattr(self, self.base_model_prefix)(
@@ -187,7 +189,7 @@ class GenericForTokenClassification(_TaskHead):
         logits = self.score(sequence_output)
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits, labels, self.config)
+            loss = self.loss_function(logits, labels, self.config, num_items_in_batch=num_items_in_batch)
         return TokenClassifierOutput(
             loss=loss,
             logits=logits,
