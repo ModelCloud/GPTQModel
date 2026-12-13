@@ -317,6 +317,23 @@ end-to-end 2-layer tiny PanGu run the max absolute difference against a resident
 HF reference is `0.0` on CPU and `7.15e-7` on CUDA for the `ln_f` output
 (float32 device rounding); `custom_query` is exactly equal in both cases.
 
+## Trailing dynamically excluded decoder layers
+
+The production looper computes the final quantized layer from the live
+owners in each decoder layer. A hybrid definition can declare projections
+for several layer types. The union alone cannot distinguish a projection
+excluded by the caller from a projection that was never present in that
+layer. Endpoint requantization still plans any additional replay it needs.
+
+```mermaid
+flowchart TD
+    P["ModuleLooper plans the decoder extent"] --> L["Inspect layers from last to first"]
+    L --> M["Intersect declared projections with live module owners"]
+    M --> D{"Any remaining projection passes dynamic exclusions?"}
+    D -- "yes" --> E["plan_layer_count uses this last quantized layer"]
+    D -- "no" --> L
+```
+
 ## Extension points
 
 `prepare_layer_replay_kwargs` remains the per-definition hook. Definitions whose
@@ -417,21 +434,4 @@ flowchart LR
     A["Record the original KV-cache setting"] --> B["Run capture and replay with caching disabled"]
     B --> C["Finish or recover the run"]
     C --> D["Restore the original setting"]
-```
-
-## Trailing dynamically excluded decoder layers
-
-The production looper computes the final quantized layer from the live
-owners in each decoder layer. A hybrid definition can declare projections
-for several layer types. The union alone cannot distinguish a projection
-excluded by the caller from a projection that was never present in that
-layer. Endpoint requantization still plans any additional replay it needs.
-
-```mermaid
-flowchart TD
-    P["ModuleLooper plans the decoder extent"] --> L["Inspect layers from last to first"]
-    L --> M["Intersect declared projections with live module owners"]
-    M --> D{"Any remaining projection passes dynamic exclusions?"}
-    D -- "yes" --> E["plan_layer_count uses this last quantized layer"]
-    D -- "no" --> L
 ```
