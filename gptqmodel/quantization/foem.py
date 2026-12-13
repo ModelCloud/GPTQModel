@@ -36,6 +36,7 @@ from .gptq import (
     _move_static_groups,
     _static_group_of_column,
     conv_patch_matrix,
+    gather_symmetric_permutation,
 )
 
 
@@ -584,9 +585,9 @@ class FOEM(GPTQ):
         if self.qcfg.desc_act:
             perm = torch.argsort(torch.diag(H), descending=True, stable=True)
             W = W[:, perm]
-            H = H[perm][:, perm]
+            H = gather_symmetric_permutation(H, perm)
             if self.gptaq:
-                self.dXXT = self.dXXT[perm][:, perm]
+                self.dXXT = gather_symmetric_permutation(self.dXXT, perm)
             invperm = torch.argsort(perm, stable=True)
         elif self.qcfg.act_group_aware:
             diag_h = torch.diag(H)
@@ -602,9 +603,9 @@ class FOEM(GPTQ):
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
             W = W[:, final_perm]
-            H = H[final_perm][:, final_perm]
+            H = gather_symmetric_permutation(H, final_perm)
             if self.gptaq:
-                self.dXXT = self.dXXT[final_perm][:, final_perm]
+                self.dXXT = gather_symmetric_permutation(self.dXXT, final_perm)
 
         static_group_perm = None
         if self.qcfg.static_groups:
