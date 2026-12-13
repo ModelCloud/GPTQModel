@@ -29,6 +29,28 @@ loaded kernel follow that operation's status and exception contract. A kernel
 is enabled only for envelopes measured against the matching PyTorch operation
 with accuracy and warmed performance checks on the target GPU.
 
+## Symmetric Jacobi pivot cutoff
+
+| Step | Previous | Current |
+| --- | --- | --- |
+| Candidate pivot | Compare to machine epsilon times the larger diagonal magnitude | Keep the same test |
+| Pivot below the cutoff on an imbalanced pair | Skip the rotation | Estimate the smaller diagonal's correction as `(pivot / large_diagonal) * pivot` and rotate if it exceeds the smaller diagonal's rounding threshold |
+| Finish | Return sorted diagonal entries and rotate the eigenvectors when a pivot is applied | Keep the same result layout and convergence status |
+
+Dividing before multiplying keeps the correction estimate within range. For
+`[[2**120, 2**65], [2**65, 256]]`, the relative pivot is `2**-55`, and a
+rotation changes the smaller eigenvalue from the input diagonal of `256`
+to `-768`.
+
+```mermaid
+flowchart TD
+    Pair[symmetric_eigh reads one pivot and its two diagonals] --> Global{Pivot exceeds the larger diagonal cutoff}
+    Global -- yes --> Rotate[Apply the Jacobi rotation]
+    Global -- no --> Correction{Imbalanced pair with a significant smaller-diagonal correction}
+    Correction -- yes --> Rotate
+    Correction -- no --> Keep[Keep the current diagonal pair]
+```
+
 ## Vector norm row coverage
 
 The vector norm dispatcher selects supported row shapes separately for

@@ -1190,11 +1190,12 @@ def test_admmq_eigh_failure_falls_back_to_rtn(monkeypatch, device):
     config = _small_config()
     attempts = []
 
-    def fail_eigh(matrix):
+    def fail_eigh(operation, matrix):
+        assert operation == "eigh"
         attempts.append(tuple(matrix.shape))
         raise torch._C._LinAlgError("injected eigendecomposition failure")
 
-    monkeypatch.setattr(torch.linalg, "eigh", fail_eigh)
+    monkeypatch.setattr("gptqmodel.quantization.admmq.linalg_dispatch", fail_eigh)
     solver, result = _run_solver(ADMMQ, _make_layer(weight).to(device), config, x)
 
     assert attempts, "the eigendecomposition was not attempted"
