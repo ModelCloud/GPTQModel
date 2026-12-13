@@ -420,16 +420,12 @@ class SinqLinear(TorchLinear):
             codes = codes.detach().to(device="cpu")
             if torch.any(codes >= 1 << self.bits):
                 raise ValueError(f"SinqLinear.pack codes exceed the {self.bits}-bit codebook range.")
-        packed_source = torch.nn.Linear(
-            self.in_features,
-            self.out_features,
-            bias=False,
-            dtype=torch.float32,
-        )
-        with torch.no_grad():
-            packed_source.weight.copy_(codes.to(torch.float32))
-        if getattr(linear, "bias", None) is not None:
-            packed_source.bias = torch.nn.Parameter(linear.bias.detach().clone())
+        # The shared packers consume only the source tensors. Creating a
+        # Linear would allocate and randomize a second full weight matrix.
+        packed_source = torch.nn.Module()
+        packed_source.weight = codes.to(torch.float32)
+        bias = getattr(linear, "bias", None)
+        packed_source.bias = bias.detach().clone() if bias is not None else None
 
         ones = torch.ones_like(scales, dtype=torch.float32, device="cpu")
         zero_codes = torch.zeros_like(ones, dtype=torch.int32)
