@@ -127,7 +127,7 @@ if TRITON_AVAILABLE:
     def _nvfp4_w4a16_kernel(
         a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, gs_ptr, M, N, K,
         stride_am, stride_bn, stride_bsn, stride_cm,
-        HAS_BIAS: tl.constexpr,
+        HAS_BIAS: tl.constexpr, CLAMP_ZERO_BLOCK_SCALES: tl.constexpr,
         BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
     ):
         pid_m = tl.program_id(0)
@@ -152,6 +152,8 @@ if TRITON_AVAILABLE:
             a = tl.load(a_ptrs, mask=a_mask, other=0.0)
             packed = tl.load(b_ptrs, mask=b_mask, other=0)
             scales = tl.load(bsc_ptrs, mask=s_mask, other=0)
+            if CLAMP_ZERO_BLOCK_SCALES:
+                scales = tl.maximum(scales, 1)
             # Even column in the low nibble, following column in the high one.
             codes = tl.interleave(packed & 15, packed >> 4)
             weight = _decode_e2m1(codes)
@@ -301,6 +303,7 @@ def nvfp4_w4a16_linear(
     global_scale=1.0,
     *,
     bias: Optional[torch.Tensor] = None,
+    clamp_zero_block_scales: bool = False,
     out_dtype: Optional[torch.dtype] = None,
     block_m: Optional[int] = None,
     block_n: Optional[int] = None,
@@ -316,6 +319,9 @@ def nvfp4_w4a16_linear(
     on the device; a Python number is staged once for compatibility.  The
     weight is decoded one K tile at a time and never materialized, so a 4-bit
     expert keeps its 4-bit footprint for the whole forward.
+
+    Set `clamp_zero_block_scales` for GPT-QModel NVFP4 checkpoints, which
+    decode scale byte 0 as byte 1. ModelOpt callers use raw E4M3 semantics.
     """
 
     if not TRITON_AVAILABLE:
@@ -386,6 +392,7 @@ def nvfp4_w4a16_linear(
             x2, weight, scales, out, bias_tensor, global_scale_tensor, rows, n, k,
             x2.stride(0), weight.stride(0), scales.stride(0), out.stride(0),
             HAS_BIAS=bias is not None,
+            CLAMP_ZERO_BLOCK_SCALES=clamp_zero_block_scales,
             BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
             num_warps=num_warps, num_stages=num_stages,
         )

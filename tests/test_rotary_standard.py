@@ -19,6 +19,7 @@ import torch
 
 from gptqmodel.models.ports.native.cohere.modeling_cohere import CohereRotaryEmbedding
 from gptqmodel.models.ports.native.gemma.modeling_gemma import GemmaRotaryEmbedding
+from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3TextConfig
 from gptqmodel.models.ports.native.gemma3.modeling_gemma3 import Gemma3RotaryEmbedding
 from gptqmodel.models.ports.native.gpt_neox.modeling_gpt_neox import GPTNeoXRotaryEmbedding
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaRotaryEmbedding
@@ -109,6 +110,31 @@ def test_pattern_forward_selects_the_layer_type():
         _reference(position_ids, module.get_buffer("sliding_attention_inv_freq"), torch.float32,
                    module.attention_scaling["sliding_attention"], interleaved=False)[0],
     )
+
+
+def test_dynamic_pattern_growth_keeps_the_other_pattern_scaling():
+    module = Gemma3RotaryEmbedding(Gemma3TextConfig(
+        max_position_embeddings=8,
+        head_dim=8,
+        num_hidden_layers=2,
+        layer_types=["sliding_attention", "full_attention"],
+        rope_parameters={
+            "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
+            "full_attention": {"rope_type": "dynamic", "rope_theta": 10000.0, "factor": 2.0},
+        },
+    ))
+    positions = torch.arange(12).unsqueeze(0)
+    x = torch.zeros(1, 12, 8)
+    sliding_before = module(x, positions, "sliding_attention")
+    full_cos, full_sin = module(x, positions, "full_attention")
+    base = 10000.0 * (2.0 * 12 / 8 - 1.0) ** (8 / 6)
+    frequencies = (base ** (torch.arange(0, 8, 2, dtype=torch.float32) / 8)).reciprocal()
+    expected_cos, expected_sin = _reference(positions, frequencies, x.dtype, 1.0, interleaved=False)
+    torch.testing.assert_close(full_cos, expected_cos)
+    torch.testing.assert_close(full_sin, expected_sin)
+    sliding_after = module(x, positions, "sliding_attention")
+    for before, after in zip(sliding_before, sliding_after, strict=True):
+        torch.testing.assert_close(after, before, rtol=0, atol=0)
 
 
 def test_reset_frequencies_rebuilds_the_buffers():
