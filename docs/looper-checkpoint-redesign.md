@@ -205,6 +205,12 @@ memory had changed, an otherwise equivalent run could prepare different
 batches and fail identity verification. A legacy generation without the
 batch size still resolves it from the current device.
 
+A run with a distinct EoRA dataset publishes its adapter batch size with
+the primary size. Resume uses both published sizes before rebuilding the
+prepared streams. A generation with only a primary size follows the earlier
+convention and uses that size for both streams.
+
+
 ## Responsibilities
 
 | Component | Responsibility |

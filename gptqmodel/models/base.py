@@ -131,6 +131,7 @@ from ..utils.calibration import (
     calibration_masked_input_width,
     calibration_position_budget,
     prepare_calibration_dataset,
+    tokenize_calibration_text,
 )
 from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry, with_quantization_device_telemetry
@@ -817,7 +818,7 @@ def _count_calibration_tokens(qmodel, text: Any) -> int:
     if tokenizer is None or not isinstance(text, str):
         return 0
     try:
-        return len(tokenizer(text)["input_ids"])
+        return _sequence_length(tokenizer(text)["input_ids"])
     except Exception:  # pragma: no cover - exotic tokenizers
         return 0
 
@@ -876,14 +877,7 @@ def _calibration_tokens_per_row(qmodel, calibration) -> int:
             max((_chat_calibration_row_tokens(qmodel, row) for row in chat_rows[:4]), default=0),
         )
     if texts:
-        # Tokenizing every row would repeat the whole calibration pass. The
-        # longest few by character count bound the padded row far better than
-        # the first four rows, which is all the old estimate ever looked at.
-        texts.sort(key=len, reverse=True)
-        longest = max(
-            longest,
-            max((_count_calibration_tokens(qmodel, text) for text in texts[:4]), default=0),
-        )
+        longest = max(longest, max(_count_calibration_tokens(qmodel, text) for text in texts))
     return longest or 512
 
 
@@ -3215,6 +3209,33 @@ class BaseQModel(nn.Module):
         for line in _budget_for(getattr(self, "model", None), wrapper=self).describe():
             log.info(line)
 
+    def _tokenize_auto_calibration_text(self, calibration):
+        """Reuse the standard tokenizer's exact IDs for sizing and preparation."""
+        prepare = self.prepare_dataset
+        if (
+            calibration.batch_size != AUTO_BATCH_SIZE
+            or calibration.dataset is None
+            or calibration.concat_size
+            or self.tokenizer is None
+            or self.conversation_calibration
+            or getattr(self, "calibration_inputs", None) == "tensor_kwargs"
+            or getattr(prepare, "__func__", prepare) is not BaseQModel.prepare_dataset
+        ):
+            return calibration
+
+        rows = []
+        tokenized_text = False
+        for row in _calibration_rows(calibration):
+            text = row if isinstance(row, str) else None
+            if isinstance(row, Mapping) and row.get("input_ids") is None and row.get("messages") is None:
+                text = row.get("text")
+            if isinstance(text, str):
+                encoded = tokenize_calibration_text(self.tokenizer, text)
+                row = {"input_ids": encoded["input_ids"], "attention_mask": encoded.get("attention_mask")}
+                tokenized_text = True
+            rows.append(row)
+        return dataclasses.replace(calibration, dataset=rows) if tokenized_text else calibration
+
     def _calibration_batch_size(self, calibration) -> int:
         """Resolve ``CalibrationConfig(batch_size="auto")`` for any entry point.
 
@@ -3552,17 +3573,6 @@ class BaseQModel(nn.Module):
                 raise ValueError(f"Staged GSQ is unsupported for {self.quantize_config.method}")
 
         calibration = _materialized_calibration_config(calibration)
-        batch_size = None
-        if checkpoint is not None and calibration.batch_size == AUTO_BATCH_SIZE:
-            from ..looper.gptq_checkpoint import checkpoint_calibration_batch_size
-
-            batch_size = checkpoint_calibration_batch_size(checkpoint, self)
-        if batch_size is None:
-            batch_size = self._calibration_batch_size(calibration)
-        if not self.support_batch_quantize:
-            log.warn("Quantize: batch_size overridden by model class definition to `disabled`")
-            batch_size = 1 # but actually disabled
-
         format_code = resolve_quant_format(self.quantize_config.format, self.quantize_config.method)
 
         if format_code == FORMAT.MARLIN:
@@ -3577,10 +3587,6 @@ class BaseQModel(nn.Module):
                 # AWQ GEMV_FAST / LLM_AWQ only supports pack_dtype is torch.int16
                 log.info("Quantize Model: Auto fix `pack_dtype` to `torch.int16`")
                 self.quantize_config.pack_dtype = torch.int16
-
-        if self.support_batch_quantize is False:
-            batch_size = 1
-            log.warn("Batch quantization is not supported for this model. Setting batch_size to 1.")
 
         backend = resolve_pack_backend(
             retained_backend, backend, self.quantize_config, format_code, export_quant_method
@@ -3730,6 +3736,24 @@ class BaseQModel(nn.Module):
                     f"`gptq_w4afp8`, or `gptq_w4a_nvfp4` backend, got `{backend}`."
                 )
 
+        checkpoint_batch_sizes = None
+        if not self.support_batch_quantize:
+            log.warn("Batch quantization is not supported for this model. Setting batch_size to 1.")
+            batch_size = 1
+        else:
+            batch_size = None
+            if calibration.batch_size == AUTO_BATCH_SIZE:
+                if checkpoint is not None:
+                    from ..looper.gptq_checkpoint import checkpoint_calibration_batch_sizes
+
+                    checkpoint_batch_sizes = checkpoint_calibration_batch_sizes(checkpoint, self)
+                    if checkpoint_batch_sizes is not None:
+                        batch_size = checkpoint_batch_sizes[0]
+                if batch_size is None:
+                    calibration = self._tokenize_auto_calibration_text(calibration)
+            if batch_size is None:
+                batch_size = self._calibration_batch_size(calibration)
+
         # Resolve the run plan before the mutation below: a config the chain
         # cannot run (an unsupported checkpoint state, for example) is user
         # input too and must not leave a rotated model behind.
@@ -3744,6 +3768,19 @@ class BaseQModel(nn.Module):
         if checkpoint is not None and not run_plan.checkpoint_supported:
             raise NotImplementedError("checkpoint has no state adapter for this processor chain")
         self.quantization_run_plan = run_plan
+
+        adapter_batch_size = None
+        if ProcessorStep.EORA in run_plan.processors and calibration.adapter_dataset is not None:
+            adapter_batch_size = batch_size
+            if self.support_batch_quantize and calibration.batch_size == AUTO_BATCH_SIZE:
+                if checkpoint_batch_sizes is not None:
+                    adapter_batch_size = checkpoint_batch_sizes[1] or batch_size
+                else:
+                    adapter_calibration = self._tokenize_auto_calibration_text(
+                        dataclasses.replace(calibration, dataset=calibration.adapter_dataset, adapter_dataset=None)
+                    )
+                    adapter_batch_size = self._calibration_batch_size(adapter_calibration)
+                    calibration = dataclasses.replace(calibration, adapter_dataset=adapter_calibration.dataset)
 
         # MoEQuant EBSS generates calibration data from the full-precision
         # model.  It must run before rotation mutates the weights and before
@@ -3772,7 +3809,7 @@ class BaseQModel(nn.Module):
             if calibration.adapter_dataset is not None:
                 prepared_adapter_dataset = self._prepare_calibration_before_mutation(
                     calibration=calibration,
-                    batch_size=batch_size,
+                    batch_size=adapter_batch_size or batch_size,
                     field="adapter_dataset",
                 )
 
@@ -3910,6 +3947,7 @@ class BaseQModel(nn.Module):
                     checkpoint=checkpoint,
                     prepared_dataset=prepared_calibration_dataset,
                     prepared_adapter_dataset=prepared_adapter_dataset,
+                    adapter_batch_size=adapter_batch_size,
                 )
 
         # Some definitions need the complete layer stack before they can
@@ -4161,6 +4199,7 @@ class BaseQModel(nn.Module):
                 model_config=getattr(self.model, "config", None),
             )
 
+        calibration = self._tokenize_auto_calibration_text(calibration)
         batches = self.prepare_dataset(
             calibration_dataset=calibration.dataset,
             calibration_dataset_concat_size=calibration.concat_size,
@@ -4527,6 +4566,7 @@ class BaseQModel(nn.Module):
         run_plan: Optional[QuantizationRunPlan] = None,
         prepared_dataset=None,
         prepared_adapter_dataset=None,
+        adapter_batch_size: int | None = None,
     ):
         from ..looper.loop_processor import (
             _reusable_calibration_dataset,
@@ -4598,7 +4638,10 @@ class BaseQModel(nn.Module):
             and ProcessorStep.EORA in run_plan.processors
         ):
             prepared_adapter_dataset = prepare_calibration_dataset_once(
-                calibration_config.bind(prepare_raw_dataset, dataset=adapter_dataset)
+                calibration_config.bind(
+                    prepare_raw_dataset, dataset=adapter_dataset,
+                    batch_size=adapter_batch_size or run_plan.batch_size,
+                )
             )
         calibration_config = calibration.bind(
             _already_prepared_calibration_dataset,
@@ -4651,6 +4694,7 @@ class BaseQModel(nn.Module):
                             if prepared_adapter_dataset is not None
                             else prepared_dataset
                         ),
+                        batch_size=adapter_batch_size or run_plan.batch_size,
                         exclude_attention_sinks=False,
                     )
                     processors.append(factory(
@@ -4681,7 +4725,10 @@ class BaseQModel(nn.Module):
             from ..looper.gptq_checkpoint import checkpoint_session
 
             checkpoint_context = (
-                checkpoint_session(checkpoint, self, calibration_batch_size=run_plan.batch_size)
+                checkpoint_session(
+                    checkpoint, self,
+                    calibration_batch_size=run_plan.batch_size, adapter_calibration_batch_size=adapter_batch_size,
+                )
                 if checkpoint is not None else nullcontext()
             )
             with gc_context, checkpoint_context as extension:
@@ -4988,6 +5035,8 @@ class BaseQModel(nn.Module):
                 "The saved adapter is unaffected."
             )
             self.quantize_config.auto_dtype_cast = AutoDtypeCast.OFF
+
+        calibration = self._tokenize_auto_calibration_text(calibration)
 
         # init processor with EoRA processor
         calibration_config = calibration.bind(

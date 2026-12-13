@@ -58,6 +58,7 @@ class CheckpointExtension:
         adapter: CheckpointAdapter,
         *,
         calibration_batch_size: int | None = None,
+        adapter_calibration_batch_size: int | None = None,
     ):
         self.store = CheckpointStore(
             config,
@@ -67,6 +68,7 @@ class CheckpointExtension:
         )
         self.adapter = adapter
         self._calibration_batch_size = calibration_batch_size
+        self._adapter_calibration_batch_size = adapter_calibration_batch_size
         self.plan = None
         self.next_step = 0
         self._committed_cursor = 0
@@ -251,6 +253,7 @@ class CheckpointExtension:
                 continuation=continuation_ref,
                 artifacts=artifact_refs,
                 calibration_batch_size=self._calibration_batch_size,
+                adapter_calibration_batch_size=self._adapter_calibration_batch_size,
             )
             self._committed_cursor = cursor
             emit_device_telemetry(

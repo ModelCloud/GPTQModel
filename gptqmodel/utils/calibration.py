@@ -835,6 +835,10 @@ def _is_integer_sequence(value: Any) -> bool:
     return _is_integer_scalar(value)
 
 
+def tokenize_calibration_text(tokenizer, text, *, add_special_tokens=True):
+    return tokenizer(text, add_special_tokens=add_special_tokens, return_tensors="pt")
+
+
 def _message_template(tokenizer):
     """Resolve the tokenizer's chat formatter, or ``(None, None)``.
 
@@ -1240,11 +1244,7 @@ def prepare_calibration_dataset(
         text_value: Any, idx: int, *, add_special_tokens: bool = True
     ) -> Dict[str, torch.Tensor]:
         _require_tokenizer("calibration data contains raw text")
-        tokenized = tokenizer(  # type: ignore[call-arg]
-            text_value,
-            add_special_tokens=add_special_tokens,
-            return_tensors="pt",
-        )
+        tokenized = tokenize_calibration_text(tokenizer, text_value, add_special_tokens=add_special_tokens)
         input_ids = tokenized["input_ids"]
         attention_mask = tokenized.get("attention_mask")
         return _pack_ids(input_ids, attention_mask, idx)
