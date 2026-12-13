@@ -209,7 +209,7 @@ def test_fused_attention_matches_packed_cache(kb, vb, dtype, mask_kind):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize("batch, heads, blocks", [(1, 1, 2049), (8, 8, 232)])
+@pytest.mark.parametrize("batch, heads, blocks", [(1, 1, 2049), (1, 8, 232), (8, 8, 232)])
 @torch.inference_mode()
 def test_fused_attention_with_rotated_query(batch, heads, blocks):
     from gptqmodel.utils import sealkv_cuda

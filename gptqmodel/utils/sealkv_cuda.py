@@ -427,7 +427,8 @@ if tl is not None:
         SCALE: tl.constexpr,
         T: tl.constexpr,
         G: tl.constexpr,
-        ROTATED: tl.constexpr,
+        QUERY_ROTATED: tl.constexpr,
+        ROTATED_OUTPUT: tl.constexpr,
         STRIP: tl.constexpr,
     ):
         split = tl.program_id(0)
@@ -441,13 +442,13 @@ if tl is not None:
         col = tl.arange(0, D)
         lane = tl.arange(0, T)
         qptr = Q
-        if ROTATED and split >= 384 // T:
+        if QUERY_ROTATED and split >= 384 // T:
             qptr = QR
         if G > 1:
             q = tl.load(qptr + qrow.to(tl.int64)[:, None] * D + col[None, :], g[:, None] < GROUP, 0).to(tl.float32)
         else:
             q = tl.load(qptr + qrow.to(tl.int64) * D + col).to(tl.float32)
-        if not ROTATED and split >= 384 // T:
+        if not QUERY_ROTATED and split >= 384 // T:
             q = _hadamard_vector(q, col, LOG_D) * (D**-0.5) * tl.load(SIGNS + col)
         m, total, accum = _attention_tile(
             SK,
@@ -541,7 +542,7 @@ if tl is not None:
                 else:
                     accum = accum * old_weight + tile_v * new_weight
                 m = maximum
-        if ROTATED:
+        if ROTATED_OUTPUT:
             if split < 384 // T:
                 accum = _hadamard_vector(accum, col, LOG_D) * (D**-0.5) * tl.load(SIGNS + col)
         elif split >= 384 // T:
@@ -557,7 +558,10 @@ if tl is not None:
             tl.store(LSE + 2 * out_row + 1, total)
 
     @jit
-    def _attention_merge(PART, LSE, OUT, splits, D: tl.constexpr, S: tl.constexpr, C: tl.constexpr):
+    def _attention_merge(
+        PART, LSE, OUT, SIGNS, splits, D: tl.constexpr, S: tl.constexpr, C: tl.constexpr,
+        LOG_D: tl.constexpr, ROTATE: tl.constexpr,
+    ):
         qrow = tl.program_id(0)
         col = tl.program_id(1) * C + tl.arange(0, C)
         s = tl.arange(0, S)
@@ -569,6 +573,8 @@ if tl is not None:
         total = tl.sum(p * mass, 0)
         v = tl.load(PART + idx[:, None] * D + col[None, :], s[:, None] < splits, 0)
         out = tl.sum(v * p[:, None], 0) / tl.where(total > 0.0, total, 1.0)
+        if ROTATE:
+            out = _hadamard_vector(out * tl.load(SIGNS + col), col, LOG_D) * (D**-0.5)
         tl.store(OUT + qrow.to(tl.int64) * D + col, out)
 
 
@@ -625,9 +631,15 @@ def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mas
         # Larger grouped batches amortize separate query and output rotations
         # at shorter contexts, where repeating the rotation per split costs more.
         rotated = context >= 8192 or (batch >= 8 and grouped and qheads >= 16 and dim == 128 and context >= 4096)
+        # A full-head merge can apply the inverse transform before its store.
+        # Bound the split tile so the wider merge stays small.
+        merge_rotates = (
+            grouped and dim == 128 and qheads >= 16 and splits <= 128
+            and (rotated or (batch == 1 and 4096 <= context <= 6144))
+        )
         q = query.contiguous()
         qr = torch.empty_like(q) if rotated else q
-        merged = torch.empty_like(q, dtype=torch.float32) if rotated else out
+        merged = torch.empty_like(q, dtype=torch.float32) if rotated and not merge_rotates else out
         if rotated:
             _rotate_rows[(batch * qheads,)](q, signs, qr, dim, dim.bit_length() - 1, False)
         _attention_split[(splits, batch * (heads if grouped else qheads))](
@@ -659,11 +671,14 @@ def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mas
             64,
             16 if grouped else 1,
             rotated,
+            rotated or merge_rotates,
             strip,
         )
         split_width = 1 << (splits - 1).bit_length()
-        columns = min(16, dim, 65536 // split_width)
-        _attention_merge[(batch * qheads, dim // columns)](partials, lse, merged, splits, dim, split_width, columns)
-        if rotated:
+        columns = dim if merge_rotates else min(16, dim, 65536 // split_width)
+        _attention_merge[(batch * qheads, dim // columns)](
+            partials, lse, merged, signs, splits, dim, split_width, columns, dim.bit_length() - 1, merge_rotates,
+        )
+        if rotated and not merge_rotates:
             _rotate_rows[(batch * qheads,)](merged, signs, out, dim, dim.bit_length() - 1, True)
     return out
