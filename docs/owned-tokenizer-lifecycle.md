@@ -191,3 +191,22 @@ Transformers 5.23.0, Tokenicer candidate 0.0.19 and SentencePiece 0.2.1.
 It does not qualify GPU execution, trained-checkpoint quality or concurrent
 model execution. Real-release source contracts are in each port's provenance
 and tokenizer reference.
+
+## Kimi encode options
+
+The Kimi provider encodes literal text itself when the caller disables matching
+special tokens. For calls with Transformers options, it passes those IDs to
+the parent encode path so padding, truncation and sequence preparation still
+use the caller's settings. Before this change the provider forwarded the
+original string whenever options were present, and the parent could recognize
+literal marker strings despite the explicit override.
+
+```mermaid
+flowchart TD
+    A["Kimi encode with Transformers options"] --> B{"Match special tokens?"}
+    B -- "Yes" --> C["Pass text to parent encode"]
+    B -- "No" --> D["Encode the primary text and pair literally"]
+    D --> E["Pass IDs to parent encode"]
+    C --> F["Apply sequence options"]
+    E --> F
+```
