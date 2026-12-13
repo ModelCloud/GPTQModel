@@ -142,7 +142,7 @@ def test_min_length_drops_an_item_when_no_row_survives():
     assert _prepare(dataset, calibration_data_min_length=10) == []
 
 
-def test_min_length_filter_re_pads_ragged_unbatched_items():
+def test_min_length_filter_keeps_independent_ragged_rows_in_unbatched_items():
     dataset = [
         {
             "input_ids": [list(range(1, 21)), [31, 32, 33, 34, 35, 36, 37, 38] + [0] * 12],
@@ -157,17 +157,25 @@ def test_min_length_filter_re_pads_ragged_unbatched_items():
         max_positions=10,
     )
 
-    # Both rows survive the per-row minimum, and stripping the over-long row
-    # leaves different widths, so the unbatched path must re-pad the shorter row.
-    assert prepared[0]["input_ids"].tolist() == [
-        list(range(1, 11)),
-        [31, 32, 33, 34, 35, 36, 37, 38, 0, 0],
+    # Both rows survive and use their actual lengths in separate forwards.
+    assert [batch["input_ids"].tolist() for batch in prepared] == [
+        [list(range(1, 11))],
+        [[31, 32, 33, 34, 35, 36, 37, 38]],
     ]
-    assert prepared[0]["attention_mask"].tolist() == [
-        [1] * 10,
-        [1] * 8 + [0, 0],
-    ]
+    assert [batch["attention_mask"].tolist() for batch in prepared] == [[[1] * 10], [[1] * 8]]
 
+
+@pytest.mark.parametrize("support_batch_quantize", [False, True])
+def test_configured_batch_size_counts_rows_inside_tokenizer_items(support_batch_quantize):
+    rows = [
+        {"input_ids": [[1, 2], [3, 4], [5, 6]]},
+        {"input_ids": [[7, 8], [9, 10]]},
+    ]
+    batches = _prepare(rows, support_batch_quantize=support_batch_quantize, batch_size=1)
+
+    assert [batch["input_ids"].tolist() for batch in batches] == [
+        [[1, 2]], [[3, 4]], [[5, 6]], [[7, 8]], [[9, 10]],
+    ]
 
 # ---------------------------------------------------------------------------
 # Defect 3: validation gaps.

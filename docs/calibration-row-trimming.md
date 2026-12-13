@@ -39,12 +39,12 @@ flowchart TD
     G --> I{"row has at least one real token"}
     H --> I
     I -- "no" --> J["drop row, count in dropped_padded_row_count"]
-    I -- "yes" --> K["append prepared row"]
+    I -- "yes" --> K["Append one entry for each prepared token row"]
     K --> L{"support_batch_quantize"}
-    L -- "False and item is ragged" --> M["re-pad item to its widest row<br/>padding_side honored"]
-    L -- "True or uniform width" --> N["row list goes to collate_data / concat"]
-    M --> N
-    N --> O["batched tensors for quantization"]
+    L -- "False" --> M["Forward one row per batch"]
+    L -- "True" --> N["collate_data pads up to batch_size rows"]
+    M --> O["Calibration forwards"]
+    N --> O
     style J fill:#fff1f0,stroke:#d4380d
     style B fill:#e6f4ff,stroke:#0958d9
     style F fill:#e6f4ff,stroke:#0958d9
@@ -62,7 +62,7 @@ which end of an over-long row is kept.
 | Left-padded over-long row | Leading pads consumed the budget, tail tokens dropped | Pads stripped first, then real tokens truncated by `truncation_side` |
 | Row whose padding fills the budget | Emitted as all-pad with an all-zero mask | No real token remains: the row is dropped and counted |
 | Row that is all padding below the budget | Emitted as all-pad with an all-zero mask | Dropped as well: the rule is "no all-pad row", not "no all-pad row after trimming" |
-| Item left ragged by stripping | Not possible (width slicing keeps width uniform) | `support_batch_quantize=False` re-pads the item on `padding_side`; batched and concat paths consume rows individually |
+| Item left ragged by stripping | Not possible (width slicing keeps width uniform) | Rows are handled separately; batching may pad rows that share a forward |
 
 ## Failure and ambiguity contract
 
@@ -71,7 +71,7 @@ which end of an over-long row is kept.
 | Row has no real token, trimmed or not | Kept, all-zero mask reaches the Hessian | Dropped; `dropped_padded_row_count` drives a WARN, and an item with no surviving row also increments `too_short_calibration_data_count` |
 | Every row of the dataset dropped this way | n/a | `prepare_calibration_dataset` returns an empty batch list; the quantizer's existing zero-sample path handles it |
 | Item where only some rows are all padding | n/a | Remaining rows are kept in order; the dropped row never reaches the Hessian |
-| Item already ragged before trimming | Row lists of unequal width would fail the non-batched stack | Only rows that were actually trimmed are re-laid-out; untrimmed items are untouched |
+| Item already ragged before trimming | Row lists of unequal width would fail the non-batched stack | Every retained row is handled separately after trimming and filtering |
 | `max_positions` unresolved | No trimming at all | No budget is applied; pre-padded rows are still stripped (see below) |
 | User row that keeps interior padding | Untouched below the budget | Unchanged below the budget; overlong rows preserve interior mask zeros inside the truncated span |
 

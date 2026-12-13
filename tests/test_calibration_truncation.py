@@ -179,8 +179,8 @@ def test_truncation_side_left_keeps_the_real_tail():
     assert prepared[0]["input_ids"].tolist() == [[13, 14]]
 
 
-def test_ragged_rows_after_stripping_are_re_padded_for_the_unbatched_path():
-    """`support_batch_quantize=False` stacks an item, so rows must line up."""
+def test_rows_after_stripping_use_independent_unbatched_forwards():
+    """Separate token rows remain separate forwards even in one dataset item."""
     rows = [
         ([0, 0, 11, 12, 13, 14], [0, 0, 1, 1, 1, 1]),
         ([7, 8, 9, 10, 11, 12], [1, 1, 1, 1, 1, 1]),
@@ -188,8 +188,8 @@ def test_ragged_rows_after_stripping_are_re_padded_for_the_unbatched_path():
 
     prepared = _prepare_rows(rows, max_positions=4, batch=False)
 
-    assert prepared[0]["input_ids"].tolist() == [[11, 12, 13, 14], [7, 8, 9, 10]]
-    assert prepared[0]["attention_mask"].tolist() == [[1, 1, 1, 1], [1, 1, 1, 1]]
+    assert [batch["input_ids"].tolist() for batch in prepared] == [[[11, 12, 13, 14]], [[7, 8, 9, 10]]]
+    assert [batch["attention_mask"].tolist() for batch in prepared] == [[[1, 1, 1, 1]], [[1, 1, 1, 1]]]
 
 
 def test_all_padding_row_below_the_budget_is_dropped_too():
