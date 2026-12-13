@@ -19,17 +19,13 @@ from types import SimpleNamespace
 import pytest
 import torch
 from torch import nn
-from transformers import (
-    Qwen2MoeConfig,
-    Qwen2MoeForCausalLM,
-    Qwen3MoeConfig,
-    Qwen3MoeForCausalLM,
-)
 
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.models.base import NON_QUANTIZE_FLAGS
 from gptqmodel.models.definitions.qwen2_moe import Qwen2MoeQModel
 from gptqmodel.models.definitions.qwen3_moe import Qwen3MoeQModel
+from gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe import Qwen2MoeConfig, Qwen2MoeForCausalLM
+from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeConfig, Qwen3MoeForCausalLM
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
@@ -144,7 +140,7 @@ def test_qwen2_moe_fold_declares_router_and_shared_gate_consumers():
     consumer_map = _consumer_map(nodes, layer)
 
     assert consumer_map == {
-        "post_attention_layernorm": ["mlp.gate", "mlp.shared_expert_gate"],
+        "post_attention_layernorm": ["mlp.router", "mlp.shared_expert_gate"],
     }, consumer_map
 
 
@@ -156,7 +152,7 @@ def test_qwen3_moe_fold_declares_router_consumer():
     nodes = qmodel.awq_get_modules_for_scaling(layer, _features(Qwen3MoeQModel, hf_model, hf_model.config), {})
     consumer_map = _consumer_map(nodes, layer)
 
-    assert consumer_map == {"post_attention_layernorm": ["mlp.gate"]}, consumer_map
+    assert consumer_map == {"post_attention_layernorm": ["mlp.router"]}, consumer_map
 
 
 @pytest.mark.parametrize("chunked", [False, True])
@@ -180,10 +176,10 @@ def test_moe_identity_search_preserves_router_logits(definition, builder, chunke
         model=hf_model, calculate_w_wq_diff=False,
     )
     processor._quant_batch_size = 0
-    baseline = torch.nn.functional.linear(inp.reshape(-1, inp.shape[-1]), layer.mlp.gate.weight)
+    baseline = torch.nn.functional.linear(inp.reshape(-1, inp.shape[-1]), layer.mlp.router.weight)
     weights = {name: value.clone() for name, value in layer.state_dict().items()}
     logits = []
-    hook = layer.mlp.gate.register_forward_pre_hook(
+    hook = layer.mlp.router.register_forward_pre_hook(
         lambda gate, args: logits.append(torch.nn.functional.linear(args[0], gate.weight).clone())
     )
     monkeypatch.setattr(processor, "_pseudo_quantize_tensor_into", lambda src, dst, **_kwargs: dst.copy_(src))
@@ -220,7 +216,7 @@ def test_moe_fold_preserves_block_output_and_routing(definition, builder):
     assert consumer_map, "the MoE fold must declare its non-quantized consumers"
 
     reference_layer = copy.deepcopy(layer).double()
-    router = layer.mlp.gate
+    router = layer.mlp.router
     router_before = router.weight.detach().clone()
     shared_gate_before = (
         layer.mlp.shared_expert_gate.weight.detach().clone()
@@ -234,7 +230,7 @@ def test_moe_fold_preserves_block_output_and_routing(definition, builder):
         reference_out = reference_layer.mlp(reference_layer.post_attention_layernorm(x.double()))
         reference_logits = torch.nn.functional.linear(
             reference_layer.post_attention_layernorm(x.double()),
-            reference_layer.mlp.gate.weight.double(),
+            reference_layer.mlp.router.weight.double(),
         )
         reference_shared = (
             reference_layer.mlp.shared_expert_gate(reference_layer.post_attention_layernorm(x.double()))
