@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import copy
+
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
@@ -13,8 +15,8 @@ from gptqmodel.quantization.config import FORMAT, QuantizeEmbed
 from gptqmodel.utils.backend import BACKEND
 
 
-def test_teacher_weight_failure_preserves_embedding_requantize_retry(tmp_path):
-    source, packed, teacher = (tmp_path / name for name in ("source", "packed", "teacher"))
+def _packed_student(tmp_path):
+    source, packed = (tmp_path / name for name in ("source", "packed"))
     config = LlamaConfig(
         vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=1,
         num_attention_heads=2, num_key_value_heads=1, max_position_embeddings=64,
@@ -39,6 +41,12 @@ def test_teacher_weight_failure_preserves_embedding_requantize_retry(tmp_path):
     qmodel.quantize(calibration, backend=BACKEND.TORCH)
     qmodel.save(str(packed))
     student = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    return student, config, calibration
+
+
+def test_teacher_weight_failure_preserves_embedding_requantize_retry(tmp_path):
+    student, config, calibration = _packed_student(tmp_path)
+    teacher = tmp_path / "teacher"
     original = student.get_input_embeddings()
     before = original.weight.detach().clone()
     original_replacements = set(getattr(student, "_module_replacement_prefixes", ()))
@@ -59,4 +67,37 @@ def test_teacher_weight_failure_preserves_embedding_requantize_retry(tmp_path):
     LlamaForCausalLM(config).half().eval().save_pretrained(teacher)
     report = requantize()
     assert isinstance(student.get_input_embeddings(), TorchQuantEmbeddings)
+    assert report["norm"]["skipped_steps"] == 0
+
+
+@pytest.mark.parametrize("teacher_source", ["module", "checkpoint"])
+def test_incompatible_teacher_vocab_preserves_output_head_for_retry(tmp_path, teacher_source):
+    student, config, calibration = _packed_student(tmp_path)
+    original = student.get_output_embeddings()
+    state = {name: value.clone() for name, value in student.model.state_dict().items()}
+    replacements = set(getattr(student, "_module_replacement_prefixes", ()))
+    wrong_config = copy.deepcopy(config)
+    wrong_config.vocab_size = 72
+    teacher = LlamaForCausalLM(wrong_config).half().eval()
+    if teacher_source == "checkpoint":
+        path = tmp_path / "wrong_teacher"
+        teacher.save_pretrained(path)
+        teacher = str(path)
+
+    def requantize(reference):
+        return student.requantize(
+            calibration, embed_quant_mode=QuantizeEmbed.OUTPUT,
+            norm=NormConfig(teacher=reference, steps=1), backend=BACKEND.TORCH,
+        )
+
+    with pytest.raises(ValueError, match="teacher and student logits"):
+        requantize(teacher)
+    assert student.get_output_embeddings() is original
+    current = student.model.state_dict()
+    assert state.keys() == current.keys()
+    assert all(torch.equal(value, current[name]) for name, value in state.items())
+    assert set(getattr(student, "_module_replacement_prefixes", ())) == replacements
+
+    report = requantize(LlamaForCausalLM(config).half().eval())
+    assert student.get_output_embeddings() is not original
     assert report["norm"]["skipped_steps"] == 0

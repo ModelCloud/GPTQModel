@@ -71,10 +71,26 @@ replacement. The loaded teacher remains on CPU while embedding quantization
 runs. `_requantize_norm` places it on the student's current embedding device
 before tuning, and the combined request releases it on exit.
 
+For supplied and loaded teachers, `BaseQModel.requantize` checks the output
+width before starting embedding quantization when both heads declare it.
+This catches incompatible vocabularies while the original endpoints and
+packed state are intact. The tuner still checks the full shape of the logits
+when it receives them, including for teachers without a declared output head.
+
 | Event | Previous order | Current order |
 | --- | --- | --- |
 | Teacher configuration is readable | Replace embeddings, then try to load teacher weights | Load teacher weights on CPU, then replace embeddings |
 | Teacher weight load fails | Cancel after the embedding was replaced | Raise with the original embeddings intact |
+| Declared output widths differ | Replace embeddings before the logits check | Reject before embedding replacement |
+
+```mermaid
+flowchart LR
+    A["BaseQModel.requantize resolves the teacher"] --> B{"Do both declared output widths exist and differ?"}
+    B -->|Yes| E["Raise before embedding replacement"]
+    B -->|No| C["Replace the requested embedding endpoints"]
+    C --> D["Validate the emitted logits and tune the norms"]
+    style E fill:#fee2e2,stroke:#dc2626
+```
 
 ## Retry and ownership
 
