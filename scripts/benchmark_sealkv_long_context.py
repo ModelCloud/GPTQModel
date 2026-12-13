@@ -11,7 +11,7 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from benchmark_sealkv_codec import MODEL, ROOT, attention_metrics, load_codec, rate_two_book, reconstruct
+from benchmark_sealkv_codec import MODEL, ROOT, attention_metrics, k3v3_cases, load_codec, rate_book, reconstruct
 
 
 def corpus_documents(corpus_ref):
@@ -114,7 +114,7 @@ def make_encoder(codec, backend, batch_rows, threads):
     generator = torch.Generator().manual_seed(73)
     example = torch.randn(64, 128, generator=generator) * 2
     _, stock = codec._codec_tables(128, 0, "cptc")
-    for table in (stock, rate_two_book()):
+    for table in (stock, rate_book(), rate_book(bits=3)):
         for bits in (2, 3, 4):
             torch.testing.assert_close(encode(example, bits, table), codec._encode(example, bits, table), rtol=0, atol=0)
     return encode
@@ -129,6 +129,7 @@ def main():
     parser.add_argument("--batch-rows", type=int, default=4096)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--local-only", action="store_true")
+    parser.add_argument("--k3v3", action="store_true", help="test whether K2V2 encoder changes transfer to K3V3")
     parser.add_argument("--corpus-ref", help="read docs at a fixed git revision for reproducibility")
     args = parser.parse_args()
     if min(args.contexts) < 432 or max(args.contexts) > 131072 or min(args.batch_rows, args.threads) < 1:
@@ -137,7 +138,7 @@ def main():
     codec = load_codec()
     encoder = make_encoder(codec, args.encoder, args.batch_rows, args.threads)
     signs, default = codec._codec_tables(128, 0, "cptc")
-    rate2 = rate_two_book()
+    rate2 = rate_book()
     q, k, v = capture_first_layer(max(args.contexts), args.revision, args.local_only, args.head, args.corpus_ref)
     sink, queries, window = 128, 32, 256
     end = (max(args.contexts) - queries - window) // 16 * 16
@@ -152,6 +153,8 @@ def main():
         ("rate2_mean_ridge_key", 2, 2, rate2, {"optimize_mean": True, "block_refit": "ridge_joint"}),
         ("rate2_mean_local_scales", 2, 2, rate2, {"optimize_mean": True, "block_refit": "local_scales"}),
     )
+    if args.k3v3:
+        cases = k3v3_cases(default)
     previous_key_variant = None
     value_cache = {}
     print("context,kv_head,mode,key_nmse,value_nmse,logit_mse,attention_kl,output_nmse", flush=True)

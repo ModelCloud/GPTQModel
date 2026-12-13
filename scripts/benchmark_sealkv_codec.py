@@ -73,11 +73,12 @@ def qwen_captures(texts, tokens, revision, local_only):
         yield path, captured.copy()
 
 
-def rate_two_book(distribution="gaussian"):
-    # L=10, r=2 coefficients from the repository's CPTC weight codec. Keep
-    # Keep the state map fixed and vary the analytic marginal independently.
+def rate_book(distribution="gaussian", *, bits=2):
+    # L=10 coefficients from the repository's CPTC weight codec. Keep the
+    # state map fixed within each width and vary the analytic marginal separately.
+    taps = {2: (0x41C0, 0x41C0), 3: (0x8A80, 0x9540)}[bits]
     windows = torch.arange(1024)
-    index = sum(((windows * tap) & 65535) >> 10 for tap in (0x41C0, 0x41C0))
+    index = sum(((windows * tap) & 65535) >> 10 for tap in taps)
     counts = torch.bincount(index, minlength=127).double()
     edges = torch.cat((counts.new_zeros(1), counts.cumsum(0))) / len(windows)
     if distribution == "laplace":
@@ -107,6 +108,21 @@ def rate_two_book(distribution="gaussian"):
         first_moment = torch.exp(-0.5 * torch.special.ndtri(edges).square()) / math.sqrt(2 * math.pi)
     table = -2 * first_moment.diff() * len(windows) / counts.clamp_min(1)
     return table[index].bfloat16().float()
+
+
+def k3v3_cases(stock):
+    rate3 = rate_book(bits=3)
+    mean = {"optimize_mean": True}
+    return (
+        ("K3V3", 3, 3, stock, {}),
+        ("K4V4_reference", 4, 4, stock, {}),
+        ("K3V3_rate2_table", 3, 3, rate_book(), {}),
+        ("K3V3_rate3_table", 3, 3, rate3, {}),
+        ("K3V3_mean", 3, 3, stock, mean),
+        ("K3V3_rate3_mean", 3, 3, rate3, mean),
+        ("K3V3_rate3_mean_joint", 3, 3, rate3, {**mean, "block_refit": "joint"}),
+        ("K3V3_rate3_mean_ridge", 3, 3, rate3, {**mean, "block_refit": "ridge_joint"}),
+    )
 
 
 def encode_weighted(codec, rows, book, column_weights, *, two_sided=False):
@@ -434,6 +450,7 @@ def main():
     variants.add_argument("--block-refit", action="store_true", help="measure one-pass K2V2 block record refits")
     variants.add_argument("--regularized-refit", action="store_true", help="measure K2V2 ridge and token-centered refits")
     variants.add_argument("--relative-mean", action="store_true", help="measure K2V2 with a weighted block mean")
+    variants.add_argument("--k3v3", action="store_true", help="test whether K2V2 encoder changes transfer to K3V3")
     args = parser.parse_args()
     query_count, start = 32, 128
     end = (args.tokens - query_count - 256) // 16 * 16
@@ -442,7 +459,7 @@ def main():
     torch.set_num_threads(args.threads)
     codec = load_codec()
     signs, default = codec._codec_tables(128, 0, "cptc")
-    tuned = rate_two_book()
+    tuned = rate_book()
     _, one_mad = codec._codec_tables(128, 0, "1mad")
     cases = (
         ("K2V2", 2, 2, default, default, {}, {}),
@@ -504,8 +521,8 @@ def main():
             ("scaled_mean_clip_key", 2, 2, default, default, {"scale_mean": True, "optimize_mean": True}, {}),
         )
     if args.strict_k2v2:
-        mixture = rate_two_book("gaussian_mixture")
-        laplace = rate_two_book("laplace")
+        mixture = rate_book("gaussian_mixture")
+        laplace = rate_book("laplace")
         cases = (
             cases[0],
             ("K3V3_reference", 3, 3, default, default, {}, {}),
@@ -549,8 +566,10 @@ def main():
             )
     calibration_free = (
         args.calibration_free or args.scaled_mean or args.budgeted_keys or args.strict_k2v2 or args.strict_centering
-        or args.block_refit or args.regularized_refit or args.relative_mean
+        or args.block_refit or args.regularized_refit or args.relative_mean or args.k3v3
     )
+    if args.k3v3:
+        cases = tuple((label, kb, vb, book, book, options, {}) for label, kb, vb, book, options in k3v3_cases(default))
     if args.relative_mean:
         clips = {"optimize_mean": True}
         relative = {**clips, "relative_mean": True}

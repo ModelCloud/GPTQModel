@@ -110,6 +110,37 @@ python scripts/benchmark_sealkv_attention.py --materialize --batch 1 8 --context
 python scripts/benchmark_sealkv_attention.py --decode-step --batch 1 8 --context 32768 65536 131072 --bits 2 4
 ```
 
+### Transfer to K3V3
+
+Test stock K3V3, a fixed Gaussian lookup using the published L=10 rate-3 taps, and the rate-2 table as a direct-transfer control. The local mean-scale search, joint refit and ridge refit act on K. The selected table is shared by K and V. All cases keep the 3-bit K and V payload, the same block records, and one trellis encode per row. The mean and scale methods add seal-time work, while a static table substitution uses the existing encode and decode schedules. This sweep needs neither calibration nor training. [CPTC coefficients](../gptqmodel/quantization/cptc.py#L16), [CPTC paper](https://arxiv.org/abs/2611.22019)
+
+Median paired attention-output NMSE ratios to stock K3V3. The short sweep covers 18 prompt–layer samples, and each long length covers the same four layer-0 KV heads. Lower is better.
+
+| Variant | 768 tokens | 32K | 64K | 128K | Long head–length pairs improved |
+|---|---:|---:|---:|---:|---:|
+| Stock K3V3 | 1.000 | 1.000 | 1.000 | 1.000 | — |
+| Reuse rate-2 table | 0.769 | 1.081 | 0.788 | 0.894 | 7/12 |
+| Rate-3 table | 0.774 | 0.911 | 0.901 | 0.942 | 8/12 |
+| Key mean-scale search with stock table | 0.847 | 0.914 | 0.955 | 1.000 | 8/12 |
+| Rate-3 table plus key mean-scale search | 0.788 | 0.741 | 0.952 | 0.845 | 10/12 |
+| Add joint key refit | 0.776 | 0.739 | 0.949 | 0.878 | 10/12 |
+| Add ridge key refit | 0.796 | 0.742 | 0.950 | 0.859 | 10/12 |
+| Stock K4V4 reference | 0.153 | 0.081 | 0.165 | 0.226 | 12/12 |
+
+The rate-3 table is the first native A/B because it requires no additional encode or decode operations. The rate-3 table plus mean-scale search had the lowest pooled long output NMSE ratio, 0.855, and reduced attention KL in all 12 long head–length pairs. Its worst long output ratio was 1.085. At short context it won 11 of 18 samples and had a worst output ratio of 2.475. The joint and ridge refits failed to improve the pooled long output median further. The long and short results are fixed-activation measurements rather than end-to-end accuracy or CUDA timing.
+
+```sh
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca \
+  --k3v3 --prompt README.md --prompt docs/cptc.md --prompt docs/transformers5-model-ports.md \
+  --prompt gptqmodel/utils/sealkv_cuda.py --prompt AGENTS.md --prompt docs/weight-loader.md \
+  > research/sealkv_k3v3_short.csv
+for kv_probe_head in 0 2 4 7; do
+  python scripts/benchmark_sealkv_long_context.py --revision c1899de289a04d12100db370d81485cdf75e47ca \
+    --corpus-ref 1e57ae9 --head "$kv_probe_head" --encoder cpu-simd --threads 8 --k3v3 \
+    > "research/sealkv_k3v3_long_head${kv_probe_head}.csv"
+done
+```
+
 ## What the source and papers show
 
 | Failure mode | Evidence and diagnostic |
