@@ -445,6 +445,23 @@ Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
 QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and
 [CPTC table construction](https://arxiv.org/abs/2611.22019).
 
+### SealKV codec tensors
+
+Previously, each layer created a fresh rotation-sign vector and codebook in
+its first update or early initialization. Identical layers held separate
+copies until their cache was released.
+
+```mermaid
+flowchart LR
+    A[SealKV layer initializes] --> B[Lookup by head width and device in its cache state]
+    B -->|First layer for this placement| C[Construct and place codec tensors]
+    C --> D[Share signs and codebook with matching layers]
+    B -->|Existing entry| D
+```
+
+The owning cache releases the tensors when its state is released. Layers with
+different widths or on different devices use distinct table entries.
+
 ### SealKV update failure and retry
 
 `SealKVLayer.update` publishes new chunks and advances the sequence length

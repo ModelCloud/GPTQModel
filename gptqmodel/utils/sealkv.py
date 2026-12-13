@@ -6,7 +6,15 @@ from dataclasses import dataclass
 
 import torch
 
-from .turboquant import TurboQuantDynamicCache, TurboQuantLayer, _pack_codes, _rotate, _unpack_codes, _unrotate
+from .turboquant import (
+    TurboQuantDynamicCache,
+    TurboQuantLayer,
+    _pack_codes,
+    _rotate,
+    _TurboQuantState,
+    _unpack_codes,
+    _unrotate,
+)
 
 
 @dataclass(frozen=True)
@@ -115,6 +123,24 @@ def _replay_group(group, fields):
     return {key: torch.stack([chunk[key] for chunk in group]) for key in fields}
 
 
+class _SealKVState(_TurboQuantState):
+    """Immutable codec tensors and attention workspace owned by one cache."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self._tables: dict[tuple[int, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
+        self.attention_workspace = []
+
+    def codec_tables(self, width: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        key = (width, device)
+        tables = self._tables.get(key)
+        if tables is None:
+            signs, book = _codec_tables(width, self.config.seed, self.config.codebook)
+            tables = signs.to(device), book.to(device)
+            self._tables[key] = tables
+        return tables
+
+
 class SealKVLayer(TurboQuantLayer):
     sink_size = 128
     window = 256
@@ -124,13 +150,11 @@ class SealKVLayer(TurboQuantLayer):
         super().__init__(state)
         self._arena = None
         self._arena_used = 0
-        self._attention_workspace = state._sealkv_attention_workspace
+        self._attention_workspace = state.attention_workspace
         self.mlx_backend = None
 
     def _prepare(self):
-        signs, book = _codec_tables(self.head_dim, self.state.config.seed, self.state.config.codebook)
-        self.signs = signs.to(self.device)
-        self.book = book.to(self.device)
+        self.signs, self.book = self.state.codec_tables(self.head_dim, self.device)
         self.cuda_backend = None
         self.mlx_backend = None
         if self.device.type == "cuda":
@@ -407,6 +431,7 @@ class SealKVLayer(TurboQuantLayer):
 
 class SealKVDynamicCache(TurboQuantDynamicCache):
     layer_class = SealKVLayer
+    _state_class = _SealKVState
 
     def sealkv_decode(self, module, query, key, value, mask, options):
         layer = self.layers[module.layer_idx]
