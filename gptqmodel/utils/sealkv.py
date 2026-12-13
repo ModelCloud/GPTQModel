@@ -500,20 +500,33 @@ class SealKVLayer(TurboQuantLayer):
         self._attention_workspace.clear()
         super().reset()
 
-    def _detach_arena(self):
-        if self._arena is not None:
-            end = 1 + self._arena_used
-            self._chunks[1:end] = [dict(block) for block in self._chunks[1:end]]
-            self._arena = None
-            self._arena_used = 0
+    def _transform_arena_batch(self, transform, batch_size):
+        used = self._arena_used
+        arena = {name: transform(tensor[:used], 1) for name, tensor in self._arena.items()}
+        chunks = [{name: transform(tensor, 0) for name, tensor in self._chunks[0].items()}]
+        chunks.extend(_ArenaBlock(arena, i) for i in range(used))
+        chunks.extend(
+            {name: transform(tensor, 0) for name, tensor in chunk.items()}
+            for chunk in self._chunks[1 + used:]
+        )
+        if self._mu_k is not None:
+            self._mu_k = transform(self._mu_k, 0)
+        self._arena = arena
+        self._chunks = chunks
+        self.batch_size = batch_size
 
     def reorder_cache(self, beam_idx):
-        self._detach_arena()
-        super().reorder_cache(beam_idx)
+        if self._arena is None:
+            return super().reorder_cache(beam_idx)
+        indices = beam_idx.to(self.device)
+        self._transform_arena_batch(lambda tensor, dim: tensor.index_select(dim, indices), indices.numel())
 
     def batch_repeat_interleave(self, repeats):
-        self._detach_arena()
-        super().batch_repeat_interleave(repeats)
+        if self._arena is None:
+            return super().batch_repeat_interleave(repeats)
+        self._transform_arena_batch(
+            lambda tensor, dim: tensor.repeat_interleave(repeats, dim=dim), self.batch_size * repeats,
+        )
 
     def storage_bytes(self):
         if self._arena is None:
