@@ -10,13 +10,17 @@ from gptqmodel.models.ports.omniasr import OmniASRConfig, tokenization_omniasr
 from gptqmodel.utils.hf import load_hf_tokenizer
 
 
-def _checkpoint(path, decoder=None):
+def _checkpoint(path, decoder=None, *, duplicate_special=False):
     config = OmniASRConfig()
     config.save_pretrained(path)
     vocab = [(piece, -1.0) for piece in ("<unk>", "a", "b", "é", "🐾", "<0xC3>")]
+    if duplicate_special:
+        vocab.append(("b", -1.0))
     backend = Tokenizer(models.Unigram(vocab, unk_id=0))
     backend.decoder = decoders.Fuse() if decoder is None else decoder
     backend.add_special_tokens([AddedToken("<extra>", special=True, normalized=False)])
+    if duplicate_special:
+        backend.add_special_tokens([AddedToken("b", special=True, normalized=False)])
     backend.add_tokens([AddedToken("<ordinary>", special=False, normalized=False)])
     RustTokenizer(
         tokenizer_object=backend, unk_token="<unk>", pad_token="<unk>", clean_up_tokenization_spaces=False,
@@ -87,6 +91,22 @@ def test_omniasr_fuse_dispatch_and_backend_escape(tmp_path, monkeypatch):
     backend.decoder = decoders.WordPiece()
     assert tokenizer.decode(row) == backend.decode(row, skip_special_tokens=False)
     assert tokenizer.decode(row) != baseline.decode(row)
+
+
+def test_omniasr_fuse_skips_duplicate_special_spellings(tmp_path, monkeypatch):
+    config = _checkpoint(tmp_path, duplicate_special=True)
+    baseline = RustTokenizer.from_pretrained(tmp_path)
+    calls = []
+    _track_native_table(monkeypatch, calls)
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+
+    duplicate_ids = [token_id for token_id in range(len(baseline)) if baseline.convert_ids_to_tokens(token_id) == "b"]
+    assert len(duplicate_ids) == 2
+    assert set(duplicate_ids).intersection(baseline.added_tokens_decoder) == {duplicate_ids[-1]}
+    row = [baseline.convert_tokens_to_ids("a"), *duplicate_ids] * 64
+    assert tokenizer.decode(row) == baseline.decode(row) == "abb" * 64
+    assert tokenizer.decode(row, skip_special_tokens=True) == baseline.decode(row, skip_special_tokens=True) == "a" * 64
+    assert calls == ["build", "decode", "filtered"]
 
 
 def test_omniasr_uses_existing_provider_for_explicit_or_unavailable_native_decode(tmp_path, monkeypatch):
