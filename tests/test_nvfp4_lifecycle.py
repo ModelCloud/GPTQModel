@@ -149,6 +149,65 @@ def test_nvfp4_rejects_desc_act():
         QuantizeConfig(method="nvfp4", bits=4, group_size=16, desc_act=True)
 
 
+@pytest.mark.parametrize(
+    ("device", "dynamic", "factors"),
+    [
+        ("cpu", {}, 8),
+        ("cpu", {r".*\.self_attn\.q$": {"damp_percent": 0.03}}, 10),
+        ("cpu", {r".*\.self_attn\.q$": {"fallback": {"threshold": 1000}}}, 10),
+        pytest.param("cuda", {}, 8, marks=pytest.mark.skipif(
+            not torch.cuda.is_available(), reason="requires an accelerator runtime"
+        )),
+    ],
+    ids=["cpu", "distinct-damping", "fallback", "cuda"],
+)
+def test_nvfp4_shared_input_reuses_factor_and_preserves_packed_bytes(
+    tmp_path, monkeypatch, device, dynamic, factors
+):
+    from gptqmodel.looper.nvfp4_processor import NVFP4Processor
+    from gptqmodel.looper.shared_input import SharedInputCaptureMixin
+    from gptqmodel.quantization import nvfp4
+
+    source = tmp_path / "source"
+    _tiny_source(source)
+    calls = []
+    solve = nvfp4._damped_inverse_factor
+
+    def record(hessian, damping):
+        calls.append(damping)
+        return solve(hessian, damping)
+
+    monkeypatch.setattr(nvfp4, "_damped_inverse_factor", record)
+
+    def quantize():
+        qcfg = QuantizeConfig(method="nvfp4", device=device, offload_to_disk=False, dynamic=dynamic)
+        model = GPTQModel.load(str(source), qcfg, dtype=torch.bfloat16)
+        model.quantize(CalibrationConfig(dataset=[
+            "A short calibration sentence about a fox. A short calibration sentence about a fox.",
+            "Another sentence about the moon. Another sentence about the moon.",
+        ], batch_size=1))
+        return {
+            name: (layer.weight.clone(), layer.weight_scale.clone(), layer.weight_scale_2.clone())
+            for name, layer in model.model.named_modules()
+            if isinstance(layer, nvfp4_module.NVFP4Linear)
+        }
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            NVFP4Processor, "_shared_input_task_adopt", SharedInputCaptureMixin._shared_input_task_adopt,
+        )
+        reference = quantize()
+    assert len(calls) == len(reference) == 14
+
+    calls.clear()
+    actual = quantize()
+    assert actual.keys() == reference.keys()
+    for name, tensors in actual.items():
+        for tensor, expected in zip(tensors, reference[name], strict=True):
+            assert torch.equal(tensor, expected), name
+    assert len(calls) == factors
+
+
 @pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires an accelerator runtime"
 )
