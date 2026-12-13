@@ -35,7 +35,20 @@ Per-module dynamic overrides and exclusions are supported: packed module
 schemas retain the effective packing settings, and the execution plan ends at
 the last layer containing quantized work. The checkpoint identity includes the
 ordered dynamic rules, so changing them rejects resume before any state is
-restored.
+restored. Source identity takes the shard inventory from the active
+`CheckpointSession`. The same names used to materialize weights are used to
+verify them when resuming quantization.
+
+```mermaid
+flowchart TD
+    A["_source_identity"] --> B{"Already has a checkpoint source?"}
+    B -- Yes --> C["Reuse its CheckpointSession"]
+    B -- No --> D["Open CheckpointSession using the model directory"]
+    C --> E["Hash config and selected shard bytes"]
+    D --> E
+    E --> F["Checkpoint identity"]
+```
+
 Checkpointed quantization runs on the main thread so it can temporarily install
 and restore SIGINT/SIGTERM handlers. Normal quantization is unchanged.
 
