@@ -64,11 +64,15 @@ class EndOfWordBPE:
 
 def _native_word_pieces(ranks, vocab):
     try:
-        from tokenicer import EngineConfig
-        from tokenicer.engines._jit import native
+        from tokenicer.engines import _jit
     except ImportError:
         return None
-    backend = native(EngineConfig())
+    # Reuse an already-loaded engine only. Calling ``native()`` here would
+    # compile the extension on first tokenization, which costs more than these
+    # vocabularies save. ``_backend`` is the pre-0.1.6 name.
+    backend = getattr(_jit, "_native_backend", None)
+    if backend is None:
+        backend = getattr(_jit, "_backend", None)
     pair_bpe = getattr(backend, "PairBPE", None)
     if pair_bpe is None:
         return None
