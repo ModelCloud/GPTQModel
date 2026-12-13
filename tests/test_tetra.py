@@ -288,6 +288,55 @@ def test_quantize_weight_shapes_and_tail():
     assert torch.equal(_pack_codes(words), result.codes)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("method", ["tetra", "llvq"])
+def test_pack_reuses_decoded_feedback_for_replay(device, fallback, method, monkeypatch):
+    from gptqmodel.looper.llvq_processor import LLVQ
+    from gptqmodel.quantization.config import CodeBookSearchConfig, LLVQConfig
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(9178)
+    weight = torch.randn((8, 65), generator=generator).to(device)
+    hessian = _spd(65, 67).to(device)
+    layer = nn.Linear(65, 8, bias=False, device=device)
+    if method == "llvq":
+        task = LLVQ(layer, LLVQConfig(codebook_search=CodeBookSearchConfig("fast")))
+    else:
+        task = Tetra(layer, TetraConfig(search_effort="fast"))
+    task.nsamples = 64
+    if fallback:
+        task.nsamples = 1
+        task.fallback = Fallback()
+        task.expected_nsamples = 10000.0
+
+    decode = task.decode_words
+    processed_words = []
+
+    def record(words, *args):
+        processed_words.append(words.numel())
+        return decode(words, *args)
+
+    monkeypatch.setattr(task, "decode_words", record)
+    actual, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+
+    # Reconstruct using only the persisted fields, assembling the packed
+    # little-endian words independently of the quantizer's working buffer.
+    bytes_ = actual.codes.to(device=device, dtype=torch.int64)
+    words = sum(bytes_[..., byte] << (8 * byte) for byte in range(6))
+    row_scales = actual.row_scales.to(device).unsqueeze(1).expand_as(words)
+    decoded, _ = decode(
+        words.reshape(-1), row_scales.reshape(-1), actual.gain_centroids.to(device), task.codec_tables(weight.device)
+    )
+    rotated = torch.cat((decoded.reshape(8, 48), actual.tail.to(device)), dim=1)
+    _, rotation = task._prepare_rotation(weight)
+    expected = rotation.unrotate_rows(rotated)
+    assert torch.equal(actual.quantized_weight, expected)
+    assert actual.stats["fallback"] is fallback
+    assert processed_words == [8, 8]
+
+
 def test_quantize_weight_keeps_a_remainder_exact():
     width, height = 125, 16
     layer = nn.Linear(width, height, bias=False)
