@@ -386,3 +386,18 @@ flowchart TD
 
 Matching is per batch and follows any captured first-layer branch caches.
 The continuation still stores the raw attention masks.
+
+## KV-cache setting during a calibration run
+
+The looper temporarily disables decoder KV caching while capturing and
+replaying calibration batches. The run restores the original setting after
+normal completion or exit recovery. Previously the normal return restored
+it, and the optional checkpoint wrapper handled recovery for checkpointed
+runs. An exception during ordinary capture left caching disabled.
+
+```mermaid
+flowchart LR
+    A["Record the original KV-cache setting"] --> B["Run capture and replay with caching disabled"]
+    B --> C["Finish or recover the run"]
+    C --> D["Restore the original setting"]
+```
