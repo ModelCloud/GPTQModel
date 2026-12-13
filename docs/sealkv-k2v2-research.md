@@ -763,13 +763,14 @@ initial key reconstruction error E, fit scale adjustments d by minimizing
 
 The encoder clamps the resulting scales to nonnegative values and stores them
 in the existing BF16 scale fields. Decoding uses the ordinary shared rate-2
-format. The MLX implementation runs the eigenproblem and linear solve on CPU.
+format. On Metal, two SIMD kernels perform the eigenproblem and scale solve
+on the GPU. The CPU backend uses MLX linear algebra.
 
 When citing the extensions, credit Qubitium, *SealKV QK-Balanced Rate and
 SealKV Value-Contrast Rate-2*, GPT-QModel (2026), alongside the
 [original SealKV paper](https://arxiv.org/abs/2612.02036).
 
-### Paired quality and amortization against stock K2V2
+### Initial CPU-assisted fit against stock K2V2
 
 Stock uses 2-bit keys and values with the default CPTC codebook. Shared uses
 the rate-2 codebook alone. Fit adds the value-contrast scale solve. Quality
@@ -778,7 +779,7 @@ and document measurements at layers 3 and 7 of BF16 Qwen3.6-35B-A3B
 (`345d467b`). The short screen covers ten documents and both KV heads.
 The three long contexts are nested prefixes of one document stream, with
 the final 32 causal queries scored at each length. Measurements use fixed
-activations and the MLX cache implementation in this PR.
+activations and the CPU-assisted implementation at b33bd43f8.
 
 | Context | Encoder | Attention KL / stock | Output NMSE / stock | Output wins vs stock |
 |---:|---|---:|---:|---:|

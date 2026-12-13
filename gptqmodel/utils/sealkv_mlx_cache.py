@@ -29,8 +29,14 @@ def _value_contrast_scale(residual, packed, scale, values, book):
     def transpose(x):
         return mx.swapaxes(x, -1, -2)
 
-    _, vectors = mx.linalg.eigh(centered @ transpose(centered), stream=mx.cpu)
-    basis = vectors[..., -2:]
+    gram = centered @ transpose(centered)
+    if mx.default_device() == mx.gpu:
+        from .sealkv_mlx_fit import adjusted_scale, top_two
+
+        basis = top_two(gram)
+    else:
+        _, vectors = mx.linalg.eigh(gram, stream=mx.cpu)
+        basis = vectors[..., -2:]
     identity = mx.eye(16)
     metric = identity + 4 * (basis @ transpose(basis))
     # Solve for a damped adjustment to each of the 16 existing row scales.
@@ -38,6 +44,8 @@ def _value_contrast_scale(residual, packed, scale, values, book):
     system = metric * (codes @ transpose(codes)) + identity * energy
     error = residual - codes * scale.astype(mx.float32)
     rhs = mx.sum((metric @ error) * codes, axis=-1, keepdims=True)
+    if mx.default_device() == mx.gpu:
+        return adjusted_scale(system, rhs, scale)
     delta = mx.linalg.solve(system, rhs, stream=mx.cpu)
     return mx.maximum(scale + delta, 0).astype(mx.bfloat16)
 

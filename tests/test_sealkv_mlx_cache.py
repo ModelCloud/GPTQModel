@@ -441,3 +441,19 @@ def test_value_contrast_hybrid_preserves_recurrent_caches():
     logits = model(tokens[:, :1], cache=caches)
     assert logits.shape == (1, 1, 64)
     assert mx.all(mx.isfinite(logits)).item()
+
+
+def test_value_contrast_metal_eigenvectors_span_leading_subspace():
+    from gptqmodel.utils.sealkv_mlx_fit import top_two
+
+    rng = np.random.default_rng(93)
+    blocks = rng.normal(size=(64, 16, 256)).astype("float32")
+    blocks -= blocks.mean(axis=1, keepdims=True)
+    gram = blocks @ blocks.transpose(0, 2, 1)
+    basis = np.array(top_two(mx.array(gram)))
+    reference = np.linalg.eigh(gram).eigenvectors[:, :, -2:]
+    # Signs and ordering can vary. Compare the projectors directly.
+    np.testing.assert_allclose(basis @ basis.transpose(0, 2, 1),
+                               reference @ reference.transpose(0, 2, 1), atol=3e-4)
+    flat = np.array(top_two(mx.zeros((1, 16, 16))))[0]
+    np.testing.assert_array_equal(flat @ flat.T, np.diag([0.] * 14 + [1., 1.]))
