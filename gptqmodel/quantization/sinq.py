@@ -1093,8 +1093,24 @@ class SINQ(RTN):
         replay = quantized.to(weight_dtype)
         # Both operands are in [out, in] order here. The column transform is
         # part of the reconstructed weight but stays separate during packing.
-        effective = apply_sinq_scale(replay, sinq_scale, group_size)
-        mean_abs_err = weights.sub_(effective).abs_().mean().item()
+        panel_rows = 256
+        if sinq_scale.ndim == 2 and group_size <= panel_rows:
+            panel_rows = panel_rows // group_size * group_size
+        start = 0
+        while start < out_features:
+            stop = min(start + panel_rows, out_features)
+            panel_scale = sinq_scale
+            if sinq_scale.ndim == 2:
+                first_tile = start // group_size
+                if group_size > panel_rows:
+                    stop = min(stop, (first_tile + 1) * group_size)
+                last_tile = (stop - 1) // group_size
+                panel_scale = sinq_scale[first_tile : last_tile + 1]
+            effective = apply_sinq_scale(replay[start:stop], panel_scale, group_size)
+            weights[start:stop].sub_(effective)
+            del effective
+            start = stop
+        mean_abs_err = weights.abs_().mean().item()
 
         if isinstance(self.module, transformers.Conv1D):
             quantized = quantized.t()

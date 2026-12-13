@@ -1044,6 +1044,18 @@ calibration and evaluation windows; the applied ratios are collected from
 
 ### Folding replay scales with partial output tiles
 
+The quantization error folds column scales into the replay in panels and
+subtracts the resulting values from the owned source copy. A panel stays
+within 256 output rows, and the final mean reads the whole error tensor.
+
+```mermaid
+flowchart LR
+    A["Before: replay weights"] --> B["Fold a full effective projection"]
+    C["Now: replay weights"] --> D["Fold and subtract one row panel at a time"]
+    B --> E["Reduce mean absolute error"]
+    D --> E
+```
+
 Before this change, a partial final output tile caused replay to repeat every
 tile's FP32 column scale for each row, then multiply the whole projection and
 round to its replay dtype.
