@@ -19,10 +19,14 @@ def gpu():
     return device
 
 
-def _shape_limit(dtype):
+def _shape_limit(dtype, batch=1):
     if torch.version.hip:
-        return 44 if dtype == torch.float64 else 36
-    return 20 if dtype == torch.float64 else 4
+        if dtype == torch.float64:
+            return 48
+        return 44 if batch >= 8 else 36
+    if dtype == torch.float64:
+        return 24 if batch >= 32 else 22
+    return 6
 
 
 def test_eigh_cpu_stays_on_torch():
@@ -37,6 +41,12 @@ def test_eigh_envelope(gpu, dtype):
     limit = _shape_limit(dtype)
     assert eigh_supported(torch.empty((limit, limit), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((limit + 1, limit + 1), dtype=dtype, device=gpu))
+    batched_limit = _shape_limit(dtype, batch=8)
+    assert eigh_supported(torch.empty((8, batched_limit, batched_limit), dtype=dtype, device=gpu))
+    assert not eigh_supported(torch.empty((8, batched_limit + 1, batched_limit + 1), dtype=dtype, device=gpu))
+    max_batch_limit = _shape_limit(dtype, batch=32)
+    assert eigh_supported(torch.empty((32, max_batch_limit, max_batch_limit), dtype=dtype, device=gpu))
+    assert not eigh_supported(torch.empty((32, max_batch_limit + 1, max_batch_limit + 1), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((0, 0), dtype=dtype, device=gpu))
     assert eigh_supported(torch.empty((1, 4, 4), dtype=dtype, device=gpu))
     assert eigh_supported(torch.empty((64, 4, 4), dtype=dtype, device=gpu))
@@ -55,14 +65,14 @@ def test_eigh_envelope(gpu, dtype):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("layout", ["strided", "broadcast"])
 def test_eigh_batched_strides(gpu, dtype, layout, monkeypatch):
-    rows = _shape_limit(dtype)
-    samples = torch.randn(5, rows, rows, generator=torch.Generator().manual_seed(26), dtype=torch.float64)
+    rows = _shape_limit(dtype, batch=9)
+    samples = torch.randn(9, rows, rows, generator=torch.Generator().manual_seed(26), dtype=torch.float64)
     symmetric = (samples + samples.mT).to(dtype)
     if layout == "broadcast":
         symmetric = symmetric[:1].expand_as(symmetric)
     expected = torch.linalg.eigvalsh(symmetric.double())
     triangle = symmetric.triu().masked_fill(torch.ones(rows, rows, dtype=torch.bool).tril(-1), float("nan"))
-    view = torch.empty((10, rows * 2, rows * 3), dtype=dtype, device=gpu)[::2, ::2, ::3]
+    view = torch.empty((18, rows * 2, rows * 3), dtype=dtype, device=gpu)[::2, ::2, ::3]
     view.copy_(triangle)
     if layout == "broadcast":
         view = view[:1].expand_as(view)
@@ -178,3 +188,27 @@ def test_eigh_keeps_small_eigenvalue_of_unbalanced_pair(gpu, dtype, diagonal, mo
     # The diagonal-dominant matrix makes the valid rotation tiny but exact;
     # even a small sine is significant for the off-diagonal residual.
     assert vectors[0, 0].abs().item() == 2.0**-55
+
+
+@pytest.mark.parametrize("uplo", ["L", "U"])
+def test_eigh_skips_inactive_rounds_in_a_mixed_batch(gpu, uplo):
+    rows = _shape_limit(torch.float64) - 1
+    diagonal = torch.linspace(-3.0, 2.0, rows, dtype=torch.float64)
+    expected = torch.diag_embed(diagonal.expand(3, -1)).clone()
+    expected[1, 0, -1] = expected[1, -1, 0] = 1.25
+    expected[2, -3, -2] = expected[2, -2, -3] = 0.125
+    expected[2, 0, -1] = expected[2, -1, 0] = -0.75
+    matrix = expected.to(gpu)
+    if uplo == "U":
+        matrix = matrix.triu().masked_fill(torch.ones_like(matrix, dtype=torch.bool).tril(-1), float("nan"))
+    else:
+        matrix = matrix.tril().masked_fill(torch.ones_like(matrix, dtype=torch.bool).triu(1), float("nan"))
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+    factors = try_gpu("eigh", matrix, UPLO=uplo)
+    assert factors is not None
+    eigenvalues, vectors = (tensor.cpu() for tensor in factors)
+    torch.testing.assert_close(eigenvalues, torch.linalg.eigvalsh(expected), atol=1e-12, rtol=1e-12)
+    torch.testing.assert_close(
+        (vectors * eigenvalues.unsqueeze(-2)) @ vectors.mT, expected, atol=1e-12, rtol=1e-12,
+    )

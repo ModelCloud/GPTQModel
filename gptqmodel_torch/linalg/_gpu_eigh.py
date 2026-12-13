@@ -10,10 +10,14 @@ import torch
 from ._gpu_bridge import load_kernel, supported_device
 
 
-def _max_rows(dtype: torch.dtype) -> int:
+def _max_rows(dtype: torch.dtype, batch: int) -> int:
     if torch.version.hip:
-        return 44 if dtype == torch.float64 else 36
-    return 20 if dtype == torch.float64 else 4
+        if dtype == torch.float64:
+            return 48
+        return 44 if batch >= 8 else 36
+    if dtype == torch.float64:
+        return 24 if batch >= 32 else 22
+    return 6
 
 
 def eigh_supported(matrix: torch.Tensor, *, UPLO: str = "L") -> bool:
@@ -33,7 +37,7 @@ def eigh_supported(matrix: torch.Tensor, *, UPLO: str = "L") -> bool:
     batch = matrix.size(0) if matrix.ndim == 3 else 1
     return (
         matrix.size(-2) == rows
-        and 1 <= rows <= _max_rows(matrix.dtype)
+        and 1 <= rows <= _max_rows(matrix.dtype, batch)
         and 1 <= batch <= 64
         and (torch.version.hip is None or rows > 1 or batch == 1)
     )

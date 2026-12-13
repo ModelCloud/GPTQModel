@@ -1495,20 +1495,22 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         device = gpu_eigh_thread.device
         torch.cuda.set_device(device)
         generator = torch.Generator().manual_seed(gpu_eigh_thread.seed)
-        samples = torch.randn(5, 16, 16, generator=generator, dtype=torch.float64)
-        matrix = samples @ samples.mT
-        expected = torch.linalg.eigvalsh(matrix)
+        for rows in (16, 48 if torch.version.hip else 22):
+            samples = torch.randn(5, rows, rows, generator=generator, dtype=torch.float64)
+            matrix = samples @ samples.mT
+            matrix[0] = matrix[0].diagonal().diag()
+            expected = torch.linalg.eigvalsh(matrix)
 
-        with torch.cuda.stream(gpu_eigh_thread.stream):
-            operand = matrix.to(device)
-            if not eigh_supported(operand):
-                raise AssertionError("expected the native GPU eigensolver to accept the device")
-            values, vectors = eigh(operand)
-            actual_values = values.cpu()
-            reconstruction = ((vectors * values.unsqueeze(-2)) @ vectors.mT).cpu()
+            with torch.cuda.stream(gpu_eigh_thread.stream):
+                operand = matrix.to(device)
+                if not eigh_supported(operand):
+                    raise AssertionError("expected the native GPU eigensolver to accept the device")
+                values, vectors = eigh(operand)
+                actual_values = values.cpu()
+                reconstruction = ((vectors * values.unsqueeze(-2)) @ vectors.mT).cpu()
 
-        torch.testing.assert_close(actual_values, expected, rtol=1e-11, atol=1e-11)
-        torch.testing.assert_close(reconstruction, matrix, rtol=1e-11, atol=1e-11)
+            torch.testing.assert_close(actual_values, expected, rtol=1e-11, atol=1e-11)
+            torch.testing.assert_close(reconstruction, matrix, rtol=1e-11, atol=1e-11)
         if sys._is_gil_enabled():
             raise AssertionError("native eigh reenabled the GIL")
         return True
