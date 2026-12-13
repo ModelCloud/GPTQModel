@@ -14,6 +14,7 @@ import random
 import sys
 from collections.abc import Mapping
 from functools import partial
+from itertools import islice
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Union
 
 import torch
@@ -1785,6 +1786,15 @@ def load_calibration_records(
         or "/monster/data/model/dataset/nm-calibration/llm.parquet"
     )
 
+    def collect_texts(records):
+        if isinstance(records, dict):
+            records = records.values()
+        texts = filter(None, map(_record_text, records))
+        result = list(islice(texts, rows) if rows > 0 else texts)
+        if not result:
+            raise ValueError(f"no calibration text found in {source}")
+        return result[:rows] if rows < 0 else result
+
     records: Any
     if os.path.isfile(source):
         if source.endswith(".gz"):
@@ -1797,7 +1807,7 @@ def load_calibration_records(
             import json
 
             with open(source) as handle:
-                records = [json.loads(line) for line in handle if line.strip()]
+                return collect_texts(json.loads(line) for line in handle if line.strip())
         elif source.endswith(".json"):
             import json
 
@@ -1831,12 +1841,7 @@ def load_calibration_records(
         )
         return load_calibration_records(local, rows=rows)
 
-    if isinstance(records, dict):
-        records = list(records.values())
-    texts = [text for text in (_record_text(r) for r in records) if text]
-    if not texts:
-        raise ValueError(f"no calibration text found in {source}")
-    return texts[:rows] if rows else texts
+    return collect_texts(records)
 
 
 def iter_calibration_windows(
