@@ -11,6 +11,7 @@ import torch
 
 from ...models._const import DEVICE
 from ...quantization import FORMAT, METHOD
+from ...utils.arch import cuda_capability
 from ...utils.backend import BACKEND
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling
@@ -21,11 +22,22 @@ from ._runtime_cache import tensor_cache_key
 from .vptq_torch import VPTQLinear
 
 
-# Use the fused CUDA kernel for batches up to four rows.
+# Default crossover for CUDA devices and shapes outside the measured bands.
 _VPTQ_CUDA_FUSED_MAX_ROWS = 4
 
 
 def _vptq_cuda_fused_max_rows(module: VPTQLinear) -> int:
+    if module.in_features != 4096 or module.enable_outlier:
+        return _VPTQ_CUDA_FUSED_MAX_ROWS
+    centroids = module.centroids.weight
+    if centroids.dtype != torch.float16 or cuda_capability(centroids.device) not in ((8, 9), (12, 0)):
+        return _VPTQ_CUDA_FUSED_MAX_ROWS
+    if module.vector_len == 4 and 1024 <= module.out_features <= 4096:
+        # The vec4 kernel reconstructs each code once for four output rows.
+        return 8
+    if module.vector_len == 8 and module.out_features == 4096:
+        # The generic kernel reconstructs codes separately for each output row.
+        return 3
     return _VPTQ_CUDA_FUSED_MAX_ROWS
 
 

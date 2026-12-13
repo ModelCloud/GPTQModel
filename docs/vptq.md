@@ -361,12 +361,34 @@ Checkpoints saved by GPT-QModel contain `FORMAT.VPTQ`. `BACKEND.AUTO`, the
 default for `GPTQModel.load`, HF/optimum loading, and the evaluation harnesses,
 selects `BACKEND.VPTQ_CUDA` on an NVIDIA host where the extension builds;
 `BACKEND.VPTQ_TORCH` is the reference implementation and the fallback.
-For matching activation and codebook dtypes, the fused CUDA kernel is used
-through four activation rows across vector lengths and outlier configurations.
-Larger batches reconstruct the dense weight once with the CUDA dequantization
-op, then use Torch/cuBLAS GEMM. Dtype mismatches use the same dequantization plus
-GEMM path. FP16, BF16, and FP32 are supported when stored in the checkpoint.
-Torch inference also runs on CPU and other Torch devices.
+For matching activation and codebook dtypes, CUDA chooses between packed GEMV
+and dequantization followed by GEMM. The previous cutoff was four rows for
+all packed shapes. On Ada (SM 8.9) and consumer Blackwell (SM 12.0), these
+measured FP16 shapes without outliers have separate cutoffs:
+
+| Input width | Output width | Code vector length | Maximum packed rows |
+| --- | --- | --- | --- |
+| 4096 | 1024 to 4096 | 4 | 8 |
+| 4096 | 4096 | 8 | 3 |
+
+The vec4 CUDA kernel decodes one code for four output components, while the
+generic CUDA kernel repeats that reconstruction for each component. Other
+geometries use the four-row cutoff. Beyond the selected cutoff, the native
+dequantizer materializes the weight for one GEMM and releases it after use.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward"] --> B["_vptq_cuda_fused_max_rows"]
+    B --> C{"Measured FP16 GPU and geometry?"}
+    C -->|Vec4 band| D["Limit 8"]
+    C -->|Wide vec8| E["Limit 3"]
+    C -->|Other| F["Limit 4"]
+    D --> G{"Rows fit and dtype and bias gates pass?"}
+    E --> G
+    F --> G
+    G -->|Yes| H["vptq_cuda_linear"]
+    G -->|No| I["_dequantize_cuda then GEMM"]
+```
 
 Selection is by declared `SUPPORTS_FORMATS` rank, then the kernel's
 `validate_once` probe. `VPTQCudaLinear` declares `FORMAT.VPTQ: 110` against the
