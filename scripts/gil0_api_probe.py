@@ -1243,6 +1243,43 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             raise AssertionError("concurrent CPTC decoder or MMA changed output")
         return True
 
+    gpu_eigh_thread = threading.local()
+    gpu_eigh_lock = threading.Lock()
+    gpu_eigh_worker_count = 0
+
+    def native_gpu_eigh() -> bool:
+        from gptqmodel_torch.linalg._gpu_eigh import eigh, eigh_supported
+
+        nonlocal gpu_eigh_worker_count
+        if not hasattr(gpu_eigh_thread, "stream"):
+            with gpu_eigh_lock:
+                index = gpu_eigh_worker_count
+                gpu_eigh_worker_count += 1
+            gpu_eigh_thread.device = index % 2
+            gpu_eigh_thread.seed = index
+            gpu_eigh_thread.stream = torch.cuda.Stream(device=gpu_eigh_thread.device)
+
+        device = gpu_eigh_thread.device
+        torch.cuda.set_device(device)
+        generator = torch.Generator().manual_seed(gpu_eigh_thread.seed)
+        samples = torch.randn(16, 16, generator=generator, dtype=torch.float64)
+        matrix = samples @ samples.T
+        expected = torch.linalg.eigvalsh(matrix)
+
+        with torch.cuda.stream(gpu_eigh_thread.stream):
+            operand = matrix.to(device)
+            if not eigh_supported(operand):
+                raise AssertionError("expected the native GPU eigensolver to accept the device")
+            values, vectors = eigh(operand)
+            actual_values = values.cpu()
+            reconstruction = ((vectors * values) @ vectors.T).cpu()
+
+        torch.testing.assert_close(actual_values, expected, rtol=1e-11, atol=1e-11)
+        torch.testing.assert_close(reconstruction, matrix, rtol=1e-11, atol=1e-11)
+        if sys._is_gil_enabled():
+            raise AssertionError("native eigh reenabled the GIL")
+        return True
+
     probes: Dict[str, Callable[[], Any]] = {
         "torch.cuda.is_available": torch.cuda.is_available,
         "torch.cuda.device_count": torch.cuda.device_count,
@@ -1262,6 +1299,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "Tensor cache revision metadata": tensor_cache_revision,
         "Tensor.index_select row gather": embedding_row_gather,
         "ADMM-Q eigensolve and rank update": admm_eigensolve_and_rank_update,
+        "Native GPU eigh": native_gpu_eigh,
         "AWQ FP32 dequantize_gemm": awq_fp32_dequantize,
         "AWQ tiled dequantize_gemm": awq_tiled_dequantize,
         "GPTQ FP16 scale storage guard": gptq_scale_storage_guard,
@@ -1390,6 +1428,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "MACaQ Triton W4A4",
                 "MACaQ compiled flips ROCm",
                 "ADMM-Q eigensolve and rank update",
+                "Native GPU eigh",
                 "AWQ FP32 dequantize_gemm",
                 "AWQ tiled dequantize_gemm",
                 "GPTQ FP16 scale storage guard",
@@ -1419,12 +1458,19 @@ def run_child(name: str) -> int:
     if name == "MACaQ compiled flips ROCm" and torch.version.hip is None:
         print(json.dumps({"status": "SKIP", "detail": "ROCm compiled flip probe is AMD-only"}))
         return 0
-    if name in {"ADMM-Q eigensolve and rank update", "VPTQ deterministic segment sum"} and getattr(
+    if name in {"ADMM-Q eigensolve and rank update", "Native GPU eigh", "VPTQ deterministic segment sum"} and getattr(
         sys, "_is_gil_enabled", lambda: True
     )():
         print(json.dumps({"status": "SKIP", "detail": "needs PYTHON_GIL=0"}))
         return 0
     try:
+        if name == "Native GPU eigh":
+            from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
+
+            if not all(supported_device(torch.empty((), device=f"cuda:{index}")) for index in range(2)):
+                print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or two Radeon AI PRO R9700 GPUs"}))
+                return 0
+            load_kernel("eigh")
         if name in SINGLE_SHOT:
             fn()
         else:
