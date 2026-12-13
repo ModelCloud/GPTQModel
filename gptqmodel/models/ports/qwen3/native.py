@@ -61,6 +61,8 @@ class Qwen3Tokenizer:
 
     @classmethod
     def from_pretrained(cls, model_id_or_path, **kwargs):
+        from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
+
         from ....utils.hf import get_config_selection_kwargs
 
         declared = _tokenizer_config(model_id_or_path, **get_config_selection_kwargs(kwargs)).get("tokenizer_class")
@@ -72,7 +74,8 @@ class Qwen3Tokenizer:
             if native_decoder is not None and type(tokenizer) is provider:
                 tokenizer._enable_owned_decode(native_decoder)
             return tokenizer
-        return TokenizersBackend.from_pretrained(model_id_or_path, **kwargs)
+        tokenizer = TokenizersBackend.from_pretrained(model_id_or_path, **kwargs)
+        return enable_owned_serialized_decode(tokenizer, TokenizersBackend, kwargs)
 
 
 __all__ = ["NativeQwen3Config", "Qwen3ForCausalLM", "Qwen3Tokenizer"]

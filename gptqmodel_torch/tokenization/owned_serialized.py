@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Attach native decoding to a newly constructed, package-owned tokenizer."""
+
+from tokenizers import decoders, models
+from transformers.tokenization_utils_tokenizers import TokenizersBackend as _RustTokenizersBackend
+
+from .owned_bytelevel import _EXPLICIT_PIPELINE, OwnedByteLevelDecode, _native_decoder_builder
+
+
+class TokenizersBackend(OwnedByteLevelDecode, _RustTokenizersBackend):
+    # Keep the canonical class name in the tokenizer config written by Transformers.
+    pass
+
+
+def enable_owned_serialized_decode(tokenizer, provider, load_kwargs):
+    if (
+        provider is not _RustTokenizersBackend or type(tokenizer) is not provider
+        or _EXPLICIT_PIPELINE.intersection(load_kwargs)
+        or load_kwargs.get("gguf_file") is not None
+        or load_kwargs.get("use_fast") is False
+    ):
+        return tokenizer
+    builder = _native_decoder_builder()
+    if builder is None:
+        return tokenizer
+    backend = tokenizer._tokenizer
+    if type(backend.model) is models.BPE and type(backend.decoder) is decoders.ByteLevel:
+        # Construction and checkpoint selection are complete. Install the
+        # mixin on this private instance, preserving the initialized Rust graph.
+        object.__setattr__(tokenizer, "__class__", TokenizersBackend)
+        tokenizer._enable_owned_decode(builder)
+    return tokenizer

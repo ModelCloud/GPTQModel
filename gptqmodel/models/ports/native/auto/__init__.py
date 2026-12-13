@@ -630,11 +630,13 @@ class NativeTokenizer:
     @classmethod
     def from_pretrained(cls, model_id_or_path, *, model_type=None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
+        from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None)
         tokenizer_class = cls.tokenizer_class(model_id_or_path, model_type=model_type, config=config, **kwargs)
-        return Tokenicer.load_provider(tokenizer_class, model_id_or_path, **kwargs)
+        tokenizer = Tokenicer.load_provider(tokenizer_class, model_id_or_path, **kwargs)
+        return enable_owned_serialized_decode(tokenizer, tokenizer_class, kwargs)
 
 
 _SUB_PROCESSOR_TABLES = {

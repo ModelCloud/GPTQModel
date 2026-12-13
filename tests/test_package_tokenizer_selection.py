@@ -400,6 +400,63 @@ def test_owned_qwen_does_not_override_an_authoritative_serialized_graph(tmp_path
     assert tokenizer.decode([1, 5]) == reference.decode([1, 5])
 
 
+def test_package_owned_serialized_bytelevel_decode(tmp_path, monkeypatch):
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+    from gptqmodel.models.ports.native.auto import NativeTokenizer
+    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel_torch.tokenization import owned_serialized
+
+    path = _write_qwen_bpe(tmp_path / "ckpt", "llama", "TokenizersBackend")
+    reference = TokenizersBackend.from_pretrained(path)
+    calls = []
+
+    class NativeDecoder:
+        def __init__(self, pieces):
+            self.pieces = dict(pieces.items())
+
+        def _try_decode_compact(self, ids):
+            calls.append(tuple(ids))
+            return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
+
+    monkeypatch.setattr(owned_serialized, "_native_decoder_builder", lambda: NativeDecoder)
+    wrapper = load_hf_tokenizer(path, model_config=load_model_config(path), return_tokenicer=True)
+    assert type(wrapper.tokenizer) is owned_serialized.TokenizersBackend
+    ids = [1, 5, 0] * 64
+    for skip in (False, True):
+        assert wrapper.decode(ids, skip_special_tokens=skip) == reference.decode(ids, skip_special_tokens=skip)
+    assert calls == [tuple(ids), tuple(ids)]
+    options = {"return_offsets_mapping": True, "return_special_tokens_mask": True}
+    encoding = wrapper("ab a", text_pair="a", **options)
+    expected = reference("ab a", text_pair="a", **options)
+    assert encoding.data == expected.data
+    assert encoding.sequence_ids() == expected.sequence_ids()
+
+    wrapper.save_pretrained(tmp_path / "saved")
+    saved = json.loads((tmp_path / "saved" / "tokenizer_config.json").read_text())
+    assert saved["tokenizer_class"] == "TokenizersBackend"
+    assert TokenizersBackend.from_pretrained(tmp_path / "saved").decode(ids) == reference.decode(ids)
+
+    fresh = load_hf_tokenizer(path, model_config=load_model_config(path))
+    backend = fresh.backend_tokenizer
+    backend.decoder = decoders.WordPiece()
+    assert fresh.decode(ids) == backend.decode(ids, skip_special_tokens=False)
+    assert len(calls) == 2
+
+    explicit = load_hf_tokenizer(path, model_config=load_model_config(path), tokenizer_file=os.path.join(path, "tokenizer.json"))
+    assert type(explicit) is TokenizersBackend
+    assert load_hf_tokenizer(reference, model_config=load_model_config(path)) is reference
+    other = _write(tmp_path / "other", "llama", {"tokenizer_class": "TokenizersBackend", "pad_token": "<pad>"}, byte_level=True)
+    assert type(load_hf_tokenizer(other, model_config=load_model_config(other))) is TokenizersBackend
+    from_factory = NativeTokenizer.from_pretrained(path)
+    assert type(from_factory) is owned_serialized.TokenizersBackend
+    assert from_factory.decode(ids) == reference.decode(ids)
+    assert calls[-1] == tuple(ids) and len(calls) == 3
+
+    monkeypatch.setattr(owned_serialized, "_native_decoder_builder", lambda: None)
+    assert type(load_hf_tokenizer(path, model_config=load_model_config(path))) is TokenizersBackend
+
+
 def test_owned_qwen_skip_uses_rust_token_history():
     from gptqmodel_torch.tokenization.owned_bytelevel import _DecodeVocabulary
 
