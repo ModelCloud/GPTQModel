@@ -32,6 +32,7 @@ class LoopedLayerCaptureMixin:
 
     _looped_per_layer: Optional[Dict[int, Dict[str, List[Any]]]] = None
     _looped_input_caches: Optional[List[InputCache]] = None
+    looped_attention_masks_are_read_only = False
 
     def capture_looped_layer_invocation_inputs(
         self,
@@ -120,6 +121,23 @@ class LoopedLayerCaptureMixin:
         # may need it to key per-batch replay state that must not follow the
         # (possibly interleaved) replay submission order.
         self._looped_capture_batch_index = None
+        host_masks = {}
+
+        def capture_attention_mask(mask):
+            if mask is None:
+                return None
+            if mask.device.type == "cpu":
+                return mask.detach()
+            if mask.is_inference() and not self.looped_attention_masks_are_read_only:
+                return move_to(mask.detach(), device=CPU)
+
+            version = None if mask.is_inference() else mask._version
+            key = (id(mask), version)
+            if key not in host_masks:
+                # Keep the source alive until the batch ends so storage or
+                # interpreter identity cannot be recycled within the memo.
+                host_masks[key] = (mask, move_to(mask.detach(), device=CPU))
+            return host_masks[key][1]
 
         def make_hook(layer):
             def hook(module, args, kwargs):
@@ -139,11 +157,7 @@ class LoopedLayerCaptureMixin:
                 attention_mask = bound_forward_argument(
                     module, args, kwargs, "attention_mask"
                 )
-                bucket["attention_masks"].append(
-                    None
-                    if attention_mask is None
-                    else move_to(attention_mask.detach(), device=CPU)
-                )
+                bucket["attention_masks"].append(capture_attention_mask(attention_mask))
                 position_ids = bound_forward_argument(
                     module, args, kwargs, "position_ids"
                 )
@@ -175,6 +189,7 @@ class LoopedLayerCaptureMixin:
             )
         try:
             for batch_index, example in enumerate(calibration_data):
+                host_masks.clear()
                 example = self.move_input_capture_example(example, device)
                 self._looped_capture_batch_index = batch_index
                 try:
