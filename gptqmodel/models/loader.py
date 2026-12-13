@@ -2067,9 +2067,6 @@ def _run_defuser_conversion(cls, model, cleanup_original: bool) -> bool:
 # Fused expert projections that Defuser splits from one 3-D tensor into a
 # per-expert ``nn.Linear``. These names match
 # ``gptqmodel_torch.defusing.modeling.moe_experts_interface.KNOWN_PROJECTION_PATTERNS``.
-_FUSED_EXPERT_PROJECTION_NAMES = ("gate_up_proj", "gate_proj", "up_proj", "down_proj")
-
-
 def _meta_fused_expert_params(model) -> int:
     """Park fused 3-D expert projections on meta before Defuser splits them.
 
@@ -2089,9 +2086,11 @@ def _meta_fused_expert_params(model) -> int:
     Returns the number of parameters/buffers moved.
     """
 
+    from gptqmodel_torch.defusing.modeling.moe_experts_interface import KNOWN_PROJECTION_PATTERNS
+
     moved = 0
     for module in model.modules():
-        for projection in _FUSED_EXPERT_PROJECTION_NAMES:
+        for projection in KNOWN_PROJECTION_PATTERNS:
             weight = module._parameters.get(projection)
             if weight is None:
                 weight = module._buffers.get(projection)
