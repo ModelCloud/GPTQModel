@@ -81,11 +81,12 @@ class Qwen3VLTextDecoderLayer(Qwen3DecoderLayer):
         nn.Module.__init__(self)
         self.hidden_size = config.hidden_size
         self.self_attn = Qwen3VLTextAttention(config, layer_idx)
-        self.mlp = self.build_mlp(config, layer_idx)
+        self.mlp = type(self).build_mlp(config, layer_idx)
         self.input_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    def build_mlp(self, config, layer_idx):
+    @classmethod
+    def build_mlp(cls, config, layer_idx):
         return Qwen3MLP(config)
 
 

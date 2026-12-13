@@ -52,9 +52,10 @@ class Qwen3VLMoeTextDecoderLayer(Qwen3VLTextDecoderLayer):
             and (layer_idx + 1) % config.decoder_sparse_step == 0
         )
 
-    def build_mlp(self, config, layer_idx):
-        if self.is_sparse_layer(config, layer_idx):
-            return self.moe_class(config)
+    @classmethod
+    def build_mlp(cls, config, layer_idx):
+        if cls.is_sparse_layer(config, layer_idx):
+            return cls.moe_class(config)
         return super().build_mlp(config, layer_idx)
 
 
