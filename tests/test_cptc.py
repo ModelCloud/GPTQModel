@@ -766,6 +766,47 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, code
         GPTQModel.load(str(quantized), **load_options)
 
 
+def test_gpu_only_cptc_quantization_leaves_cpu_workers_idle(tmp_path, cptc_gpu, monkeypatch):
+    from gptqmodel.utils import threadx
+
+    device, _ = cptc_gpu
+    config = LlamaConfig(
+        vocab_size=32, hidden_size=128, intermediate_size=128, num_hidden_layers=1,
+        num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=32,
+    )
+    LlamaForCausalLM(config).save_pretrained(tmp_path)
+    tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(tmp_path)
+    qcfg = CPTCConfig(
+        device=device, trellis_depth=8, offload_to_disk=False,
+        compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == device],
+    )
+    model = GPTQModel.load(str(tmp_path), quantize_config=qcfg, dtype=torch.float32)
+
+    pack_calls = []
+    pool_calls = []
+
+    def encode(blocks, decoded, spec, *, native):
+        pack_calls.append((blocks.device, native is not None))
+        return viterbi_encode(blocks, decoded, spec, native=native)
+
+    def observe_pool(action, original):
+        def spy(*args, **kwargs):
+            pool_calls.append(action)
+            return original(*args, **kwargs)
+
+        return spy
+
+    monkeypatch.setattr("gptqmodel.quantization.cptc.viterbi_encode", encode)
+    for action in ("prewarm_cpu_process_pool", "shutdown_cpu_process_pool"):
+        monkeypatch.setattr(threadx, action, observe_pool(action, getattr(threadx, action)))
+    model.quantize()
+
+    assert pack_calls and set(pack_calls) == {(device, True)}
+    assert isinstance(model.model.get_submodule("model.layers.0.self_attn.q"), CPTCLinear)
+    assert pool_calls == []
+
+
 @pytest.mark.parametrize(("bits", "block_size", "depth", "accelerated"), (
     (1, 128, 9, False), (3, 128, 8, False), (4, 256, 8, False), (3, 256, 16, True), (4, 128, 16, True),
 ))
