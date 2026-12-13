@@ -211,8 +211,9 @@ def find_last_quantized_layer_index(
     layer_modules: List[List[str]],
     layer_names: Optional[List[str]],
     layer_count: int,
+    layers: Optional[Sequence[torch.nn.Module]] = None,
 ) -> Optional[int]:
-    """Return the final layer containing a module not excluded by dynamic config."""
+    """Return the final layer containing a live module eligible for quantization."""
 
     if quantize_config.lm_head or not layer_names:
         return None
@@ -226,16 +227,22 @@ def find_last_quantized_layer_index(
     if not layer_module_names:
         return None
 
-    last_quantized_layer_index = -1
-    for candidate_layer_index in range(layer_count):
+    if layers is not None and not getattr(quantize_config, "dynamic", None):
+        return layer_count - 1
+
+    for candidate_layer_index in range(layer_count - 1, -1, -1):
         layer_name = get_layer_name(layer_names, candidate_layer_index)
+        candidates = layer_module_names
+        if layers is not None:
+            module_names = {name for name, _ in layers[candidate_layer_index].named_modules()}
+            candidates = layer_module_names & module_names
         if any(
             quantize_config.dynamic_get(layer_name=f"{layer_name}.{module_name}") is not False
-            for module_name in layer_module_names
+            for module_name in candidates
         ):
-            last_quantized_layer_index = candidate_layer_index
+            return candidate_layer_index
 
-    return last_quantized_layer_index
+    return -1
 
 
 def plan_layer_count(
