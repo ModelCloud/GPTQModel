@@ -38,9 +38,6 @@ class _MoshiAttention(_Attention):
 
 
 class _MoshiMLP(FusedSwiGLU):
-    up_name = "up"
-    down_name = "down"
-
     def __init__(self, config, group):
         super().__init__(
             config["hidden_size"], config["intermediate_size"], bias=False,
@@ -82,6 +79,21 @@ class StandaloneMoshi(_StandaloneDecoder):
         if ffn % 2:
             raise ValueError("Moshi ffn_dim must contain two equal-width projections")
         super().__init__({"rms_norm_eps": 1e-8, "sliding_window": 3000, **config, "intermediate_size": ffn // 2})
+
+    def normalize_checkpoint_index(self, index):
+        from .checkpoint import rename_checkpoint_keys
+
+        return rename_checkpoint_keys(
+            index,
+            lambda name: name.replace(".mlp.fc1.", ".mlp.fused_gate_up.")
+            .replace(".mlp.up.", ".mlp.fused_gate_up."),
+            "Moshi",
+        )
+
+    @staticmethod
+    def checkpoint_export_key(name):
+        """Publish the released ``fc1``/``fc2`` feed-forward leaves."""
+        return name.replace(".mlp.fused_gate_up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
 
     def fused_embeddings(self, input_ids, inputs_embeds):
         if (

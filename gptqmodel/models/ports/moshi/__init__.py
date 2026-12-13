@@ -39,12 +39,12 @@ class MoshiConfig(LlamaConfig):
 class MoshiMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.up = nn.Linear(config.hidden_size, config.ffn_dim, bias=False)
+        self.fused_gate_up = nn.Linear(config.hidden_size, config.ffn_dim, bias=False)
         self.down = nn.Linear(config.ffn_dim // 2, config.hidden_size, bias=False)
         self.act = ACT2FN[config.hidden_act]
 
     def forward(self, x):
-        gate, value = self.up(x).chunk(2, dim=-1)
+        gate, value = self.fused_gate_up(x).chunk(2, dim=-1)
         return self.down(self.act(gate) * value)
 
 
