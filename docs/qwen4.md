@@ -103,6 +103,38 @@ for bits in 0 2 3 4; do
 done
 ```
 
+## Cached decoding
+
+Qwen4's indexed cache layers own the completed compression centers and
+incomplete group tails. `Qwen4Cache` applies the same row indices to KV tensors,
+recurrent states, and compression state during beam reorder, batch repeat,
+and batch selection. Reset clears the compression state for the next prompt.
+
+| Operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Reorder, repeat, or select rows | Compression rows could stay in their old order or the recurrent layer could reject the call | Apply the same row indices to every stream |
+| Reset | The cache kept its previous centers and tail | Clear both compression streams |
+| Remove tokens with `crop` | KV could shrink before a later layer failed or while compression history still described the original sequence | Restore indexed groups from recorded tokens, or reject before changing the cache |
+
+```mermaid
+flowchart TD
+    B["Batch repeat or selection"] --> I["Build row indices"]
+    I --> R["Qwen4Cache.reorder_cache"]
+    R --> L["Reorder KV and recurrent states"]
+    R --> C["Reorder centers, tails and recorded group rows"]
+    P["Qwen4Cache.crop removes tokens"] --> H{"Only indexed layers and enough recorded tokens?"}
+    H -->|Yes| T["Restore partial groups and truncate KV"]
+    H -->|No| E["Raise before updating cache state"]
+```
+
+A crop can turn a completed group into a partial group. The indexed cache can
+reconstruct the tail when `activate_past_recording()` retained the original
+token projections for the removed tokens. The recurrent mixer keeps only the
+final state of a forward. Released Qwen4 layouts with recurrent layers reject
+speculative decoding and nonzero crop requests. To roll back those layouts,
+reset the cache and prefill the retained prefix. `crop(0)` leaves those
+caches as they are.
+
 ## Packed text prefill
 
 A cache-free packed forward uses the cumulative sequence lengths supplied in
