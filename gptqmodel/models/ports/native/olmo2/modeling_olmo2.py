@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GenericForSequenceClassification
+from ...runtime import GenericForSequenceClassification
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv

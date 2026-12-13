@@ -4,7 +4,7 @@
 
 
 from torch import nn
-from transformers.modeling_layers import GenericForSequenceClassification, GenericForTokenClassification
+from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
 
 from gptqmodel.utils.leapquant import LeapQuantGenerationMixin
 

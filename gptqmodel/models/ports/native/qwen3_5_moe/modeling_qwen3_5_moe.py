@@ -5,7 +5,7 @@
 from dataclasses import dataclass
 
 from torch import nn
-from transformers.modeling_layers import (
+from ...runtime import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,

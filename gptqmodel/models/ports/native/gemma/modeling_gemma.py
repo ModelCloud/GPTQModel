@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GenericForSequenceClassification, GenericForTokenClassification
+from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward

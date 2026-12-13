@@ -4,7 +4,7 @@
 
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GenericForSequenceClassification, GenericForTokenClassification
+from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
 
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm

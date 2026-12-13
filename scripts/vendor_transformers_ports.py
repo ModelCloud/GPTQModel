@@ -290,7 +290,15 @@ RUNTIME_MOVES = {
     "transformers.modeling_flash_attention_utils": (None, "runtime"),
     "transformers.modeling_rope_utils": (None, "rope_parameters"),
     "transformers.modeling_utils": ({"ALL_ATTENTION_FUNCTIONS", "slice_logits_to_keep"}, "runtime"),
-    "transformers.modeling_layers": ({"GradientCheckpointingLayer"}, "runtime"),
+    "transformers.modeling_layers": (
+        {
+            "GradientCheckpointingLayer",
+            "GenericForQuestionAnswering",
+            "GenericForSequenceClassification",
+            "GenericForTokenClassification",
+        },
+        "runtime",
+    ),
 }
 
 RUNTIME_IMPORT = pcre.compile(
