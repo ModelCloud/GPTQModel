@@ -196,6 +196,33 @@ def test_fit_gaussian_table_reuses_grid_within_each_fit(monkeypatch):
     assert builds == [first.device, second.device]
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_fitted_bf16_replay_preserves_tiny_projection_energy(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    device = torch.device(device)
+    rng = torch.Generator().manual_seed(8886)
+    source = torch.randn((32, 128), generator=rng).to(device)
+    tokens = torch.randn((65, 128), generator=rng).to(device).double()
+    divisor = 2.0**77
+    spec = CPTCSpec(bits=4, trellis_depth=4)
+    options = {"device": device, "codebook_format": CPTC_CODEBOOK_BF16}
+    ordinary = quantize_weight(source, spec, **options)
+    tiny = quantize_weight(source / divisor, spec, **options)
+
+    projected = tokens @ source.double().T
+    expected = tokens @ decode_weight(*ordinary, spec, source.shape[1]).double().T
+    actual = tokens @ (decode_weight(*tiny, spec, source.shape[1]).double() * divisor).T
+    expected_loss = (expected - projected).square().sum() / projected.square().sum()
+    actual_loss = (actual - projected).square().sum() / projected.square().sum()
+    assert expected_loss < 0.02
+    torch.testing.assert_close(actual_loss, expected_loss, rtol=0, atol=0)
+    torch.testing.assert_close(tiny[0], ordinary[0], rtol=0, atol=0)
+    torch.testing.assert_close(
+        tiny[1].view(torch.bfloat16).float() * divisor, ordinary[1].view(torch.bfloat16).float(), rtol=0, atol=0
+    )
+
+
 def test_codebook_fits_keep_candidate_selection_on_the_device():
     from gptqmodel.utils.cptc import encoder_ops
 
