@@ -162,3 +162,27 @@ timed call, batch-1 decode:
 | 14336 x 4096 | 574.5 us | 89.1 us | 136.2 us | 6.4x |
 
 Introduced for issue #5318.
+
+## BF16 accumulation range
+
+A finite BF16 activation multiplied by a finite decoded BF16 weight can
+overflow the FP32 accumulator. When the products should cancel, the visible
+output can still be finite. The fused W8A16 path detects nonfinite reductions
+inside the launch. The single-pass decode route releases the temporary
+decoded weight after GEMM and checks the result in a separate device launch.
+The correction recomputes from the original FP8 codes and per-block scales,
+holds the affected reductions and bias in FP64, and rounds once into the
+BF16 output. It can run on the live values during CUDA graph replay.
+
+```mermaid
+flowchart TD
+    A["TorchFP8Linear BF16 forward"] --> B{"Fused geometry?"}
+    B -->|Yes| C["fp8_block_gemv accumulates FP32"]
+    B -->|No| D["fp8_block_decode and FP32 GEMM"]
+    D --> E["Release decoded scratch"]
+    C --> F{"Nonfinite tile results?"}
+    E --> F
+    F -->|No| G["Return existing result"]
+    F -->|Yes| H["Recompute affected results in FP64 from packed weights"]
+    H --> I["Add bias and round once to BF16"]
+```
