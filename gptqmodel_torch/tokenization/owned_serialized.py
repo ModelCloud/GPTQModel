@@ -5,9 +5,9 @@
 from tokenizers import models
 from transformers.tokenization_utils_tokenizers import TokenizersBackend as _RustTokenizersBackend
 
-from .owned_bpe_suffix import owned_bpe_suffix_decode
 from .owned_byte_fallback import _byte_fallback_descriptor, _native_decoder_builders, _OwnedByteFallbackDecode
-from .owned_bytelevel import _EXPLICIT_PIPELINE, _is_bytelevel_decoder, OwnedByteLevelDecode, _native_decoder_builder
+from .owned_bytelevel import _EXPLICIT_PIPELINE, OwnedByteLevelDecode, _is_bytelevel_decoder, _native_decoder_builder
+from .owned_delimiter_decode import owned_delimiter_decode
 
 
 class TokenizersBackend(OwnedByteLevelDecode, _RustTokenizersBackend):
@@ -32,7 +32,7 @@ def enable_owned_serialized_decode(tokenizer, provider, load_kwargs, *, model_ty
             object.__setattr__(tokenizer, "__class__", TokenizersBackend)
             tokenizer._owned_decode = _OwnedByteFallbackDecode(backend, *builders)
         return tokenizer
-    if (state := owned_bpe_suffix_decode(backend)) is not None:
+    if (state := owned_delimiter_decode(backend, model_type)) is not None:
         object.__setattr__(tokenizer, "__class__", TokenizersBackend)
         tokenizer._owned_decode = state
         return tokenizer
