@@ -48,6 +48,18 @@ with centroid updates on sampled weight blocks. A separate subset of weight
 blocks selects the final table. The packer encodes the projection using
 those exact BF16 levels and saves no scale tensor.
 
+The fitted BF16 Lloyd update counts and sums assignments by cell. When the
+training samples fit exactly in the FP64 accumulator in any addition order,
+the fit uses fixed-size indexed accumulators.
+
+```mermaid
+flowchart LR
+    A["Before: each sample's cell"] --> B["Expand into a sample-by-cell assignment matrix"]
+    C["Now: each sample's cell"] --> D{"FP64 cell sums are exact in any order?"}
+    D -->|Yes| E["Add to a fixed-size cell accumulator"]
+    D -->|No| F["Keep the original dense reduction order"]
+```
+
 Import `CPTCodebookConfig` from `gptqmodel` and set
 `codebook=CPTCodebookConfig(format="e2m5")` to use the Gaussian E2M5 lookup and
 FP32 block scales for a new quantization. Older checkpoints without a

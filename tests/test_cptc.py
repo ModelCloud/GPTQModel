@@ -235,14 +235,14 @@ def test_codebook_fits_keep_candidate_selection_on_the_device():
             run()
         return sum(e.count for e in profile.key_averages() if e.key == "aten::_local_scalar_dense")
 
-    # Only the pre-loop RMS guards drain the stream; every candidate loss is
+    # Only the pre-loop RMS and exact-sum guards drain the stream; every candidate loss is
     # compared and selected on the device (#8669).
     reads = scalar_reads(
         lambda: fit_projection_codebook(
             weight, spec, device=torch.device("cpu"), native=native, seed=1
         )
     )
-    assert reads <= 3
+    assert reads <= 4
     assert scalar_reads(
         lambda: fit_gaussian_table(spec, device="cpu", sample_blocks=64, rounds=6, seed=0)
     ) == 0
@@ -268,6 +268,44 @@ def test_fit_gaussian_table_respects_deterministic_cuda_mode():
     assert torch.unique(expected).numel() > 10
     assert torch.equal(first, expected)
     assert torch.equal(second, first)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_fitted_bf16_lloyd_updates_use_fixed_cell_storage(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    from gptqmodel.utils.cptc import encoder_ops
+
+    device = torch.device(device)
+    spec = CPTCSpec(bits=4, trellis_depth=4, block_size=256)
+    rng = torch.Generator().manual_seed(8815)
+    w = torch.randn((128, 4096), generator=rng).bfloat16().to(device)
+    native = encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        table = fit_projection_codebook(w, spec, device=device, native=native, seed=8815)
+
+    assert table.dtype == torch.bfloat16
+    assert torch.isfinite(table).all()
+    assert table.unique().numel() > 10
+    shape = [96 * spec.block_size, spec.table_size]
+    dense = [
+        event.key for event in profile.key_averages(group_by_input_shape=True)
+        if event.key in ("aten::sum", "aten::mul") and shape in event.input_shapes
+    ]
+    assert not dense
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_fitted_bf16_lloyd_retains_wide_range_reduction(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    from gptqmodel.quantization.cptc import _exact_cell_sum_range
+
+    ordinary = torch.tensor([1.0, -0.125, 0.0, 0.125], device=device)
+    extreme = ordinary.clone()
+    extreme[-1] = 2.0**-51
+    assert _exact_cell_sum_range(ordinary, torch.float32)
+    assert not _exact_cell_sum_range(extreme, torch.float32)
 
 
 @pytest.mark.parametrize("bits", range(1, 7))
