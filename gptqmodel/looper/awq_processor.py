@@ -30,6 +30,7 @@ from gptqmodel_torch.awq_search import (
     replay_mse,
     search,
     weight_mean,
+    wide_float64,
 )
 
 from .._alloc_conf import clamp_budget_below_allocator_split
@@ -712,17 +713,19 @@ def _awq_symmetric_code_bound(
     clamp a whole candidate tile without another reduction.
     """
 
-    limit = torch.tensor(
-        float(torch.finfo(decode_dtype).max),
-        dtype=torch.float64,
-        device=scales.device,
-    )
+    # MPS has no float64; the bound is a per-group column, so the quotient runs
+    # on the host there and the result returns to the scales' device. The
+    # finiteness recheck is computed in the same float64 domain, then cast back.
     stored = scales.to(decode_dtype)
-    bound = torch.floor(limit / stored.to(torch.float64)).clamp(max=max_code)
-    bound = torch.where(
-        torch.isfinite(bound.to(decode_dtype) * stored), bound, bound - 1
+    wide_stored = wide_float64(stored)
+    limit = torch.tensor(
+        float(torch.finfo(decode_dtype).max), dtype=torch.float64, device=wide_stored.device
     )
-    return bound.clamp_(min=0).to(scales.dtype)
+    bound = torch.floor(limit / wide_stored).clamp(max=max_code)
+    bound = torch.where(
+        torch.isfinite(bound.to(decode_dtype) * wide_stored.to(decode_dtype)), bound, bound - 1
+    )
+    return bound.clamp_(min=0).to(device=scales.device, dtype=scales.dtype)
 
 
 def _awq_bound_symmetric_codes(

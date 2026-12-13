@@ -28,6 +28,21 @@ class ScaleSearchError(ValueError):
         self.history = history
 
 
+def wide_float64(value: torch.Tensor) -> torch.Tensor:
+    """Return ``value`` in float64, on the host when the device has no float64.
+
+    MPS has no float64 device support at all. Every operand that needs it here
+    is a per-channel vector or a scalar, so the host round trip is a few
+    hundred bytes; CUDA and CPU arithmetic is unchanged.
+    """
+
+    if value.device.type == "mps":
+        # Two steps: the MPS copy path rejects a direct device+dtype change to
+        # float64 ("Undefined type Double").
+        return value.to(device="cpu").to(dtype=torch.float64)
+    return value.to(dtype=torch.float64)
+
+
 def activation_mean(x: torch.Tensor, chunk_rows: int) -> torch.Tensor:
     """Per-channel mean magnitude, reduced in FP32 one bounded chunk of rows at a time."""
 
@@ -104,17 +119,19 @@ def candidate_scales(
         # quotient then collapses every channel to zero. The wide temporary
         # also keeps an extreme BF16 channel from saturating before the
         # normalization, and a per-channel vector is tiny next to the replay.
-        wide_x = x_mean.to(torch.float64)
+        # MPS has no float64, so the vector widens on the host there.
+        device = x_mean.device
+        wide_x = wide_float64(x_mean)
         if duo_scaling:
             dtype = torch.result_type(x_mean, w_mean)
             scales = (
-                wide_x.pow(ratio) / (w_mean.to(torch.float64).pow(1 - ratio) + 1e-4)
+                wide_x.pow(ratio) / (wide_float64(w_mean).pow(1 - ratio) + 1e-4)
             ).clamp(min=1e-4)
         else:
             dtype = x_mean.dtype
             scales = wide_x.pow(ratio).clamp(min=1e-4).view(-1)
         scales = scales / (scales.max() * scales.min()).sqrt()
-        scales = scales.to(dtype)
+        scales = scales.to(device=device, dtype=dtype)
         # Underflow or a non-finite value from the cast must still leave a
         # usable positive scale; `nan_to_num_` alone leaves zero alone.
         scales = torch.where(
@@ -162,16 +179,34 @@ def replay_mse(pairs: Iterable[tuple[torch.Tensor, torch.Tensor]], *, device, de
     # final winning score on the host.
     sq_sum = None
     total_elements = 0
+    host_sq_sum = 0.0
+    host_reduction = False
     for ref_chunk, int_w_output in pairs:
         # Subtraction in the replay dtype can round away a candidate's
         # advantage or overflow before the cast. The full FP16 range fits
         # FP32 subtraction and squaring. BF16 and FP32 need FP64 intermediates.
         # Reuse the widened reference chunk as scratch for both operations.
+        if ref_chunk.device.type == "mps":
+            # MPS has no float64, so even the `.double()` below is unavailable.
+            # Widen to float32 (exact for FP16, the best available for BF16 and
+            # FP32), reduce each chunk on the device, and accumulate the
+            # per-chunk scalars in host float64 so the total keeps more range
+            # than a float32 running sum.
+            diff = ref_chunk.to(dtype=torch.float32, copy=True)
+            host_sq_sum += float(diff.sub_(int_w_output).square_().sum().item())
+            host_reduction = True
+            total_elements += diff.numel()
+            continue
         dtype = torch.float32 if ref_chunk.dtype == int_w_output.dtype == torch.float16 else torch.float64
         diff = ref_chunk.to(dtype=dtype, copy=True)
         chunk_sq = diff.sub_(int_w_output).square_().sum().double()
         sq_sum = chunk_sq if sq_sum is None else sq_sum + chunk_sq
         total_elements += diff.numel()
+    if host_reduction:
+        total = host_sq_sum + (float(sq_sum.item()) if sq_sum is not None else 0.0)
+        return torch.tensor(total, dtype=torch.float64) / torch.tensor(
+            max(total_elements, denominator_floor), dtype=torch.float64
+        )
     if sq_sum is None:
         sq_sum = torch.zeros((), dtype=torch.float64, device=device)
     # A Python scalar denominator selects a CUDA division path that rounds

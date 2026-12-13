@@ -9,7 +9,16 @@ from gptqmodel_torch.awq_search import (
     candidate_scales,
     search,
     weight_mean,
+    wide_float64,
 )
 
 
-__all__ = ["AWQ_SCALE_GRID", "ScaleSearchError", "activation_mean", "candidate_scales", "search", "weight_mean"]
+__all__ = [
+    "AWQ_SCALE_GRID",
+    "ScaleSearchError",
+    "activation_mean",
+    "candidate_scales",
+    "search",
+    "weight_mean",
+    "wide_float64",
+]
