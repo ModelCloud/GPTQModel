@@ -130,6 +130,20 @@ The existing generated bundle retains its upstream notices and licenses.
 
 The modeling modules for all 142 native families are maintained in GPT-QModel. They retain their existing native module paths so checkpoint class lookup and downstream imports continue to work. The port generator lists these families in `INDEPENDENT_FAMILIES` and excludes their modeling files from both refresh and patch recording. The [native notice](../gptqmodel/models/ports/native/NOTICE) identifies the behavioral reference. Configuration and processor provenance is tracked separately from the modeling implementation.
 
+## CohereCompass multimodal position metadata
+
+The prefill used to read CUDA scalars for each text, image or video run.
+The model now moves its small integer metadata to the host once, computes
+each run's position offsets there, and sends the resulting positions and
+deltas back to the input device.
+
+```mermaid
+flowchart LR
+    M["Modality IDs, grid sizes, and padding mask"] --> H["Transfer integer metadata to CPU"]
+    H --> R["Group modality runs and derive positions"]
+    R --> P["Return position IDs and rotary deltas to the input device"]
+```
+
 ## Vendored Transformers families
 
 The generated files in `gptqmodel/models/ports/native/<family>` come from the Transformers
