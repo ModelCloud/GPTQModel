@@ -164,8 +164,18 @@ def test_mlx_sealkv_direct_replay_preserves_packed_history(kb, codebook, spans):
         (3, "cptc-rate3", mx.bfloat16, 1),
     ],
 )
-def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, dtype, group):
+def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, dtype, group, monkeypatch):
+    from gptqmodel.utils import sealkv_mlx_attention
     from gptqmodel.utils.sealkv_mlx import replay
+
+    tile_kernel = sealkv_mlx_attention._packed_tile_kernel
+    modes = []
+
+    def record_mode(matrix, storage_tile):
+        modes.append(matrix)
+        return tile_kernel(matrix, storage_tile)
+
+    monkeypatch.setattr(sealkv_mlx_attention, "_packed_tile_kernel", record_mode)
 
     mx.random.seed(305)
     cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(kb, 2), codebook=codebook), 128, dtype=dtype)
@@ -177,6 +187,7 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
     k, v = (mx.random.normal((2, 2, 1, 128), dtype=dtype) for _ in range(2))
     scale = 128**-0.5
     actual = cache.attend_packed(q, k, v, scale)
+    assert modes and any(modes) == (group == 4 and dtype == mx.bfloat16)
     dk, dv = reference.update_and_fetch(k, v)
     expected = mx.fast.scaled_dot_product_attention(q, dk, dv, scale=scale)
     assert cache.size() == reference.size() == context + 1
@@ -202,6 +213,42 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
     np.testing.assert_allclose(np.array(actual.astype(mx.float32)), np.array(oracle), rtol=0.002, atol=0.002)
     for observed, ref in zip(cache.keys_and_values(), (dk, dv)):
         np.testing.assert_array_equal(np.array(observed.astype(mx.float32)), np.array(ref.astype(mx.float32)))
+
+
+@pytest.mark.parametrize("protected", ["sink", "tail"])
+def test_mlx_sealkv_long_fp16_preserves_wide_protected_values(protected):
+    if mx.default_device() != mx.gpu:
+        pytest.skip("requires native Metal attention")
+
+    cache = SealKVMlxCache(SealKVConfig(3, 2, codebook="cptc-rate3"), 128, dtype=mx.float16)
+    sink = mx.zeros((1, 1, cache.sink_size, 128), dtype=mx.float16)
+    tail = mx.zeros((1, 1, cache.window - 1, 128), dtype=mx.float16)
+    token = mx.zeros((1, 1, 1, 128), dtype=mx.float16)
+    wide = mx.full(token.shape, 8192, dtype=mx.float16)
+    block = mx.zeros((1, 1, 1, cache.block_size, 128), dtype=mx.float16)
+    packed_tokens = 32384
+    packed = {
+        name: mx.repeat(value, packed_tokens // cache.block_size, axis=-3)
+        for name, value in cache._seal({"k": block, "v": block}).items()
+    }
+    cache._chunks = [
+        {"k": sink, "v": mx.concatenate((wide, sink[..., 1:, :]), axis=-2) if protected == "sink" else sink},
+        packed,
+        {"k": tail, "v": tail},
+    ]
+    cache.offset = cache.sink_size + packed_tokens + cache.window - 1
+
+    query = mx.zeros((1, 4, 1, 128), dtype=mx.float16)
+    actual = cache.attend_packed(query, token, wide if protected == "tail" else token, 128**-0.5)
+
+    # Zero queries give uniform attention. One protected row contributes
+    # 8192 / 32768 per channel, although its rotated DC term exceeds FP16.
+    assert cache.offset == 32768
+    assert actual.dtype == mx.float16
+    np.testing.assert_allclose(
+        np.array(actual.astype(mx.float32)), np.full(query.shape, 0.25, dtype=np.float32),
+        rtol=0, atol=2**-11,
+    )
 
 
 class _Args:

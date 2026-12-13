@@ -619,6 +619,11 @@ widths 32, 64, 128 and 256, the Metal cache replay writes the protected and
 packed spans directly into the attention tensors. Each SIMD group reconstructs
 one row, including the full Hadamard transform. See the
 [direct replay implementation](../gptqmodel/utils/sealkv_mlx_cache.py).
+Single-token attention can instead read the packed cache directly. The matrix
+tile stages reconstructed values in BF16 before its FP32 accumulation. FP16
+cache values can rotate beyond the FP16 range even when the final attention
+result fits, so FP16 uses the 48-token scalar tile with FP32 value scratch.
+
 The tested FP32 cache outputs match the Torch
 `SealKVLayer` for 2-, 3- and 4-bit payloads with the stock and rate-specific
 codebooks. Sliding-window models are rejected because the SealKV window

@@ -283,7 +283,9 @@ def packed_attention(query, chunks, book, signs, key_bits, scale):
         tokens = span["k_codes"].shape[-3] * 16
         # Include each dense region once, including with fragmented packed histories.
         lengths = (tokens, sink["k"].shape[-2], tail["k"].shape[-2]) if index == 0 else (tokens, 0, 0)
-        matrix = group == 4 and tokens >= _MATRIX_MIN_PACKED_TOKENS
+        # Both rotated protected values and reconstructed packed values can
+        # exceed FP16 range. Only the scalar tile keeps those values in FP32.
+        matrix = query.dtype == mx.bfloat16 and group == 4 and tokens >= _MATRIX_MIN_PACKED_TOKENS
         if not matrix:
             tile = _SCALAR_TILE
         elif tokens < 65536 - 384:
