@@ -168,39 +168,47 @@ class PreTrainedModel(nn.Module):
         return resize_token_embeddings(self, *args, **kwargs)
 
     def get_compiled_call(self, compile_config):
-        from ._framework_io import compiled_call
+        """Return a ``torch.compile``'d ``__call__`` for the given config."""
+        if compile_config == getattr(self, "_last_compile_config", None) and hasattr(self, "_compiled_call"):
+            return self._compiled_call
+        self._last_compile_config = compile_config
+        self._compiled_call = torch.compile(self.__call__, **compile_config.to_dict())
+        return self._compiled_call
 
-        return compiled_call(self, compile_config)
+    def activation_checkpointing_enable(
+        self, activation_checkpointing_kwargs=None, every_n_layers: int = 1, offload: bool = False
+    ) -> None:
+        from gptqmodel.utils.checkpointing import enable_activation_checkpointing
 
-    def activation_checkpointing_enable(self, *args, **kwargs):
-        from ._framework_io import activation_checkpointing_enable
+        enable_activation_checkpointing(
+            self,
+            activation_checkpointing_kwargs=activation_checkpointing_kwargs,
+            every_n_layers=every_n_layers,
+            offload=offload,
+        )
 
-        return activation_checkpointing_enable(self, *args, **kwargs)
+    def activation_checkpointing_disable(self) -> None:
+        from gptqmodel.utils.checkpointing import disable_activation_checkpointing
 
-    def activation_checkpointing_disable(self):
-        from ._framework_io import activation_checkpointing_disable
+        disable_activation_checkpointing(self)
 
-        return activation_checkpointing_disable(self)
+    def gradient_checkpointing_enable(self, gradient_checkpointing_kwargs=None, **kwargs) -> None:
+        self.activation_checkpointing_enable(
+            activation_checkpointing_kwargs=gradient_checkpointing_kwargs, **kwargs
+        )
 
-    def gradient_checkpointing_enable(self, *args, **kwargs):
-        from ._framework_io import gradient_checkpointing_enable
+    def gradient_checkpointing_disable(self) -> None:
+        self.activation_checkpointing_disable()
 
-        return gradient_checkpointing_enable(self, *args, **kwargs)
+    def enable_input_require_grads(self) -> None:
+        from gptqmodel.utils.checkpointing import enable_input_require_grads
 
-    def gradient_checkpointing_disable(self):
-        from ._framework_io import gradient_checkpointing_disable
+        enable_input_require_grads(self)
 
-        return gradient_checkpointing_disable(self)
+    def disable_input_require_grads(self) -> None:
+        from gptqmodel.utils.checkpointing import disable_input_require_grads
 
-    def enable_input_require_grads(self):
-        from ._framework_io import enable_input_require_grads
-
-        return enable_input_require_grads(self)
-
-    def disable_input_require_grads(self):
-        from ._framework_io import disable_input_require_grads
-
-        return disable_input_require_grads(self)
+        disable_input_require_grads(self)
 
     @property
     def is_activation_checkpointing(self) -> bool:
