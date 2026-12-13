@@ -33,6 +33,7 @@
 #include <cmath>
 #include <cstdint>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 // Full wave32 mask: HIP's *_sync builtins take a 64-bit mask, CUDA's a 32-bit one.
@@ -519,11 +520,41 @@ __global__ __launch_bounds__(kMmaWarps* kWarp) void mma_kernel(const uint16_t* _
 // ---------------------------------------------------------------------------
 // Finish: one CTA per (token, output chunk). chunk == rot_out when rotating.
 // ---------------------------------------------------------------------------
+struct RotationRepair {
+  const float* xr = nullptr;
+  const uint32_t* streams = nullptr;
+  Code code{};
+  int family = 0;
+  int K = 0;
+  float centre = 0.f;
+};
+
+__device__ __noinline__ float recover_rotated_product(
+    const RotationRepair& repair, int m, int n, float unit, float scale) {
+  const int tiles_k = repair.K / kTile;
+  const uint32_t* tile = repair.streams + static_cast<size_t>(n / kTile) * tiles_k * repair.code.W;
+  const float* x = repair.xr + static_cast<size_t>(m) * repair.K;
+  double acc = 0.0;
+  for (int k_tile = 0; k_tile < tiles_k; ++k_tile, tile += repair.code.W) {
+    for (int group = 0; group < 4; ++group) {
+      const int step = (n % kTile) * 4 + group;
+      const uint32_t word = repair.family == 0 ? step_word<0>(tile, step, repair.code)
+          : (repair.family == 1 ? step_word<1>(tile, step, repair.code)
+                                : step_word<2>(tile, step, repair.code));
+      for (int lane = 0; lane < 4; ++lane) {
+        const double weight = static_cast<double>((word >> (8 * lane)) & 255u) - repair.centre;
+        acc += static_cast<double>(x[k_tile * kTile + group * 4 + lane]) * weight;
+      }
+    }
+  }
+  return static_cast<float>(acc * unit * scale);
+}
+
 template <typename T>
 __global__ void finish_kernel(const float* __restrict__ partial, int splits, int M, const float* __restrict__ sum_parts,
                               int n_sum_parts, const __half* __restrict__ s_row, const uint32_t* __restrict__ signs,
                               const float* __restrict__ bias, T* __restrict__ out, int N, int chunk, int rotate,
-                              int raw, float centre_frac, float unit) {
+                              int raw, float centre_frac, float unit, RotationRepair repair) {
   extern __shared__ float buf[];
   const int m = blockIdx.y;
   const int base = blockIdx.x * chunk;
@@ -541,6 +572,13 @@ __global__ void finish_kernel(const float* __restrict__ partial, int splits, int
       const int n = base + 8 * t + i;
       for (int s = 0; s < splits; ++s) a += partial[(static_cast<size_t>(s) * M + m) * N + n];
       if (raw) a = (a - centre_frac * sumx) * unit * __half2float(s_row[n]);
+      if constexpr (std::is_same_v<T, at::Half>) {
+        // A half MMA operand can overflow while the original FP32 rotation
+        // and final projection are both finite. Repair before inverse rotation.
+        if (!isfinite(a) && repair.xr != nullptr) {
+          a = recover_rotated_product(repair, m, n, unit, __half2float(s_row[n]));
+        }
+      }
     }
     v[i] = a;
   }
@@ -776,9 +814,10 @@ at::Tensor fitq_mma(const at::Tensor& xr, const at::Tensor& streams, int64_t N, 
   return fitq_mma_impl(xr, streams, N, family, L, kS, W, Wc, f_bits, sc, delta, centre_int, splits, at::kBFloat16);
 }
 
-at::Tensor fitq_finish(const at::Tensor& partial, const at::Tensor& sum_parts, const at::Tensor& s_row,
-                       const at::Tensor& signs, const c10::optional<at::Tensor>& bias, int64_t chunk, bool rotate,
-                       bool raw, double centre_frac, double unit, at::ScalarType out_dtype) {
+static at::Tensor fitq_finish_impl(
+    const at::Tensor& partial, const at::Tensor& sum_parts, const at::Tensor& s_row,
+    const at::Tensor& signs, const c10::optional<at::Tensor>& bias, int64_t chunk, bool rotate,
+    bool raw, double centre_frac, double unit, at::ScalarType out_dtype, RotationRepair repair) {
   check_cuda(partial, at::kFloat, "partial");
   check_cuda(sum_parts, at::kFloat, "sum_parts");
   check_cuda(s_row, at::kHalf, "s_row");
@@ -805,10 +844,17 @@ at::Tensor fitq_finish(const at::Tensor& partial, const at::Tensor& sum_parts, c
         static_cast<int>(sum_parts.size(1)), reinterpret_cast<const __half*>(s_row.data_ptr<at::Half>()),
         reinterpret_cast<const uint32_t*>(signs.data_ptr<int32_t>()), b, out.data_ptr<scalar_t>(),
         static_cast<int>(N), static_cast<int>(chunk), rotate ? 1 : 0, raw ? 1 : 0, static_cast<float>(centre_frac),
-        static_cast<float>(unit));
+        static_cast<float>(unit), repair);
   });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return out;
+}
+
+at::Tensor fitq_finish(const at::Tensor& partial, const at::Tensor& sum_parts, const at::Tensor& s_row,
+                       const at::Tensor& signs, const c10::optional<at::Tensor>& bias, int64_t chunk, bool rotate,
+                       bool raw, double centre_frac, double unit, at::ScalarType out_dtype) {
+  return fitq_finish_impl(partial, sum_parts, s_row, signs, bias, chunk, rotate,
+                          raw, centre_frac, unit, out_dtype, {});
 }
 
 // One dispatcher call per linear: input rotation, GEMV (<= gemv_max tokens) or
@@ -886,7 +932,16 @@ at::Tensor fitq_forward(const at::Tensor& x, const at::Tensor& streams, const at
 #endif
     raw = false;
   }
-  auto y = fitq_finish(partial, parts, s_row, sign_out, bias, chunk_out, rot_out, raw, centre - centre_int, unit,
-                       out_dtype);
+  RotationRepair repair;
+  if (x_dtype == at::kHalf && rot_in && M > gemv_max) {
+    repair.xr = xr.data_ptr<float>();
+    repair.streams = reinterpret_cast<const uint32_t*>(streams.data_ptr<int32_t>());
+    repair.code = make_code(family, L, kS, W, Wc, f_bits, sc, delta);
+    repair.family = static_cast<int>(family);
+    repair.K = static_cast<int>(K);
+    repair.centre = static_cast<float>(centre);
+  }
+  auto y = fitq_finish_impl(partial, parts, s_row, sign_out, bias, chunk_out, rot_out, raw, centre - centre_int,
+                            unit, out_dtype, repair);
   return y.view(out_shape);
 }

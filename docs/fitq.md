@@ -492,3 +492,23 @@ solver.
   unquantized.
 * The A8 activation route (`FORMAT.md` §9.2) is not implemented; inference is
   A16 (fp16/bf16/fp32 activations).
+
+### Activation range before the native output rotation
+
+Fused MMA and vendor GEMM read the FP32 input rotation through FP16
+operands when the activation dtype is FP16. Before the repair a rotated
+coefficient that exceeded the half range could turn the whole row into NaN,
+even when the final weighted output fit FP16.
+
+```mermaid
+flowchart TD
+    A["fitq_forward rotates FP16 activations in FP32"] --> B["Packed GEMV, fused MMA, or vendor GEMM"]
+    B --> C["fitq_finish_impl reduces native partials"]
+    C --> D{"Prefill used FP16 rotation and the intermediate is nonfinite"}
+    D -->|yes| E["recover_rotated_product reads FP32 x~ and packed tile codes"]
+    D -->|no| F["Existing inverse output rotation, bias and cast"]
+    E --> F
+```
+
+Only a nonfinite intermediate reaches the direct packed recovery loop.
+The ordinary native GEMMs keep their existing launch and temporary storage.
