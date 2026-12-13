@@ -290,6 +290,8 @@ class ParakeetForCTC(ParakeetPreTrainedModel, GenerationMixin):
 
     @can_return_tuple
     def forward(self, input_features, attention_mask=None, labels=None, **kwargs):
+        if labels is not None:
+            kwargs["output_attention_mask"] = True
         output = self.encoder(input_features, attention_mask=attention_mask, **kwargs)
         logits = self.ctc_head(output.last_hidden_state)
         loss = None
