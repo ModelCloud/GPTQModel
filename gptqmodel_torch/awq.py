@@ -75,13 +75,15 @@ def pack_awq_columns(codes: torch.Tensor, bits: int, order=None) -> torch.Tensor
     pack_num = 32 // bits
     leading_shape = codes.shape[:-1]
     columns = codes.shape[-1] // pack_num
-    grouped = codes[..., : columns * pack_num].to(torch.int32) & ((1 << bits) - 1)
-    grouped = grouped.reshape(*leading_shape, columns, pack_num)
-    if order is not None:
-        grouped = grouped[..., order]
+    # Read each interleaved lane directly instead of materializing the full
+    # masked matrix and then an advanced-index copy of it (#8991).
+    mask = (1 << bits) - 1
+    stop = columns * pack_num
     packed = torch.zeros((*leading_shape, columns), dtype=torch.int32, device=codes.device)
     for index in range(pack_num):
-        packed |= grouped[..., index] << (index * bits)
+        lane = order[index] if order is not None else index
+        field = codes[..., lane:stop:pack_num].to(torch.int32) & mask
+        packed |= field << (index * bits)
     return packed
 
 

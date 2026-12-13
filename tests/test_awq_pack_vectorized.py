@@ -24,10 +24,11 @@ def _reference_pack_columns(codes: torch.Tensor, bits: int) -> torch.Tensor:
 
 def test_pack_awq_columns_matches_column_loop():
     torch.manual_seed(0)
-    # Negative and oversized codes must not spill into adjacent fields.
-    codes = torch.randint(-1, 17, (7, 64), dtype=torch.int32)
-
-    assert torch.equal(_pack_awq_columns(codes, 4), _reference_pack_columns(codes, 4))
+    # Negative and oversized codes must not spill into adjacent fields, and a
+    # partial trailing group must be truncated (#8991).
+    for width in (64, 67):
+        codes = torch.randint(-1, 17, (7, width), dtype=torch.int32)
+        assert torch.equal(_pack_awq_columns(codes, 4), _reference_pack_columns(codes, 4))
 
 
 def _reference_torch_awq_pack(module, linear, scales, zeros):
