@@ -209,7 +209,7 @@ def test_variable_length_awq_runs_on_remote_family(family, tmp_path):
     )
     model = GPTQModel.load(
         str(path),
-        quantize_config=AWQConfig(bits=4, group_size=32, device="cpu"),
+        quantize_config=AWQConfig(bits=4, group_size=32, device="cpu", fallback=None),
         trust_remote_code=True,
         # The Torch AWQ linear only supports fp16/bf16.
         dtype=torch.float16,
