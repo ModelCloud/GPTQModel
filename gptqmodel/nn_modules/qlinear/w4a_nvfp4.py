@@ -296,7 +296,7 @@ class W4ANVFP4Linear(W4AFP8Linear):
             x = pack_activation(rotated, "w4afp8", model_dtype=x.model_dtype)
         # Validate the operand and the weight layout before touching the kernel
         # module, so a stale cache is reported as such on every host.
-        weight = self.fp8_weight_operand()
+        weight = self._fp8_gemm_weight(x.codes.shape[0])
         from .w4a_triton import fp8_linear_prepacked
 
         result = fp8_linear_prepacked(

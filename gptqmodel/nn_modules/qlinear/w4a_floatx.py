@@ -10,6 +10,7 @@ import torch
 
 from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...quantization import FORMAT, METHOD
+from ...utils.arch import cuda_capability
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from . import PackableQuantLinear
@@ -427,6 +428,14 @@ class W4AFP8Linear(PackableQuantLinear):
             )
         return self._centered_int4_codes().to(torch.float8_e4m3fn)
 
+    def _fp8_gemm_weight(self, rows: int) -> torch.Tensor:
+        if (
+            0 < rows <= 16 and self.in_features >= 4096 and self.out_features >= 4096
+            and self.qweight.dtype == torch.int32 and cuda_capability(self.qweight.device) == (8, 9)
+        ):
+            return self.qweight
+        return self.fp8_weight_operand()
+
     @torch.compiler.disable
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # The Gluon FP8 GEMM is emitted as a Triton kernel that Inductor
@@ -454,7 +463,7 @@ class W4AFP8Linear(PackableQuantLinear):
             if needs_rotation and not x.rotation_applied:
                 rotated = self._apply_rotation_to_input(x.decode(torch.float32))
                 x = pack_activation(rotated, "w4afp8", model_dtype=x.model_dtype)
-            weight = self.fp8_weight_operand()
+            weight = self._fp8_gemm_weight(x.codes.shape[0])
             result = fp8_linear_prepacked(
                 x.codes, x.scales, weight, self.scales.contiguous(), self.bias, torch.float32,
             )
@@ -464,7 +473,7 @@ class W4AFP8Linear(PackableQuantLinear):
             raise TypeError("This W4AFP8 Linear requires encoded FP8 input with token scales.")
 
         x = self._apply_rotation_to_input(x)
-        weight = self.fp8_weight_operand()
+        weight = self._fp8_gemm_weight(self.input_rows(x))
         return fp8_linear(x, weight, self.scales.contiguous(), self.bias)
 
 
