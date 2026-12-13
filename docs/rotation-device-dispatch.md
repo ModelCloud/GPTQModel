@@ -7,7 +7,7 @@ inference time. Two interchangeable implementations exist:
 - `_FastHadamardTransform` wraps the native `fast_hadamard_transform` package or
   the GPT-QModel JIT `gptqmodel_hadamard` extension. Both register a **CUDA
   kernel only**; the C++ entry point is `TORCH_CHECK(x.is_cuda(), ...)`.
-- `_TorchHadamardTransform` is a portable FP32 butterfly that runs on any
+- `_TorchHadamardTransform` is a portable butterfly that runs on any
   device and is the numerical reference for the CUDA kernel.
 
 The backend is a property of the tensor, not of the process. Choosing one at
@@ -43,6 +43,36 @@ flowchart TD
 
 `_HadamardAutograd.backward` always differentiates through the portable FP64
 butterfly, so a gradient path never depends on which forward backend ran.
+
+## Wide accumulation for range-risky Walsh inputs
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Portable CPU butterfly | BF16 and FP32 inputs accumulated in FP32 | Widen a range-risky CPU tensor to FP64 before the first sum |
+| Native Walsh epilogue | Scale the FP32 coefficient regardless of its range | Recompute a nonfinite FP32 coefficient with a FP64 butterfly-order reduction |
+| Output | Cast the normalized coefficient to the activation dtype | Cast after normalization, including results that truly overflow |
+
+```mermaid
+flowchart TD
+    A["apply_online_hadamard"] --> B{"Backend"}
+    B -- "Portable CPU" --> C{"Could the input exceed the FP32 sum bound?"}
+    C -- Yes --> D["_TorchHadamardTransform uses FP64"]
+    C -- No --> E["_TorchHadamardTransform uses its ordinary compute dtype"]
+    B -- "Native Walsh CUDA" --> F["Run the existing FP32 butterfly"]
+    F --> G{"FP32 coefficient is finite?"}
+    G -- Yes --> H["Use the FP32 coefficient"]
+    G -- No --> I["wide_walsh_coefficient recomputes it in FP64"]
+    D --> J["Normalize and round to the activation dtype"]
+    E --> J
+    H --> J
+    I --> J
+```
+
+CUDA recovery runs in the existing launch and takes no host scalar reads.
+Routine rows keep their existing FP32 reduction. The slow path has logarithmic
+per-output scratch and reads the source row again for each coefficient it
+recomputes. It preserves mixed-magnitude rows by leaving source values at
+their original magnitude before reduction.
 
 ## Before and after
 

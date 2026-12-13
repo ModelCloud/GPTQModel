@@ -99,3 +99,69 @@ def test_input_hadamard_preserves_llama_output_bias_on_reload():
     expected_v = torch.zeros(2, 8)
     expected_v[:, 0] = math.sqrt(8)
     torch.testing.assert_close(attention.v.bias.view(2, 8), expected_v)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("case", ["overflow", "output_overflow", "wide_cancellation", "subnormal"])
+def test_online_hadamard_keeps_finite_normalized_values(device, dtype, case, monkeypatch):
+    if device == "cuda":
+        if not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+            pytest.skip("requires a CUDA runtime with BF16 support")
+        from gptqmodel.utils.hadamard import hadamard_available
+
+        assert hadamard_available(), "native Hadamard kernel must build for this CUDA test"
+        monkeypatch.setattr(had, "fast_hadamard_transform", had._FastHadamardTransform())
+    huge = 2.0**126
+    small = 2.0**-130
+    if case == "overflow":
+        values = [huge] * 4
+    elif case == "output_overflow":
+        values = [huge] * 16
+    elif case == "wide_cancellation":
+        values = [huge] * 4 + [-huge] * 4 + [small] * 4 + [0.0] * 4
+    else:
+        values = [small] * 16
+    x = torch.tensor([values, [1.0] * len(values)], dtype=dtype, device=device)
+    expected = _walsh_oracle(x, 1.0 / math.sqrt(x.shape[-1])).to(x.dtype)
+    if case == "wide_cancellation":
+        assert expected[0, 0] == small
+        assert expected[0, 8] == -small
+    if case == "output_overflow":
+        assert torch.isposinf(expected[0, 0])
+    else:
+        assert torch.isfinite(expected).all()
+
+    actual = had.apply_online_hadamard(x, True, False, None, 1)
+
+    assert actual.dtype == x.dtype
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
+
+
+def test_native_hadamard_graph_replay_handles_new_overflowing_inputs(monkeypatch):
+    from tests.accelerator_gates import requires_nvidia_cuda
+
+    if not (requires_nvidia_cuda() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires NVIDIA CUDA with BF16 support")
+    from gptqmodel.utils.hadamard import hadamard_available
+
+    assert hadamard_available(), "native Hadamard kernel must build for this CUDA test"
+    monkeypatch.setattr(had, "fast_hadamard_transform", had._FastHadamardTransform())
+    x = torch.ones((1, 16), dtype=torch.bfloat16, device="cuda")
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        had.apply_online_hadamard(x, True, False, None, 1)
+    torch.cuda.current_stream().wait_stream(stream)
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        actual = had.apply_online_hadamard(x, True, False, None, 1)
+
+    huge = 2.0**126
+    small = 2.0**-130
+    values = [huge] * 4 + [-huge] * 4 + [small] * 4 + [0.0] * 4
+    x.copy_(torch.tensor([values], dtype=x.dtype))
+    graph.replay()
+    expected = _walsh_oracle(x, 0.25).to(x.dtype)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
