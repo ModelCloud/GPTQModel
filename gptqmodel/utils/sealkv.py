@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SealKV reference cache for arXiv:2612.02036."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import groupby
 
@@ -107,6 +108,28 @@ class _PackedBlock(dict):
         # Beam reorder and batch repeat replace the block's original views.
         super().__setitem__(key, value)
         self.group = None
+
+
+class _ArenaBlock(Mapping):
+    """Resolve packed field views only when a consumer reads this block."""
+
+    __slots__ = ("arena", "index")
+
+    def __init__(self, arena, index):
+        self.arena = arena
+        self.index = index
+
+    def __getitem__(self, field):
+        return self.arena[field][self.index]
+
+    def __iter__(self):
+        return iter(self.arena)
+
+    def __len__(self):
+        return len(self.arena)
+
+    def __contains__(self, field):
+        return field in self.arena
 
 
 def _packed_group_view(group, fields):
@@ -397,13 +420,7 @@ class SealKVLayer(TurboQuantLayer):
                     torch.cat(sources, out=destination)
                 else:
                     torch.stack([block[name] for block in new_chunks], out=destination)
-        # Unbind each arena field once and publish a view per sealed block.
-        if count == start + 1:
-            chunks[1 + start] = {name: tensor[start] for name, tensor in arena.items()}
-        else:
-            fields = tuple(arena)
-            views = zip(*(tensor[start:count].unbind(0) for tensor in arena.values()))
-            chunks[1 + start:1 + count] = [dict(zip(fields, block)) for block in views]
+        chunks[1 + start:1 + count] = [_ArenaBlock(arena, index) for index in range(start, count)]
         return arena
 
     def reset(self):
@@ -412,20 +429,30 @@ class SealKVLayer(TurboQuantLayer):
         self._attention_workspace.clear()
         super().reset()
 
+    def _detach_arena(self):
+        if self._arena is not None:
+            end = 1 + self._arena_used
+            self._chunks[1:end] = [dict(block) for block in self._chunks[1:end]]
+            self._arena = None
+            self._arena_used = 0
+
     def reorder_cache(self, beam_idx):
+        self._detach_arena()
         super().reorder_cache(beam_idx)
-        self._arena = None
-        self._arena_used = 0
 
     def batch_repeat_interleave(self, repeats):
+        self._detach_arena()
         super().batch_repeat_interleave(repeats)
-        self._arena = None
-        self._arena_used = 0
 
     def storage_bytes(self):
-        size = super().storage_bytes()
-        if self._arena is not None:
-            size += sum(t[self._arena_used :].numel() * t.element_size() for t in self._arena.values())
+        if self._arena is None:
+            return super().storage_bytes()
+        # Count the allocation once, including its reserved capacity.
+        size = sum(t.numel() * t.element_size() for t in self._arena.values())
+        other = self._chunks[:1] + self._chunks[1 + self._arena_used:]
+        size += sum(t.numel() * t.element_size() for block in other for t in block.values())
+        if self._mu_k is not None:
+            size += self._mu_k.numel() * self._mu_k.element_size()
         return size
 
     @torch.no_grad()
