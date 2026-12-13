@@ -168,6 +168,22 @@ flowchart TD
   and an in-memory run resume from each other's checkpoints. The resumed
   layer's inputs are restored in memory; the layers after it spill again.
 
+### Scratch cleanup after failed capture
+
+The first-layer capture owns its scratch writer until it finalizes the
+sequence. On failure it releases the private spill directory immediately,
+including when the caller retains the exception. Previously the exception
+traceback held the writer and delayed cleanup until the traceback was
+released. Durable checkpoint writers still preserve completed shards for
+resume.
+
+```mermaid
+flowchart LR
+    A["Write scratch inputs during capture"] --> B{"Capture completed?"}
+    B -- "yes" --> C["Transfer scratch ownership to the replay sequence"]
+    B -- "no" --> D["Release the unfinished writer's private files"]
+```
+
 ## Before and after
 
 | before (`main` at `2ed6a6e4f`) | after |

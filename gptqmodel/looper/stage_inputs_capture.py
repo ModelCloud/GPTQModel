@@ -293,11 +293,11 @@ class StageInputsCapture:
         except (TypeError, AttributeError):
             calibration_batches = None
 
-        spill = (
-            spill_writer(spill_path, layer_index=0, expected_batches=calibration_batches)
-            if spill_path is not None and calibration_batches and not multi_branch
-            else None
-        )
+        spill = None
+
+        def abort_spill() -> None:
+            if spill is not None:
+                spill.abort()
 
         if calibration_batches is None:
             self.logger.info("ModuleLooper: capturing layer inputs (batch count unknown)")
@@ -578,6 +578,8 @@ class StageInputsCapture:
                 self.gptq_model.quantize_config.device,
                 _forward_dtype(self.gptq_model.model),
             )
+            if spill_path is not None and calibration_batches and not multi_branch:
+                spill = spill_writer(spill_path, layer_index=0, expected_batches=calibration_batches)
             for batch_index, example in enumerate(calibration_data, start=1):
                 batch_captured.clear()
                 if self.gptq_model.ATTENTION_MASKS_REQUIRED_FOR_INPUT:
@@ -673,6 +675,7 @@ class StageInputsCapture:
                     if batch_index == 1 and len(layer_inputs[0]) != 1:
                         # Extra positional inputs (Gemma 3n/4 per-layer inputs)
                         # have no spill format; this capture stays in memory.
+                        abort_spill()
                         spill = None
                     else:
                         spill.put(batch_index - 1, layer_inputs[-1])
@@ -681,6 +684,7 @@ class StageInputsCapture:
             # Record the failure before unwinding so the cleanup below can
             # distinguish "the capture raised" from "only the release raised".
             capture_failed = True
+            abort_spill()
             raise
         finally:
             # Closing the progress bar is cosmetic; releasing the model state is
@@ -696,6 +700,7 @@ class StageInputsCapture:
                 # Deliberately not `BaseException`: an interrupt must stay
                 # interruptible even while a capture error is unwinding.
                 if not capture_failed:
+                    abort_spill()
                     raise
                 self.logger.warn(
                     "cache_inputs() progress-bar close failed during capture cleanup; "
@@ -721,6 +726,7 @@ class StageInputsCapture:
                     # Deliberately not `BaseException`: an interrupt must stay
                     # interruptible even while a capture error is unwinding.
                     if not capture_failed:
+                        abort_spill()
                         raise
                     self.logger.warn(
                         "pre_quantize_generate_hook_end() failed during capture cleanup; "
@@ -759,7 +765,11 @@ class StageInputsCapture:
             attention_masks = first_branch.attention_masks
         else:
             if spill is not None:
-                layer_inputs = spill.finalize()
+                try:
+                    layer_inputs = spill.finalize()
+                except BaseException:
+                    abort_spill()
+                    raise
             _assert_parallel_batch_capture(
                 context="cache_inputs",
                 layer_inputs=layer_inputs,
