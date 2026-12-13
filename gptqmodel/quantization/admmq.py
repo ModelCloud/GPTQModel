@@ -1023,8 +1023,11 @@ class ADMMQ(GPTQ):
                 weight = weight[:, permutation]
                 inverse_permutation = torch.argsort(permutation, stable=True)
 
-            quantized, grids = self._admm_weight_solve(weight, hessian, eigh_durations=eigh_durations)
-            loss = self._objective(weight, quantized, hessian) / max(1, self.nsamples)
+            # Replay inputs may use a model autocast policy, but the ADMM
+            # iterates and the objective used to select codes require FP32.
+            with torch.autocast(device_type=hessian.device.type, enabled=False):
+                quantized, grids = self._admm_weight_solve(weight, hessian, eigh_durations=eigh_durations)
+                loss = self._objective(weight, quantized, hessian) / max(1, self.nsamples)
             if not bool(torch.isfinite(loss)):
                 iterations = (
                     None
