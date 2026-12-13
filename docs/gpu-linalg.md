@@ -132,3 +132,26 @@ timed cases. The largest normalized reconstruction residuals were below
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 32 --sizes 17 20 22 25 28 32
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --upper --column-major --sizes 384 448 512 640 768 896 1024
 ```
+
+## Smaller rectangular SVD and pseudoinverse batches
+
+The existing FP64 Jacobi kernel now handles more low-batch FP32 input
+shapes. The sweep crossed long dimensions 48, 49, 56, 64, 72, 80, 96,
+112, and 128 with short dimensions 16, 24, and 32. It tested both
+orientations, batch counts 1–7, and unbatched inputs.
+
+| Device | Minimum batch by short dimension 16 / 24 / 32 | Newly measured batched cases | Median batched speedup | Median unbatched speedup |
+| --- | --- | ---: | ---: | ---: |
+| RTX 4090 | 1 / 2 / 4 | 612 | 4.33× | 1.82× |
+| Radeon AI PRO R9700 | 1 / 1 / 1 | 756 | 9.15× | 2.98× |
+
+Speedups compare warmed public dispatch with the matching PyTorch operation.
+The confirmation also measured 36 unbatched cases on RTX 4090 and 108 on
+R9700. The floor was 1.48× on RTX 4090 and 1.86× on R9700 across eligible
+batched and unbatched measurements. The maximum normalized reconstruction
+or pseudoinverse error against the FP64 reference was below `5.2e-8`.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-small-batches --iterations 5
+PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op pinv --sweep-small-batches --iterations 5
+```
