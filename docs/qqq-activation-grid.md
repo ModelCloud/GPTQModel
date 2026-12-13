@@ -149,3 +149,23 @@ covers nonfinite rows, where the scale is poisoned instead of folded into a code
 | Triton kernel | `gptqmodel/nn_modules/qlinear/qqq_triton.py::dynamic_quant` | matches codes/scale |
 | GSQ moments | `gptqmodel/quantization/gsq_qqq.py::qqq_calibration_moments` | uses the shared helper |
 | GSQ fitter | `gptqmodel/quantization/gsq_qqq.py::refine_qqq_codes` | consumes the moments unchanged |
+
+## Row-chunked GSQ objective
+
+`refine_qqq_codes` scores a reconstruction as squared error divided by teacher
+energy. When the candidate budget splits a projection, the fitter recovers
+each chunk's raw error using its local normalizer, adds the raw errors, then
+divides by the total teacher energy once. Zero-target rows can contribute
+error while adding zero teacher energy. The small-energy fallback is applied
+to the full projection. The previous weighted average counted each local
+fallback as additional teacher energy.
+
+```mermaid
+flowchart LR
+    A["refine_qqq_codes row chunks"] --> B["Local normalized error and teacher energy"]
+    B --> C["Undo each local error normalization"]
+    C --> D["Sum raw errors"]
+    B --> E["Sum actual teacher energy"]
+    D --> F["Divide by the global normalizer"]
+    E --> F
+```

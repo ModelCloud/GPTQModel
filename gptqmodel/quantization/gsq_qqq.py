@@ -141,6 +141,7 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
                 _factor = _metric_factor(hessian.detach())
             results = []
             normalizers = []
+            energies = []
             for start in range(0, codes.shape[0], rows_per_chunk):
                 end = min(start + rows_per_chunk, codes.shape[0])
                 part = refine_qqq_codes(
@@ -150,9 +151,13 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
                     config=config, _factor=_factor, _row_start=_row_start + start,
                 )
                 energy = float((target[start:end].float() @ _factor).square().sum())
+                energies.append(energy)
                 normalizers.append(energy if energy > torch.finfo(torch.float32).eps else 1.0)
                 results.append(part)
-            total = sum(normalizers)
+            # Undo each chunk's local normalization before applying the
+            # global zero-energy policy once to the real teacher energy.
+            energy = sum(energies)
+            total = energy if energy > torch.finfo(torch.float32).eps else 1.0
             return (
                 torch.cat([part[0] for part in results]),
                 sum(part[1] * norm for part, norm in zip(results, normalizers)) / total,
