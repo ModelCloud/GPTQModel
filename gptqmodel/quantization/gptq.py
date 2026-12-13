@@ -2131,8 +2131,8 @@ class GPTQ:
         for start in range(0, rows, step):
             stop = min(start + step, rows)
             block = matrix[start:stop] if row_dim == 0 else matrix[:, start:stop]
-            norms[start:stop] = torch.linalg.vector_norm(
-                block, ord=2, dim=feature_dim, dtype=torch.float32
+            norms[start:stop] = gpu_or_torch(
+                "vector_norm", block, ord=2, dim=feature_dim, dtype=torch.float32
             )
         return norms
 

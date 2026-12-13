@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 import torch
 
+from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+
 
 # Appendix A.2, 16-bit coefficients in rate order, then the unified pair.
 _SCALAR_COEFFS = (0x8000, 0xC000, 0xA000, 0x5000, 0x2800, 0xA400)
@@ -361,7 +363,7 @@ def gaussian_table(spec: CPTCSpec, device) -> torch.Tensor:
 
 def _projection_rms(weight):
     dtype = torch.float64 if weight.dtype == torch.float64 else torch.float32
-    rms = (torch.linalg.vector_norm(weight, dtype=dtype) / math.sqrt(weight.numel())).float()
+    rms = (gpu_or_torch("vector_norm", weight, dtype=dtype) / math.sqrt(weight.numel())).float()
     if bool(torch.isfinite(rms) & (rms > 0)):
         return rms
     low, high = torch.aminmax(weight)
