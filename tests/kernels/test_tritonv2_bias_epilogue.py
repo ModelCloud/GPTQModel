@@ -161,3 +161,30 @@ def test_tritonv2_dequant_accepts_strided_packed_operands(dtype, operand):
     expected = torch.where(g_idx[:, None] == 0, 1.0, 2.0).expand(in_features, out_features).to(dtype)
     torch.cuda.synchronize()
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("rows", [1, 8])
+def test_gptq_fused_bias_stays_wide_under_autocast(rows):
+    from tests.kernels.test_tritonv2_dispatch import _make_tritonv2
+
+    module = _make_tritonv2(4096, 1024, torch.bfloat16, bias=True)
+    module.qweight.fill_(0x99999999 - 2**32)
+    module.qzeros.fill_(0x88888888 - 2**32)
+    module.scales.fill_(1.0)
+    module.bias = torch.full_like(module.bias, -256.0, dtype=torch.float32)
+    module.clear_weight_cache()
+    x = torch.zeros((rows, 4096), device="cuda", dtype=torch.bfloat16)
+    x[:, 0] = 256.0
+    x[:, 1] = 1.0
+    fused = module._can_use_rocm_gemv(x) if rows == 1 else module._can_use_rocm_gemm(x)
+    if not fused:
+        pytest.skip("the selected NVIDIA architecture does not qualify this fused shape")
+    expected = (x.double().sum(dim=1, keepdim=True) - 256.0).to(x.dtype).expand(-1, 1024)
+    with torch.inference_mode():
+        regular = module(x)
+        with torch.autocast("cuda", dtype=torch.float16):
+            actual = module(x)
+    torch.testing.assert_close(regular, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

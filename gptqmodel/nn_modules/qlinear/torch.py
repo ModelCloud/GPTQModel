@@ -921,12 +921,10 @@ class TorchLinear(PackableQuantLinear):
         ``gptq_gemv``/``gptq_gemm`` store into the output tensor's dtype, so a
         bias that cancels a large partial sum has to be applied to an FP32
         output: adding it after the FP16/BF16 store rounds (and can overflow)
-        the partial sum first.  Autocast narrows the operands and lets the
-        standalone addition promote instead, so it keeps that expression.
+        the partial sum first. CUDA autocast leaves the raw Triton launch
+        operands alone, so the wide output applies in that context too.
         """
         if self.bias is None or x.dtype not in (torch.float16, torch.bfloat16):
-            return None
-        if autocast_active(x.device.type):
             return None
         return torch.float32
 
