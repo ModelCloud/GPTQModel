@@ -115,12 +115,12 @@ class VPTQLinear(WeightOnlyQuantLinear):
 
     QUANT_TYPE = "vptq"
 
-    # The FP16 decode-range answer derived from the codebooks and norm
+    # The FP16 and CPU FP32 decode-range answers derived from the codebooks and norm
     # buffers. The class defaults keep a module usable before the first
     # refresh; `clear_weight_cache()` recomputes them on every load, move and
     # state-dict copy (#5754).
     _codebook_range_key = None
-    _codebook_range_fits = True
+    _codebook_range_fits = (True, True)
     _codebook_range_fits_precomputed = None
 
     def __init__(
@@ -662,8 +662,8 @@ class VPTQLinear(WeightOnlyQuantLinear):
     # ------------------------------------------------------------------
     # codebook decode range
     # ------------------------------------------------------------------
-    def _compute_codebook_range_fits(self) -> bool:
-        """Whether every decoded weight fits FP16 without overflowing.
+    def _compute_codebook_range_fits(self) -> tuple[bool, bool]:
+        """Return the FP16 output and CPU FP32 intermediate range verdicts.
 
         ``dequantize`` sums the base and residual codebooks in FP32 and the
         norm epilogue multiplies by ``weight_scale`` before adding
@@ -679,10 +679,10 @@ class VPTQLinear(WeightOnlyQuantLinear):
         dtype = _RANGE_GATE_DTYPE
         centroids = getattr(self, "centroids", None)
         if centroids is None:
-            return True
+            return True, True
         weight = centroids.weight
         if weight.numel() == 0 or weight.device.type == "meta":
-            return True
+            return True, True
         with torch.no_grad():
             bound = weight.detach().abs().max().double()
             if self.enable_residual:
@@ -690,12 +690,16 @@ class VPTQLinear(WeightOnlyQuantLinear):
             if self.enable_outlier:
                 outlier = self.outlier_centroids.weight.detach().abs().max().double()
                 bound = torch.maximum(bound, outlier)
+            decoded_bound = bound
             if self.enable_norm:
                 scale = self.weight_scale.detach().abs().max().double()
                 offset = self.weight_bias.detach().abs().max().double()
                 bound = bound * scale + offset
-            if not bool(torch.isfinite(bound).item()):
-                return False
+            fits_fp32 = True
+            if weight.device.type == "cpu":
+                # Normalization may shrink the final weights, but its input
+                # must first hold the entire centroid sum.
+                fits_fp32 = bool(torch.maximum(decoded_bound, bound).float().isfinite().item())
             # Rounding the conservative bound is itself a valid upper bound:
             # every dtype cast is monotone, and ``dequantize`` rounds to
             # ``codebook_rounding_dtype`` before the activation dtype. A
@@ -703,12 +707,10 @@ class VPTQLinear(WeightOnlyQuantLinear):
             # -- can round a value below FP16's max up to 65536, so test the
             # value after that intermediate rounding, not the raw bound.
             rounded = bound.to(codebook_rounding_dtype(dtype, weight.dtype))
-            if not bool(torch.isfinite(rounded).item()):
-                return False
-            return bool(torch.isfinite(rounded.to(dtype)).item())
+            return bool(rounded.to(dtype).isfinite().item()), fits_fp32
 
     def _refresh_codebook_range_fits(self) -> None:
-        """Precompute the FP16 answer a compiled forward reads.
+        """Precompute the range verdicts that a compiled forward reads.
 
         A host reduction is neither traceable nor legal during CUDA-graph
         capture, so the compiled path reads a plain Python constant (dynamo
@@ -724,7 +726,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
         """Drop the derived decode-range answer after a load, move or mutation."""
 
         self._codebook_range_key = None
-        self._codebook_range_fits = True
+        self._codebook_range_fits = (True, True)
         # A module built with ``register_buffers=False`` has codebooks but no
         # ``indices``/norm buffers until ``pack()`` allocates them; a move or
         # state-dict copy before that must not read them.
@@ -734,8 +736,9 @@ class VPTQLinear(WeightOnlyQuantLinear):
     def _codebook_range_fits_dtype(self, dtype: torch.dtype) -> bool:
         """Whether the decoded weight rounds into ``dtype`` without overflow."""
 
-        if dtype is not _RANGE_GATE_DTYPE:
+        if dtype not in (_RANGE_GATE_DTYPE, torch.float32):
             return True
+        index = int(dtype == torch.float32)
         centroids = getattr(self, "centroids", None)
         if centroids is None or centroids.weight.device.type == "meta":
             return True
@@ -748,7 +751,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
                 # A caller that skipped `post_init`: the wide decode is always
                 # correct, so do not guess from a host read here.
                 return False
-            return precomputed
+            return precomputed[index]
         key = (
             tensor_cache_key(centroids.weight),
             tensor_cache_key(self.res_centroids.weight) if self.enable_residual else None,
@@ -757,7 +760,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
             tensor_cache_key(self.weight_bias) if self.enable_norm else None,
         )
         if key == self._codebook_range_key:
-            return self._codebook_range_fits
+            return self._codebook_range_fits[index]
         fits = self._compute_codebook_range_fits()
         self._codebook_range_key = key
         self._codebook_range_fits = fits
@@ -766,7 +769,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
         # before compiling).
         if self._codebook_range_fits_precomputed is not None:
             self._codebook_range_fits_precomputed = fits
-        return fits
+        return fits[index]
 
     # ------------------------------------------------------------------
     # runtime
@@ -784,6 +787,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
         """
 
         device = self.centroids.weight.device
+        arithmetic_dtype = torch.float64 if dtype == torch.float64 else torch.float32
         centroids = self.centroids.weight.view(self.group_num, self.num_centroids, self.vector_len)
 
         indices, res_indices = unpack_vptq_indices(
@@ -805,7 +809,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
         selected = selected.view(
             self.group_num, self.num_indices, self.group_size, self.vector_len
         ).permute(0, 1, 3, 2)
-        qweight = selected.float().reshape(self.group_num, -1, self.group_size)
+        qweight = selected.to(arithmetic_dtype).reshape(self.group_num, -1, self.group_size)
         qweight = qweight.permute(1, 0, 2).reshape(-1, self.group_num * self.group_size)
 
         if self.enable_residual:
@@ -823,7 +827,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
             selected_res = selected_res.view(
                 self.group_num, self.num_indices, self.group_size, self.vector_len
             ).permute(0, 1, 3, 2)
-            res_qweight = selected_res.float().reshape(self.group_num, -1, self.group_size)
+            res_qweight = selected_res.to(arithmetic_dtype).reshape(self.group_num, -1, self.group_size)
             qweight = qweight + res_qweight.permute(1, 0, 2).reshape(
                 -1, self.group_num * self.group_size
             )
@@ -856,9 +860,9 @@ class VPTQLinear(WeightOnlyQuantLinear):
 
         if self.enable_norm:
             if self.norm_dim == 0:
-                qweight = qweight * self.weight_scale.float() + self.weight_bias.float()
+                qweight = qweight * self.weight_scale.to(arithmetic_dtype) + self.weight_bias.to(arithmetic_dtype)
             else:
-                qweight = qweight * self.weight_scale.float().unsqueeze(1) + self.weight_bias.float().unsqueeze(1)
+                qweight = qweight * self.weight_scale.to(arithmetic_dtype).unsqueeze(1) + self.weight_bias.to(arithmetic_dtype).unsqueeze(1)
 
         if qweight.device != device:
             qweight = qweight.to(device)
@@ -877,7 +881,12 @@ class VPTQLinear(WeightOnlyQuantLinear):
         # not narrow to FP16 before a BF16 activation consumes it, while an
         # FP32 activation keeps the historical codebook-dtype rounding (#5609).
         bias = self._promote_stored_bias(x, bias)
-        if x.dtype == torch.float16 and not self._codebook_range_fits_dtype(
+        if x.device.type == "cpu" and not self._codebook_range_fits_dtype(torch.float32):
+            # The centroid sum or normalization can exceed FP32 even if
+            # its product with a small activation is finite.
+            weight = self.dequantize(dtype=torch.float64).to(device=x.device)
+            out = linear_wide_bias(x, weight, bias)
+        elif x.dtype == torch.float16 and not self._codebook_range_fits_dtype(
             torch.float16
         ):
             # The reconstruction is outside FP16's finite range, so narrowing
