@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native FITQ kernels (CUDA SM80+, ROCm RDNA4) against the portable Torch module."""
 
+from dataclasses import replace
+import math
+
 import pytest
 import torch
 
@@ -57,6 +60,39 @@ def test_native_matches_torch(name, shape):
         # fp16/bf16 tensor-core path rounds x~ to the activation dtype.
         assert rel < (5e-6 if m <= 8 else 2e-5), (name, shape, m, rel)
     assert nat._native_state is not None and "ops" in nat._native_state
+
+
+def test_native_prefill_preserves_rotated_output_range():
+    _ops()
+    k = n = 16
+    result = _result("t3", n, k)
+    code = codec.get_code(result.code)
+    unit = codec.dequantize_rotated_rows(
+        result.streams, code, result.unit, torch.ones_like(result.s_row), n, k, 0, n
+    ).double()
+    scales = torch.full((n,), 2.0**-14, dtype=torch.float16)
+    scales[0] = 2.0**math.ceil(math.log2(10.0 / abs(unit[0, 0].item())))
+    result = replace(result, s_row=scales)
+    module = FITQCudaLinear(bits=3, in_features=k, out_features=n, bias=False)
+    module.pack(torch.nn.Linear(k, n, bias=False), fitq_result=result)
+    module.cuda().eval()
+    x = (module.signs("in").float().unsqueeze(0).expand(65, -1) * 2048.0).half()
+    # Aligned signs produce one rotated coefficient of 8192. The independent
+    # packed decoder and Hadamard show why the final output still fits in FP16.
+    rotated_output = unit[:, 0] * scales.double() * 8192.0
+    assert rotated_output.abs().max().item() > torch.finfo(torch.float16).max
+    hadamard = torch.tensor(
+        [[(-1) ** ((i & j).bit_count()) for j in range(n)] for i in range(n)],
+        dtype=torch.float64,
+        device=x.device,
+    ) / math.sqrt(n)
+    expected = ((rotated_output.to(x.device) @ hadamard) * module.signs("out")).to(x.dtype)
+    assert expected.isfinite().all()
+    with torch.inference_mode():
+        for rows in (64, 65):
+            actual = module(x[:rows])
+            assert actual.dtype == x.dtype
+            torch.testing.assert_close(actual, expected.expand(rows, -1), rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("dtype", (torch.float32, torch.float16, torch.bfloat16))

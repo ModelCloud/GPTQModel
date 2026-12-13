@@ -199,8 +199,11 @@ flowchart TD
 The native forward computes in the activation dtype. GEMV always accumulates
 in fp32. For 9 tokens and above, fp16 and bf16 activations use fp16 and bf16
 tensor cores respectively, while fp32 activations use an fp32 vendor GEMM and
-are never rounded to bf16. The fp16/bf16 outputs are compared with the fp32
-Torch path at the same output dtype; bf16 is bounded by its output rounding.
+are never rounded to bf16. NVIDIA prefill asks the vendor GEMM to produce
+FP32 partials from the 16-bit operands. Previously the product was stored
+in the activation dtype before conversion to FP32, allowing a value in the
+rotated basis to overflow before the inverse output rotation or bias.
+The final epilogue rounds to the activation dtype.
 
 ### Torch path weight lifetime
 
