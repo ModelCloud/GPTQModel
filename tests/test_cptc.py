@@ -549,6 +549,48 @@ def test_cpu_linear_fp32_bias_and_empty_input(dtype):
     assert layer.bias.dtype == torch.float32 and layer.bias[0] == -65535
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_yaqa_fp16_rotation_keeps_finite_projection(device, request, monkeypatch):
+    mma_calls = []
+    if device == "cuda":
+        device, ops = request.getfixturevalue("cptc_gpu")
+        mma = ops.mma
+
+        def record(*args):
+            mma_calls.append(1)
+            return mma(*args)
+
+        monkeypatch.setattr(ops, "mma", record)
+
+    layer = CPTCLinear(4, 64, 32, yaqa=True, codebook_format=CPTC_CODEBOOK_E2M5).to(device)
+    layer.cptc_table.fill_(32)
+    layer.cptc_packed.zero_()
+    layer.cptc_coeffs.copy_(torch.tensor(layer.spec.coefficients(), device=device))
+    layer.cptc_scale_bits.fill_(torch.tensor(2.0**-19).view(torch.int32).item())
+    layer.cptc_input_signs.fill_(1)
+    layer.cptc_output_signs.fill_(1)
+    layer.post_init()
+
+    # A constant packed matrix has just one nonzero value after inverse rotation.
+    scale = math.sqrt(32 * 64) * 2.0**-19
+    with torch.inference_mode():
+        for rows, magnitude in ((1, 4096.0), (1, 32768.0), (17, 32768.0)):
+            x = torch.full((rows, 64), magnitude, dtype=torch.float16, device=device)
+            expected = torch.zeros((rows, 32), dtype=torch.float16)
+            expected[:, 0] = magnitude * scale
+            torch.testing.assert_close(layer(x).cpu(), expected, rtol=2e-3, atol=2e-3)
+    assert len(mma_calls) == int(torch.device(device).type == "cuda")
+    if torch.device(device).type == "cuda":
+        with torch.inference_mode(), torch.cuda.device(device):
+            x = x[:1].clone()
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                captured = layer(x)
+            graph.replay()
+            torch.testing.assert_close(captured.cpu(), expected[:1], rtol=2e-3, atol=2e-3)
+        assert len(mma_calls) == 1
+
+
 def test_effective_bits_matches_paper_design_point(cptc_gpu):
     device, ops = cptc_gpu
     spec = CPTCSpec(bits=4, block_size=256)
@@ -929,11 +971,13 @@ def test_yaqa_tile_mma_matches_dense_oracle(cptc_gpu, bits, block_size, dtype):
     v = _walsh(n) * layer.cptc_output_signs.cpu()
     torch.testing.assert_close(layer.dequantize_weight().cpu().double(), v.T @ expected @ u, atol=1e-6, rtol=1e-6)
     inputs = torch.randn((17, k), generator=rng).to(dtype)
-    target = (((inputs.double() @ u.T).to(dtype).double() @ expected.T) @ v + source.bias.double()).to(dtype)
+    rotated = inputs.double() @ u.T
     with torch.inference_mode():
         for rows in (1, 16, 17):
+            activations = rotated[:rows].to(dtype).double() if rows <= 16 else rotated[:rows]
+            target = ((activations @ expected.T) @ v + source.bias.double()).to(dtype)
             actual = layer(inputs[:rows].to(device)).cpu()
-            torch.testing.assert_close(actual, target[:rows], atol=2e-3, rtol=2e-3)
+            torch.testing.assert_close(actual, target, atol=2e-3, rtol=2e-3)
 
 
 @pytest.mark.parametrize("bits", range(1, 7))

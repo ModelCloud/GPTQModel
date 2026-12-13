@@ -446,7 +446,9 @@ flowchart LR
 flowchart TD
     A["CPTCLinear.forward"] --> B{"native_ops supports this device ordinal and JIT loads?"}
     B -->|Yes| C{"Resident packed weights and 1 to 16 FP16 or BF16 inference rows?"}
-    C -->|Yes| D["cptc_mma decodes into CUDA MMA or RDNA4 WMMA fragments"]
+    C -->|Yes| Y{"YAQA FP16 rotation requires a wide path?"}
+    Y -->|No| D["cptc_mma decodes into CUDA MMA or RDNA4 WMMA fragments"]
+    Y -->|Yes| E
     C -->|No| E["cptc_decode builds one FP32 weight tile at a time"]
     B -->|CPU or unsupported GPU| F["decode_weight builds a Torch FP32 weight tile"]
     B -->|JIT build fails| W["Log the extension error"] --> F
@@ -468,6 +470,10 @@ flowchart TD
 
 The fused path multiplies the exact E2M5 values on the matrix units and
 applies the per-block scales in FP32. Bias joins the complete FP32 result.
+YAQA rotates the input in FP32. The eager FP16 matrix-unit path checks
+the rotated range before casting. Out-of-range values and FP16 calls
+under compilation or graph capture go through tiled decode with the
+FP32 rotations. Previously both paths cast the rotations before dispatch.
 Prefill holds a decoded tile only for its matmul. Every path retains the
 four packed checkpoint tensors and optional bias between forwards. The
 projection-fusion inventory classifies CPTC as a separate format.
