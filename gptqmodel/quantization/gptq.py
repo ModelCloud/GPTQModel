@@ -666,6 +666,23 @@ def _propagate_block_error(
     )
 
 
+def accumulate_native_hessian_products(
+    hessian: torch.Tensor,
+    native_correction: Optional[torch.Tensor],
+    inp: torch.Tensor,
+    native_inp: Optional[torch.Tensor],
+    scale: float,
+) -> None:
+    """Accumulate request- or token-normalized FP32 calibration products in place."""
+
+    scaled = scale * inp.float()
+    transposed = scaled.t()
+    # In-place addmm also keeps these products in FP32 under model autocast.
+    hessian.addmm_(scaled, transposed)
+    if native_correction is not None:
+        native_correction.addmm_(scale * native_inp - scaled, transposed)
+
+
 def _static_group_of_column(static_group_perm, group_size: int):
     """Host map from a block-pass column to its static quantizer group.
 

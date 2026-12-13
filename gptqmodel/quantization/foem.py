@@ -35,6 +35,7 @@ from .gptq import (
     _device_reduction_key,
     _move_static_groups,
     _static_group_of_column,
+    accumulate_native_hessian_products,
     conv_patch_matrix,
 )
 
@@ -356,10 +357,7 @@ class FOEM(GPTQ):
 
         device_count += token_count
         scale = math.sqrt(2 / device_count)
-        scaled_inp = scale * inp.float()
-        hessian.add_(scaled_inp.matmul(scaled_inp.t()))
-        if use_native:
-            dxxT.add_((scale * native_inp - scaled_inp).matmul(scaled_inp.t()))
+        accumulate_native_hessian_products(hessian, dxxT, inp, native_inp, scale)
 
         if self._foem_active_device is not None:
             self._foem_active_count = device_count
