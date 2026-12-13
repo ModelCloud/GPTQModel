@@ -1718,7 +1718,6 @@ def load_native_checkpoint_into_dense_model(model, checkpoint_dir: str) -> dict:
 
 INDEX_FILE = "model.safetensors.index.json"
 SINGLE_SHARD_FILE = "model.safetensors"
-SHARD_PATTERN = "model-{index:05d}-of-{total:05d}.safetensors"
 
 #: Shard size limit. HF's own default is 5 GiB, but a 1B-model checkpoint is well
 #: under 1 GiB, so the smaller default keeps the artifact in more than one shard
@@ -1731,61 +1730,62 @@ def _write_shards(
     output_dir: str,
     max_shard_bytes: int,
     safetensors_metadata: "Optional[dict]" = None,
+    *,
+    model=None,
+    layer_prefixes: "Optional[list[str]]" = None,
 ) -> dict:
-    """Write HF-style shards plus the standard index. Returns the weight map.
-
-    ``safetensors_metadata`` is the per-file header metadata callers pass to
-    ``save_quantized``. ``format`` stays authoritative, so a caller cannot
-    relabel the container, but every other key is preserved.
-    """
+    """Write one authoritative safetensors layout and retire superseded weights."""
 
     import json
     import os
 
-    from .safe import safetensors_save_file as save_file
+    from ..models.writer import (
+        _read_safetensors_weight_map,
+        _remove_weight_files,
+        _retire_superseded_weight_shards,
+        _stream_state_dict_to_layer_dirs,
+        _tensor_source_from_tensor,
+    )
+    from .model import _atomic_shard_path, streaming_state_dict_to_shards
 
-    header_metadata = {"format": "pt"}
-    for key, value in dict(safetensors_metadata or {}).items():
-        if key != "format":
-            header_metadata[str(key)] = str(value)
-
-    names = sorted(tensors)
-    sizes = {name: tensors[name].numel() * tensors[name].element_size() for name in names}
-    total_bytes = sum(sizes.values())
-
-    shards, current, current_bytes = [], {}, 0
-    for name in names:
-        if current and current_bytes + sizes[name] > max_shard_bytes:
-            shards.append(current)
-            current, current_bytes = {}, 0
-        current[name] = tensors[name]
-        current_bytes += sizes[name]
-    if current:
-        shards.append(current)
-
-    total = len(shards)
-    weight_map = {}
-    for index, shard in enumerate(shards, start=1):
-        filename = (
-            SINGLE_SHARD_FILE
-            if total == 1
-            else SHARD_PATTERN.format(index=index, total=total)
-        )
-        save_file(
-            {key: value.contiguous() for key, value in shard.items()},
-            os.path.join(output_dir, filename),
+    header_metadata = {str(key): str(value) for key, value in (safetensors_metadata or {}).items()}
+    header_metadata["format"] = "pt"
+    previous = _read_safetensors_weight_map(output_dir) or {}
+    state_dict = {
+        name: _tensor_source_from_tensor(name, tensors[name])
+        for name in sorted(tensors)
+    }
+    if layer_prefixes is not None:
+        files, weight_map, total_bytes = _stream_state_dict_to_layer_dirs(
+            state_dict,
+            save_dir=output_dir,
+            model_base_name="layer",
             metadata=header_metadata,
+            max_shard_size=max_shard_bytes,
+            layer_prefixes=layer_prefixes,
+            model=model,
+            retire_old_shards=False,
         )
-        for key in shard:
-            weight_map[key] = filename
+    else:
+        files, weight_map, total_bytes = streaming_state_dict_to_shards(
+            state_dict,
+            save_dir=output_dir,
+            model_base_name="model",
+            single_file_name=SINGLE_SHARD_FILE,
+            metadata=header_metadata,
+            max_shard_size=max_shard_bytes,
+        )
 
-    with open(os.path.join(output_dir, INDEX_FILE), "w") as handle:
-        json.dump(
-            {"metadata": {"total_size": total_bytes}, "weight_map": weight_map},
-            handle,
-            indent=2,
-        )
-    return {"weight_map": weight_map, "shards": total, "total_bytes": total_bytes}
+    with _atomic_shard_path(os.path.join(output_dir, INDEX_FILE)) as temporary:
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(
+                {"metadata": {"total_size": total_bytes}, "weight_map": weight_map},
+                handle,
+                indent=2,
+            )
+    _remove_weight_files(output_dir, "model", keep=[*files, INDEX_FILE])
+    _retire_superseded_weight_shards(output_dir, previous.values(), files)
+    return {"weight_map": weight_map, "shards": len(files), "total_bytes": total_bytes}
 
 
 def read_hf_weight_map(checkpoint_dir: str) -> dict:
@@ -2013,12 +2013,14 @@ def save_blockfloat_model(
     safetensors_metadata: "Optional[dict]" = None,
     max_shard_bytes: int = DEFAULT_MAX_SHARD_BYTES,
     block_axis: "Optional[str]" = None,
+    layer_prefixes: "Optional[list[str]]" = None,
 ) -> dict:
     """Write a self-contained checkpoint in the standard HF layout.
 
     The directory is an ordinary HF model: ``model.safetensors`` shards plus
     ``model.safetensors.index.json``. There is no per-role payload file and no
-    sidecar manifest; the index is the manifest.
+    sidecar manifest. The optional `layer_prefixes` groups the decoder
+    payload into layer directories while keeping one authoritative index.
 
     Quantized tensors are named after the buffers their module owns
     (``<prefix>.codes`` / ``.exponents`` / ``.code_shape``). The embedding is
@@ -2133,7 +2135,10 @@ def save_blockfloat_model(
         default_bits = Counter(bits_per_layer.values()).most_common(1)[0][0]
     stored_embed_bits = bits_per_layer.get(embedding_path, embed_bits)
 
-    written = _write_shards(tensors, output_dir, max_shard_bytes, safetensors_metadata)
+    written = _write_shards(
+        tensors, output_dir, max_shard_bytes, safetensors_metadata,
+        model=model, layer_prefixes=layer_prefixes,
+    )
 
     config = model.config.to_dict()
     # Declare the precision the dense remainder is actually stored at, so a

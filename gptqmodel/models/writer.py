@@ -1430,6 +1430,16 @@ def _remove_weight_files(save_dir: str, base_name: str, *, keep=()) -> None:
             os.remove(full_filename)
 
 
+def _retire_superseded_weight_shards(save_dir: str, previous_shards, expected_files) -> None:
+    for shard in sorted(set(previous_shards).difference(expected_files)):
+        try:
+            path = resolve_checkpoint_path(save_dir, shard, kind="previous checkpoint shard")
+        except CheckpointPathError:
+            continue
+        if isfile(path):
+            os.remove(path)
+
+
 def _read_safetensors_weight_map(model_local_path: str) -> Optional[Dict[str, str]]:
     index_path = join(model_local_path, "model.safetensors.index.json")
     if not os.path.exists(index_path):
@@ -2089,6 +2099,8 @@ def _stream_state_dict_to_layer_dirs(
     max_shard_size: Optional[int],
     layer_prefixes: List[str],
     model,
+    *,
+    retire_old_shards: bool = True,
 ) -> tuple[List[str], Dict[str, str], int]:
     grouped_state_dict: Dict[str, Dict[str, Any]] = {}
     layer_groups: Dict[str, bool] = {}
@@ -2140,13 +2152,14 @@ def _stream_state_dict_to_layer_dirs(
         )
         total_size += group_total_size
 
-        for cleanup_base_name in group_cleanup_base_names:
-            _remove_weight_files(group_dir, cleanup_base_name, keep=group_expected_files)
+        if retire_old_shards:
+            for cleanup_base_name in group_cleanup_base_names:
+                _remove_weight_files(group_dir, cleanup_base_name, keep=group_expected_files)
 
-        if is_leaf_group and group_dir_name:
-            _cleanup_legacy_leaf_group_dir(save_dir=save_dir, group_name=group_dir_name)
-        elif group_dir_name:
-            _remove_weight_files(save_dir, group_dir_name)
+            if is_leaf_group and group_dir_name:
+                _cleanup_legacy_leaf_group_dir(save_dir=save_dir, group_name=group_dir_name)
+            elif group_dir_name:
+                _remove_weight_files(save_dir, group_dir_name)
 
         if not group_dir_name and not is_leaf_group:
             root_expected_files.extend(group_expected_files)
@@ -2159,8 +2172,9 @@ def _stream_state_dict_to_layer_dirs(
             relative_filename = f"{relative_prefix}{filename}" if relative_prefix else filename
             tensor_to_filename[tensor_name] = relative_filename
 
-    for cleanup_base_name in cleanup_base_names:
-        _remove_weight_files(save_dir, cleanup_base_name, keep=root_expected_files)
+    if retire_old_shards:
+        for cleanup_base_name in cleanup_base_names:
+            _remove_weight_files(save_dir, cleanup_base_name, keep=root_expected_files)
 
     return expected_files, tensor_to_filename, total_size
 
@@ -2465,6 +2479,8 @@ def ModelWriter(cls):
         if not self.quantized:
             raise ValueError("Save aborted as model is not quantized. Please call `quantize()` first.")
 
+        split_by_mode = _parse_split_by(split_by)
+
         if getattr(self.quantize_config, "method", None) == METHOD.TT_BLOCKFLOAT:
             # Block float is a pre-quantized storage format: the modules already
             # hold packed codes on the hardware grid, so the generic writer has
@@ -2491,6 +2507,7 @@ def ModelWriter(cls):
                 embed_bits=int(getattr(self.quantize_config, "embed_bits", 8) or 8),
                 tokenizer=tokenizer,
                 safetensors_metadata=header_metadata,
+                layer_prefixes=self.extract_layers_node() if split_by_mode == "layer" else None,
                 max_shard_bytes=(
                     DEFAULT_MAX_SHARD_BYTES if shard_bytes is None else shard_bytes
                 ),
@@ -2506,7 +2523,6 @@ def ModelWriter(cls):
             )
             return info
 
-        split_by_mode = _parse_split_by(split_by)
         if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size is not None:
             log.warn("Sharding is not supported for this quant. Disabling sharding.")
             max_shard_size = None
@@ -2870,13 +2886,7 @@ def ModelWriter(cls):
 
         if split_by_mode is None:
             _remove_weight_files(save_dir, model_base_name, keep=[*expected_files, index_save_name])
-            for shard in sorted(previous_shards.difference(expected_files)):
-                try:
-                    previous_path = resolve_checkpoint_path(save_dir, shard, kind="previous checkpoint shard")
-                except CheckpointPathError:
-                    continue
-                if isfile(previous_path):
-                    os.remove(previous_path)
+            _retire_superseded_weight_shards(save_dir, previous_shards, expected_files)
 
         # A stale legacy export in the output directory would shadow the
         # canonical files written above on the next load.

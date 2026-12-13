@@ -376,3 +376,52 @@ def test_out_axis_checkpoint_reloads_odd_input_width_at_exact_packed_values(tmp_
     with pytest.raises(NotImplementedError, match="in_features"):
         TTBlockfloatLinear(bits=4, in_features=49, out_features=32, bias=False,
                            backend=BACKEND.TT_BLOCKFLOAT, block_axis="in")
+
+
+def test_tt_blockfloat_save_honors_layer_layout_and_validates_options(tmp_path):
+    from gptqmodel import GPTQModel
+    from tests.test_tt_llama_decode import _checkpoint, _config
+
+    path, _ = _checkpoint(tmp_path, _config())
+    model = GPTQModel.load(path, device="cpu")
+    rejected = tmp_path / "bad"
+    with pytest.raises(ValueError, match="Unsupported split_by"):
+        model.save(str(rejected), split_by="unknown-layout")
+    assert not rejected.exists()
+
+    output = tmp_path / "split"
+    model.save(str(output), split_by="layer", max_shard_size="24KB")
+    assert list((output / "model.layers.0").glob("*.safetensors"))
+    assert list((output / "model.layers.1").glob("*.safetensors"))
+    reread = GPTQModel.load(str(output), device="cpu")
+    expected = model.model.state_dict()
+    actual = reread.model.state_dict()
+    assert actual.keys() == expected.keys()
+    for name in actual:
+        torch.testing.assert_close(actual[name], expected[name], rtol=0, atol=0)
+
+
+def test_tt_blockfloat_save_retires_obsolete_flat_checkpoint(tmp_path):
+    from gptqmodel import GPTQModel
+    from gptqmodel.weight_loader import read_checkpoint
+    from tests.test_tt_llama_decode import _checkpoint, _config
+
+    path, _ = _checkpoint(tmp_path, _config())
+    model = GPTQModel.load(path, device="cpu")
+    output = tmp_path / "published"
+    model.save(str(output), max_shard_size=None)
+    assert (output / "model.safetensors").is_file()
+
+    with torch.no_grad():
+        model.model.model.norm.weight.fill_(2)
+    model.save(str(output), max_shard_size="24KB")
+    key = "model.norm.weight"
+    expected = model.model.model.norm.weight.detach()
+    actual_weights = read_checkpoint(output, [key])
+    torch.testing.assert_close(actual_weights[key], expected, rtol=0, atol=0)
+    assert not (output / "model.safetensors").exists()
+    assert list(output.glob("model-*-of-*.safetensors"))
+
+    model.save(str(output), max_shard_size=None)
+    assert set(output.rglob("*.safetensors")) == {output / "model.safetensors"}
+    torch.testing.assert_close(read_checkpoint(output, [key])[key], expected, rtol=0, atol=0)

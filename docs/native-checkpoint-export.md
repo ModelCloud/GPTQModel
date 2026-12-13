@@ -74,3 +74,26 @@ flowchart TD
     P --> C["Retire superseded checkpoint paths within destination"]
     C --> R["reshard finds current model payloads"]
 ```
+
+### TT block-float layout changes
+
+TT block-float exports use the standard flat or per-layer safetensors writer.
+The packed codes, exponents, shape tensors and dense tensors use the same
+payload bytes in both layouts. The writer publishes the index atomically and
+then removes old checkpoint-owned shard files, including a root single file
+that could otherwise shadow newly sharded weights.
+
+| Save operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Per-layer TT save | Write flat shards | Write indexed layer directories |
+| Invalid split option | Accept the option silently | Reject it before export |
+| Single-file to sharded TT replacement | Leave the old single file visible | Publish current owners and retire the old single file |
+
+```mermaid
+flowchart TD
+    S["save_quantized validates split_by"] --> T["save_blockfloat_model collects packed tensors"]
+    T --> P["_write_shards selects flat or layer streaming writer"]
+    P --> I["Publish model index atomically"]
+    I --> R["Retire superseded checkpoint shards"]
+    P -->|Write fails| E["Report write error"]
+```
