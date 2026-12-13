@@ -317,3 +317,25 @@ flowchart TD
     N --> D["Dense FFN gate assignment"]
     N --> R["Text and vision router assignments"]
 ```
+
+## Geometry overrides and decoder schedules
+
+Model config loading accepts the published and canonical spellings for a
+dimension. It resolves aliases before constructing the config. A hybrid
+decoder can then infer its layer schedule using the effective layer count.
+Conflicting values for equivalent spellings fail at config construction.
+
+| Configuration override | Previous resolution | Current resolution |
+| --- | --- | --- |
+| Canonical spelling | Apply before deriving the schedule | Apply before deriving the schedule |
+| Published spelling on grouped hybrid configs | Mutate the constructed config and leave its old schedule | Apply before deriving the schedule |
+| Contradictory equivalent spellings | Depends on the spelling that reached the early phase | Reject the conflicting overrides |
+
+```mermaid
+flowchart TD
+    F["ModelingConfig.from_dict"] --> A["Collect overrides for each dimension alias group"]
+    A --> V["_normalize_names validates equivalent spellings"]
+    V -->|Conflict| E["Raise ValueError"]
+    V -->|Valid| C["Construct the family config"]
+    C --> S["Derive schedule from the selected geometry"]
+```
