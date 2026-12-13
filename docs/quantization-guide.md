@@ -295,6 +295,30 @@ backend = BACKEND.TORCH
 RTN skips Hessian collection and error compensation. Its default export is a
 GPTQ-layout checkpoint, but its quality need not match calibrated GPTQ.
 
+Plain RTN on NVIDIA CUDA can fit up to eight equal-width input groups with a
+single batched call. The fitter treats each output row and input group
+independently and restores the same order for packing. The gathered FP32
+group input is limited to 16 MiB. A partial last group uses its actual width.
+
+| Weight fit | Previous group handling | Current group handling |
+| --- | --- | --- |
+| Plain NVIDIA CUDA RTN | One group at a time | Bounded batches of complete groups, then the partial group |
+| CPU, ROCm, smoothing, MSE shrink, or GSQ | Existing path | Existing path |
+| Eligible MLX fit | MLX | MLX |
+
+```mermaid
+flowchart TD
+    A["RTN weight fit"] --> B{"MLX eligible?"}
+    B -- "Yes" --> C["MLX fit"]
+    B -- "No" --> D{"Plain CUDA and multiple groups fit budget?"}
+    D -- "Yes" --> E["Fit complete groups in batches"]
+    E --> F["Fit partial group if present"]
+    D -- "No" --> G["Fit one group at a time"]
+    C --> H["Prepare replay and pack"]
+    F --> H
+    G --> H
+```
+
 ### SINQ W4A16 without calibration
 
 ```python

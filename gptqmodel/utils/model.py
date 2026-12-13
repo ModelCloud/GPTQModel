@@ -1637,6 +1637,7 @@ def pack_module(
     quantize_config: Optional[QuantizeConfig] = None,
     quant_result: Optional[Dict[str, Any]] = None,
     device: Optional[Union[str, torch.device]] = None,
+    q_codes: Optional[torch.Tensor] = None,
 ):
     # Limit pack() thread usage to avoid auto-parallizataion regression
     # with ctx(tctl.threadpool_limits(limits=1), lock):
@@ -1679,7 +1680,7 @@ def pack_module(
 
     if module_cls.PACK_ARGS:
         s_extra = q_scales_extra.to(CPU) if q_scales_extra is not None else None
-        tensors = {"scales": q_scales, "zeros": q_zeros, "g_idx": q_g_idx, "s_extra": s_extra}
+        tensors = {"scales": q_scales, "zeros": q_zeros, "g_idx": q_g_idx, "s_extra": s_extra, "codes": q_codes}
         packer_label = "module.pack"
         with log_time_block(packer_label, logger=log, module_name=name):
             module.pack(linear=layer, **{arg: tensors[arg] for arg in module_cls.PACK_ARGS})

@@ -4784,6 +4784,7 @@ class BaseQModel(nn.Module):
     ):
         from ..looper.loop_processor import release_failed_run_processors
         from ..looper.weight_only_looper import WeightOnlyLooper
+        from ..looper.weight_only_processor import can_prepack_cptc_on_cpu
         from ..quantization.config import SINQConfig
 
         if run_plan is None:
@@ -4800,12 +4801,13 @@ class BaseQModel(nn.Module):
         if run_plan.processors != (ProcessorStep.WEIGHT_ONLY,):
             raise ValueError("weight-only quantization requires a weight-only run plan")
 
-        if self.quantize_config.method == METHOD.CPTC:
+        prewarming_cpu_pool = False
+        if can_prepack_cptc_on_cpu(self.quantize_config):
             # CPTC packs in worker processes; start them now so their package
             # re-import overlaps Hessian calibration instead of the finalize loop.
             from ..utils.threadx import prewarm_cpu_process_pool
 
-            prewarm_cpu_process_pool(warm_cptc_encoder=True)
+            prewarming_cpu_pool = prewarm_cpu_process_pool(warm_cptc_encoder=True)
 
         sketches = None
         if self.quantize_config.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset():
@@ -4861,9 +4863,10 @@ class BaseQModel(nn.Module):
                     # per worker for the rest of the process. Terminating is
                     # enough: joining costs ~0.6 s here and the pool reaps its
                     # own children.
-                    from ..utils.threadx import shutdown_cpu_process_pool
+                    if prewarming_cpu_pool:
+                        from ..utils.threadx import shutdown_cpu_process_pool
 
-                    shutdown_cpu_process_pool(wait=False)
+                        shutdown_cpu_process_pool(wait=False)
         except BaseException:
             # The weight-only processor also owns Device-SMI sampler threads;
             # a failure before ``loop()`` never reaches ``finalize()`` (#4862).

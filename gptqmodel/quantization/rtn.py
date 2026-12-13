@@ -18,6 +18,7 @@ from torch.nn.modules.conv import _ConvNd
 from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ..looper.named_module import NamedModule
+from ..models._const import DEVICE, normalize_device
 from .config import FORMAT, Fallback, FallbackStrategy, RTNConfig, SmoothMSE
 from .fallback_smooth import (
     element_saliency_weights,
@@ -40,6 +41,10 @@ def _finite_value_limit(weight_dtype: torch.dtype) -> float | None:
 
 
 _MLX_RTN_MIN_ELEMENTS = 256 * 1024
+_RTN_GROUP_BATCH_MAX = 8
+# Cap the gathered FP32 input of one batch at 16 MiB. The fitter's
+# temporary reconstructions and elementwise buffers scale with this tile.
+_RTN_GROUP_BATCH_ELEMENTS = 4 * 1024 * 1024
 
 
 @lru_cache(maxsize=1)
@@ -214,6 +219,42 @@ class RTN:
             collapsed = collapsed.mean(dim=1, keepdim=True)
         return collapsed
 
+    def _quantize_plain_group_batches(
+        self,
+        weights: torch.Tensor,
+        limits: FitLimits,
+        group_size: int,
+        batch_groups: int,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Fit independent output rows across several equal-width input groups."""
+
+        rows, columns = weights.shape
+        full_groups, tail = divmod(columns, group_size)
+        shape = (rows, full_groups + bool(tail))
+        grid_dtype = torch.promote_types(weights.dtype, torch.get_default_dtype())
+        quantized = torch.empty_like(weights)
+        scales = weights.new_empty(shape, dtype=grid_dtype)
+        zeros = torch.empty_like(scales)
+
+        for start in range(0, full_groups, batch_groups):
+            stop = min(start + batch_groups, full_groups)
+            columns_in_batch = slice(start * group_size, stop * group_size)
+            # The fitter treats each row independently. Fold the group axis
+            # into it and restore the output-major layout after the fit.
+            block = weights[:, columns_in_batch].reshape(-1, group_size)
+            grid = self.quantizer.fit_weight(block, limits)
+            quantized[:, columns_in_batch] = self.quantizer.quantize(block).reshape(rows, -1)
+            scales[:, start:stop] = grid.scale.reshape(rows, -1)
+            zeros[:, start:stop] = grid.zero.reshape(rows, -1)
+
+        if tail:
+            block = weights[:, -tail:]
+            grid = self.quantizer.fit_weight(block, limits)
+            quantized[:, -tail:] = self.quantizer.quantize(block)
+            scales[:, -1:] = grid.scale
+            zeros[:, -1:] = grid.zero
+        return quantized, scales, zeros
+
     @torch.inference_mode()
     def quantize(self):
         maxq = 2**self.qcfg.bits - 1
@@ -238,6 +279,13 @@ class RTN:
         limits = FitLimits.for_module(self.module, bound_fp32=True)
         weights = self.clone_module(device=target_device)
         self.validate_source_weight(weights)
+        module_name = self._named_module.full_name if self._named_module is not None else self.name
+        use_gsq = gsq_enabled_for(self.qcfg.gsq, module_name)
+        batch_groups = min(
+            _RTN_GROUP_BATCH_MAX,
+            _RTN_GROUP_BATCH_ELEMENTS // max(1, weights.shape[0] * effective_group_size),
+            self.columns // effective_group_size,
+        )
         if _should_use_mlx_rtn_quantization(weights, self.qcfg):
             quantized, scale, zero = _quantize_rtn_weight_mlx_to_torch(
                 weights,
@@ -245,6 +293,16 @@ class RTN:
                 group_size=self.qcfg.group_size,
                 sym=self.qcfg.sym,
                 value_limit=limits.max_abs_value,
+            )
+        elif (
+            batch_groups > 1
+            and normalize_device(weights.device) == DEVICE.CUDA
+            and smooth_method is None
+            and not use_gsq
+            and self.quantizer._mse_strength() == 0.0
+        ):
+            quantized, scale, zero = self._quantize_plain_group_batches(
+                weights, limits, effective_group_size, batch_groups
             )
         else:
             quantized = torch.empty_like(weights)
@@ -318,8 +376,7 @@ class RTN:
             // effective_group_size
         )
 
-        module_name = self._named_module.full_name if self._named_module is not None else self.name
-        if gsq_enabled_for(self.qcfg.gsq, module_name):
+        if use_gsq:
             packing = {FORMAT.GEMM: "awq_gemm", FORMAT.GEMV: "awq_gemv",
                        FORMAT.GEMV_FAST: "awq_gemv_fast", FORMAT.LLM_AWQ: "awq_gemv_fast"}.get(
                            self.qcfg.format, "gptq")

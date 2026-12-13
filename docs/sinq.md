@@ -178,6 +178,27 @@ keeps its own resolution. The stored `scales` tensor holds
 `qweight` holds the codebook index. The uniform path continues to store its
 integer zero points in `qzeros`.
 
+The quantizer sends the fitted indices to the packer as transient uint8
+tensors. The replay reconstructs floating weights independently. A large row
+mean can erase differences between two fitted levels in that reconstruction,
+so recovering indices from replay can select a different code. Callers that
+supply external affine operands without fitted indices still use the
+reconstruction-based pack path.
+
+| Path | Previous packing source | Current packing source |
+| --- | --- | --- |
+| Built-in NF4/NF3 quantizer | Reconstruct FP32 replay, recover its nearest indices, then pack | Pack the indices selected during the tile fit |
+| External affine operands | Recover indices from the caller's replay | Recover indices from the caller's replay |
+
+```mermaid
+flowchart TD
+    A["SINQ tile fit selects NF4 or NF3 indices"] --> B["Reconstruct the source-dtype replay"]
+    A --> C["Send uint8 indices to CPU"]
+    C --> D["SinqLinear.pack writes qweight"]
+    E["External replay and affine operands"] --> F["Recover codebook indices"]
+    F --> D
+```
+
 NF4 is only valid at 4 bits and NF3 only at 3 bits; any other combination is
 rejected when the config is constructed.
 

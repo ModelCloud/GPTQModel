@@ -47,6 +47,7 @@ from ..quantization.sinq import SINQ
 from ..utils.backend import BACKEND
 from ..utils.importer import select_quant_linear
 from ..utils.logger import log_time_block, setup_logger
+from ..utils.looper_helpers import normalize_device_like
 from ..utils.model import pack_module
 from ..utils.module_locks import parent_module_lock
 
@@ -56,6 +57,14 @@ log = setup_logger()
 WeightOnlyProcessorConfig = (
     RTNConfig | SINQConfig | GGUFConfig | BitsAndBytesConfig | NF12Config | CPTCConfig
 )
+
+
+def can_prepack_cptc_on_cpu(qcfg: WeightOnlyProcessorConfig) -> bool:
+    """Whether this run or module can submit CPTC jobs to CPU workers."""
+    if qcfg.method != METHOD.CPTC:
+        return False
+    target = normalize_device_like(qcfg.device)
+    return target is None or target.type == "cpu"
 
 
 def _mean_abs_error(reference: torch.Tensor, dequantized: torch.Tensor) -> float:
@@ -183,13 +192,19 @@ class WeightOnlyProcessor(LoopProcessor):
                 },
             )
             del q_scales, q_zeros, q_g_idx
+            pack_codes = None
             if isinstance(qcfg_clone, SINQConfig):
+                pack_codes = task.pack_codes
                 sinq_scale = getattr(task, "sinq_scale", None)
                 if sinq_scale is None:
                     raise RuntimeError(
                         f"SINQ quantizer produced no `sinq_scale` for `{module.full_name}`."
                     )
-                module.stream_state_payload_to_cpu({"sinq_scale": sinq_scale})
+                payload = {"sinq_scale": sinq_scale}
+                if pack_codes is not None:
+                    payload["sinq_codes"] = pack_codes
+                module.stream_state_payload_to_cpu(payload)
+                del payload
                 del sinq_scale
 
         self.record_stat_row(
@@ -211,10 +226,10 @@ class WeightOnlyProcessor(LoopProcessor):
             # replay copy is too narrow to hold them (8-bit asymmetric BF16),
             # keep the exact FP32 reconstruction for packing (#5721).
             pack_wq = getattr(task, "pack_weight", None)
-            if pack_wq is not None:
+            if pack_wq is not None and pack_codes is None:
                 del task.pack_weight
                 module.stream_state_payload_to_cpu({"pack_wq": pack_wq})
-                del pack_wq
+            del pack_wq
             module.weight.data = wq
         return qcfg_clone
 
@@ -286,7 +301,6 @@ class WeightOnlyProcessor(LoopProcessor):
         host keep the existing code path.
         """
 
-        from ..utils.looper_helpers import normalize_device_like
         from ..utils.threadx import cpu_pack_workers, cpu_parallel_map
 
         if cpu_pack_workers() <= 1:
@@ -296,14 +310,8 @@ class WeightOnlyProcessor(LoopProcessor):
         tasks = [task for task in tasks if "_cptc_prepack" not in getattr(task[0], "state", {})]
         if len(tasks) < 2:
             return 0
-        for _named, active_qcfg, _target_device in tasks:
-            if active_qcfg.method != METHOD.CPTC or not self._uses_direct_pack(active_qcfg):
-                return 0
-            target = normalize_device_like(getattr(active_qcfg, "device", None))
-            if target is not None and target.type != "cpu":
-                # GPU encode stays on the serial path so CUDA/ROCm/NPU
-                # behavior is unchanged; workers are CPU processes.
-                return 0
+        if any(not can_prepack_cptc_on_cpu(active_qcfg) for _, active_qcfg, _ in tasks):
+            return 0
 
         jobs = []
         prepared = []
@@ -358,15 +366,9 @@ class WeightOnlyProcessor(LoopProcessor):
         ``NamedModule`` (the looper's resolver, which caches the wrapper).
         """
 
-        if self.qcfg.method != METHOD.CPTC:
-            return 0
-        from ..utils.looper_helpers import normalize_device_like
         from ..utils.threadx import cpu_pack_workers
 
-        if cpu_pack_workers() <= 1:
-            return 0
-        target = normalize_device_like(getattr(self.qcfg, "device", None))
-        if target is not None and target.type != "cpu":
+        if not can_prepack_cptc_on_cpu(self.qcfg) or cpu_pack_workers() <= 1:
             return 0
 
         tasks = []
@@ -397,6 +399,7 @@ class WeightOnlyProcessor(LoopProcessor):
                 q_zeros = module.state.pop("q_zeros").clone()
                 q_scales = module.state.pop("q_scales").clone()
                 q_g_idx = module.state.pop("q_g_idx").clone()
+                sinq_codes = module.state.pop("sinq_codes", None)
                 sinq_scale = (
                     module.state.pop("sinq_scale", None)
                     if isinstance(active_qcfg, SINQConfig)
@@ -526,6 +529,7 @@ class WeightOnlyProcessor(LoopProcessor):
                     quantize_config=active_qcfg,
                     device=module.state.get("quant_device"),
                     q_scales_extra=sinq_scale,
+                    q_codes=sinq_codes,
                 )
         if timer is not None and pack_start is not None:
             timer.record(

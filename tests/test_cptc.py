@@ -549,6 +549,48 @@ def test_cpu_linear_fp32_bias_and_empty_input(dtype):
     assert layer.bias.dtype == torch.float32 and layer.bias[0] == -65535
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_yaqa_fp16_rotation_keeps_finite_projection(device, request, monkeypatch):
+    mma_calls = []
+    if device == "cuda":
+        device, ops = request.getfixturevalue("cptc_gpu")
+        mma = ops.mma
+
+        def record(*args):
+            mma_calls.append(1)
+            return mma(*args)
+
+        monkeypatch.setattr(ops, "mma", record)
+
+    layer = CPTCLinear(4, 64, 32, yaqa=True, codebook_format=CPTC_CODEBOOK_E2M5).to(device)
+    layer.cptc_table.fill_(32)
+    layer.cptc_packed.zero_()
+    layer.cptc_coeffs.copy_(torch.tensor(layer.spec.coefficients(), device=device))
+    layer.cptc_scale_bits.fill_(torch.tensor(2.0**-19).view(torch.int32).item())
+    layer.cptc_input_signs.fill_(1)
+    layer.cptc_output_signs.fill_(1)
+    layer.post_init()
+
+    # A constant packed matrix has just one nonzero value after inverse rotation.
+    scale = math.sqrt(32 * 64) * 2.0**-19
+    with torch.inference_mode():
+        for rows, magnitude in ((1, 4096.0), (1, 32768.0), (17, 32768.0)):
+            x = torch.full((rows, 64), magnitude, dtype=torch.float16, device=device)
+            expected = torch.zeros((rows, 32), dtype=torch.float16)
+            expected[:, 0] = magnitude * scale
+            torch.testing.assert_close(layer(x).cpu(), expected, rtol=2e-3, atol=2e-3)
+    assert len(mma_calls) == int(torch.device(device).type == "cuda")
+    if torch.device(device).type == "cuda":
+        with torch.inference_mode(), torch.cuda.device(device):
+            x = x[:1].clone()
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                captured = layer(x)
+            graph.replay()
+            torch.testing.assert_close(captured.cpu(), expected[:1], rtol=2e-3, atol=2e-3)
+        assert len(mma_calls) == 1
+
+
 def test_effective_bits_matches_paper_design_point(cptc_gpu):
     device, ops = cptc_gpu
     spec = CPTCSpec(bits=4, block_size=256)
@@ -722,6 +764,47 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, code
     save_file(payload, checkpoint, metadata={"format": "pt"})
     with pytest.raises(ValueError, match=f"Missing required.*{deleted}"):
         GPTQModel.load(str(quantized), **load_options)
+
+
+def test_gpu_only_cptc_quantization_leaves_cpu_workers_idle(tmp_path, cptc_gpu, monkeypatch):
+    from gptqmodel.utils import threadx
+
+    device, _ = cptc_gpu
+    config = LlamaConfig(
+        vocab_size=32, hidden_size=128, intermediate_size=128, num_hidden_layers=1,
+        num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=32,
+    )
+    LlamaForCausalLM(config).save_pretrained(tmp_path)
+    tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(tmp_path)
+    qcfg = CPTCConfig(
+        device=device, trellis_depth=8, offload_to_disk=False,
+        compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == device],
+    )
+    model = GPTQModel.load(str(tmp_path), quantize_config=qcfg, dtype=torch.float32)
+
+    pack_calls = []
+    pool_calls = []
+
+    def encode(blocks, decoded, spec, *, native):
+        pack_calls.append((blocks.device, native is not None))
+        return viterbi_encode(blocks, decoded, spec, native=native)
+
+    def observe_pool(action, original):
+        def spy(*args, **kwargs):
+            pool_calls.append(action)
+            return original(*args, **kwargs)
+
+        return spy
+
+    monkeypatch.setattr("gptqmodel.quantization.cptc.viterbi_encode", encode)
+    for action in ("prewarm_cpu_process_pool", "shutdown_cpu_process_pool"):
+        monkeypatch.setattr(threadx, action, observe_pool(action, getattr(threadx, action)))
+    model.quantize()
+
+    assert pack_calls and set(pack_calls) == {(device, True)}
+    assert isinstance(model.model.get_submodule("model.layers.0.self_attn.q"), CPTCLinear)
+    assert pool_calls == []
 
 
 @pytest.mark.parametrize(("bits", "block_size", "depth", "accelerated"), (
@@ -987,11 +1070,13 @@ def test_yaqa_tile_mma_matches_dense_oracle(cptc_gpu, bits, block_size, dtype):
     v = _walsh(n) * layer.cptc_output_signs.cpu()
     torch.testing.assert_close(layer.dequantize_weight().cpu().double(), v.T @ expected @ u, atol=1e-6, rtol=1e-6)
     inputs = torch.randn((17, k), generator=rng).to(dtype)
-    target = (((inputs.double() @ u.T).to(dtype).double() @ expected.T) @ v + source.bias.double()).to(dtype)
+    rotated = inputs.double() @ u.T
     with torch.inference_mode():
         for rows in (1, 16, 17):
+            activations = rotated[:rows].to(dtype).double() if rows <= 16 else rotated[:rows]
+            target = ((activations @ expected.T) @ v + source.bias.double()).to(dtype)
             actual = layer(inputs[:rows].to(device)).cpu()
-            torch.testing.assert_close(actual, target[:rows], atol=2e-3, rtol=2e-3)
+            torch.testing.assert_close(actual, target, atol=2e-3, rtol=2e-3)
 
 
 @pytest.mark.parametrize("bits", range(1, 7))
@@ -1132,3 +1217,62 @@ def test_cptc_checkpoint_load_rejects_non_finite_scale():
     restored.load_state_dict(state)
     with pytest.raises(ValueError, match="buffer `cptc_scale_bits`"):
         restored.post_init()
+
+
+def test_cptc_legacy_dynamic_rules_survive_canonical_reload_and_resave(tmp_path, monkeypatch):
+    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda: 1)
+    dense, quantized, resaved = (tmp_path / name for name in ("dense", "quantized", "resaved"))
+    config = LlamaConfig(
+        vocab_size=32, hidden_size=128, intermediate_size=128, num_hidden_layers=1,
+        num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=32,
+    )
+    torch.manual_seed(50)
+    LlamaForCausalLM(config).save_pretrained(dense)
+    tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(dense)
+
+    def dynamic(q, k):
+        return {f"-:.*\\.{k}$": {}, f"+:.*\\.{q}$": {"bits": 3}, "+:.*": {"bits": 4}}
+
+    options = {"placement": "cpu", "dtype": torch.float32, "local_files_only": True}
+    qcfg = CPTCConfig(bits=4, trellis_depth=8, offload_to_disk=False, device="cpu", dynamic=dynamic("q", "k"))
+    source = GPTQModel.load(str(dense), quantize_config=qcfg, dtype=torch.float32, local_files_only=True)
+    source.quantize()
+    source.save(str(quantized))
+    expected = GPTQModel.load(str(quantized), **options)
+
+    archive = quantized / "model.safetensors"
+    canonical = load_file(archive)
+    with safe_open(archive, framework="pt") as handle:
+        metadata = handle.metadata()
+    legacy = {
+        name.replace(".self_attn.q.", ".self_attn.q_proj.").replace(".self_attn.k.", ".self_attn.k_proj."): tensor
+        for name, tensor in canonical.items()
+    }
+    save_file(legacy, archive, metadata=metadata)
+    config_path = quantized / "config.json"
+    payload = json.loads(config_path.read_text())
+    legacy_dynamic = dynamic("q_proj", "k_proj")
+    payload["quantization_config"]["dynamic"] = legacy_dynamic
+    config_path.write_text(json.dumps(payload))
+    sidecar = quantized / "quantize_config.json"
+    payload = json.loads(sidecar.read_text())
+    payload["dynamic"] = legacy_dynamic
+    sidecar.write_text(json.dumps(payload))
+
+    restored = GPTQModel.load(str(quantized), **options)
+    restored.save(str(resaved))
+    final = GPTQModel.load(str(resaved), **options)
+    ids = torch.tensor([[1, 3, 5]])
+    with torch.inference_mode():
+        expected_logits = expected.model(ids, use_cache=False).logits
+        assert expected_logits.isfinite().all()
+        for loaded in (restored, final):
+            attention = loaded.model.model.layers[0].self_attn
+            assert attention.q.bits == 3
+            assert isinstance(attention.k, torch.nn.Linear)
+            assert attention.v.bits == 4
+            state = loaded.model.state_dict()
+            for name, tensor in canonical.items():
+                assert torch.equal(state[name], tensor), name
+            assert torch.equal(loaded.model(ids, use_cache=False).logits, expected_logits)
