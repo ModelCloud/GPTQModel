@@ -302,7 +302,10 @@ class CPTCLinear(WeightOnlyQuantLinear):
             scales = () if scale is None else (scale.view(torch.int32),)
             tensors = (packed, table, coeffs, *scales, *signs)
             for name, tensor in zip(self.checkpoint_required_buffers(), tensors, strict=True):
-                value = tensor.to(target, copy=tensor.is_inference()).contiguous()
+                # Pool results use CPU IPC storage. A CPU kernel must own
+                # its checkpoint buffers independently of the worker pool.
+                shared_cpu = target.type == tensor.device.type == "cpu" and tensor.is_shared()
+                value = tensor.to(target, copy=tensor.is_inference() or shared_cpu).contiguous()
                 self.register_buffer(name, value)
             if self.codebook_format == CPTC_CODEBOOK_BF16:
                 values = decode_codebook(self.cptc_table)

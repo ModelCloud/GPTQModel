@@ -151,6 +151,8 @@ results below for that build.
 |---|---|---|---|
 | `gptqmodel_cptc.encode`, `decode`, `mma` | SAFE (concurrent) on CUDA and ROCm RDNA4 | CPTC weight-only finalize and inference | `scripts/gil0_api_probe.py --only 'CPTC native ops'` passed three processes on each backend with Python 3.14.10t and `PYTHON_GIL=0`. Each process used eight threads and four calls per thread across two RTX 4090s with PyTorch `2.16.0.dev20261102+cu130` or two Radeon AI PRO R9700s with `2.16.0.dev20261025+rocm10.1`. Workers select their own device and stream. The test compares packed bytes and scales with the serial run and compares native decoding and a one-hot BF16 forward with Torch decoding. Inputs and scratch are worker-owned. |
 
+| CPU `Tensor.is_shared` and `Tensor.to(copy=True)` | SAFE (concurrent) | CPTC worker payload installation | The `CPTC private CPU pack storage` probe passed three child processes, each with eight threads and four calls per thread, on free-threaded Python 3.14.10 with `PYTHON_GIL=0` and Torch 2.16.0.dev20261102+cu130. Each call distinguishes process-shared CPU storage from private storage and checks the private copy against the original bytes. Buffers are worker-owned. |
+
 ## MACaQ compiled quantization
 
 | API | Result | Where we use it | Evidence and limit |
