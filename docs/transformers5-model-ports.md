@@ -314,6 +314,14 @@ flowchart LR
     M --> A["Apply the composed attention mask"]
 ```
 
+## SigLIP2 positional interpolation scratch
+
+The positional resize previously formed the two-axis interpolation matrix
+for every patch in the batch before applying one weighted projection. Native
+and standalone towers now bound the temporary matrix by processing output
+positions in chunks. Each chunk uses the same interpolation weights and
+matrix multiplication as the original path.
+
 ## Integrated definitions
 
 | Definition / model type | Implementation | Limits |
