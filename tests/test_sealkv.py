@@ -1,5 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+
+import math
+
 import pytest
 import torch
 from transformers import LlamaConfig
@@ -172,14 +175,55 @@ def test_fused_attention_with_rotated_query(batch, heads, blocks):
     torch.testing.assert_close(out.float(), expected, rtol=0.015, atol=0.004)
 
 
+def _unpack_sealkv_fields(payload, width, bits):
+    payload = payload.cpu().long()
+    payload = torch.cat((payload, torch.zeros_like(payload[..., :1])), dim=-1)
+    offset = torch.arange(width) * bits
+    byte = offset // 8
+    return ((payload[..., byte] | (payload[..., byte + 1] << 8)) >> (offset % 8)) & ((1 << bits) - 1)
+
+
+def _sealed_cache_attention_oracle(layer, query, mask):
+    width = query.shape[-1]
+    walsh = torch.tensor(
+        [[(-1) ** ((i & j).bit_count()) for j in range(width)] for i in range(width)], dtype=torch.float64
+    )
+    signs = layer.signs.cpu().double()
+    codebook = layer.book.cpu().double()
+    operands = []
+    for name, bits in (("k", layer.state.config.key_bits), ("v", layer.state.config.value_bits)):
+        rows = []
+        for record in layer._chunks:
+            if name in record:
+                rows.append(record[name].cpu().double())
+                continue
+            symbols = _unpack_sealkv_fields(record[name + "_codes"], width, bits)
+            index = symbols.clone()
+            for shift in range(1, (10 + bits - 1) // bits):
+                index |= symbols.roll(-shift, -1) << (shift * bits)
+            mean = _unpack_sealkv_fields(record[name + "_mean"], width, 4) - 8
+            rotated = codebook[index & 1023] * record[name + "_scale"].cpu().double()
+            rotated += mean * record[name + "_step"].cpu().double()
+            rows.append(((rotated * signs) @ walsh) / math.sqrt(width))
+        dense = torch.cat(rows, dim=-2)
+        operands.append(dense.repeat_interleave(query.shape[1] // dense.shape[1], dim=1))
+    keys, values = operands
+    scores = (query.cpu().double() @ keys.transpose(-2, -1)) / math.sqrt(width)
+    if mask is not None:
+        mask = mask.cpu()
+        scores = scores.masked_fill(~mask, -torch.inf) if mask.dtype == torch.bool else scores + mask
+    return scores.softmax(dim=-1) @ values
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("seed", [0, 2, 29])
 @torch.inference_mode()
-def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch):
+def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch, seed):
     from gptqmodel.models.ports.native.qwen3.configuration_qwen3 import Qwen3Config
     from gptqmodel.models.ports.native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
     from gptqmodel.utils import sealkv_cuda
 
-    torch.manual_seed(0)
+    torch.manual_seed(seed)
     cfg = Qwen3Config(
         num_hidden_layers=2,
         vocab_size=64,
@@ -198,6 +242,18 @@ def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch):
     for cache in (fused, reference):
         model(ids[:, :-1], cache=cache, use_cache=True)
     monkeypatch.setattr(reference, "sealkv_decode", None)
+    native_decode = fused.sealkv_decode
+    checked_layers = set()
+
+    def checked_decode(module, query, key, value, mask, options):
+        context = native_decode(module, query, key, value, mask, options)
+        assert context is not None
+        wide = _sealed_cache_attention_oracle(fused.layers[module.layer_idx], query, mask)
+        torch.testing.assert_close(context.cpu().double(), wide, atol=0.002, rtol=0.002)
+        checked_layers.add(module.layer_idx)
+        return context
+
+    monkeypatch.setattr(fused, "sealkv_decode", checked_decode)
     for layer in fused.layers:
         monkeypatch.setattr(layer, "_materialize", lambda *_: pytest.fail("unexpected dense K/V replay"))
     actual = model(ids[:, -1:], cache=fused, use_cache=True).logits
@@ -206,4 +262,8 @@ def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch):
     assert all(layer._arena_used == 2 for layer in fused.layers)
     assert fused.layers[0]._attention_workspace is fused.layers[1]._attention_workspace
     assert fused.layers[0]._attention_workspace
-    torch.testing.assert_close(actual, expected, atol=0.005, rtol=0.01)
+    assert checked_layers == {0, 1}
+    assert torch.isfinite(actual).all()
+    assert torch.equal(actual.argmax(dim=-1), expected.argmax(dim=-1))
+    if seed == 0:
+        torch.testing.assert_close(actual, expected, atol=0.005, rtol=0.01)
