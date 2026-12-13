@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Owned native ByteLevel decode for vendored tokenizer providers."""
 
+from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
 from gptqmodel_torch.tokenization.equivalence import register_transformers_equivalent
 from gptqmodel_torch.tokenization.owned_bytelevel import (
     _EXPLICIT_PIPELINE,
@@ -11,6 +13,7 @@ from gptqmodel_torch.tokenization.owned_bytelevel import (
 
 from .native.gpt2.tokenization_gpt2 import GPT2Tokenizer as _VendoredGPT2Tokenizer
 from .native.gpt_neox.tokenization_gpt_neox import GPTNeoXTokenizer as _VendoredGPTNeoXTokenizer
+from .native.whisper.tokenization_whisper import WhisperTokenizer as _VendoredWhisperTokenizer
 
 
 class GPT2Tokenizer(OwnedByteLevelDecode, _VendoredGPT2Tokenizer):
@@ -22,8 +25,15 @@ class GPTNeoXTokenizer(OwnedByteLevelDecode, _VendoredGPTNeoXTokenizer):
     __init__ = _VendoredGPTNeoXTokenizer.__init__
 
 
+class WhisperTokenizer(_VendoredWhisperTokenizer, OwnedByteLevelDecode, TokenizersBackend):
+    # Whisper's decode and normalization run first. Their super() calls
+    # enter the owned ByteLevel mixin before the framework decoder.
+    __init__ = _VendoredWhisperTokenizer.__init__
+
+
 register_transformers_equivalent(GPT2Tokenizer)
 register_transformers_equivalent(GPTNeoXTokenizer)
+register_transformers_equivalent(WhisperTokenizer)
 
 
 def select_owned_provider(provider, options):
@@ -31,12 +41,8 @@ def select_owned_provider(provider, options):
         owned_provider = GPT2Tokenizer
     elif provider is _VendoredGPTNeoXTokenizer:
         owned_provider = GPTNeoXTokenizer
-    elif provider.__module__ == "gptqmodel.models.ports.native.whisper.tokenization_whisper":
-        from .native.whisper.tokenization_whisper import WhisperTokenizer
-
-        if provider is not WhisperTokenizer:
-            return provider, None
-        owned_provider = provider
+    elif provider is _VendoredWhisperTokenizer:
+        owned_provider = WhisperTokenizer
     else:
         return provider, None
     if not _EXPLICIT_PIPELINE.intersection(options) and (builder := _native_decoder_builder()) is not None:

@@ -23,11 +23,9 @@ from functools import lru_cache
 import numpy as np
 from tokenizers import AddedToken, Tokenizer, decoders, pre_tokenizers, processors
 from tokenizers.models import BPE
+
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 from transformers.utils import logging, to_py_obj
-
-from gptqmodel_torch.tokenization.owned_bytelevel import OwnedByteLevelDecode
-
 from .english_normalizer import BasicTextNormalizer, EnglishTextNormalizer
 
 
@@ -164,7 +162,7 @@ TO_LANGUAGE_CODE = {
 TASK_IDS = ["translate", "transcribe"]
 
 
-class WhisperTokenizer(OwnedByteLevelDecode, TokenizersBackend):
+class WhisperTokenizer(TokenizersBackend):
     """
     Construct a "fast" Whisper tokenizer (backed by HuggingFace's *tokenizers* library).
 

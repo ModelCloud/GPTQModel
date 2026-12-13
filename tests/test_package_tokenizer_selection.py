@@ -250,7 +250,7 @@ def test_owned_whisper_decode_preserves_timestamp_processing(tmp_path, monkeypat
 
     monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: Decoder)
     tokenizer = load_hf_tokenizer(path, model_config=config)
-    assert type(tokenizer) is WhisperTokenizer
+    assert isinstance(tokenizer, WhisperTokenizer)
     text_ids = [0, 4, 3, 1]
     assert tokenizer.decode(text_ids) == reference.decode(text_ids)
     assert native_calls == []
