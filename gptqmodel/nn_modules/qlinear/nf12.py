@@ -271,6 +271,36 @@ class NF12Linear(WeightOnlyQuantLinear):
                 buffers.append(tensor)
         return buffers
 
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
+    ):
+        name = prefix + "nf12_escapes"
+        escapes = state_dict.get(name)
+        current = self._buffers.get("nf12_escapes")
+        if isinstance(escapes, torch.Tensor) and current is not None and escapes.shape != current.shape:
+            rules = nf12_tensor_rules({"in_features": self.in_features, "out_features": self.out_features})
+            if not rules["nf12_escapes"].accepts(tuple(escapes.shape), escapes.dtype):
+                error_msgs.append(f"{name} has invalid NF12 shape or dtype")
+                return
+            packed = state_dict.get(prefix + "nf12_packed")
+            if (
+                isinstance(packed, torch.Tensor)
+                and packed.device == escapes.device
+                and packed.device.type != "meta"
+                and rules["nf12_packed"].accepts(tuple(packed.shape), packed.dtype)
+            ):
+                from gptqmodel_nfx.nf12.api import validate_escape_indices
+
+                try:
+                    validate_escape_indices(packed, escapes)
+                except ValueError as exc:
+                    error_msgs.append(f"{name}: {exc}")
+                    return
+            self.nf12_escapes = current.new_empty(escapes.shape)
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
+        )
+
     def runtime_device(self):
         packed = getattr(self, "nf12_packed", None)
         return packed.device if isinstance(packed, torch.Tensor) else None

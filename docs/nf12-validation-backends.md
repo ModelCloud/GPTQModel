@@ -66,3 +66,20 @@ propagates to `main`, which records the performance failure and exits 1.
 GPU synchronization, and native HIP performance routing without requiring an
 AMD GPU. Kernel throughput and numerical validation still require the target
 hardware.
+
+### Direct PyTorch state dictionaries
+
+An NF12 escape table has one eight-slot row for each escaped group. A
+fresh `NF12Linear` starts with an empty table. The layer checks a differently
+shaped incoming table against the same geometry and dtype rules used by the
+checkpoint loader. When the incoming packed stream and table are on the
+same materialized device, it validates the indices before sizing the
+destination for PyTorch's normal copy or assignment.
+
+```mermaid
+flowchart LR
+    A["NF12Linear.load_state_dict"] --> B{"Escape table shape differs?"}
+    B -- No --> C["Use normal PyTorch restore"]
+    B -- Yes --> D["Validate layout and size the destination"]
+    D --> C
+```
