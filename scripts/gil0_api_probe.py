@@ -986,12 +986,14 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             qr_thread.stream = torch.cuda.Stream(device=qr_thread.index)
 
         torch.cuda.set_device(qr_thread.index)
-        for shape in ((3, 64, 64), (3, 384, 37), (432, 16), (512, 512)):
+        for shape in ((3, 64, 64), (3, 128, 64), (3, 384, 48), (432, 16), (512, 512)):
             matrix = torch.randn(shape, generator=qr_thread.generator, dtype=torch.float64)
             with torch.cuda.stream(qr_thread.stream):
                 q, r = qr(matrix.to(qr_thread.index))
                 q, r = q.cpu(), r.cpu()
             torch.testing.assert_close(q @ r, matrix, rtol=1e-12, atol=1e-12)
+        if sys._is_gil_enabled():
+            raise AssertionError("native QR reenabled the GIL")
         return True
 
     norm_thread = threading.local()
@@ -1801,6 +1803,7 @@ def run_child(name: str) -> int:
         "Native CUDA/HIP LU",
         "Native GPU SVD and pinv",
         "GPT-QModel native vector norm",
+        "Native CUDA/HIP QR",
     } and getattr(
         sys, "_is_gil_enabled", lambda: True
     )():
@@ -1831,6 +1834,15 @@ def run_child(name: str) -> int:
                 return 0
             for device in devices:
                 load_kernel("vector_norm", device)
+        if name == "Native CUDA/HIP QR":
+            from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
+
+            devices = [torch.device("cuda", index) for index in range(2)]
+            if not all(supported_device(torch.empty(0, device=device), kernel="qr") for device in devices):
+                print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090, RTX 5090, or R9700 GPUs"}))
+                return 0
+            for device in devices:
+                load_kernel("qr", device)
         if name in SINGLE_SHOT:
             fn()
         else:

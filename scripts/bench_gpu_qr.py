@@ -24,6 +24,10 @@ SHAPES = (
     (64, 48),
     (64, 63),
     (64, 64),
+    (65, 65),
+    (80, 80),
+    (96, 96),
+    (127, 127),
     (8, 64, 64),
     (32, 64, 64),
     (128, 128),
@@ -47,7 +51,7 @@ LONG_TALL_SHAPES = tuple(
     for columns in (3, 8, 12, 16, 24, 32, 48, 64)
     for batch in (0, 1, 2, 3, 8, 17, 32)
 )
-BLOCKED_SHAPES = tuple((size, size) for size in range(192, 2561, 32))
+BLOCKED_SHAPES = tuple((size, size) for size in range(160, 2561, 32))
 
 
 def _sample(call, iterations):

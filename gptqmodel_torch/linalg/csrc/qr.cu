@@ -20,7 +20,7 @@ constexpr int kLanes = 32;
 constexpr int kColumnsPerBlock = 8;
 constexpr int kThreads = kLanes * kColumnsPerBlock;
 constexpr int kMaxRows = 512;
-constexpr int kCompactRowsPerLane = 256 / kLanes;
+
 
 // RDNA4 uses wave32 by default. The explicit subgroup width also keeps
 // the two logical warps independent if the HIP toolchain uses wave64.
@@ -101,16 +101,17 @@ __device__ void reflector(T* vector, T* tau, int pivot, int rows, int lane) {
   }
 }
 
-template <typename T, int RowsPerLane = kCompactRowsPerLane>
+// Each lane keeps a fixed number of Q coefficients in registers.
+template <typename T, int RowsPerLane>
 __device__ void form_q(const T* packed, const T* tau, T* q, int rows,
-                       int columns, int column, int lane) {
+                                int columns, int column, int lane) {
   T values[RowsPerLane];
-  for (int row = lane; row < rows; row += kLanes) {
-    values[row / kLanes] = row == column ? T(1) : T(0);
+#pragma unroll
+  for (int slot = 0; slot < RowsPerLane; ++slot) {
+    values[slot] = lane + slot * kLanes == column ? T(1) : T(0);
   }
 
-  // If pivot > column, this reflector leaves the original basis vector
-  // unchanged. Apply the rest in reverse so Q = H0 H1 ... Hk.
+  // Reflectors after this column leave its original basis vector unchanged.
   for (int pivot = column; pivot >= 0; --pivot) {
     const T coefficient = tau[pivot];
     if (coefficient == 0) {
@@ -118,22 +119,29 @@ __device__ void form_q(const T* packed, const T* tau, T* q, int rows,
     }
     const T* vector = packed + pivot * rows;
     T dot = 0;
-    for (int row = lane; row < rows; row += kLanes) {
-      if (row >= pivot) {
-        dot = fma(row == pivot ? T(1) : vector[row], values[row / kLanes], dot);
+#pragma unroll
+    for (int slot = 0; slot < RowsPerLane; ++slot) {
+      const int row = lane + slot * kLanes;
+      if (row < rows && row >= pivot) {
+        dot = fma(row == pivot ? T(1) : vector[row], values[slot], dot);
       }
     }
     const T scale = coefficient * warp_sum(dot);
-    for (int row = lane; row < rows; row += kLanes) {
-      if (row >= pivot) {
-        values[row / kLanes] = fma(-scale, row == pivot ? T(1) : vector[row],
-                                  values[row / kLanes]);
+#pragma unroll
+    for (int slot = 0; slot < RowsPerLane; ++slot) {
+      const int row = lane + slot * kLanes;
+      if (row < rows && row >= pivot) {
+        values[slot] = fma(-scale, row == pivot ? T(1) : vector[row], values[slot]);
       }
     }
   }
 
-  for (int row = lane; row < rows; row += kLanes) {
-    q[row * columns + column] = values[row / kLanes];
+#pragma unroll
+  for (int slot = 0; slot < RowsPerLane; ++slot) {
+    const int row = lane + slot * kLanes;
+    if (row < rows) {
+      q[row * columns + column] = values[slot];
+    }
   }
 }
 
@@ -141,7 +149,7 @@ __device__ void form_q(const T* packed, const T* tau, T* q, int rows,
 // block finishes both outputs in one launch. Larger matrices distribute the
 // independent Q columns across blocks and use a per-matrix global workspace
 // when the factor cannot fit in shared memory.
-template <typename T, bool Shared, bool Fused>
+template <typename T, bool Shared, bool Fused, int Groups = kColumnsPerBlock, int Slots = 0>
 __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
                               T* q, T* r, int rows, int columns) {
   extern __shared__ double storage[];
@@ -178,7 +186,7 @@ __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
     const T coefficient = tau[pivot];
     if (coefficient != 0) {
       for (int column = pivot + 1 + column_group; column < columns;
-           column += kColumnsPerBlock) {
+           column += Groups) {
         T* target = packed + column * rows;
         T dot = lane == 0 ? target[pivot] : T(0);
         for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
@@ -204,8 +212,8 @@ __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
 
   if constexpr (Fused) {
     q += input_offset;
-    for (int column = column_group; column < columns; column += kColumnsPerBlock) {
-      form_q(packed, tau, q, rows, columns, column, lane);
+    for (int column = column_group; column < columns; column += Groups) {
+      form_q<T, Slots>(packed, tau, q, rows, columns, column, lane);
     }
   } else if constexpr (Shared) {
     workspace += input_offset;
@@ -225,7 +233,44 @@ __global__ void form_q_kernel(const T* workspace, const T* coefficients, T* q,
   const int64_t matrix_offset = static_cast<int64_t>(blockIdx.x) * rows * columns;
   const int64_t coefficient_offset = static_cast<int64_t>(blockIdx.x) * columns;
   form_q<T, RowsPerLane>(workspace + matrix_offset, coefficients + coefficient_offset,
-         q + matrix_offset, rows, columns, column, threadIdx.x % kLanes);
+      q + matrix_offset, rows, columns, column, threadIdx.x % kLanes);
+}
+
+template <typename T, int Groups>
+void launch_compact_factor(const T* input, T* packed, T* tau, T* r, int batch, int rows,
+                           int columns, size_t packed_bytes, cudaStream_t stream) {
+  if (packed_bytes <= 64 * 1024) {
+#if !defined(__HIP_PLATFORM_AMD__)
+    if (packed_bytes > 48 * 1024) {
+      C10_CUDA_CHECK(cudaFuncSetAttribute(factor_kernel<T, true, false, Groups>,
+                                          cudaFuncAttributeMaxDynamicSharedMemorySize, 64 * 1024));
+    }
+#endif
+    factor_kernel<T, true, false, Groups><<<batch, Groups * kLanes, packed_bytes, stream>>>(
+        input, packed, tau, nullptr, r, rows, columns);
+  } else {
+    factor_kernel<T, false, false, Groups><<<batch, Groups * kLanes, 0, stream>>>(
+        input, packed, tau, nullptr, r, rows, columns);
+  }
+}
+
+template <typename T>
+void launch_form_q(const T* packed, const T* tau, T* output, int batch, int rows,
+                             int columns, cudaStream_t stream) {
+  const dim3 grid(batch, (columns + kColumnsPerBlock - 1) / kColumnsPerBlock);
+  if (rows <= 64) {
+    form_q_kernel<T, 2><<<grid, kThreads, 0, stream>>>(
+        packed, tau, output, rows, columns);
+  } else if (rows <= 128) {
+    form_q_kernel<T, 4><<<grid, kThreads, 0, stream>>>(
+        packed, tau, output, rows, columns);
+  } else if (rows <= 256) {
+    form_q_kernel<T, 8><<<grid, kThreads, 0, stream>>>(
+        packed, tau, output, rows, columns);
+  } else {
+    form_q_kernel<T, 16><<<grid, kThreads, 0, stream>>>(
+        packed, tau, output, rows, columns);
+  }
 }
 
 std::tuple<at::Tensor, at::Tensor> qr(const at::Tensor& matrix) {
@@ -251,7 +296,12 @@ std::tuple<at::Tensor, at::Tensor> qr(const at::Tensor& matrix) {
   }
   // Narrow factors can form Q in the factorization block. For wider
   // matrices the extra Q blocks better parallelize the reflector application.
-  const bool fused = rows <= 32 || (rows <= 64 && columns <= 16);
+#if defined(__HIP_PLATFORM_AMD__)
+  constexpr int fused_columns = 32;
+#else
+  constexpr int fused_columns = 16;
+#endif
+  const bool fused = rows <= 32 || (rows <= 64 && columns <= fused_columns);
   const size_t packed_bytes = rows * columns * matrix.element_size();
   auto workspace = fused ? at::Tensor() : at::empty(matrix.sizes(), matrix.options());
   auto coefficients = fused ? at::Tensor() : at::empty({batch, columns}, matrix.options());
@@ -262,33 +312,23 @@ std::tuple<at::Tensor, at::Tensor> qr(const at::Tensor& matrix) {
     auto r_output = r.mutable_data_ptr<scalar_t>();
     if (fused) {
       const size_t storage_bytes = packed_bytes + columns * sizeof(scalar_t);
-      factor_kernel<scalar_t, true, true><<<batch, kThreads, storage_bytes, stream>>>(
-          input, nullptr, nullptr, q_output, r_output, rows, columns);
+      if (rows <= 32) {
+        factor_kernel<scalar_t, true, true, kColumnsPerBlock, 1><<<batch, kThreads, storage_bytes, stream>>>(
+            input, nullptr, nullptr, q_output, r_output, rows, columns);
+      } else {
+        factor_kernel<scalar_t, true, true, kColumnsPerBlock, 2><<<batch, kThreads, storage_bytes, stream>>>(
+            input, nullptr, nullptr, q_output, r_output, rows, columns);
+      }
     } else {
       auto packed = workspace.mutable_data_ptr<scalar_t>();
       auto tau = coefficients.mutable_data_ptr<scalar_t>();
-      if (packed_bytes <= 64 * 1024) {
-#if !defined(__HIP_PLATFORM_AMD__)
-        if (packed_bytes > 48 * 1024) {
-          C10_CUDA_CHECK(cudaFuncSetAttribute(factor_kernel<scalar_t, true, false>,
-                                              cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                              64 * 1024));
-        }
-#endif
-        factor_kernel<scalar_t, true, false><<<batch, kThreads, packed_bytes, stream>>>(
-            input, packed, tau, nullptr, r_output, rows, columns);
+      if (columns >= 48) {
+        launch_compact_factor<scalar_t, 16>(input, packed, tau, r_output, batch, rows, columns, packed_bytes, stream);
       } else {
-        factor_kernel<scalar_t, false, false><<<batch, kThreads, 0, stream>>>(
-            input, packed, tau, nullptr, r_output, rows, columns);
+        launch_compact_factor<scalar_t, kColumnsPerBlock>(
+            input, packed, tau, r_output, batch, rows, columns, packed_bytes, stream);
       }
-      const dim3 grid(batch, (columns + kColumnsPerBlock - 1) / kColumnsPerBlock);
-      if (rows <= 256) {
-        form_q_kernel<scalar_t, kCompactRowsPerLane><<<grid, kThreads, 0, stream>>>(
-            packed, tau, q_output, rows, columns);
-      } else {
-        form_q_kernel<scalar_t, kMaxRows / kLanes><<<grid, kThreads, 0, stream>>>(
-            packed, tau, q_output, rows, columns);
-      }
+      launch_form_q(packed, tau, q_output, batch, rows, columns, stream);
     }
   });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -296,7 +336,7 @@ std::tuple<at::Tensor, at::Tensor> qr(const at::Tensor& matrix) {
 }
 
 // Blocked FP64 QR uses compact WY panels of Householder reflectors.
-constexpr int kWidePanelColumns = 16;
+constexpr int kPanelColumns = 8;
 constexpr int kMaxBlockedRows = 2560;
 #if defined(__HIP_PLATFORM_AMD__)
 constexpr size_t kPanelSharedBytes = 64 * 1024;
@@ -304,41 +344,7 @@ constexpr size_t kPanelSharedBytes = 64 * 1024;
 constexpr size_t kPanelSharedBytes = 48 * 1024;
 #endif
 
-__global__ void project_kernel(const double* matrix, const double* vectors,
-                               double* projection, int leading, int span, int width) {
-  const int row = blockIdx.x;
-  const int column = blockIdx.y * kColumnsPerBlock + threadIdx.x / kLanes;
-  const int lane = threadIdx.x % kLanes;
-  if (column >= width) {
-    return;
-  }
-  const double* lhs = matrix + row * leading;
-  const double* rhs = vectors + column * span;
-  double dot = 0;
-  for (int k = lane; k < span; k += kLanes) {
-    dot = fma(lhs[k], rhs[k], dot);
-  }
-  dot = warp_sum(dot);
-  if (lane == 0) {
-    projection[row * width + column] = dot;
-  }
-}
-
-at::Tensor project(const at::Tensor& matrix, const at::Tensor& vectors,
-                   at::cuda::CUDAStream stream) {
-  const int rows = matrix.size(0);
-  const int span = matrix.size(1);
-  const int width = vectors.size(0);
-  const int leading = matrix.stride(0);
-  auto result = at::empty({rows, width}, matrix.options());
-  const dim3 grid(rows, (width + kColumnsPerBlock - 1) / kColumnsPerBlock);
-  project_kernel<<<grid, kThreads, 0, stream>>>(
-      matrix.const_data_ptr<double>(), vectors.const_data_ptr<double>(),
-      result.mutable_data_ptr<double>(), leading, span, width);
-  return result;
-}
-
-__global__ void panel_kernel(double* work, double* vectors, double* tau,
+__global__ void panel_kernel(double* work, double* vectors, double* tau, double* gram,
                              int n, int offset, int width) {
   extern __shared__ double storage[];
   const int rows = n - offset;
@@ -363,22 +369,30 @@ __global__ void panel_kernel(double* work, double* vectors, double* tau,
     }
     __syncthreads();
 
-    const double coefficient = tau[pivot];
-    if (coefficient != 0) {
-      for (int column = pivot + 1 + column_group; column < width;
-           column += blockDim.x / kLanes) {
-        double* target = x + column * leading;
-        double dot = lane == 0 ? target[pivot] : 0;
-        for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
-          dot = fma(vector[row], target[row], dot);
-        }
-        const double scale = coefficient * warp_sum(dot);
-        if (lane == 0) {
-          target[pivot] -= scale;
-        }
-        for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
-          target[row] = fma(-scale, vector[row], target[row]);
-        }
+    // One warp owns each other panel column. Earlier columns contribute
+    // the upper Gram entries needed by WY. Later columns receive the update.
+    if (column_group < pivot) {
+      const double* previous = x + column_group * leading;
+      double dot = lane == 0 ? previous[pivot] : 0;
+      for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
+        dot = fma(previous[row], vector[row], dot);
+      }
+      dot = warp_sum(dot);
+      if (lane == 0) {
+        gram[column_group * width + pivot] = dot;
+      }
+    } else if (column_group + 1 < width && tau[pivot] != 0) {
+      double* target = x + (column_group + 1) * leading;
+      double dot = lane == 0 ? target[pivot] : 0;
+      for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
+        dot = fma(vector[row], target[row], dot);
+      }
+      const double scale = tau[pivot] * warp_sum(dot);
+      if (lane == 0) {
+        target[pivot] -= scale;
+      }
+      for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
+        target[row] = fma(-scale, vector[row], target[row]);
       }
     }
     __syncthreads();
@@ -428,36 +442,70 @@ __global__ void wy_kernel(const double* gram, const double* tau, const double* v
   }
 }
 
+// Project and update one row in the same block. All projection loads
+// finish before the first update can overwrite the row.
+__global__ void apply_wy_kernel(double* matrix, const double* vectors, const double* update,
+                                int leading, int span, int width) {
+  __shared__ double dots[kPanelColumns];
+  double* row = matrix + static_cast<int64_t>(blockIdx.x) * leading;
+  const int lane = threadIdx.x % kLanes;
+  const int group = threadIdx.x / kLanes;
+  if (group < width) {
+    const double* vector = vectors + group * span;
+    double dot = 0;
+    for (int k = lane; k < span; k += kLanes) {
+      dot = fma(row[k], vector[k], dot);
+    }
+    dot = warp_sum(dot);
+    if (lane == 0) {
+      dots[group] = dot;
+    }
+  }
+  __syncthreads();
+
+  for (int coordinate = threadIdx.x; coordinate < span; coordinate += kThreads) {
+    double change = 0;
+#pragma unroll
+    for (int column = 0; column < kPanelColumns; ++column) {
+      if (column < width) {
+        change = fma(dots[column], update[column * span + coordinate], change);
+      }
+    }
+    row[coordinate] -= change;
+  }
+}
+
+void apply_panel(at::Tensor& matrix, const at::Tensor& vectors, const at::Tensor& update,
+                 at::cuda::CUDAStream stream) {
+  apply_wy_kernel<<<matrix.size(0), kThreads, 0, stream>>>(
+      matrix.mutable_data_ptr<double>(), vectors.const_data_ptr<double>(), update.const_data_ptr<double>(),
+      matrix.stride(0), matrix.size(1), vectors.size(0));
+}
+
 std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
   TORCH_CHECK(matrix.is_cuda() && matrix.is_contiguous() && !matrix.is_neg() &&
               matrix.dim() == 2 && matrix.scalar_type() == at::kDouble &&
               matrix.size(0) == matrix.size(1), "Blocked QR requires a square contiguous FP64 GPU input");
   const int n = matrix.size(0);
   TORCH_CHECK(n >= 8 && n <= kMaxBlockedRows, "Unsupported QR matrix size");
-#if defined(__HIP_PLATFORM_AMD__)
-  const int panel_columns = n <= 512 ? kWidePanelColumns : kColumnsPerBlock;
-#else
-  constexpr int panel_columns = kWidePanelColumns;
-#endif
-
   const c10::cuda::CUDAGuard guard(matrix.device());
   auto stream = at::cuda::getCurrentCUDAStream();
   // Keep the packed factor and the columns of V and W in transposed
   // (column-major) storage throughout both passes.
   auto work = matrix.transpose(0, 1).contiguous();
   std::vector<std::pair<at::Tensor, at::Tensor>> panels;
-  panels.reserve((n + panel_columns - 1) / panel_columns);
-  for (int offset = 0; offset < n; offset += panel_columns) {
-    const auto width = std::min(n - offset, panel_columns);
+  panels.reserve((n + kPanelColumns - 1) / kPanelColumns);
+  for (int offset = 0; offset < n; offset += kPanelColumns) {
+    const auto width = std::min(n - offset, kPanelColumns);
     auto v = at::empty({width, n - offset}, matrix.options());
     auto tau = at::empty({width}, matrix.options());
+    auto gram = at::empty({width, width}, matrix.options());
     const size_t panel_bytes = (n - offset) * width * sizeof(double);
     const size_t shared_bytes = panel_bytes <= kPanelSharedBytes ? panel_bytes : 0;
     panel_kernel<<<1, kThreads, shared_bytes, stream>>>(
-        work.mutable_data_ptr<double>(), v.mutable_data_ptr<double>(),
-        tau.mutable_data_ptr<double>(), n, offset, width);
+        work.mutable_data_ptr<double>(), v.mutable_data_ptr<double>(), tau.mutable_data_ptr<double>(),
+        gram.mutable_data_ptr<double>(), n, offset, width);
     // Build the WY factor H0 ... Hk = I - V T V^T with W = V T^T.
-    auto gram = project(v, v, stream);
     auto w = at::empty_like(v);
     constexpr int threads = 128;
     const int span = n - offset;
@@ -467,8 +515,7 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
     if (n - offset > width) {
       auto trailing = work.slice(0, offset + width).slice(1, offset);
       // Apply the current panel's reflectors to the trailing columns.
-      auto projection = project(trailing, v, stream);
-      trailing.addmm_(projection, w, 1.0, -1.0);
+      apply_panel(trailing, v, w, stream);
     }
     panels.emplace_back(std::move(v), std::move(w));
   }
@@ -477,10 +524,9 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
   auto q_transpose = at::eye(n, matrix.options());
   for (int i = static_cast<int>(panels.size()) - 1; i >= 0; --i) {
     const auto& [v, w] = panels[i];
-    int offset = i * panel_columns;
+    int offset = i * kPanelColumns;
     auto q_tile = q_transpose.slice(0, offset).slice(1, offset);
-    auto projection = project(q_tile, w, stream);
-    q_tile.addmm_(projection, v, 1.0, -1.0);
+    apply_panel(q_tile, w, v, stream);
   }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return {q_transpose.transpose(0, 1), work.transpose(0, 1).triu()};

@@ -2,7 +2,7 @@
 
 GPT-QModel selects standalone kernels for measured input shapes on the NVIDIA
 GeForce RTX 4090 and AMD Radeon AI PRO R9700. Cholesky factorization, Cholesky
-inverse, symmetric eigendecomposition, vector norms, and rank-2 triangular solves have measured
+inverse, symmetric eigendecomposition, reduced QR, vector norms, and rank-2 triangular solves have measured
 coverage on the RTX 5090.
 Each backend compiles the same CUDA source at first use, with HIP translation for AMD.
 The integrated and standalone wheels both include the source.
@@ -10,7 +10,7 @@ The integrated and standalone wheels both include the source.
 | Input | Previous route | Current route |
 | --- | --- | --- |
 | RTX 4090 or R9700 | PyTorch | `try_gpu` checks the operation's measured envelope |
-| RTX 5090 Cholesky factorization, Cholesky inverse, symmetric eigendecomposition, vector norm, and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
+| RTX 5090 Cholesky factorization, Cholesky inverse, symmetric eigendecomposition, reduced QR, vector norm, and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
 | CPU or MPS with an eligible Metal operation | Metal dispatcher | Metal dispatcher |
 | Other devices and shapes, autograd, and `torch.compile` | PyTorch | PyTorch |
 
@@ -317,6 +317,57 @@ relative to the factor norm.
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-long-tall --iterations 3 --samples 5
 PYTHONPATH=. python scripts/bench_gpu_qr.py --blocked --iterations 1 --samples 5
+```
+
+### Register Q formation and fused FP64 panel updates
+
+The compact Householder solver sizes its per-lane Q registers to the input
+height and uses more warps for independent column updates on wider matrices.
+Each lane applies the same reflectors in descending pivot order. Small
+inputs can still write both factors in the factorization block.
+
+Blocked QR uses eight-column panels. As a warp factors a column in
+`panel_kernel`, other warps compute its dot products with earlier reflectors and
+update the remaining panel columns. The upper Gram entries go directly
+to `wy_kernel`. `apply_wy_kernel` projects and updates each row inside one block,
+with a barrier between the projection reads and the writes. Both the
+forward factorization and reverse Q formation use that fused update.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Compact Q | Iterate over a per-lane array with runtime indexing | Use height-specific register slots |
+| Wider compact factors | Eight warps update independent columns | Sixteen warps for matrices of at least 48 columns |
+| Panel Gram | Project the finished reflector panel in a separate launch | Compute the upper Gram entries in `panel_kernel` |
+| Apply a blocked panel | Allocate a projection and apply it with a matrix multiplication | Project and update the row inside `apply_wy_kernel` |
+| RTX 5090 | Torch | Measured compact and blocked reduced QR use the `sm_120` extension |
+| Explicit output buffers | Native predicate could reject the keyword | Torch writes the destination tensors |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> S{qr_supported}
+    S -- Outside measured range or with out --> T[torch.linalg.qr]
+    S -- Eligible --> L[load_kernel on input ordinal]
+    L -- Build unavailable --> T
+    L -- Compact --> C[factor_kernel]
+    C --> Q[form_q with height-specific registers]
+    Q --> O[Return Q and R]
+    L -- Blocked --> P[panel_kernel writes reflectors and upper Gram]
+    P --> W[wy_kernel]
+    W --> A[apply_wy_kernel updates trailing rows]
+    A -- More panels --> P
+    A -- All panels --> R[Replay panels in reverse with apply_wy_kernel]
+    R --> O
+```
+
+The compact path accepts measured FP32 and FP64 reduced shapes through
+512 rows, including tall and batched inputs. The blocked path accepts
+unbatched square FP64 inputs with the alignment and order limits in
+`_blocked_supported`.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-tall --iterations 3 --samples 7
+PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-long-tall --iterations 3 --samples 7
+PYTHONPATH=. python scripts/bench_gpu_qr.py --blocked --iterations 1 --samples 7
 ```
 
 ## Vector norm row coverage
