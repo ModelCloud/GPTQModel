@@ -83,6 +83,30 @@ are not reloaded, moved, cast or deleted; the tuner restores their original
 training mode and does not modify teacher weights or gradient flags. This does
 not add a general rollback guarantee after an optimizer step has succeeded.
 
+## Teacher target reuse during tuning
+
+`tune_norm_params` can retain the detached, full-precision log-probabilities
+for the most recent calibration batch. Only a separate package-native
+teacher is eligible. The retained target is limited to 16 MiB on the
+student's device and is released when a different batch is sampled or tuning
+exits. Arbitrary caller-supplied modules keep their per-step forwards.
+
+| Selection | Previous flow | Current flow |
+| --- | --- | --- |
+| Same batch and a bounded native target | Run teacher at every optimizer step | Reuse the exact target |
+| New batch, oversized target or external teacher | Run teacher | Run teacher |
+
+```mermaid
+flowchart TD
+    A["tune_norm_params samples a batch"] --> B{"Cached target for this batch?"}
+    B -->|Yes| E["Compute student KL"]
+    B -->|No| C["Release previous target and run teacher"]
+    C --> D{"Separate native teacher and target at most 16 MiB?"}
+    D -->|Yes| F["Retain detached log probabilities"]
+    F --> E
+    D -->|No| E
+```
+
 ## Executable evidence
 
 `tests/test_norm_teacher_loading.py` creates a real tiny Qwen3 student, quantizes
