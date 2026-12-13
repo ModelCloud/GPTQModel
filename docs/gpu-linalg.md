@@ -165,8 +165,8 @@ On RTX 4090, measured FP32 orders 25–32 use native `cholesky_ex`, and checked
 `cholesky` also covers orders 17–22. Validation covered both selected triangles,
 an unbatched column-major layout, and batch counts 1, 3, 7, 16, 32, 64, and 128.
 
-For FP64 on R9700, every `update_trailing` launch also factors its leading
-diagonal tile. Each level reads its predecessor's pivot status and publishes
+For FP64 orders from 384 through 1024 on R9700, every `update_trailing`
+launch also factors its leading diagonal tile. Each level reads its predecessor's pivot status and publishes
 its own. A kernel boundary orders the next `solve_panel` launch. This reduces
 the blocked sequence to two launches per additional tile, including when a
 failed pivot must be propagated to the end of the factorization.
@@ -202,6 +202,55 @@ timed cases. The largest normalized reconstruction residuals were below
 ```bash
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 32 --sizes 17 20 22 25 28 32
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --upper --column-major --sizes 384 448 512 640 768 896 1024
+```
+
+## FP32 diagonal factorization and aligned FP64 Cholesky
+
+For small FP32 orders 12–32, each diagonal tile accumulates the trailing
+update in the original pivot order. An update thread scales the two pivot
+entries in registers. The factor store scales the below-diagonal entries
+after the final update, including the completed columns of a failed factor.
+
+| Stage | Previous | Current FP32 tile |
+| --- | --- | --- |
+| Normalize a pivot column | Update the shared column, then synchronize the block | Multiply the two operands of the trailing update in registers |
+| Factor storage | Store the already scaled column | Scale the completed columns while writing the result |
+| Pivot failure | Publish the first failing pivot and keep the partial factor | Publish the same status and scale only previously completed columns |
+
+```mermaid
+flowchart TD
+    Dispatch[linalg_dispatch] --> Eligible{Measured dtype, shape and options?}
+    Eligible -- otherwise --> Torch[torch.linalg.cholesky or cholesky_ex]
+    Eligible -- small FP32 tile --> Pivot[factor_tile publishes pivot reciprocal]
+    Pivot --> Update[Update using scaled operands in registers]
+    Update --> Decision{More pivots and positive pivot?}
+    Decision -- yes --> Pivot
+    Decision -- otherwise --> Store[Store completed columns and status]
+    Eligible -- aligned FP64 order --> Blocked[Blocked native factorization]
+```
+
+On RTX 4090, the FP64 envelope adds the 64-aligned orders between the
+previously enabled multiples of 128 starting at order 576. On R9700,
+it includes every multiple of 64 from 320 to 1472. Each newly enabled order
+was swept with both selected triangles and both checked and unchecked calls.
+
+| Device and path | Timed cases | Minimum vs Torch | Median vs Torch | Median vs previous native |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 small FP32 `cholesky_ex` | 252 | 1.33× | 2.49× | 1.02× |
+| Radeon AI PRO R9700 small FP32 `cholesky_ex` | 252 | 1.54× | 2.29× | 1.02× |
+| RTX 4090 newly enabled FP64 | 48 | 1.42× | 1.79× | — |
+| Radeon AI PRO R9700 newly enabled FP64 | 48 | 1.10× | 1.35× | — |
+
+The small sweep covered unbatched matrices and batches of 1, 3, 7, 32,
+and 128. Resident input calls were interleaved with the previous native
+dispatch and PyTorch. The optimized and previous native factors and status
+matched exactly across the successful sweep inputs. Maximum reconstruction
+residuals against the original inputs were `7.5e-8` for FP32 and `9.3e-16`
+for FP64.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 32 --sizes $(seq 12 32)
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --sizes $(seq 256 64 2048)
 ```
 
 ## Smaller rectangular SVD and pseudoinverse batches
