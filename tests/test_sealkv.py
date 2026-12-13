@@ -425,14 +425,12 @@ def test_batched_prefill_preserves_individual_seal_records():
 
     indices = torch.tensor([1, 0, 1], device=keys.device)
     layer.reorder_cache(indices)
-    assert layer._arena is None
+    assert layer._arena["k_codes"].shape[1] == indices.numel()
     for observed, expected in zip(layer.materialize(), actual):
         torch.testing.assert_close(observed, expected.index_select(0, indices), rtol=0, atol=0)
 
-    layer._arena = layer._stage_arena(layer._chunks)
-    layer._arena_used = len(layer._chunks) - 2
     layer.batch_repeat_interleave(2)
-    assert layer._arena is None
+    assert layer._arena["k_codes"].shape[1] == 2 * indices.numel()
     for observed, expected in zip(layer.materialize(), actual):
         torch.testing.assert_close(observed, expected.index_select(0, indices).repeat_interleave(2, dim=0), rtol=0, atol=0)
 
