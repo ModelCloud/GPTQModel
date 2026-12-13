@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cmath>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 #if defined(__GNUC__) && !defined(__CUDACC__) && !defined(__HIPCC__)
@@ -610,6 +611,83 @@ static void check_weight(const torch::Tensor& packed, const torch::Tensor& escap
 }
 
 
+template <class Out, class Esc>
+void unpack_for_range_recovery(const uint8_t* group, uint32_t base, const Esc* escapes, Out* values) {
+  if constexpr (std::is_same_v<Out, float>) {
+    decode_group28_scalar(group, base, escapes, values);
+  } else {
+    int64_t bits[NFX_GROUP];
+    decode_group57_scalar(group, base, escapes, bits);
+    for (int lane = 0; lane < NFX_GROUP; ++lane)
+      values[lane] = bits_to_double(static_cast<uint64_t>(bits[lane]));
+  }
+}
+
+template <class Out, class Esc>
+void recover_nonfinite_cpu_output(const torch::Tensor& x, const torch::Tensor& packed,
+                                  const torch::Tensor& escapes, uint32_t base,
+                                  const Out* bias, torch::Tensor& out, bool indices_checked) {
+  auto* output = out.data_ptr<Out>();
+  const int64_t n = out.size(1), k = x.size(1);
+  if (std::all_of(output, output + out.numel(), [](Out v) { return std::isfinite(v); }))
+    return;
+
+  constexpr bool fp64 = std::is_same_v<Out, double>;
+  constexpr int stride = fp64 ? NF57_GROUP_BYTES : NF28_GROUP_BYTES;
+  const int64_t groups = k / NFX_GROUP;
+  // Packed VBMI execution checks escapes itself. Validate before reusing
+  // the scalar decoder in the recovery path.
+  if (!indices_checked) check_weight(packed, escapes, n, k, base, fp64);
+  const auto* input = x.data_ptr<Out>();
+  const auto* bytes = packed.data_ptr<uint8_t>();
+  const auto* escape_bits = escapes.data_ptr<Esc>();
+  for (int64_t index = 0; index < out.numel(); ++index) {
+    if (std::isfinite(output[index])) continue;
+    const int64_t row = index / n, col = index % n;
+    const Out offset = bias != nullptr ? bias[col] : Out{0};
+    if (!std::isfinite(offset)) continue;
+    int exponent = offset == 0 ? 0 : std::ilogb(offset) + 1;
+    const uint8_t* weight_row = bytes + col * groups * stride;
+    const Out* input_row = input + row * k;
+    bool finite_operands = true;
+    for (int64_t group = 0; group < groups && finite_operands; ++group) {
+      Out values[NFX_GROUP];
+      unpack_for_range_recovery(weight_row + group * stride, base, escape_bits, values);
+      for (int lane = 0; lane < NFX_GROUP; ++lane) {
+        const Out activation = input_row[group * NFX_GROUP + lane];
+        const Out weight = values[lane];
+        if (!std::isfinite(activation) || !std::isfinite(weight)) {
+          finite_operands = false;
+          break;
+        }
+        if (activation != 0 && weight != 0)
+          exponent = std::max(exponent, std::ilogb(activation) + std::ilogb(weight) + 2);
+      }
+    }
+    if (!finite_operands) continue;
+
+    // Align the products before they can overflow either projection dtype.
+    // The normalization keeps the reduction in range even where long double
+    // has the same exponent range as double.
+    long double sum = 0;
+    for (int64_t group = 0; group < groups; ++group) {
+      Out values[NFX_GROUP];
+      unpack_for_range_recovery(weight_row + group * stride, base, escape_bits, values);
+      for (int lane = 0; lane < NFX_GROUP; ++lane) {
+        const Out activation = input_row[group * NFX_GROUP + lane];
+        const Out weight = values[lane];
+        if (activation == 0 || weight == 0) continue;
+        int x_exponent, w_exponent;
+        const long double x_mantissa = std::frexp(static_cast<long double>(activation), &x_exponent);
+        const long double w_mantissa = std::frexp(static_cast<long double>(weight), &w_exponent);
+        sum += std::scalbn(x_mantissa * w_mantissa, x_exponent + w_exponent - exponent);
+      }
+    }
+    sum += std::scalbn(static_cast<long double>(offset), -exponent);
+    output[index] = static_cast<Out>(std::scalbn(sum, exponent));
+  }
+}
+
 torch::Tensor nfx_cpu_decode28(torch::Tensor packed, torch::Tensor escapes, int64_t exp_base,
                                int64_t n, int64_t k, bool force_scalar) {
   const bool vbmi = !force_scalar && cpu_has_vbmi();
@@ -881,16 +959,20 @@ torch::Tensor nfx_cpu_linear28(torch::Tensor x, torch::Tensor packed, torch::Ten
   const float* xp = x.data_ptr<float>();
   const uint8_t* wp = packed.data_ptr<uint8_t>();
   const float* bp = bias.data_ptr<float>();
+  const auto finish = [&]() {
+    recover_nonfinite_cpu_output<float, int32_t>(x, packed, escapes, base, bp, out, !vbmi);
+    return out;
+  };
   float* op = out.data_ptr<float>();
   const bool avx = (!force_scalar && cpu_has_avx512());
 #if NFX_X86
   if (vbmi && prefill && m_rows > 1) {
     prefill_vbmi<int32_t, float>(x, packed, escapes, base, bias, out);
-    return out;
+    return finish();
   }
   if (vbmi) {
     gemv_vbmi(xp, wp, esc, base, bp, n_cols, k, op, escapes.size(0));
-    return out;
+    return finish();
   }
 #endif
   const int mt = static_cast<int>(std::clamp<int64_t>(mtile, 1, 32));
@@ -902,7 +984,7 @@ torch::Tensor nfx_cpu_linear28(torch::Tensor x, torch::Tensor packed, torch::Ten
     case 32: run_linear28<32>(avx, xp, wp, esc, base, bp, m_rows, n_cols, k, op); break;
     default: run_linear28<8>(avx, xp, wp, esc, base, bp, m_rows, n_cols, k, op); break;
   }
-  return out;
+  return finish();
 }
 
 torch::Tensor nfx_cpu_linear57(torch::Tensor x, torch::Tensor packed, torch::Tensor escapes,
@@ -922,16 +1004,20 @@ torch::Tensor nfx_cpu_linear57(torch::Tensor x, torch::Tensor packed, torch::Ten
   const double* xp = x.data_ptr<double>();
   const uint8_t* wp = packed.data_ptr<uint8_t>();
   const double* bp = bias.data_ptr<double>();
+  const auto finish = [&]() {
+    recover_nonfinite_cpu_output<double, int64_t>(x, packed, escapes, base, bp, out, !vbmi);
+    return out;
+  };
   double* op = out.data_ptr<double>();
   const bool avx = (!force_scalar && cpu_has_avx512());
 #if NFX_X86
   if (vbmi && prefill && m_rows > 1) {
     prefill_vbmi<int64_t, double>(x, packed, escapes, base, bias, out);
-    return out;
+    return finish();
   }
   if (vbmi) {
     gemv_vbmi(xp, wp, esc, base, bp, n_cols, k, op, escapes.size(0));
-    return out;
+    return finish();
   }
 #endif
   const int mt = static_cast<int>(std::clamp<int64_t>(mtile, 1, 32));
@@ -943,7 +1029,7 @@ torch::Tensor nfx_cpu_linear57(torch::Tensor x, torch::Tensor packed, torch::Ten
     case 32: run_linear57<32>(avx, xp, wp, esc, base, bp, m_rows, n_cols, k, op); break;
     default: run_linear57<8>(avx, xp, wp, esc, base, bp, m_rows, n_cols, k, op); break;
   }
-  return out;
+  return finish();
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {

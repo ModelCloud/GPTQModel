@@ -221,6 +221,24 @@ Of 36 timed cases, 24 matched or exceeded the earlier kernel and 33 matched or e
 
 At M32 and K=N=8192 the full sweep measured 0.944× the earlier kernel. Two isolated reruns with opposite timing orders measured 0.999× and 0.999×.
 
+## CPU finite cancellation after range overflow
+
+Native NF28 and NF57 preserve their normal packed reductions. A non-finite
+result from finite operands is recomputed one output at a time in exponent
+scaled arithmetic. Each retry decodes one eight-weight group into local
+scratch, scales the products to a shared binary exponent, and adds the bias
+before bringing the sum back to the output range.
+
+```mermaid
+flowchart LR
+    A[Native packed CPU dot] --> B{Result finite}
+    B -->|Yes| C[Return native output]
+    B -->|No| D{Operands finite}
+    D -->|No| C
+    D -->|Yes| E[Retry with exponent-scaled products and bias]
+    E --> F[Round recovered output]
+```
+
 ## Peak memory for the revised dispatch
 
 Each dense / NFX cell shows the absolute phase peak in MiB for an independently measured projection. A separate process primes compilation before each fresh worker. CPU checkpoints contain dense FP32/FP64 or canonical packed tensors, and CPU figures are Linux RSS. GPU figures cover PyTorch allocated and reserved bytes. They include layer storage, input, output and allocator-visible scratch.
