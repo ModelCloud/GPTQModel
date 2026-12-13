@@ -203,7 +203,7 @@ __global__ void gemv28_4096_kernel(const float* x, const uint8_t* packed,
     float total = partial[0];
 #pragma unroll
     for (int i = 1; i < 16; ++i) total += partial[i];
-    out[n] = total + bias[n];
+    out[n] = total + (bias ? bias[n] : 0.0f);
   }
 }
 #endif
@@ -273,7 +273,7 @@ __global__ void linear28_kernel(const float* __restrict__ x, const uint8_t* __re
 #pragma unroll
     for (int j = 0; j < MT; ++j) {
       const int64_t m = m0 + j;
-      if (m < m_rows) out[m * n_cols + n] = shf[j * tgs] + bias[n];
+      if (m < m_rows) out[m * n_cols + n] = shf[j * tgs] + (bias ? bias[n] : 0.0f);
     }
   }
 }
@@ -339,7 +339,7 @@ __global__ void linear57_kernel(const double* __restrict__ x, const uint8_t* __r
 #pragma unroll
     for (int j = 0; j < MT; ++j) {
       const int64_t m = m0 + j;
-      if (m < m_rows) out[m * n_cols + n] = shd[j * tgs] + bias[n];
+      if (m < m_rows) out[m * n_cols + n] = shd[j * tgs] + (bias ? bias[n] : 0.0);
     }
   }
 }
@@ -389,7 +389,7 @@ torch::Tensor nfx_decode57_bits(torch::Tensor packed, torch::Tensor escapes, int
 }
 
 torch::Tensor nfx_linear28(torch::Tensor x, torch::Tensor packed, torch::Tensor escapes,
-                           int64_t exp_base, torch::Tensor bias, int64_t mtile,
+                           int64_t exp_base, std::optional<torch::Tensor> bias, int64_t mtile,
                            std::optional<int64_t> requested_threads) {
   check_linear(x, packed, bias, torch::kFloat32);
   const int64_t m_rows = x.size(0);
@@ -404,12 +404,12 @@ torch::Tensor nfx_linear28(torch::Tensor x, torch::Tensor packed, torch::Tensor 
   const c10::cuda::CUDAGuard guard(packed.device());
   auto out = torch::empty({m_rows, n_cols}, x.options());
   if (out.numel() == 0) return out;
-  if (k == 0) return out.copy_(bias);
+  if (k == 0) return bias ? out.copy_(*bias) : out.zero_();
   const int64_t blocks = ceil_div(m_rows, mtile) * n_cols;
   const auto esc = NfxEscapes<uint32_t>{reinterpret_cast<const uint32_t*>(escapes.data_ptr<int32_t>()), escapes.size(0)};
   const auto* xp = x.data_ptr<float>();
   const auto* pp = packed.data_ptr<uint8_t>();
-  const auto* bp = bias.data_ptr<float>();
+  const auto* bp = bias ? bias->data_ptr<float>() : nullptr;
   auto* op = out.data_ptr<float>();
 #if !defined(__HIP_PLATFORM_AMD__)
   if (short_gemv && n_cols == 4096 && !requested_threads.has_value()) {
@@ -442,7 +442,7 @@ torch::Tensor nfx_linear28(torch::Tensor x, torch::Tensor packed, torch::Tensor 
 }
 
 torch::Tensor nfx_linear57(torch::Tensor x, torch::Tensor packed, torch::Tensor escapes,
-                           int64_t exp_base, torch::Tensor bias, int64_t mtile,
+                           int64_t exp_base, std::optional<torch::Tensor> bias, int64_t mtile,
                            std::optional<int64_t> requested_threads) {
   check_linear(x, packed, bias, torch::kFloat64);
   const int64_t m_rows = x.size(0);
@@ -458,13 +458,13 @@ torch::Tensor nfx_linear57(torch::Tensor x, torch::Tensor packed, torch::Tensor 
   const c10::cuda::CUDAGuard guard(packed.device());
   auto out = torch::empty({m_rows, n_cols}, x.options());
   if (out.numel() == 0) return out;
-  if (k == 0) return out.copy_(bias);
+  if (k == 0) return bias ? out.copy_(*bias) : out.zero_();
   const int64_t blocks = ceil_div(m_rows, mtile) * n_cols;
   const int64_t total_bytes = packed.numel();
   const auto esc = NfxEscapes<uint64_t>{reinterpret_cast<const uint64_t*>(escapes.data_ptr<int64_t>()), escapes.size(0)};
   const auto* xp = x.data_ptr<double>();
   const auto* pp = packed.data_ptr<uint8_t>();
-  const auto* bp = bias.data_ptr<double>();
+  const auto* bp = bias ? bias->data_ptr<double>() : nullptr;
   auto* op = out.data_ptr<double>();
 #define NFX_L57(MT, FAST)                                                                        \
   do {                                                                                           \

@@ -35,6 +35,27 @@ GPU layers accept `fast=False` to force the fused path or `fast_min_rows` to cha
 - On the R9700 (gfx1201), the guarded INT8 digit path covers M=64, 128, 256, 512 and 1024 when N=4096 and K is 4096 or 8192. At N=8192 it covers M=64, 128 and 256 for K=4096, and M=64, 128, 256 and 512 for K=8192. It uses Triton and a zero-workspace hipBLASLt integer product. Unsupported ranges and unavailable emulation use the fused packed FP64 kernel for eligible 64- and 128-row projections or bounded native FP64 panels for larger batches. The digit path accepts zero or magnitudes from 2⁻²⁸ inclusive to 16 exclusive. `fp64_mode="native"` selects native FP64 and `fp64_mode="dd"` selects two-limb FP32 arithmetic.
 - GPU NF28 defaults to `fp32_mode="auto"`. On Ada and RDNA4, the layer starts with the canonical packed layout. For layers whose input and output widths are each 4096 or 8192, its first eligible eager prefill (16 through 1024 rows by default) prepares the compensated layout. A single-token warmup leaves this choice open. Starting graph capture before prefill keeps the native layout so replay can reuse its buffer addresses. After preparation all batch sizes share the same compressed weight until checkpoint reload. Use `fp32_mode="native"` for native arithmetic or `"compensated"` to request the tiled layout explicitly. Both decode the original FP32 bits. Compensated prefill uses three FP16 products with FP32 accumulation and can round differently. Preparation is a one-time cost at the first eligible prefill in auto mode. Ada and the larger RDNA4 projections stage the replacement layout in host RAM. During upload, host RAM also holds the original canonical bytes for recovery if allocation fails. The conversion waits for outstanding GPU work before releasing the old storage. Callers that retain checkpoint tensors on the GPU continue to own those allocations.
 
+### Forward-mode differentiation of canonical GPU weights
+
+For `torch.func.jvp` and PyTorch's forward AD, `NfxDeviceLinear` reads canonical
+packed weights in bounded output-row panels. Each transient panel feeds
+PyTorch linear, which propagates the activation tangent and keeps the output
+in the activation dtype. Ordinary forwards continue to use the selected
+native decode or prefill kernel.
+
+| Canonical forward | Previous path | Current path |
+| --- | --- | --- |
+| Active forward AD | Small decode or prefill could request the storage address of a transformed tensor and raise | Use the existing packed panel projection and propagate the tangent through Torch |
+| Ordinary execution | Existing native shape and precision dispatch | Existing native shape and precision dispatch |
+
+```mermaid
+flowchart TD
+    A["NfxDeviceLinear validates the input dtype and device"] --> B{"Canonical packed weights and active forward AD?"}
+    B -->|Yes| C["Decode one packed panel and use Torch linear"]
+    B -->|No| D["Run the ordinary native dispatch"]
+    C --> E["Return the primal output and tangent through PyTorch"]
+```
+
 ### CPU launch policy
 
 The CPU wrapper handles gradient requirements before issuing a packed

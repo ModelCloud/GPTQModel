@@ -242,6 +242,15 @@ keyword arguments, so generation projected every prompt token. The explicit
 parameter lets generation request one row, while a full forward retains
 all rows by default.
 
+## GPTBigCode encoder attention cache
+
+Cross-attention previously received a plain self-attention cache from the
+default decoder path, so it projected the complete encoder sequence again
+for every decoder token. The cross-attention variant now allocates a split
+cache when the model owns cache construction. The first cross-attention call
+stores its encoder keys and values. Subsequent decoder calls reuse those
+values while appending decoder tokens to the self-attention cache.
+
 ## Defused models in Python
 
 `gptqmodel_torch.defusing` identifies vendored classes by their original Transformers class paths
@@ -467,6 +476,14 @@ flowchart LR
 
 Static cache masks can include capacity past the current queries. Using the
 pre-forward cache offset keeps those slots out of the auxiliary loss.
+
+## GPTBigCode mask allocation
+
+GPTBigCode previously built and initialized a persistent-in-memory causal
+triangle from its configured context limit. The decoder already builds the
+forward mask from the current query and cache. It now relies on that mask
+alone, so there is no context-squared buffer at construction or checkpoint
+load.
 
 ## Ernie 4.5 VL MoE router scope
 
