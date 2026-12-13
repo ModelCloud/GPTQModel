@@ -1,0 +1,88 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+
+from gptqmodel_torch.linalg import _gpu_lu as native
+from gptqmodel_torch.linalg._gpu_bridge import supported_device
+
+
+@pytest.fixture
+def device():
+    if not torch.cuda.is_available():
+        pytest.skip("requires a CUDA or HIP GPU")
+    device = torch.device("cuda", torch.cuda.current_device())
+    if not supported_device(torch.empty(0, device=device)):
+        pytest.skip("requires RTX 4090 or Radeon AI PRO R9700")
+    return device
+
+
+def _system(batch, n, dtype, device):
+    matrix = torch.randn(batch, n, n, dtype=dtype, device=device)
+    matrix /= matrix.abs().sum(dim=-1, keepdim=True) * 2
+    matrix += torch.eye(n, dtype=dtype, device=device)
+    # Roll the dominant diagonal off the main diagonal to force pivot swaps.
+    return matrix.roll(1, dims=-2)
+
+
+def _assert_relative(actual, expected):
+    relative = torch.linalg.vector_norm((actual.double() - expected).flatten(1), dim=-1)
+    relative /= torch.linalg.vector_norm(expected.flatten(1), dim=-1)
+    assert relative.max() < 1e-6
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("n,batch,columns", [(8, 9, 1), (16, 128, 1), (32, 512, 1), (2, 7, 2)])
+def test_solve_ex_matches_oracle_on_pivoted_jointq_shapes(device, dtype, n, batch, columns):
+    matrix = _system(batch, n, dtype, device)
+    rhs = torch.randn(batch, n, columns, dtype=dtype, device=device)
+    result = native.solve_ex(matrix, rhs)
+    assert result.result.dtype == dtype
+    assert result.result.device == device
+    assert result.info.dtype == torch.int32
+    torch.testing.assert_close(result.info, torch.zeros_like(result.info))
+    _assert_relative(result.result, torch.linalg.solve(matrix.double(), rhs.double()))
+
+
+def test_solve_ex_singular_pivot_info(device):
+    n = 16
+    matrix = torch.eye(n, device=device).expand(2, -1, -1).clone()
+    matrix[1, 4, 4] = 0
+    rhs = torch.rand(2, n, 1, device=device)
+    expected = torch.tensor([0, 5], dtype=torch.int32, device=device)
+    torch.testing.assert_close(native.solve_ex(matrix, rhs).info, expected)
+    with pytest.raises(torch.linalg.LinAlgError):
+        native.solve_ex(matrix, rhs, check_errors=True)
+
+
+def test_solve_ex_rejects_unqualified_inputs(device):
+    matrix = torch.eye(16, device=device).expand(2, -1, -1).clone()
+    rhs = torch.empty(2, 16, 1, device=device)
+    assert not native.solve_ex_supported(matrix, rhs, left=False)
+    assert not native.solve_ex_supported(matrix, rhs[0])
+    assert not native.solve_ex_supported(matrix, rhs[..., 0])
+    assert not native.solve_ex_supported(matrix[:0], rhs[:0])
+    assert not native.solve_ex_supported(matrix.half(), rhs.half())
+    assert not native.solve_ex_supported(matrix.requires_grad_(), rhs)
+
+
+def test_solve_ex_current_stream_and_graph(device):
+    # Warm the lazy compiler before capture, then ensure replay reads updated
+    # operands from the capture stream and uses the stream for all launches.
+    n = 16
+    matrix = torch.eye(n, device=device).expand(8, -1, -1).clone()
+    rhs = torch.ones(8, n, 1, device=device)
+    native.solve_ex(matrix, rhs)
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream(device))
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.stream(stream):
+        with torch.cuda.graph(graph, stream=stream):
+            answer = native.solve_ex(matrix, rhs)
+        rhs.fill_(3)
+        graph.replay()
+        ready = stream.record_event()
+    torch.cuda.current_stream(device).wait_event(ready)
+    torch.testing.assert_close(answer.result, rhs)
+    torch.testing.assert_close(answer.info, torch.zeros_like(answer.info))

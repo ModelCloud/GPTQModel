@@ -30,6 +30,8 @@ import torch
 import torch.nn as nn
 import transformers
 
+from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+
 from ..looper.named_module import NamedModule
 from ..utils.fallback import resolve_fallback_strategy, should_use_fallback
 from ..utils.logger import setup_logger
@@ -345,7 +347,7 @@ def _solve_scales(
     size = gram.shape[-1]
 
     def solve(matrix: torch.Tensor):
-        solution, info = torch.linalg.solve_ex(matrix, rhs.unsqueeze(-1))
+        solution, info = gpu_or_torch("solve_ex", matrix, rhs.unsqueeze(-1))
         solution = solution.squeeze(-1)
         ok = (
             (info == 0)
