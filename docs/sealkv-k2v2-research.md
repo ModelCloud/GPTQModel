@@ -482,19 +482,24 @@ python scripts/benchmark_sealkv_mlx.py --packed-attention --packed-span-blocks 3
 
 For four query heads per KV head and at least 32,384 packed tokens in one
 span, Metal uses FP32 SIMD-group matrix operations for the weighted value
-sum. Each group writes its result directly from the matrix fragment.
-Shorter spans and smaller head groups use scalar accumulation. A decode
-step can use both paths when a new seal appends a short span.
+sum. Reconstructed values are staged in their native 16-bit cache dtype,
+then converted into FP32 matrix fragments before accumulation. This keeps
+the arithmetic FP32 while allowing tiles larger than the former 48-token
+float32 staging limit. Shorter spans and smaller head groups use the
+48-token scalar path. A decode step can use both paths when a new seal
+appends a short span.
 
-Median milliseconds per layer on Apple M6, batch 1, four query heads per KV
-head, and 13 paired runs against merge commit `217fa1d`. Both sides
-use the same input query, protected regions, and packed coefficients.
+The selected tile sizes are 112 tokens for K2V2 at 32K, 96 for K3V2 at
+32K, and 112 for both encodings at 64K and above. Median milliseconds per
+layer on Apple M6, batch 1, four query heads per KV head, and 25
+randomized paired runs. Both sides use the same input query, protected
+regions, and packed coefficients.
 
-| Context | K2V2 rate-2 before → after | K3V2 rate-3 before → after |
-|---|---:|---:|
-| 32K | 1.177 → 1.094 | 1.602 → 1.530 |
-| 64K | 2.114 → 1.963 | 2.493 → 2.343 |
-| 128K | 4.080 → 3.773 | 4.839 → 4.539 |
+| Context | K2V2 scalar → matrix | Speedup | K3V2 scalar → matrix | Speedup |
+|---|---:|---:|---:|---:|
+| 32K | 1.216 → 1.039 | 17.0% | 1.418 → 1.242 | 14.1% |
+| 64K | 2.202 → 1.822 | 20.8% | 2.604 → 2.218 | 17.4% |
+| 128K | 4.189 → 3.405 | 23.0% | 4.990 → 4.195 | 19.0% |
 
 The 32K parity test compares the mixed matrix and scalar result with an
 FP32 reconstruction of the packed cache and verifies the appended cache
