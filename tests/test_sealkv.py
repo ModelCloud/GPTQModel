@@ -400,6 +400,16 @@ def test_batched_prefill_preserves_individual_seal_records():
     check_materialize()
     # Force an independent block alongside intact prefill groups.
     layer._chunks[-2]["k_codes"] = layer._chunks[-2]["k_codes"].clone()
+    dense_prefill = layer.materialize()
+    layer.batch_repeat_interleave(2)
+    for actual, expected in zip(layer.materialize(), dense_prefill):
+        torch.testing.assert_close(actual, expected.repeat_interleave(2, dim=0), rtol=0, atol=0)
+    layer.reorder_cache(torch.tensor([1, 3], device=keys.device))
+    assert layer._arena is None
+    assert layer._chunks[1].group is layer._chunks[2].group
+    for actual, expected in zip(layer.materialize(), dense_prefill):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
     original = layer._chunks[1:-1]
     layer._arena = layer._stage_arena(layer._chunks)
     layer._arena_used = blocks
