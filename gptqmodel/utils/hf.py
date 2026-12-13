@@ -889,7 +889,9 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
     elif resolved is tokenizer and provider is TokenizersBackend:
         from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
-        return enable_owned_serialized_decode(tokenizer, provider, load_kwargs, model_type=model_type)
+        # Preparation may supply a package-generated tokenizer_file when it
+        # migrates a legacy graph. Only caller options can override ownership.
+        return enable_owned_serialized_decode(tokenizer, provider, kwargs, model_type=model_type)
     return resolved
 
 
