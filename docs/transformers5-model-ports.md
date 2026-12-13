@@ -451,6 +451,13 @@ flowchart LR
     T --> S
 ```
 
+## MPT positional configuration
+
+Native MPT previously built an ALiBi table for every config. It now builds
+the table when ALiBi is enabled. Without ALiBi, its learned-position variant
+applies the checkpoint position embeddings to the input, and its
+position-free variant retains the normal causal and padding masks.
+
 ## DBRX router query scope
 
 The fused DBRX decoder previously handed every cached key slot to the router

@@ -43,6 +43,10 @@ class MptModel(MptPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
+        self.wpe = (
+            nn.Embedding(config.max_seq_len, config.hidden_size)
+            if not config.attn_config.alibi and config.learned_pos_emb else None
+        )
         self.blocks = nn.ModuleList(MptBlock(config, index) for index in range(config.layers_hidden))
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon, bias=False)
         self.gradient_checkpointing = False
@@ -76,11 +80,15 @@ class MptModel(MptPreTrainedModel):
         offset = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
             position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
+        if self.wpe is not None:
+            hidden = hidden + self.wpe(position_ids)
         mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
-        key_length = mask.size(-1) if mask is not None else hidden.size(1) + offset
-        bias = build_mpt_alibi_tensor(
-            self.config.attention_heads, key_length, self.config.attn_config.alibi_bias_max, hidden.device
-        )
+        bias = None
+        if self.config.attn_config.alibi:
+            key_length = mask.size(-1) if mask is not None else hidden.size(1) + offset
+            bias = build_mpt_alibi_tensor(
+                self.config.attention_heads, key_length, self.config.attn_config.alibi_bias_max, hidden.device
+            )
         if self.config.attn_config.attn_uses_sequence_id:
             if token_type_ids is None and self.training:
                 raise ValueError("token_type_ids are required when attn_uses_sequence_id is enabled during training.")
