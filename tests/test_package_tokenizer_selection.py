@@ -279,6 +279,73 @@ def test_owned_whisper_decode_preserves_timestamp_processing(tmp_path, monkeypat
     assert len(native_calls) == previous_calls
 
 
+@pytest.mark.parametrize("model_type", ["codegen", "phi"])
+def test_owned_codegen_decode_preserves_truncation_and_cleanup(tmp_path, monkeypatch, model_type):
+    from transformers import AutoTokenizer
+
+    from gptqmodel.models.ports import gpt_bytelevel
+    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+
+    path = tmp_path / "ckpt"
+    _write(path, model_type, {"tokenizer_class": "CodeGenTokenizer", "pad_token": "<|endoftext|>"})
+    config_file = path / "config.json"
+    config_data = json.loads(config_file.read_text())
+    config_data.update(num_attention_heads=4, rotary_dim=4, bos_token_id=0, eos_token_id=0)
+    config_file.write_text(json.dumps(config_data))
+    vocab = {"<|endoftext|>": 0, "a": 1, "#": 2, "Ċ": 3, "Ġ": 4, ".": 5}
+    backend = Tokenizer(models.BPE(vocab, []))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.save(str(path / "tokenizer.json"))
+    cleanup = {
+        "clean_up_tokenization_spaces": True,
+        "clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output": True,
+    }
+    reference = AutoTokenizer.from_pretrained(path, **cleanup)
+    calls = []
+
+    class Decoder:
+        def __init__(self, pieces):
+            self.pieces = dict(pieces.items())
+
+        def _try_decode_compact(self, ids):
+            calls.append(tuple(ids))
+            return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
+
+    monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: Decoder)
+    config = load_model_config(path)
+    actual = load_hf_tokenizer(path, model_config=config, **cleanup)
+    ids = [1, 4, 5] * 48 + [3, 2, 1, 0]
+    options = {
+        "truncate_before_pattern": ["^#"],
+        "skip_special_tokens": True,
+        "clean_up_tokenization_spaces": False,
+    }
+    assert actual.decode(ids, **options) == reference.decode(ids, **options) == "a ." * 48 + "\n"
+    assert calls == [tuple(ids)]
+    cleanup_options = dict(options, clean_up_tokenization_spaces=True)
+    assert actual.decode(ids, **cleanup_options) == reference.decode(ids, **cleanup_options) == "a." * 48 + "\n"
+    assert calls == [tuple(ids)]
+    assert actual.decode(ids, clean_up_tokenization_spaces=False) == reference.decode(
+        ids, clean_up_tokenization_spaces=False
+    )
+    assert calls == [tuple(ids)] * 2
+
+    saved = tmp_path / "saved"
+    actual.save_pretrained(saved)
+    assert json.loads((saved / "tokenizer_config.json").read_text())["tokenizer_class"] == "CodeGenTokenizer"
+    restored = load_hf_tokenizer(saved, model_config=config)
+    assert restored.decode(ids, **options) == reference.decode(ids, **options)
+    assert calls == [tuple(ids)] * 3
+
+    explicit = load_hf_tokenizer(path, model_config=config, tokenizer_object=backend, **cleanup)
+    assert explicit.decode(ids, **options) == reference.decode(ids, **options)
+    monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: None)
+    fallback = load_hf_tokenizer(path, model_config=config, **cleanup)
+    assert fallback.decode(ids, **options) == reference.decode(ids, **options)
+    assert calls == [tuple(ids)] * 3
+
+
 def test_owned_bytelevel_keeps_native_cache_with_transformers_cleanup(monkeypatch):
     from transformers.tokenization_utils_tokenizers import TokenizersBackend, logger
 
