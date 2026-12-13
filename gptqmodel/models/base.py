@@ -198,6 +198,7 @@ from ..utils.torch import (
     torch_compile,
     torch_empty_cache,
 )
+from ..weight_loader.hooks import resident_execution_device
 from ..weight_loader.session import CheckpointSession
 from ..weight_loader.source import (
     CheckpointSource,
@@ -6872,14 +6873,24 @@ class BaseQModel(nn.Module):
     def lm_head_pre_quantize_generate_hook(self, inputs: List[List[torch.tensor]]) -> List[List[torch.tensor]]:
         resolved = self._resolved_pre_lm_head_norm_candidates()
         if resolved:
-            norm, _ = resolved[0]
-            norm = self.pre_quantize(norm)
-
-            for element in inputs:
-                for i in range(len(element)):
-                    element[i] = norm(element[i])
-
-            self.post_quantize(norm)
+            norm, norm_name = resolved[0]
+            norm_device = resident_execution_device(norm)
+            if norm_device is None:
+                norm = self.pre_quantize(norm, module_path=norm_name)
+                norm_device = get_device(norm)
+            elif _module_has_meta_tensors(norm):
+                norm = self._materialize_pre_quantize_module(
+                    norm, device=norm_device, module_path=norm_name,
+                )
+            else:
+                norm = move_to(norm, device=norm_device)
+            try:
+                for element in inputs:
+                    for i, activation in enumerate(element):
+                        normalized = norm(move_to(activation, device=norm_device))
+                        element[i] = move_to(normalized, device=activation.device)
+            finally:
+                self.post_quantize(norm)
         return inputs
 
     def last_block_objective_modules(self):
@@ -6974,30 +6985,37 @@ class BaseQModel(nn.Module):
         module: nn.Module,
         module_path: Optional[str] = None,
     ) -> nn.Module:
-        if get_device(module) == META or _module_has_meta_tensors(module):
-            device = self._pre_quantize_staging_device()
-            from ..utils.offload import materialize_disk_offloaded_module
-
-            if materialize_disk_offloaded_module(module, device=device):
-                # The module was disk-offloaded by this run (the pre-lm-head
-                # norm on a loaded checkpoint, for example). Restoring it from
-                # its bundle is the only source of real weights: a loaded
-                # model has no checkpoint source for `shell_module_materialize`
-                # to read (#6231).
-                return module
-            if self._materialize_floatx_layer_shell(
-                module, device, module_path=module_path
-            ):
-                return module
-            return self.shell_module_materialize(
-                target_submodule=module,
-                device=device,
-                module_path=module_path,
+        current_device = get_device(module)
+        if current_device == META or _module_has_meta_tensors(module):
+            return self._materialize_pre_quantize_module(
+                module, device=self._pre_quantize_staging_device(), module_path=module_path,
             )
-        elif get_device(module) == CPU and self.quantize_config.device != CPU:
+        if current_device == CPU and self.quantize_config.device != CPU:
             return move_to(module, device=self._pre_quantize_staging_device())
-        else:
+        return module
+
+    def _materialize_pre_quantize_module(
+        self,
+        module: nn.Module,
+        *,
+        device: torch.device,
+        module_path: Optional[str],
+    ) -> nn.Module:
+        from ..utils.offload import materialize_disk_offloaded_module
+
+        if materialize_disk_offloaded_module(module, device=device):
+            # An already loaded checkpoint has no lazy source to resolve a
+            # module that the current run moved to its own disk bundle (#6231).
             return module
+        if self._materialize_floatx_layer_shell(
+            module, device, module_path=module_path,
+        ):
+            return module
+        return self.shell_module_materialize(
+            target_submodule=module,
+            device=device,
+            module_path=module_path,
+        )
 
     def _materialize_floatx_layer_shell(
         self,
