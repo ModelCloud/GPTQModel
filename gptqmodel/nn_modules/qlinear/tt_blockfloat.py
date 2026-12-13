@@ -209,7 +209,11 @@ class _BlockfloatStorage(nn.Module):
 
         from ...utils.tt_blockfloat_quant import _pack_codes
 
-        codes = codes.to(torch.int64)
+        # Encoder output is already byte storage; widening it to int64 just to
+        # repack the nibbles allocated a full-size copy per install (#8979).
+        # Other dtypes keep the historical coercion.
+        if codes.dtype != torch.uint8:
+            codes = codes.to(torch.int64)
         expected_codes, expected_exponents = _buffer_shape(
             self.out_features, self.in_features, self.bits, self.block,
             getattr(self, "block_axis", "in"),
@@ -219,7 +223,12 @@ class _BlockfloatStorage(nn.Module):
                 f"{self.name}: exponent shape {tuple(exponents.shape)} does not "
                 f"match {tuple(expected_exponents)} (one exponent per {self.block} values)"
             )
-        packed = _pack_codes(codes, self.bits).contiguous()
+        packed = _pack_codes(codes, self.bits)
+        if packed.untyped_storage().data_ptr() == codes.untyped_storage().data_ptr():
+            # A one-byte format returns the input unchanged; keep the installed
+            # state independent of a caller-owned tensor.
+            packed = packed.clone()
+        packed = packed.contiguous()
         if tuple(packed.shape) != tuple(expected_codes):
             raise ValueError(
                 f"{self.name}: code shape {tuple(codes.shape)} does not match "
