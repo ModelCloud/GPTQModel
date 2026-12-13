@@ -26,6 +26,7 @@ from gptqmodel_torch.awq_quantize import (
     _awq_affine_qparams,
     _awq_bound_affine_codes,
     _awq_round_affine_codes,
+    _awq_round_quotient,
     _quantize_affine_groups,
 )
 from gptqmodel_torch.awq_search import (
@@ -779,7 +780,7 @@ def _awq_symmetric_grid(
     scales = _awq_repair_symmetric_scale(
         (amplitude / max_code).to(w.dtype), amplitude, max_code, decode_dtype
     )
-    codes = torch.round(w / scales)
+    codes = _awq_round_quotient(w, scales).to(w.dtype)
     codes = _awq_bound_symmetric_codes(
         codes, scales, min_code, max_code, decode_dtype
     )
@@ -6039,8 +6040,7 @@ class AWQProcessor(LoopProcessor):
                 scales, max_val, max_int, decode_dtype
             )
 
-            torch.div(src_view, scales, out=dst_view)
-            torch.round(dst_view, out=dst_view)
+            dst_view.copy_(_awq_round_quotient(src_view, scales))
             # Cap the candidate's codes exactly like the staged grid, so a
             # clipped `abs_max` scores the reconstruction the packer stores.
             bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)

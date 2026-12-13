@@ -9,6 +9,13 @@ import torch
 from .awq import pack_awq
 
 
+def _awq_round_quotient(numerator: torch.Tensor, divisor: torch.Tensor) -> torch.Tensor:
+    """Round a quotient without first rounding it to a half-precision grid."""
+    dtype = torch.promote_types(torch.promote_types(numerator.dtype, divisor.dtype), torch.float32)
+    quotient = numerator.to(dtype=dtype, copy=True)
+    return quotient.div_(divisor).round_()
+
+
 def _awq_affine_qparams(
     w: torch.Tensor,
     bits: int,
@@ -59,7 +66,7 @@ def _awq_affine_qparams(
             scales,
         )
 
-    zeros = (-torch.round(minimum / scales)).clamp_(0, max_code)
+    zeros = _awq_round_quotient(minimum, scales).neg_().clamp_(0, max_code)
     if repair and scaled_zero_offset:
         # GEMV-fast stores -scale * zero in FP16. Both that offset and every
         # possible decoded code must fit, including after zero-point rounding.
@@ -67,7 +74,7 @@ def _awq_affine_qparams(
             distance = torch.maximum(zeros, max_code - zeros).float().clamp(min=1)
             safe_scale = ((limits.max / distance) * (1 - limits.eps)).to(w.dtype)
             scales = torch.where(scales < safe_scale, scales, safe_scale)
-            zeros = (-torch.round(minimum / scales)).clamp_(0, max_code)
+            zeros = _awq_round_quotient(minimum, scales).neg_().clamp_(0, max_code)
             distance = torch.maximum(zeros, max_code - zeros).float()
             offset_wide = -scales.float() * zeros.float()
             offset_exact = offset_wide.to(w.dtype).float() == offset_wide
@@ -102,9 +109,7 @@ def _awq_bound_affine_codes(
 
 def _awq_round_affine_codes(weight, scales, zeros, max_code):
     """Round the stored-grid quotient without a low-precision intermediate."""
-    dtype = torch.promote_types(weight.dtype, torch.float32)
-    codes = weight.to(dtype=dtype, copy=True)
-    return codes.div_(scales).round_().add_(zeros).clamp_(0, max_code).to(weight.dtype)
+    return _awq_round_quotient(weight, scales).add_(zeros).clamp_(0, max_code).to(weight.dtype)
 
 
 def _quantize_affine_groups(weight, bits, *, scaled_zero_offset=False):

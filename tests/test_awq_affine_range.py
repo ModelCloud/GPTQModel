@@ -124,12 +124,13 @@ def _staged_boundary_weights(format: FORMAT, width: int, outputs: int):
     # mixed GEMM needs 8736, while GEMV-fast must fit its FP16 scaled offset.
     mixed_scale = 8180.0 if format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ) else 8736.0
     negative_scale = 4352.0 if format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ) else 4364.0
-    cases = [("negative", negative_scale, 15.0), ("positive", 4364.0, 0.0),
-             ("mixed", mixed_scale, 8.0), ("ordinary", 1.0, 7.0)]
+    cases = [("negative", negative_scale), ("positive", 4364.0),
+             ("mixed", mixed_scale), ("ordinary", 1.0)]
     cases = (cases * ((outputs + len(cases) - 1) // len(cases)))[:outputs]
-    weight = torch.stack([_boundary_row(kind, scale, width) for kind, scale, _ in cases])
-    expected_scales = torch.tensor([[scale] for _, scale, _ in cases], dtype=torch.float16)
-    expected_zeros = torch.tensor([[zero] for _, _, zero in cases], dtype=torch.float16)
+    weight = torch.stack([_boundary_row(kind, scale, width) for kind, scale in cases])
+    expected_scales = torch.tensor([[scale] for _, scale in cases], dtype=torch.float16)
+    expected_zeros = (-weight.amin(dim=-1, keepdim=True).double() / expected_scales.double()).round()
+    expected_zeros = expected_zeros.clamp(0, 15).half()
     return weight, expected_scales, expected_zeros
 
 
