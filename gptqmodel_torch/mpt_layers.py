@@ -53,9 +53,10 @@ class MptAttention(nn.Module):
 class MptMLP(nn.Module):
     def __init__(self, config, *, linear=nn.Linear):
         super().__init__()
-        self.up = linear(config.d_model, config.d_model * 4, bias=False)
+        width = config.d_model * getattr(config, "expansion_ratio", 4)
+        self.up = linear(config.d_model, width, bias=False)
         self.act = nn.GELU()
-        self.down = linear(config.d_model * 4, config.d_model, bias=False)
+        self.down = linear(width, config.d_model, bias=False)
         self.dropout = config.attn_config.attn_pdrop
 
     def forward(self, hidden_states, residual):
