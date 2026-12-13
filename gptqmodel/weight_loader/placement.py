@@ -395,6 +395,7 @@ class Placement:
 
         from .planner import _co_locate_ties, plan_auto, plan_budget
 
+        tied_groups = tuple(tied_groups)
         if self.is_bound:
             ordered = OrderedDict((rule.key, rule.target) for rule in self._rules)
             _co_locate_ties(model, ordered, tied_groups)
@@ -407,7 +408,9 @@ class Placement:
             if rule.target.is_budget:
                 if rule.key != "":
                     raise PlacementError(f"A budget policy applies to the whole model ('' rule), not {rule.key!r}.")
-                rules.update(plan_budget(model, dict(rule.target.budgets), dtype=dtype).rules)
+                rules.update(
+                    plan_budget(model, dict(rule.target.budgets), dtype=dtype, tied_groups=tied_groups).rules
+                )
                 continue
             if not rule.target.is_auto:
                 continue
@@ -423,7 +426,7 @@ class Placement:
         """Every rule must name a module of ``model``; every tensor must resolve."""
 
         module_parts = [_split(name) for name, _ in model.named_modules()]
-        tensor_parts = [_split(name) for name, _ in model.named_parameters()]
+        tensor_parts = [_split(name) for name, _ in model.named_parameters(remove_duplicate=False)]
         tensor_parts += [_split(name) for name, _ in model.named_buffers()]
         for rule in self._rules:
             if rule.depth == 0:
