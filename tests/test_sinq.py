@@ -1198,6 +1198,25 @@ def test_sinq_apply_scale_2d_matches_per_tile_reference(out_features, tile_rows,
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_sinq_apply_scale_partial_tile_does_not_expand_scales(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+
+    replay = (torch.arange(257 * 64, device=device).reshape(257, 64) % 71 - 35).to(torch.bfloat16)
+    scale = torch.linspace(0.25, 1.75, 5 * 64, device=device).reshape(5, 64)
+    expected = torch.vstack(
+        [(replay[start : start + 64].float() * scale[start // 64]).bfloat16()
+         for start in range(0, len(replay), 64)]
+    )
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = apply_sinq_scale(replay, scale, 64)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert "aten::repeat_interleave" not in {event.key for event in profile.key_averages()}
+
+
 @pytest.mark.parametrize(
     ("start", "stop"),
     [(0, 8), (3, 19), (3, 40), (7, 9), (16, 40), (0, 40)],
