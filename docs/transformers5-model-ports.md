@@ -179,14 +179,6 @@ flowchart LR
     A --> P
 ```
 
-## GPTBigCode mask allocation
-
-GPTBigCode previously built and initialized a persistent-in-memory causal
-triangle from its configured context limit. The decoder already builds the
-forward mask from the current query and cache. It now relies on that mask
-alone, so there is no context-squared buffer at construction or checkpoint
-load.
-
 ## Optional dependencies
 
 | Extra | Packages | Used by |
@@ -411,6 +403,14 @@ flowchart LR
 
 Static cache masks can include capacity past the current queries. Using the
 pre-forward cache offset keeps those slots out of the auxiliary loss.
+
+## GPTBigCode mask allocation
+
+GPTBigCode previously built and initialized a persistent-in-memory causal
+triangle from its configured context limit. The decoder already builds the
+forward mask from the current query and cache. It now relies on that mask
+alone, so there is no context-squared buffer at construction or checkpoint
+load.
 
 ## Ernie 4.5 VL MoE router scope
 
