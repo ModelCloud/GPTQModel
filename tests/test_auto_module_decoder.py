@@ -1571,6 +1571,8 @@ def test_mxfp4_fused_expert_checkpoint_tensors_resolve_blocks_scales_and_bias(tm
         )
         assert torch.equal(tensors["weight_scale"], expected_scales)
         assert torch.equal(tensors["bias"], expected_bias)
+        assert tensors["weight"].untyped_storage().nbytes() <= blocks[expert].nbytes
+        assert tensors["weight_scale"].untyped_storage().nbytes() <= scales[expert].nbytes
         resolved[name] = tensors
 
     harness = base_module.BaseQModel.__new__(base_module.BaseQModel)
