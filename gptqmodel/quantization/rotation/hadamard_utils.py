@@ -4,6 +4,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 import math
+from functools import lru_cache
 from typing import Optional
 
 import torch
@@ -307,20 +308,22 @@ def import_fast_hadamard_transform():
                 )
                 fast_hadamard_transform = _TorchHadamardTransform()
 
+@lru_cache(maxsize=64)
+def _online_hadamard_scale(width: int, dtype: torch.dtype) -> float:
+    # Keep the rounding of the previous sqrt followed by reciprocal while
+    # avoiding a tensor operation and scalar extraction on every forward.
+    return torch.tensor(width, dtype=dtype, device="cpu").sqrt().reciprocal().item()
+
+
 def matmul_hadU_cuda(X, hadK, K):
     import_fast_hadamard_transform()
 
     n = X.shape[-1]
+    scale = _online_hadamard_scale(n, torch.get_default_dtype())
     if K == 1:
-        return _hadamard_with_grad(
-            X.contiguous(), 1.0 / torch.tensor(n).sqrt()
-        )
-    # if transpose:
-    #     hadK = hadK.T.contiguous()
+        return _hadamard_with_grad(X.contiguous(), scale)
     input = X.view(-1, K, n // K)
-    input = _hadamard_with_grad(
-        input.contiguous(), 1.0 / torch.tensor(n).sqrt()
-    )
+    input = _hadamard_with_grad(input.contiguous(), scale)
     # The mixed-width factor must preserve the carrier's forward dtype.
     with torch.autocast(input.device.type, enabled=False):
         input = hadK.to(input) @ input
