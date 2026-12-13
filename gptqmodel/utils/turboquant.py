@@ -377,6 +377,7 @@ class _TurboQuantState:
         self.config = config
         self._codebooks: dict[tuple[int, int, str], tuple[torch.Tensor, torch.Tensor]] = {}
         self._signs: dict[tuple[int, int], torch.Tensor] = {}
+        self._sealkv_attention_workspace = []
 
     def codebook(self, dim: int, bits: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
         key = (dim, bits, self.config.codebook)

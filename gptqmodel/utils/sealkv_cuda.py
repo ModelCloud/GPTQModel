@@ -48,8 +48,7 @@ if tl is not None:
             delta = book - tl.load(X + row * D + coord)
             costs = tl.gather(errors, index >> B, 0) + delta * delta
             transitions = tl.reshape(costs, (branches, states))
-            errors = tl.min(transitions, 0)
-            choice = tl.argmin(transitions, 0)
+            errors, choice = tl.min(transitions, 0, return_indices=True)
             tl.store(BACK + (row * D + coord) * states + state_ids, choice.to(tl.uint8))
         tl.debug_barrier()
         state = boundary
@@ -204,28 +203,53 @@ if tl is not None:
         tl.store(OUT + offset, values)
 
     @jit
-    def _unseal_tile(CODES, MEANS, SCALES, STEPS, BOOK, record, token, col, valid, B: tl.constexpr, D: tl.constexpr):
+    def _unseal_tile(
+        CODES, MEANS, SCALES, STEPS, BOOK, record, token, col, valid,
+        B: tl.constexpr, D: tl.constexpr, DIRECT_WORDS: tl.constexpr,
+    ):
         nbytes: tl.constexpr = B * D // 8
-        if D >= 32 and B != 3:
+        if D == 128 or (D >= 32 and B != 3):
             words: tl.constexpr = B * D // 32
-            w = tl.arange(0, words)
             base = CODES.to(tl.pointer_type(tl.uint32)) + ((record * 16 + token) * words)[:, None]
-            payload = tl.load(base + w[None, :], valid[:, None], 0)
-            index = tl.broadcast_to((col * B // 32)[None, :], (token.shape[0], D))
-            lo = tl.gather(payload, index, 1)
-            hi = tl.gather(payload, (index + 1) % words, 1)
+            index = (col * B // 32)[None, :]
+            next_word = tl.where(index + 1 < words, index + 1, 0) if B == 3 else (index + 1) % words
             shift = (col * B % 32)[None, :]
-            code = ((lo >> shift) | tl.where(shift > 22, hi << ((32 - shift) % 32), 0)) & 1023
+            if DIRECT_WORDS and D == 128 and B != 3:
+                # Aligned word loads let adjacent channels share transactions.
+                lo = tl.load(base + index, valid[:, None], 0)
+                hi = tl.load(base + next_word, valid[:, None] & (shift > 22), 0)
+            else:
+                # A 128-wide 3-bit row has 12 words. Mask the four extra
+                # lanes needed to make its gather tile a power of two.
+                lanes: tl.constexpr = 16 if B == 3 else words
+                w = tl.arange(0, lanes)
+                payload = tl.load(base + w[None, :], valid[:, None] & (w[None, :] < words), 0)
+                lo = tl.gather(payload, tl.broadcast_to(index, (token.shape[0], D)), 1)
+                hi = tl.gather(payload, tl.broadcast_to(next_word, (token.shape[0], D)), 1)
+            if D == 128:
+                # One funnel shift handles both in-word and wrapped windows.
+                window = tl.inline_asm_elementwise(
+                    "shf.r.wrap.b32 $0, $1, $2, $3;",
+                    constraints="=r,r,r,r",
+                    args=[lo, hi, tl.broadcast_to(shift, lo.shape)],
+                    dtype=tl.uint32,
+                    is_pure=True,
+                    pack=1,
+                )
+            else:
+                window = (lo >> shift) | tl.where(shift > 22, hi << ((32 - shift) % 32), 0)
+            code = window & 1023
         else:
             byte = col * B // 8
+            shift = (col * B % 8)[None, :]
             codes = CODES + ((record * 16 + token) * nbytes)[:, None]
             lo = tl.load(codes + byte[None, :], valid[:, None], 0).to(tl.int32)
             hi = tl.load(codes + ((byte + 1) % nbytes)[None, :], valid[:, None], 0).to(tl.int32)
             word = lo | (hi << 8)
             if B == 3:
-                extra = tl.load(codes + ((byte + 2) % nbytes)[None, :], valid[:, None], 0).to(tl.int32)
-                word |= extra << 16
-            code = (word >> ((col * B % 8)[None, :])) & 1023
+                extra = tl.load(codes + ((byte + 2) % nbytes)[None, :], valid[:, None] & (shift == 7), 0)
+                word |= extra.to(tl.int32) << 16
+            code = (word >> shift) & 1023
         mean = tl.load(MEANS + (record * (D // 2))[:, None] + (col // 2)[None, :], valid[:, None], 0)
         level = ((mean.to(tl.int32) >> ((col % 2) * 4)[None, :]) & 15) - 8
         scale = tl.load(SCALES + record * 16 + token, valid, 0).to(tl.float32)
@@ -294,8 +318,10 @@ if tl is not None:
             pos = 128 + t
             valid = t < blocks * 16
             record = (t // 16).to(tl.int64) * BH + kvrow
-            k = _unseal_tile(KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D)
-            v = _unseal_tile(VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D)
+            # K2V2 and K3V2 benefit from gathering the 2-bit words.
+            direct_words: tl.constexpr = KB == 4 or VB != 2
+            k = _unseal_tile(KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D, direct_words)
+            v = _unseal_tile(VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, direct_words)
         if G > 1:
             score = tl.dot(q.to(QTYPE), tl.trans(k.to(QTYPE))) * SCALE
         else:
@@ -510,14 +536,28 @@ if tl is not None:
         tl.store(OUT + qrow.to(tl.int64) * D + col, out)
 
 
-def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale):
+def rotate_for_sealing(rows, signs):
+    width = rows.shape[-1]
+    out = rows.new_empty(rows.shape, dtype=torch.float32)
+    with torch.cuda.device(rows.device):
+        _rotate_rows[(rows.numel() // width,)](
+            rows.contiguous(), signs, out, width, width.bit_length() - 1, False,
+        )
+    return out
+
+
+def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *, workspace=None, strip=None):
     batch, qheads, _, dim = query.shape
     heads = sink["k"].shape[1]
-    # Long contexts amortize one intermediate write over four 64-token tiles.
-    strip = 4 if blocks >= 2048 else 1
+    if strip is None:
+        # At small batches, two tiles reduce intermediate writes while
+        # keeping more splits available for parallelism than four tiles.
+        context = 384 + blocks * 16
+        if batch <= 8 and qheads >= 16 and dim == 128 and 4096 <= context <= 65536:
+            strip = 2
+        else:
+            strip = 4 if blocks >= 2048 else 1
     splits = 6 + (blocks + 4 * strip - 1) // (4 * strip)
-    partials = query.new_empty((batch * qheads, splits, dim), dtype=torch.float32)
-    lse = partials.new_empty((batch * qheads, splits, 2))
     out = torch.empty_like(query, memory_format=torch.contiguous_format)
     mask_kind = 0 if mask is None else (1 if mask.dtype == torch.bool else 2)
     strides = (
@@ -526,6 +566,24 @@ def _packed_attention(query, sink, tail, arena, blocks, book, signs, kb, vb, mas
         else (mask.stride(0) if mask.shape[0] > 1 else 0, mask.stride(1) if mask.shape[1] > 1 else 0, mask.stride(-1))
     )
     with torch.cuda.device(query.device):
+        stream = torch.cuda.current_stream()
+        # Scratch is shared only by ordered launches on the owning stream.
+        # During graph capture the graph allocator owns its scratch instead.
+        reusable = batch == 1 and workspace is not None and not torch.cuda.is_current_stream_capturing()
+        entries = batch * qheads * splits
+        if (
+            reusable
+            and workspace
+            and workspace[0] == stream
+            and workspace[1].numel() >= entries * dim
+            and workspace[2].numel() >= entries * 2
+        ):
+            _, partials, lse = workspace
+        else:
+            partials = query.new_empty(entries * dim, dtype=torch.float32)
+            lse = query.new_empty(entries * 2, dtype=torch.float32)
+            if reusable:
+                workspace[:] = (stream, partials, lse)
         group = qheads // heads
         grouped = query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and dim >= 16
         # Amortize separate query and output rotations over long contexts.
