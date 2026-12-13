@@ -35,11 +35,11 @@ class ExaOneQModel(BaseQModel):
                 "attention": ("q:0", "k:0", "v:0", "out:1"),
             },
             "post_attention_layernorm": ("post_attention_layernorm:!",),
-            "mlp": ("c_fc_0:0", "c_fc_1:0", "c_proj:1"),
+            "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]
-    # `out_proj` and `c_proj` carry no o/down role; `c_proj` reads `act(c_fc_0(x)) * c_fc_1(x)`, linear in `c_fc_1`.
+    # `up` is the only linear input to the gated product; `down` follows the activation.
     awq_folds = (
         AWQFoldDeclaration("self_attn.attention.v", "self_attn.attention.out"),
-        AWQFoldDeclaration("mlp.c_fc_1", "mlp.c_proj"),
+        AWQFoldDeclaration("mlp.up", "mlp.down"),
     )
