@@ -292,6 +292,15 @@ flowchart LR
     S --> A["Build the attention mask in physical token order"]
 ```
 
+## GPTNeo local attention over a static cache
+
+GPTNeo previously selected local attention windows from the last rows of a
+context-sized triangle. An allocated static cache placed those rows at its
+capacity rather than the current query position. Eager attention now builds
+the local window from logical queries and the key tensor's cache offset,
+combines that visibility with the supplied mask, and fills blocked scores
+once. The reusable context-sized triangle is gone.
+
 ## GLM5-Next indexed attention with packed samples
 
 The indexer previously grouped all tokens in the packed row together. Each
