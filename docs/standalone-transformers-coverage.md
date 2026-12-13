@@ -38,6 +38,26 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Standalone AWQ projection loading
+
+Standalone AWQ projections determine a range-safe decode dtype from their scales
+when the file loader installs them or when PyTorch materializes a scale buffer
+through `load_state_dict`. A copy load uses the destination buffer's dtype.
+An assignment load uses the assigned tensor's dtype. The projection carries one
+runtime dtype value and keeps the packed checkpoint tensors as its saved state.
+
+```mermaid
+flowchart TD
+    A["load_state_dict"] --> B["_AWQLinear._load_from_state_dict"]
+    B --> C{"Scale buffer materialized without errors?"}
+    C -- Yes --> D["awq_decode_dtype checks the loaded scale range once"]
+    D --> E["_AWQLinear.forward passes the prepared dtype to awq_linear"]
+    C -- "Load error" --> F["PyTorch reports the load error"]
+    C -- "Meta buffer" --> G["Defer until scale materialization"]
+    classDef failure fill:#fdd,stroke:#c00,color:#000
+    class F failure
+```
+
 ## Recurrent radix cache memory
 
 Continuous dispatch retains up to 1 GiB of recurrent and compression state in the radix prefix index by default. The existing page-count limit also applies. Standalone causal, recurrent, Mamba, DeepSeek V4, and DeepSeek V4.1 decoders can change this limit with `model.continuous_dispatch(max_prefix_state_bytes=...)`. Set it to zero to reuse only prefixes with no saved state. This limit applies to snapshots held for future prefix reuse. Active requests keep their own state and KV pages for the duration of decoding.
