@@ -121,9 +121,14 @@ class SealKVLayer(TurboQuantLayer):
             else:
                 rotated = _unrotate(rows.float(), self.signs)
             mean = rotated.mean(-2, keepdim=True)
-            step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
-            levels = (mean / step.float().clamp_min(1e-30)).round().clamp(-8, 7).long()
-            residual = rotated - levels * step.float()
+            cuda_block = self.cuda_backend and rows.numel() and rows.shape[-2] == self.block_size
+            if cuda_block:
+                residual, packed_mean, step = self.cuda_backend.center_for_sealing(rotated, mean)
+            else:
+                step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
+                levels = (mean / step.float().clamp_min(1e-30)).round().clamp(-8, 7).long()
+                residual = rotated - levels * step.float()
+                packed_mean = _pack_codes(levels + 8, 4)
             rho = residual.std(-1, correction=0, keepdim=True).clamp_min(1e-12)
             if self.cuda_backend and residual.numel():
                 normalized, scale = self.cuda_backend.normalize_residual(residual, rho)
@@ -133,7 +138,7 @@ class SealKVLayer(TurboQuantLayer):
                 encoder = self.mlx_backend.encode_torch if self.mlx_backend and residual.numel() else _encode
             record[name + "_codes"] = encoder(normalized, bits, self.book)
             record[name + "_scale"] = scale
-            record[name + "_mean"] = _pack_codes(levels + 8, 4)
+            record[name + "_mean"] = packed_mean
             record[name + "_step"] = step
         return record
 
@@ -188,7 +193,12 @@ class SealKVLayer(TurboQuantLayer):
         length = incoming["k"].shape[-2]
         sealed = max(0, length - self.window + self.block_size - 1) // self.block_size * self.block_size
         blocks = sealed // self.block_size
-        group_limit = 8 if self.cuda_backend else 1
+        group_limit = 1
+        if self.cuda_backend:
+            # Keep eight blocks for larger batches and use up to 4096 staging
+            # rows in smaller batches to amortize the CUDA launches.
+            rows_per_block = self.batch_size * self.num_heads * self.block_size
+            group_limit = max(8, min(32, 4096 // max(1, rows_per_block)))
         for start in range(0, blocks, group_limit):
             count = min(group_limit, blocks - start)
             tensors = {
@@ -203,9 +213,7 @@ class SealKVLayer(TurboQuantLayer):
                     for name, value in tensors.items()
                 }
                 packed = self._seal(grouped)
-                chunks.extend(
-                    {name: value[index] for name, value in packed.items()} for index in range(count)
-                )
+                chunks.extend(dict(zip(packed, fields)) for fields in zip(*(x.unbind(0) for x in packed.values())))
         if length > sealed:
             chunks.append(
                 {n: x[..., sealed:, :].clone(memory_format=torch.contiguous_format) for n, x in incoming.items()}
@@ -285,12 +293,31 @@ class SealKVLayer(TurboQuantLayer):
 
     @torch.no_grad()
     def _decode_attention(self, query, key, value, mask, scale):
-        chunks = self._stage(key, value)
-        arena = self._stage_arena(chunks)
+        chunks = self._chunks
+        tail = chunks[-1]
+        append = ()
+        if (
+            query.shape[0] == 1 and query.shape[1] >= 16 and self.head_dim == 128
+            and self._arena is not None and self._arena_used == len(chunks) - 2
+            and key.shape[-2] == 1
+            and "k" in tail and tail["k"].shape[-2] < self.window
+            and self.cuda_backend.uses_grouped_tiles(query, self.num_heads)
+        ):
+            self._validate_update(key, value)
+            batch, heads, tokens, dim = tail["k"].shape
+            scratch = key.new_empty((2, batch, heads, tokens + 1, dim))
+            next_key, next_value = scratch.unbind()
+            new_tail = {"k": next_key, "v": next_value}
+            append = (key, value, next_key, next_value, key.stride(1), key.stride(3), value.stride(1), value.stride(3))
+            arena = self._arena
+        else:
+            chunks = self._stage(key, value)
+            arena = self._stage_arena(chunks)
+            tail = chunks[-1]
         output = self.cuda_backend._packed_attention(
             query,
             chunks[0],
-            chunks[-1],
+            tail,
             arena,
             len(chunks) - 2,
             self.book,
@@ -300,7 +327,11 @@ class SealKVLayer(TurboQuantLayer):
             mask,
             scale,
             workspace=self._attention_workspace,
+            append=append,
         )
+        if append:
+            # Publish only after attention has successfully dispatched.
+            chunks[-1] = new_tail
         self._arena = arena
         self._arena_used = len(chunks) - 2
         self._chunks = chunks

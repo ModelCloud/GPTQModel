@@ -377,6 +377,22 @@ window using a shared softmax normalization. Grouped queries share each
 decoded tile. Prefill, requests for attention weights and other model ports
 use the existing attention implementation.
 
+Eligible batch-one grouped decode writes the next dense tail from the split
+attention kernel when appending the token leaves the tail within its window.
+The layer publishes the new tail after dispatch.
+
+```mermaid
+flowchart TD
+    A[SealKVLayer._decode_attention] --> B{Eligible non-sealing grouped step?}
+    B -- Yes --> C[Allocate next dense tail]
+    B -- No --> D[SealKVLayer._stage and _stage_arena]
+    C --> E[_packed_attention and _attention_split]
+    D --> E
+    E --> F{Dispatch succeeds?}
+    F -- Yes --> G[Publish cache update and advance sequence length]
+    F -- No --> H[Propagate failure without publishing new tail]
+```
+
 Run the attention-only comparison against PyTorch BF16 SDPA with
 `python scripts/benchmark_sealkv_attention.py --batch 1 8 --context 16384 65536`.
 The benchmark uses the Qwen3-8B attention geometry and identical cached values
@@ -387,17 +403,21 @@ for both paths and includes K4V2 when both 2 and 4 are selected. Pass
 Model layers and cache updates are outside this attention timing. Run
 `python scripts/benchmark_sealkv_attention.py --seal-latency --batch 1 8 --bits 2 4`
 to time cache append and arena staging on steps with and without sealing.
+Use `--decode-step` to time one decode step that appends to the dense tail
+without sealing a new block. Use `--prefill-seal` to time packed-cache
+construction for an initial prompt.
 
-CUDA prefill seals up to eight complete 16-token blocks per `_seal` call.
-Each block keeps its own mean and scale and is appended as an individual
-packed record. The CPU and non-CUDA paths seal one block at a time. A
+CUDA prefill groups complete 16-token blocks per `_seal` call. The group
+limit ranges from eight to 32 blocks based on the number of batch and head
+rows per block. Each block keeps its own mean and scale and is appended as an
+individual packed record. The CPU and non-CUDA paths seal one block at a time. A
 single complete block uses that same path on CUDA. The sink and remaining
 window stay dense.
 
 ```mermaid
 flowchart LR
     Stage["SealKVLayer._stage"] --> Divide["Copy sink and find complete blocks"]
-    Divide --> Groups["Group up to eight CUDA blocks"]
+    Divide --> Groups["Group up to 32 CUDA blocks"]
     Groups --> Seal["_seal emits independent block payloads"]
     Seal --> Append["Append records in token order and copy dense tail"]
 ```

@@ -38,7 +38,7 @@ def median_ms(fn, repeats, *, cuda_graph=False):
 
 
 @torch.inference_mode()
-def run(batch, length, kb, vb, repeats, strips, cuda_graph):
+def run(batch, length, kb, vb, repeats, strips, cuda_graph, decode_step=False):
     dim, qheads, kvheads = 128, 32, 8
     blocks = (length - 384) // 16
     kw = {"device": "cuda", "dtype": torch.bfloat16}
@@ -70,6 +70,23 @@ def run(batch, length, kb, vb, repeats, strips, cuda_graph):
         return F.scaled_dot_product_attention(q, dense["k"], dense["v"], enable_gqa=True)
 
     expected = dense_decode().float()
+    if decode_step:
+        old_tail = {name: x[..., :-1, :].contiguous() for name, x in tail.items()}
+        key, value = (tail[name][..., -1:, :] for name in ("k", "v"))
+        chunks = [sink, *[{name: x[i] for name, x in arena.items()} for i in range(blocks)], old_tail]
+        layer._arena = arena
+        layer._arena_used = blocks
+
+        def steady_decode():
+            chunks[-1] = old_tail
+            layer._chunks = chunks
+            layer._seq_len = length - 1
+            return layer._decode_attention(q, key, value, None, dim**-0.5)
+
+        torch.testing.assert_close(steady_decode().float(), expected, rtol=0.02, atol=0.003)
+        print(f"{batch},{length},{kb},{vb},{median_ms(steady_decode, repeats):.4f}", flush=True)
+        return
+
     dense_ms = median_ms(dense_decode, repeats, cuda_graph=cuda_graph)
     for strip in strips:
         def packed_decode():
@@ -107,6 +124,17 @@ def seal_latency(batch, kb, vb, repeats):
 
 
 @torch.inference_mode()
+def prefill_seal_latency(batch, length, kb, vb, repeats):
+    dim, heads = 128, 8
+    cfg = LlamaConfig(head_dim=dim, num_attention_heads=32, num_key_value_heads=heads, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(kb, vb)).layers[0]
+    keys, values = (torch.randn(batch, heads, length, dim, device="cuda", dtype=torch.bfloat16) for _ in range(2))
+    layer.lazy_initialization(keys, values)
+    elapsed = median_ms(lambda: layer._stage(keys, values), repeats)
+    print(f"{batch},{length},{kb},{vb},{elapsed:.4f}", flush=True)
+
+
+@torch.inference_mode()
 def cache_size(batch, length, kb, vb):
     """Measure a live Qwen3-8B-shaped layer after prefill and one fused decode."""
     dim, heads = 128, 8
@@ -134,12 +162,16 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--cache-size", action="store_true", help="measure live cache storage instead of latency")
     modes.add_argument("--seal-latency", action="store_true", help="time append and arena staging with and without sealing")
+    modes.add_argument("--decode-step", action="store_true", help="time a non-sealing decode step including cache append")
+    modes.add_argument("--prefill-seal", action="store_true", help="time packed-cache construction on an initial prefill")
     parser.add_argument("--strip", type=int, choices=[1, 2, 4, 8], nargs="+",
                         help="override the number of packed tiles per attention split")
     parser.add_argument("--cuda-graph", action="store_true", help="measure attention via CUDA graph replay")
     args = parser.parse_args()
-    if args.cuda_graph and (args.cache_size or args.seal_latency):
-        parser.error("--cuda-graph applies to attention timing")
+    if args.cuda_graph and (args.cache_size or args.seal_latency or args.decode_step or args.prefill_seal):
+        parser.error("--cuda-graph applies to attention-only timing")
+    if args.decode_step and args.strip:
+        parser.error("--decode-step uses the runtime split schedule")
     if min(args.batch) < 1 or args.repeats < 1 or any(n <= 384 or n % 16 for n in args.context):
         parser.error("use positive batches and repeats, and contexts divisible by 16 above 384")
     torch.manual_seed(42)
@@ -158,6 +190,10 @@ if __name__ == "__main__":
     else:
         if args.cache_size:
             print("batch,context,key_bits,value_bits,bf16_bytes,sealkv_bytes,saved_pct")
+        elif args.decode_step:
+            print("batch,context,key_bits,value_bits,decode_step_ms")
+        elif args.prefill_seal:
+            print("batch,context,key_bits,value_bits,prefill_seal_ms")
         else:
             print("batch,context,key_bits,value_bits,strip,bf16_ms,packed_ms,speedup")
         for batch in args.batch:
@@ -165,5 +201,7 @@ if __name__ == "__main__":
                 for kb, vb in settings:
                     if args.cache_size:
                         cache_size(batch, context, kb, vb)
+                    elif args.prefill_seal:
+                        prefill_seal_latency(batch, context, kb, vb, args.repeats)
                     else:
-                        run(batch, context, kb, vb, args.repeats, args.strip or [None], args.cuda_graph)
+                        run(batch, context, kb, vb, args.repeats, args.strip or [None], args.cuda_graph, args.decode_step)
