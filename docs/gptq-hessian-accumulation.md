@@ -139,6 +139,30 @@ Qwen2.5-0.5B-Instruct it moved wikitext-2 PPL from 20.32 to 20.78. The
 regression is `tests/test_descact_cap_sync_4950.py`; the quality contract stays
 `tests/test_descact_sink_4742.py`.
 
+## Native GPTAQ and FOEM input pairing
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Tagged capture lookup | Both solvers scanned the remaining list for each replay sample | GPTQ's shared consumer builds the batch index once |
+| Repeated batch index | The first matching entry won | A FIFO preserves the sample order inside the batch |
+| Missing batch | Raise when the pending entry is tagged | Raise with the same batch identifier |
+
+```mermaid
+flowchart TD
+  A["NativeProcessor.process hands off tagged inputs"] --> B["_take_native_input creates _NativeInputQueue on first read"]
+  B --> C{"Matching batch in _positions?"}
+  C -- Yes --> D["Consume oldest capture of that batch"]
+  C -- No --> E{"Is a legacy untagged entry next?"}
+  E -- Yes --> F["Consume the legacy FIFO entry"]
+  E -- No --> G["Raise for missing native input"]
+  classDef error fill:#fdd,stroke:#c33
+  class G error
+```
+
+An unkeyed caller takes the earliest tagged capture if one exists. Consuming
+a capture removes its tensor reference. The solver's existing adoption and
+fallback paths discard all outstanding entries.
+
 ## Shared-input dedup for calibrated quantizers
 
 `SharedInputPlan` already groups sibling projections that read the same
