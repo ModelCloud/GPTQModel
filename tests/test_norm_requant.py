@@ -111,15 +111,21 @@ def test_tune_norm_params_trains_only_norm_gains():
     assert {name: param.requires_grad for name, param in student.named_parameters()} == grad_flags
 
 
-def test_tune_norm_params_honors_skip():
+@pytest.mark.parametrize("skip,suffixes,remaining", [
+    ("input_layernorm", ("input_layernorm",), 7),
+    (("q_norm", "k_norm"), ("q_norm", "k_norm"), 5),
+])
+def test_tune_norm_params_honors_skip(skip, suffixes, remaining):
     teacher = _tiny_qwen3()
     student = copy.deepcopy(teacher)
     names = _bare(Qwen3QModel, student).norm_module_names()
     batches = [{"input_ids": torch.randint(0, 64, (2, 16))}]
-    config = NormConfig(teacher=teacher, steps=2, skip=("q_norm", "k_norm"))
+    config = NormConfig(teacher=teacher, steps=2, skip=skip)
+    selected = _bare(Qwen3QModel, student).norm_module_names(config.types, config.skip)
     stats = tune_norm_params(student, teacher, batches, names, config)
-    assert len(stats["modules"]) == 2 * 2 + 1
-    assert not any(name.endswith(("q_norm", "k_norm")) for name in stats["modules"])
+    assert stats["modules"] == selected
+    assert len(selected) == remaining
+    assert not any(name.endswith(suffixes) for name in selected)
 
 
 def test_tune_norm_params_escapes_inference_scope_and_clears_stale_gradients():
