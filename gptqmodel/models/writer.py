@@ -2506,6 +2506,13 @@ def ModelWriter(cls):
             )
             return info
 
+        split_by_mode = _parse_split_by(split_by)
+        if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size is not None:
+            log.warn("Sharding is not supported for this quant. Disabling sharding.")
+            max_shard_size = None
+        max_shard_size_bytes = _parse_max_shard_size(max_shard_size)
+        metadata_dict = _normalize_metadata(safetensors_metadata)
+
         (
             copy_tensor_files,
             prefix_entries,
@@ -2794,12 +2801,6 @@ def ModelWriter(cls):
         model_base_name = "model"
         model_save_name = model_base_name + ".safetensors"
 
-        if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size is not None:
-            log.warn("Sharding is not supported for this quant. Disabling sharding.")
-            max_shard_size = None
-
-        max_shard_size_bytes = _parse_max_shard_size(max_shard_size)
-        metadata_dict = _normalize_metadata(safetensors_metadata)
         metadata_dict["format"] = "pt"
         if quant_method == METHOD.NVFP4:
             metadata_dict.update(
@@ -2818,7 +2819,6 @@ def ModelWriter(cls):
             )
             if quantize_config.yaqa:
                 metadata_dict["cptc_layout"] = "yaqa"
-        split_by_mode = _parse_split_by(split_by)
         if split_by_mode == "layer":
             log.warn(
                 "Model: split_by='layer' writes one sub-directory per decoder layer. "
