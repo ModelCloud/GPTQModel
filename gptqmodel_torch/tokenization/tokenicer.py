@@ -386,8 +386,40 @@ class Tokenicer():
             and (("vocab_file" in options and os.path.isfile(asset))
                  or os.path.isfile(path) or _tokenizer_file(path, asset, **options))
         ):
-            return provider
+            return Tokenicer._prefer_fast_provider(provider, options)
         return None
+
+    @staticmethod
+    def _prefer_fast_provider(provider, options):
+        """Match ``AutoTokenizer``'s fast default for SentencePiece-only assets.
+
+        The provider shortcut bypasses ``AutoTokenizer``, which would convert
+        ``LlamaTokenizer`` to ``LlamaTokenizerFast`` and use the fast
+        SentencePiece backend. Building the slow class instead changes the
+        tokenization of multi-word pieces (#9266).
+        """
+
+        if provider is None or options.get("use_fast") is False:
+            return provider
+        name = getattr(provider, "__name__", "")
+        if not name.endswith("Tokenizer") or name.endswith("TokenizerFast"):
+            return provider
+        from transformers.models.auto.tokenization_auto import tokenizer_class_from_name
+
+        try:
+            fast = tokenizer_class_from_name(name + "Fast")
+        except (KeyError, ValueError):
+            fast = None
+        if fast is not None and fast is not provider and fast.__name__.endswith("Fast"):
+            return fast
+        if name == "LlamaTokenizer":
+            # Transformers 5.x aliases ``LlamaTokenizerFast`` back to the slow
+            # class; its backend builds the fast tokenizer from the
+            # SentencePiece model, which is what AutoTokenizer returns.
+            from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+            return TokenizersBackend
+        return provider
 
     @classmethod
     def _resolve_serialized_tokenizer(
