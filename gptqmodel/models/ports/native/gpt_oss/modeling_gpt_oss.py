@@ -170,6 +170,7 @@ class GptOssDecoderLayer(mixtral.MixtralDecoderLayer):
 
 class GptOssPreTrainedModel(mixtral.MixtralPreTrainedModel):
     config_class = GptOssConfig
+    _keep_in_fp32_modules = ["input_layernorm", "post_attention_layernorm", "norm"]
     _no_split_modules = ["GptOssDecoderLayer"]
     _supports_sdpa = False
     _can_record_outputs = {
