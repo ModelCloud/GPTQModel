@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native FITQ kernels (CUDA SM80+, ROCm RDNA4) against the portable Torch module."""
 
-from dataclasses import replace
 import math
+from dataclasses import replace
 
 import pytest
 import torch
