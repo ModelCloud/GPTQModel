@@ -504,15 +504,17 @@ flowchart LR
     Bounded --> Store
 ```
 
-### Precision for early-rotated grouped BF16 decode
+### Precision for rotated grouped BF16 decode
 
 Previously, the early query rotation rounded the query to BF16. The grouped
 kernel also converted reconstructed keys, values and softmax probabilities
-to BF16 before the two tensor-core reductions.
+to BF16 before the two tensor-core reductions. This also affected the
+batch-one output-only rotation path, which rotates each query inside the
+split before scoring the packed tiles.
 
 ```mermaid
 flowchart LR
-    A[BF16 query] --> B[Rotate into FP32 scratch]
+    A[BF16 query] --> B[Rotate in FP32 before launch or inside each packed split]
     C[Packed cache] --> D[Reconstruct K and V within each tile]
     B --> E[Nearest-rounded TF32 score dot]
     D --> E
@@ -523,8 +525,11 @@ flowchart LR
     H --> I[Write BF16 output]
 ```
 
-This path is specialized for grouped BF16 decode when early query rotation is
-selected. The native CUDA path requires NVIDIA SM80 or newer, which supports
+Grouped BF16 decode uses these wider dots when the query is rotated before
+launch or the split merge applies the output rotation. For the batch-one
+output-only case, each split evaluates one packed tile to keep more CTAs
+available for the wider reductions. The native CUDA path requires NVIDIA
+SM80 or newer, which supports
 the nearest-rounding TF32 instruction. Devices outside that CUDA path continue
 to use their existing Torch or Metal decode.
 
