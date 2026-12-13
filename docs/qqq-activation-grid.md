@@ -55,6 +55,14 @@ the floor is limited to the Torch and Triton paths. Stored FP16 activations
 cannot reach this boundary because their smallest subnormal (`2**-24`) widens
 to a normal FP32 value.
 
+## Calibration moment precision
+
+`qqq_calibration_moments` contracts the FP32 deployed INT8 replay and the
+FP32 teacher residual with autocast disabled. Both the Gram and cross moment
+are accumulated in FP32 even if calibration enters or leaves an ambient
+autocast scope between batches. Previously the first autocast batch stored
+its narrowed contractions for every later update.
+
 ## Before and after
 
 The GSQ calibration built its own grid instead of reusing the kernel's:
