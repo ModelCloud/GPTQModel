@@ -29,7 +29,7 @@ def cholesky_inverse_supported(
     # Ada wins for allocating the small NVFP4 block result. Both GPUs win
     # for the larger tile-aligned Hessians with either output mode.
     small = size == 16 and torch.version.hip is None and out is None
-    measured_size = small or (256 <= size <= 8192 and size % 64 == 0)
+    measured_size = small or (256 <= size <= 8192 and size % 32 == 0)
     return (
         measured_size
         and factor.shape[0] == factor.shape[1]
