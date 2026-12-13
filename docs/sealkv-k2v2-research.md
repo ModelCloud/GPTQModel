@@ -277,6 +277,34 @@ for book in cptc cptc-rate2 cptc-rate3; do
 done
 ```
 
+### Apple Metal encode and decode timing
+
+Median milliseconds for one layer on an Apple M6 Mac mini using MLX. The
+benchmark uses BF16 at batch 1, with 8 KV heads, 32 query heads and head width
+128. Encode includes rotation, centering, Viterbi encoding and packing.
+Decode appends one token without sealing, reconstructs the full K/V cache,
+and runs MLX SDPA. Both presets receive the same seeded activations for
+encode and the same synthetic packed records for decode. The 64-token
+measurement encodes a group of four 16-token blocks.
+
+| Operation | Stock K2V2 | K2V2 rate-2 | Stock K3V2 | K3V2 rate-3 |
+|---|---:|---:|---:|---:|
+| Encode 16 tokens | 144.578 | 144.660 | 114.471 | 114.446 |
+| Encode 64 tokens | 599.160 | 599.138 | 460.115 | 460.057 |
+| Decode at 32K | 11.655 | 11.655 | 11.375 | 11.399 |
+| Decode at 64K | 24.019 | 23.986 | 23.470 | 23.478 |
+| Decode at 128K | 48.489 | 48.456 | 47.543 | 47.580 |
+
+The median paired timing change stayed within 0.3% of stock in every case.
+Each 16-token encode and decode measurement uses 21 pairs. The grouped
+encode uses 7 pairs. A seeded draw determines the execution order after
+warmup, and each timing waits for completion with `mx.eval`. CUDA fused
+decode and full-model prefill timing remain open.
+
+```sh
+python scripts/benchmark_sealkv_mlx.py --output research/sealkv_mlx_preset_timing.csv
+```
+
 ## What the source and papers show
 
 | Failure mode | Evidence and diagnostic |
