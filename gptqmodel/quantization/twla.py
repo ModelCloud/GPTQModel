@@ -683,6 +683,13 @@ def unpack_trits(qweight: torch.Tensor, in_features: int) -> torch.Tensor:
     return (codes - TERNARY_OFFSET).to(torch.int8)
 
 
+def _round_activation_groups(groups, minimum, scale, levels):
+    zero = torch.round(-minimum / scale).unsqueeze(-1)
+    scale = scale.unsqueeze(-1)
+    codes = torch.round(groups / scale + zero).clamp_(0.0, levels)
+    return (codes - zero) * scale
+
+
 @torch.no_grad()
 def quantize_activation(
     x: torch.Tensor,
@@ -707,6 +714,9 @@ def quantize_activation(
     has a negative offset, which keeps both endpoints representable; clamping
     the offset into the code range would silently compress such a group toward
     zero.
+
+    ``eps`` selects the FP64 path for small grid steps so nonconstant groups
+    can use their actual range.
 
     Infinities are saturated to the source dtype's finite range before the
     range fit, because an upstream rotation can overflow the activation dtype
@@ -757,18 +767,22 @@ def quantize_activation(
     # widened dtype can hold, so the FP32 subtraction would become ``inf`` and
     # every reconstruction below would collapse to ``0 * inf = NaN``.  Compute
     # the per-group span in FP64 and narrow only the scale.
-    span = xmax.double() - xmin.double()
-    scale = (span / levels).clamp_min(eps).to(wide.dtype)
-    zero = torch.round(-xmin / scale)
-    codes = torch.round(grouped / scale.unsqueeze(-1) + zero.unsqueeze(-1)).clamp(0.0, levels)
-    dequant = (codes - zero.unsqueeze(-1)) * scale.unsqueeze(-1)
-    # A constant group has no span to resolve.  Dividing by ``eps`` would put
-    # ``x / scale`` and ``zero`` at the same huge magnitude, so the rounded sum
-    # loses every significant bit.  Reproduce the group directly instead.
-    degenerate = span <= eps
-    if bool(degenerate.any()):
-        fallback = xmin.unsqueeze(-1).expand_as(dequant)
-        dequant = torch.where(degenerate.unsqueeze(-1), fallback, dequant)
+    step = (xmax.double() - xmin.double()) / levels
+    scale = step.clamp_min(eps).to(wide.dtype)
+    dequant = _round_activation_groups(grouped, xmin, scale, levels)
+    small_step = step < eps
+    if bool(small_step.any()):
+        selected = small_step.nonzero(as_tuple=True)
+        minimum = xmin[selected].double()
+        precise_scale = step[selected]
+        constant = precise_scale == 0
+        # Keep the real nonzero step in FP64. An exactly constant group
+        # has no grid to resolve, so publish its clipped minimum directly.
+        precise = _round_activation_groups(
+            grouped[selected].double(), minimum, torch.where(constant, 1.0, precise_scale), levels,
+        )
+        precise = torch.where(constant.unsqueeze(-1), minimum.unsqueeze(-1), precise)
+        dequant[selected] = precise.to(dequant.dtype)
     # Rounding the integer offset to the nearest code can place an endpoint up
     # to half a step outside the source range.  At the dtype maximum that
     # reconstruction is not representable, so saturate it before narrowing.
