@@ -47,12 +47,12 @@ from ..quantization.admmq import (
 from ..quantization.config import (
     METHOD,
     CalibrationConfig,
-    FOEMConfig,
-    GPTAQConfig,
     HessianConfig,
     QuantizeConfig,
     ResolvedModuleConfig,
+    _normalize_foem,
     _normalize_g2ptq,
+    _normalize_gptaq,
     _normalize_jointq,
     apply_scalar_module_overrides,
     normalize_gsq_config,
@@ -154,19 +154,9 @@ def clone_gptq_config_for_module(
         g2ptq_override = resolved_cfg.get("g2ptq", None)
         qcfg_clone.gsq = normalize_gsq_config(resolved_cfg.get("gsq", qcfg_clone.gsq))
         if gptaq_override is not None:
-            if isinstance(gptaq_override, dict):
-                qcfg_clone.gptaq = GPTAQConfig(**gptaq_override)
-            elif isinstance(gptaq_override, GPTAQConfig):
-                qcfg_clone.gptaq = gptaq_override
-            else:
-                raise ValueError("QuantizeConfig: dynamic `gptaq` must be a GPTAQConfig or dict.")
+            qcfg_clone.gptaq = _normalize_gptaq(gptaq_override)
         if foem_override is not None:
-            if isinstance(foem_override, dict):
-                qcfg_clone.foem = FOEMConfig(**foem_override)
-            elif isinstance(foem_override, FOEMConfig):
-                qcfg_clone.foem = foem_override
-            else:
-                raise ValueError("QuantizeConfig: dynamic `foem` must be a FOEMConfig or dict.")
+            qcfg_clone.foem = _normalize_foem(foem_override)
         if g2ptq_override is not None:
             qcfg_clone.g2ptq = _normalize_g2ptq(g2ptq_override)
             if qcfg_clone.g2ptq is not None and qcfg.g2ptq is None:

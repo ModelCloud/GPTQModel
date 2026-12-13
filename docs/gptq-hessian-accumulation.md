@@ -141,6 +141,24 @@ regression is `tests/test_descact_cap_sync_4950.py`; the quality contract stays
 
 ## Native GPTAQ and FOEM input pairing
 
+The per-module GPTQ config applies the same correction normalizers as the
+run-level config. A Boolean true enables the correction with its defaults,
+and false clears an inherited correction for the matching projection.
+
+| Dynamic correction | Before | After |
+| --- | --- | --- |
+| Legacy Boolean | The run accepted the field but task construction rejected it | The task uses the shared correction normalizer |
+| Dataclass or mapping | The task built or copied a correction config | The same config reaches the task through the shared normalizer |
+
+```mermaid
+flowchart TD
+  A["resolve_module_config"] --> B["clone_gptq_config_for_module"]
+  B --> C{"Does the rule specify GPTAQ or FOEM?"}
+  C -- No --> D["Keep inherited correction"]
+  C -- Yes --> E["_normalize_gptaq or _normalize_foem"]
+  E --> F["Apply normalized per-module correction"]
+```
+
 | Mechanism | Before | After |
 | --- | --- | --- |
 | Tagged capture lookup | Both solvers scanned the remaining list for each replay sample | GPTQ's shared consumer builds the batch index once |
