@@ -723,7 +723,7 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
     }
     save_file(weights, source / "model.safetensors")
     wire_owner = f"transformer.encoder.layers.0.mlp.{projection}"
-    eager = GPTQModel.load(source, device="cpu", dtype=torch.float32)
+    eager = GPTQModel.load(str(source), device="cpu", dtype=torch.float32)
     standalone_config = model_dimensions(original.config.to_dict())
     standalone_config["quantization_config"] = {"quant_method": "awq", "bits": 4, "group_size": 16}
     with torch.device("meta"):
@@ -735,7 +735,7 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
         torch.testing.assert_close(standalone_weights[f"{owner}.{field}"], expected, rtol=0, atol=0)
 
     model = GPTQModel.load(
-        source,
+        str(source),
         quantize_config=QuantizeConfig(bits=4, group_size=16, device="cpu"),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
@@ -763,7 +763,7 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
     saved_weights = load_file(output / "model.safetensors")
     assert "transformer.encoder.layers.0.mlp.dense_h_to_4h.qweight" in saved_weights
     assert f"{owner}.qweight" not in saved_weights
-    reloaded = GPTQModel.load(output, device="cpu", backend=BACKEND.TORCH, dtype=torch.float16)
+    reloaded = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16)
     with torch.inference_mode():
         logits = model.model(ids, attention_mask=mask).logits
         assert torch.isfinite(logits).all()
