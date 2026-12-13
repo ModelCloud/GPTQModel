@@ -364,7 +364,7 @@ if tl is not None:
         return tl.maximum(a, b, propagate_nan=tl.PropagateNan.ALL)
 
     @jit
-    def _center_block(X, MEAN, RESIDUAL, PACKED_MEAN, STEP, D: tl.constexpr, T: tl.constexpr):
+    def _center_block(X, MEAN, RESIDUAL, PACKED_MEAN, STEP, RHO, D: tl.constexpr, T: tl.constexpr):
         head = tl.program_id(0).to(tl.int64)
         col = tl.arange(0, D)
         mean = tl.load(MEAN + head * D + col)
@@ -382,7 +382,11 @@ if tl is not None:
         tl.store(PACKED_MEAN + head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
         tl.store(STEP + head, step)
         offset = (head * T + tl.arange(0, T))[:, None] * D + col[None, :]
-        tl.store(RESIDUAL + offset, tl.load(X + offset) - (level * step_float)[None, :])
+        residual = tl.load(X + offset) - (level * step_float)[None, :]
+        tl.store(RESIDUAL + offset, residual)
+        centered = residual - tl.sum(residual, 1)[:, None] * (1.0 / D)
+        variance = tl.sum(centered * centered, 1) * (1.0 / D)
+        tl.store(RHO + head * T + tl.arange(0, T), tl.sqrt_rn(variance))
 
     @jit
     def _hadamard_vector(x, col, LOG_D: tl.constexpr):
@@ -822,11 +826,12 @@ def center_for_sealing(rotated, mean):
     residual = torch.empty_like(rotated)
     packed_mean = mean.new_empty((*mean.shape[:-1], width // 2), dtype=torch.uint8)
     step = mean.new_empty((*mean.shape[:-1], 1), dtype=torch.bfloat16)
+    rho = rotated.new_empty((*rotated.shape[:-1], 1))
     with torch.cuda.device(rotated.device):
         _center_block[(mean.numel() // width,)](
-            rotated, mean, residual, packed_mean, step, width, tokens, enable_fp_fusion=False,
+            rotated, mean, residual, packed_mean, step, rho, width, tokens, enable_fp_fusion=False,
         )
-    return residual, packed_mean, step
+    return residual, packed_mean, step, rho
 
 
 def rotate_for_sealing(rows, signs):

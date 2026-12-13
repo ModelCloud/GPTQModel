@@ -251,6 +251,38 @@ def test_cuda_sealing_scale_matches_fp64_residual_variance(exponent):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("bits", [2, 4])
+@torch.inference_mode()
+def test_fused_centering_preserves_exact_sealed_payload(bits):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(100 + bits)
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits, bits)).layers[0]
+    block = {name: torch.randn(2, 4, 16, 128, device="cuda", dtype=torch.bfloat16) for name in ("k", "v")}
+    if not sealkv_cuda.supported(block["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(block["k"][:, :, :1], block["v"][:, :, :1])
+    actual = layer._seal(block)
+
+    for name in ("k", "v"):
+        rotated = layer.cuda_backend.rotate_for_sealing(block[name], layer.signs)
+        mean = rotated.mean(-2, keepdim=True)
+        residual, packed_mean, step, _ = layer.cuda_backend.center_for_sealing(rotated, mean)
+        normalized, scale = layer.cuda_backend.normalize_residual(
+            residual, residual.std(-1, correction=0, keepdim=True),
+        )
+        expected = {
+            name + "_codes": layer.cuda_backend.encode(normalized, bits, layer.book),
+            name + "_mean": packed_mean,
+            name + "_scale": scale,
+            name + "_step": step,
+        }
+        for field, value in expected.items():
+            torch.testing.assert_close(actual[field], value, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("bits", [2, 3, 4])
 def test_cuda_prefill_seals_bounded_groups_with_identical_payload(bits, monkeypatch):
     config = LlamaConfig(hidden_size=128, head_dim=64, num_attention_heads=2, num_hidden_layers=1)
