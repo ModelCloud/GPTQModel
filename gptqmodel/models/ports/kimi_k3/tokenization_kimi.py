@@ -223,14 +223,43 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
         return self.model.decode(cast(List[int], token_ids))
 
     def _encode_chat_segments(self, segments) -> List[int]:
-        token_ids: List[int] = []
-        for segment in segments:
-            token_ids.extend(
-                self._encode_text_piece(
-                    segment.text,
+        # Independent literal spans are already one ordinary encode slice, so
+        # submit them together and put the results back at their positions.
+        # Structural spans keep their special-token path.
+        encoded: List[Optional[List[int]]] = [None] * len(segments)
+        batch_positions: List[int] = []
+        batch_texts: List[str] = []
+        for index, segment in enumerate(segments):
+            text = segment.text
+            if (
+                not segment.allow_special
+                and text
+                and len(text) <= 25_000
+                and hasattr(self.model, "encode_ordinary_batch")
+            ):
+                batch_positions.append(index)
+                batch_texts.append(text)
+            else:
+                encoded[index] = self._encode_text_piece(
+                    text,
                     allow_special_tokens=segment.allow_special,
                 )
-            )
+
+        if batch_texts:
+            try:
+                batched = self.model.encode_ordinary_batch(batch_texts)
+            except (AttributeError, TypeError, NotImplementedError):
+                batched = None
+            if batched is None or len(batched) != len(batch_texts):
+                for index, text in zip(batch_positions, batch_texts):
+                    encoded[index] = self._encode_text_piece(text, allow_special_tokens=False)
+            else:
+                for index, ids in zip(batch_positions, batched):
+                    encoded[index] = ids
+
+        token_ids: List[int] = []
+        for ids in encoded:
+            token_ids.extend(ids)
         return token_ids
 
     def _format_chat_token_output(
