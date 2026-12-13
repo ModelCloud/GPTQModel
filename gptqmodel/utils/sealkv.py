@@ -196,32 +196,35 @@ class SealKVLayer(TurboQuantLayer):
         start = prefix["k"].shape[-2]
         end = start + len(middle) * self.block_size
         shape = (self.batch_size, self.num_heads, end + tail["k"].shape[-2], self.head_dim)
-        output = []
         group_size = self._cuda_block_group_limit()
         # Staging preserves the packed prefix already backed by the arena.
         # Newly sealed blocks may still be in separate allocations.
         cached = self._arena_used if self._arena is not None else 0
-        for name, bits in (("k", self.state.config.key_bits), ("v", self.state.config.value_bits)):
+        suffixes = ("_codes", "_mean", "_scale", "_step")
+        widths = (self.state.config.key_bits, self.state.config.value_bits)
+        output = []
+        for name, bits in zip(("k", "v"), widths):
             dense = prefix[name].new_empty(shape)
             dense[..., :start, :].copy_(prefix[name])
             dense[..., end:, :].copy_(tail[name])
-            fields = tuple(name + suffix for suffix in ("_codes", "_mean", "_scale", "_step"))
             if cached:
-                packed = {key: self._arena[key][:cached] for key in fields}
+                packed = {name + suffix: self._arena[name + suffix][:cached] for suffix in suffixes}
                 self.cuda_backend.replay(
                     packed, name, bits, self.book, self.signs, self.dtype,
                     out=dense, token_offset=start,
                     tiled=cached * self.batch_size * self.num_heads * self.block_size >= 1024,
                 )
-            for i in range(cached, len(middle), group_size):
-                group = middle[i:i + group_size]
-                packed = _replay_group(group, fields)
-                self.cuda_backend.replay(
-                    packed, name, bits, self.book, self.signs, self.dtype,
-                    out=dense, token_offset=start + i * self.block_size,
-                )
             output.append(dense)
-        return tuple(output)
+        output = tuple(output)
+        if cached < len(middle):
+            fields = tuple(name + suffix for name in ("k", "v") for suffix in suffixes)
+            for i in range(cached, len(middle), group_size):
+                packed = _replay_group(middle[i:i + group_size], fields)
+                self.cuda_backend.replay_pair(
+                    packed, *widths, self.book, self.signs, self.dtype,
+                    out=output, token_offset=start + i * self.block_size,
+                )
+        return output
 
     def _materialize(self, chunks):
         if self.cuda_backend and self.batch_size and self.num_heads and len(chunks) > 3:
