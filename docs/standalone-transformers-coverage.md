@@ -2604,6 +2604,8 @@ Qwen2.5-VL, Qwen3-VL MoE, Qwen2.5-Omni, and Qwen3-Omni MoE use the same decoder 
 
 The InternVL Chat factory can use the same decoder after qualifying the released Qwen2 or Qwen3 text architecture. The standard InternVL and Ovis2.5/Ovis2.6 loaders also use it when they retain the vendored Qwen2 tokenizer. Ovis keeps the checkpoint's authoritative serialized graph when selected, and the media processor retains the selected tokenizer.
 
+Qwen1.5-MoE, Qwen3-MoE, Qwen3-Next, and LLaVA-OneVision-1.5 can use the same decoder when the loader retains the vendored Qwen2 tokenizer. LLaVA-OneVision-1.5 continues using its package processor to prepare image and video inputs.
+
 | Checkpoint model type | Previous standalone route | Current standalone route |
 | --- | --- | --- |
 | `qwen4`, `qwen4_dense`, `qwen4dense` | Unsupported | Dense vision and text |
