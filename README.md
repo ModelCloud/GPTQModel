@@ -728,7 +728,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [ExLlama V3 / EXL3](https://github.com/ModelCloud/GPTQModel/wiki/EXL3) | turboderp and contributors, AlexBrandes (original Q4NX), Qubitium (Q4NX 3.5 bpw extension) | [Project](https://github.com/turboderp-org/exllamav3) · [Native CUDA dispatch](docs/exl3-native-decode.md) · [Source credits](gptqmodel/exllamav3/CREDITS.md) |
 | [LeapQuant](docs/leapquant.md) | Yi Pan et al., UC Berkeley | [Paper](https://arxiv.org/abs/2609.38166) · [Code](https://github.com/leapquant/LeapQuant) |
 | [SealKV](docs/turboquant.md#sealkv) | Lijie Yang, Tri Dao, Ravi Netravali, Rajarshi Saha, and Muhammed Fatih Balın | [SealKV: Accurate Low-Bit KV Compression for Faster LLM Inference](https://arxiv.org/abs/2612.02036) |
-| [SealKV QK-Balanced Rate](docs/sealkv-k2v2-research.md#checkpoint-only-balancing-of-rope-pairs) | Qubitium | GPT-QModel experimental K2V2 preset. Select `kv=SealKVConfig.qk_balanced_rate2()` on MLX Qwen3 with head dimension 128. |
+| [SealKV QK-Balanced Rate](docs/sealkv-k2v2-research.md#checkpoint-only-balancing-of-rope-pairs) | Qubitium | Experimental presets on `SealKVConfig`: `qk_balanced_rate2()`, `qk_balanced_rate3()`, and `qk_balanced_rate4()` for K2V2, K3V3, and K4V4 respectively. Available on MLX Qwen3 with head dimension 128. |
 | [TurboQuant](docs/turboquant.md) | Amir Zandieh et al. | [Paper](https://arxiv.org/abs/2504.19874) |
 | QTIP (trellis foundation for EXL3 and CPTC) | Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa | [Paper](https://arxiv.org/abs/2406.11235) · [Code](https://github.com/Cornell-RelaxML/qtip) |
 | [CPTC](docs/cptc.md) | Muhammed Fatih Balın | [Paper](https://arxiv.org/abs/2611.22019) |

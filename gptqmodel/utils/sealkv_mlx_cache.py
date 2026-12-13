@@ -29,7 +29,7 @@ class SealKVMlxCache:
         if not isinstance(config, SealKVConfig):
             raise TypeError("SealKVMlxCache requires a SealKVConfig")
         if config.balance_first_layer:
-            raise ValueError("qk_balanced_rate2 requires the Qwen3 MLX generation view")
+            raise ValueError("SealKV QK-Balanced Rate requires the Qwen3 MLX generation view")
         self.config = config
         self.head_dim = int(head_dim)
         self.dtype = dtype
