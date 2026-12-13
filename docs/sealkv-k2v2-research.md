@@ -501,6 +501,12 @@ regions, and packed coefficients.
 | 64K | 2.202 → 1.822 | 20.8% | 2.604 → 2.218 | 17.4% |
 | 128K | 4.189 → 3.405 | 23.0% | 4.990 → 4.195 | 19.0% |
 
+Interleaving the four query-head warp reductions lowered the merged
+matrix path by another 2.9–3.9%. On the same M6 setup, K2V2 moved from
+1.022 to 0.992 ms at 32K, 1.825 to 1.756 ms at 64K, and 3.465 to
+3.345 ms at 128K. K3V2 moved from 1.323 to 1.282 ms, 2.400 to 2.332 ms,
+and 4.605 to 4.457 ms at the same lengths.
+
 The 32K parity test compares the mixed matrix and scalar result with an
 FP32 reconstruction of the packed cache and verifies the appended cache
 against the replay path. These timings cover the layer kernel. Full-model

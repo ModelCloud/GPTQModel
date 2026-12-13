@@ -39,7 +39,7 @@ def _packed_tile_kernel(matrix):
             float scale = softmax_scale[0];
         """
     return mx.fast.metal_kernel(
-        name=f"gptqmodel_sealkv_packed_accumulate_tile_v10_{int(matrix)}",
+        name=f"gptqmodel_sealkv_packed_accumulate_tile_v13_{int(matrix)}",
         input_names=[
             "q", "book", "signs", *geometry_inputs,
             "kc", "km", "ks", "kt", "vc", "vm", "vs", "vt",
@@ -151,13 +151,23 @@ def _packed_tile_kernel(matrix):
                     }
                     else values_float[local * 128u + i * 32u + lane] = value[i];
                 }
+                float scores[GROUP];
                 #pragma unroll
                 for (uint g = 0u; g < GROUP; ++g) {
-                    float score = 0.0f;
+                    scores[g] = 0.0f;
                     #pragma unroll
-                    for (uint i = 0u; i < 4u; ++i) score = metal::fma(query[g][i], key[i], score);
-                    score = simd_sum(score) * scale;
-                    if (lane == 0u) weights[g][local] = score;
+                    for (uint i = 0u; i < 4u; ++i) scores[g] = metal::fma(query[g][i], key[i], scores[g]);
+                }
+                #pragma unroll
+                for (uint width = 1u; width < 32u; width <<= 1u) {
+                    #pragma unroll
+                    for (uint g = 0u; g < GROUP; ++g) {
+                        scores[g] += simd_shuffle_xor(scores[g], width);
+                    }
+                }
+                if (lane == 0u) {
+                    #pragma unroll
+                    for (uint g = 0u; g < GROUP; ++g) weights[g][local] = scores[g] * scale;
                 }
             }
             if (MATRIX) {
