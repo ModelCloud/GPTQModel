@@ -1031,3 +1031,26 @@ def test_compiled_decode_matches_eager_with_escapes():
     )
     got = compiled(result.packed, result.escapes)
     assert torch.equal(got, eager)
+
+
+@pytest.mark.parametrize("activation_dtype", [torch.bfloat16, torch.float32])
+def test_nf12_cpu_recomputes_nonfinite_reduction_before_final_rounding(activation_dtype):
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    weight = torch.zeros(16, 64, dtype=torch.bfloat16)
+    weight[:, 0] = torch.finfo(weight.dtype).max
+    weight[:, 1] = -torch.finfo(weight.dtype).max
+    # The tail is separated from the extreme terms by 34 binary digits,
+    # so even a reassociated FP64 reduction retains it exactly.
+    weight[:, 2] = 2.0 ** 95
+    module = NF12Linear(bits=12, in_features=64, out_features=16, bias=False).eval()
+    module.load_quant_result(quantize_nf12_weight(weight))
+    x = torch.ones(2, 64, dtype=activation_dtype)
+    x[0, :2] = 2.0
+    x[1, :2] = 0.0
+    expected = (x.double()[:, :2] @ weight.double()[:, :2].T) + x.double()[:, 2:3] * weight[0, 2].double()
+    with torch.inference_mode():
+        actual = module(x)
+        assert torch.equal(module.dequantize_weight(dtype=torch.float32), weight.float())
+    torch.testing.assert_close(actual, expected.to(x.dtype), rtol=0, atol=0)

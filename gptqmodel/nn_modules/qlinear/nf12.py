@@ -37,7 +37,7 @@ from ...utils.torch import dynamo_is_compiling
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import nf12_tensor_rules
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import autocast_active, linear_fp32_reduce
+from ._numerics import autocast_active, linear_fp32_reduce, recover_nonfinite_cpu_linear
 
 
 log = setup_logger()
@@ -609,12 +609,13 @@ class NF12Linear(WeightOnlyQuantLinear):
                     else nullcontext()
                 )
                 with autocast:
-                    out = torch.mm(
-                        x.reshape(-1, x.shape[-1]).to(compute_dtype),
-                        weight.t(),
-                    )
-                    if bias is not None:
-                        out = out + bias.to(compute_dtype)
+                    operand = x.reshape(-1, x.shape[-1]).to(compute_dtype)
+                    out = torch.mm(operand, weight.t())
+                    compute_bias = None if bias is None else bias.to(compute_dtype)
+                    if compute_bias is not None:
+                        out = out + compute_bias
+                    if x.device.type == "cpu" and x.dtype in (torch.bfloat16, torch.float32):
+                        out = recover_nonfinite_cpu_linear(out, operand, weight, compute_bias)
                 out = out.to(x.dtype).reshape(out_shape)
             else:
                 out = linear_fp32_reduce(x, weight, bias)
