@@ -61,6 +61,33 @@ def _fused_device():
 _FUSED_DEVICE = _fused_device()
 
 
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="requires native NVFP4 CUDA execution")
+def test_fused_nvfp4_preserves_bf16_range_after_global_scale_and_bias():
+    device = _FUSED_DEVICE
+    linear = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=3, bias=True, dtype=torch.bfloat16
+    ).to(device)
+    packed = torch.zeros((3, 8), dtype=torch.uint8, device=device)
+    packed[:, 0] = torch.tensor([7, 7 << 4, 7], dtype=torch.uint8, device=device)
+    scale = torch.tensor(2.0**-12, device=device)
+    bias = torch.tensor([0, 0, -(6 * 448 * 2.0**-12) * 2.0**126], device=device)
+    linear.load_state_dict({
+        "weight": packed,
+        "weight_scale": torch.full((3, 1), 126, dtype=torch.uint8, device=device),
+        "weight_scale_2": scale,
+        "bias": bias,
+    })
+    linear.post_init()
+    x = torch.zeros((2, 16), dtype=torch.bfloat16, device=device)
+    x[:, :2] = torch.tensor([[2.0**126, 2.0**-20], [1.0, 2.0]], device=device)
+    coefficient = 6 * 448 * 2.0**-12
+    expected = (x.double()[:, [0, 1, 0]] * coefficient + bias.double()).bfloat16()
+
+    with torch.inference_mode():
+        assert linear._fused_forward_available(x)
+        torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("device", [
     torch.device("cpu"),
