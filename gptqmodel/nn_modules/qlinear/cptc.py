@@ -29,6 +29,7 @@ from ...quantization.cptc_yaqa import (
     validate_tile_shape,
 )
 from ...quantization.nf12 import weight_to_matrix
+from ...utils.arch import cuda_capability
 from ...utils.backend import BACKEND
 from ...utils.cptc import native_ops
 from ...utils.torch import as_torch_device
@@ -367,11 +368,21 @@ class CPTCLinear(WeightOnlyQuantLinear):
         activations = hadamard(x.float() * self.cptc_input_signs.to(x.device)).to(x.dtype) if self.yaqa else x
         bias = None if self.yaqa else self.bias
         ops = native_ops(x.device)
-        if (ops is not None and self.cptc_packed.device == x.device and rows <= 16
+        if (ops is not None and self.cptc_packed.device == x.device
                 and self.codebook_format != CPTC_CODEBOOK_INSTREAM
                 and x.dtype in (torch.float16, torch.bfloat16)
                 and (x.dtype == torch.bfloat16 or self._fp16_table_exact)
-                and not (torch.is_grad_enabled() and x.requires_grad)):
+                and not (torch.is_grad_enabled() and x.requires_grad)
+                # Ada's third 8-row tile is faster than dense tiled decode
+                # at 17 rows on these BF16 projections.
+                and (rows <= 16 or (
+                    rows == 17 and not self.yaqa and x.dtype == torch.bfloat16
+                    and self.codebook_format == CPTC_CODEBOOK_BF16
+                    and self.bits == 4 and self.spec.trellis_depth == 16
+                    and self.spec.block_size == 128 and self.spec.table_q == 6
+                    and self.in_features == 4096 and self.out_features in (4096, 11008)
+                    and cuda_capability(x.device) == (8, 9)
+                ))):
             output = ops.mma(
                 activations.reshape(rows, self.in_features).contiguous(), self.cptc_packed, self.cptc_table,
                 self.cptc_coeffs, self._scale_values(), self.bits,

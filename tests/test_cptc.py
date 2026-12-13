@@ -812,6 +812,38 @@ def test_cptc_fp16_forward_preserves_small_bf16_table_entries(cptc_gpu):
     torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("out_features", [4096, 11008])
+def test_cptc_ada_seventeen_rows_use_native_mma(cptc_gpu, monkeypatch, out_features):
+    device, ops = cptc_gpu
+    if arch.cuda_capability(device) != (8, 9):
+        pytest.skip("CPTC 17-row crossover is qualified on NVIDIA Ada")
+    linear = CPTCLinear(
+        4, 4096, out_features, codebook_format=CPTC_CODEBOOK_BF16, dtype=torch.bfloat16, bias=True
+    ).to(device)
+    linear.cptc_packed.zero_()
+    linear.cptc_table.fill_(torch.tensor(0.5, dtype=torch.bfloat16).view(torch.int16).item())
+    linear.cptc_coeffs.copy_(torch.tensor(linear.spec.coefficients(), device=device))
+    linear.bias.fill_(-4.0)
+    linear.post_init()
+    # All-zero states select the first positive codebook entry, so every
+    # decoded weight is independently known to be 0.5.
+    x = torch.zeros((17, 4096), device=device, dtype=torch.bfloat16)
+    x[:, :2] = torch.arange(1, 18, device=device, dtype=torch.bfloat16)[:, None]
+    expected = (x.double().sum(dim=1, keepdim=True) * 0.5 - 4).bfloat16().expand(-1, out_features)
+    native_calls = []
+    native_mma = ops.mma
+
+    def record_mma(activations, *args):
+        native_calls.append(activations.shape[0])
+        return native_mma(activations, *args)
+
+    monkeypatch.setattr(ops, "mma", record_mma)
+    with torch.inference_mode():
+        torch.testing.assert_close(linear(x), expected, atol=0, rtol=0)
+        torch.testing.assert_close(linear(torch.cat((x, x[:1]))), torch.cat((expected, expected[:1])), atol=0, rtol=0)
+    assert native_calls == [17]
+
+
 def test_yaqa_partial_trace_and_tile_feedback():
     rng = torch.Generator().manual_seed(519)
     x = torch.randn((2, 11, 48), generator=rng)

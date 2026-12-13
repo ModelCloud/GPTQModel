@@ -445,8 +445,9 @@ flowchart LR
 ```mermaid
 flowchart TD
     A["CPTCLinear.forward"] --> B{"native_ops supports this device ordinal and JIT loads?"}
-    B -->|Yes| C{"Resident packed weights and 1 to 16 FP16 or BF16 inference rows?"}
-    C -->|Yes| D["cptc_mma decodes into CUDA MMA or RDNA4 WMMA fragments"]
+    B -->|Yes| C{"Resident packed weights and eligible inference rows?"}
+    C -->|1 to 16 eligible FP16 or BF16 rows| D["cptc_mma decodes into CUDA MMA or RDNA4 WMMA fragments"]
+    C -->|17 rows with the qualified Ada geometry| D
     C -->|No| E["cptc_decode builds one FP32 weight tile at a time"]
     B -->|CPU or unsupported GPU| F["decode_weight builds a Torch FP32 weight tile"]
     B -->|JIT build fails| W["Log the extension error"] --> F
@@ -465,6 +466,11 @@ flowchart TD
 | Fused FP16 and BF16 | ROCm RDNA4 wave32, `gfx1200` and `gfx1201` | Built both targets, ran on Radeon AI PRO R9700 (`gfx1201`) |
 | Tiled native decode with FP32 matmul | Same GPU families, prefill or FP32 input | RTX 4090, RTX 5090, R9700 |
 | Tiled Torch decode with FP32 matmul | CPU and fallback on other CUDA or ROCm architectures | CPU validated |
+
+At 17 rows, NVIDIA Ada uses one native launch for 4096-wide BF16 projections
+with 4096 or 11008 outputs, the 4-bit depth-16 BF16 codebook, 128-value blocks,
+table Q6, and no YAQA. This case previously decoded FP32 weight tiles. The
+native launch covers the extra row with a third input tile.
 
 The fused path multiplies the exact E2M5 values on the matrix units and
 applies the per-block scales in FP32. Bias joins the complete FP32 result.
