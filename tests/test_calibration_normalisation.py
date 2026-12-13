@@ -165,6 +165,18 @@ def test_min_length_filter_keeps_independent_ragged_rows_in_unbatched_items():
     assert [batch["attention_mask"].tolist() for batch in prepared] == [[[1] * 10], [[1] * 8]]
 
 
+@pytest.mark.parametrize("support_batch_quantize", [False, True])
+def test_configured_batch_size_counts_rows_inside_tokenizer_items(support_batch_quantize):
+    rows = [
+        {"input_ids": [[1, 2], [3, 4], [5, 6]]},
+        {"input_ids": [[7, 8], [9, 10]]},
+    ]
+    batches = _prepare(rows, support_batch_quantize=support_batch_quantize, batch_size=1)
+
+    assert [batch["input_ids"].tolist() for batch in batches] == [
+        [[1, 2]], [[3, 4]], [[5, 6]], [[7, 8]], [[9, 10]],
+    ]
+
 # ---------------------------------------------------------------------------
 # Defect 3: validation gaps.
 # ---------------------------------------------------------------------------
@@ -244,16 +256,3 @@ def test_nullable_chat_source_falls_back_to_text_in_columnar_data():
     batches = prepare_calibration_dataset(qmodel, rows, calibration_data_min_length=0)
 
     assert [batch["input_ids"].tolist() for batch in batches] == [[[1]], [[1, 2]]]
-
-
-@pytest.mark.parametrize("support_batch_quantize", [False, True])
-def test_configured_batch_size_counts_rows_inside_tokenizer_items(support_batch_quantize):
-    rows = [
-        {"input_ids": [[1, 2], [3, 4], [5, 6]]},
-        {"input_ids": [[7, 8], [9, 10]]},
-    ]
-    batches = _prepare(rows, support_batch_quantize=support_batch_quantize, batch_size=1)
-
-    assert [batch["input_ids"].tolist() for batch in batches] == [
-        [[1, 2]], [[3, 4]], [[5, 6]], [[7, 8]], [[9, 10]],
-    ]
