@@ -5639,6 +5639,12 @@ class AWQProcessor(LoopProcessor):
         )
 
         out_dtype = torch.result_type(input_feat, w_all)
+        # Every candidate clamps the original weights. One range check proves
+        # its extrema, affine span and largest finite grid endpoint all have
+        # headroom, including metadata rounding at the input dtype.
+        range_is_safe = (
+            not sym and bool(w_all.detach().abs().amax() <= torch.finfo(w_all.dtype).max / 4)
+        )
 
         def alloc_scratch(rows):
             clamp = torch.empty(
@@ -5743,6 +5749,8 @@ class AWQProcessor(LoopProcessor):
                 }
                 if format is not None and format != self._module_format(None):
                     quantize_kwargs["format"] = format
+                if range_is_safe:
+                    quantize_kwargs["range_is_safe"] = True
                 self._pseudo_quantize_tensor_into(
                     clamp_slice.reshape(-1, 1, n_group, group_w),
                     quant_slice.reshape(-1, 1, n_group, group_w),
@@ -5947,6 +5955,7 @@ class AWQProcessor(LoopProcessor):
         group_size: Optional[int] = None,
         format: Optional[FORMAT] = None,
         sym: Optional[bool] = None,
+        range_is_safe: bool = False,
     ) -> None:
         """Writes pseudo-quantized values into a destination tensor without reallocating.
 
@@ -5977,6 +5986,7 @@ class AWQProcessor(LoopProcessor):
                 src_view,
                 bits,
                 scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ),
+                range_is_safe=range_is_safe,
             )
 
             dst_view.copy_(src_view)

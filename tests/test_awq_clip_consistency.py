@@ -167,6 +167,22 @@ def test_clip_search_covers_every_row_for_awkward_widths(out_features):
     )
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_asymmetric_clip_uses_one_range_read_for_safe_candidate_chunks():
+    device = "cuda"
+    config = QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32,
+                            sym=False, mse={"clip_grid_budget": 0})
+    processor = _ClipTestAWQProcessor(config)
+    generator = torch.Generator(device=device).manual_seed(8)
+    weight = torch.randn(8, 64, device=device, dtype=torch.float16, generator=generator)
+    rows = torch.randn(11, 64, device=device, dtype=torch.float16, generator=generator)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = processor._compute_best_clip(weight, rows)
+    reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
+    torch.testing.assert_close(actual, _sequential_clip_grid(config, weight, rows), rtol=0, atol=0)
+    assert reads <= 1
+
+
 def test_clip_grid_slices_reference_product():
     """The unclipped reference must obey the same token tiling as candidates."""
     products = []
