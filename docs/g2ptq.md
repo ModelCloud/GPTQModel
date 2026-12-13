@@ -176,6 +176,25 @@ use the same draws without depending on the ambient process RNG state.
 
 ## Failure contracts
 
+The normal trust-region path uses the solver's FP32 statistics. If its
+quadratic bounds become nonfinite, `trust_region_beta` retries just that
+calculation on the host in FP64. It returns the ratio in the solver's
+original dtype and retains the factor representation.
+
+| Trust-region bounds | Before | After |
+| --- | --- | --- |
+| Finite in FP32 | Compute the FP32 ratio | Compute the same FP32 ratio |
+| Outside FP32 range | Intermediate infinities could corrupt a representable beta | Recompute the ratio in FP64 and return beta to the solve device |
+
+```mermaid
+flowchart TD
+    A["trust_region_beta: compute curvature and budget"] --> B{"FP32 quantities finite?"}
+    B -- Yes --> C["Use FP32 ratio"]
+    B -- No --> D["Retry factor-only trust calculation on CPU in FP64"]
+    C --> E["Return beta in the input dtype"]
+    D --> E
+```
+
 - **No statistics.** A module the refresh never reached (for example a routed
   expert outside the captured subset) keeps GPTQ's captured Hessian and runs
   plain `GPTQ.quantize`. This is per module, not per run. The first fallback
