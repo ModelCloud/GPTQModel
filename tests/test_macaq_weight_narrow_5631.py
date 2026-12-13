@@ -16,11 +16,12 @@ range fits.
 
 from __future__ import annotations
 
+import pytest
 import torch
 import torch.nn as nn
 
 import gptqmodel.nn_modules.qlinear.macaq as macaq_module
-from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
+from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear, MacaqTritonLinear
 from gptqmodel.quantization.macaq import macaq_quantize_weight
 
 
@@ -32,7 +33,7 @@ OVERFLOWING_WEIGHT = 65536.0
 UNDERFLOWING_WEIGHT = 2.0**-28
 
 
-def _pack(weight: float, dtype: torch.dtype) -> tuple[MacaqLinear, nn.Linear]:
+def _pack(weight: float, dtype: torch.dtype, cls=MacaqLinear) -> tuple[MacaqLinear, nn.Linear]:
     linear = nn.Linear(IN_FEATURES, OUT_FEATURES, bias=False)
     linear.weight.data.fill_(weight)
     result = macaq_quantize_weight(
@@ -44,7 +45,7 @@ def _pack(weight: float, dtype: torch.dtype) -> tuple[MacaqLinear, nn.Linear]:
         do_flip=False,
         exp_screen=False,
     )
-    layer = MacaqLinear(
+    layer = cls(
         bits=4,
         group_size=32,
         in_features=IN_FEATURES,
@@ -215,3 +216,32 @@ def test_fp16_autocast_keeps_the_wide_underflow_decode_finite():
 
     assert torch.equal(actual, reference)
     assert actual[0, 0].item() > 0
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("weight", "activation", "wide"),
+    [(OVERFLOWING_WEIGHT, 0.25, True), (UNDERFLOWING_WEIGHT, 65504.0, True), (1.0, 2.0, False)],
+    ids=["overflow", "underflow", "native-control"],
+)
+def test_triton_w4a16_checks_packed_range_before_narrowing(weight, activation, wide, monkeypatch):
+    if not torch.cuda.is_available() or not macaq_module.triton_mxfp4_available(torch.device("cuda")):
+        pytest.skip("requires supported MACaQ Triton accelerator")
+    layer, _ = _pack(weight, torch.float16, MacaqTritonLinear)
+    layer = layer.cuda()
+    x = _input(activation, torch.float16).cuda()
+    packed_weight = layer.dequantize(dtype=torch.float32)
+    assert packed_weight.eq(weight).all()
+    expected = (x.double() @ packed_weight.double().t()).to(x.dtype)
+    original = macaq_module.mxfp4_w4a16_linear
+    launched = []
+
+    def record(*args, **kwargs):
+        launched.append(kwargs["wide_weight"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(macaq_module, "mxfp4_w4a16_linear", record)
+    with torch.inference_mode():
+        actual = layer(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert launched == [wide]
