@@ -210,7 +210,7 @@ class InternLM2PreTrainedModel(TypedPreTrainedModel):
 class InternLM2Model(InternLM2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.tok_embeddings = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList([InternLM2DecoderLayer(config, i) for i in range(config.layers_hidden)])
         self.norm = InternLM2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = InternLM2RotaryEmbedding(config)
@@ -218,10 +218,10 @@ class InternLM2Model(InternLM2PreTrainedModel):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.tok_embeddings
+        return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.tok_embeddings = value
+        self.token_embedding = value
 
     @merge_with_config_defaults
     @capture_outputs
@@ -233,7 +233,7 @@ class InternLM2Model(InternLM2PreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids or inputs_embeds")
         if inputs_embeds is None:
-            inputs_embeds = self.tok_embeddings(input_ids)
+            inputs_embeds = self.token_embedding(input_ids)
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if position_ids is None:
@@ -256,7 +256,7 @@ class InternLM2Model(InternLM2PreTrainedModel):
 
 
 class InternLM2ForCausalLM(InternLM2PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"output.weight": "model.tok_embeddings.weight"}
+    _tied_weights_keys = {"output.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
         super().__init__(config)
@@ -265,10 +265,10 @@ class InternLM2ForCausalLM(InternLM2PreTrainedModel, GenerationMixin):
         self.post_init()
 
     def get_input_embeddings(self):
-        return self.model.tok_embeddings
+        return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.tok_embeddings = value
+        self.model.token_embedding = value
 
     def get_output_embeddings(self):
         return self.output
