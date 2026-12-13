@@ -6,7 +6,7 @@ The research branch incorporates upstream `13cc464`, including [the batched CUDA
 
 **Prioritize calibration-free candidates with bounded seal-time work.** Start with a uniform rate-2 CPTC table, then add a local search over the existing 4-bit key-mean scale. Both use the existing packed format and attention kernel. The four-direction key-scale experiment reduced median attention KL by 35% and attention-output NMSE by 22%, but requires offline query calibration. It remains a comparison point for the calibration-free work. The experiments measure fixed activations. Native GPU timings and end-to-end generation on the target workloads are still needed.
 
-The primary target is **2-bit keys and 2-bit values throughout the sealed cache**, with the stock metadata footprint and BF16 protection policy. At head width 128 the sealed rate remains 2.3828125 bits per K/V coordinate, before arena slack and protected regions. K3V3 and K4V4 are reference points for the remaining quality gap. The mixed-rate and calibrated results below are historical comparisons.
+The primary target is **2-bit keys and 2-bit values throughout the sealed cache**, with the stock metadata footprint and BF16 protection policy. At head width 128 the sealed rate remains 2.3828125 bits per K/V coordinate, before arena slack and protected regions. K3V2, K3V3 and K4V4 are reference points for the remaining quality gap. The adaptive mixed-rate and calibrated results below are historical comparisons.
 
 ## Single-pass K2V2 refinement
 
@@ -83,9 +83,13 @@ Median output NMSE ratios across four heads at each context length, paired to st
 | Add joint key refit | 1.021 | 0.943 | 1.024 | 7/12 |
 | Add ridge-regularized joint key refit | 1.015 | 0.954 | 1.023 | 7/12 |
 | Add local two-direction scale fit | 1.026 | 0.961 | 1.033 | 7/12 |
+| Stock K3V2 | 0.579 | 0.485 | 1.084 | 10/12 |
+| Stock K3V3 | 0.578 | 0.493 | 1.119 | 10/12 |
 | K4V4 reference | 0.046 | 0.080 | 0.261 | 12/12 |
 
 The short-context stack's output gains did not carry consistently across the long heads and lengths. The best pooled median among the strict K2V2 candidates was the Gaussian table alone at 0.959 of stock, with a worst case of 1.970. The joint fit reduced pooled attention KL to 0.895 and had little effect on the pooled output median versus the prior stack. Keep the table-only candidate as the first native comparison and retain the stacks as ablations until long-context generation and performance confirm a winner.
+
+Stock K3V2 and K3V3 share identical attention probabilities in this fixed-query probe. Their median attention KL ratios versus stock K2V2 are 0.226, 0.216 and 0.426 at 32K, 64K and 128K, with improvements in all 12 head–length pairs. K3V2 and K3V3 also have close output NMSE at each length. At 128K both have slightly higher median output NMSE than stock K2V2 in these four heads, despite better attention probabilities. K4V4 has substantially lower output NMSE at all three lengths here. End-to-end differences can include changes to later queries and values, which this replay holds fixed.
 
 ```sh
 mkdir -p research
@@ -97,6 +101,8 @@ done
 ```
 
 For the next CUDA run use the same three cache lengths for matched prefill, steady decode and seal-step timing. For end-to-end generation at the model's maximum RoPE span, reserve continuation positions inside the requested span or configure a span that covers both the input and generation. Keep the same setting for stock K2V2, each candidate, and K4V4.
+
+K3V2 also serves as a stock asymmetric control. For head width 128 its sealed footprint is 92.25 bytes per token and KV head, versus 76.25 bytes for K2V2 and 108.25 bytes for K3V3. This is 21% more sealed bytes than K2V2 and 15% fewer than K3V3. These figures include stock packed scale and mean metadata and exclude the shared table, arena slack and BF16 regions. The 3-bit CUDA unpack path uses a different word layout, so equal trellis depth is insufficient to infer equal decode throughput. Run the stock comparisons with `--bits 2 3 --all-pairs` in the benchmark below. [CUDA unpacker](../gptqmodel/utils/sealkv_cuda.py#L397)
 
 ```sh
 python scripts/benchmark_sealkv_attention.py --prefill-seal --batch 1 8 --context 32768 65536 131072 --bits 2 4

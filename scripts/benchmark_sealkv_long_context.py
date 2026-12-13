@@ -142,26 +142,32 @@ def main():
     sink, queries, window = 128, 32, 256
     end = (max(args.contexts) - queries - window) // 16 * 16
     cases = (
-        ("K2V2", 2, default, {}),
-        ("K4V4_reference", 4, default, {}),
-        ("rate2_gaussian", 2, rate2, {}),
-        ("rate2_gaussian_mean", 2, rate2, {"optimize_mean": True}),
-        ("rate2_mean_joint_key", 2, rate2, {"optimize_mean": True, "block_refit": "joint"}),
-        ("rate2_mean_ridge_key", 2, rate2, {"optimize_mean": True, "block_refit": "ridge_joint"}),
-        ("rate2_mean_local_scales", 2, rate2, {"optimize_mean": True, "block_refit": "local_scales"}),
+        ("K2V2", 2, 2, default, {}),
+        ("K3V2_reference", 3, 2, default, {}),
+        ("K3V3_reference", 3, 3, default, {}),
+        ("K4V4_reference", 4, 4, default, {}),
+        ("rate2_gaussian", 2, 2, rate2, {}),
+        ("rate2_gaussian_mean", 2, 2, rate2, {"optimize_mean": True}),
+        ("rate2_mean_joint_key", 2, 2, rate2, {"optimize_mean": True, "block_refit": "joint"}),
+        ("rate2_mean_ridge_key", 2, 2, rate2, {"optimize_mean": True, "block_refit": "ridge_joint"}),
+        ("rate2_mean_local_scales", 2, 2, rate2, {"optimize_mean": True, "block_refit": "local_scales"}),
     )
+    previous_key_variant = None
     value_cache = {}
     print("context,kv_head,mode,key_nmse,value_nmse,logit_mse,attention_kl,output_nmse", flush=True)
-    for label, bits, book, key_options in cases:
-        kq = reconstruct(codec, k, bits, signs, book, sink, end, encoder=encoder, **key_options)
-        variant = (bits, id(book))
-        if variant not in value_cache:
-            value_cache[variant] = reconstruct(codec, v, bits, signs, book, sink, end, encoder=encoder)
+    for label, key_bits, value_bits, book, key_options in cases:
+        key_variant = (key_bits, id(book), tuple(sorted(key_options.items())))
+        value_variant = (value_bits, id(book))
+        if key_variant != previous_key_variant:
+            kq = reconstruct(codec, k, key_bits, signs, book, sink, end, encoder=encoder, **key_options)
+            previous_key_variant = key_variant
+        if value_variant not in value_cache:
+            value_cache[value_variant] = reconstruct(codec, v, value_bits, signs, book, sink, end, encoder=encoder)
         for length in args.contexts:
             sealed_end = (length - queries - window) // 16 * 16
             trial_k, trial_v = k[:length].clone(), v[:length].clone()
             trial_k[sink:sealed_end] = kq[sink:sealed_end]
-            trial_v[sink:sealed_end] = value_cache[variant][sink:sealed_end]
+            trial_v[sink:sealed_end] = value_cache[value_variant][sink:sealed_end]
             metrics = attention_metrics(q[:, :length], k[:length], v[:length], trial_k, trial_v, sink, sealed_end, queries)
             print(f"{length},{args.head},{label}," + ",".join(f"{value:.9g}" for value in metrics), flush=True)
 
