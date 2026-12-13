@@ -1252,20 +1252,12 @@ def _save_module_replacement_safetensors(
     ):
         prefixes = sorted({*prefixes, output_prefix})
 
-    index_name = (getattr(checkpoint_source, "index_filename", None) or "model.safetensors.index.json")
-    index_path = os.path.join(save_dir, index_name) if index_name else None
-    existing_weight_map = {}
-    if index_path and os.path.exists(index_path):
-        with open(index_path, "r", encoding="utf-8") as handle:
-            existing_weight_map = json.load(handle).get("weight_map", {})
-
     drop_by_shard: Dict[str, set[str]] = {}
     replacements_by_shard: Dict[str, Dict[str, torch.Tensor]] = {}
     removed_tensor_names: List[str] = []
     matched_shards_by_prefix: Dict[str, List[str]] = {}
     for prefix in prefixes:
         checkpoint_prefixes = _checkpoint_prefixes_for_replacement(prefix, checkpoint_source)
-        runtime_prefix = {prefix}
         matched_shards = []
         for tensor_name, shard_name in checkpoint_source.weight_map.items():
             if _tensor_matches_prefixes(tensor_name, checkpoint_prefixes):
@@ -1274,14 +1266,6 @@ def _save_module_replacement_safetensors(
                     removed_tensor_names.append(tensor_name)
                 if shard_name not in matched_shards:
                     matched_shards.append(shard_name)
-        for tensor_name, shard_name in existing_weight_map.items():
-            if not _tensor_matches_prefixes(tensor_name, runtime_prefix):
-                continue
-            drop_by_shard.setdefault(shard_name, set()).add(tensor_name)
-            if tensor_name not in removed_tensor_names:
-                removed_tensor_names.append(tensor_name)
-            if shard_name not in matched_shards:
-                matched_shards.append(shard_name)
         matched_shards_by_prefix[prefix] = matched_shards
 
     tied_input_shards = list(matched_shards_by_prefix.get(input_prefix, [])) if input_prefix else []
@@ -1332,9 +1316,8 @@ def _save_module_replacement_safetensors(
             save_dir, shard_name, kind="checkpoint weight_map shard"
         )
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
-        read_path = target_path if os.path.exists(target_path) else source_path
         tensors = {}
-        with safe_open(read_path, framework="pt", device="cpu") as handler:
+        with safe_open(source_path, framework="pt", device="cpu") as handler:
             for tensor_name in handler.keys():
                 if tensor_name in dropped_names or _tensor_matches_prefixes(tensor_name, runtime_prefixes):
                     if tensor_name not in removed_tensor_names:
@@ -1357,6 +1340,8 @@ def _copy_missing_checkpoint_files(
         save_dir: str,
         *,
         include_python: bool = True,
+        replace_files: frozenset[str] = frozenset(),
+        skip_files: frozenset[str] = frozenset(),
 ) -> List[str]:
     source_root = os.path.realpath(source_dir)
     save_root = os.path.realpath(save_dir)
@@ -1368,18 +1353,24 @@ def _copy_missing_checkpoint_files(
     for root, dirnames, filenames in os.walk(source_root):
         dirnames.sort()
         relative_root = os.path.relpath(root, source_root)
-        target_root = save_root if relative_root == "." else os.path.join(save_root, relative_root)
         for filename in sorted(filenames):
             if not include_python and filename.endswith(".py"):
                 continue
-            target_path = os.path.join(target_root, filename)
-            if os.path.exists(target_path):
+            relative_path = os.path.normpath(os.path.join(relative_root, filename))
+            if relative_path in skip_files:
+                continue
+            target_path = resolve_checkpoint_path(save_root, relative_path, kind="module replacement output file")
+            if os.path.exists(target_path) and relative_path not in replace_files:
                 continue
             source_path = os.path.join(root, filename)
             assert_auxiliary_copy_allowed(source_root, source_path, kind="module replacement auxiliary file")
-            os.makedirs(target_root, exist_ok=True)
-            shutil.copy2(source_path, target_path)
-            copied.append(os.path.relpath(target_path, save_root))
+            os.makedirs(os.path.dirname(target_path), exist_ok=True)
+            if relative_path in replace_files:
+                with _atomic_shard_path(target_path) as temporary:
+                    shutil.copy2(source_path, temporary)
+            else:
+                shutil.copy2(source_path, target_path)
+            copied.append(relative_path)
     return copied
 
 
@@ -2355,12 +2346,23 @@ def ModelWriter(cls):
             trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
         )
 
+        source_root = os.path.realpath(checkpoint_source.root)
+        save_root = os.path.realpath(save_dir)
+        if source_root != save_root and os.path.commonpath((source_root, save_root)) == source_root:
+            raise ValueError("Module replacement save destination must not be nested inside its checkpoint source.")
+        source_files = frozenset(checkpoint_source.weight_map.values())
+        index_name = getattr(checkpoint_source, "index_filename", None) or "model.safetensors.index.json"
+        source_index = os.path.join(source_root, index_name)
+        index = _read_json_object(source_index) if os.path.exists(source_index) else None
+        conventional_files = frozenset({
+            "model.safetensors", "pytorch_model.safetensors",
+            "model.safetensors.index.json", "pytorch_model.safetensors.index.json",
+        })
+        selected_files = source_files | ({index_name} if index is not None else set())
+        if any(os.path.lexists(os.path.join(save_root, name)) for name in conventional_files - selected_files):
+            raise ValueError("Module replacement save destination contains another checkpoint layout.")
+
         os.makedirs(save_dir, exist_ok=True)
-        _copy_missing_checkpoint_files(
-            checkpoint_source.root,
-            save_dir,
-            include_python=preserve_remote_code,
-        )
 
         _stamp_quantizer_meta(self.quantize_config, meta_quantizer)
 
@@ -2373,11 +2375,13 @@ def ModelWriter(cls):
             save_dir=save_dir,
             metadata=metadata,
         )
-        index_name = (getattr(checkpoint_source, "index_filename", None) or "model.safetensors.index.json")
-        index_path = join(save_dir, index_name) if index_name else None
-        if index_path and os.path.exists(index_path):
-            with open(index_path, "r", encoding="utf-8") as handle:
-                index = json.load(handle)
+        _copy_missing_checkpoint_files(
+            source_root, save_dir, include_python=preserve_remote_code,
+            replace_files=source_files,
+            skip_files=frozenset(rewritten_files) | {index_name} | (conventional_files - selected_files),
+        )
+        if index is not None:
+            index_path = join(save_dir, index_name)
             weight_map = index.setdefault("weight_map", {})
             for tensor_name in removed_names:
                 weight_map.pop(tensor_name, None)
@@ -2393,8 +2397,9 @@ def ModelWriter(cls):
                 start, end = shard_headers[filename][name]["data_offsets"]
                 total_payload_bytes += end - start
             index.setdefault("metadata", {})["total_size"] = total_payload_bytes
-            with open(index_path, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(index, indent=2, sort_keys=True) + "\n")
+            with _atomic_shard_path(index_path) as temporary:
+                with open(temporary, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(index, indent=2, sort_keys=True) + "\n")
         elif len(rewritten_files) > 1:
             log.warn("Module replacement save: no safetensors index found in `%s`; updated shards only.", save_dir)
 
@@ -2419,7 +2424,7 @@ def ModelWriter(cls):
         ):
             log.warn(f"Model: {compat_warning}")
         serialized_config.save_pretrained(save_dir)
-        model_config = _read_json_object(os.path.join(save_dir, "config.json"))
+        model_config = source_config if source_config is not None else _read_json_object(join(save_dir, "config.json"))
         model_config["quantization_config"] = _read_json_object(
             os.path.join(save_dir, "quantize_config.json")
         )
