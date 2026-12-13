@@ -78,20 +78,26 @@ class EndOfWordBPE:
         self._byte_ranks, self._byte_pieces = ranks, pieces
 
     def _native_split(self, word):
-        kernel = self._native_kernel()
-        if kernel is None or not word.isascii():
+        kernel = self._native_merge
+        if kernel is None:
+            if not self._native_checked:
+                kernel = self._native_kernel()
+            if kernel is None or not word.isascii():
+                return None
+        elif not word.isascii():
             return None
-        self._prepare_bytes()
+        if self._byte_ranks is None:
+            self._prepare_bytes()
         try:
             pieces = kernel(
                 word.encode() + b"\xff", self._byte_ranks, None, 1, self._byte_pieces
             )
         except (KeyError, ValueError):
             return None
-        return tuple(
-            (piece[:-1] if piece.endswith(b"\xff") else piece).decode()
-            for piece in pieces
-        )
+        # The sentinel can only trail the final piece.
+        if pieces[-1].endswith(b"\xff"):
+            pieces[-1] = pieces[-1][:-1]
+        return tuple(piece.decode() for piece in pieces)
 
     def _split(self, word):
         if not word:
