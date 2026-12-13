@@ -303,16 +303,17 @@ class SealKVLayer(TurboQuantLayer):
                     groups = (packed,)
                 else:
                     groups = (packed,)
-                    # Combine complete encoder groups when all packed storage can be reused.
-                    if i + 4 * group_size <= len(middle):
+                    # Keep launch variants to powers of two and reuse only intact groups.
+                    remaining_groups = (len(middle) - i) // group_size
+                    if remaining_groups >= 2:
+                        group_count = min(8, 1 << (remaining_groups.bit_length() - 1))
                         views = [packed]
-                        for offset in range(i + group_size, i + 4 * group_size, group_size):
+                        for offset in range(i + group_size, i + group_count * group_size, group_size):
                             view = _packed_group_view(middle[offset:offset + group_size], fields)
                             if view is None:
                                 break
                             views.append(view)
-                        if len(views) == 4:
-                            groups = tuple(views)
+                        groups = tuple(views[:1 << (len(views).bit_length() - 1)])
                 self.cuda_backend.replay_pairs(
                     groups, *widths, self.book, self.signs, self.dtype,
                     out=output, token_offset=start + i * self.block_size,

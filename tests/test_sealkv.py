@@ -370,7 +370,7 @@ def test_batched_prefill_preserves_individual_seal_records():
     from gptqmodel.utils import sealkv_cuda
 
     torch.manual_seed(12)
-    blocks, dim = 261, 64
+    blocks, dim = 645, 64
     length = 128 + 16 * blocks + 253
     keys, values = (
         torch.randn(2, 4, length, 2 * dim, device="cuda", dtype=torch.bfloat16)[..., ::2] for _ in range(2)
