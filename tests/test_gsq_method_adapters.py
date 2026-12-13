@@ -324,3 +324,32 @@ def test_qqq_gsq_torch_checkpoint_roundtrip(tmp_path):
         with torch.no_grad():
             logits.append(loaded.model(ids, use_cache=False).logits.detach())
     torch.testing.assert_close(logits[1], logits[0], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("nonzero_code", [False, True])
+def test_qqq_gsq_chunked_loss_uses_global_teacher_energy(device, nonzero_code):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    from gptqmodel.quantization.config import GSQConfig
+    from gptqmodel.quantization.gsq_qqq import refine_qqq_codes
+
+    codes = torch.zeros((4, 4), dtype=torch.long, device=device)
+    codes[1, 0] = int(nonzero_code)
+    target = torch.zeros((4, 4), dtype=torch.float32, device=device)
+    target[0, 0] = 0.25
+    scales = torch.full((4, 1), 0.125, device=device)
+    metric = torch.eye(4, device=device)
+    # Signed nibbles 0 and 1 decode to 0 and 0.125 in this channel grid.
+    error = (codes.double() * 0.125 - target.double()).square().sum()
+    reference = target.double().square().sum()
+    expected = (error / reference).item()
+
+    for budget in (48, 4096):
+        config = GSQConfig(enabled=True, steps=1, candidates=3, max_candidate_bytes=budget)
+        _, baseline, _, history = refine_qqq_codes(
+            codes, scales, target=target, group_size=-1,
+            hessian=metric, cross_moment=torch.zeros_like(metric), config=config,
+        )
+        assert baseline == pytest.approx(expected, rel=1e-12)
+        assert history[0] == pytest.approx(expected, rel=1e-12)
