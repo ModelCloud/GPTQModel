@@ -64,6 +64,7 @@ class KimiLinearAttention(DeepseekV3Attention):
         self.q_lora_rank, self.kv_lora_rank = config.q_lora_rank, config.kv_lora_rank
         self.v_head_dim = config.v_head_dim
         self.is_causal = True
+        self.g_proj = None
         self.scaling = self.qk_head_dim**-0.5
         if self.q_lora_rank is None:
             self.q = nn.Linear(config.hidden_size, self.num_heads * self.qk_head_dim, bias=False)
