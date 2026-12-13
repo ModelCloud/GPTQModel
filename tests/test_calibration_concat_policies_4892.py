@@ -335,3 +335,31 @@ def test_concat_every_window_has_the_configured_width():
     assert len(prepared) == 4
     assert {row["input_ids"].shape[-1] for row in prepared} == {5}
     assert {row["attention_mask"].shape[-1] for row in prepared} == {5}
+
+
+def test_separator_accepts_a_tokenizer_without_an_attention_mask():
+    from types import SimpleNamespace
+
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
+    backend = Tokenizer(WordLevel(
+        {"[UNK]": 0, "one": 1, "two": 2, "three": 3, "four": 4, "sep": 5},
+        unk_token="[UNK]",
+    ))
+    backend.pre_tokenizer = Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend, pad_token="[UNK]", model_input_names=["input_ids"],
+    )
+    assert "attention_mask" not in tokenizer("sep", add_special_tokens=False)
+    qmodel = SimpleNamespace(tokenizer=tokenizer)
+    batch, = prepare_calibration_dataset(
+        qmodel, ["one two", "three four"],
+        calibration_dataset_concat_size=6, calibration_data_min_length=0,
+        calibration_concat_separator="sep",
+    )
+
+    assert batch["input_ids"].tolist() == [[1, 2, 5, 3, 4, 0]]
+    assert batch["attention_mask"].tolist() == [[True, True, True, True, True, False]]
