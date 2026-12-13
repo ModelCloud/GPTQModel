@@ -99,8 +99,8 @@ def normalize_seq_mask(
       - [B, S] with 1/0
       - [B, 1, 1, S] 'extended' masks with {0 or positive} keep and {negative large} masked
       - [B, 1, S] (rare)
-      - [B, T, T] and [B, 1, T, T] causal masks; the query axis is collapsed
-        with `any` so a token is kept when at least one query may attend to it.
+      - [B, T, T] causal masks and [B, H, Q, S] attention grids; a token is
+        kept when at least one query in any head may attend to it.
     """
     leaf: torch.Tensor | None = mask if torch.is_tensor(mask) else None
     if isinstance(mask, dict):
@@ -156,17 +156,12 @@ def _normalize_seq_mask(
             m = m > 0
 
     # Squeeze broadcast dims to reach [B, S]
-    if m.dim() == 4 and m.size(1) == 1:
-        if m.size(2) == 1:
-            # Common HF format: [B, 1, 1, S]
-            m = m[:, 0, 0, :]
-        elif m.size(2) == m.size(3):
-            # Causal mask expanded to [B, 1, S, S]; collapse query axis so any
-            # attended position is marked for retention.
-            m = m[:, 0].any(dim=1)
+    if m.dim() == 4:
+        if m.size(1) == 1:
+            m = m[:, 0]
+            m = m[:, 0, :] if m.size(1) == 1 else m.any(dim=1)
         else:
-            # Fallback: collapse singleton dim, leave seq axis for later handling
-            m = m[:, 0, 0, :]
+            m = m.any(dim=(1, 2))
     elif m.dim() == 3:
         if m.size(1) == 1:
             m = m[:, 0, :]  # [B, S]
