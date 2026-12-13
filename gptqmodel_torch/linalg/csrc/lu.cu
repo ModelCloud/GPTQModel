@@ -1,0 +1,304 @@
+// SPDX-FileCopyrightText: 2026 ModelCloud.ai
+// SPDX-License-Identifier: Apache-2.0
+
+#include <torch/extension.h>
+
+#include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAException.h>
+
+#include <cstdint>
+#include <tuple>
+
+namespace {
+
+constexpr int kThreads = 128;
+constexpr int kMaxRows = 32;
+constexpr int kMaxRhs = 8;
+constexpr int kMaxBatch = 1024;
+
+template <typename T>
+__device__ T shuffle(T value, int lane) {
+#if defined(__HIP_PLATFORM_AMD__)
+    return __shfl(value, lane, 32);
+#else
+    return __shfl_sync(0xffffffff, value, lane, 32);
+#endif
+}
+
+template <typename T>
+__device__ T shuffle_down(T value, int offset) {
+#if defined(__HIP_PLATFORM_AMD__)
+    return __shfl_down(value, offset, 32);
+#else
+    return __shfl_down_sync(0xffffffff, value, offset, 32);
+#endif
+}
+
+// A subgroup solves one system with one RHS. Each lane keeps a matrix row in
+// registers. Logical row swaps update the pivot order without moving the row.
+template <typename scalar_t, int Rows>
+__global__ void lu_vector_kernel(
+    const scalar_t* matrix, const scalar_t* rhs, scalar_t* solution, int* info,
+    int n, int batch, int64_t matrix_batch_stride, int64_t matrix_row_stride,
+    int64_t matrix_col_stride) {
+    const int lane = threadIdx.x % 32;
+    const int system = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    if (system >= batch) return;
+    matrix += system * matrix_batch_stride;
+    rhs += static_cast<int64_t>(system) * n;
+    solution += static_cast<int64_t>(system) * n;
+
+    int order = lane;
+    int pivot_lane_at_order = 0;
+    int first_singular = 0;
+    scalar_t row[Rows];
+    scalar_t value = lane < n ? rhs[lane] : scalar_t(0);
+#pragma unroll
+    for (int col = 0; col < Rows; ++col) {
+        row[col] = lane < n && col < n ? matrix[lane * matrix_row_stride + col * matrix_col_stride]
+                                       : scalar_t(lane == col);
+    }
+
+#pragma unroll
+    for (int k = 0; k < Rows; ++k) {
+        if (k >= n) break;
+        // Pack the logical order and physical lane into the reduction key.
+        // The lower logical row wins a tie, matching serial partial pivoting.
+        int key = order * 32 + lane;
+        const scalar_t magnitude = isnan(row[k]) ? scalar_t(INFINITY) : abs(row[k]);
+        scalar_t best = order >= k && lane < n ? magnitude : scalar_t(-1);
+#pragma unroll
+        for (int delta = Rows / 2; delta > 0; delta /= 2) {
+            const scalar_t candidate = shuffle_down(best, delta);
+            const int candidate_key = shuffle_down(key, delta);
+            if (candidate > best || (candidate == best && candidate_key < key)) {
+                best = candidate;
+                key = candidate_key;
+            }
+        }
+        key = shuffle(key, 0);
+        const int pivot_lane = key % 32;
+        if (lane == k) pivot_lane_at_order = pivot_lane;
+        if (order == k) order = key / 32;
+        if (lane == pivot_lane) order = k;
+
+        const scalar_t pivot = shuffle(row[k], pivot_lane);
+        if (pivot == 0 && first_singular == 0) first_singular = k + 1;
+        const scalar_t pivot_rhs = shuffle(value, pivot_lane);
+        const bool eliminate = order > k && lane < n && pivot != 0;
+        const scalar_t factor = eliminate ? row[k] / pivot : scalar_t(0);
+        if (eliminate) value = fma(-factor, pivot_rhs, value);
+#pragma unroll
+        for (int col = k + 1; col < Rows; ++col) {
+            const scalar_t pivot_value = shuffle(row[col], pivot_lane);
+            if (eliminate) row[col] = fma(-factor, pivot_value, row[col]);
+        }
+    }
+
+#pragma unroll
+    for (int k = Rows - 1; k >= 0; --k) {
+        if (k >= n) continue;
+        if (order == k) value /= row[k];
+        const int pivot_lane = shuffle(pivot_lane_at_order, k);
+        const scalar_t solved = shuffle(value, pivot_lane);
+        if (order < k) value = fma(-row[k], solved, value);
+    }
+    if (lane < n && order < n) solution[order] = value;
+    if (lane == 0) info[system] = first_singular;
+}
+
+template <typename scalar_t, int Capacity, bool Inverse>
+__global__ void lu_solve_kernel(
+    const scalar_t* matrix, const scalar_t* rhs, scalar_t* solution,
+    int* info, int n, int columns, int64_t matrix_batch_stride,
+    int64_t matrix_row_stride, int64_t matrix_col_stride) {
+    // Padding keeps shared loads of a pivot column free of FP32 bank conflicts.
+    __shared__ scalar_t lu[Capacity][Capacity + 1];
+    __shared__ int permutation[Capacity];
+    __shared__ int pivot_row;
+    __shared__ int first_singular;
+    const int lane = threadIdx.x;
+    matrix += blockIdx.x * matrix_batch_stride;
+    solution += static_cast<int64_t>(blockIdx.x) * n * columns;
+    if constexpr (!Inverse) {
+        rhs += static_cast<int64_t>(blockIdx.x) * n * columns;
+    }
+
+    for (int index = lane; index < n * n; index += blockDim.x) {
+        const int row = index / n;
+        const int col = index % n;
+        lu[row][col] = matrix[row * matrix_row_stride + col * matrix_col_stride];
+    }
+    if (lane < n) permutation[lane] = lane;
+    if (lane == 0) first_singular = 0;
+    __syncthreads();
+
+    for (int k = 0; k < n; ++k) {
+        if (lane == 0) {
+            // Strict comparisons select the first row when magnitudes tie.
+            int best_row = k;
+            scalar_t best_magnitude = abs(lu[k][k]);
+            for (int row = k + 1; row < n; ++row) {
+                const scalar_t magnitude = abs(lu[row][k]);
+                if (magnitude > best_magnitude) {
+                    best_row = row;
+                    best_magnitude = magnitude;
+                }
+            }
+            pivot_row = best_row;
+            if (best_magnitude == 0 && first_singular == 0) {
+                first_singular = k + 1;
+            }
+            const int original_row = permutation[k];
+            permutation[k] = permutation[best_row];
+            permutation[best_row] = original_row;
+        }
+        __syncthreads();
+
+        if (lane < n && pivot_row != k) {
+            const scalar_t value = lu[k][lane];
+            lu[k][lane] = lu[pivot_row][lane];
+            lu[pivot_row][lane] = value;
+        }
+        __syncthreads();
+
+        const scalar_t pivot = lu[k][k];
+        const int remaining = n - k - 1;
+        if (lane < remaining && pivot != 0) {
+            lu[k + 1 + lane][k] /= pivot;
+        }
+        __syncthreads();
+
+        if (pivot != 0) {
+            for (int index = lane; index < remaining * remaining; index += blockDim.x) {
+                const int row = k + 1 + index / remaining;
+                const int col = k + 1 + index % remaining;
+                lu[row][col] = fma(-lu[row][k], lu[k][col], lu[row][col]);
+            }
+        }
+        __syncthreads();
+    }
+
+    if (lane == 0) info[blockIdx.x] = first_singular;
+    if (lane < columns) {
+        // One thread solves each RHS column by substitution through L and U.
+        // Write column-major output to match Torch's result layout.
+        scalar_t values[Capacity];
+        for (int row = 0; row < n; ++row) {
+            const int source = permutation[row];
+            if constexpr (Inverse) {
+                values[row] = source == lane ? scalar_t(1) : scalar_t(0);
+            } else {
+                values[row] = rhs[source * columns + lane];
+            }
+            for (int col = 0; col < row; ++col) {
+                values[row] = fma(-lu[row][col], values[col], values[row]);
+            }
+        }
+        for (int row = n - 1; row >= 0; --row) {
+            for (int col = row + 1; col < n; ++col) {
+                values[row] = fma(-lu[row][col], values[col], values[row]);
+            }
+            values[row] /= lu[row][row];
+            solution[lane * n + row] = values[row];
+        }
+    }
+}
+
+template <typename scalar_t, bool Inverse>
+void launch_lu(const at::Tensor& matrix, const at::Tensor& rhs, at::Tensor& output,
+               at::Tensor& info, int n, int columns, int batch, cudaStream_t stream) {
+    const int64_t batch_stride = matrix.dim() == 3 ? matrix.stride(0) : n * n;
+    const scalar_t* input = matrix.data_ptr<scalar_t>();
+    const scalar_t* right = Inverse ? nullptr : rhs.data_ptr<scalar_t>();
+    scalar_t* solution = output.data_ptr<scalar_t>();
+    int* status = info.data_ptr<int>();
+    const int64_t row_stride = matrix.stride(-2);
+    const int64_t col_stride = matrix.stride(-1);
+    if constexpr (!Inverse) {
+        if (columns == 1 && n <= 32) {
+            const int grid = (batch + (kThreads / 32) - 1) / (kThreads / 32);
+            if (n <= 8) {
+                lu_vector_kernel<scalar_t, 8><<<grid, kThreads, 0, stream>>>(
+                    input, right, solution, status, n, batch, batch_stride, row_stride, col_stride);
+            } else if (n <= 16) {
+                lu_vector_kernel<scalar_t, 16><<<grid, kThreads, 0, stream>>>(
+                    input, right, solution, status, n, batch, batch_stride, row_stride, col_stride);
+            } else {
+                lu_vector_kernel<scalar_t, 32><<<grid, kThreads, 0, stream>>>(
+                    input, right, solution, status, n, batch, batch_stride, row_stride, col_stride);
+            }
+            return;
+        }
+    }
+    if (n <= 16) {
+        lu_solve_kernel<scalar_t, 16, Inverse><<<batch, kThreads, 0, stream>>>(
+            input, right, solution, status, n, columns, batch_stride, row_stride, col_stride);
+    } else {
+        lu_solve_kernel<scalar_t, 32, Inverse><<<batch, kThreads, 0, stream>>>(
+            input, right, solution, status, n, columns, batch_stride, row_stride, col_stride);
+    }
+}
+
+template <bool Inverse>
+std::tuple<at::Tensor, at::Tensor> lu_solve(const at::Tensor& matrix, const at::Tensor& rhs) {
+    TORCH_CHECK(matrix.is_cuda() && matrix.layout() == at::kStrided &&
+                    (matrix.scalar_type() == at::kFloat || matrix.scalar_type() == at::kDouble),
+                "native LU requires real FP32 or FP64 GPU matrices");
+    TORCH_CHECK(matrix.dim() >= 2 && matrix.size(-1) == matrix.size(-2) &&
+                    matrix.size(-1) >= 1 && matrix.size(-1) <= kMaxRows,
+                "native LU requires square matrices with 1 to ", kMaxRows, " rows");
+    TORCH_CHECK(matrix.dim() <= 3 || matrix.is_contiguous(),
+                "native LU requires contiguous matrices with multiple batch dimensions");
+    TORCH_CHECK(!matrix.is_neg(), "native LU requires resolved inputs");
+
+    const int n = static_cast<int>(matrix.size(-1));
+    const int64_t batch = matrix.numel() / (n * n);
+    TORCH_CHECK(batch <= kMaxBatch, "native LU batch exceeds ", kMaxBatch);
+    int columns = n;
+    if constexpr (!Inverse) {
+        TORCH_CHECK(rhs.device() == matrix.device() && rhs.scalar_type() == matrix.scalar_type() &&
+                        rhs.layout() == at::kStrided && rhs.is_contiguous() && !rhs.is_neg(),
+                    "native LU requires contiguous, matching GPU right-hand sides");
+        TORCH_CHECK(rhs.dim() == matrix.dim() &&
+                        rhs.sizes().slice(0, rhs.dim() - 1) ==
+                            matrix.sizes().slice(0, matrix.dim() - 1),
+                    "native LU requires matching matrix and right-hand-side dimensions");
+        TORCH_CHECK(rhs.size(-1) <= kMaxRhs, "native LU right-hand side exceeds ", kMaxRhs);
+        columns = static_cast<int>(rhs.size(-1));
+    }
+
+    const c10::cuda::CUDAGuard guard(matrix.device());
+    const auto batch_shape = matrix.sizes().slice(0, matrix.dim() - 2);
+    auto output_shape = batch_shape.vec();
+    output_shape.push_back(columns);
+    output_shape.push_back(n);
+    auto output = at::empty(output_shape, matrix.options()).transpose(-2, -1);
+    auto info = at::empty(batch_shape, matrix.options().dtype(at::kInt));
+    if (batch == 0 || columns == 0) {
+        info.zero_();
+        return {output, info};
+    }
+    const auto stream = at::cuda::getCurrentCUDAStream();
+    AT_DISPATCH_FLOATING_TYPES(matrix.scalar_type(), "gptqmodel_lu", [&] {
+        launch_lu<scalar_t, Inverse>(matrix, rhs, output, info, n, columns, batch, stream);
+    });
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return {output, info};
+}
+
+std::tuple<at::Tensor, at::Tensor> solve_ex(const at::Tensor& matrix, const at::Tensor& rhs) {
+    return lu_solve<false>(matrix, rhs);
+}
+
+std::tuple<at::Tensor, at::Tensor> inv_ex(const at::Tensor& matrix) {
+    return lu_solve<true>(matrix, at::Tensor());
+}
+
+} // namespace
+
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
+    module.def("solve_ex", &solve_ex);
+    module.def("inv_ex", &inv_ex);
+}
