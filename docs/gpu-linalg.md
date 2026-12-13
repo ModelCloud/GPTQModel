@@ -357,6 +357,63 @@ PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 32 --si
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --upper --column-major --sizes 384 448 512 640 768 896 1024
 ```
 
+## Cholesky batches through order 64 and additional blocked Hessians
+
+The native Cholesky dispatcher now admits measured medium matrix orders
+for both checked and unchecked calls. The selected input triangle and
+first failing pivot determine the same factor and status contracts as
+the existing paths.
+
+| Stage | Before | Current |
+| --- | --- | --- |
+| R9700 at orders up to 8 | One block and shared diagonal tile per matrix | One eight-lane subgroup holds each matrix in registers |
+| Qualified orders 33–64 | PyTorch factorization | One block per matrix, with a 48- or 64-wide shared tile |
+| Unbatched FP64 Hessians | 64-aligned orders and a narrower range | Additional 32-aligned orders and qualified upper and lower ranges on each GPU |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{Cholesky dtype, order, batch and triangle supported?}
+    G -- Outside measured range --> T[PyTorch]
+    G -- R9700 order 1 through 8 --> S[factor_subgroup]
+    G -- Other small or medium order --> M[factor_diagonal per matrix]
+    G -- Large unbatched FP64 --> B[copy_triangle, factor_diagonal, solve_panel, update_trailing]
+    S --> I[Factor and first failing pivot]
+    M --> I
+    B --> I
+    I -- Checked call --> C[torch._linalg_check_errors]
+```
+
+RTX 4090 uses the medium path through order 44 for FP64, and through 48
+for FP32 batches of at least three matrices. R9700 uses it through order
+64 for FP64. For FP32 on R9700, it covers orders through 40 and extends
+through 48 for batches of at least 64 matrices. The R9700 blocked solver
+also uses its fused trailing update for a wider range. For the largest
+orders, R9700 selects Torch for upper factors above 1088.
+
+The sweeps crossed consecutive medium orders, both selected triangles,
+unbatched row-major and column-major layouts, and batch counts up to 128.
+The public dispatch timings alternated with the matching PyTorch operation.
+
+| GPU | Newly enabled path | Cases per API | Median checked / unchecked vs Torch |
+| --- | --- | ---: | ---: |
+| RTX 4090 | Medium FP32 and FP64 | 488 | 1.24× / 1.41× |
+| Radeon AI PRO R9700 | Medium FP32 and FP64 | 912 | 1.41× / 1.69× |
+| RTX 4090 | Blocked FP64 | 32 | 1.54× / 1.58× |
+| Radeon AI PRO R9700 | Blocked FP64 | 50 | 1.74× / 1.76× |
+
+Previously unsupported FP64 shapes that now use the blocked path improved
+the full GPTQ Hessian recovery sequence by 1.34× on RTX 4090 and 1.13× on
+R9700 at the median versus the preceding dispatch. This sequence includes
+factorization, inversion and the final upper factor. Its maximum relative
+error against the independently damped FP64 inverse was below `1e-6`.
+The direct Cholesky sweeps had maximum factor reconstruction residuals of
+`1.31e-7` in FP32 and `8.87e-16` in FP64.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 64 --sizes $(seq 33 64)
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --upper --column-major --sizes $(seq 192 32 512)
+```
+
 ## FP32 diagonal factorization and aligned FP64 Cholesky
 
 For small FP32 orders 12–32, each diagonal tile accumulates the trailing

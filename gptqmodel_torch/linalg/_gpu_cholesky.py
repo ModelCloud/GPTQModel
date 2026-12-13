@@ -11,7 +11,7 @@ import torch
 from ._gpu_bridge import load_kernel, supported_device
 
 
-def _supported(matrix: torch.Tensor, *, check_errors: bool) -> bool:
+def _supported(matrix: torch.Tensor, *, upper: bool, check_errors: bool) -> bool:
     """Check whether the native kernel accepts the input without compiling it."""
 
     if not isinstance(matrix, torch.Tensor) or not supported_device(matrix):
@@ -25,18 +25,27 @@ def _supported(matrix: torch.Tensor, *, check_errors: bool) -> bool:
         return False
     if not (matrix.is_contiguous() or (matrix.ndim == 2 and matrix.stride() == (1, n))):
         return False
-    # A block factors each small matrix independently. On CUDA the checked
-    # FP32 path has a tighter measured order limit because it reads status.
-    small_limit = 22 if check_errors and matrix.dtype == torch.float32 and not torch.version.hip else 32
-    if n <= small_limit:
+    if n <= 32:
+        # Ada's checked FP32 path reads status before returning.
+        if check_errors and matrix.dtype == torch.float32 and not torch.version.hip and n > 22:
+            return False
         return matrix.ndim == 2 or 0 < math.prod(matrix.shape[:-2]) <= 128
-    # The blocked algorithm beats the native solver only for the measured
-    # FP64 Hessian orders. Larger FP32 matrices use Torch's solver.
+    if n <= 64:
+        batch = math.prod(matrix.shape[:-2])
+        if not 1 <= batch <= 128:
+            return False
+        if matrix.dtype == torch.float64:
+            return torch.version.hip is not None or n <= 44
+        if torch.version.hip:
+            return n <= 40 or (n <= 48 and batch >= 64)
+        return n <= 48 and batch >= 3
     if matrix.ndim != 2 or matrix.dtype != torch.float64:
         return False
     if torch.version.hip:
-        return 320 <= n <= 1472 and n % 64 == 0
-    return 256 <= n <= 2048 and n % 64 == 0 and (n >= 576 or n % 128 == 0)
+        if 288 <= n <= 1024:
+            return n % 32 == 0
+        return n % 64 == 0 and 1024 < n <= (1088 if upper else 1536)
+    return (192 <= n <= 512 and n % 32 == 0) or (576 <= n <= 2048 and n % 64 == 0)
 
 
 def cholesky_ex_supported(
@@ -44,7 +53,7 @@ def cholesky_ex_supported(
 ) -> bool:
     """Check the operand envelope for :func:`cholesky_ex`."""
 
-    return _supported(matrix, check_errors=check_errors)
+    return _supported(matrix, upper=upper, check_errors=check_errors)
 
 
 def _unchecked_cholesky_ex(
@@ -69,7 +78,7 @@ def cholesky_ex(
 def cholesky_supported(matrix: torch.Tensor, *, upper: bool = False) -> bool:
     """Check the operand envelope for the checked Cholesky factorization."""
 
-    return _supported(matrix, check_errors=True)
+    return _supported(matrix, upper=upper, check_errors=True)
 
 
 def _unchecked_cholesky(matrix: torch.Tensor, *, upper: bool = False) -> torch.Tensor:
