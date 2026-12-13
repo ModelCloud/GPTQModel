@@ -414,10 +414,11 @@ class SealKVLayer(TurboQuantLayer):
                     sources = []
                     for packed, records in spans:
                         if packed is None:
-                            sources.extend(record[name].unsqueeze(0) for record in records)
+                            sources.extend(record[name].reshape(-1) for record in records)
                         else:
-                            sources.append(packed[name])
-                    torch.cat(sources, out=destination)
+                            sources.append(packed[name].view(-1))
+                    # Concatenate contiguous flat buffers so CUDA can batch the copies.
+                    torch.cat(sources, out=destination.view(-1))
                 else:
                     torch.stack([block[name] for block in new_chunks], out=destination)
         chunks[1 + start:1 + count] = [_ArenaBlock(arena, index) for index in range(start, count)]
