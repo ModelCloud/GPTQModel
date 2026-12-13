@@ -157,3 +157,21 @@ def test_tritonv2_m1_still_uses_gemv():
     x8 = torch.randn(8, 4096, device="cuda", dtype=torch.float16)
     assert module._can_use_rocm_gemv(x1) is True
     assert module._can_use_rocm_gemm(x8) is True
+
+
+@requires_ada
+@pytest.mark.cuda
+def test_empty_tritonv2_batch_avoids_dense_decode():
+    module = _make_tritonv2(4096, 11008, torch.float16)
+    x = torch.empty((2, 0, 4096), device="cuda", dtype=torch.float16)
+    with torch.inference_mode():
+        torch.cuda.synchronize()
+        baseline = torch.cuda.memory_allocated()
+        torch.cuda.reset_peak_memory_stats()
+        output = module(x)
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated() - baseline
+    assert output.shape == (2, 0, 11008)
+    assert output.dtype == x.dtype
+    assert output.device == x.device
+    assert peak < 2**20, f"decoding an empty batch allocated {peak} bytes"
