@@ -639,3 +639,26 @@ flowchart TD
     classDef failure fill:#ffe8e8,stroke:#b30000,color:#111
     class G failure
 ```
+
+## Shuffle order on resume
+
+`CalibrationConfig(sort="shuffle")` normally uses the Python process RNG.
+During checkpointed quantization, `CheckpointConfig.calibration_shuffle_seed`
+instead supplies a local shuffle seed and defaults to zero. Use the same seed
+when restarting a run. This reconstructs the same batch order before computing
+the calibration identity. An older checkpoint created with a manually seeded
+shuffle can still use the same starting shuffle seed, provided its original
+preparation saw the same RNG state as that seed.
+
+```mermaid
+flowchart TD
+    A["BaseQModel._quantize_with_calibration"] --> B{"CheckpointConfig and shuffle order"}
+    B -- "yes" --> C["Bind calibration_shuffle_seed to prepare_dataset"]
+    B -- "no" --> D["Use ordinary prepare_dataset"]
+    C --> E["prepare_calibration_dataset shuffles with a local Random"]
+    D --> F["Build the calibration batches"]
+    E --> F
+    F --> G{"CheckpointExtension compares calibration identity"}
+    G -- "same order and data" --> H["Start or restore at the saved boundary"]
+    G -- "different ordered input" --> I["Reject the continuation"]
+```

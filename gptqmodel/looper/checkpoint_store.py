@@ -40,11 +40,15 @@ class CheckpointConfig:
     module_results: bool = False
     keep_last: int = 2
     strict_device_check: bool = True
+    # Checkpointed runs must rebuild the same shuffled calibration batch order.
+    calibration_shuffle_seed: int = 0
     _resolved_path: str | Path | None = field(
         default=None, init=False, repr=False, compare=False
     )
 
     def __post_init__(self):
+        if type(self.calibration_shuffle_seed) is not int:
+            raise ValueError("calibration_shuffle_seed must be an integer")
         if type(self.strict_device_check) is not bool:
             raise ValueError("strict_device_check must be a boolean")
         if self.resume not in {"auto", "required", "never"}:

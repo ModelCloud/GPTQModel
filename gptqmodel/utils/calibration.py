@@ -1002,6 +1002,8 @@ def prepare_calibration_dataset(
     calibration_data_min_length: int = 10,
     calibration_concat_separator: Optional[str] = None,
     logger=None,
+    *,
+    calibration_shuffle_seed: Optional[int] = None,
 ):
     """Normalize, validate, and batch calibration samples for quantization.
 
@@ -1688,7 +1690,10 @@ def prepare_calibration_dataset(
     elif calibration_dataset_sort == "shuffle":
         log.info("Calibration: Sort by random shuffle")
         sorted_dataset = new_calibration_dataset[:]
-        random.shuffle(sorted_dataset)
+        if calibration_shuffle_seed is None:
+            random.shuffle(sorted_dataset)
+        else:
+            random.Random(calibration_shuffle_seed).shuffle(sorted_dataset)
     else:
         log.info("Calibration: Native order")
         sorted_dataset = new_calibration_dataset

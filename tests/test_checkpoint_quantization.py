@@ -1252,3 +1252,41 @@ def test_spilled_layer_inputs_are_bit_identical_and_resume(tmp_path, monkeypatch
             quantize("interrupted", checkpoint, spill_path=spill)
     resumed = quantize("resumed", checkpoint, spill_path=spill)
     assert_identical_tensors(baseline, resumed)
+
+
+def test_checkpoint_preserves_calibration_shuffle_across_ambient_rng_states(tmp_path, monkeypatch):
+    import random
+
+    native, samples = _tiny_native(tmp_path, "llama")
+    calibration = CalibrationConfig(dataset=samples, sort="shuffle", min_length=1, batch_size=1)
+    resume = CheckpointConfig(tmp_path / "shuffle-checkpoint")
+
+    def quantize(name, seed, checkpoint):
+        random.seed(seed)
+        model = GPTQModel.load(str(native), quantize_config=QuantizeConfig(
+            bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=True,
+            offload_to_disk_path=str(tmp_path / f"offload-{name}"),
+        ), backend=BACKEND.TORCH)
+        model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint)
+        model.save(tmp_path / name)
+        return load_file(tmp_path / name / "model.safetensors")
+
+    original = CheckpointExtension.on_boundary
+
+    def stop(extension, boundary):
+        if boundary.step.index == 0:
+            extension.request_stop()
+        return original(extension, boundary)
+
+    rng_state = random.getstate()
+    try:
+        expected = quantize("uninterrupted", 123, CheckpointConfig(tmp_path / "fresh-checkpoint"))
+        with monkeypatch.context() as patch:
+            patch.setattr(CheckpointExtension, "on_boundary", stop)
+            with pytest.raises(CheckpointStopped):
+                quantize("interrupted", 123, resume)
+        actual = quantize("resumed", 999, resume)
+    finally:
+        random.setstate(rng_state)
+
+    assert_identical_tensors(expected, actual)
