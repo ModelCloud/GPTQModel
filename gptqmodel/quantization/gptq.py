@@ -875,9 +875,9 @@ def recover_damped_hessian_factor(
         if H.device.type in ("cpu", "cuda"):
             # cholesky_inverse permits the factor as its output.
             # Reuse that buffer while keeping H intact for damp retries.
-            torch.cholesky_inverse(cholesky_result, out=cholesky_result)
+            gpu_or_torch("cholesky_inverse", cholesky_result, out=cholesky_result)
             return cholesky_upper(cholesky_result)
-        return cholesky_upper(torch.cholesky_inverse(cholesky_result))
+        return cholesky_upper(gpu_or_torch("cholesky_inverse", cholesky_result))
 
     def try_factor(current_diag: torch.Tensor, mean: torch.Tensor, damp: float):
         """Return the finished inverse factor for one grid value, or ``None``.
