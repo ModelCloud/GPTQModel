@@ -8481,6 +8481,9 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             "rotation": resolve_model_rotation(self),
             META_FIELD: meta_payload,
         }
+        inclusions = self.external_module_inclusions()
+        if inclusions is not None:
+            out[_EXTERNAL_INCLUSION_KEY] = [list(inclusions)]
         _write_declared_fields(self, out, self._OUTPUT_FIELDS)
         self._update_output_payload(out)
 

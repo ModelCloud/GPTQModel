@@ -3017,9 +3017,14 @@ def ModelWriter(cls):
             # loader built: the same per-expert MoE linears (issue #4589) and the
             # same quantized slots, including `dynamic`-quantized embedding
             # endpoints (#5207).
-            from .loader import _defuse_export_shell, _select_export_shell_modules
+            from .loader import (
+                _canonicalize_external_checkpoint_filters,
+                _defuse_export_shell,
+                _select_export_shell_modules,
+            )
 
             _defuse_export_shell(type(self), model)
+            _canonicalize_external_checkpoint_filters(self, model, qcfg, self.checkpoint_file_name)
             modules = _select_export_shell_modules(
                 self, model, qcfg, config, checkpoint_dir=model_id_or_path,
             )

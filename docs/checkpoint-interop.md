@@ -853,3 +853,26 @@ flowchart TD
     V -->|No| E["Raise before writing destination"]
     V -->|Yes| W["Save configuration and stream safetensors"]
 ```
+
+### Released module policies on the native loader
+
+Producer include and exclude declarations are resolved while the shell still
+owns its dense weights. The loader uses the actual checkpoint names and the
+same owner translation used for payload loading. AWQ exclusions become exact
+canonical rules before kernel construction. Optimum inclusion lists retain
+their resolved names when the checkpoint is saved again.
+
+| Policy | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Released AWQ exclusion | Attempt to quantize a dense canonical module | Keep the declared owner dense |
+| Released Optimum inclusion | Skip the intended canonical quantized module | Install its packed owner |
+| Re-save of a selective GPTQ checkpoint | Could drop the Optimum inclusion | Preserve the resolved inclusion in metadata |
+
+```mermaid
+flowchart TD
+    S["GPTQModel load or export shell"] --> F["_canonicalize_external_checkpoint_filters"]
+    F --> C["Resolve declared source module names against live dense owners"]
+    C --> P["_select_export_shell_modules applies owner filters"]
+    P --> Q["make_quant installs selected packed owners"]
+    Q --> W["Quantize config serializes the resolved policy"]
+```
