@@ -90,3 +90,29 @@ def test_module_replacement_save_does_not_invent_a_generation_config(tmp_path):
     writer.save_quantized_embeddings(str(output))
 
     assert not (output / "generation_config.json").exists()
+
+
+def test_module_replacement_index_counts_exact_payload_bytes(tmp_path):
+    from safetensors.torch import load_file
+
+    writer = _writer(tmp_path)
+    source = tmp_path / "source"
+    norm = source / "norm.safetensors"
+    save_file({"norm.weight": torch.arange(32)}, norm)
+    weight_map = {"proj.weight": "model.safetensors", "norm.weight": norm.name}
+    (source / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": weight_map}), encoding="utf-8"
+    )
+    writer._module_replacement_source.weight_map = weight_map
+    output = tmp_path / "saved"
+
+    writer.save_quantized_embeddings(str(output))
+
+    index = json.loads((output / "model.safetensors.index.json").read_text(encoding="utf-8"))
+    assert "proj.weight" not in index["weight_map"]
+    assert index["weight_map"]["norm.weight"] == norm.name
+    assert (output / norm.name).read_bytes() == norm.read_bytes()
+    payload_bytes = sum(
+        load_file(output / shard)[name].nbytes for name, shard in index["weight_map"].items()
+    )
+    assert index["metadata"]["total_size"] == payload_bytes
