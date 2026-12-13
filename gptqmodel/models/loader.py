@@ -3070,17 +3070,41 @@ def _assign_model_slot_tensor(model: torch.nn.Module, name: str, tensor: torch.T
 
 
 def _build_gguf_tensor_key_mapping(model: torch.nn.Module, config: PretrainedConfig) -> dict[str, str]:
-    import transformers.modeling_gguf_pytorch_utils as gguf_utils
+    """Map GGUF tensor names to the model's runtime parameter names.
 
-    processor_cls = gguf_utils.TENSOR_PROCESSORS.get(config.model_type, gguf_utils.TensorProcessor)
-    if processor_cls is not gguf_utils.TensorProcessor:
-        raise NotImplementedError(
-            f"Loader: native quantized GGUF loading only supports the default tensor processor. "
-            f"Actual processor for `{config.model_type}`: `{processor_cls.__name__}`."
-        )
+    GGUF publishes ``blk.N.<component>.<weight|bias>``; the package-owned
+    ``internal_gguf`` name map owns the architecture aliases, so GGUF loading
+    does not import the framework's modeling GGUF helper.
+    """
+    from ..utils import internal_gguf
 
-    processor = processor_cls(config=config.to_dict())
-    return gguf_utils.get_gguf_hf_weights_map(model, processor)
+    model_type = {"cohere": "command-r", "qwen2_moe": "qwen2moe", "qwen3_moe": "qwen3moe"}.get(
+        config.model_type, config.model_type
+    )
+    arch = next(
+        (key for key, value in internal_gguf.MODEL_ARCH_NAMES.items() if value == model_type),
+        None,
+    )
+    if arch is None:
+        raise NotImplementedError(f"Loader: native quantized GGUF loading has no name map for `{model_type}`.")
+    name_map = internal_gguf.get_tensor_name_map(arch, config.layers_hidden)
+
+    mapping: dict[str, str] = {}
+
+    def collect(module: torch.nn.Module, prefix: str) -> None:
+        for hf_name in module.state_dict():
+            name, suffix = hf_name, ""
+            if hf_name.endswith((".weight", ".bias")):
+                name, suffix = hf_name.rsplit(".", 1)
+                suffix = "." + suffix
+            gguf_name = name_map.get_name(name)
+            if gguf_name is not None:
+                mapping.setdefault(gguf_name + suffix, prefix + hf_name)
+        for child_name, child in module.named_children():
+            collect(child, f"{prefix}{child_name}.")
+
+    collect(model, "")
+    return mapping
 
 
 def _load_quantized_gguf_checkpoint_into_model(
