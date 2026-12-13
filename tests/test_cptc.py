@@ -629,18 +629,21 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, code
                          attention_bias=True)
     torch.manual_seed(415)
     original = LlamaForCausalLM(config)
-    name = "model.layers.0.self_attn.q_proj"
-    original.get_submodule(name).bias.data.fill_(0.10003)
+    original.get_submodule("model.layers.0.self_attn.q_proj").bias.data.fill_(0.10003)
+    name = "model.layers.0.self_attn.q"
     original.save_pretrained(dense)
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(dense)
     pack_device = request.getfixturevalue("cptc_gpu")[0] if pack_on_gpu else torch.device("cpu")
+    if not pack_on_gpu:
+        # Keep the encoder spy in the process that runs the CPU encode.
+        monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda total=None: 1)
     instream = codebook == CPTC_CODEBOOK_INSTREAM
     legacy = codebook == CPTC_CODEBOOK_E2M5
     depth = 16 if instream and pack_on_gpu else 8
     qcfg = CPTCConfig(bits=4, trellis_depth=depth, yaqa=yaqa, offload_to_disk=False, device=pack_device,
                       compute_device_filter=lambda devices: [d for d in devices if d == pack_device],
-                      dynamic={"+:.*q_proj$": {"bits": 3}},
+                      dynamic={r"+:.*\.self_attn\.q$": {"bits": 3}},
                       **({"codebook": CPTCodebookConfig(format=codebook)} if codebook else {}))
     model = GPTQModel.load(str(dense), quantize_config=qcfg, dtype=torch.float32)
     encoder_calls = []
