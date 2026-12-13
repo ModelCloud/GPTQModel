@@ -239,14 +239,20 @@ def resolve_norm_params(
         offset = _probe_gain_offset(module, name)
         # The regularization scale is the mean absolute effective gain, so
         # `1 + weight` norms are not pinned by a near-zero stored gain.
-        gain_scale = (weight.detach().float() + offset).abs().mean().clamp_min(1e-6)
-        resolved.append(NormParam(module=name, kind="weight", param=weight, offset=offset, scale=float(gain_scale)))
+        gains = (weight.detach().float() + offset).abs()
+        gain_scale = float(gains.mean().clamp_min(1e-6))
+        if gain_scale == float("inf"):
+            # A power-of-two bound on the count keeps the FP32 sum finite.
+            # Use the ordinary reduction whenever it can represent the sum.
+            divisor = 2.0 ** (gains.numel() - 1).bit_length()
+            gain_scale = float((gains / divisor).mean() * divisor)
+        resolved.append(NormParam(module=name, kind="weight", param=weight, offset=offset, scale=gain_scale))
 
         if isinstance(bias, nn.Parameter):
             # A zero-initialized bias has no scale of its own; share the gain's
             # scale so the pull toward the checkpoint value stays meaningful.
             resolved.append(
-                NormParam(module=name, kind="bias", param=bias, offset=0.0, scale=float(gain_scale))
+                NormParam(module=name, kind="bias", param=bias, offset=0.0, scale=gain_scale)
             )
         resolved_names.add(name)
     if not resolved:

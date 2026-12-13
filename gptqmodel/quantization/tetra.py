@@ -12,6 +12,7 @@ Columns that do not fill a whole block are kept exact.
 from __future__ import annotations
 
 import math
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -229,6 +230,10 @@ def fit_gain_centroids(
 
 def _pack_codes(words: torch.Tensor) -> torch.Tensor:
     """Pack ``[out, nblocks]`` 48-bit words into ``[out, nblocks, 6]`` bytes."""
+
+    if sys.byteorder == "little" and words.dtype == torch.int64 and words.device.type in ("cpu", "cuda"):
+        octets = words.contiguous().view(-1).view(torch.uint8).view(*words.shape, 8)
+        return octets[..., :6].clone(memory_format=torch.contiguous_format)
 
     codes = torch.empty((*words.shape, 6), dtype=torch.uint8, device=words.device)
     for index in range(6):

@@ -650,7 +650,9 @@ class DiskBackedLayerOutputWriter:
             if isinstance(value, _StagedLayerOutputBatch):
                 value.path.unlink(missing_ok=True)
 
-    def put(self, index: int, value: List[torch.Tensor]) -> None:
+    def put(
+        self, index: int, value: List[torch.Tensor], *, restore_device: torch.device | None = None
+    ) -> None:
         with self._lock:
             if self._closed:
                 raise RuntimeError("disk-backed output writer is closed")
@@ -667,7 +669,7 @@ class DiskBackedLayerOutputWriter:
                 or not isinstance(value[0], torch.Tensor)
             ):
                 raise TypeError("disk-backed output writer requires one tensor batch")
-            self._devices[index] = value[0].device
+            self._devices[index] = restore_device if restore_device is not None else value[0].device
             tensor = value[0].detach().to(device="cpu").contiguous()
             if tensor.ndim == 0 or int(tensor.shape[0]) <= 0:
                 raise ValueError("disk-backed output batch has no rows")

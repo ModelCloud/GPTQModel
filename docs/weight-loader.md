@@ -459,3 +459,23 @@ flowchart TD
     C --> O["Canonical packed expert banks"]
     O --> Q["Native forward or per-expert AWQ planning"]
 ```
+
+### Fused expert projection parking
+
+A packed MoE checkpoint reload or export shell parks the registered dense
+expert banks on meta before splitting them into expert linears. The loader
+uses the same known projection names as defusion, including native `down`
+and released `down_proj` spellings.
+
+| OLMoE expert state | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Fused gate and up weights | Stay on meta until packed load | Stay on meta until packed load |
+| Canonical fused down weights | Split into temporary CPU weights | Split on meta before packed load |
+
+```mermaid
+flowchart TD
+    C["Build packed reload or export shell"] --> F["Find registered fused projections"]
+    F --> M["Park gate, up, down and their biases on meta"]
+    M --> D["Split expert shells"]
+    D --> Q["Replace placeholders with packed projection owners"]
+```

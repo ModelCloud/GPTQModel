@@ -291,13 +291,9 @@ class AwqGEMVLinear(AWQuantLinear):
         else:
             self.bias = None
 
-        # Gather each input column's group scale/zero in a single pass instead
-        # of launching one tiny kernel per input column.  The GEMV layout keeps
-        # scales as [out_features, groups], so the group index selects columns.
         weight = source_weight_out_in(linear)
-        group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
         intweight = awq_affine_codes(
-            weight, stored_scales, zeros, group_index, (1 << self.bits) - 1,
+            weight, stored_scales, zeros, self.group_size, (1 << self.bits) - 1,
         ).to(torch.int32)
         self.register_buffer("qweight", pack_awq_columns(intweight, self.bits))
 

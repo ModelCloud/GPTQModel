@@ -15,7 +15,7 @@ import torch
 
 from gptqmodel_torch.attention_keys import resolve_projection_name
 
-from .w4a_activation import W4AActivation, pack_activation
+from .w4a_activation import W4AActivation, _CalibratedNVFP4Scale, pack_activation
 from .w4a_boundary import (
     NVFP4BoundaryQuantizer,
     layer_mlp_policy,
@@ -68,7 +68,7 @@ def _headroom_scale(recipe: str | None, consumer=None):
     scale = getattr(consumer, "activation_global_scale", None)
     if scale is None:
         raise RuntimeError("An NVFP4 headroom boundary is missing its calibrated global scale.")
-    return scale
+    return _CalibratedNVFP4Scale(scale)
 
 
 def _as_stream(x: torch.Tensor | W4AActivation, mode: str, recipe: str | None, owner=None) -> W4AActivation:
@@ -144,7 +144,9 @@ def _norm_forward(self, hidden_states: W4AActivation) -> W4AActivation:
     # consumed. Across a mode change the operand must be repacked.
     if (getattr(self, "_w4a_preserve_norm_codes", False) and mode == "w4a_nvfp4"
             and hidden_states.mode == mode and hidden_states.recipe == recipe):
-        return hidden_states.rescale_tokens(inv_rms.reshape(-1))
+        # The reciprocal RMS comes from the norm arithmetic on this device.
+        # Keep that result and any nonfinite inputs in the tensor path.
+        return hidden_states._rescale_tokens(inv_rms.reshape(-1), validate_finiteness=False)
     y = x * inv_rms
     y = y * self.weight.float()
     consumers = getattr(self, "_w4a_output_scale_consumers", (None,))

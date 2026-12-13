@@ -181,6 +181,24 @@ def test_linear_without_bias():
     assert torch.allclose(y, x @ weight.T, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("rows", [1, 64])
+def test_canonical_linear_propagates_forward_mode_tangents(dtype, rows):
+    weight = torch.arange(1024, device="cuda", dtype=dtype).reshape(16, 64) / 1024
+    bias = torch.arange(16, device="cuda", dtype=dtype) / 16
+    layer = NfxDeviceLinear.from_weight(weight, bias, device="cuda", fp32_mode="native")
+    layer.fast_min_rows = 16
+    x = torch.ones(rows, 64, dtype=dtype, device="cuda")
+    tangent = torch.arange(64, dtype=dtype, device="cuda").expand(rows, -1) / 64
+    expected = (x.double() @ weight.double().T + bias.double()).to(dtype)
+    expected_tangent = (tangent.double() @ weight.double().T).to(dtype)
+
+    torch.testing.assert_close(layer(x), expected, rtol=0, atol=0)
+    primal, derivative = torch.func.jvp(layer, (x,), (tangent,))
+    torch.testing.assert_close(primal, expected, rtol=0, atol=0)
+    torch.testing.assert_close(derivative, expected_tangent, rtol=0, atol=0)
+
+
 def test_cuda_facade():
     assert nfx_cuda.is_cuda()
     assert nfx_cuda.available()

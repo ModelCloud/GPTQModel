@@ -471,11 +471,10 @@ class AwqGEMMLinear(AWQuantLinear):
         else:
             stored_bias = None
         weight = source_weight_out_in(linear)
-        group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
         # The checkpoint decodes with the stored scale, so derive the affine
         # codes from that same grid (#5605).
         intweight = awq_affine_codes(
-            weight, stored_scales, zeros, group_index, (1 << self.bits) - 1,
+            weight, stored_scales, zeros, self.group_size, (1 << self.bits) - 1,
         ).t().to(torch.int32).contiguous()
 
         best_device = str(linear.weight.device)

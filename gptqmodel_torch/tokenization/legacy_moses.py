@@ -5,7 +5,9 @@
 
 import json
 import unicodedata
+from array import array
 from functools import lru_cache
+from itertools import chain
 from pathlib import Path
 
 from transformers.tokenization_python import PythonBackend
@@ -29,6 +31,67 @@ def _moses(language):
 _ROMANIAN = str.maketrans("ȘșŞşȚțŢţĂăÎîÂâ", "SsSsTtTtAaIiAa")
 
 
+def _native_word_pieces(ranks, vocab):
+    try:
+        from tokenicer import EngineConfig
+        from tokenicer.engines._jit import native
+    except ImportError:
+        return None
+    backend = native(EngineConfig())
+    pair_bpe = getattr(backend, "PairBPE", None)
+    if pair_bpe is None:
+        return None
+
+    # IDs identify BPE spellings independently of the checkpoint vocabulary.
+    # This keeps the raw token API and mutable token-to-ID map authoritative.
+    symbols = {}
+    merges = array("I")
+    for left, right in sorted(ranks, key=ranks.__getitem__):
+        merges.extend(
+            symbols.setdefault(symbol, len(symbols) + 1)
+            for symbol in (left, right, left + right)
+        )
+    suffix = "</w>"
+    scalars = {
+        char
+        for spelling in chain(symbols, vocab)
+        if len(char := spelling.removesuffix(suffix)) == 1
+        and not 0xD800 <= ord(char) <= 0xDFFF
+    }
+    characters = array("I")
+    for char in sorted(scalars):
+        interior = symbols.setdefault(char, len(symbols) + 1)
+        final = symbols.setdefault(char + suffix, len(symbols) + 1)
+        characters.extend((ord(char), interior, final))
+
+    outputs = array("I", [0, 0])
+    spellings = [None]
+    for symbol in symbols:
+        outputs.extend((len(spellings), len(spellings) + 1))
+        spellings.extend((symbol, symbol.removesuffix(suffix)))
+    engine = pair_bpe(merges, r"(?s).+", characters, outputs)
+    return engine, tuple(spellings)
+
+
+class _NativeMosesWordBPE(EndOfWordBPE):
+    def __init__(self, merges_file, vocab):
+        super().__init__(merges_file)
+        self._native = _native_word_pieces(self.ranks, vocab)
+
+    def _split(self, word):
+        if self._native is not None and word:
+            engine, spellings = self._native
+            try:
+                pieces = engine.encode(word)
+            except UnicodeEncodeError:
+                pass
+            else:
+                # Preserve the raw spelling for words with unseen scalars.
+                if 0 not in pieces:
+                    return tuple(spellings[piece] for piece in pieces)
+        return super()._split(word)
+
+
 class _MosesBPE(PythonBackend):
     vocab_files_names = {"vocab_file": "vocab.json", "merges_file": "merges.txt"}
     model_input_names = ["input_ids", "attention_mask"]
@@ -37,8 +100,13 @@ class _MosesBPE(PythonBackend):
         self.files = {"vocab.json": vocab_file, "merges.txt": merges_file}
         self.encoder = json.loads(Path(vocab_file).read_text(encoding="utf-8"))
         self.decoder = {value: word for word, value in self.encoder.items()}
-        self._bpe = EndOfWordBPE(merges_file)
+        self._bpe = _NativeMosesWordBPE(merges_file, self.encoder)
         super().__init__(**kwargs)
+        self._native_decoder = (
+            _native_moses_decoder(self._decoder)
+            if type(self) in (BioGptTokenizer, XLMTokenizer)
+            else None
+        )
 
     def _pieces(self, words):
         result = []
@@ -59,8 +127,58 @@ class _MosesBPE(PythonBackend):
     def _convert_token_to_id(self, token):
         return self.encoder.get(token, self.encoder[self.unk_token])
 
+    @property
+    def decoder(self):
+        # Callers may mutate the returned mapping in place.
+        self._native_decoder = None
+        return self._decoder
+
+    @decoder.setter
+    def decoder(self, value):
+        self._native_decoder = None
+        self._decoder = value
+
     def _convert_id_to_token(self, index):
-        return self.decoder.get(index, self.unk_token)
+        return self._decoder.get(index, self.unk_token)
+
+    def _decode(self, token_ids, skip_special_tokens=False, clean_up_tokenization_spaces=None, **kwargs):
+        native = self._native_decoder
+        if (
+            native is not None
+            and type(token_ids) in (list, tuple)
+            # Keep the reference lookup for short sequences, where the native
+            # setup and added-token checks can cost more than reconstruction.
+            and len(token_ids) >= 8
+            and "convert_tokens_to_string" not in self.__dict__
+            and all(
+                self._decoder.get(token_id) == token.content
+                for token_id, token in self._added_tokens_decoder.copy().items()
+            )
+        ):
+            selected = token_ids
+            if skip_special_tokens:
+                special_ids = set(self.all_special_ids)
+                selected = [token_id for token_id in token_ids if token_id not in special_ids]
+            try:
+                raw = native.decode_str(selected)
+            except (KeyError, OverflowError, TypeError):
+                pass
+            else:
+                # Apply the original provider’s marker replacement to the
+                # complete string, including markers split across token IDs.
+                text = self.convert_tokens_to_string([raw])
+                cleanup = (
+                    self.clean_up_tokenization_spaces
+                    if clean_up_tokenization_spaces is None
+                    else clean_up_tokenization_spaces
+                )
+                return self.clean_up_tokenization(text) if cleanup else text
+        return super()._decode(
+            token_ids,
+            skip_special_tokens=skip_special_tokens,
+            clean_up_tokenization_spaces=clean_up_tokenization_spaces,
+            **kwargs,
+        )
 
     def convert_tokens_to_string(self, tokens):
         return "".join(tokens).replace("</w>", " ").strip()
@@ -76,6 +194,34 @@ class _MosesBPE(PythonBackend):
 
     def save_vocabulary(self, save_directory, filename_prefix=None):
         return copy_assets(self.files, save_directory, filename_prefix)
+
+
+def _native_moses_decoder(decoder):
+    try:
+        from tokenicer import EngineConfig
+        from tokenicer.engines._jit import native
+    except ImportError:
+        return None
+    backend = native(EngineConfig())
+    encoder = getattr(backend, "Encoder", None)
+    if encoder is None or not decoder:
+        return None
+    if any(type(token_id) is not int or not 0 <= token_id < 0xFFFFFFFF for token_id in decoder):
+        return None
+    if max(decoder) >= len(decoder) * 16 + 4096:
+        return None
+
+    blob = bytearray()
+    offsets = array("I", [0])
+    token_ids = array("I")
+    try:
+        for token_id, token in decoder.items():
+            blob.extend(token.encode())
+            offsets.append(len(blob))
+            token_ids.append(token_id)
+    except (UnicodeEncodeError, OverflowError):
+        return None
+    return encoder(r"(?!)", bytes(blob), offsets, token_ids, token_ids)
 
 
 class BioGptTokenizer(_MosesBPE):
