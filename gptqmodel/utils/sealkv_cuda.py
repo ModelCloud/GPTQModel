@@ -864,9 +864,11 @@ def _attention_strip(batch, qheads, dim, context, blocks, dtype, output_only, ke
             # schedule gives it more independent work than balanced widths.
             if batch == 1:
                 return 16 if (key_bits, value_bits) == (4, 2) else 8
+            if batch == 2:
+                return 16 if (key_bits, value_bits) == (4, 2) else 8
             return 32 if batch >= 8 else 16
         if context >= 24576:
-            if batch >= 8 and (key_bits, value_bits) == (4, 2):
+            if batch > 1 and (key_bits, value_bits) == (4, 2):
                 return 16
             return 8
         return 4
