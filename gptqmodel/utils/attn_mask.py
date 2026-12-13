@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+import threading
+import weakref
+from collections import OrderedDict
+
 import torch
 
 
@@ -22,6 +26,68 @@ def is_compression_count_mask(mask: object, seq_len: int | None) -> bool:
     )
 
 
+# Calibration replay normalizes the *same* captured mask once per layer and
+# once per batch. A quadratic additive mask such as ``[B, 1, S, S]`` costs a
+# full-size wide reduction every time (1.2 ms and 192 MiB of scratch at
+# ``[4, 1, 4096, 4096]``) even though its token-validity vector never changes.
+# Memoize the small ``[B, S]`` result keyed by tensor identity, mutation
+# version and sequence length. Entries hold the mask weakly, so releasing the
+# capture releases the cached vector too (#8379).
+_KEEP_MASK_CACHE_MAX = 64
+_KEEP_MASK_CACHE: "OrderedDict[tuple, tuple[weakref.ReferenceType, torch.Tensor]]" = OrderedDict()
+_KEEP_MASK_CACHE_LOCK = threading.Lock()
+
+
+def _keep_mask_cache_key(mask: torch.Tensor, seq_len: int | None) -> tuple:
+    return (
+        id(mask),
+        int(mask._version),
+        mask.data_ptr(),
+        tuple(mask.shape),
+        mask.dtype,
+        mask.device,
+        seq_len,
+    )
+
+
+def _cached_normalize_seq_mask(
+    mask: torch.Tensor | dict[str, torch.Tensor | None],
+    leaf: torch.Tensor,
+    seq_len: int | None,
+) -> torch.Tensor:
+    key = _keep_mask_cache_key(leaf, seq_len)
+    with _KEEP_MASK_CACHE_LOCK:
+        entry = _KEEP_MASK_CACHE.get(key)
+        if entry is not None and entry[0]() is leaf:
+            _KEEP_MASK_CACHE.move_to_end(key)
+            return entry[1].clone()
+        if entry is not None:
+            # A stale identity (interpreter reuse) or version; drop it.
+            del _KEEP_MASK_CACHE[key]
+
+    keep = _normalize_seq_mask(mask, seq_len=seq_len)
+    assert keep is not None  # only tensor leaves reach this path
+
+    def _evict(ref: weakref.ReferenceType, key: tuple = key) -> None:
+        with _KEEP_MASK_CACHE_LOCK:
+            current = _KEEP_MASK_CACHE.get(key)
+            if current is not None and current[0] is ref:
+                del _KEEP_MASK_CACHE[key]
+
+    try:
+        ref = weakref.ref(leaf, _evict)
+    except TypeError:  # pragma: no cover - tensors always support weakrefs
+        return keep
+
+    with _KEEP_MASK_CACHE_LOCK:
+        if len(_KEEP_MASK_CACHE) >= _KEEP_MASK_CACHE_MAX:
+            _KEEP_MASK_CACHE.popitem(last=False)
+        # Store a private copy so a caller mutating the returned vector cannot
+        # poison later replays.
+        _KEEP_MASK_CACHE[key] = (ref, keep.clone())
+    return keep
+
+
 def normalize_seq_mask(
     mask: torch.Tensor | dict[str, torch.Tensor | None] | None, seq_len: int | None = None,
 ) -> torch.Tensor | None:
@@ -36,6 +102,21 @@ def normalize_seq_mask(
       - [B, T, T] and [B, 1, T, T] causal masks; the query axis is collapsed
         with `any` so a token is kept when at least one query may attend to it.
     """
+    leaf: torch.Tensor | None = mask if torch.is_tensor(mask) else None
+    if isinstance(mask, dict):
+        # Transformers 5.26 compressed attention supplies cumulative valid-token counts.
+        leaf = mask.get("compression")
+        if leaf is None:
+            leaf = mask.get("sliding_attention")
+    if leaf is not None:
+        return _cached_normalize_seq_mask(mask, leaf, seq_len)
+
+    return _normalize_seq_mask(mask, seq_len=seq_len)
+
+
+def _normalize_seq_mask(
+    mask: torch.Tensor | dict[str, torch.Tensor | None] | None, seq_len: int | None = None,
+) -> torch.Tensor | None:
     if isinstance(mask, dict):
         # Transformers 5.26 compressed attention supplies cumulative valid-token counts.
         counts = mask.get("compression")

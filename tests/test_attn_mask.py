@@ -4,6 +4,7 @@
 import pytest
 import torch
 
+import gptqmodel.utils.attn_mask as attn_mask
 from gptqmodel.utils.attn_mask import apply_keep_mask_bt, normalize_seq_mask
 
 
@@ -219,3 +220,55 @@ def test_keep_mask_compacts_once_in_batch_major_order(device):
     torch.testing.assert_close(actual, x.reshape(12, 2)[[0, 2, 8, 9, 10, 11]])
     assert apply_keep_mask_bt(x, torch.zeros_like(mask)).shape == (0, 2)
     torch.testing.assert_close(apply_keep_mask_bt(x, torch.ones_like(mask)), x.reshape(12, 2))
+
+
+def test_replay_reuses_the_normalized_keep_mask(monkeypatch):
+    """The same captured mask must reduce to token validity only once (#8379)."""
+    calls = 0
+    original = attn_mask._normalize_seq_mask
+
+    def counting(mask, seq_len=None):
+        nonlocal calls
+        calls += 1
+        return original(mask, seq_len=seq_len)
+
+    monkeypatch.setattr(attn_mask, "_normalize_seq_mask", counting)
+
+    # Additive quadratic form: attend is 0, padding is a large negative bias.
+    mask = torch.zeros(2, 1, 5, 5, dtype=torch.bfloat16)
+    mask[:, :, :, 4] = -10000.0
+
+    first = normalize_seq_mask(mask)
+    for _ in range(8):
+        torch.testing.assert_close(normalize_seq_mask(mask), first)
+
+    assert calls == 1
+    assert first.tolist() == [[True, True, True, True, False]] * 2
+
+
+def test_replay_cache_is_immune_to_caller_mutation():
+    mask = torch.tensor([[1, 0, 1]], dtype=torch.long)
+    expected = normalize_seq_mask(mask)
+    returned = normalize_seq_mask(mask)
+    returned.fill_(False)  # a consumer scribbling on its copy must not poison the cache
+    assert normalize_seq_mask(mask).tolist() == expected.tolist()
+
+
+def test_replay_cache_invalidates_after_in_place_mask_update():
+    mask = torch.tensor([[1, 0, 1]], dtype=torch.long)
+    assert normalize_seq_mask(mask).tolist() == [[True, False, True]]
+
+    mask.add_(1)  # bumps the mutation version: [2, 1, 2] is still all-keep
+    assert normalize_seq_mask(mask).tolist() == [[True, True, True]]
+
+
+def test_replay_cache_releases_masks_that_go_out_of_scope():
+    import gc
+
+    mask = torch.ones(1, 1, 4, 4, dtype=torch.bfloat16)
+    normalize_seq_mask(mask)
+    key = attn_mask._keep_mask_cache_key(mask, None)
+    assert key in attn_mask._KEEP_MASK_CACHE
+    del mask
+    gc.collect()
+    assert key not in attn_mask._KEEP_MASK_CACHE
