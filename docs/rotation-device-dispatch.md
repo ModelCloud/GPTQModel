@@ -17,6 +17,29 @@ for CPU inference of a rotated checkpoint and for CPU-only quantization, and the
 MPS path in `models/base.py` — which deliberately rotates on the CPU because MPS
 lacks float64 — could not run at all.
 
+## Checking the norm folds before writing weights
+
+`fuse_layer_norms` resolves each normalization and its projection consumers.
+A conservative bound covers normal folded weights without materializing an
+extra full tensor. When the bound is inconclusive, the exact calculation
+checks whether each result is finite in its storage dtype. All folds pass
+before the output head is untied or any source weight is written.
+
+```mermaid
+flowchart TD
+    A["Resolve every norm and projection in the declared plan"] --> B["_validate_norm_fold checks each source dtype"]
+    B -->|Bound inconclusive| C["Evaluate exact wide fold and check the stored result"]
+    C -->|Unrepresentable| X["Raise with weights and ties intact"]
+    B -->|All folds fit| D["Untie the head if requested"]
+    C -->|All folds fit| D
+    D --> E["fuse_ln_linear and reset_ln"]
+    style X fill:#fee2e2,stroke:#dc2626
+```
+
+Previously the fold wrote each narrowed result immediately, including
+infinities created by the cast. Purely representable folds keep the same
+weights and logits.
+
 ## Dispatch flow
 
 `_transform_for` resolves the backend from `x.device.type` on every call.
@@ -97,29 +120,6 @@ Routine rows keep their existing FP32 reduction. The slow path has logarithmic
 per-output scratch and reads the source row again for each coefficient it
 recomputes. It preserves mixed-magnitude rows by leaving source values at
 their original magnitude before reduction.
-
-## Checking the norm folds before writing weights
-
-`fuse_layer_norms` resolves each normalization and its projection consumers.
-A conservative bound covers normal folded weights without materializing an
-extra full tensor. When the bound is inconclusive, the exact calculation
-checks whether each result is finite in its storage dtype. All folds pass
-before the output head is untied or any source weight is written.
-
-```mermaid
-flowchart TD
-    A["Resolve every norm and projection in the declared plan"] --> B["_validate_norm_fold checks each source dtype"]
-    B -->|Bound inconclusive| C["Evaluate exact wide fold and check the stored result"]
-    C -->|Unrepresentable| X["Raise with weights and ties intact"]
-    B -->|All folds fit| D["Untie the head if requested"]
-    C -->|All folds fit| D
-    D --> E["fuse_ln_linear and reset_ln"]
-    style X fill:#fee2e2,stroke:#dc2626
-```
-
-Previously the fold wrote each narrowed result immediately, including
-infinities created by the cast. Purely representable folds keep the same
-weights and logits.
 
 ## Before and after
 
