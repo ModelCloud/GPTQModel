@@ -240,6 +240,29 @@ def test_published_padded_a_log_first_load_and_two_safetensors_roundtrips(tmp_pa
     assert not list(tmp_path.rglob("*.bin"))
 
 
+def test_released_routed_expert_names_load_into_canonical_modules(tmp_path):
+    """A released ``w1/w3/w2`` expert checkpoint lands on canonical gate/up/down."""
+    from safetensors.torch import load_file, save_file
+
+    model = KimiLinearForCausalLM(tiny_config()).eval()
+    model.save_pretrained(tmp_path)
+    payload = tmp_path / "model.safetensors"
+    state = load_file(payload)
+    released = {}
+    for name, tensor in state.items():
+        if ".block_sparse_moe.experts." in name:
+            for runtime, source in ((".gate.", ".w1."), (".up.", ".w3."), (".down.", ".w2.")):
+                name = name.replace(runtime, source)
+        released[name] = tensor
+    assert any(".w1." in name for name in released)
+    save_file(released, payload, metadata={"format": "pt"})
+
+    restored = KimiLinearQModel.loader.from_pretrained(tmp_path, local_files_only=True).eval()
+    canonical = restored.state_dict()
+    for name, tensor in state.items():
+        torch.testing.assert_close(canonical[name], tensor, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("bad", ["short", "long", "rank", "nonzero", "negative-zero", "dtype", "wrong-heads"])
 def test_a_log_invalid_padding_fails_even_ignore_mismatch_then_retries(tmp_path, bad):
     from safetensors.torch import load_file, save_file
