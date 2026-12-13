@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Single modeling bridge to the framework model base class.
+
+Modeling code imports ``PreTrainedModel`` from here, never from
+``transformers.modeling_utils``. This is the only modeling-facing import of
+the framework base, which keeps the remaining dependency visible and makes
+replacing it with a package-owned base a one-file change. The Accelerate
+isolation shim (``gptqmodel/_accelerate_isolation.py``) is not modeling code
+and deliberately imports the framework module it rebinds.
+"""
+
+import os
+
+import torch
+from transformers.modeling_utils import PreTrainedAudioTokenizerBase, PreTrainedModel
+
+
+def load_checkpoint(checkpoint_file, map_location="cpu", weights_only=True):
+    """Read one checkpoint shard for pre-load validation.
+
+    Safetensors shards go through the validated package reader; legacy pickle
+    shards use ``torch.load`` with the caller's ``weights_only`` policy.
+    """
+    path = os.fspath(checkpoint_file)
+    if path.endswith(".safetensors"):
+        from gptqmodel.weight_loader import load_state_dict
+
+        return load_state_dict(path, device=map_location)
+    return torch.load(path, map_location=map_location, weights_only=weights_only)
+
+
+__all__ = ["PreTrainedAudioTokenizerBase", "PreTrainedModel", "load_checkpoint"]

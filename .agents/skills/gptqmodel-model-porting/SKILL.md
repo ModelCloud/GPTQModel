@@ -99,6 +99,13 @@ new term, amend the vocabulary in the same PR and define its role and any
 relevant shape or unit. Review the changed modeling code against the
 vocabulary before publishing.
 
+Import framework primitives from `gptqmodel/models/ports/runtime`, not from
+`transformers.modeling_*`. That package owns the attention backends, gradient
+checkpointing layer, flash-attention kwargs, output dataclasses, and generic
+task heads. `runtime/base.py` is the only bridge to the framework model base;
+do not add a second import of `transformers.modeling_utils` anywhere in the
+package.
+
 The vocabulary keeps a *Known runtime deviations* table of modules that still
 register a released spelling. Do not add to it. A new `gate_name` /
 `up_name` / `down_name` / `up_multiplier` override, or any other new released

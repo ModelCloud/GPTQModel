@@ -11,6 +11,7 @@ kwargs and the output dataclasses. Modeling code imports from here, never from
 from transformers.utils import ModelOutput
 
 from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
+from .base import PreTrainedAudioTokenizerBase, PreTrainedModel, load_checkpoint
 from .kwargs import FlashAttentionKwargs
 from .layers import (
     GenericForQuestionAnswering,
@@ -53,6 +54,9 @@ __all__ = [
     "ALL_ATTENTION_FUNCTIONS",
     "AttentionInterface",
     "slice_logits_to_keep",
+    "PreTrainedAudioTokenizerBase",
+    "PreTrainedModel",
+    "load_checkpoint",
     "FlashAttentionKwargs",
     "GradientCheckpointingLayer",
     "GenericForQuestionAnswering",
