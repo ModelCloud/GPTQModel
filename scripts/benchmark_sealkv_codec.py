@@ -69,15 +69,39 @@ def qwen_captures(texts, tokens, revision, local_only):
         yield path, captured.copy()
 
 
-def rate_two_book():
+def rate_two_book(distribution="gaussian"):
     # L=10, r=2 coefficients from the repository's CPTC weight codec. Keep
-    # SealKV's existing Gaussian conditional-mean construction to isolate taps.
+    # Keep the state map fixed and vary the analytic marginal independently.
     windows = torch.arange(1024)
     index = sum(((windows * tap) & 65535) >> 10 for tap in (0x41C0, 0x41C0))
     counts = torch.bincount(index, minlength=127).double()
     edges = torch.cat((counts.new_zeros(1), counts.cumsum(0))) / len(windows)
-    density = torch.exp(-0.5 * torch.special.ndtri(edges).square()) / math.sqrt(2 * math.pi)
-    table = -2 * density.diff() * len(windows) / counts.clamp_min(1)
+    if distribution == "laplace":
+        # For a variance-one Laplace variable, this is E[X 1(X > edge)].
+        b = 1 / math.sqrt(2)
+        tail = torch.minimum(edges, 1 - edges)
+        log_tail = (2 * tail).clamp_min(torch.finfo(edges.dtype).tiny).log()
+        first_moment = b * tail * (1 - log_tail)
+    elif distribution == "gaussian_mixture":
+        # A fixed 95%/5% centered Gaussian mixture with a 2:1 deviation ratio.
+        # Renormalize the total variance to one before placing the cells.
+        fraction = 0.05
+        narrow = (1 + 3 * fraction) ** -0.5
+        wide = 2 * narrow
+        lo, hi = torch.full_like(edges, -24), torch.full_like(edges, 24)
+        for _ in range(48):
+            mid = (lo + hi) * 0.5
+            cdf = (1 - fraction) * torch.special.ndtr(mid / narrow) + fraction * torch.special.ndtr(mid / wide)
+            lo, hi = torch.where(cdf < edges, mid, lo), torch.where(cdf < edges, hi, mid)
+        edge = (lo + hi) * 0.5
+        first_moment = (
+            (1 - fraction) * narrow * torch.exp(-0.5 * (edge / narrow).square())
+            + fraction * wide * torch.exp(-0.5 * (edge / wide).square())
+        ) / math.sqrt(2 * math.pi)
+        first_moment = torch.where((edges == 0) | (edges == 1), 0, first_moment)
+    else:
+        first_moment = torch.exp(-0.5 * torch.special.ndtri(edges).square()) / math.sqrt(2 * math.pi)
+    table = -2 * first_moment.diff() * len(windows) / counts.clamp_min(1)
     return table[index].bfloat16().float()
 
 
@@ -117,7 +141,8 @@ def encode_weighted(codec, rows, book, column_weights, *, two_sided=False):
 def reconstruct(
     codec, x, bits, signs, book, start, end, *, fit=False, gain=1.0, weights=None, rms=False,
     exact_mean=False, refit_mean=False, pre_sign=False, scale_covariance=None, scale_factor=None,
-    optimize_mean=False, two_sided=False, radial=None, scale_mean=False,
+    optimize_mean=False, two_sided=False, radial=None, scale_mean=False, peak_floor=False, stored_scale=False,
+    trim_mean=False,
 ):
     dim = x.shape[-1]
     encode_rotation, decode_rotation = (
@@ -132,6 +157,10 @@ def reconstruct(
         row_scale = (row_rms * block_gain).bfloat16().float()
         rotated = rotated / row_scale
     mean = rotated.mean(dim=-2, keepdim=True)
+    if trim_mean:
+        total = mean * rotated.shape[-2]
+        trimmed = total - rotated.amin(-2, keepdim=True) - rotated.amax(-2, keepdim=True)
+        mean = trimmed / (rotated.shape[-2] - 2)
     if not exact_mean:
         step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16().float()
         rounded_mean = (mean / step.clamp_min(1e-30)).round().clamp(-8, 7) * step
@@ -150,6 +179,10 @@ def reconstruct(
     residual = (rotated - mean).flatten(0, 1)
     magnitude = residual.square().mean(-1, keepdim=True).sqrt() if rms else residual.std(-1, correction=0, keepdim=True)
     scale = torch.ones_like(magnitude) if scale_mean else magnitude.clamp_min(1e-12) * (gain / 2)
+    if peak_floor:
+        scale = torch.maximum(scale, residual.abs().amax(-1, keepdim=True) / book.abs().amax())
+    if stored_scale:
+        scale = scale.bfloat16().float()
     normalized = residual / scale
     if weights is None and not two_sided:
         packed = codec._encode(normalized, bits, book)
@@ -290,6 +323,8 @@ def main():
     variants.add_argument("--calibration-free", action="store_true", help="measure variants that only use the sealed block")
     variants.add_argument("--scaled-mean", action="store_true", help="measure a token-scaled block mean")
     variants.add_argument("--budgeted-keys", action="store_true", help="measure bounded K3 and alternate-table allocation")
+    variants.add_argument("--strict-k2v2", action="store_true", help="measure one-pass, calibration-free K2V2 variants")
+    variants.add_argument("--strict-centering", action="store_true", help="measure K2V2 with locally trimmed key means")
     args = parser.parse_args()
     query_count, start = 32, 128
     end = (args.tokens - query_count - 256) // 16 * 16
@@ -359,7 +394,32 @@ def main():
             ("scaled_mean_and_rate2", 2, 2, tuned, tuned, {"scale_mean": True}, {}),
             ("scaled_mean_clip_key", 2, 2, default, default, {"scale_mean": True, "optimize_mean": True}, {}),
         )
-    calibration_free = args.calibration_free or args.scaled_mean or args.budgeted_keys
+    if args.strict_k2v2:
+        mixture = rate_two_book("gaussian_mixture")
+        laplace = rate_two_book("laplace")
+        cases = (
+            cases[0],
+            ("K3V3_reference", 3, 3, default, default, {}, {}),
+            ("K4V4_reference", 4, 4, default, default, {}, {}),
+            ("rate2_gaussian", 2, 2, tuned, tuned, {}, {}),
+            ("rate2_mixture", 2, 2, mixture, mixture, {}, {}),
+            ("rate2_laplace", 2, 2, laplace, laplace, {}, {}),
+            ("rate2_gaussian_mean", 2, 2, tuned, tuned, {"optimize_mean": True}, {}),
+            ("rate2_mixture_mean", 2, 2, mixture, mixture, {"optimize_mean": True}, {}),
+            ("rate2_gaussian_peak", 2, 2, tuned, tuned, {"peak_floor": True}, {}),
+            ("rate2_mixture_peak", 2, 2, mixture, mixture, {"peak_floor": True}, {}),
+            ("rate2_gaussian_stored_scale", 2, 2, tuned, tuned, {"stored_scale": True}, {}),
+        )
+    if args.strict_centering:
+        cases = (
+            cases[0],
+            ("trimmed_mean_key", 2, 2, default, default, {"trim_mean": True}, {}),
+            ("rate2_trimmed_mean_key", 2, 2, tuned, tuned, {"trim_mean": True}, {}),
+            ("rate2_trimmed_mean_and_clip_key", 2, 2, tuned, tuned, {"trim_mean": True, "optimize_mean": True}, {}),
+        )
+    calibration_free = (
+        args.calibration_free or args.scaled_mean or args.budgeted_keys or args.strict_k2v2 or args.strict_centering
+    )
     holdout = args.prompt or HOLDOUT
     prompts = holdout if calibration_free else (TRAIN, *holdout)
     captures = qwen_captures(prompts, args.tokens, args.revision, args.local_only)

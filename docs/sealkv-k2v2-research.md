@@ -4,6 +4,48 @@ Audited GPT-QModel `main` at `ac4215c77c04281d09315c2e58046497f3820c9e`. The sub
 
 **Prioritize calibration-free candidates with bounded seal-time work.** Start with a uniform rate-2 CPTC table, then add a local search over the existing 4-bit key-mean scale. Both use the existing packed format and attention kernel. The four-direction key-scale experiment reduced median attention KL by 35% and attention-output NMSE by 22%, but requires offline query calibration. It remains a comparison point for the calibration-free work. The experiments measure fixed activations. Native GPU timings and end-to-end generation on the target workloads are still needed.
 
+The primary target is **2-bit keys and 2-bit values throughout the sealed cache**, with the stock metadata footprint and BF16 protection policy. At head width 128 the sealed rate remains 2.3828125 bits per K/V coordinate, before arena slack and protected regions. K3V3 and K4V4 are reference points for the remaining quality gap. The mixed-rate and calibrated results below are historical comparisons.
+
+## Single-pass K2V2 refinement
+
+The strict sweep keeps the 10-bit trellis depth, one Viterbi pass per row, one table shared by keys and values, and the existing format. Compared with the rate-2 Gaussian table, two analytic alternatives give more reconstruction range to tail coordinates. The Gaussian mixture is 95% narrow and 5% wide, with a 2:1 deviation ratio. The Laplace prior uses scale \(1/\sqrt{2}\). Both have unit variance before the codec's factor of two. The 1,024-entry BF16 tables are derived from the conditional mean of each fixed CPTC probability cell. A replacement uses the same index, storage and lookup arithmetic. No model activations are used to build the table. [CPTC](https://arxiv.org/abs/2611.22019)
+
+Three seal-time alternatives also preserve the record. A peak-aware scale floor uses the larger of `std / 2` and `absmax / max_abs_code` to keep the largest residual within the table range. It adds a row maximum reduction. Encoding against the actual BF16-rounded scale tests whether early rounding avoids an encoder/decoder mismatch. A trimmed key mean discards one maximum and one minimum per rotated channel over the 16-token block. It can be combined with the existing mean-scale search, with two extra reductions in block centering. The probe measures the local variants without query statistics.
+
+Median paired ratios over 18 Qwen3-0.6B prompt–layer samples. Lower is better. The maximum is the worst paired output ratio in this sample, including improvements and regressions.
+
+| Method | Attention KL ratio | Output NMSE ratio | Output improved | Maximum output ratio |
+|---|---:|---:|---:|---:|
+| Stock K2V2 | 1.000 | 1.000 | — | 1.000 |
+| Rate-2 Gaussian table | 0.950 | 0.853 | 12/18 | 1.586 |
+| Rate-2 Gaussian-mixture table | 0.922 | 0.849 | 11/18 | 1.987 |
+| Rate-2 Laplace table | 1.187 | 1.104 | 7/18 | 3.606 |
+| Rate-2 Gaussian table plus mean-scale search | 0.964 | 0.762 | 14/18 | 1.660 |
+| Rate-2 Gaussian-mixture table plus mean-scale search | 0.925 | 0.802 | 12/18 | 2.575 |
+| Rate-2 Gaussian table plus peak-aware scale floor | 0.997 | 0.849 | 11/18 | 2.187 |
+| Rate-2 Gaussian table plus BF16 scale before encoding | 0.944 | 0.829 | 13/18 | 2.024 |
+| Rate-2 Gaussian table plus trimmed key mean | 1.049 | 0.873 | 12/18 | 2.105 |
+| Rate-2 Gaussian table plus trimmed key mean and mean-scale search | 1.098 | 0.894 | 11/18 | 3.579 |
+| K3V3 reference | 0.267 | 0.212 | 18/18 | 0.665 |
+| K4V4 reference | 0.066 | 0.040 | 18/18 | 0.256 |
+
+The Gaussian mixture gave a similar median to the Gaussian table and a worse tail. The Laplace table, peak floor, early BF16 rounding, and trimmed key mean did not establish an advantage for default use. The Gaussian table with the existing mean-scale search remains the leading stack by median output error. Its worst sample still regressed, and the gap to K4V4 remains substantial on fixed activations.
+
+To judge near-lossless quality, compare **end-to-end** stock K2V2, the candidate K2V2, and K4V4 with paired prompts and sampling seeds. Record task scores and their uncertainty for long retrieval, reasoning, and code. Compare time to first token, steady decode throughput and p99 sealing latency against stock K2V2 at equal batch and context. Fixed-activation KL and output NMSE help screen ideas, but they cannot establish parity with K4V4 or no throughput regression.
+
+```sh
+mkdir -p research
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca \
+  --strict-k2v2 > research/sealkv_k2v2_strict_first.csv
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca \
+  --strict-k2v2 --prompt gptqmodel/utils/sealkv_cuda.py --prompt AGENTS.md \
+  --prompt docs/weight-loader.md > research/sealkv_k2v2_strict_second.csv
+python scripts/benchmark_sealkv_codec.py --revision c1899de289a04d12100db370d81485cdf75e47ca \
+  --strict-centering --prompt README.md --prompt docs/cptc.md --prompt docs/transformers5-model-ports.md \
+  --prompt gptqmodel/utils/sealkv_cuda.py --prompt AGENTS.md --prompt docs/weight-loader.md \
+  > research/sealkv_k2v2_strict_centering.csv
+```
+
 ## What the source and papers show
 
 | Failure mode | Evidence and diagnostic |
