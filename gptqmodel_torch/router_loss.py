@@ -15,9 +15,15 @@ def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_m
         frequency = assignments.mean(dim=0)
         importance = probabilities.mean(dim=0)
     else:
-        mask = attention_mask.reshape(-1).repeat(logits.shape[0] // attention_mask.numel()).to(device=logits.device, dtype=torch.float32)
-        frequency = (assignments * mask[:, None, None]).sum(0) / mask.sum()
-        importance = (probabilities * mask[:, None]).sum(0) / mask.sum()
+        if attention_mask.ndim == 2:
+            # The cache adds prefix keys, while each router reports current query tokens.
+            query_length = gate_logits[0].size(0) // attention_mask.size(0)
+            attention_mask = attention_mask[:, -query_length:]
+        mask = attention_mask.reshape(-1).repeat(logits.size(0) // attention_mask.numel())
+        mask = mask.to(device=logits.device, dtype=torch.float32)
+        valid_tokens = mask.sum().clamp_min(1)
+        frequency = (assignments * mask[:, None, None]).sum(0) / valid_tokens
+        importance = (probabilities * mask[:, None]).sum(0) / valid_tokens
     return (frequency * importance).sum() * num_experts
 
 
