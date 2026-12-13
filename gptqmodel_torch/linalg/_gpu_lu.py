@@ -115,10 +115,15 @@ def solve(matrix: torch.Tensor, rhs: torch.Tensor, *, left: bool = True) -> torc
 def inv_ex_supported(matrix: torch.Tensor, *, check_errors: bool = False, out=None) -> bool:
     """Return whether the native inverse covers the supplied matrix."""
 
-    if out is not None or not _matrix_supported(matrix) or matrix.dtype != torch.float32:
+    if out is not None or not _matrix_supported(matrix):
         return False
-    max_batch = 1024 if matrix.shape[-1] <= 16 else 512
-    return matrix.shape[-1] <= 32 and 1 <= math.prod(matrix.shape[:-2]) <= max_batch
+    n = matrix.shape[-1]
+    batch = math.prod(matrix.shape[:-2])
+    if matrix.dtype == torch.float64:
+        if torch.version.hip:
+            return n <= 16 and 1 <= batch <= 128
+        return n <= 24 and 1 <= batch <= 512
+    return n <= 32 and 1 <= batch <= (1024 if n <= 16 else 512)
 
 
 def _unchecked_inv_ex(matrix, *, check_errors=False, out=None):
@@ -132,7 +137,7 @@ def inv_ex(matrix: torch.Tensor, *, check_errors: bool = False):
     """Invert matrices and return LAPACK pivot status."""
 
     if not inv_ex_supported(matrix):
-        raise ValueError("native inv_ex requires supported FP32 GPU matrices")
+        raise ValueError("native inv_ex requires supported FP32 or FP64 GPU matrices")
     return _unchecked_inv_ex(matrix, check_errors=check_errors)
 
 
@@ -152,5 +157,5 @@ def inv(matrix: torch.Tensor) -> torch.Tensor:
     """Invert matrices, checking for singularity."""
 
     if not inv_supported(matrix):
-        raise ValueError("native inv requires supported FP32 GPU matrices")
+        raise ValueError("native inv requires supported FP32 or FP64 GPU matrices")
     return _unchecked_inv(matrix)

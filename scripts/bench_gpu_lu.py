@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Sweep warmed GPU LU solve latency through GPT-QModel and PyTorch."""
+"""Sweep warmed GPU LU solve and inverse latency through GPT-QModel and PyTorch."""
 
 from argparse import ArgumentParser
 from statistics import median
@@ -9,7 +9,7 @@ from time import perf_counter
 import torch
 
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
-from gptqmodel_torch.linalg._gpu_lu import solve_ex_supported
+from gptqmodel_torch.linalg._gpu_lu import inv_ex_supported, solve_ex_supported
 
 
 def measure(calls, repeats):
@@ -29,11 +29,36 @@ def measure(calls, repeats):
     return [median(values) for values in samples]
 
 
+def sweep_inverse(repeats):
+    for dtype in (torch.float32, torch.float64):
+        for n in (4, 8, 12, 14, 16, 20, 24, 28, 32):
+            for batch in (3, 17, 64, 128, 256, 512):
+                # An EXL3 diagonal view has one full Hessian row between
+                # adjacent rows of a block.
+                storage = torch.empty((n, batch, n), device="cuda", dtype=dtype)
+                blocks = storage.transpose(0, 1)
+                if not inv_ex_supported(blocks):
+                    continue
+                matrix = (torch.randn_like(blocks) * .035).tril()
+                matrix.diagonal(dim1=-2, dim2=-1).add_(1.5)
+                blocks.copy_(matrix)
+                reference = torch.linalg.inv(matrix.double())
+                inverse, info = linalg_dispatch("inv_ex", blocks)
+                error = ((inverse.double() - reference).norm() / reference.norm()).item()
+                assert error < 1e-6 and not info.any()
+                for name in ("inv", "inv_ex"):
+                    torch_op = getattr(torch.linalg, name)
+                    baseline, native = measure((lambda: torch_op(blocks), lambda: linalg_dispatch(name, blocks)), repeats)
+                    print(f"{dtype} {n} {batch} strided {name} 0 {baseline:.2f} {native:.2f} "
+                          f"{baseline / native:.3f}x {error:.2e}", flush=True)
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     sweep = parser.add_mutually_exclusive_group()
     sweep.add_argument("--small", action="store_true", help="Sweep small batch systems")
     sweep.add_argument("--multi-rhs", action="store_true", help="Sweep dense matrix right-hand sides")
+    sweep.add_argument("--inverse", action="store_true", help="Sweep EXL3-style strided lower blocks")
     parser.add_argument("--repeats", type=int, default=25)
     args = parser.parse_args()
     if args.repeats < 1:
@@ -43,6 +68,9 @@ def main():
     torch.manual_seed(27)
     print(torch.cuda.get_device_name(), torch.__version__)
     print("dtype order batch layout op columns torch_us dispatch_us speedup residual", flush=True)
+    if args.inverse:
+        sweep_inverse(args.repeats)
+        return
     columns = (2, 4, 8, 12, 16, 24, 32, 48, 64) if args.multi_rhs else (1,)
     if args.multi_rhs:
         orders = (2, 6, 8, 9, 12, 15, 16, 17, 20, 24, 28, 31, 32)
