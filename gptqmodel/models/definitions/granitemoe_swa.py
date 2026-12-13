@@ -20,6 +20,7 @@ class GraniteMoeSWAQModel(BaseQModel):
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
     )
+    published_moe_router_name = "router"
 
     # Per-layer sliding-window dispatch and post-attention sink scaling are not
     # modeled by the current fused qkv/gate_up executor.

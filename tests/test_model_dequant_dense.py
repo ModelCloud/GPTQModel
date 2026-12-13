@@ -444,24 +444,300 @@ def test_resolve_dense_export_key_fn_publishes_moe_routers_as_gate():
 
 
 def test_resume_rebuilds_when_the_export_key_vocabulary_changes(tmp_path):
-    """Shards written with canonical names must not be reused for a published export."""
+    """Shards written with canonical or pre-#8125 published names must not be reused."""
     from gptqmodel.utils.model_dequant import (
+        _resume_identity,
         _reusable_resume_shards,
         _write_resume_manifest,
     )
 
-    identity = {
-        "version": 1,
-        "source": {"path": "/tmp/source", "shards": [["model.safetensors", 1, 1]]},
-        "layout": ["model.safetensors"],
-        "target_dtype": "float16",
-        "export_key_vocabulary": "published",
-    }
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "model.safetensors").write_bytes(b"stub")
+    identity = _resume_identity(source, ["model.safetensors"], torch.float16)
+    assert identity["export_key_vocabulary"] != "published"
+
     out = tmp_path / "dense"
     out.mkdir()
     _write_resume_manifest(out, identity, ["model.safetensors"])
     assert _reusable_resume_shards(out, identity) == {"model.safetensors"}
 
+    # Pre-#8086 manifest (no export_key_vocabulary field)
     legacy = {key: value for key, value in identity.items() if key != "export_key_vocabulary"}
     _write_resume_manifest(out, legacy, ["model.safetensors"])
     assert _reusable_resume_shards(out, identity) == set()
+
+    # #8086 manifest ("published" vocabulary before #8125/#8137/#8148 fixes)
+    old_published = {**identity, "export_key_vocabulary": "published"}
+    _write_resume_manifest(out, old_published, ["model.safetensors"])
+    assert _reusable_resume_shards(out, identity) == set()
+
+
+def test_resolve_dense_export_key_fn_preserves_native_router_families():
+    """Families whose published HF schema uses native ``router`` keep it verbatim."""
+    from transformers import GptOssConfig, GptOssForCausalLM
+
+    with torch.device("meta"):
+        stock = GptOssForCausalLM(GptOssConfig(num_hidden_layers=1))
+    stock_keys = set(stock.state_dict())
+
+    gpt_oss_export = _resolve_dense_export_key_fn({"model_type": "gpt_oss"})
+    for leaf in ("weight", "bias"):
+        key = f"model.layers.0.mlp.router.{leaf}"
+        assert key in stock_keys
+        assert gpt_oss_export(key) == key
+    assert gpt_oss_export("model.layers.0.self_attn.q.weight") == "model.layers.0.self_attn.q_proj.weight"
+    assert gpt_oss_export("model.token_embedding.weight") == "model.embed_tokens.weight"
+
+    for model_type, key in (
+        ("granitemoe", "model.layers.0.block_sparse_moe.router.weight"),
+        ("granitemoehybrid", "model.layers.0.block_sparse_moe.router.weight"),
+        ("granitemoeshared", "model.layers.0.block_sparse_moe.router.weight"),
+        ("llama4", "model.layers.0.feed_forward.router.weight"),
+        ("phimoe", "model.layers.0.mlp.router.weight"),
+    ):
+        export_key = _resolve_dense_export_key_fn({"model_type": model_type})
+        assert export_key(key) == key
+
+
+def test_dequantize_gpt_oss_preserves_router_on_stock_reload(tmp_path):
+    """Fresh GPT-OSS dense export preserves native router weight/bias on stock reload."""
+    from safetensors.torch import load_file
+    from transformers import GptOssConfig, GptOssForCausalLM
+
+    torch.manual_seed(17)
+    cfg = GptOssConfig(
+        vocab_size=64,
+        hidden_size=64,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=32,
+        num_local_experts=4,
+        num_experts_per_tok=2,
+        tie_word_embeddings=False,
+    )
+    stock = GptOssForCausalLM(cfg).to(torch.float32)
+    state = {k: v.detach().clone() for k, v in stock.state_dict().items()}
+    router_weights = {}
+    router_biases = {}
+    for layer_idx in range(cfg.num_hidden_layers):
+        rw = torch.full_like(state[f"model.layers.{layer_idx}.mlp.router.weight"], 0.25 * (layer_idx + 1))
+        rb = torch.full_like(state[f"model.layers.{layer_idx}.mlp.router.bias"], -0.125 * (layer_idx + 1))
+        state[f"model.layers.{layer_idx}.mlp.router.weight"] = rw
+        state[f"model.layers.{layer_idx}.mlp.router.bias"] = rb
+        router_weights[layer_idx] = rw
+        router_biases[layer_idx] = rb
+
+    # Replace one attention projection with a packed GPTQ v2 canonical key.
+    state.pop("model.layers.0.self_attn.q_proj.weight")
+    q_packed, _ = _packed_module("model.layers.0.self_attn.q", 4, 64, 64, 32, seed=101)
+    state.update(q_packed)
+
+    source = tmp_path / "gpt_oss_src"
+    source.mkdir()
+    cfg_dict = cfg.to_dict()
+    cfg_dict["quantization_config"] = {
+        "quant_method": "gptq",
+        "checkpoint_format": "gptq_v2",
+        "bits": 4,
+        "group_size": 32,
+        "sym": True,
+        "desc_act": False,
+    }
+    (source / "config.json").write_text(json.dumps(cfg_dict), encoding="utf-8")
+    save_file(state, str(source / "model.safetensors"))
+
+    out = tmp_path / "gpt_oss_dense"
+    dequantize_model(source, out, target_dtype=torch.float32, device="cpu")
+    exported = load_file(str(out / "model.safetensors"))
+    for layer_idx in range(cfg.num_hidden_layers):
+        assert f"model.layers.{layer_idx}.mlp.router.weight" in exported
+        assert f"model.layers.{layer_idx}.mlp.router.bias" in exported
+        assert f"model.layers.{layer_idx}.mlp.gate.weight" not in exported
+
+    reloaded, info = GptOssForCausalLM.from_pretrained(str(out), dtype=torch.float32, output_loading_info=True)
+    assert not info["missing_keys"]
+    assert not info["unexpected_keys"]
+    reloaded_sd = reloaded.state_dict()
+    for layer_idx in range(cfg.num_hidden_layers):
+        torch.testing.assert_close(reloaded_sd[f"model.layers.{layer_idx}.mlp.router.weight"], router_weights[layer_idx])
+        torch.testing.assert_close(reloaded_sd[f"model.layers.{layer_idx}.mlp.router.bias"], router_biases[layer_idx])
+
+
+def test_dequantize_qwen3_moe_publishes_gate_and_rebuilds_stale_resume(tmp_path):
+    """Qwen3-MoE dense export publishes mlp.gate and resume rebuilds pre-#8125 router shards."""
+    from safetensors.torch import load_file
+    from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
+
+    from gptqmodel.utils.model_dequant import _resume_identity, _write_resume_manifest
+
+    torch.manual_seed(23)
+    cfg = Qwen3MoeConfig(
+        vocab_size=64,
+        hidden_size=64,
+        intermediate_size=64,
+        moe_intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=32,
+        num_experts=4,
+        num_experts_per_tok=2,
+        decoder_sparse_step=1,
+        tie_word_embeddings=False,
+    )
+    stock = Qwen3MoeForCausalLM(cfg).to(torch.float32)
+    state = {k: v.detach().clone() for k, v in stock.state_dict().items()}
+    marked_gate = torch.full_like(state.pop("model.layers.0.mlp.gate.weight"), 0.75)
+    # Canonical runtime router key as saved by GPT-QModel.
+    state["model.layers.0.mlp.router.weight"] = marked_gate
+    state.pop("model.layers.0.self_attn.q_proj.weight")
+    q_packed, _ = _packed_module("model.layers.0.self_attn.q", 4, 64, 64, 32, seed=202)
+    state.update(q_packed)
+
+    source = tmp_path / "qwen3_moe_src"
+    source.mkdir()
+    cfg_dict = cfg.to_dict()
+    cfg_dict["quantization_config"] = {
+        "quant_method": "gptq",
+        "checkpoint_format": "gptq_v2",
+        "bits": 4,
+        "group_size": 32,
+        "sym": True,
+        "desc_act": False,
+    }
+    (source / "config.json").write_text(json.dumps(cfg_dict), encoding="utf-8")
+    save_file(state, str(source / "model.safetensors"))
+
+    # Seed output with a stale pre-#8125 shard carrying mlp.router.weight and #8086 manifest.
+    out = tmp_path / "qwen3_moe_dense"
+    out.mkdir()
+    stale_shard = dict(stock.state_dict())
+    stale_shard.pop("model.layers.0.mlp.gate.weight")
+    stale_shard["model.layers.0.mlp.router.weight"] = torch.zeros_like(marked_gate)
+    save_file(stale_shard, str(out / "model.safetensors"))
+    old_identity = _resume_identity(source, ["model.safetensors"], torch.float32)
+    old_identity["export_key_vocabulary"] = "published"
+    _write_resume_manifest(out, old_identity, ["model.safetensors"])
+
+    dequantize_model(source, out, target_dtype=torch.float32, device="cpu", resume=True)
+
+    exported = load_file(str(out / "model.safetensors"))
+    assert "model.layers.0.mlp.gate.weight" in exported
+    assert "model.layers.0.mlp.router.weight" not in exported
+    torch.testing.assert_close(exported["model.layers.0.mlp.gate.weight"], marked_gate)
+
+    index_path = out / "model.safetensors.index.json"
+    if index_path.exists():
+        weight_map = json.loads(index_path.read_text(encoding="utf-8"))["weight_map"]
+        assert "model.layers.0.mlp.gate.weight" in weight_map
+        assert "model.layers.0.mlp.router.weight" not in weight_map
+
+    reloaded, info = Qwen3MoeForCausalLM.from_pretrained(str(out), dtype=torch.float32, output_loading_info=True)
+    assert not info["missing_keys"]
+    assert not info["unexpected_keys"]
+    torch.testing.assert_close(reloaded.state_dict()["model.layers.0.mlp.gate.weight"], marked_gate)
+
+
+def test_dequantize_glm4v_preserves_vision_norm_and_qkv_on_stock_reload(tmp_path):
+    """GLM-4V dense export publishes model.visual.post_layernorm and attn.qkv for stock reload."""
+    from safetensors.torch import load_file
+    from transformers import Glm4vConfig, Glm4vForConditionalGeneration
+
+    with torch.device("meta"):
+        meta_stock = Glm4vForConditionalGeneration(
+            Glm4vConfig(text_config={"num_hidden_layers": 1}, vision_config={"depth": 1})
+        )
+    meta_keys = set(meta_stock.state_dict())
+    export_glm = _resolve_dense_export_key_fn({"model_type": "glm4v"})
+    for src_key, expected_key in (
+        ("model.visual.final_layernorm.weight", "model.visual.post_layernorm.weight"),
+        ("model.visual.blocks.0.attn.qkv.weight", "model.visual.blocks.0.attn.qkv.weight"),
+        ("model.visual.blocks.0.self_attn.fused_qkv.weight", "model.visual.blocks.0.attn.qkv.weight"),
+        ("model.visual.blocks.0.self_attn.proj.weight", "model.visual.blocks.0.attn.proj.weight"),
+        ("model.visual.blocks.0.input_layernorm.weight", "model.visual.blocks.0.norm1.weight"),
+        ("model.visual.blocks.0.post_attention_layernorm.weight", "model.visual.blocks.0.norm2.weight"),
+        ("model.visual.blocks.0.mlp.gate.weight", "model.visual.blocks.0.mlp.gate_proj.weight"),
+        ("model.visual.merger.down.weight", "model.visual.merger.down_proj.weight"),
+        ("model.language_model.layers.0.self_attn.q.weight", "model.language_model.layers.0.self_attn.q_proj.weight"),
+    ):
+        assert export_glm(src_key) == expected_key
+        assert expected_key in meta_keys
+
+    # GLM-4V-MoE inherits vision export mapping while still mapping MoE routers to gate.
+    export_glm_moe = _resolve_dense_export_key_fn({"model_type": "glm4v_moe"})
+    assert export_glm_moe("model.visual.final_layernorm.weight") == "model.visual.post_layernorm.weight"
+    assert export_glm_moe("model.visual.blocks.0.attn.qkv.weight") == "model.visual.blocks.0.attn.qkv.weight"
+    assert (
+        export_glm_moe("model.language_model.layers.0.mlp.router.weight")
+        == "model.language_model.layers.0.mlp.gate.weight"
+    )
+
+    torch.manual_seed(31)
+    cfg = Glm4vConfig(
+        text_config={
+            "vocab_size": 64,
+            "hidden_size": 64,
+            "intermediate_size": 64,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 2,
+            "head_dim": 32,
+            "rope_parameters": {"rope_theta": 10000.0, "partial_rotary_factor": 0.5, "mrope_section": [4, 6, 6]},
+        },
+        vision_config={
+            "depth": 1,
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "out_hidden_size": 64,
+            "num_heads": 2,
+            "image_size": 28,
+            "patch_size": 14,
+            "spatial_merge_size": 2,
+            "temporal_patch_size": 2,
+        },
+        tie_word_embeddings=False,
+    )
+    stock = Glm4vForConditionalGeneration(cfg).to(torch.float32)
+    state = {k: v.detach().clone() for k, v in stock.state_dict().items()}
+    marked_norm = torch.full_like(state.pop("model.visual.post_layernorm.weight"), 1.375)
+    state["model.visual.final_layernorm.weight"] = marked_norm
+    marked_qkv = torch.full_like(state["model.visual.blocks.0.attn.qkv.weight"], -0.625)
+    state["model.visual.blocks.0.attn.qkv.weight"] = marked_qkv
+
+    state.pop("model.language_model.layers.0.self_attn.q_proj.weight")
+    q_packed, _ = _packed_module("model.language_model.layers.0.self_attn.q", 4, 64, 64, 32, seed=303)
+    state.update(q_packed)
+
+    source = tmp_path / "glm4v_src"
+    source.mkdir()
+    cfg_dict = cfg.to_dict()
+    cfg_dict["quantization_config"] = {
+        "quant_method": "gptq",
+        "checkpoint_format": "gptq_v2",
+        "bits": 4,
+        "group_size": 32,
+        "sym": True,
+        "desc_act": False,
+    }
+    (source / "config.json").write_text(json.dumps(cfg_dict), encoding="utf-8")
+    save_file(state, str(source / "model.safetensors"))
+
+    out = tmp_path / "glm4v_dense"
+    dequantize_model(source, out, target_dtype=torch.float32, device="cpu")
+    exported = load_file(str(out / "model.safetensors"))
+    assert "model.visual.post_layernorm.weight" in exported
+    assert "model.visual.final_layernorm.weight" not in exported
+    assert "model.visual.blocks.0.attn.qkv.weight" in exported
+    assert "model.visual.blocks.0.attn.qkv_proj.weight" not in exported
+
+    reloaded, info = Glm4vForConditionalGeneration.from_pretrained(
+        str(out), dtype=torch.float32, output_loading_info=True
+    )
+    assert not info["missing_keys"]
+    assert not info["unexpected_keys"]
+    reloaded_sd = reloaded.state_dict()
+    torch.testing.assert_close(reloaded_sd["model.visual.post_layernorm.weight"], marked_norm)
+    torch.testing.assert_close(reloaded_sd["model.visual.blocks.0.attn.qkv.weight"], marked_qkv)
