@@ -162,3 +162,18 @@ execution are separate paths; CPU block-float kernels do not require TTNN or PJR
 ROCm requires version 10.1 or newer and a matching PyTorch build. See
 [RDNA4 support](rocm-rdna4.md), [ROCm defaults](rocm-default-environment.md),
 and [JIT toolkit discovery](rocm-jit-toolkit-paths.md) for restrictions and setup.
+
+### Native TT block-float checkpoint loading
+
+The portable TT block-float checkpoint route in `GPTQModel.load` accepts
+`AUTO` and `TT_BLOCKFLOAT` and builds the CPU reference modules. The
+loader rejects other explicit backends before reading packed payloads. This
+entry point already requires CPU placement. Execution adapters for other
+runtimes have their own admission paths.
+
+```mermaid
+flowchart TD
+    S["GPTQModel.load detects a TT block-float checkpoint"] --> B{"AUTO or TT_BLOCKFLOAT?"}
+    B -->|Yes| P["Validate CPU placement and load TTBlockfloatLinear"]
+    B -->|No| E["Report unsupported backend"]
+```
