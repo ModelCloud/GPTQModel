@@ -16,6 +16,7 @@ MAX_COLUMN_SCALE = 32
 RADIUS_SQUARED = 192
 SHAPE_COUNT = 111043117458001
 GAIN_BIT = 1 << 47
+COSET_BUCKET_SHIFT = 35
 WEIGHTS = (0, 8, 12, 16, 24)
 LLVQ_SEARCH = {
     "fast": {"shells": (12, 6), "candidates": 1},
@@ -61,6 +62,7 @@ class Tables(NamedTuple):
     offsets: torch.Tensor
     values: torch.Tensor
     cumulative: torch.Tensor
+    coset_buckets: torch.Tensor
 
 
 @lru_cache(maxsize=1)
@@ -94,7 +96,14 @@ def _cpu_tables():
     groups = np.concatenate((groups, groups + 5))
     offsets = np.concatenate(([0], np.cumsum(np.asarray(sizes)[groups])))
     assert offsets[-1] == SHAPE_COUNT
-    return Tables(*(torch.from_numpy(x) for x in (golay.astype(np.float32), order, groups, offsets, values, cumulative)))
+    # A bucket crosses at most three coset boundaries. Cover all 47-bit
+    # shapes so the decoder's bucket lookup always stays in bounds.
+    bucket_size = 1 << COSET_BUCKET_SHIFT
+    assert 3 * np.diff(offsets).min() >= bucket_size
+    bucket_starts = np.arange(0, GAIN_BIT, bucket_size, dtype=np.int64)
+    coset_buckets = np.searchsorted(offsets[1:-1], bucket_starts, side="right").astype(np.int32)
+    arrays = (golay.astype(np.float32), order, groups, offsets, values, cumulative, coset_buckets)
+    return Tables(*(torch.from_numpy(x) for x in arrays))
 
 
 @lru_cache(maxsize=8)
