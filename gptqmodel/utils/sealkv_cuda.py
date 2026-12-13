@@ -28,6 +28,29 @@ def supported(tensor):
 if tl is not None:
 
     @jit
+    def _normalize_residual_rows(RESIDUAL, RHO, NORMALIZED, SCALE, D: tl.constexpr):
+        row = tl.program_id(0).to(tl.int64)
+        columns = tl.arange(0, D)
+        residual = tl.load(RESIDUAL + row * D + columns)
+        rho = tl.load(RHO + row)
+        if tl.abs(rho) <= 3.4028234663852886e38:
+            # Match Torch's existing FP32 arithmetic on ordinary rows.
+            normalized = tl.div_rn(2.0 * residual, rho)
+            scale = rho * 0.5
+        else:
+            # The representable standard deviation may outlive an
+            # overflowing FP32 variance. Center and square in bounded units.
+            peak = tl.max(tl.abs(residual), 0)
+            bounded = tl.div_rn(residual, peak)
+            centered = bounded - tl.sum(bounded, 0) * (1.0 / D)
+            bounded_rho = tl.sqrt_rn(tl.sum(centered * centered, 0) * (1.0 / D))
+            normalized = tl.div_rn(2.0 * bounded, bounded_rho)
+            scale = (bounded_rho * 0.5) * peak
+        tl.store(NORMALIZED + row * D + columns, normalized)
+        tl.store(SCALE + row, scale)
+
+
+    @jit
     def _encode_kernel(X, BOOK, BACK, OUT, D: tl.constexpr, B: tl.constexpr):
         row = tl.program_id(0)
         states: tl.constexpr = 1 << (10 - B)
@@ -101,6 +124,19 @@ if tl is not None:
 def _check_book(book, device):
     if book.device != device or book.dtype != torch.float32 or book.shape != (1024,) or not book.is_contiguous():
         raise ValueError("SealKV CUDA requires a contiguous 1024-entry FP32 codebook on the input device")
+
+
+def normalize_residual(residual, rho):
+    """Return FP32 trellis operands and finite BF16 scales for CUDA rows."""
+    width = residual.shape[-1]
+    normalized = residual.new_empty(residual.shape)
+    scale = rho.new_empty(rho.shape, dtype=torch.bfloat16)
+    with torch.cuda.device(residual.device):
+        _normalize_residual_rows[(rho.numel(),)](
+            residual.contiguous(), rho.contiguous(), normalized, scale, width,
+            enable_fp_fusion=False,
+        )
+    return normalized, scale
 
 
 def encode(rows, bits, book):

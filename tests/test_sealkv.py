@@ -42,6 +42,32 @@ def test_sealed_payload_and_replay(device, codebook, bits):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("exponent", [10, 70])
+def test_cuda_sealing_scale_matches_fp64_residual_variance(exponent):
+    width = 64
+    config = LlamaConfig(hidden_size=width, head_dim=width, num_attention_heads=1, num_hidden_layers=1)
+    layer = make_kv_quant_cache(config, SealKVConfig(4, 4)).layers[0]
+    rng = torch.Generator().manual_seed(8347)
+    x = (torch.randn(1, 1, 401, width, generator=rng).bfloat16().float() * 2.0**exponent).bfloat16().cuda()
+    layer.update(x, x)
+    assert layer.cuda_backend is not None
+    chunk = layer._chunks[1]
+    code = chunk["k_mean"]
+    levels = torch.stack((code & 15, code >> 4), dim=-1).flatten(-2).double() - 8
+    transform = torch.tensor(
+        [[(-1) ** ((i & j).bit_count()) for j in range(width)] for i in range(width)],
+        device=x.device,
+        dtype=torch.float64,
+    )
+    rotated = (x[..., 128:144, :].double() @ transform) * (width**-0.5 * layer.signs.double())
+    residual = rotated - levels * chunk["k_step"].double()
+    expected = (residual.std(-1, correction=0, keepdim=True) / 2).bfloat16()
+    torch.testing.assert_close(chunk["k_scale"], expected, rtol=0, atol=0)
+    assert chunk["k_scale"].isfinite().all()
+    assert layer.materialize()[0].isfinite().all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("bits", [2, 3, 4])
 @pytest.mark.parametrize(
     "width,dtype", [(8, torch.float32), (64, torch.float16), (128, torch.bfloat16), (256, torch.float32)]

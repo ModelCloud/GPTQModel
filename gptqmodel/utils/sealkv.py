@@ -125,14 +125,13 @@ class SealKVLayer(TurboQuantLayer):
             levels = (mean / step.float().clamp_min(1e-30)).round().clamp(-8, 7).long()
             residual = rotated - levels * step.float()
             rho = residual.std(-1, correction=0, keepdim=True).clamp_min(1e-12)
-            scale = (rho / 2).bfloat16()
             if self.cuda_backend and residual.numel():
+                normalized, scale = self.cuda_backend.normalize_residual(residual, rho)
                 encoder = self.cuda_backend.encode
-            elif self.mlx_backend and residual.numel():
-                encoder = self.mlx_backend.encode_torch
             else:
-                encoder = _encode
-            record[name + "_codes"] = encoder(2 * residual / rho, bits, self.book)
+                normalized, scale = 2 * residual / rho, (rho / 2).bfloat16()
+                encoder = self.mlx_backend.encode_torch if self.mlx_backend and residual.numel() else _encode
+            record[name + "_codes"] = encoder(normalized, bits, self.book)
             record[name + "_scale"] = scale
             record[name + "_mean"] = _pack_codes(levels + 8, 4)
             record[name + "_step"] = step
