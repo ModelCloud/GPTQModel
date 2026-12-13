@@ -355,17 +355,19 @@ def tune_norm_params(
             for param in params:
                 param.requires_grad_(True)
 
-            # Calibration tensors may have been created under an outer inference scope.
-            safe_batches = [
-                {
+            rng = random.Random(config.seed)
+            batch_schedule = [rng.randrange(len(batches)) for _ in range(config.steps)]
+            # Snapshot every selected tensor before the first forward. Cloning
+            # also clears inference-tensor status inherited from the caller.
+            safe_batches = {
+                index: {
                     key: value.detach().clone() if isinstance(value, torch.Tensor) else value
-                    for key, value in batch.items()
+                    for key, value in batches[index].items()
                 }
-                for batch in batches
-            ]
+                for index in dict.fromkeys(batch_schedule)
+            }
             student_device = _module_device(model.get_input_embeddings())
             teacher_device = _module_device(teacher.get_input_embeddings())
-            rng = random.Random(config.seed)
             log_every = max(1, config.steps // 10)
             history = []
             skipped = 0
@@ -375,8 +377,7 @@ def tune_norm_params(
             reuse_target = isinstance(teacher, NativePreTrainedModel) and teacher is not model
             previous_batch = None
             cached_target = None
-            for step in range(1, config.steps + 1):
-                batch_index = rng.randrange(len(safe_batches))
+            for step, batch_index in enumerate(batch_schedule, 1):
                 batch = safe_batches[batch_index]
                 input_ids = batch["input_ids"]
                 attention_mask = batch.get("attention_mask")
