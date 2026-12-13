@@ -170,17 +170,23 @@ def test_nvfp4_shared_input_reuses_factor_and_preserves_packed_bytes(
 
     source = tmp_path / "source"
     _tiny_source(source)
+    target = torch.device(device, 0) if device == "cuda" else torch.device(device)
     calls = []
     solve = nvfp4._damped_inverse_factor
 
     def record(hessian, damping):
-        calls.append(damping)
+        calls.append(hessian.device)
         return solve(hessian, damping)
 
     monkeypatch.setattr(nvfp4, "_damped_inverse_factor", record)
 
     def quantize():
-        qcfg = QuantizeConfig(method="nvfp4", device=device, offload_to_disk=False, dynamic=dynamic)
+        # The expected counts are for one compute device. A shared cohort
+        # can legitimately produce separate factors on different devices.
+        qcfg = QuantizeConfig(
+            method="nvfp4", device=target, offload_to_disk=False, dynamic=dynamic,
+            compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == target],
+        )
         model = GPTQModel.load(str(source), qcfg, dtype=torch.bfloat16)
         model.quantize(CalibrationConfig(dataset=[
             "A short calibration sentence about a fox. A short calibration sentence about a fox.",
@@ -198,6 +204,7 @@ def test_nvfp4_shared_input_reuses_factor_and_preserves_packed_bytes(
         )
         reference = quantize()
     assert len(calls) == len(reference) == 14
+    assert set(calls) == {target}
 
     calls.clear()
     actual = quantize()
@@ -206,6 +213,7 @@ def test_nvfp4_shared_input_reuses_factor_and_preserves_packed_bytes(
         for tensor, expected in zip(tensors, reference[name], strict=True):
             assert torch.equal(tensor, expected), name
     assert len(calls) == factors
+    assert set(calls) == {target}
 
 
 @pytest.mark.skipif(
