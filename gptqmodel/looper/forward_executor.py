@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import torch
@@ -93,6 +93,16 @@ class ForwardExecutor:
                 expected_batches=expected_batches,
             )
         return []
+
+    @staticmethod
+    @contextmanager
+    def _abort_output_spill_on_error(collection):
+        try:
+            yield
+        except BaseException:
+            if isinstance(collection, DiskBackedLayerOutputWriter):
+                collection.abort()
+            raise
 
     @staticmethod
     def _store_output(collection, index: int, tensor: torch.Tensor, *, target_device: torch.device) -> None:
@@ -428,217 +438,218 @@ class ForwardExecutor:
             progress_stage=progress_stage,
             apply_moe_config=apply_moe_config,
         )
-        write_shared_kv_cache = bool(getattr(self.looper.gptq_model, "write_shared_kv_cache", False))
-        total_batches, batch_row_counts, total_rows = self._resolve_batch_progress(
-            processor,
-            layer_inputs,
-            progress_rows_per_batch=progress_rows_per_batch,
-            progress_total_rows=progress_total_rows,
-        )
-        processed_rows = 0
-        module_placed = preserve_module_devices
-        stage_label = progress_stage or "Forward"
-        committed_indices = frozenset(
-            getattr(outputs, "committed_indices", frozenset())
-        ).union(processor.forward_committed_batch_indices(layer_index=layer_index))
+        with self._abort_output_spill_on_error(outputs):
+            write_shared_kv_cache = bool(getattr(self.looper.gptq_model, "write_shared_kv_cache", False))
+            total_batches, batch_row_counts, total_rows = self._resolve_batch_progress(
+                processor,
+                layer_inputs,
+                progress_rows_per_batch=progress_rows_per_batch,
+                progress_total_rows=progress_total_rows,
+            )
+            processed_rows = 0
+            module_placed = preserve_module_devices
+            stage_label = progress_stage or "Forward"
+            committed_indices = frozenset(
+                getattr(outputs, "committed_indices", frozenset())
+            ).union(processor.forward_committed_batch_indices(layer_index=layer_index))
 
-        for batch_idx in range(total_batches):
-            if batch_idx in committed_indices:
-                rows_for_batch = batch_row_counts[batch_idx]
-                processed_rows = min(
-                    processed_rows + max(rows_for_batch, 1), total_rows
-                )
-                continue
-            cached_layer_inputs = layer_inputs[batch_idx]
-            if not cached_layer_inputs:
-                # A previous pass legitimately produced no activation for this
-                # batch (MoE early stop). Keep the slot for downstream
-                # alignment, but there is nothing to forward.
-                rows_for_batch = (
-                    batch_row_counts[batch_idx]
-                    if batch_idx < len(batch_row_counts)
-                    else 0
-                )
-                processed_rows = min(
-                    processed_rows + max(rows_for_batch, 1), total_rows
-                )
-                continue
-            processor._set_current_batch_index(batch_idx)
-            try:
-                # Each batch consumes the KV its own batch produced in the
-                # previous layer. Reading this outside the loop handed batch
-                # 0's KV to every batch of the consuming layer.
-                prev_kv = (
-                    shared_kv_cache_dict.get(
-                        self._shared_kv_key(layer_index - 1, batch_idx)
+            for batch_idx in range(total_batches):
+                if batch_idx in committed_indices:
+                    rows_for_batch = batch_row_counts[batch_idx]
+                    processed_rows = min(
+                        processed_rows + max(rows_for_batch, 1), total_rows
                     )
-                    if reuse_kv
-                    else None
-                )
-                exec_device = cur_layer_device
-                if preserve_module_devices:
-                    module_target = getattr(module, "target_device", None)
-                    if module_target is not None:
-                        exec_device = module_target
-
-                # Capture input device before moving - used for output placement
-                cached_layer_kwargs = layer_input_kwargs[batch_idx]
-                input_device = cached_layer_inputs[0].device if cached_layer_inputs else cur_layer_device
-
-                layer_input = move_nested_to_device(cached_layer_inputs, device=exec_device)
-
-                raw_mask = attention_masks[batch_idx]
-                attn_tensor = raw_mask if raw_mask is None else move_nested_to_device(raw_mask, device=exec_device)
-
-                keep_mask = replay_keep_mask(
-                    CapturedAttentionMasks.keep_for_batch(attention_masks, batch_idx),
-                    attn_tensor,
-                    layer_input,
-                    exec_device,
-                )
-
-                additional_inputs: Dict[str, Optional[torch.Tensor]] = {"attention_mask": attn_tensor}
-
-                pos = position_ids_for_batch(position_ids, batch_idx)
-                if pos is not None:
-                    additional_inputs["position_ids"] = move_nested_to_device(pos, device=exec_device)
-
-                for key, value in cached_layer_kwargs.items():
-                    if key in ["cache", "past_key_values", "past_key_value"]:
-                        continue
-                    additional_inputs[key] = move_nested_to_device(value, device=exec_device)
-
-                if reuse_kv and prev_kv is not None:
-                    additional_inputs["kv_last_layer"] = move_nested_to_device(prev_kv, device=exec_device)
-
-                additional_inputs["use_cache"] = False
-                additional_inputs = self.looper.gptq_model.prepare_layer_replay_kwargs(
-                    layer=module,
-                    layer_input=layer_input,
-                    additional_inputs=additional_inputs,
-                    target_device=exec_device,
-                )
-                keep_mask = self.looper.gptq_model.prepare_layer_replay_keep_mask(
-                    layer=module,
-                    layer_input=layer_input,
-                    additional_inputs=additional_inputs,
-                    keep_mask=keep_mask,
-                    target_device=exec_device,
-                )
-                calibration_keep_mask = processor.calibration_keep_mask(
-                    keep_mask,
-                    batch_index=batch_idx,
-                    layer_input=layer_input,
-                )
-                self.looper._set_processor_mask(
-                    processor, calibration_keep_mask, padding_mask=keep_mask
-                )
-
-                if not module_placed:
-                    rehome_module_to_device(
-                        module,
-                        cur_layer_device,
-                        move_parameters=True,
-                        move_buffers=True,
-                        root_module=getattr(self.looper.gptq_model, "model", None),
+                    continue
+                cached_layer_inputs = layer_inputs[batch_idx]
+                if not cached_layer_inputs:
+                    # A previous pass legitimately produced no activation for this
+                    # batch (MoE early stop). Keep the slot for downstream
+                    # alignment, but there is nothing to forward.
+                    rows_for_batch = (
+                        batch_row_counts[batch_idx]
+                        if batch_idx < len(batch_row_counts)
+                        else 0
                     )
-                    module_placed = True
-
-                with self._moe_forward_context(
-                    module=module,
-                    processor=processor,
-                    current_subset=current_subset,
-                    ordered_module_names=ordered_module_names,
-                    apply_moe_config=apply_moe_config,
-                ):
-                    module_output = None
-                    try:
-                        with torch.no_grad():
-                            if is_lm_head_module:
-                                module_output = module(*layer_input)
-                            else:
-                                module_output = module(*layer_input, **additional_inputs)
-                    except StopForward:
-                        module_output = None
-                    finally:
-                        self.looper._set_processor_mask(processor, None)
-
-                del layer_input
-                del attn_tensor
-                del keep_mask
-                del calibration_keep_mask
-                del additional_inputs
-
-                if (
-                    (reuse_kv or write_shared_kv_cache)
-                    and module_output is not None
-                    and isinstance(module_output, tuple)
-                    and len(module_output) > 0
-                ):
-                    # Always overwrite. The pre-quant (FP) forward publishes
-                    # its KV first, then the post-quant replay republishes the
-                    # KV for the same batch; only the replay's KV matches the
-                    # quantized hidden states that feed the next layer. An
-                    # `is None` guard would pin the stale FP capture forever.
-                    shared_kv_cache_dict[
-                        self._shared_kv_key(layer_index, batch_idx)
-                    ] = module_output[-1]
-
-                if module_output is not None:
-                    calib_device_cfg = self.looper.gptq_model.quantize_config.calibration_data_device
-                    target_device = input_device if calib_device_cfg is not None else cur_layer_device
-                    update_replay_kwargs = getattr(
-                        self.looper.gptq_model,
-                        "update_layer_replay_kwargs_from_output",
-                        None,
+                    processed_rows = min(
+                        processed_rows + max(rows_for_batch, 1), total_rows
                     )
-                    if callable(update_replay_kwargs):
-                        update_replay_kwargs(
-                            layer=module,
-                            layer_output=module_output,
-                            layer_input_kwargs=cached_layer_kwargs,
-                            target_device=target_device,
+                    continue
+                processor._set_current_batch_index(batch_idx)
+                try:
+                    # Each batch consumes the KV its own batch produced in the
+                    # previous layer. Reading this outside the loop handed batch
+                    # 0's KV to every batch of the consuming layer.
+                    prev_kv = (
+                        shared_kv_cache_dict.get(
+                            self._shared_kv_key(layer_index - 1, batch_idx)
                         )
+                        if reuse_kv
+                        else None
+                    )
+                    exec_device = cur_layer_device
+                    if preserve_module_devices:
+                        module_target = getattr(module, "target_device", None)
+                        if module_target is not None:
+                            exec_device = module_target
 
-                if need_outputs:
+                    # Capture input device before moving - used for output placement
+                    cached_layer_kwargs = layer_input_kwargs[batch_idx]
+                    input_device = cached_layer_inputs[0].device if cached_layer_inputs else cur_layer_device
+
+                    layer_input = move_nested_to_device(cached_layer_inputs, device=exec_device)
+
+                    raw_mask = attention_masks[batch_idx]
+                    attn_tensor = raw_mask if raw_mask is None else move_nested_to_device(raw_mask, device=exec_device)
+
+                    keep_mask = replay_keep_mask(
+                        CapturedAttentionMasks.keep_for_batch(attention_masks, batch_idx),
+                        attn_tensor,
+                        layer_input,
+                        exec_device,
+                    )
+
+                    additional_inputs: Dict[str, Optional[torch.Tensor]] = {"attention_mask": attn_tensor}
+
+                    pos = position_ids_for_batch(position_ids, batch_idx)
+                    if pos is not None:
+                        additional_inputs["position_ids"] = move_nested_to_device(pos, device=exec_device)
+
+                    for key, value in cached_layer_kwargs.items():
+                        if key in ["cache", "past_key_values", "past_key_value"]:
+                            continue
+                        additional_inputs[key] = move_nested_to_device(value, device=exec_device)
+
+                    if reuse_kv and prev_kv is not None:
+                        additional_inputs["kv_last_layer"] = move_nested_to_device(prev_kv, device=exec_device)
+
+                    additional_inputs["use_cache"] = False
+                    additional_inputs = self.looper.gptq_model.prepare_layer_replay_kwargs(
+                        layer=module,
+                        layer_input=layer_input,
+                        additional_inputs=additional_inputs,
+                        target_device=exec_device,
+                    )
+                    keep_mask = self.looper.gptq_model.prepare_layer_replay_keep_mask(
+                        layer=module,
+                        layer_input=layer_input,
+                        additional_inputs=additional_inputs,
+                        keep_mask=keep_mask,
+                        target_device=exec_device,
+                    )
+                    calibration_keep_mask = processor.calibration_keep_mask(
+                        keep_mask,
+                        batch_index=batch_idx,
+                        layer_input=layer_input,
+                    )
+                    self.looper._set_processor_mask(
+                        processor, calibration_keep_mask, padding_mask=keep_mask
+                    )
+
+                    if not module_placed:
+                        rehome_module_to_device(
+                            module,
+                            cur_layer_device,
+                            move_parameters=True,
+                            move_buffers=True,
+                            root_module=getattr(self.looper.gptq_model, "model", None),
+                        )
+                        module_placed = True
+
+                    with self._moe_forward_context(
+                        module=module,
+                        processor=processor,
+                        current_subset=current_subset,
+                        ordered_module_names=ordered_module_names,
+                        apply_moe_config=apply_moe_config,
+                    ):
+                        module_output = None
+                        try:
+                            with torch.no_grad():
+                                if is_lm_head_module:
+                                    module_output = module(*layer_input)
+                                else:
+                                    module_output = module(*layer_input, **additional_inputs)
+                        except StopForward:
+                            module_output = None
+                        finally:
+                            self.looper._set_processor_mask(processor, None)
+
+                    del layer_input
+                    del attn_tensor
+                    del keep_mask
+                    del calibration_keep_mask
+                    del additional_inputs
+
+                    if (
+                        (reuse_kv or write_shared_kv_cache)
+                        and module_output is not None
+                        and isinstance(module_output, tuple)
+                        and len(module_output) > 0
+                    ):
+                        # Always overwrite. The pre-quant (FP) forward publishes
+                        # its KV first, then the post-quant replay republishes the
+                        # KV for the same batch; only the replay's KV matches the
+                        # quantized hidden states that feed the next layer. An
+                        # `is None` guard would pin the stale FP capture forever.
+                        shared_kv_cache_dict[
+                            self._shared_kv_key(layer_index, batch_idx)
+                        ] = module_output[-1]
+
                     if module_output is not None:
-                        primary = module_output[0] if isinstance(module_output, tuple) else module_output
-                        # Move output back to the same device where input was stored
-                        # This preserves calibration data placement when calibration_data_device is set
                         calib_device_cfg = self.looper.gptq_model.quantize_config.calibration_data_device
                         target_device = input_device if calib_device_cfg is not None else cur_layer_device
-                        self._store_output(outputs, batch_idx, primary, target_device=target_device)
-                    else:
-                        # StopForward is a normal MoE early-stop outcome. Keep
-                        # the batch's slot so later batches stay aligned with
-                        # their own kwargs, mask, and position ids.
-                        self._store_missing_output(outputs, batch_idx)
+                        update_replay_kwargs = getattr(
+                            self.looper.gptq_model,
+                            "update_layer_replay_kwargs_from_output",
+                            None,
+                        )
+                        if callable(update_replay_kwargs):
+                            update_replay_kwargs(
+                                layer=module,
+                                layer_output=module_output,
+                                layer_input_kwargs=cached_layer_kwargs,
+                                target_device=target_device,
+                            )
 
-                if module_output is not None:
-                    del module_output
+                    if need_outputs:
+                        if module_output is not None:
+                            primary = module_output[0] if isinstance(module_output, tuple) else module_output
+                            # Move output back to the same device where input was stored
+                            # This preserves calibration data placement when calibration_data_device is set
+                            calib_device_cfg = self.looper.gptq_model.quantize_config.calibration_data_device
+                            target_device = input_device if calib_device_cfg is not None else cur_layer_device
+                            self._store_output(outputs, batch_idx, primary, target_device=target_device)
+                        else:
+                            # StopForward is a normal MoE early-stop outcome. Keep
+                            # the batch's slot so later batches stay aligned with
+                            # their own kwargs, mask, and position ids.
+                            self._store_missing_output(outputs, batch_idx)
 
-                processor.forward_batch_completed(layer_index=layer_index, batch_index=batch_idx)
+                    if module_output is not None:
+                        del module_output
 
-                rows_for_batch = batch_row_counts[batch_idx] if batch_idx < len(batch_row_counts) else 0
-                if rows_for_batch <= 0:
-                    rows_for_batch = self.looper._batch_row_count(cached_layer_inputs) if layer_inputs and batch_idx < len(layer_inputs) else 1
-                    rows_for_batch = max(rows_for_batch, 1)
+                    processor.forward_batch_completed(layer_index=layer_index, batch_index=batch_idx)
 
-                processed_rows = min(processed_rows + rows_for_batch, total_rows)
-                if progress_pb is not None:
-                    if progress_title:
-                        progress_pb.title(progress_title)
-                    progress_pb.current_iter_step = processed_rows
-                    progress_pb.subtitle(f"{stage_label} rows {processed_rows}/{total_rows}").draw()
-                if consume_inputs:
-                    # This replay is the last reader of the cached activations.
-                    self._release_consumed_input(layer_inputs, batch_idx)
-                    cached_layer_inputs = []
-            finally:
-                processor._set_current_batch_index(None)
+                    rows_for_batch = batch_row_counts[batch_idx] if batch_idx < len(batch_row_counts) else 0
+                    if rows_for_batch <= 0:
+                        rows_for_batch = self.looper._batch_row_count(cached_layer_inputs) if layer_inputs and batch_idx < len(layer_inputs) else 1
+                        rows_for_batch = max(rows_for_batch, 1)
 
-        self._pad_output_slots(outputs, total_batches)
-        return self._finish_outputs(outputs)
+                    processed_rows = min(processed_rows + rows_for_batch, total_rows)
+                    if progress_pb is not None:
+                        if progress_title:
+                            progress_pb.title(progress_title)
+                        progress_pb.current_iter_step = processed_rows
+                        progress_pb.subtitle(f"{stage_label} rows {processed_rows}/{total_rows}").draw()
+                    if consume_inputs:
+                        # This replay is the last reader of the cached activations.
+                        self._release_consumed_input(layer_inputs, batch_idx)
+                        cached_layer_inputs = []
+                finally:
+                    processor._set_current_batch_index(None)
+
+            self._pad_output_slots(outputs, total_batches)
+            return self._finish_outputs(outputs)
 
     def run_parallel(
         self,
@@ -696,289 +707,290 @@ class ForwardExecutor:
             progress_stage=progress_stage,
             apply_moe_config=apply_moe_config,
         )
-        committed_indices = frozenset(
-            getattr(output_collection, "committed_indices", frozenset())
-        ).union(processor.forward_committed_batch_indices(layer_index=layer_index))
+        with self._abort_output_spill_on_error(output_collection):
+            committed_indices = frozenset(
+                getattr(output_collection, "committed_indices", frozenset())
+            ).union(processor.forward_committed_batch_indices(layer_index=layer_index))
 
-        replica_pb: "ProgressBar" | None = None
-        replica_title = ""
-        replica_completed = 0
+            replica_pb: "ProgressBar" | None = None
+            replica_title = ""
+            replica_completed = 0
 
-        if progress_pb is not None:
-            progress_pb.title(effective_title)
-            if len(devices) > 1:
-                replica_title = f"{stage_label}: replicate to {len(devices)} devices"
-                replica_pb = self.log.pb(range(len(devices))).manual().set(show_left_steps=False)
-                replica_pb.title(replica_title).subtitle("Staging module...").draw()
-            else:
-                device_label = str(devices[0]) if devices else "<device>"
-                progress_pb.subtitle(f"{stage_label}: staging on {device_label}").draw()
-
-        def _replica_progress(idx: int, total: int, device: torch.device, step: str) -> None:
-            """Update the progress bar while replicas are materialized."""
-
-            nonlocal replica_completed
-            device_label = str(device)
-            if replica_pb is not None:
-                if step == "stage":
-                    replica_pb.title(replica_title).subtitle(f"Stage {device_label}").draw()
-                    return
-                if idx > replica_completed:
-                    replica_completed = idx
-                    replica_pb.title(replica_title).subtitle(f"{device_label} {idx}/{total}").next().draw()
-                else:
-                    replica_pb.title(replica_title).subtitle(f"{device_label} {idx}/{total}").draw()
-            elif progress_pb is not None:
-                stage_msg = (
-                    f"{stage_label}: staging on {device_label}"
-                    if step == "stage"
-                    else f"{stage_label}: {step} {idx}/{total} on {device_label}"
-                )
-                progress_pb.title(effective_title).subtitle(stage_msg).draw()
-
-        progress_cb = _replica_progress if progress_pb is not None else None
-
-        torch_sync()
-
-        try:
-            module_replicas = clone_module_for_devices_fn(
-                module,
-                devices,
-                progress_callback=progress_cb,
-                root_module=getattr(self.looper.gptq_model, "model", None),
-            )
-        finally:
-            if replica_pb is not None:
-                replica_pb.close()
             if progress_pb is not None:
-                progress_pb.title(effective_title).subtitle(f"{stage_label} rows 0/{total_rows}").draw()
+                progress_pb.title(effective_title)
+                if len(devices) > 1:
+                    replica_title = f"{stage_label}: replicate to {len(devices)} devices"
+                    replica_pb = self.log.pb(range(len(devices))).manual().set(show_left_steps=False)
+                    replica_pb.title(replica_title).subtitle("Staging module...").draw()
+                else:
+                    device_label = str(devices[0]) if devices else "<device>"
+                    progress_pb.subtitle(f"{stage_label}: staging on {device_label}").draw()
 
-        moe_contexts = []
-        try:
-            for _device, replica in module_replicas.items():
-                ctx = self._moe_forward_context(
-                    module=replica,
-                    processor=processor,
-                    current_subset=current_subset,
-                    ordered_module_names=ordered_module_names,
-                    apply_moe_config=apply_moe_config,
-                )
+            def _replica_progress(idx: int, total: int, device: torch.device, step: str) -> None:
+                """Update the progress bar while replicas are materialized."""
 
-                if not isinstance(ctx, nullcontext):
-                    ctx.__enter__()
-                    moe_contexts.append(ctx)
-
-            write_shared_kv_cache = bool(getattr(self.looper.gptq_model, "write_shared_kv_cache", False))
-            results: Dict[int, torch.Tensor | None] = {}
-            input_devices: Dict[int, torch.device] = {}
-            processed_rows = 0
-
-            forward_devices = devices
-
-            device_segments: Dict[torch.device, List[int]] = {}
-            num_devices = len(forward_devices)
-
-            # Check if balanced mode is active - if so, assign batches where data already resides
-            calib_device_cfg = self.looper.gptq_model.quantize_config.calibration_data_device
-            is_balanced_mode = calib_device_cfg == "balanced"
-
-            if is_balanced_mode:
-                # In balanced mode, assign each batch to the device where its input resides
-                for device in forward_devices:
-                    device_segments[device] = []
-                for batch_idx in range(total_batches):
-                    if batch_idx in committed_indices:
-                        continue
-                    batch_present, batch_device = self._batch_placement(layer_inputs, batch_idx)
-                    if not batch_present:
-                        continue
-                    # Check if this device is in our forward_devices, otherwise use first one
-                    if batch_device in device_segments:
-                        device_segments[batch_device].append(batch_idx)
+                nonlocal replica_completed
+                device_label = str(device)
+                if replica_pb is not None:
+                    if step == "stage":
+                        replica_pb.title(replica_title).subtitle(f"Stage {device_label}").draw()
+                        return
+                    if idx > replica_completed:
+                        replica_completed = idx
+                        replica_pb.title(replica_title).subtitle(f"{device_label} {idx}/{total}").next().draw()
                     else:
-                        # Fallback: data is on a device not in forward_devices, use round-robin
-                        fallback_device = forward_devices[batch_idx % num_devices]
-                        device_segments[fallback_device].append(batch_idx)
-            else:
-                # Default behavior: split batches contiguously across devices
-                pending_indices = []
-                for index in range(total_batches):
-                    if index in committed_indices:
-                        continue
-                    batch_present, _ = self._batch_placement(layer_inputs, index)
-                    if batch_present:
-                        pending_indices.append(index)
-                pending_start = 0
-                for index, device in enumerate(forward_devices):
-                    remaining_batches = max(
-                        len(pending_indices) - pending_start, 0
+                        replica_pb.title(replica_title).subtitle(f"{device_label} {idx}/{total}").draw()
+                elif progress_pb is not None:
+                    stage_msg = (
+                        f"{stage_label}: staging on {device_label}"
+                        if step == "stage"
+                        else f"{stage_label}: {step} {idx}/{total} on {device_label}"
                     )
-                    remaining_devices = max(num_devices - index, 1)
-                    segment_length = remaining_batches // remaining_devices
-                    remainder = remaining_batches % remaining_devices
-                    if remainder > 0:
-                        segment_length += 1
+                    progress_pb.title(effective_title).subtitle(stage_msg).draw()
 
-                    if segment_length <= 0:
+            progress_cb = _replica_progress if progress_pb is not None else None
+
+            torch_sync()
+
+            try:
+                module_replicas = clone_module_for_devices_fn(
+                    module,
+                    devices,
+                    progress_callback=progress_cb,
+                    root_module=getattr(self.looper.gptq_model, "model", None),
+                )
+            finally:
+                if replica_pb is not None:
+                    replica_pb.close()
+                if progress_pb is not None:
+                    progress_pb.title(effective_title).subtitle(f"{stage_label} rows 0/{total_rows}").draw()
+
+            moe_contexts = []
+            try:
+                for _device, replica in module_replicas.items():
+                    ctx = self._moe_forward_context(
+                        module=replica,
+                        processor=processor,
+                        current_subset=current_subset,
+                        ordered_module_names=ordered_module_names,
+                        apply_moe_config=apply_moe_config,
+                    )
+
+                    if not isinstance(ctx, nullcontext):
+                        ctx.__enter__()
+                        moe_contexts.append(ctx)
+
+                write_shared_kv_cache = bool(getattr(self.looper.gptq_model, "write_shared_kv_cache", False))
+                results: Dict[int, torch.Tensor | None] = {}
+                input_devices: Dict[int, torch.device] = {}
+                processed_rows = 0
+
+                forward_devices = devices
+
+                device_segments: Dict[torch.device, List[int]] = {}
+                num_devices = len(forward_devices)
+
+                # Check if balanced mode is active - if so, assign batches where data already resides
+                calib_device_cfg = self.looper.gptq_model.quantize_config.calibration_data_device
+                is_balanced_mode = calib_device_cfg == "balanced"
+
+                if is_balanced_mode:
+                    # In balanced mode, assign each batch to the device where its input resides
+                    for device in forward_devices:
                         device_segments[device] = []
-                        continue
-
-                    segment_end = min(
-                        pending_start + segment_length, len(pending_indices)
-                    )
-                    device_segments[device] = pending_indices[
-                        pending_start:segment_end
-                    ]
-                    pending_start = segment_end
-
-            max_segment_length = 0
-            for indices in device_segments.values():
-                if len(indices) > max_segment_length:
-                    max_segment_length = len(indices)
-
-            for position in range(max_segment_length):
-                futures = []
-                for device in forward_devices:
-                    segment_indices = device_segments.get(device, [])
-                    if position >= len(segment_indices):
-                        continue
-                    batch_idx = segment_indices[position]
-                    replica = module_replicas[device]
-                    cached_layer_inputs = layer_inputs[batch_idx]
-                    cached_layer_kwargs = layer_input_kwargs[batch_idx]
-                    cached_attention_mask = attention_masks[batch_idx]
-                    cached_position_ids = position_ids_for_batch(
-                        position_ids, batch_idx
-                    )
-                    input_devices[batch_idx] = (
-                        cached_layer_inputs[0].device
-                        if cached_layer_inputs
-                        else cur_layer_device
-                    )
-                    submitter = (
-                        device_thread_pool.submit_serial
-                        if device.type in ("cuda", "xpu", "npu", "mps")
-                        else device_thread_pool.submit
-                    )
-                    prev_kv = (
-                        shared_kv_cache_dict.get(
-                            self._shared_kv_key(layer_index - 1, batch_idx)
+                    for batch_idx in range(total_batches):
+                        if batch_idx in committed_indices:
+                            continue
+                        batch_present, batch_device = self._batch_placement(layer_inputs, batch_idx)
+                        if not batch_present:
+                            continue
+                        # Check if this device is in our forward_devices, otherwise use first one
+                        if batch_device in device_segments:
+                            device_segments[batch_device].append(batch_idx)
+                        else:
+                            # Fallback: data is on a device not in forward_devices, use round-robin
+                            fallback_device = forward_devices[batch_idx % num_devices]
+                            device_segments[fallback_device].append(batch_idx)
+                else:
+                    # Default behavior: split batches contiguously across devices
+                    pending_indices = []
+                    for index in range(total_batches):
+                        if index in committed_indices:
+                            continue
+                        batch_present, _ = self._batch_placement(layer_inputs, index)
+                        if batch_present:
+                            pending_indices.append(index)
+                    pending_start = 0
+                    for index, device in enumerate(forward_devices):
+                        remaining_batches = max(
+                            len(pending_indices) - pending_start, 0
                         )
-                        if reuse_kv
-                        else None
-                    )
+                        remaining_devices = max(num_devices - index, 1)
+                        segment_length = remaining_batches // remaining_devices
+                        remainder = remaining_batches % remaining_devices
+                        if remainder > 0:
+                            segment_length += 1
 
-                    futures.append(
-                        submitter(
-                            device,
-                            forward_batch_worker_fn,
-                            replica,
-                            processor,
-                            batch_idx,
-                            cached_layer_inputs,
-                            cached_layer_kwargs,
-                            cached_attention_mask,
-                            cached_position_ids,
-                            gptq_model=self.looper.gptq_model,
-                            support_batch_quantize=self.looper.support_batch_quantize,
-                            is_lm_head_module=is_lm_head_module,
-                            need_output=need_outputs,
-                            reuse_kv=reuse_kv,
-                            prev_kv=prev_kv,
-                            write_shared_kv_cache=write_shared_kv_cache,
-                            captured_keep_mask=CapturedAttentionMasks.keep_for_batch(attention_masks, batch_idx),
+                        if segment_length <= 0:
+                            device_segments[device] = []
+                            continue
+
+                        segment_end = min(
+                            pending_start + segment_length, len(pending_indices)
                         )
-                    )
+                        device_segments[device] = pending_indices[
+                            pending_start:segment_end
+                        ]
+                        pending_start = segment_end
 
-                resolved = []
-                worker_error = None
-                for fut in futures:
+                max_segment_length = 0
+                for indices in device_segments.values():
+                    if len(indices) > max_segment_length:
+                        max_segment_length = len(indices)
+
+                for position in range(max_segment_length):
+                    futures = []
+                    for device in forward_devices:
+                        segment_indices = device_segments.get(device, [])
+                        if position >= len(segment_indices):
+                            continue
+                        batch_idx = segment_indices[position]
+                        replica = module_replicas[device]
+                        cached_layer_inputs = layer_inputs[batch_idx]
+                        cached_layer_kwargs = layer_input_kwargs[batch_idx]
+                        cached_attention_mask = attention_masks[batch_idx]
+                        cached_position_ids = position_ids_for_batch(
+                            position_ids, batch_idx
+                        )
+                        input_devices[batch_idx] = (
+                            cached_layer_inputs[0].device
+                            if cached_layer_inputs
+                            else cur_layer_device
+                        )
+                        submitter = (
+                            device_thread_pool.submit_serial
+                            if device.type in ("cuda", "xpu", "npu", "mps")
+                            else device_thread_pool.submit
+                        )
+                        prev_kv = (
+                            shared_kv_cache_dict.get(
+                                self._shared_kv_key(layer_index - 1, batch_idx)
+                            )
+                            if reuse_kv
+                            else None
+                        )
+
+                        futures.append(
+                            submitter(
+                                device,
+                                forward_batch_worker_fn,
+                                replica,
+                                processor,
+                                batch_idx,
+                                cached_layer_inputs,
+                                cached_layer_kwargs,
+                                cached_attention_mask,
+                                cached_position_ids,
+                                gptq_model=self.looper.gptq_model,
+                                support_batch_quantize=self.looper.support_batch_quantize,
+                                is_lm_head_module=is_lm_head_module,
+                                need_output=need_outputs,
+                                reuse_kv=reuse_kv,
+                                prev_kv=prev_kv,
+                                write_shared_kv_cache=write_shared_kv_cache,
+                                captured_keep_mask=CapturedAttentionMasks.keep_for_batch(attention_masks, batch_idx),
+                            )
+                        )
+
+                    resolved = []
+                    worker_error = None
+                    for fut in futures:
+                        try:
+                            resolved.append(fut.result())
+                        except BaseException as exc:
+                            # Drain all submitted workers before propagating any
+                            # failure, including KeyboardInterrupt and SystemExit.
+                            # Pending workers may still use replicas that the
+                            # caller is about to release.
+                            if worker_error is None:
+                                worker_error = exc
+                    if worker_error is not None:
+                        raise worker_error
+
+                    for batch_idx, module_output, kv_next in resolved:
+                        if need_outputs:
+                            if module_output is not None:
+                                input_device = input_devices.pop(batch_idx, cur_layer_device)
+                                target_device = input_device if calib_device_cfg is not None else cur_layer_device
+                                # Move each batch result to its final target device as
+                                # soon as the worker finishes.
+                                primary = module_output[0] if isinstance(module_output, tuple) else module_output
+                                if callable(getattr(output_collection, "put", None)):
+                                    self._store_output(output_collection, batch_idx, primary, target_device=target_device)
+                                else:
+                                    results[batch_idx] = move_to(primary, device=target_device)
+                                del module_output
+                            elif callable(getattr(output_collection, "put", None)):
+                                # The list path records the gap when it assembles
+                                # ordered_outputs; an indexed spill writer must
+                                # record it now or finalize sees a missing batch.
+                                self._store_missing_output(output_collection, batch_idx)
+                        if (reuse_kv or write_shared_kv_cache) and kv_next is not None:
+                            # Overwrite so the replay pass replaces the FP KV of
+                            # the same (layer, batch) slot instead of keeping it.
+                            shared_kv_cache_dict[
+                                self._shared_kv_key(layer_index, batch_idx)
+                            ] = nested_move_to(kv_next, device=cur_layer_device)
+
+                        processor.forward_batch_completed(layer_index=layer_index, batch_index=batch_idx)
+
+                        rows_for_batch = batch_row_counts[batch_idx] if batch_idx < len(batch_row_counts) else 0
+                        if rows_for_batch <= 0:
+                            rows_for_batch = self.looper._batch_row_count(layer_inputs[batch_idx]) if layer_inputs and batch_idx < len(layer_inputs) else 1
+                            rows_for_batch = max(rows_for_batch, 1)
+
+                        processed_rows = min(processed_rows + rows_for_batch, total_rows)
+                        if progress_pb is not None:
+                            if progress_title:
+                                progress_pb.title(progress_title)
+                            progress_pb.current_iter_step = processed_rows
+                            progress_pb.subtitle(f"{stage_label} rows {processed_rows}/{total_rows}").draw()
+
+                        if consume_inputs:
+                            # Every worker for this batch has resolved, so the
+                            # cached activation is no longer read.
+                            self._release_consumed_input(layer_inputs, batch_idx)
+            finally:
+                for ctx in moe_contexts:
                     try:
-                        resolved.append(fut.result())
-                    except BaseException as exc:
-                        # Drain every already-submitted worker before
-                        # propagating the first failure; leaving futures
-                        # running would let a failed layer keep mutating
-                        # replicas while the next layer stages.
-                        if worker_error is None:
-                            worker_error = exc
-                if worker_error is not None:
-                    raise worker_error
+                        ctx.__exit__(None, None, None)
+                    except Exception:
+                        self.log.debug("Error closing a MoE replay context during replica cleanup", exc_info=True)
+                moe_contexts.clear()
+                # Break each discarded replica's self-bound instance methods before
+                # dropping it: the cycle otherwise keeps the replica and its device
+                # tensors alive until a GC pass, which accumulated dead MoE layer
+                # replicas on the second GPU (#6158). Released in the ``finally``
+                # so a failed forward does not leak them either.
+                release_module_replicas(module, module_replicas)
 
-                for batch_idx, module_output, kv_next in resolved:
-                    if need_outputs:
-                        if module_output is not None:
-                            input_device = input_devices.pop(batch_idx, cur_layer_device)
-                            target_device = input_device if calib_device_cfg is not None else cur_layer_device
-                            # Move each batch result to its final target device as
-                            # soon as the worker finishes.
-                            primary = module_output[0] if isinstance(module_output, tuple) else module_output
-                            if callable(getattr(output_collection, "put", None)):
-                                self._store_output(output_collection, batch_idx, primary, target_device=target_device)
-                            else:
-                                results[batch_idx] = move_to(primary, device=target_device)
-                            del module_output
-                        elif callable(getattr(output_collection, "put", None)):
-                            # The list path records the gap when it assembles
-                            # ordered_outputs; an indexed spill writer must
-                            # record it now or finalize sees a missing batch.
-                            self._store_missing_output(output_collection, batch_idx)
-                    if (reuse_kv or write_shared_kv_cache) and kv_next is not None:
-                        # Overwrite so the replay pass replaces the FP KV of
-                        # the same (layer, batch) slot instead of keeping it.
-                        shared_kv_cache_dict[
-                            self._shared_kv_key(layer_index, batch_idx)
-                        ] = nested_move_to(kv_next, device=cur_layer_device)
+            if not need_outputs:
+                return []
 
-                    processor.forward_batch_completed(layer_index=layer_index, batch_index=batch_idx)
+            if callable(getattr(output_collection, "put", None)):
+                self._pad_output_slots(output_collection, total_batches)
+                return self._finish_outputs(output_collection)
 
-                    rows_for_batch = batch_row_counts[batch_idx] if batch_idx < len(batch_row_counts) else 0
-                    if rows_for_batch <= 0:
-                        rows_for_batch = self.looper._batch_row_count(layer_inputs[batch_idx]) if layer_inputs and batch_idx < len(layer_inputs) else 1
-                        rows_for_batch = max(rows_for_batch, 1)
+            ordered_outputs: List[List[torch.Tensor]] = []
+            for idx in range(total_batches):
+                primary = results.get(idx)
+                if primary is None:
+                    # `StopForward` (MoE early-stop) is a normal outcome and yields no
+                    # output. Keep the slot (like `run_single`) so batches that did
+                    # produce output stay aligned with their input kwargs, mask, and
+                    # position ids.
+                    ordered_outputs.append([])
+                    continue
+                ordered_outputs.append([primary])
 
-                    processed_rows = min(processed_rows + rows_for_batch, total_rows)
-                    if progress_pb is not None:
-                        if progress_title:
-                            progress_pb.title(progress_title)
-                        progress_pb.current_iter_step = processed_rows
-                        progress_pb.subtitle(f"{stage_label} rows {processed_rows}/{total_rows}").draw()
-
-                    if consume_inputs:
-                        # Every worker for this batch has resolved, so the
-                        # cached activation is no longer read.
-                        self._release_consumed_input(layer_inputs, batch_idx)
-        finally:
-            for ctx in moe_contexts:
-                try:
-                    ctx.__exit__(None, None, None)
-                except Exception:
-                    pass
-            moe_contexts.clear()
-            # Break each discarded replica's self-bound instance methods before
-            # dropping it: the cycle otherwise keeps the replica and its device
-            # tensors alive until a GC pass, which accumulated dead MoE layer
-            # replicas on the second GPU (#6158). Released in the ``finally``
-            # so a failed forward does not leak them either.
-            release_module_replicas(module, module_replicas)
-
-        if not need_outputs:
-            return []
-
-        if callable(getattr(output_collection, "put", None)):
-            self._pad_output_slots(output_collection, total_batches)
-            return self._finish_outputs(output_collection)
-
-        ordered_outputs: List[List[torch.Tensor]] = []
-        for idx in range(total_batches):
-            primary = results.get(idx)
-            if primary is None:
-                # `StopForward` (MoE early-stop) is a normal outcome and yields no
-                # output. Keep the slot (like `run_single`) so batches that did
-                # produce output stay aligned with their input kwargs, mask, and
-                # position ids.
-                ordered_outputs.append([])
-                continue
-            ordered_outputs.append([primary])
-
-        return ordered_outputs
+            return ordered_outputs
