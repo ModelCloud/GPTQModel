@@ -68,11 +68,13 @@ def solve_ex_supported(
     if rhs.shape[-1] == 1:
         # Small batches do not amortize FP64 division throughput on RDNA 4.
         return not (torch.version.hip and matrix.dtype == torch.float64 and n > 16 and batch < 256)
-    if not 2 <= rhs.shape[-1] <= 8:
+    if not 2 <= rhs.shape[-1] <= 64:
         return False
     if matrix.dtype == torch.float32:
-        return n <= 16
-    return n <= 8 and (not torch.version.hip or n <= 2 or batch <= 128)
+        return not torch.version.hip or n <= 16 or batch <= 128
+    if torch.version.hip:
+        return n <= 16 and (batch <= 128 or (n <= 2 and rhs.shape[-1] <= 8))
+    return n <= 16
 
 
 def _unchecked_solve_ex(matrix, rhs, *, left=True, check_errors=False, out=None):

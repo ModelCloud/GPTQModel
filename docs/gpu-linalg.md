@@ -458,6 +458,50 @@ PYTHONPATH=. python scripts/bench_gpu_lu.py --small
 PYTHONPATH=. python scripts/bench_gpu_lu.py
 ```
 
+### Matrix right-hand sides
+
+TWLA's Cayley transform supplies a square RHS. The same dispatcher
+also covers dense RHS widths 2 through 64. The qualified order limit is
+32 for FP32 and 16 for FP64. On R9700, the limits above order 16 in FP32
+and above order 2 in FP64 also depend on batch size. The packed
+single-RHS kernels keep their original launch and coverage.
+
+| Input | Previous native coverage | Current native coverage |
+| --- | --- | --- |
+| FP32 multiple RHS | Order ≤16, width ≤8 | Order ≤32, width ≤64 |
+| FP64 multiple RHS | Order ≤8, width ≤8 | Order ≤16, width ≤64 |
+| R9700 shared LU at orders 20–32 | Serial pivot scan | Subgroup reduction with the same pivot tie order |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{solve_ex_supported}
+    G -- Outside supported range --> T[PyTorch]
+    G -- Single RHS --> V[lu_vector_kernel or lu_vector_large_kernel]
+    G -- Multiple RHS --> M[lu_solve_kernel]
+    M --> P[Pivoted LU and substitution per RHS column]
+    V --> C[Solution and pivot status]
+    P --> C
+    C -- Checked call --> E[torch._linalg_check_errors]
+```
+
+The sweep covered dense pivoted systems and Cayley transforms, orders
+2–32, RHS widths 2–64, and batches up to 512. Each ratio compares warmed
+public dispatch with the matching PyTorch call.
+
+| GPU | Newly qualified cases per API | Median solve / solve_ex | Minimum solve / solve_ex |
+| --- | ---: | ---: | ---: |
+| RTX 4090 | 1,488 | 1.78× / 2.75× | 1.05× / 1.08× |
+| Radeon AI PRO R9700 | 1,220 | 1.41× / 2.37× | 1.03× / 1.10× |
+
+The maximum relative solution error across these cases was `3.01e-7`
+against the FP64 oracle. The checked TWLA Cayley sequence, including the
+formation of its operands, had a median 1.56× speedup on RTX 4090 and
+1.53× on R9700.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_lu.py --multi-rhs
+```
+
 ## Small batched symmetric eigensolve
 
 `linalg_dispatch("eigh", matrix, UPLO=...)` uses the native Jacobi solver

@@ -844,7 +844,12 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             wide_matrix = torch.eye(44, device=lu_thread.device).expand(64, -1, -1)
             wide_rhs = torch.ones((64, 44, 1), device=lu_thread.device)
             wide_result = _gpu_lu.solve(wide_matrix, wide_rhs)
+            multi_rhs = torch.ones((64, 24, 40), device=lu_thread.device)
+            multi_matrix = torch.eye(24, device=lu_thread.device).expand(64, -1, -1)
+            multi_result = _gpu_lu.solve(multi_matrix * lu_thread.scale, multi_rhs * lu_thread.scale)
+
         lu_thread.stream.synchronize()
+        assert torch.equal(multi_result, multi_rhs)
         assert torch.equal(short_result, short_rhs) and not short_info.any().item()
         assert torch.equal(wide_result, wide_rhs)
 

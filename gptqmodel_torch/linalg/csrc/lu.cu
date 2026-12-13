@@ -14,7 +14,7 @@ namespace {
 
 constexpr int kThreads = 128;
 constexpr int kMaxRows = 64;
-constexpr int kMaxRhs = 8;
+constexpr int kMaxRhs = 64;
 constexpr int kMaxBatch = 1024;
 
 template <int Width = 32, typename T>
@@ -246,20 +246,45 @@ __global__ void lu_solve_kernel(
     if (lane == 0) first_singular = 0;
     __syncthreads();
 
+#if defined(__HIP_PLATFORM_AMD__)
+    const bool parallel_pivot = n >= 20;
+#else
+    constexpr bool parallel_pivot = false;
+#endif
     for (int k = 0; k < n; ++k) {
-        if (lane == 0) {
-            // Strict comparisons select the first row when magnitudes tie.
-            int best_row = k;
-            scalar_t best_magnitude = abs(lu[k][k]);
-            for (int row = k + 1; row < n; ++row) {
-                const scalar_t magnitude = abs(lu[row][k]);
-                if (magnitude > best_magnitude) {
-                    best_row = row;
-                    best_magnitude = magnitude;
+        int best_row = k;
+        scalar_t best = -1;
+        if (parallel_pivot) {
+            if (lane < 32) {
+                best_row = lane;
+                if (lane >= k && lane < n) {
+                    const scalar_t magnitude = abs(lu[lane][k]);
+                    // Preserve serial pivoting's initial NaN and ignore later NaNs.
+                    best = isnan(magnitude) ? (lane == k ? scalar_t(INFINITY) : scalar_t(-1)) : magnitude;
+                }
+#pragma unroll
+                for (int delta = 16; delta > 0; delta /= 2) {
+                    const scalar_t candidate = shuffle_down(best, delta);
+                    const int row = shuffle_down(best_row, delta);
+                    if (candidate > best || (candidate == best && row < best_row)) {
+                        best = candidate;
+                        best_row = row;
+                    }
                 }
             }
+        } else if (lane == 0) {
+            best = abs(lu[k][k]);
+            for (int row = k + 1; row < n; ++row) {
+                const scalar_t magnitude = abs(lu[row][k]);
+                if (magnitude > best) {
+                    best = magnitude;
+                    best_row = row;
+                }
+            }
+        }
+        if (lane == 0) {
             pivot_row = best_row;
-            if (best_magnitude == 0 && first_singular == 0) {
+            if (best == 0 && first_singular == 0) {
                 first_singular = k + 1;
             }
             const int original_row = permutation[k];
