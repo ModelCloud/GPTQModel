@@ -1040,6 +1040,35 @@ def test_fp16_statistics_widen_before_reductions_and_squaring(device):
     )
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("alpha", [0.0, 0.4])
+def test_grouped_g2ptq_packet_is_exact_under_model_autocast(device, alpha):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(844)
+    layer = nn.Linear(32, 16, bias=False, device=device)
+    layer.weight.data.copy_(torch.randn(16, 32, generator=generator) * 0.2)
+    samples = torch.randn(128, 32, generator=generator).to(device)
+    features = torch.randn(2, 64, 32, generator=generator)
+    fisher = (features.mT @ features / 64 + torch.eye(32)).to(device)
+    gradient = (torch.randn(16, 32, generator=generator) * 0.4).to(device)
+    config = GPTQConfig(
+        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        g2ptq=G2PTQConfig(alpha_mse=alpha, num_groups=2),
+    )
+
+    def run(enabled):
+        solver = G2PTQ(layer, qcfg=config)
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(samples, None)
+        solver.set_block_statistics(group_hessians=fisher, weight_gradient=gradient)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            return solver.quantize(blocksize=8)[:4]
+
+    for actual, expected in zip(run(True), run(False)):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("static_groups", [False, True])
 def test_grouped_fisher_does_not_erase_a_live_input_channel(static_groups):
     module = nn.Linear(4, 2, bias=False)
