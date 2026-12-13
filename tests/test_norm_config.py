@@ -9,13 +9,15 @@ import pytest
 import torch
 import torch.nn.functional as F
 from torch import nn
-from transformers import Gemma2Config, Gemma2ForCausalLM, GPT2Config, GPT2LMHeadModel, Qwen3Config, Qwen3ForCausalLM
+from transformers import Gemma2Config, Gemma2ForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
 from gptqmodel import NormConfig, NormType
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.models.definitions.gemma2 import Gemma2QModel
 from gptqmodel.models.definitions.gpt2 import GPT2QModel
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
+from gptqmodel.models.ports.native.gpt2.configuration_gpt2 import GPT2Config
+from gptqmodel.models.ports.native.gpt2.modeling_gpt2 import GPT2LMHeadModel
 from gptqmodel.quantization.norm_tuning import norm_type_of, resolve_norm_params, tune_norm_params
 
 
