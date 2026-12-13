@@ -96,8 +96,15 @@ if tl is not None:
                 packed = tl.load(trace + state // choices_per_byte).to(tl.int32)
                 choice = (packed >> ((state % choices_per_byte) * choice_bits)) & (branches - 1)
                 state = (choice.to(tl.int32) * states + state) >> B
-            for byte in tl.static_range(B):
-                tl.store(OUT + (row * (D // 8) + group) * B + byte, (word >> (8 * byte)).to(tl.uint8))
+            # Eight symbols form one aligned word at two or four bits.
+            output_group = row * (D // 8) + group
+            if B == 2:
+                tl.store(OUT.to(tl.pointer_type(tl.uint16)) + output_group, word.to(tl.uint16))
+            elif B == 4:
+                tl.store(OUT.to(tl.pointer_type(tl.uint32)) + output_group, word)
+            else:
+                for byte in tl.static_range(B):
+                    tl.store(OUT + output_group * B + byte, (word >> (8 * byte)).to(tl.uint8))
 
     @jit
     def _replay_values(
