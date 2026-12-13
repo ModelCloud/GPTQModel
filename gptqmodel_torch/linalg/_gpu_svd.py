@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import torch
 
 from ._gpu_bridge import load_kernel, supported_device
@@ -43,3 +45,31 @@ def svd(matrix: torch.Tensor, *, full_matrices: bool = True) -> tuple[torch.Tens
     if not svd_supported(matrix, full_matrices=full_matrices):
         raise ValueError("Unsupported CUDA/HIP SVD matrix or options")
     return torch.return_types.linalg_svd(load_kernel("svd").svd(matrix))
+
+
+def pinv_supported(
+    matrix: torch.Tensor, *, rtol: float | None = None, atol: float | None = None, hermitian: bool = False,
+) -> bool:
+    """Whether the native solver covers this matrix and scalar tolerances."""
+    return (
+        not hermitian
+        and all(
+            tolerance is None or (type(tolerance) in (int, float) and 0 <= tolerance <= sys.float_info.max)
+            for tolerance in (atol, rtol)
+        )
+        and svd_supported(matrix, full_matrices=False)
+    )
+
+
+def pinv(
+    matrix: torch.Tensor, *, rtol: float | None = None, atol: float | None = None, hermitian: bool = False,
+) -> torch.Tensor:
+    """Return the pseudoinverse using a fused Jacobi decomposition and product."""
+    if not pinv_supported(matrix, rtol=rtol, atol=atol, hermitian=hermitian):
+        raise ValueError("Unsupported CUDA/HIP pseudoinverse matrix or options")
+    absolute = 0.0 if atol is None else float(atol)
+    if rtol is None:
+        relative = 0.0 if absolute > 0 else max(matrix.shape[-2:]) * torch.finfo(torch.float32).eps
+    else:
+        relative = float(rtol)
+    return load_kernel("svd").pinv(matrix, absolute, relative)

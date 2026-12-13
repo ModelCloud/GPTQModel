@@ -74,3 +74,47 @@ def test_svd_rejects_unsupported_and_keeps_empty_batch_shape(device):
     matrix = torch.empty((0, 8, 4), device=device)
     result = _gpu_svd.svd(matrix, full_matrices=False)
     torch.testing.assert_close(result, torch.linalg.svd(matrix, full_matrices=False))
+
+
+@pytest.mark.parametrize("shape", [(8, 8), (4, 8), (8, 4), (8, 64, 64), (16, 64, 32)])
+@pytest.mark.parametrize("rank_deficient", [False, True])
+def test_pinv_factors(device, shape, rank_deficient):
+    generator = torch.Generator().manual_seed(81)
+    matrix = torch.randn(shape, generator=generator)
+    if rank_deficient:
+        matrix[..., :, -1] = matrix[..., :, 0] * 2.0
+        if shape[-1] > shape[-2]:
+            matrix[..., :-1, :] = matrix[..., -1:, :]
+    actual = _gpu_svd.pinv(matrix.to(device)).cpu().double()
+    source = matrix.double()
+    cutoff = max(matrix.shape[-2:]) * torch.finfo(matrix.dtype).eps
+    reference = torch.linalg.pinv(source, rtol=cutoff)
+    assert torch.linalg.vector_norm(actual - reference) / torch.linalg.vector_norm(reference) < 1e-6
+    assert torch.linalg.vector_norm(source @ actual @ source - source) / torch.linalg.vector_norm(source) < 1e-6
+
+
+@pytest.mark.parametrize("tolerances", [{}, {"rtol": 0.01}, {"atol": 0.002}, {"atol": 0.002, "rtol": 0.1}])
+def test_pinv_scalar_tolerances(device, tolerances):
+    matrix = torch.diag(torch.tensor([1.0, 0.2, 0.001, 2.0**-22, 0.0], device=device))
+    expected = torch.linalg.pinv(matrix, **tolerances)
+    torch.testing.assert_close(_gpu_svd.pinv(matrix, **tolerances), expected, atol=1e-6, rtol=1e-6)
+
+
+def test_pinv_positive_atol_disables_default_rtol(device):
+    matrix = torch.diag(torch.tensor([1.0, 2.0**-23, 0.0, 0.0, 0.0], device=device))
+    # Use a positive absolute tolerance far enough below the active reciprocal.
+    # Near the rank boundary the dispatcher must obtain torch's own rank result.
+    assert _gpu_svd.pinv_supported(matrix, atol=1e-10)
+    with pytest.raises(torch.linalg.LinAlgError):
+        _gpu_svd.pinv(matrix, atol=1e-10)
+    assert torch.linalg.pinv(matrix, atol=1e-10)[1, 1] > 0
+
+
+def test_pinv_unsupported_and_empty_batch(device):
+    matrix = torch.eye(4, device=device)
+    for options in ({"hermitian": True}, {"atol": torch.tensor(0.1)}, {"rtol": -1.0}):
+        assert not _gpu_svd.pinv_supported(matrix, **options)
+        with pytest.raises(ValueError, match="Unsupported"):
+            _gpu_svd.pinv(matrix, **options)
+    empty = torch.empty((0, 8, 4), device=device)
+    torch.testing.assert_close(_gpu_svd.pinv(empty), torch.linalg.pinv(empty))

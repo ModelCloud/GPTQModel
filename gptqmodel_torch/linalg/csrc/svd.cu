@@ -36,10 +36,10 @@ __host__ __device__ int column_pitch(int length, int lanes) {
     return ((length + lanes - 1) / lanes) * lanes + (lanes / 2);
 }
 
-template <int Lanes>
+template <int Lanes, bool Inverse>
 __global__ void jacobi_svd_kernel(
     const float* input, float* u, float* singular, float* vh, int* info,
-    double* global_work, int rows, int cols, bool transposed
+    double* global_work, int rows, int cols, bool transposed, double atol, double rtol
 ) {
     // Each block stages B = A V and V in column-major order. FP64 preserves
     // small singular values without forming A^T A. Each round rotates disjoint
@@ -171,6 +171,45 @@ __global__ void jacobi_svd_kernel(
         }
     }
     __syncthreads();
+
+    if constexpr (Inverse) {
+        // B = U S, so A+ = V diag(1 / S^2) B^T. Fold the cutoff and
+        // reciprocal into the work columns before forming that product.
+        if (tid == 0) {
+            double largest = 0.0;
+            for (int col = 0; col < cols; ++col) {
+                largest = fmax(largest, norm[col]);
+            }
+            const float largest_f32 = static_cast<float>(largest);
+            const double cutoff = fmax(atol, rtol * largest_f32);
+            const double margin = (2.0 * std::numeric_limits<float>::epsilon()) * largest_f32;
+            if (!isfinite(largest_f32)) {
+                info[system] = 1;
+            }
+            for (int col = 0; col < cols; ++col) {
+                const float value = static_cast<float>(norm[col]);
+                // Round-off in the two solvers can flip the rank decision
+                // here. Let the checked caller retry with torch.
+                if ((value > 0.0f && fabs(value - cutoff) <= margin)
+                    || (value > cutoff && norm[col] < 1.0 / std::numeric_limits<float>::max())) {
+                    info[system] = 1;
+                }
+                norm[col] = value > cutoff ? 1.0 / (norm[col] * norm[col]) : 0.0;
+            }
+        }
+        __syncthreads();
+        float* inverse = u + static_cast<int64_t>(system) * left_size;
+        for (int i = tid; i < left_size; i += blockDim.x) {
+            const int row = transposed ? i / cols : i % rows;
+            const int col = transposed ? i % cols : i / rows;
+            double value = 0.0;
+            for (int j = 0; j < cols; ++j) {
+                value = fma(v[j * v_pitch + col], work[j * work_pitch + row] * norm[j], value);
+            }
+            inverse[i] = static_cast<float>(value);
+        }
+        return;
+    }
 
     if (tid == 0) {
         // Stable descending insertion order for equal singular values.
@@ -310,25 +349,17 @@ void check_matrix(const at::Tensor& matrix) {
                 "Too many matrices for the Jacobi SVD grid");
 }
 
-std::tuple<at::Tensor, at::Tensor, at::Tensor> svd(const at::Tensor& matrix) {
-    check_matrix(matrix);
-    const c10::cuda::CUDAGuard guard(matrix.device());
-    auto u_shape = matrix.sizes().vec();
-    auto vh_shape = u_shape;
+template <bool Inverse>
+void run_jacobi(
+    const at::Tensor& matrix, at::Tensor& out, const at::Tensor& s, const at::Tensor& vh, double atol, double rtol
+) {
     const int m = matrix.size(-2);
     const int n = matrix.size(-1);
     const int rows = std::max(m, n);
     const int cols = std::min(m, n);
-    u_shape.back() = cols;
-    vh_shape[vh_shape.size() - 2] = cols;
-    auto s_shape = u_shape;
-    s_shape.erase(s_shape.end() - 2);
-    auto u = at::empty(u_shape, matrix.options());
-    auto s = at::empty(s_shape, matrix.options());
-    auto vh = at::empty(vh_shape, matrix.options());
     const int64_t count = matrix.numel() / (m * n);
     if (count == 0) {
-        return {u, s, vh};
+        return;
     }
 
     const int lanes = rows > 48 && cols <= 64 ? 16 : 8;
@@ -347,26 +378,53 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> svd(const at::Tensor& matrix) {
     auto info = at::empty({count}, matrix.options().dtype(at::kInt));
     const auto stream = at::cuda::getCurrentCUDAStream();
     const auto* input = matrix.const_data_ptr<float>();
-    auto* u_data = u.data_ptr<float>();
-    auto* s_data = s.data_ptr<float>();
-    auto* vh_data = vh.data_ptr<float>();
+    auto* u_data = out.data_ptr<float>();
+    auto* s_data = Inverse ? nullptr : s.data_ptr<float>();
+    auto* vh_data = Inverse ? nullptr : vh.data_ptr<float>();
     auto* status = info.data_ptr<int>();
     if (lanes == 16) {
-        jacobi_svd_kernel<16><<<count, threads, use_shared ? bytes : 0, stream>>>(
-            input, u_data, s_data, vh_data, status, workspace_data, rows, cols, m < n
+        jacobi_svd_kernel<16, Inverse><<<count, threads, use_shared ? bytes : 0, stream>>>(
+            input, u_data, s_data, vh_data, status, workspace_data, rows, cols, m < n, atol, rtol
         );
     } else {
-        jacobi_svd_kernel<8><<<count, threads, use_shared ? bytes : 0, stream>>>(
-            input, u_data, s_data, vh_data, status, workspace_data, rows, cols, m < n
+        jacobi_svd_kernel<8, Inverse><<<count, threads, use_shared ? bytes : 0, stream>>>(
+            input, u_data, s_data, vh_data, status, workspace_data, rows, cols, m < n, atol, rtol
         );
     }
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     at::_linalg_check_errors(info, "linalg.svd", matrix.dim() == 2);
+}
+
+std::tuple<at::Tensor, at::Tensor, at::Tensor> svd(const at::Tensor& matrix) {
+    check_matrix(matrix);
+    const c10::cuda::CUDAGuard guard(matrix.device());
+    auto u_shape = matrix.sizes().vec();
+    auto vh_shape = u_shape;
+    const int64_t cols = std::min(matrix.size(-2), matrix.size(-1));
+    u_shape.back() = cols;
+    vh_shape[vh_shape.size() - 2] = cols;
+    auto s_shape = u_shape;
+    s_shape.erase(s_shape.end() - 2);
+    auto u = at::empty(u_shape, matrix.options());
+    auto s = at::empty(s_shape, matrix.options());
+    auto vh = at::empty(vh_shape, matrix.options());
+    run_jacobi<false>(matrix, u, s, vh, 0.0f, 0.0f);
     return {u, s, vh};
+}
+
+at::Tensor pinv(const at::Tensor& matrix, double atol, double rtol) {
+    check_matrix(matrix);
+    const c10::cuda::CUDAGuard guard(matrix.device());
+    auto shape = matrix.sizes().vec();
+    std::iter_swap(shape.end() - 2, shape.end() - 1);
+    auto result = at::empty(shape, matrix.options());
+    run_jacobi<true>(matrix, result, {}, {}, atol, rtol);
+    return result;
 }
 
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m, pybind11::mod_gil_not_used()) {
     m.def("svd", &svd);
+    m.def("pinv", &pinv);
 }

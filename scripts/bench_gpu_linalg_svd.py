@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Compare warmed CUDA/HIP SVD with torch.linalg.svd."""
+"""Compare warmed CUDA/HIP SVD and pseudoinverse with torch.linalg."""
 
 import argparse
 import statistics
@@ -35,12 +35,21 @@ def _summary(call, samples, iterations):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--op", default="svd", choices=("svd", "pinv"))
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--iterations", type=int, default=10)
     parser.add_argument("--low-rank", action="store_true")
     args = parser.parse_args()
     torch.manual_seed(17)
+    if args.op == "svd":
+        supported = partial(_gpu_svd.svd_supported, full_matrices=False)
+        native_op = partial(_gpu_svd.svd, full_matrices=False)
+        baseline_op = partial(torch.linalg.svd, full_matrices=False)
+    else:
+        supported = _gpu_svd.pinv_supported
+        native_op = _gpu_svd.pinv
+        baseline_op = torch.linalg.pinv
     with torch.cuda.device(args.device):
         print(f"{torch.cuda.get_device_name()}  Torch {torch.__version__}")
         print(f"{'batch':>5} {'m':>4} {'n':>4} {'event us':>10} {'torch us':>10} {'speedup':>8} "
@@ -54,10 +63,10 @@ def main():
             if args.low_rank:
                 rank = min(rows, cols) // 2
                 matrix = matrix[..., :rank] @ torch.randn((rank, cols), device=args.device)
-            if not _gpu_svd.svd_supported(matrix, full_matrices=False):
+            if not supported(matrix):
                 continue
-            native = partial(_gpu_svd.svd, matrix, full_matrices=False)
-            baseline = partial(torch.linalg.svd, matrix, full_matrices=False)
+            native = partial(native_op, matrix)
+            baseline = partial(baseline_op, matrix)
             event, wall = _summary(native, args.samples, args.iterations)
             baseline_event, baseline_wall = _summary(baseline, args.samples, args.iterations)
             print(f"{batch:5} {rows:4} {cols:4} {event:10.2f} {baseline_event:10.2f} {baseline_event / event:8.2f} "
