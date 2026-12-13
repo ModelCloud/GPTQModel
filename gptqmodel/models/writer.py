@@ -2525,17 +2525,6 @@ def ModelWriter(cls):
                 self.model_local_path, out_of_model_state_dict,
             )
 
-        os.makedirs(save_dir, exist_ok=True)
-
-        if self.quant_log:
-            with open(os.path.join(save_dir, "quant_log.csv"), mode='w', newline='') as file:
-                w = csv.writer(file)
-                w.writerow([PROCESS_LOG_LAYER, PROCESS_LOG_MODULE, QUANT_LOG_LOSS,
-                            QUANT_LOG_LOSS_KIND, QUANT_LOG_NSAMPLES, QUANT_LOG_DAMP, PROCESS_LOG_TIME])
-                w.writerows([[entry.get(PROCESS_LOG_LAYER), entry.get(PROCESS_LOG_MODULE), entry.get(QUANT_LOG_LOSS),
-                              entry.get(QUANT_LOG_LOSS_KIND), entry.get(QUANT_LOG_NSAMPLES), entry.get(QUANT_LOG_DAMP),
-                              entry.get(PROCESS_LOG_TIME)] for entry in self.quant_log])
-
         pre_quantized_size_mb = get_model_files_size(self.model_local_path)
         pre_quantized_size_gb = pre_quantized_size_mb / 1024
 
@@ -2620,6 +2609,85 @@ def ModelWriter(cls):
                 quantize_config.modules_to_not_convert = list(
                     dict.fromkeys([*declared, *dense_modules])
                 )
+
+        offload_root = self.quantize_config.offload_to_disk_path if getattr(self.quantize_config, "offload_to_disk", False) else None
+
+        # Ordinary shell saves need native runtime tensors materialized. Exact
+        # checkpoint passthrough instead reads untouched tensors directly under
+        # their authoritative source names and therefore deliberately skips
+        # this memory-heavy conversion step.
+        if not self.load_quantized_model and checkpoint_passthrough_plan is None:
+            # A quantized module owns its packed payload, which can share the
+            # `weight` leaf with the dense source checkpoint tensor. Aliasing
+            # those tensors by name would overwrite the packed codes, so leave
+            # every module with a `QUANT_TYPE` to `get_state_dict_for_save`,
+            # which restores it from the offload bundle the quantizer wrote.
+            quantized_module_types = _quantized_module_types(model_for_save)
+            materialize_all_meta_from_source(
+                shell_model=model_for_save,
+                checkpoint_source=self.checkpoint_source,
+                skip_module_types=quantized_module_types,
+            )
+            materialized_layers = _materialize_meta_layers_from_source(
+                model_for_save,
+                self.checkpoint_source,
+                skip_module_types=quantized_module_types,
+            )
+            if materialized_layers:
+                log.info(
+                    "Model save: materialized %s meta layer modules from checkpoint source.",
+                    materialized_layers,
+                )
+            restored_meta = _materialize_remaining_meta_params_from_source(
+                model_for_save,
+                self.checkpoint_source,
+                skip_module_types=quantized_module_types,
+            )
+            if restored_meta:
+                log.info(
+                    "Model save: materialized %s remaining meta params from checkpoint source.",
+                    restored_meta,
+                )
+        elif checkpoint_passthrough_plan is not None:
+            log.info(
+                "Model save: exact native checkpoint passthrough enabled; "
+                "skipping native shell materialization."
+            )
+
+        if checkpoint_passthrough_plan is not None:
+            state_dict = _build_exllamav3_checkpoint_passthrough_state_dict(
+                self,
+                checkpoint_passthrough_plan,
+                offload_root=offload_root,
+            )
+            # Definition-declared auxiliary tensors remain part of the
+            # export even when their runtime owners were never instantiated.
+            # Native passthrough and packed owners retain source authority.
+            for name, source in out_of_model_state_dict.items():
+                if name not in checkpoint_passthrough_plan["replaced_source_names"]:
+                    state_dict.setdefault(name, source)
+        else:
+            state_dict = get_state_dict_for_save(model_for_save, offload_root=offload_root)
+            state_dict.update(out_of_model_state_dict)
+        out_of_model_state_dict.clear()
+        checkpoint_key_for_save = getattr(self, "checkpoint_key_for_save", None)
+        if callable(checkpoint_key_for_save) and checkpoint_passthrough_plan is None:
+            state_dict = _convert_checkpoint_state_dict_keys(state_dict, checkpoint_key_for_save)
+
+        # Protect the export root before writing metadata or any split group.
+        _validate_nf12_payload_ownership(self)
+        _validate_offload_sources_outside_save_dir(state_dict, save_dir)
+
+        os.makedirs(save_dir, exist_ok=True)
+
+        if self.quant_log:
+            with open(os.path.join(save_dir, "quant_log.csv"), mode='w', newline='') as file:
+                w = csv.writer(file)
+                w.writerow([PROCESS_LOG_LAYER, PROCESS_LOG_MODULE, QUANT_LOG_LOSS,
+                            QUANT_LOG_LOSS_KIND, QUANT_LOG_NSAMPLES, QUANT_LOG_DAMP, PROCESS_LOG_TIME])
+                w.writerows([[entry.get(PROCESS_LOG_LAYER), entry.get(PROCESS_LOG_MODULE), entry.get(QUANT_LOG_LOSS),
+                              entry.get(QUANT_LOG_LOSS_KIND), entry.get(QUANT_LOG_NSAMPLES), entry.get(QUANT_LOG_DAMP),
+                              entry.get(PROCESS_LOG_TIME)] for entry in self.quant_log])
 
         # --- start config save block ---
         # Keep the Transformers config small. EXL3's per-tensor storage map can
@@ -2734,70 +2802,6 @@ def ModelWriter(cls):
         log.info("Model: Saved quantized config metadata to `%s`.", save_dir)
 
         # --- end config save block ---
-
-        offload_root = self.quantize_config.offload_to_disk_path if getattr(self.quantize_config, "offload_to_disk", False) else None
-
-        # Ordinary shell saves need native runtime tensors materialized. Exact
-        # checkpoint passthrough instead reads untouched tensors directly under
-        # their authoritative source names and therefore deliberately skips
-        # this memory-heavy conversion step.
-        if not self.load_quantized_model and checkpoint_passthrough_plan is None:
-            # A quantized module owns its packed payload, which can share the
-            # `weight` leaf with the dense source checkpoint tensor. Aliasing
-            # those tensors by name would overwrite the packed codes, so leave
-            # every module with a `QUANT_TYPE` to `get_state_dict_for_save`,
-            # which restores it from the offload bundle the quantizer wrote.
-            quantized_module_types = _quantized_module_types(model_for_save)
-            materialize_all_meta_from_source(
-                shell_model=model_for_save,
-                checkpoint_source=self.checkpoint_source,
-                skip_module_types=quantized_module_types,
-            )
-            materialized_layers = _materialize_meta_layers_from_source(
-                model_for_save,
-                self.checkpoint_source,
-                skip_module_types=quantized_module_types,
-            )
-            if materialized_layers:
-                log.info(
-                    "Model save: materialized %s meta layer modules from checkpoint source.",
-                    materialized_layers,
-                )
-            restored_meta = _materialize_remaining_meta_params_from_source(
-                model_for_save,
-                self.checkpoint_source,
-                skip_module_types=quantized_module_types,
-            )
-            if restored_meta:
-                log.info(
-                    "Model save: materialized %s remaining meta params from checkpoint source.",
-                    restored_meta,
-                )
-        elif checkpoint_passthrough_plan is not None:
-            log.info(
-                "Model save: exact native checkpoint passthrough enabled; "
-                "skipping native shell materialization."
-            )
-
-        if checkpoint_passthrough_plan is not None:
-            state_dict = _build_exllamav3_checkpoint_passthrough_state_dict(
-                self,
-                checkpoint_passthrough_plan,
-                offload_root=offload_root,
-            )
-        else:
-            state_dict = get_state_dict_for_save(model_for_save, offload_root=offload_root)
-        if checkpoint_passthrough_plan is None:
-            state_dict.update(out_of_model_state_dict)
-            out_of_model_state_dict.clear()
-        checkpoint_key_for_save = getattr(self, "checkpoint_key_for_save", None)
-        if callable(checkpoint_key_for_save) and checkpoint_passthrough_plan is None:
-            state_dict = _convert_checkpoint_state_dict_keys(state_dict, checkpoint_key_for_save)
-
-        # The layer split path writes into several subdirectories, so guard
-        # references against the export root before any group can be written.
-        _validate_nf12_payload_ownership(self)
-        _validate_offload_sources_outside_save_dir(state_dict, save_dir)
 
         model_base_name = "model"
         model_save_name = model_base_name + ".safetensors"

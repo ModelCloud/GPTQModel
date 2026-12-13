@@ -118,3 +118,24 @@ flowchart TD
     Q --> L["Live model and decoder retain shared config"]
     L --> F["Next forward observes updated public settings"]
 ```
+
+### Exact passthrough save preflight
+
+A quantized save resolves its complete tensor inventory before opening output
+files. Exact EXL3 passthrough preserves definition-declared auxiliary state in
+addition to checkpoint-owned native buffers and newly packed tensors. Existing
+packed and native owners keep precedence over auxiliary selectors.
+
+| Save boundary | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Destination overlaps a live tensor source | Write metadata and then reject | Reject before writing metadata |
+| Declared auxiliary tensor outside the runtime model | Omit it during exact passthrough | Add it beside the owned tensors |
+| Unrelated tensors in uninstantiated source layers | Exclude them | Exclude them |
+
+```mermaid
+flowchart TD
+    D["Resolve export format and tensor owners"] --> A["Add declared auxiliary tensors"]
+    A --> V{"Live references outside the destination?"}
+    V -->|No| E["Reject before opening output files"]
+    V -->|Yes| P["Publish metadata and packed checkpoint"]
+```
