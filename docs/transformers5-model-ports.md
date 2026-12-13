@@ -316,6 +316,22 @@ flowchart TD
     Sequential --> State
 ```
 
+## CohereCompass generation from an image prefix
+
+A text continuation of an existing multimodal cache previously used text
+positions for all rotary axes. Generation now applies the prefix's
+multimodal delta to the three spatial axes and preserves the separate text
+positions used to build the causal mask. A new text-only prompt resets the
+previous rotary delta.
+
+```mermaid
+flowchart LR
+    C["Cached image prefix"] --> D["Read its rotary delta for continuation"]
+    T["Current text positions"] --> M["Keep text positions for the causal mask"]
+    D --> S["Offset the three spatial axes"]
+    T --> S
+```
+
 ## DBRX router query scope
 
 The fused DBRX decoder previously handed every cached key slot to the router
