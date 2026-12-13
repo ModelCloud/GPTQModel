@@ -12,6 +12,7 @@ place the framework model loader is referenced.
 
 from __future__ import annotations
 
+import re
 from itertools import cycle
 
 import torch
@@ -362,8 +363,10 @@ class PreTrainedModel(nn.Module):
             name for name, _ in self.named_buffers(remove_duplicate=False)
         }
         for target, source in tied_mapping.items():
-            sources = sorted(name for name in names if name.startswith(source))
-            targets = sorted(name for name in names if name.startswith(target))
+            source_pattern = re.escape(source) if source.replace(".", "").replace("_", "").isalnum() else source
+            target_pattern = re.escape(target) if target.replace(".", "").replace("_", "").isalnum() else target
+            sources = sorted(filter(re.compile(source_pattern).match, names))
+            targets = sorted(filter(re.compile(target_pattern).match, names))
             if not sources or not targets or len(targets) % len(sources) != 0:
                 raise ValueError(f"Invalid tie_weights_keys mapping {source}:{target}")
             for target_name, source_name in zip(targets, cycle(sources)):

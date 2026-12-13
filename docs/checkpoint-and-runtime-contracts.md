@@ -65,6 +65,20 @@ The config check walks `text_config` / `get_text_config()` so a composite model
 whose root config leaves `tie_word_embeddings` unset is still detected. The
 checkpoint-tensor fallback remains for configs that do not declare tying.
 
+### Pattern-based tensor ties
+
+The runtime previously treated every unexpanded tie declaration as a literal
+prefix. It now recognizes regular expressions, while simple paths still
+match literal prefixes. This lets DiffusionGemma share corresponding
+encoder and decoder layers from its single stored copy of each tensor.
+
+```mermaid
+flowchart LR
+    D["Tie declarations"] --> M["Match literal paths or anchored patterns against tensor names"]
+    M --> S["Sort and resolve source and target names"]
+    S --> T["Bind the existing tensors to both model paths"]
+```
+
 ## 3. `torch.compile` eager fallback
 
 A deferred compiler failure may retry eagerly, but only when the failure is
