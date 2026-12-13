@@ -1336,6 +1336,10 @@ def load_hf_tokenizer(
         # real Qwen2.5 vocabulary, not a pad token).
         _restore_config_special_tokens(config_snapshot)
         raise ValueError(_missing_tokenizer_message(source, model_config, tokenizer=tokenicer.tokenizer))
+    if checkpoint_path and type(tokenicer.tokenizer).__module__ == "gptqmodel.models.ports.native.llama.tokenization_llama":
+        from ..models.ports.llama_byte_fallback import enable_owned_llama_decode
+
+        enable_owned_llama_decode(tokenicer.tokenizer, tokenizer_kwargs)
     # Internal model loads retain the normalized wrapper through construction.
     # Direct callers keep the native-tokenizer return contract by default.
     return tokenicer if return_tokenicer else tokenicer.tokenizer
