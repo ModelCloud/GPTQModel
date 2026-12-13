@@ -376,6 +376,17 @@ The remaining cost is the one-step-per-column commit and replay loop. A fused
 GPTQ block kernel can replace those launches later; the checkpoint and the
 selected scales are unchanged by this optimization.
 
+The calibration loss uses the captured Hessian and evaluates the replay
+error and source energy in FP64. Each output row contributes independently,
+so the diagnostic keeps one 256-row panel of projection scratch at a time.
+
+```mermaid
+flowchart LR
+    A["Before: replay, source, and captured Hessian"] --> B["Widen both full projections and reduce"]
+    C["Now: replay, source, and captured Hessian"] --> D["Widen one 256-row panel at a time"]
+    D --> E["Accumulate both FP64 quadratic forms"]
+```
+
 ## Failure contracts
 
 * `desc_act=True` is rejected: the block scale covers 16 consecutive input

@@ -1016,11 +1016,18 @@ class NVFP4Task:
                 damp_percent=float(self.qcfg.damp_percent),
                 _factor_cache=self._shared_hessian_cache,
             )
-            delta = (result.weight - weight).double()
             metric = hessian.double()
-            source = weight.double()
-            error = float((delta @ metric * delta).sum().item())
-            energy = float((source @ metric * source).sum().item())
+            # The quadratic form is independent across output rows. Keep its
+            # FP64 reduction while bounding projection-sized scratch space.
+            error_sum = metric.new_zeros(())
+            energy_sum = metric.new_zeros(())
+            for source_rows, replay_rows in zip(weight.split(256), result.weight.split(256), strict=True):
+                delta = (replay_rows - source_rows).double()
+                source = source_rows.double()
+                error_sum += (delta @ metric * delta).sum()
+                energy_sum += (source @ metric * source).sum()
+            error = float(error_sum.item())
+            energy = float(energy_sum.item())
         loss = error / energy if energy > 0.0 else error
         duration = time.time() - started
         return result, duration, loss
