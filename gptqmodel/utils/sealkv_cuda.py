@@ -60,8 +60,7 @@ if tl is not None:
         )
 
     @jit
-    def _encode_kernel(X, BOOK, BACK, OUT, D: tl.constexpr, B: tl.constexpr):
-        row = tl.program_id(0)
+    def _encode_row(X, BOOK, BACK, OUT, row, D: tl.constexpr, B: tl.constexpr):
         states: tl.constexpr = 1 << (10 - B)
         branches: tl.constexpr = 1 << B
         choice_bits: tl.constexpr = 2 if B == 2 else 4
@@ -105,6 +104,10 @@ if tl is not None:
             else:
                 for byte in tl.static_range(B):
                     tl.store(OUT + output_group * B + byte, (word >> (8 * byte)).to(tl.uint8))
+
+    @jit
+    def _encode_kernel(X, BOOK, BACK, OUT, D: tl.constexpr, B: tl.constexpr):
+        _encode_row(X, BOOK, BACK, OUT, tl.program_id(0), D, B)
 
     @jit
     def _replay_values(
@@ -256,6 +259,56 @@ def encode(rows, bits, book):
     return payload.view(*rows.shape[:-1], -1)
 
 
+def center_encode(rotated, mean, bits, book):
+    """Center, normalize and trellis-encode 16-token blocks in one launch per batch."""
+    if bits not in (2, 3, 4) or rotated.dtype != torch.float32 or not supported(rotated):
+        raise ValueError("SealKV CUDA center-encode requires FP32 rows with supported geometry")
+    _check_book(book, rotated.device)
+    width, tokens = rotated.shape[-1], rotated.shape[-2]
+    if tokens != 16 or mean.shape[-2:] != (1, width):
+        raise ValueError("SealKV CUDA center-encode requires 16-token blocks")
+    flat = rotated.contiguous().view(-1, width)
+    flat_mean = mean.contiguous().view(-1, width)
+    if len(flat) != len(flat_mean) * tokens:
+        raise ValueError("SealKV CUDA center-encode requires one mean per block")
+    payload = rotated.new_empty((len(flat), width * bits // 8), dtype=torch.uint8)
+    packed_mean = flat_mean.new_empty((len(flat_mean), width // 2), dtype=torch.uint8)
+    step = flat_mean.new_empty((len(flat_mean), 1), dtype=torch.bfloat16)
+    scale = rotated.new_empty((len(flat), 1), dtype=torch.bfloat16)
+    if not rotated.numel():
+        return (
+            payload.reshape(*rotated.shape[:-1], width * bits // 8),
+            packed_mean.reshape(*mean.shape[:-1], width // 2),
+            step.reshape(*mean.shape[:-1], 1),
+            scale.reshape(*rotated.shape[:-1], 1),
+        )
+    states = 1 << (10 - bits)
+    trace_states = states // (4 if bits == 2 else 2)
+    max_rows = 4096 if bits == 4 else 2048
+    batch = min(len(flat), max_rows, (16 << 20) // (width * trace_states))
+    batch -= batch % tokens
+    normalized = rotated.new_empty((batch, width))
+    back = rotated.new_empty((batch, width, trace_states), dtype=torch.uint8)
+    warps = 2 if bits == 2 else 1
+    with torch.cuda.device(rotated.device):
+        for start in range(0, len(flat), batch):
+            count = min(batch, len(flat) - start)
+            first_head = start // tokens
+            last_head = (start + count) // tokens
+            _center_encode_block[(count,)](
+                flat[start:], flat_mean[first_head:last_head], normalized,
+                packed_mean[first_head:last_head], step[first_head:last_head], scale[start:],
+                book, back, payload[start:], width, tokens, bits,
+                num_warps=warps, enable_fp_fusion=False,
+            )
+    return (
+        payload.view(*rotated.shape[:-1], -1),
+        packed_mean.view(*mean.shape[:-1], width // 2),
+        step.view(*mean.shape[:-1], 1),
+        scale.view(*rotated.shape[:-1], 1),
+    )
+
+
 def _replay_fields(chunk, name, bits, width, device, grouped):
     codes, mean, scale, step = (chunk[name + suffix] for suffix in ("_codes", "_mean", "_scale", "_step"))
     if (
@@ -380,7 +433,7 @@ if tl is not None:
             -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
         )
         # Torch casts a NaN level to INT64_MIN, whose low nibble is zero.
-        codes = tl.where(level == level, level, 0.0).to(tl.int32) + 8
+        codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
         lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
         tl.store(PACKED_MEAN + head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
         tl.store(STEP + head, step)
@@ -405,6 +458,50 @@ if tl is not None:
         scale = tl.where(overflow, bounded_scale, regular_scale)
         tl.store(NORMALIZED + offset, normalized)
         tl.store(SCALE + head * T + tl.arange(0, T), scale)
+
+    @jit
+    def _center_encode_block(
+        X, MEAN, NORMALIZED, PACKED_MEAN, STEP, SCALE, BOOK, BACK, OUT,
+        D: tl.constexpr, T: tl.constexpr, B: tl.constexpr,
+    ):
+        row = tl.program_id(0)
+        head = row // T
+        col = tl.arange(0, D)
+        mean = tl.load(MEAN + head * D + col)
+        maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
+        step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+        step_float = step.to(tl.float32)
+        denominator = tl.maximum(step_float, 1e-30, propagate_nan=tl.PropagateNan.ALL)
+        level = tl.clamp(
+            libdevice.nearbyint(tl.div_rn(mean, denominator)),
+            -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+        )
+        codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
+        if row % T == 0:
+            lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
+            tl.store(PACKED_MEAN + head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
+            tl.store(STEP + head, step)
+        offset = row.to(tl.int64) * D + col
+        residual = tl.load(X + offset) - level * step_float
+        centered = residual - tl.sum(residual, 0) * (1.0 / D)
+        variance = tl.sum(centered * centered, 0) * (1.0 / D)
+        rho = tl.sqrt_rn(variance)
+        rho = tl.maximum(rho, 1e-12, propagate_nan=tl.PropagateNan.ALL)
+        regular = tl.div_rn(2.0 * residual, rho)
+        regular_scale = rho * 0.5
+        peak = tl.max(tl.abs(residual), 0)
+        bounded = tl.div_rn(residual, peak)
+        centered_bounded = bounded - tl.sum(bounded, 0) * (1.0 / D)
+        bounded_rho = tl.sqrt_rn(tl.sum(centered_bounded * centered_bounded, 0) * (1.0 / D))
+        bounded_normalized = tl.div_rn(2.0 * bounded, bounded_rho)
+        bounded_scale = (bounded_rho * 0.5) * peak
+        overflow = tl.abs(rho) > 3.4028234663852886e38
+        normalized = tl.where(overflow, bounded_normalized, regular)
+        scale = tl.where(overflow, bounded_scale, regular_scale)
+        tl.store(NORMALIZED + offset, normalized)
+        tl.store(SCALE + row, scale)
+        tl.debug_barrier()
+        _encode_row(NORMALIZED, BOOK, BACK, OUT, row, D, B)
 
     @jit
     def _hadamard_vector(x, col, LOG_D: tl.constexpr):
