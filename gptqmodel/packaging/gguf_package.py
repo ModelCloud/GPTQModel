@@ -540,7 +540,7 @@ def _plan_tensors(
     from ..utils import internal_gguf
 
     canonical_map = None
-    if spec.arch == internal_gguf.MODEL_ARCH_QWEN3:
+    if spec.verified:
         canonical_map = internal_gguf.get_tensor_name_map(spec.arch, _require_int(model_config, "num_hidden_layers"))
 
     source_names = list(reader.weight_map)
