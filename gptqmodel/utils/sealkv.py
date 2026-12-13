@@ -293,6 +293,8 @@ class SealKVLayer(TurboQuantLayer):
             output.append(dense)
         output = tuple(output)
         if cached < len(middle):
+            # Longer contexts benefit from fewer launches despite the extra packed pointers.
+            max_replay_groups = 16 if shape[-2] >= 32768 else 8
             fields = tuple(name + suffix for name in ("k", "v") for suffix in suffixes)
             i = cached
             while i < len(middle):
@@ -306,7 +308,7 @@ class SealKVLayer(TurboQuantLayer):
                     # Keep launch variants to powers of two and reuse only intact groups.
                     remaining_groups = (len(middle) - i) // group_size
                     if remaining_groups >= 2:
-                        group_count = min(8, 1 << (remaining_groups.bit_length() - 1))
+                        group_count = min(max_replay_groups, 1 << (remaining_groups.bit_length() - 1))
                         views = [packed]
                         for offset in range(i + group_size, i + group_count * group_size, group_size):
                             view = _packed_group_view(middle[offset:offset + group_size], fields)
