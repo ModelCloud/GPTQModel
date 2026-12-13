@@ -837,7 +837,8 @@ def forward_batch_worker(
     if supports_attention_mask:
         # Some layers, such as ChatGLM blocks, still require the kwarg even
         # when the effective mask is `None`.
-        additional_inputs["attention_mask"] = attn_tensor if support_batch_quantize else None
+        # Dataset batching eligibility does not change a captured layer's mask.
+        additional_inputs["attention_mask"] = attn_tensor
 
     if position_ids is not None:
         additional_inputs["position_ids"] = move_nested_to_device(position_ids, device=module_device)
