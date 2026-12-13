@@ -135,6 +135,22 @@ padding-equivalent for a causal and for a sliding-window causal mask, because
 Memory cost is one extra mask per additional layer type per calibration batch
 (two types is the common case: one sliding mask plus one causal mask).
 
+## Source token IDs for embedding requantization
+
+The input-embedding pseudo-layer reads normalized source IDs from
+`InputCache.src_inputs`. `BaseQModel.input_capture_source_ids` keeps the
+prepared CPU tensor when the base capture path only changes its placement or
+batch rank. Custom capture preparation and accelerator-originated rows use
+the staged tensor. Before this choice, the wrapper copied IDs back from the
+accelerator even when it already held the exact normalized source on CPU.
+
+```mermaid
+flowchart TD
+    C["StageInputsCapture prepares the decoder example"] --> S{"Base preparation and CPU source IDs?"}
+    S -- "yes" --> H["Retain the CPU token tensor in InputCache.src_inputs"]
+    S -- "no" --> D["Copy the staged source IDs to CPU if needed"]
+```
+
 ## Sharing masks within full looped capture
 
 A full looped calibration forward can pass one mask to several layers and

@@ -598,11 +598,13 @@ class StageInputsCapture:
                 forward_device = normalize_device_like(forward_device) or CPU
                 if embedding_forward_device is not None and "input_ids" in example:
                     forward_device = embedding_forward_device
+                original_ids = example.get("input_ids")
                 example = self.gptq_model.move_input_capture_example(
                     copy_capture_example(example), forward_device,
                 )
                 if quantize_input_embeddings and "input_ids" in example:
-                    src_inputs.append([move_to(example["input_ids"], device=CPU)])
+                    source_ids = self.gptq_model.input_capture_source_ids(original_ids, example["input_ids"])
+                    src_inputs.append([source_ids])
                 begin_example = getattr(
                     self.gptq_model, "begin_input_capture_example", None
                 )
