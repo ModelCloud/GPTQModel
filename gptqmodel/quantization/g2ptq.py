@@ -141,8 +141,8 @@ def trust_region_beta(
 def g2ptq_compensate(
     weight: torch.Tensor,
     factor: torch.Tensor,
-    gradient: torch.Tensor,
-    beta: torch.Tensor,
+    gradient: Optional[torch.Tensor],
+    beta: Optional[torch.Tensor],
     quantize_column: Callable[[int], torch.Tensor],
     *,
     blocksize: int,
@@ -154,6 +154,7 @@ def g2ptq_compensate(
     ``weight`` is mutated in place, exactly like GPTQ's block pass. Returns the
     quantized weights ``Q`` and the per-column errors ``E``. A positive
     ``dynamic_group_size`` gives the width read by a group grid refit.
+    Omit both ``gradient`` and ``beta`` to run grouped second-order feedback only.
     """
 
     if weight.ndim != 3:
@@ -161,25 +162,29 @@ def g2ptq_compensate(
     groups, rows, columns = weight.shape
     if factor.shape != (groups, columns, columns):
         raise ValueError("G2PTQ: `factor` must be [groups, columns, columns].")
-    if gradient.shape != weight.shape:
+    if (gradient is None) != (beta is None):
+        raise ValueError("G2PTQ: gradient and beta must both be provided or omitted.")
+    if gradient is not None and gradient.shape != weight.shape:
         raise ValueError("G2PTQ: `gradient` must match `weight`.")
-    if beta.shape != (groups, rows, 1):
+    if beta is not None and beta.shape != (groups, rows, 1):
         raise ValueError("G2PTQ: `beta` must be [groups, rows, 1].")
     if blocksize < 1:
         raise ValueError("G2PTQ: `blocksize` must be positive.")
 
     # Eq. 17: M = (beta . G) L and F = M L^T. With this port's upper factor
     # ``U = L^T`` that is ``M = (G @ U^T) * beta`` and ``F = M @ U``.
-    m = torch.bmm(gradient, factor.transpose(1, 2)) * beta
-    f = torch.bmm(m, factor)
+    m = f = lazy_diag = None
+    if gradient is not None and beta is not None:
+        m = torch.bmm(gradient, factor.transpose(1, 2)) * beta
+        # Per-row zero trust factors may coexist with enabled rows. Keep an
+        # inactive row zero even if the intermediate gradient product overflowed.
+        m.masked_fill_(beta == 0, 0)
+        f = torch.bmm(m, factor)
+        offsets = torch.arange(blocksize, dtype=torch.long, device=weight.device)
+        lazy_diag = (blocksize - 1 - offsets).to(weight.dtype)
 
     q = torch.zeros_like(weight)
     error = torch.zeros_like(weight)
-    offsets = torch.arange(
-        blocksize, dtype=torch.long, device=weight.device
-    )
-    lazy_diag = (blocksize - 1 - offsets).to(weight.dtype)
-
     block_start = 0
     while block_start < columns:
         block_end = min(block_start + blocksize, columns)
@@ -198,9 +203,10 @@ def g2ptq_compensate(
                 raise ValueError("G2PTQ: `quantize_column` returned the wrong shape.")
             q[:, :, column] = quantized
             # Eq. 18: E_t = (W_t - Q_t - F_t) / U[t, t].
-            column_error = (
-                w - quantized - f[:, :, column]
-            ) / factor[:, column, column].unsqueeze(-1)
+            column_error = w - quantized
+            if f is not None:
+                column_error.sub_(f[:, :, column])
+            column_error.div_(factor[:, column, column].unsqueeze(-1))
             error[:, :, column] = column_error
             if loss_terms is not None:
                 loss_terms[:, :, column] = (
@@ -209,25 +215,27 @@ def g2ptq_compensate(
                 )
             if column + 1 < block_end:
                 # Eq. 16/17 inside the block. W uses F before line 14 moves it.
-                weight[:, :, column + 1:block_end] -= (
+                update = (
                     column_error.unsqueeze(-1)
                     * factor[:, column:column + 1, column + 1:block_end]
-                    + f[:, :, column + 1:block_end]
                 )
-                f[:, :, column + 1:block_end] -= (
-                    m[:, :, column:column + 1]
-                    * factor[:, column:column + 1, column + 1:block_end]
-                )
+                if f is not None:
+                    update.add_(f[:, :, column + 1:block_end])
+                    f[:, :, column + 1:block_end] -= (
+                        m[:, :, column:column + 1]
+                        * factor[:, column:column + 1, column + 1:block_end]
+                    )
+                weight[:, :, column + 1:block_end] -= update
 
         if block_end < columns:
             # Eq. 19. D = diag(B-1, ..., 0) for the block actually solved.
             block_factor = factor[:, block_start:block_end, block_end:]
-            weight[:, :, block_end:] -= (
-                error[:, :, block_start:block_end] @ block_factor
-                + count * f[:, :, block_end:]
-                - (m[:, :, block_start:block_end] * lazy_diag[-count:]) @ block_factor
-            )
-            f[:, :, block_end:] -= m[:, :, block_start:block_end] @ block_factor
+            update = error[:, :, block_start:block_end] @ block_factor
+            if f is not None:
+                update.add_(count * f[:, :, block_end:])
+                update -= (m[:, :, block_start:block_end] * lazy_diag[-count:]) @ block_factor
+                f[:, :, block_end:] -= m[:, :, block_start:block_end] @ block_factor
+            weight[:, :, block_end:] -= update
 
         block_start = block_end
 
@@ -579,7 +587,7 @@ class G2PTQ(GPTQ):
             )
             del fake
         else:
-            beta = weight_groups.new_zeros((num_groups, rows_per_group, 1))
+            gradient = beta = None
 
         # Release the full Hessian: only the factor and the gradient are read
         # from here on.
@@ -641,8 +649,9 @@ class G2PTQ(GPTQ):
             nonlocal factor, gradient, beta, scale, zero, now_idx, loss_terms
             _restore_pre_pass_weights(cpu_device)
             factor = factor.to(device=cpu_device)
-            gradient = gradient.to(device=cpu_device)
-            beta = beta.to(device=cpu_device)
+            if gradient is not None:
+                gradient = gradient.to(device=cpu_device)
+                beta = beta.to(device=cpu_device)
             if static_groups:
                 scale, zero = _move_static_groups(groups, cpu_device)
             else:
