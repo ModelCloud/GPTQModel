@@ -163,6 +163,28 @@ def test_trust_region_beta_range_and_edges():
     assert torch.isclose(large.max(), torch.ones((), dtype=large.dtype))
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_trust_region_beta_with_finite_large_gradient_matches_fp64(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    weight = torch.tensor([[[1.1, -0.78]]], device=device)
+    fake = torch.tensor([[[0.9, -0.9]]], device=device)
+    factor = torch.tensor([[[1.0, 0.2], [0.0, 2.0]]], device=device)
+    gradient = torch.tensor([[[2.0**70, -0.75 * 2.0**70]]], device=device)
+    alpha = 0.3
+    inverse = factor.double().mT @ factor.double()
+    weighted = gradient.double() @ inverse
+    diagonal = inverse.diagonal(dim1=-2, dim2=-1).unsqueeze(1)
+    error = fake.double() - weight.double()
+    budget = 2 * alpha * ((error * weighted + 0.5 * error.square()) / diagonal).abs()
+    curvature = (gradient.double() * weighted).sum(-1, keepdim=True) - weighted.square() / diagonal
+    ratio = budget / torch.maximum(budget, curvature)
+    expected = (ratio / (1 + (1 - ratio).sqrt())).mean(-1, keepdim=True)
+    for inputs in ({"factor": factor}, {"inverse_hessian": inverse.float()}):
+        actual = trust_region_beta(weight, gradient=gradient, fake_quantized=fake, alpha=alpha, **inputs)
+        torch.testing.assert_close(actual.double(), expected, rtol=1e-6, atol=0)
+
+
 def test_trust_region_beta_is_finite_with_zero_diagonal():
     groups, rows, columns = 1, 2, 4
     weight = torch.randn((groups, rows, columns), dtype=torch.float64)

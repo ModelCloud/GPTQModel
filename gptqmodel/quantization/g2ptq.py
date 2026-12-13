@@ -132,7 +132,23 @@ def trust_region_beta(
     c = torch.where(diag.abs() > tiny, c, torch.zeros_like(c))
     # Eq. 13 saturates at one when c <= 2 * alpha * |dL_gptq|.
     budget = 2.0 * alpha * loss_gptq
-    fraction = budget / c.clamp_min(budget).clamp_min(tiny)
+    denominator = c.clamp_min(budget).clamp_min(tiny)
+    if weight.dtype == torch.float32 and not math.isfinite(
+        float(torch.maximum(denominator, torch.maximum(c.abs(), diag)).amax())
+    ):
+        # The row-wise ratio can fit in FP32 even if its curvature does not.
+        # Use host scratch only on this range failure to avoid doubling the
+        # device's factor allocation. Keep the factor form on the retry.
+        wide = {"device": "cpu", "dtype": torch.float64}
+        return trust_region_beta(
+            weight.to(**wide),
+            inverse_hessian=matrix.to(**wide) if factor is None else None,
+            gradient=gradient.to(**wide),
+            fake_quantized=fake_quantized.to(**wide),
+            alpha=alpha,
+            factor=matrix.to(**wide) if factor is not None else None,
+        ).to(device=weight.device, dtype=weight.dtype)
+    fraction = budget / denominator
     # Rationalize 1 - sqrt(1 - x) to retain small positive budgets in FP32.
     beta = fraction / (1.0 + torch.sqrt(1.0 - fraction))
     return beta.mean(dim=-1, keepdim=True)
