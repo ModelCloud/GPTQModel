@@ -180,6 +180,34 @@ flowchart LR
 The fused path is used by both `NVFP4Linear` and the Inkling 2 expert
 projections that already called the shared scaled-WxA16 GEMM.
 
+### MXFP8 scale range in packed experts
+
+`Inkling2LoopPackedExpertLinear` calls `mxfp8_w8a16_linear` on supported
+Triton devices. Previously the native path decoded E8M0 with the approximate
+FP32 exponential and passed every reconstructed weight through the activation
+dtype. The minimum E8M0 value was flushed to zero. FP16 reconstruction could
+also overflow or round a coefficient to zero before multiplying by the
+activation.
+
+```mermaid
+flowchart TD
+    A["Inkling2LoopPackedExpertLinear.forward"] --> B["mxfp8_w8a16_linear"]
+    B --> C["_mxfp8_w8a16_kernel decodes E8M0 with _decode_e8m0"]
+    C --> D{"FP16 tile has a finite scale outside bytes 112 through 134"}
+    D -->|no| F["Use FP32 tensor-core accumulation and bias"]
+    D -->|yes| E["_mxfp8_wide_tile recomputes packed products and bias in FP64"]
+    E --> G["Round once to the output dtype"]
+    F --> G
+    classDef exceptional fill:#fff4df,stroke:#b55d00,color:#2b1b03
+    class E exceptional
+```
+
+E8M0 byte 0 encodes the exact value 2⁻¹²⁷. Byte 255 retains its NaN
+meaning. The ordinary FP16 scale interval follows from the smallest nonzero
+E4M3 code (2⁻⁹), its largest finite value (448), and the finite FP16 range.
+The retry reads canonical packed bytes inside its tile and has no dense
+weight or reduction buffer in device memory.
+
 ### Measured throughput
 
 A 0.5B decoder in FP16, batch 1, 512-token prefill and 64-token greedy decode,
