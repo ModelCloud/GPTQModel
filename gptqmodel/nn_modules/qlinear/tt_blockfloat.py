@@ -280,7 +280,7 @@ class _BlockfloatStorage(nn.Module):
         compute_bias = None if bias is None else bias.to(dtype)
         with fp32_epilogue_context(x.device.type):
             out = F.linear(operand, weight, compute_bias)
-            if x.device.type != "cpu" or x.dtype not in (torch.bfloat16, torch.float32):
+            if x.device.type != "cpu" or dtype != torch.float32:
                 return out
             return recover_nonfinite_cpu_linear(out, operand, weight, compute_bias)
 
