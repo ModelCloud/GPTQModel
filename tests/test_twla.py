@@ -446,6 +446,23 @@ def test_twla_feedback_reads_diagonal_validity_in_bulk():
     assert feedback_reads <= reference_reads + 1
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_twla_blocks_read_rounded_metadata_status_once(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    weight = torch.randn((32, 64), generator=torch.Generator().manual_seed(9087)).to(device)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        result = twla_block_quantize(
+            weight, None, None, group_size=16, blocksize=16, e2m_iters=3, metadata_dtype=torch.float16,
+        )
+
+    groups = torch.arange(weight.shape[1], device=device) // 16
+    expected = result["trits"].float() * result["scales"][:, groups] + result["shifts"][:, groups]
+    torch.testing.assert_close(result["reconstruction"], expected, rtol=0, atol=0)
+    reads = sum(event.count for event in profile.key_averages() if event.key == "aten::_local_scalar_dense")
+    assert reads == 16
+
+
 def test_twla_block_quantize_rejects_metadata_underflow():
     """A nonzero scale/shift must not silently become zero in the metadata dtype.
 

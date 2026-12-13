@@ -186,6 +186,14 @@ Both packing and checkpoint initialization validate the canonical
 keeps the saved map consistent with the positional grouping in both
 portable and native forward paths.
 
+```mermaid
+flowchart LR
+    A["Before: round a block's metadata"] --> B["Read scale, shift, and underflow flags"]
+    C["Now: round a block's metadata"] --> D["Read one status with both error conditions"]
+    B --> E["Reject invalid metadata before feedback"]
+    D --> E
+```
+
 ## Configuration
 
 ```python
