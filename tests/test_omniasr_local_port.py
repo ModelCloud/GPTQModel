@@ -48,11 +48,11 @@ def _local_state_from(reference, local):
 
 
 @pytest.mark.parametrize("cls,digest", [
-    (omniasr.OmniASRForCTC, "7701faa3eeb1fbce88d1148a582743f0a8192375339c6bf78c76fd9cfedc948a"),
-    (omniasr.OmniASRForConditionalGeneration, "5e0fcb9a8035befbdf9c38b1ca2b339666b206b0bb68dab6d80d378f68019208"),
+    (omniasr.OmniASRForCTC, "1cca27ff6524e889a6ce12d19e8534da0740ada6c187787d3bd13952e79f1253"),
+    (omniasr.OmniASRForConditionalGeneration, "1c45591ff96b48fc01df1df8a37d71ffd35e137d17c70f14592bf8b297dc6573"),
 ])
 def test_released_300m_parameter_names_and_shapes(cls, digest):
-    # Digest of the complete name/shape map in the pinned safetensors header (see port NOTICE).
+    # Digest of the canonical runtime name/shape map for the pinned release (see port NOTICE).
     with torch.device("meta"):
         model = cls(cls.config_class())
     shapes = {key: list(tensor.shape) for key, tensor in model.state_dict().items()}

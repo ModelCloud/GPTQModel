@@ -129,9 +129,6 @@ class _ConvPositions(nn.Module):
 
 
 class _AudioFeedForward(TwoProjectionMLP):
-    up_name = "intermediate_dense"
-    down_name = "output_dense"
-
     def __init__(self, config):
         super().__init__(config["hidden_size"], config["intermediate_size"], bias=True, linear=nn.Linear)
         self.act_fn = ACT2FN[config["hidden_act"]]

@@ -96,15 +96,15 @@ class AudioAttention(nn.Module):
 class FeedForward(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.intermediate_dense = nn.Linear(c.hidden_size, c.intermediate_size)
+        self.up = nn.Linear(c.hidden_size, c.intermediate_size)
         self.intermediate_act_fn = ACT2FN[c.hidden_act]
         self.intermediate_dropout = nn.Dropout(c.activation_dropout)
-        self.output_dense = nn.Linear(c.intermediate_size, c.hidden_size)
+        self.down = nn.Linear(c.intermediate_size, c.hidden_size)
         self.output_dropout = nn.Dropout(c.hidden_dropout)
 
     def forward(self, x):
-        x = self.intermediate_dropout(self.intermediate_act_fn(self.intermediate_dense(x)))
-        return self.output_dropout(self.output_dense(x))
+        x = self.intermediate_dropout(self.intermediate_act_fn(self.up(x)))
+        return self.output_dropout(self.down(x))
 
 
 class EncoderLayer(GradientCheckpointingLayer):
