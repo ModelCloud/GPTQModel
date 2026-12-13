@@ -101,6 +101,49 @@ __device__ void reflector(T* vector, T* tau, int pivot, int rows, int lane) {
   }
 }
 
+template <typename T>
+__device__ void apply_reflector(const T* vector, T* target, T coefficient,
+                                int pivot, int rows, int lane) {
+  T dot = lane == 0 ? target[pivot] : T(0);
+  for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
+    dot = fma(vector[row], target[row], dot);
+  }
+  const T scale = coefficient * warp_sum(dot);
+  if (isfinite(scale)) {
+    if (lane == 0) {
+      target[pivot] -= scale;
+    }
+    for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
+      target[row] = fma(-scale, vector[row], target[row]);
+    }
+    return;
+  }
+
+  // Recompute the reflector update in exact power-of-two scaled units when the
+  // intermediate dot product or tau * dot overflows for large finite columns.
+  constexpr T kDownScale = T(0x1p-20);
+  constexpr T kUpScale = T(0x1p20);
+  T scaled_dot = lane == 0 ? target[pivot] * kDownScale : T(0);
+  for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
+    scaled_dot = fma(vector[row], target[row] * kDownScale, scaled_dot);
+  }
+  const T scaled = coefficient * warp_sum(scaled_dot);
+  if (lane == 0) {
+    const T unscaled = scaled * kUpScale;
+    target[pivot] = isfinite(unscaled)
+        ? (target[pivot] - unscaled)
+        : (target[pivot] * kDownScale - scaled) * kUpScale;
+  }
+  for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
+    const T unscaled_step = (scaled * vector[row]) * kUpScale;
+    if (isfinite(unscaled_step)) {
+      target[row] -= unscaled_step;
+    } else {
+      target[row] = fma(-scaled, vector[row], target[row] * kDownScale) * kUpScale;
+    }
+  }
+}
+
 // Each lane keeps a fixed number of Q coefficients in registers.
 template <typename T, int RowsPerLane>
 __device__ void form_q(const T* packed, const T* tau, T* q, int rows,
@@ -187,18 +230,7 @@ __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
     if (coefficient != 0) {
       for (int column = pivot + 1 + column_group; column < columns;
            column += Groups) {
-        T* target = packed + column * rows;
-        T dot = lane == 0 ? target[pivot] : T(0);
-        for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
-          dot = fma(vector[row], target[row], dot);
-        }
-        const T scale = coefficient * warp_sum(dot);
-        if (lane == 0) {
-          target[pivot] -= scale;
-        }
-        for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
-          target[row] = fma(-scale, vector[row], target[row]);
-        }
+        apply_reflector(vector, packed + column * rows, coefficient, pivot, rows, lane);
       }
     }
     __syncthreads();
@@ -382,18 +414,7 @@ __global__ void panel_kernel(double* work, double* vectors, double* tau, double*
         gram[column_group * width + pivot] = dot;
       }
     } else if (column_group + 1 < width && tau[pivot] != 0) {
-      double* target = x + (column_group + 1) * leading;
-      double dot = lane == 0 ? target[pivot] : 0;
-      for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
-        dot = fma(vector[row], target[row], dot);
-      }
-      const double scale = tau[pivot] * warp_sum(dot);
-      if (lane == 0) {
-        target[pivot] -= scale;
-      }
-      for (int row = pivot + 1 + lane; row < rows; row += kLanes) {
-        target[row] = fma(-scale, vector[row], target[row]);
-      }
+      apply_reflector(vector, x + (column_group + 1) * leading, tau[pivot], pivot, rows, lane);
     }
     __syncthreads();
   }
@@ -446,6 +467,9 @@ __global__ void wy_kernel(const double* gram, const double* tau, const double* v
 // finish before the first update can overwrite the row.
 __global__ void apply_wy_kernel(double* matrix, const double* vectors, const double* update,
                                 int leading, int span, int width) {
+  constexpr double kWyScaleThreshold = 0x1p960;
+  constexpr double kWyDownScale = 0x1p-64;
+  constexpr double kWyUpScale = 0x1p64;
   __shared__ double dots[kPanelColumns];
   double* row = matrix + static_cast<int64_t>(blockIdx.x) * leading;
   const int lane = threadIdx.x % kLanes;
@@ -463,15 +487,57 @@ __global__ void apply_wy_kernel(double* matrix, const double* vectors, const dou
   }
   __syncthreads();
 
+  bool scaled = false;
+#pragma unroll
+  for (int column = 0; column < kPanelColumns; ++column) {
+    if (column < width && (!isfinite(dots[column]) || abs(dots[column]) > kWyScaleThreshold)) {
+      scaled = true;
+    }
+  }
+
+  if (!scaled) {
+    for (int coordinate = threadIdx.x; coordinate < span; coordinate += kThreads) {
+      double change = 0;
+#pragma unroll
+      for (int column = 0; column < kPanelColumns; ++column) {
+        if (column < width) {
+          change = fma(dots[column], update[column * span + coordinate], change);
+        }
+      }
+      row[coordinate] -= change;
+    }
+    return;
+  }
+
+  // Recompute the WY projection and update in exact power-of-two scaled units
+  // when a large finite row would overflow dots or dots * update.
+  if (group < width) {
+    const double* vector = vectors + group * span;
+    double dot = 0;
+    for (int k = lane; k < span; k += kLanes) {
+      dot = fma(row[k] * kWyDownScale, vector[k], dot);
+    }
+    dot = warp_sum(dot);
+    if (lane == 0) {
+      dots[group] = dot;
+    }
+  }
+  __syncthreads();
+
   for (int coordinate = threadIdx.x; coordinate < span; coordinate += kThreads) {
-    double change = 0;
+    double scaled_change = 0;
 #pragma unroll
     for (int column = 0; column < kPanelColumns; ++column) {
       if (column < width) {
-        change = fma(dots[column], update[column * span + coordinate], change);
+        scaled_change = fma(dots[column], update[column * span + coordinate], scaled_change);
       }
     }
-    row[coordinate] -= change;
+    const double unscaled_change = scaled_change * kWyUpScale;
+    if (isfinite(unscaled_change)) {
+      row[coordinate] -= unscaled_change;
+    } else {
+      row[coordinate] = (row[coordinate] * kWyDownScale - scaled_change) * kWyUpScale;
+    }
   }
 }
 
