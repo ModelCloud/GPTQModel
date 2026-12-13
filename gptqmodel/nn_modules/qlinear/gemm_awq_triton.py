@@ -11,7 +11,7 @@ import torch
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear, empty_linear_output, input_rows
-from ...nn_modules.qlinear._numerics import matmul_fp32_reduce
+from ...nn_modules.qlinear._numerics import linear_wide_bias, matmul_fp32_reduce
 from ...quantization import FORMAT, METHOD
 from ...quantization.awq.modules.triton.scheduler import (
     AwqTritonPlan,
@@ -22,6 +22,7 @@ from ...quantization.awq.modules.triton.scheduler import (
     select_awq_triton_plan,
     validate_fused_config,
 )
+from ...quantization.awq.utils.packing_utils import dequantize_gemm
 from ...utils import has_gil_disabled
 from ...utils.backend import BACKEND
 from ...utils.kernel import get_kernel_config, resolve_kernel_config
@@ -196,8 +197,7 @@ class AwqGEMMTritonLinear(AWQuantLinear):
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [8]
 
     SUPPORTS_DEVICES = [DEVICE.CUDA, DEVICE.ROCM]
-    # `post_init` only narrows the scale buffer with Torch ops; the Triton
-    # kernel runs after the offload hook materializes the layer on the execution
+    # The Triton kernel runs after the offload hook materializes the layer on the execution
     # device, so a CPU-mapped layer loads correctly.
     SUPPORTS_CPU_OFFLOAD = True
     SUPPORTS_PLATFORM = [PLATFORM.LINUX, PLATFORM.WIN32]
@@ -208,8 +208,7 @@ class AwqGEMMTritonLinear(AWQuantLinear):
 
     REQUIRES_FORMAT_V2 = False
 
-    # The biased paths add the checkpoint bias to an FP32 product, so the
-    # buffer keeps its stored width at load time.
+    # Preserve both affine scales and bias at their checkpoint precision.
     MODEL_DTYPE_BUFFERS = ()
 
     QUANT_TYPE = "awq_gemm_triton"
@@ -301,11 +300,6 @@ class AwqGEMMTritonLinear(AWQuantLinear):
         )
         module.awq_triton_schedule = schedule
 
-    def post_init(self):
-        if self.scales is not None:
-            self.scales = self.scales.to(dtype=torch.float16)
-        super().post_init()
-
     def forward(self, x: torch.Tensor):
         out_shape = x.shape[:-1] + (self.out_features,)
 
@@ -341,24 +335,33 @@ class AwqGEMMTritonLinear(AWQuantLinear):
         )
         with device_context:
             with nullcontext() if self.training or needs_grad or self.adapter else torch.inference_mode():
-                out = AwqGemmTritonFn.apply(
-                    x,
-                    self.qweight,
-                    self.qzeros,
-                    self.scales,
-                    self.bits,
-                    self.group_size,
-                    self.bias,
-                    self.out_features,
-                    {
-                        "fp32_accum": self.fp32_accum,
-                        "schedule_mode": getattr(self, "awq_triton_schedule_mode", None),
-                        "schedule": getattr(self, "awq_triton_schedule", None),
-                        "training": self.training,
-                        "input_dtype": input_dtype,
-                        "output_dtype": input_dtype,
-                    },
-                )
+                if self.scales.dtype == torch.float16 or input_rows(x) == 0:
+                    out = AwqGemmTritonFn.apply(
+                        x,
+                        self.qweight,
+                        self.qzeros,
+                        self.scales,
+                        self.bits,
+                        self.group_size,
+                        self.bias,
+                        self.out_features,
+                        {
+                            "fp32_accum": self.fp32_accum,
+                            "schedule_mode": getattr(self, "awq_triton_schedule_mode", None),
+                            "schedule": getattr(self, "awq_triton_schedule", None),
+                            "training": self.training,
+                            "input_dtype": input_dtype,
+                            "output_dtype": input_dtype,
+                        },
+                    )
+                else:
+                    # Triton consumes only FP16 scales. Retain the stored grid
+                    # through decode and reduction when it uses another dtype.
+                    weight = dequantize_gemm(
+                        self.qweight, self.qzeros, self.scales.float(),
+                        self.bits, self.group_size,
+                    )
+                    out = linear_wide_bias(x, weight.t(), self.bias)
 
         if input_dtype != torch.float16:
             out = out.to(dtype=input_dtype)

@@ -20,6 +20,7 @@ import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
+from gptqmodel.nn_modules.qlinear.gemm_awq_triton import AwqGEMMTritonLinear
 from gptqmodel.nn_modules.qlinear.torch_aten_kernel import TorchAtenLinear
 from gptqmodel.nn_modules.qlinear.torch_aten_kernel_awq import TorchAtenAwqLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -200,4 +201,16 @@ def test_cuda_awq_gemm_keeps_fp32_scale(scale):
 
     assert out.dtype == torch.float16
     assert torch.equal(out, expected), f"AWQ GEMM lost the FP32 scale: {out[0, 0].item()}"
+    _assert_scale_preserved(module, scale)
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+@pytest.mark.parametrize("scale", [LOSSY_SCALE, EXACT_SCALE])
+def test_awq_triton_preserves_fp32_scale(scale):
+    module = _module(AwqGEMMTritonLinear, scale=scale, device="cuda", out_features=128)
+    x, expected = _fixture(scale, out_features=128)
+    with torch.inference_mode():
+        actual = module(x.cuda())
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
     _assert_scale_preserved(module, scale)
