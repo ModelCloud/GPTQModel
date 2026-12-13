@@ -32,7 +32,7 @@ flowchart TD
     B --> C["NVFP4Config validates bits=4, group_size=16, desc_act=False"]
     C --> D["QuantizationRunPlan picks ProcessorStep.NVFP4"]
     D --> E["NVFP4Processor captures X^T X per device"]
-    E --> S["NVFP4Processor hands one captured Hessian to each shared-input group member"]
+    E --> S["NVFP4Task.adopt_hessian_from shares one read-only covariance per device"]
     S --> F["NVFP4Task.quantize"]
     F --> T{"Shared capture and no fallback?"}
     T -->|Yes| U["SharedHessianFactorCache looks up U by device and damping"]
@@ -48,6 +48,10 @@ flowchart TD
     P --> L["NVFP4Linear.pack"]
     L --> M["Checkpoint: weight, weight_scale, weight_scale_2"]
 ```
+
+Cohort members used to clone the captured covariance on adoption. They now
+hold one snapshot whose device copies are published on first use. Releasing
+the leader's task leaves the snapshot available to other cohort members.
 
 The selector never needs a second Hessian inverse: `U` is the same factor the
 GPTQ recursion already uses, and each group's conditional curvature
