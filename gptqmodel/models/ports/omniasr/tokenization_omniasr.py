@@ -40,18 +40,26 @@ class _OwnedFuseDecode(_OwnedDecode):
         if type(self.backend.decoder) is not decoders.Fuse or type(self.backend.model) is not models.Unigram:
             return None
         pieces = _DecodeVocabulary(self.backend, False)
-        # Fuse only concatenates spellings. An ordinary empty spelling can
-        # safely be masked too, since it contributes nothing to any row.
-        skipped = [
-            token_id
+        # Rust skips by spelling, including other model IDs with the same
+        # spelling. Fuse makes an empty ordinary spelling harmless to mask too.
+        skipped_spellings = {
+            self.backend.id_to_token(token_id)
             for token_id in self.backend.get_added_tokens_decoder()
             if self.backend.decode([token_id], skip_special_tokens=True) == ""
-        ]
-        return partial(self._build_shared, pieces, skipped, skip_special_tokens)
+        }
+        return partial(self._build_shared, pieces, skipped_spellings, skip_special_tokens)
 
-    def _build_shared(self, pieces, skipped, skip_special_tokens):
-        decoder = self.build_decoder(pieces.items(), str.encode)
-        self._shared = decoder, self._build_skip_mask(skipped, pieces.size)
+    def _build_shared(self, pieces, skipped_spellings, skip_special_tokens):
+        skipped_ids = []
+
+        def table_pieces():
+            for token_id, piece in pieces.items():
+                if piece in skipped_spellings:
+                    skipped_ids.append(token_id)
+                yield token_id, piece
+
+        decoder = self.build_decoder(table_pieces(), str.encode)
+        self._shared = decoder, self._build_skip_mask(skipped_ids, pieces.size)
         return self._select_decoder(skip_special_tokens)
 
     def _select_decoder(self, skip_special_tokens):
