@@ -47,24 +47,25 @@ class HessianSketch:
     def add(self, inputs, gradients):
         # A sequence's weight gradient is G = gradients.T @ inputs.
         # Sketch B accumulates G.T @ G and G @ G.T.
-        for x, dy in zip(inputs, gradients, strict=True):
-            x, dy = x.float(), dy.float()
-            if x.shape[0] < min(x.shape[1], dy.shape[1]):
-                x_gram, dy_gram = x @ x.T, dy @ dy.T
-                input_projection, output_projection = dy_gram @ x, x_gram @ dy
-                input_retained = _retains_column_energy(x, input_projection, dy_gram)
-                output_retained = _retains_column_energy(dy, output_projection, x_gram)
-                if input_retained & output_retained:
-                    self.input.addmm_(x.T, input_projection)
-                    self.output.addmm_(dy.T, output_projection)
+        with torch.autocast(device_type=self.input.device.type, enabled=False):
+            for x, dy in zip(inputs, gradients, strict=True):
+                x, dy = x.float(), dy.float()
+                if x.shape[0] < min(x.shape[1], dy.shape[1]):
+                    x_gram, dy_gram = x @ x.T, dy @ dy.T
+                    input_projection, output_projection = dy_gram @ x, x_gram @ dy
+                    input_retained = _retains_column_energy(x, input_projection, dy_gram)
+                    output_retained = _retains_column_energy(dy, output_projection, x_gram)
+                    if input_retained & output_retained:
+                        self.input.addmm_(x.T, input_projection)
+                        self.output.addmm_(dy.T, output_projection)
+                    else:
+                        x, dy = x.double(), dy.double()
+                        _add_weight_gradient_panels(self.input, dy, x)
+                        _add_weight_gradient_panels(self.output, x, dy)
                 else:
-                    x, dy = x.double(), dy.double()
-                    _add_weight_gradient_panels(self.input, dy, x)
-                    _add_weight_gradient_panels(self.output, x, dy)
-            else:
-                grad_weight = dy.T @ x
-                self.input.addmm_(grad_weight.T, grad_weight)
-                self.output.addmm_(grad_weight, grad_weight.T)
+                    grad_weight = dy.T @ x
+                    self.input.addmm_(grad_weight.T, grad_weight)
+                    self.output.addmm_(grad_weight, grad_weight.T)
 
 
 def _capture_projection(sketch, statistics_mask):
