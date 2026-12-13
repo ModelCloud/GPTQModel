@@ -304,6 +304,35 @@ flowchart LR
     E --> F[Round recovered output]
 ```
 
+## Canonical accelerator cancellation after range overflow
+
+The canonical NF28 and NF57 packed reductions use their normal FMA and
+reduction order for finite outputs. `finish_dot` adds the canonical bias and
+checks the output before writing it. If the output is nonfinite,
+`recover_finite_dot` decodes one weight group at a time and accumulates the
+exact signed products and bias on an integer grid with unit `2**-2148`. That
+grid covers the full range of finite binary64 products, including two
+subnormal operands. The recovered value rounds once to the actual output
+dtype. A genuinely nonfinite operand keeps the original result.
+
+Previously the canonical CUDA and HIP kernels could publish a nonfinite
+intermediate even when the finite products cancel and leave a representable
+answer. The recovery requires no new launch, host synchronization or decoded
+weight buffer.
+
+```mermaid
+flowchart LR
+    A["Canonical packed NF28 or NF57 FMA"] --> B["finish_dot adds bias"]
+    B --> C{"Result finite?"}
+    C -->|yes| D["Write native result"]
+    C -->|no| E["recover_finite_dot reads one packed group at a time"]
+    E --> F{"Operands finite?"}
+    F -->|yes| G["Round exact products plus bias to output dtype"]
+    F -->|no| H["Keep original nonfinite result"]
+    classDef nonfinite fill:#fdd,stroke:#c00,color:#000;
+    class H nonfinite;
+```
+
 ## Peak memory for the revised dispatch
 
 Each dense / NFX cell shows the absolute phase peak in MiB for an independently measured projection. A separate process primes compilation before each fresh worker. CPU checkpoints contain dense FP32/FP64 or canonical packed tensors, and CPU figures are Linux RSS. GPU figures cover PyTorch allocated and reserved bytes. They include layer storage, input, output and allocator-visible scratch.
