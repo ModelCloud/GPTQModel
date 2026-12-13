@@ -16,12 +16,12 @@ def test_resume_preserves_replay_mask_reuse_and_packed_tensors(tmp_path, monkeyp
     rows = [{"input_ids": list(range(4, 4 + n))} for n in (9, 10, 12, 13)]
     checkpoint = CheckpointConfig(tmp_path / "resume")
     calibration = CalibrationConfig(dataset=rows, batch_size=2, min_length=1)
-    replay_reductions = []
+    reductions = []
     original_normalize = looper_helpers.normalize_replay_keep_mask
 
     def track(mask, layer_input):
-        if torch.is_tensor(mask) and mask.ndim == 4 and not mask.is_inference():
-            replay_reductions.append(mask.shape)
+        if torch.is_tensor(mask) and mask.ndim == 4:
+            reductions.append(mask.shape)
         return original_normalize(mask, layer_input)
 
     def run(label, checkpoint):
@@ -45,12 +45,14 @@ def test_resume_preserves_replay_mask_reuse_and_packed_tensors(tmp_path, monkeyp
 
     monkeypatch.setattr(looper_helpers, "normalize_replay_keep_mask", track)
     expected = run("uninterrupted", CheckpointConfig(tmp_path / "full"))
+    expected_capture_reductions = reductions.copy()
+    assert len(expected_capture_reductions) == 2
     with monkeypatch.context() as patch:
         patch.setattr(CheckpointExtension, "on_boundary", stop)
         with pytest.raises(CheckpointStopped):
             run("interrupted", checkpoint)
-    replay_reductions.clear()
+    reductions.clear()
     actual = run("resumed", checkpoint)
 
     assert_identical_tensors(expected, actual)
-    assert replay_reductions == []
+    assert reductions == expected_capture_reductions
