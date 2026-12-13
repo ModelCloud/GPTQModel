@@ -7,7 +7,8 @@
 
 namespace {
 
-constexpr int kMaxRows = 32;
+constexpr int kMaxRows = 48;
+constexpr int kMaxBatch = 64;
 constexpr int kMaxSweeps = 24;
 constexpr double kPivotEpsilon = 0x1p-53;
 
@@ -32,6 +33,7 @@ __device__ __forceinline__ double second(double x, double y, Rotation j) {
 template <typename T, int Capacity>
 __global__ void symmetric_eigh(
     const T* __restrict__ input,
+    int64_t batch_stride,
     int64_t row_stride,
     int64_t col_stride,
     bool lower,
@@ -46,6 +48,11 @@ __global__ void symmetric_eigh(
   __shared__ int permutation[Capacity];
 
   const int lane = threadIdx.x;
+  const int system = blockIdx.x;
+  input += system * batch_stride;
+  values += system * rows;
+  vectors += system * rows * rows;
+  status += system;
   const int padded = rows + (rows % 2);
   const int pairs = padded / 2;
   const int rounds = padded - 1;
@@ -199,9 +206,11 @@ __global__ void symmetric_eigh(
 template <typename T, int Capacity>
 void launch(const at::Tensor& matrix, bool lower, at::Tensor& values, at::Tensor& vectors, at::Tensor& status) {
   constexpr int threads = Capacity * 4;
-  symmetric_eigh<T, Capacity><<<1, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
-      matrix.const_data_ptr<T>(), matrix.stride(0), matrix.stride(1),
-      lower, static_cast<int>(matrix.size(0)), values.mutable_data_ptr<T>(),
+  const bool batched = matrix.dim() == 3;
+  const int batch = batched ? matrix.size(0) : 1;
+  symmetric_eigh<T, Capacity><<<batch, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
+      matrix.const_data_ptr<T>(), batched ? matrix.stride(0) : 0, matrix.stride(-2), matrix.stride(-1),
+      lower, static_cast<int>(matrix.size(-1)), values.mutable_data_ptr<T>(),
       vectors.mutable_data_ptr<T>(), status.mutable_data_ptr<int>());
 }
 
@@ -210,23 +219,31 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> eigh(const at::Tensor& matrix, bo
               "native eigh requires a strided CUDA or ROCm tensor with no lazy negation");
   TORCH_CHECK(matrix.scalar_type() == at::kFloat || matrix.scalar_type() == at::kDouble,
               "native eigh requires float32 or float64");
-  TORCH_CHECK(matrix.dim() == 2 && matrix.size(0) == matrix.size(1) &&
-              matrix.size(0) >= 1 && matrix.size(0) <= kMaxRows,
-              "native eigh requires one square matrix with 1 to ", kMaxRows, " rows");
+  TORCH_CHECK(matrix.dim() == 2 || matrix.dim() == 3,
+              "native eigh requires a matrix or a one-dimensional batch");
+  const bool batched = matrix.dim() == 3;
+  const int64_t rows = matrix.size(-1);
+  const int64_t batch = batched ? matrix.size(0) : 1;
+  TORCH_CHECK(matrix.size(-2) == rows && rows >= 1 && rows <= kMaxRows &&
+              batch >= 1 && batch <= kMaxBatch, "unsupported native eigh dimensions");
 
   const c10::cuda::CUDAGuard guard(matrix.device());
-  const int64_t rows = matrix.size(0);
-  auto values = at::empty({rows}, matrix.options());
-  auto vectors = at::empty_strided({rows, rows}, {1, rows}, matrix.options());
-  auto status = at::empty({}, matrix.options().dtype(at::kInt));
+  auto values = batched ? at::empty({batch, rows}, matrix.options()) :
+      at::empty({rows}, matrix.options());
+  auto vectors = batched ? at::empty_strided({batch, rows, rows}, {rows * rows, 1, rows}, matrix.options()) :
+      at::empty_strided({rows, rows}, {1, rows}, matrix.options());
+  auto status = batched ? at::empty({batch}, matrix.options().dtype(at::kInt)) :
+      at::empty({}, matrix.options().dtype(at::kInt));
 
   AT_DISPATCH_FLOATING_TYPES(matrix.scalar_type(), "symmetric_eigh", [&] {
     if (rows <= 8) {
       launch<scalar_t, 8>(matrix, lower, values, vectors, status);
     } else if (rows <= 16) {
       launch<scalar_t, 16>(matrix, lower, values, vectors, status);
-    } else {
+    } else if (rows <= 32) {
       launch<scalar_t, 32>(matrix, lower, values, vectors, status);
+    } else {
+      launch<scalar_t, 48>(matrix, lower, values, vectors, status);
     }
   });
   C10_CUDA_KERNEL_LAUNCH_CHECK();

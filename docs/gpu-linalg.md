@@ -206,3 +206,44 @@ batch error was below `2.5e-7` against a FP64 reference.
 PYTHONPATH=. python scripts/bench_gpu_lu.py --small
 PYTHONPATH=. python scripts/bench_gpu_lu.py
 ```
+
+## Small batched symmetric eigensolve
+
+`linalg_dispatch("eigh", matrix, UPLO=...)` uses the native Jacobi solver
+for square FP32 and FP64 matrices and one-dimensional batches of up to 64.
+On RTX 4090 the order limits are 4 for FP32 and 20 for FP64. On R9700
+the limits are 36 and 44, respectively. R9700 uses Torch for batches
+containing multiple order-1 matrices.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Batch routing | Torch handles rank-3 input | A native block solves each matrix in the measured envelope |
+| Solver status | Read the scalar status | Reduce per-matrix status for a batch, then read once |
+| Input layout | One strided matrix | Independent batch, row, and column strides, including a zero batch stride |
+
+```mermaid
+flowchart TD
+    Dispatch[linalg_dispatch] --> Eligible{eigh_supported}
+    Eligible -- yes --> Solve[Launch symmetric_eigh per matrix]
+    Eligible -- otherwise --> Torch[torch.linalg.eigh]
+    Solve --> Status{Any solver failure?}
+    Status -- yes --> Torch
+    Status -- no --> Result[Return ascending values and eigenvectors]
+```
+
+The qualification sweep timed warm public dispatch over consecutive matrix
+orders and batch counts 1, 2, 5, 17, 33, and 64, with unbatched cases as
+well. It used symmetric and covariance inputs and both triangle selections.
+
+| Newly enabled cases | Shape and dtype combinations | Minimum vs Torch | Median vs Torch | Maximum vs Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 148 | 1.22× | 1.71× | 3.22× |
+| Radeon AI PRO R9700 | 486 | 1.17× | 2.19× | 4.28× |
+
+The maximum normalized reconstruction error was below `1e-7` for FP32
+and `1.1e-14` for FP64. The sweep also checked orthogonality and eigenvalues
+against a CPU FP64 reference.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches
+```
