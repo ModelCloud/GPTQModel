@@ -553,10 +553,9 @@ def _normalize_chat_messages(value: Any, *, strip_argument_nulls: bool = True) -
       string rather than being decoded into a mapping.
 
     A ``None`` element inside a list is a legitimate JSON value and is kept as
-    well. An explicit ``None`` argument value is indistinguishable from Arrow's
-    padding for the same key, so it is dropped too -- the same rule #4934
-    applies to a ``tools`` schema's ``properties``. The walk copies every
-    container, so the caller's rows are never mutated.
+    well. The render path only strips argument nulls when it identifies
+    Arrow-style struct padding. The walk copies the contents without
+    mutating the caller's rows.
     """
 
     # An object-dtype ndarray (`dataset.with_format("numpy")[:]`) holds one
