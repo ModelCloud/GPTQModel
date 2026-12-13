@@ -2333,7 +2333,9 @@ def _set_paged_attention_safe_cuda_graphs(model) -> None:
         cb_config.use_cuda_graph = (False, False)
 
 
-def _setup_rotation_online_had(model, rotation: Optional[str], module_plan=None, layer_prefixes=None) -> None:
+def _setup_rotation_online_had(
+    model, rotation: Optional[str], module_plan=None, layer_prefixes=None, *, placement=None, dtype=None,
+) -> None:
     """Attach online Hadamard transform state to QuantLinear modules for rotation inference.
 
     Rotation (QuaRot/SpinQuant/Hadamard) fuses an orthogonal ``Q`` and an exact
@@ -2352,6 +2354,7 @@ def _setup_rotation_online_had(model, rotation: Optional[str], module_plan=None,
     if rotation not in {"hadamard", "random"}:
         raise ValueError(f"Unsupported rotation mode: `{rotation}`")
 
+    activation_dtype = dtype if dtype is not None else getattr(model, "dtype", None)
     online_count = 0
     for name, module in model.named_modules():
         if not isinstance(module, BaseQuantLinear):
@@ -2377,7 +2380,10 @@ def _setup_rotation_online_had(model, rotation: Optional[str], module_plan=None,
             module.online_full_had = True
             module.K = K
             if had_K is not None:
-                module.set_had_K(had_K)
+                device = module.runtime_device()
+                if device is not None and device.type == "meta":
+                    device = placement.resolve(name).execution if placement is not None else None
+                module.set_had_K(had_K.to(device=device, dtype=activation_dtype))
             online_count += 1
 
     if online_count == 0:
@@ -4784,6 +4790,8 @@ def ModelLoader(cls):
             resolve_model_rotation(qcfg),
             module_plan=instance.module_plan(),
             layer_prefixes=instance.extract_layers_node(),
+            placement=dispatch_placement,
+            dtype=dtype,
         )
         _set_paged_attention_safe_cuda_graphs(instance.model)
         if qcfg.dynamic:

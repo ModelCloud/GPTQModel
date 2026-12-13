@@ -182,6 +182,27 @@ the same finite coefficients and computes the wide correction when needed.
 This recovery can cost more when many outputs overflow, and the usual CUDA
 path incurs one additional launch.
 
+## Placement after packed checkpoint load
+
+`_setup_rotation_online_had` derives the factor after packed placement. It
+installs the nonpersistent buffer on the actual packed device, or on the
+resolved execution device when the checkpoint payload is offloaded to meta.
+The chosen model dtype determines the factor dtype. CUDA range recovery
+launches on the result's CUDA ordinal and uses that ordinal's current stream.
+
+```mermaid
+flowchart TD
+    A["Inspect the placed packed module"] --> B{"Checkpoint payload on meta?"}
+    B -->|No| C["Use the runtime tensor device"]
+    B -->|Yes| D["Resolve placement execution device"]
+    C --> E["Install nonpersistent had_K before forward"]
+    D --> E
+    E --> F["Online rotation uses the projection's CUDA ordinal"]
+```
+
+The previous loader installed a CPU factor after placement. A pageable
+transfer on every CUDA call also prevented graph capture.
+
 ## Before and after
 
 | Mechanism | Before | After |
