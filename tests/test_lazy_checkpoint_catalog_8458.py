@@ -8,7 +8,6 @@ import torch
 from safetensors.torch import save_file
 
 import gptqmodel.weight_loader.source as source_module
-from gptqmodel.weight_loader.source import CheckpointSource
 
 
 @pytest.mark.parametrize("guard", ["inventory", "reader"])
@@ -21,7 +20,7 @@ def test_module_reads_reuse_checkpoint_catalog(tmp_path, monkeypatch, guard):
     save_file(state, tmp_path / "model.safetensors")
     model = torch.nn.Module()
     model.layer = torch.nn.Linear(4, 4, bias=False, device="meta")
-    source = CheckpointSource.from_checkpoint(
+    source = source_module.CheckpointSource.from_checkpoint(
         model_local_path=str(tmp_path), config=SimpleNamespace(),
         checkpoint_aliases=((r"^layer(?=\.|$)", "released.layer"),),
     )
