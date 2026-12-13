@@ -264,3 +264,14 @@ def test_user_attention_mask_cannot_use_internal_prefix_count_width(mask):
 
     with pytest.raises(ValueError, match="attention_mask shape .* does not match input_ids shape"):
         _prepare([row])
+
+
+def test_transposed_rank_two_mask_does_not_relabel_calibration_tokens():
+    ids = [[10, 11, 12], [20, 21, 22]]
+    valid = [[1, 0, 1], [0, 1, 1]]
+    transposed = list(map(list, zip(*valid)))
+    good = _prepare([{"input_ids": ids, "attention_mask": valid}])
+    assert [batch["input_ids"][batch["attention_mask"]].tolist() for batch in good] == [[10, 12], [21, 22]]
+
+    with pytest.raises(ValueError, match="attention_mask shape .* does not match input_ids shape"):
+        _prepare([{"input_ids": ids, "attention_mask": transposed}])
