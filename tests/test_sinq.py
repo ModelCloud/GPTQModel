@@ -630,6 +630,30 @@ def test_affine_fit_boundary_values_stay_finite(values):
     assert (zero >= 0).all() and (zero <= maxq).all()
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16, torch.float32))
+def test_weight_only_clones_convert_to_owned_fp32_once(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    source = torch.randn((29, 128), generator=torch.Generator().manual_seed(8964)).to(device, dtype=dtype)
+    linear = nn.Linear(128, 29, device=device, dtype=dtype, bias=False)
+    with torch.no_grad():
+        linear.weight.copy_(source)
+    for kind, config in ((RTN, RTNConfig(bits=4, group_size=64)), (SINQ, SINQConfig(bits=4, group_size=64))):
+        quantizer = kind(linear, config)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+            owned = quantizer.clone_module()
+        torch.testing.assert_close(owned, source.float(), rtol=0, atol=0)
+        assert owned.data_ptr() != linear.weight.data_ptr()
+        owned.zero_()
+        torch.testing.assert_close(linear.weight, source, rtol=0, atol=0)
+        conversions = sum(
+            event.count for event in profile.key_averages(group_by_input_shape=True)
+            if event.key == "aten::_to_copy" and event.input_shapes[0] == [29, 128]
+        )
+        assert conversions == 1
+
+
 def test_kurtosis_gate_falls_back_to_rtn_exactly():
     linear = _make_linear(128, 64, dtype=torch.bfloat16)
     rtn = RTN(
