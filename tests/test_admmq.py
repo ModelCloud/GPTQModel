@@ -1969,3 +1969,33 @@ def test_admmq_auto_pairswap_refines_rank_deficient_calibration():
     assert after < before * 0.9
     for actual, expected in zip(results["auto"][:4], results["always"][:4]):
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_admmq_solve_preserves_codes_under_bf16_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA with BF16 support")
+    generator = torch.Generator().manual_seed(123)
+    source = torch.empty(32, 128).uniform_(-0.088, 0.088, generator=generator)
+    inputs = torch.randn(256, 128, generator=generator)
+    inputs[:, :10] += inputs[:, 10:20]
+    layer = _make_layer(source).to(device)
+    inputs = inputs.to(device)
+    config = ADMMQConfig(bits=4, group_size=128, max_iter=16)
+
+    def run(autocast):
+        solver = ADMMQ(layer, qcfg=config)
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(inputs, None)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=autocast):
+            assert torch.is_autocast_enabled(device) == autocast
+            weight, scale, zero, groups, *_ = solver.quantize()
+        codes = ((weight / scale[:, groups]).round() + zero[:, groups]).to(torch.int32)
+        assert torch.isfinite(weight).all()
+        assert layer.weight.dtype == torch.float32
+        return codes, weight, scale, zero, groups
+
+    expected = run(False)
+    actual = run(True)
+    for actual_tensor, expected_tensor in zip(actual, expected):
+        torch.testing.assert_close(actual_tensor, expected_tensor, rtol=0, atol=0)
