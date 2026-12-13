@@ -12,16 +12,16 @@ from .sealkv_mlx import _REPLAY_HELPERS, unrotate
 
 
 _SCALAR_TILE = 48
-_MATRIX_TILE_K2_32K = 112
+_MATRIX_TILE_K2_32K = 96
 _MATRIX_TILE_K3_32K = 96
-_MATRIX_TILE_LONG = 112
+_MATRIX_TILE_LONG = 96
 _SIMDS = 8
 # The tested 32K regime includes a 128-token sink and a 256-token tail.
 _MATRIX_MIN_PACKED_TOKENS = 32768 - 384
 
 
-@lru_cache(maxsize=2)
-def _packed_tile_kernel(matrix):
+@lru_cache(maxsize=16)
+def _packed_tile_kernel(matrix, storage_tile):
     if matrix:
         geometry_inputs = []
         geometry = r"""
@@ -39,7 +39,7 @@ def _packed_tile_kernel(matrix):
             float scale = softmax_scale[0];
         """
     return mx.fast.metal_kernel(
-        name=f"gptqmodel_sealkv_packed_accumulate_tile_v13_{int(matrix)}",
+        name=f"gptqmodel_sealkv_packed_accumulate_tile_v15_{int(matrix)}_{storage_tile}",
         input_names=[
             "q", "book", "signs", *geometry_inputs,
             "kc", "km", "ks", "kt", "vc", "vm", "vs", "vt",
@@ -261,7 +261,7 @@ def _packed_tile_kernel(matrix):
             }
         """.replace("GEOMETRY", geometry)
         .replace("MATRIX", "true" if matrix else "false")
-        .replace("VALUES_HALF_SIZE", str(_MATRIX_TILE_LONG * 128 if matrix else 1))
+        .replace("VALUES_HALF_SIZE", str(storage_tile * 128 if matrix else 1))
         .replace("VALUES_FLOAT_SIZE", str(1 if matrix else _SCALAR_TILE * 128)),
     )
 
@@ -296,7 +296,7 @@ def packed_attention(query, chunks, book, signs, key_bits, scale):
                 scale_input = mx.array([scale], dtype=mx.float32)
             geometry_inputs = [mx.array(lengths, dtype=mx.uint32), scale_input]
             geometry_templates = []
-        output, lse = _packed_tile_kernel(matrix)(
+        output, lse = _packed_tile_kernel(matrix, tile)(
             inputs=[
                 q, book, signs, *geometry_inputs,
                 *(span[f"{name}_{field}"] for name in ("k", "v") for field in ("codes", "mean", "scale", "step")),
