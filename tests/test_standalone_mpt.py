@@ -49,6 +49,36 @@ def packed(request, tmp_path_factory):
     return convert_sharded(source, folder / "packed", "calibrate_gptq_v2" if clipped else "convert")
 
 
+def test_native_mpt_masks_packed_training_sequences_when_enabled():
+    from gptqmodel.models.ports.native.mpt.configuration_mpt import MptConfig
+    from gptqmodel.models.ports.native.mpt.modeling_mpt import MptForCausalLM
+
+    torch.manual_seed(11)
+    config = MptConfig(
+        d_model=32, n_heads=4, n_layers=2, vocab_size=128, max_seq_len=128,
+        attn_config={"attn_uses_sequence_id": True}, attn_implementation="eager",
+    )
+    model = MptForCausalLM(config).train()
+    ids = torch.tensor([[22, 32, 42, 52, 19, 29, 39, 49]])
+    types = torch.tensor([[0, 0, 0, 0, 1, 1, 1, 1]])
+    opts = {"use_cache": False}
+    with torch.no_grad():
+        expected = torch.cat(
+            [model(part, token_type_ids=torch.zeros_like(part), **opts).logits for part in ids.split(4, dim=1)],
+            dim=1,
+        )
+        actual = model(ids, token_type_ids=types, **opts).logits
+        torch.testing.assert_close(actual, expected, atol=2e-7, rtol=1e-6)
+        ids[0, 0] = 63
+        changed = model(ids, token_type_ids=types, **opts).logits
+        torch.testing.assert_close(changed[:, 4:], actual[:, 4:], atol=0, rtol=0)
+        with pytest.raises(ValueError, match="token_type_ids"):
+            model(ids, **opts)
+        prefix = model(ids[:, :4], token_type_ids=types[:, :4], use_cache=True)
+        cached = model(ids[:, 4:], cache=prefix.cache, token_type_ids=types, use_cache=True).logits
+        torch.testing.assert_close(cached, expected[:, 4:], atol=2e-7, rtol=1e-6)
+
+
 @pytest.mark.parametrize(
     "device",
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"))],
@@ -122,33 +152,3 @@ def test_released_7b_shapes_and_tied_head():
     assert model.lm_head.weight is model.transformer.token_embedding.weight
     assert shapes["transformer.blocks.31.attn.fused_qkv.weight"] == (12288, 4096)
     assert shapes["transformer.blocks.31.ffn.up.weight"] == (16384, 4096)
-
-
-def test_native_mpt_masks_packed_training_sequences_when_enabled():
-    from gptqmodel.models.ports.native.mpt.configuration_mpt import MptConfig
-    from gptqmodel.models.ports.native.mpt.modeling_mpt import MptForCausalLM
-
-    torch.manual_seed(11)
-    config = MptConfig(
-        d_model=32, n_heads=4, n_layers=2, vocab_size=128, max_seq_len=128,
-        attn_config={"attn_uses_sequence_id": True}, attn_implementation="eager",
-    )
-    model = MptForCausalLM(config).train()
-    ids = torch.tensor([[22, 32, 42, 52, 19, 29, 39, 49]])
-    types = torch.tensor([[0, 0, 0, 0, 1, 1, 1, 1]])
-    opts = {"use_cache": False}
-    with torch.no_grad():
-        expected = torch.cat(
-            [model(part, token_type_ids=torch.zeros_like(part), **opts).logits for part in ids.split(4, dim=1)],
-            dim=1,
-        )
-        actual = model(ids, token_type_ids=types, **opts).logits
-        torch.testing.assert_close(actual, expected, atol=2e-7, rtol=1e-6)
-        ids[0, 0] = 63
-        changed = model(ids, token_type_ids=types, **opts).logits
-        torch.testing.assert_close(changed[:, 4:], actual[:, 4:], atol=0, rtol=0)
-        with pytest.raises(ValueError, match="token_type_ids"):
-            model(ids, **opts)
-        prefix = model(ids[:, :4], token_type_ids=types[:, :4], use_cache=True)
-        cached = model(ids[:, 4:], cache=prefix.cache, token_type_ids=types, use_cache=True).logits
-        torch.testing.assert_close(cached, expected[:, 4:], atol=2e-7, rtol=1e-6)
