@@ -139,9 +139,10 @@ disabled value in a normalized config represents a valid feature state.
 Modeling code imports framework primitives from
 `gptqmodel/models/ports/runtime`: attention backends, gradient checkpointing,
 flash-attention kwargs, output dataclasses, and the generic task heads. It
-never imports `transformers.modeling_*` directly. `runtime/base.py` is the
-single bridge to the framework model base (`PreTrainedModel`,
-`PreTrainedAudioTokenizerBase`) and to legacy pickle shard reads; it is the
+never imports `transformers.modeling_*` directly. `runtime/model_base.py` is
+the package-owned model base (`PreTrainedModel`, `PreTrainedAudioTokenizerBase`)
+that every port inherits. The framework loader and saver are confined to
+`runtime/_framework_io.py`, the single checkpoint-boundary bridge; it is the
 next migration target, so a new modeling file must not add a second one.
 
 ## Registered modules and parameters

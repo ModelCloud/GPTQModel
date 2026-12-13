@@ -606,7 +606,7 @@ def restore_init_owned_rotary_buffers(model: nn.Module) -> int:
     them when the owning module is materialized.
     """
 
-    from transformers import PreTrainedModel
+    from gptqmodel.models.ports.runtime import PreTrainedModel
 
     uses_default_init_weights = (
         getattr(type(model), "_init_weights", None) is PreTrainedModel._init_weights
