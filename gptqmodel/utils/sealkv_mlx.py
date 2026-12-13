@@ -9,9 +9,124 @@ from functools import lru_cache
 import mlx.core as mx
 
 from ..quantization.mlx_llvq import llvq_rotate_mlx
+from .turboquant_mlx import _pack_codes
 
 
 _REPLAY_THREADS = 256
+
+
+@lru_cache(maxsize=1)
+def _encode_kernel():
+    return mx.fast.metal_kernel(
+        name="gptqmodel_sealkv_encode",
+        input_names=["rows", "book"],
+        output_names=["output"],
+        source=r"""
+            #pragma clang fp contract(off)
+            constexpr uint states = 1u << (10u - BITS);
+            constexpr uint branches = 1u << BITS;
+            constexpr uint mask = branches - 1u;
+            constexpr uint bootstrap = 10u / BITS + 1u;
+            constexpr uint trace_size = (D / 8u) * states;
+            uint row = threadgroup_position_in_grid.x;
+            uint lane = thread_position_in_threadgroup.x;
+            threadgroup float cost[2][states];
+            threadgroup float minima[states / 32u];
+            threadgroup ushort winners[states / 32u];
+            // Eight predecessor choices occupy 16 bits at rate 2 and
+            // at most 32 bits at rates 3 and 4. Keep the trace on chip.
+            threadgroup ushort trace_lo[trace_size];
+            threadgroup ushort trace_hi[BITS == 2 ? 1u : trace_size];
+            float levels[branches];
+            #pragma unroll
+            for (uint b = 0; b < branches; ++b) {
+                levels[b] = book[b * states + lane];
+            }
+            cost[0][lane] = 0.0f;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            for (uint i = 0; i < bootstrap; ++i) {
+                float x = rows[ulong(row) * D + bootstrap - 1u - i];
+                uint bank = i & 1u;
+                float best = INFINITY;
+                #pragma unroll
+                for (uint b = 0; b < branches; ++b) {
+                    float delta = levels[b] - x;
+                    float candidate = cost[bank][(b * states + lane) >> BITS] + delta * delta;
+                    best = metal::min(best, candidate);
+                }
+                cost[bank ^ 1u][lane] = best;
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+            float final_cost = cost[bootstrap & 1u][lane];
+            float simd_best = simd_min(final_cost);
+            uint simd_winner = simd_min(final_cost == simd_best ? lane : states);
+            if ((lane & 31u) == 0u) {
+                minima[lane >> 5] = simd_best;
+                winners[lane >> 5] = ushort(simd_winner);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            float best_cost = minima[0];
+            uint boundary = winners[0];
+            for (uint group = 1; group < states / 32u; ++group) {
+                if (minima[group] < best_cost) {
+                    best_cost = minima[group];
+                    boundary = winners[group];
+                }
+            }
+            // If NaN costs leave no winning lane, keep backtrace in bounds.
+            if (boundary == states) boundary = 0;
+            cost[0][lane] = lane == boundary ? 0.0f : INFINITY;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+
+            uint trace = 0;
+            for (uint i = 0; i < D; ++i) {
+                uint coord = D - 1u - i;
+                uint bank = i & 1u;
+                float x = rows[ulong(row) * D + coord];
+                float best = INFINITY;
+                uint choice = 0;
+                #pragma unroll
+                for (uint b = 0; b < branches; ++b) {
+                    float delta = levels[b] - x;
+                    float candidate = cost[bank][(b * states + lane) >> BITS] + delta * delta;
+                    if (candidate < best) {
+                        best = candidate;
+                        choice = b;
+                    }
+                }
+                cost[bank ^ 1u][lane] = best;
+                trace = (trace << BITS) | choice;
+                if ((coord & 7u) == 0u) {
+                    uint index = (coord >> 3) * states + lane;
+                    trace_lo[index] = ushort(trace);
+                    if (BITS > 2) trace_hi[index] = ushort(trace >> 16);
+                    trace = 0;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+
+            if (lane == 0u) {
+                uint state = boundary;
+                for (uint group = 0; group < D / 8u; ++group) {
+                    uint word = 0;
+                    #pragma unroll
+                    for (uint i = 0; i < 8u; ++i) {
+                        word |= (state & mask) << (i * BITS);
+                        uint index = group * states + state;
+                        uint trace_word = trace_lo[index];
+                        if (BITS > 2) trace_word |= uint(trace_hi[index]) << 16;
+                        uint choice = (trace_word >> (i * BITS)) & mask;
+                        state = (choice * states + state) >> BITS;
+                    }
+                    #pragma unroll
+                    for (uint byte = 0; byte < BITS; ++byte) {
+                        output[(ulong(row) * (D / 8u) + group) * BITS + byte] = uchar(word >> (8u * byte));
+                    }
+                }
+            }
+        """,
+    )
 
 
 @lru_cache(maxsize=1)
@@ -23,47 +138,59 @@ def _replay_kernel():
         input_names=["codes", "mean", "scale", "step", "book", "signs"],
         output_names=["output"],
         source=r"""
-            threadgroup float values[M];
+            threadgroup float values[M <= 256 ? 2 * M : M];
             uint row = threadgroup_position_in_grid.x;
             uint tid = thread_position_in_threadgroup.x;
             ulong code_base = ulong(row) * BYTES;
-            ulong mean_base = ulong(row) * (M / 2u);
+            uint block = row / BLOCK_ROWS;
+            ulong mean_base = ulong(block) * (M / 2u);
             float row_scale = scale[row];
-            float row_step = step[row];
+            float row_step = step[block];
+            float value = 0.0f;
             for (uint index = tid; index < M; index += THREADS) {
-                uint symbol_index = 0u;
-                for (uint offset = 0u; offset < WINDOW; ++offset) {
-                    uint position = (index + offset) % M;
-                    uint bit = position * BITS;
-                    uint byte = bit >> 3;
-                    uint shift = bit & 7u;
-                    uint next = (byte + 1u) % BYTES;
-                    uint after = (byte + 2u) % BYTES;
-                    uint window = uint(codes[code_base + byte]);
-                    window |= uint(codes[code_base + next]) << 8;
-                    window |= uint(codes[code_base + after]) << 16;
-                    symbol_index |= ((window >> shift) & ((1u << BITS) - 1u))
-                        << (offset * BITS);
+                uint bit = index * BITS;
+                uint byte = bit >> 3;
+                uint shift = bit & 7u;
+                uint window = uint(codes[code_base + byte]);
+                window |= uint(codes[code_base + (byte + 1u) % BYTES]) << 8;
+                if (BITS == 3 && shift == 7u) {
+                    window |= uint(codes[code_base + (byte + 2u) % BYTES]) << 16;
                 }
+                uint symbol_index = (window >> shift) & 1023u;
                 uint packed = uint(mean[mean_base + index / 2u]);
                 float level = float((packed >> (4u * (index & 1u))) & 15u) - 8.0f;
-                values[index] = (book[symbol_index & 1023u] * row_scale
-                    + level * row_step) * signs[index];
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            for (uint width = 1u; width < M; width <<= 1u) {
-                for (uint index = tid; index < M / 2u; index += THREADS) {
-                    uint base = (index / width) * (width * 2u) + index % width;
-                    float left = values[base];
-                    float right = values[base + width];
-                    values[base] = left + right;
-                    values[base + width] = left - right;
-                }
-                threadgroup_barrier(mem_flags::mem_threadgroup);
+                value = (book[symbol_index] * row_scale + level * row_step) * signs[index];
+                if (M > 256) values[index] = value;
             }
             float output_scale = metal::rsqrt(float(M));
-            for (uint index = tid; index < M; index += THREADS) {
-                output[ulong(row) * M + index] = values[index] * output_scale;
+            if (M <= 256) {
+                for (uint width = 1u; width < 32u && width < M; width <<= 1u) {
+                    float other = simd_shuffle_xor(value, width);
+                    value = (tid & width) == 0u ? value + other : other - value;
+                }
+                for (uint width = 32u, stage = 0u; width < M; width <<= 1u, ++stage) {
+                    uint slot = (stage & 1u) * M;
+                    values[slot + tid] = value;
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                    float other = values[slot + (tid ^ width)];
+                    value = (tid & width) == 0u ? value + other : other - value;
+                }
+                output[ulong(row) * M + tid] = OUT(value * output_scale);
+            } else {
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint width = 1u; width < M; width <<= 1u) {
+                    for (uint index = tid; index < M / 2u; index += THREADS) {
+                        uint base = (index / width) * (width * 2u) + index % width;
+                        float left = values[base];
+                        float right = values[base + width];
+                        values[base] = left + right;
+                        values[base + width] = left - right;
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                }
+                for (uint index = tid; index < M; index += THREADS) {
+                    output[ulong(row) * M + index] = OUT(values[index] * output_scale);
+                }
             }
         """,
     )
@@ -73,46 +200,41 @@ def _replay_fused(codes, mean, scale, step, book, signs, bits, dtype):
     width = signs.shape[-1]
     nbytes = codes.shape[-1]
     rows = codes.size // nbytes
+    if not rows:
+        return mx.empty((*codes.shape[:-1], width), dtype=dtype)
     flat_codes = mx.contiguous(codes.reshape(rows, nbytes))
-    flat_mean = mx.contiguous(
-        mx.broadcast_to(mean, (*codes.shape[:-1], width // 2)).reshape(rows, width // 2)
-    )
+    block_rows = 1
+    if (
+        codes.ndim >= 2
+        and mean.shape == (*codes.shape[:-2], 1, width // 2)
+        and step.shape == (*codes.shape[:-2], 1, 1)
+    ):
+        block_rows = codes.shape[-2]
+    else:
+        mean = mx.broadcast_to(mean, (*codes.shape[:-1], width // 2))
+        step = mx.broadcast_to(step, (*codes.shape[:-1], 1))
+    flat_mean = mx.contiguous(mean.reshape(rows // block_rows, width // 2))
     flat_scale = mx.contiguous(
         mx.broadcast_to(scale, (*codes.shape[:-1], 1)).reshape(rows)
     )
-    flat_step = mx.contiguous(
-        mx.broadcast_to(step, (*codes.shape[:-1], 1)).reshape(rows)
-    )
+    flat_step = mx.contiguous(step.reshape(rows // block_rows))
+    threads = min(width, _REPLAY_THREADS)
     decoded = _replay_kernel()(
         inputs=[flat_codes, flat_mean, flat_scale, flat_step, book, signs],
         template=[
             ("M", int(width)),
             ("BITS", int(bits)),
-            ("WINDOW", int((10 + bits - 1) // bits)),
             ("BYTES", int(nbytes)),
-            ("THREADS", _REPLAY_THREADS),
+            ("BLOCK_ROWS", int(block_rows)),
+            ("THREADS", threads),
+            ("OUT", dtype),
         ],
-        grid=(rows * _REPLAY_THREADS, 1, 1),
-        threadgroup=(_REPLAY_THREADS, 1, 1),
+        grid=(rows * threads, 1, 1),
+        threadgroup=(threads, 1, 1),
         output_shapes=[(rows, width)],
-        output_dtypes=[mx.float32],
+        output_dtypes=[dtype],
     )[0]
-    return decoded.reshape(*codes.shape[:-1], width).astype(dtype)
-
-
-def _pack_codes(symbols, bits):
-    width = symbols.shape[-1]
-    nbytes = width * bits // 8
-    packed = []
-    for byte in range(nbytes):
-        value = mx.zeros(symbols.shape[:-1], dtype=mx.int32)
-        for bit in range(8):
-            position = byte * 8 + bit
-            symbol = position // bits
-            shift = position % bits
-            value = value | (((symbols[..., symbol] >> shift) & 1) << bit)
-        packed.append(value.astype(mx.uint8))
-    return mx.stack(packed, axis=-1)
+    return decoded.reshape(*codes.shape[:-1], width)
 
 
 def _unpack_symbols(codes, bits, width):
@@ -150,8 +272,26 @@ def encode(rows, bits, book):
     if book.shape != (1024,):
         raise ValueError("SealKV MLX encode requires a 1024-entry codebook")
 
-    original_shape = rows.shape
+    packed_shape = (*rows.shape[:-1], width * bits // 8)
+    if not rows.size:
+        return mx.empty(packed_shape, dtype=mx.uint8)
     flat = rows.reshape(-1, width).astype(mx.float32)
+    if mx.default_device() == mx.gpu:
+        states = 1 << (10 - bits)
+        packed = _encode_kernel()(
+            inputs=[flat, book.astype(mx.float32)],
+            template=[("D", int(width)), ("BITS", int(bits))],
+            grid=(flat.shape[0] * states, 1, 1),
+            threadgroup=(states, 1, 1),
+            output_shapes=[packed_shape],
+            output_dtypes=[mx.uint8],
+        )[0]
+        return packed
+    return _encode_reference(flat, bits, book).reshape(packed_shape)
+
+
+def _encode_reference(flat, bits, book):
+    width = flat.shape[-1]
     rows_count = flat.shape[0]
     states = 1 << (10 - bits)
     branches = 1 << bits
@@ -188,7 +328,7 @@ def encode(rows, bits, book):
         ).reshape(-1).astype(mx.int32) * states + state
         state = transition >> bits
     symbols = mx.stack(symbols, axis=-1)
-    return _pack_codes(symbols, bits).reshape(*original_shape[:-1], -1)
+    return _pack_codes(symbols, bits)
 
 
 def replay(codes, mean, scale, step, book, signs, *, bits, dtype=mx.float32):

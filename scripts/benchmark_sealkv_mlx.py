@@ -23,9 +23,9 @@ def dense_pair(tokens):
     return {name: mx.random.normal(shape, dtype=DTYPE) for name in ("k", "v")}
 
 
-def timings(rows, operation, length, key_bits, caches, fn, repeats, before=lambda cache: None):
+def timings(rows, operation, length, key_bits, caches, fn, repeats, before=lambda cache: None, *, warmups=3):
     rng = random.Random(231)
-    for _ in range(3):
+    for _ in range(warmups):
         for cache in caches:
             before(cache)
             mx.eval(*fn(cache))
@@ -91,6 +91,26 @@ def benchmark(args, rows):
 
             timings(rows, "decode_step", length, key_bits, caches, decode, args.decode_repeats, restore)
 
+        if args.long_prefill_repeats:
+            for length in (32768, 65536, 131072):
+                prefill = dense_pair(length)
+                mx.eval(*prefill.values())
+
+                def reset(cache):
+                    cache.offset = 0
+                    cache._chunks = []
+
+                def encode_prefill(cache):
+                    cache.update_and_fetch(prefill["k"], prefill["v"])
+                    return cache.state
+
+                timings(
+                    rows, "encode_prefill", length, key_bits, caches, encode_prefill,
+                    args.long_prefill_repeats, reset, warmups=1,
+                )
+                for cache in caches:
+                    reset(cache)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -98,9 +118,12 @@ def main():
     parser.add_argument("--decode-repeats", type=int, default=21)
     parser.add_argument("--seal-repeats", type=int, default=21)
     parser.add_argument("--prefill-repeats", type=int, default=7)
+    parser.add_argument("--long-prefill-repeats", type=int, default=0, help="also time 32K, 64K and 128K cache builds")
     args = parser.parse_args()
     if min(args.decode_repeats, args.seal_repeats, args.prefill_repeats) < 1:
         parser.error("repeat counts must be positive")
+    if args.long_prefill_repeats < 0:
+        parser.error("long prefill repeat count must be nonnegative")
     with args.output.open("w", newline="") as output:
         benchmark(args, csv.writer(output))
 

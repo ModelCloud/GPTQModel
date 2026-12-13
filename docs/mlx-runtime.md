@@ -573,12 +573,18 @@ Decode is bit-exact against `TTBlockfloatLinear.dequantize`. See
 
 ### SealKV codec on Metal
 
-The Torch `SealKVLayer` uses the MLX codec when its device is MPS. Encoding is
-a pure-MLX 10-bit circular-window Viterbi pass. Replay is a single Metal kernel
-that unpacks the circular codes, adds the packed block mean and per-token
-scale, and applies the signed Walsh-Hadamard rotation in one threadgroup pass.
-Both directions exchange tensors with Torch through DLPack, synchronizing MPS
-before the copy.
+The Torch `SealKVLayer` uses the MLX codec when its device is MPS. One Metal
+threadgroup per row runs the two Viterbi passes, keeps the packed backtrace in
+threadgroup memory and writes the circular codes. Replay reads the 10-bit
+windows directly from the packed bytes and loads each block's mean and step
+in place. It performs the Walsh-Hadamard rotation with SIMD shuffles and writes
+the requested dtype. Both directions exchange tensors with Torch through
+DLPack, synchronizing MPS before the copy. The
+[rate-2 and rate-3 benchmark](sealkv-k2v2-research.md#fused-metal-encode-and-replay)
+compares the fused kernels with the previous Metal backend.
+
+The following measurements used the earlier Metal backend, which ran
+Viterbi as an MLX graph.
 
 | Codec step | Rows | Torch CPU | Torch MPS | MLX Metal | MLX vs fastest Torch |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -587,17 +593,17 @@ before the copy.
 | Replay, 4-bit, width 128 | 128 | 0.27 ms | 0.46 ms | **0.18 ms** | **1.5x** |
 | Replay, 4-bit, width 128 | 1,024 | 1.87 ms | 0.50 ms | **0.18 ms** | **2.8x** |
 
-Encode reproduces the Torch Viterbi codes bit-for-bit for 2-, 3- and 4-bit
-payloads at widths 8, 32 and 64 (the codec accepts any power-of-two width from
-8 through 256). Replay matches the Torch decode within `2.4e-7` absolute
-error. `GPTQModel.load(backend="mlx", kv=SealKVConfig(...))` now installs
+The fused encode tests reproduce the Torch Viterbi codes bit-for-bit for
+2-, 3- and 4-bit payloads at widths 8, 32, 64, 128 and 256. Replay matches
+the FP32 Torch reference within `2e-6` absolute error in the tested cases.
+`GPTQModel.load(backend="mlx", kv=SealKVConfig(...))` installs
 `SealKVMlxCache` into `mlx_lm` generation. The cache mirrors the Torch layout
 (128-token dense sink, 16-token packed blocks, 256-token dense tail) and
 materializes keys and values for the stock `mlx_lm` attention path, so no
-model port changes are needed. Its materialized output is bit-identical to the
-Torch `SealKVLayer` for 2-, 3- and 4-bit payloads and both codebooks. Sliding
-window models are rejected because the SealKV window would conflict with the
-model's own cache policy.
+model port changes are needed. The tested FP32 cache outputs match the Torch
+`SealKVLayer` for 2-, 3- and 4-bit payloads with the stock and rate-specific
+codebooks. Sliding-window models are rejected because the SealKV window
+would conflict with the model's own cache policy.
 
 | Cache step | Context | Torch CPU | MLX Metal | Speedup |
 | --- | ---: | ---: | ---: | ---: |

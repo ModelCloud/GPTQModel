@@ -16,7 +16,8 @@ import mlx.core as mx
 
 from ..quantization.mlx_llvq import llvq_rotate_mlx
 from .sealkv import SealKVConfig, _codec_tables
-from .sealkv_mlx import _pack_codes, encode, replay
+from .sealkv_mlx import encode, replay
+from .turboquant_mlx import _pack_codes
 
 
 class SealKVMlxCache:

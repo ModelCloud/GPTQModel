@@ -277,7 +277,7 @@ for book in cptc cptc-rate2 cptc-rate3; do
 done
 ```
 
-### Apple Metal encode and decode timing
+### Apple Metal timing before kernel fusion
 
 Median milliseconds for one layer on an Apple M6 Mac mini using MLX. The
 benchmark uses BF16 at batch 1, with 8 KV heads, 32 query heads and head width
@@ -299,10 +299,47 @@ The median paired timing change stayed within 0.3% of stock in every case.
 Each 16-token encode and decode measurement uses 21 pairs. The grouped
 encode uses 7 pairs. A seeded draw determines the execution order after
 warmup, and each timing waits for completion with `mx.eval`. CUDA fused
-decode and full-model prefill timing remain open.
+decode and full-model prefill timing remain open. Reproduce this baseline
+at commit `c896f04`.
 
 ```sh
 python scripts/benchmark_sealkv_mlx.py --output research/sealkv_mlx_preset_timing.csv
+```
+
+### Fused Metal encode and replay
+
+Metal now runs both FP32 Viterbi passes and packs their result in one launch.
+The temporary backtrace uses at most 16 KiB of threadgroup memory per row
+for head widths up to 256. Replay reads a circular window from two bytes,
+with a third byte for 3-bit windows at bit offset 7. The kernel uses SIMD
+shuffles for the inner Hadamard stages, reads one copy of block metadata,
+and writes the decoded tensor in the attention dtype.
+
+The same Apple M6 benchmark shows the old and new medians in milliseconds
+per layer. Both sides use the same rate-specific table.
+
+| Operation | K2V2 rate-2 before → after | K3V2 rate-3 before → after |
+|---|---:|---:|
+| Encode 16 tokens | 144.660 → 0.718 | 114.446 → 0.337 |
+| Encode 64 tokens | 599.138 → 0.722 | 460.057 → 0.609 |
+| Decode at 32K | 11.655 → 4.825 | 11.399 → 5.018 |
+| Decode at 64K | 23.986 → 9.474 | 23.478 → 9.870 |
+| Decode at 128K | 48.456 → 19.512 | 47.580 → 20.175 |
+
+Long cache construction on the fused path took 231.5, 462.1 and 931.6 ms
+for K2V2 and 211.4, 421.1 and 846.1 ms for K3V2 at 32K, 64K and
+128K. These are batch-1, single-layer medians over three runs and cover
+cache encoding during prefill. The previous encoder was timed at 16 and
+64 tokens. The long cache-build figures exclude model forward and attention.
+
+Packed outputs matched the Torch encoder for all tested widths and tables.
+The new replay matched the previous Metal replay exactly on the targeted
+BF16 and FP16 rounding probes. CUDA and full-model generation speed were
+outside this measurement.
+
+```sh
+python scripts/benchmark_sealkv_mlx.py --long-prefill-repeats 3 \
+  --output research/sealkv_mlx_fused_final.csv
 ```
 
 ## What the source and papers show
