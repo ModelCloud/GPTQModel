@@ -251,6 +251,10 @@ canonical term.
 | `post_attention_layernorm.weight` | `post_layernorm.weight`, `norm2.weight`, and `layer_norm2.weight` when they normalize the attention/MLP boundary |
 | `final_layernorm.weight` | `ln_f.weight`, `norm_f.weight`, and `final_layer_norm.weight` |
 
+Dense FFN projection aliases also apply inside each numbered LongCat-Flash
+`mlps` block. The loader keeps the block index and normalizes the projection
+name before matching the receiving tensor.
+
 Alias matching belongs in the checkpoint loader. Modeling code must not try
 several spellings or inspect whether a module exists.
 

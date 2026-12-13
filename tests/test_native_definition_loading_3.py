@@ -203,6 +203,19 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
     oracle = _native(type(model)).from_pretrained(str(tmp_path)).eval()
     assert not type(oracle).__module__.startswith("gptqmodel")
 
+    if model_type == "longcat_flash":
+        # Both physical FFNs in each paired block have their own released weights.
+        for oracle_layer, native_layer in zip(oracle.model.layers, model.model.layers, strict=True):
+            for oracle_ffn, native_ffn in zip(oracle_layer.mlps, native_layer.mlps, strict=True):
+                for projection in ("gate", "up", "down"):
+                    expected_weight = getattr(oracle_ffn, f"{projection}_proj").weight
+                    actual_weight = getattr(native_ffn, projection).weight
+                    torch.testing.assert_close(actual_weight, expected_weight, atol=0, rtol=0)
+
     expected = _logits(oracle, inputs)
     actual = _logits(model, inputs)
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    if model_type == "longcat_flash":
+        # The independent FFN/kernel implementations can round reductions differently.
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-7)
+    else:
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
