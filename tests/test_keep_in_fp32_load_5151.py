@@ -73,8 +73,9 @@ def _write_source(tmp_path):
 
 def test_reload_keeps_strict_fp32_router_bias(tmp_path):
     source, source_buffers = _write_source(tmp_path)
-    bias_name = "model.layers.1.mlp.gate.e_score_correction_bias"
-    assert source_buffers[bias_name].dtype == torch.float32
+    released_name = "model.layers.1.mlp.gate.e_score_correction_bias"
+    runtime_name = "model.layers.1.mlp.router.e_score_correction_bias"
+    assert source_buffers[released_name].dtype == torch.float32
 
     quantized = GPTQModel.load(
         str(source),
@@ -87,7 +88,7 @@ def test_reload_keeps_strict_fp32_router_bias(tmp_path):
     reloaded = GPTQModel.load(str(saved), dtype=torch.bfloat16, device=DEVICE)
     reloaded_buffers = dict(reloaded.model.named_buffers())
 
-    assert reloaded_buffers[bias_name].dtype == torch.float32
+    assert reloaded_buffers[runtime_name].dtype == torch.float32
     assert torch.equal(
-        reloaded_buffers[bias_name].cpu(), source_buffers[bias_name].cpu()
+        reloaded_buffers[runtime_name].cpu(), source_buffers[released_name].cpu()
     ), "the reload must not round the fp32 router bias"
