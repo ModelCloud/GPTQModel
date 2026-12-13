@@ -309,6 +309,89 @@ def center_encode(rotated, mean, bits, book):
     )
 
 
+def center_encode_pair(rotated_k, rotated_v, mean_k, mean_v, bits, book):
+    """Center and encode equal-width key and value blocks in one paired launch."""
+    if bits not in (2, 3, 4) or rotated_k.dtype != torch.float32 or not supported(rotated_k):
+        raise ValueError("SealKV CUDA paired center-encode requires FP32 rows with supported geometry")
+    if rotated_v.shape != rotated_k.shape or rotated_v.dtype != rotated_k.dtype or rotated_v.device != rotated_k.device:
+        raise ValueError("SealKV CUDA paired center-encode requires matching key and value rows")
+    if mean_v.shape != mean_k.shape or mean_v.dtype != mean_k.dtype or mean_v.device != mean_k.device:
+        raise ValueError("SealKV CUDA paired center-encode requires matching key and value means")
+    _check_book(book, rotated_k.device)
+    width, tokens = rotated_k.shape[-1], rotated_k.shape[-2]
+    if tokens != 16 or mean_k.shape[-2:] != (1, width):
+        raise ValueError("SealKV CUDA paired center-encode requires 16-token blocks")
+    flat_k = rotated_k.contiguous().view(-1, width)
+    flat_v = rotated_v.contiguous().view(-1, width)
+    flat_mean_k = mean_k.contiguous().view(-1, width)
+    flat_mean_v = mean_v.contiguous().view(-1, width)
+    if len(flat_k) != len(flat_mean_k) * tokens:
+        raise ValueError("SealKV CUDA paired center-encode requires one mean per block")
+    payload_k = rotated_k.new_empty((len(flat_k), width * bits // 8), dtype=torch.uint8)
+    payload_v = rotated_k.new_empty((len(flat_v), width * bits // 8), dtype=torch.uint8)
+    packed_mean_k = flat_mean_k.new_empty((len(flat_mean_k), width // 2), dtype=torch.uint8)
+    packed_mean_v = flat_mean_v.new_empty((len(flat_mean_v), width // 2), dtype=torch.uint8)
+    step_k = flat_mean_k.new_empty((len(flat_mean_k), 1), dtype=torch.bfloat16)
+    step_v = flat_mean_v.new_empty((len(flat_mean_v), 1), dtype=torch.bfloat16)
+    scale_k = rotated_k.new_empty((len(flat_k), 1), dtype=torch.bfloat16)
+    scale_v = rotated_k.new_empty((len(flat_v), 1), dtype=torch.bfloat16)
+    if not rotated_k.numel():
+        return (
+            (
+                payload_k.reshape(*rotated_k.shape[:-1], width * bits // 8),
+                packed_mean_k.reshape(*mean_k.shape[:-1], width // 2),
+                step_k.reshape(*mean_k.shape[:-1], 1),
+                scale_k.reshape(*rotated_k.shape[:-1], 1),
+            ),
+            (
+                payload_v.reshape(*rotated_v.shape[:-1], width * bits // 8),
+                packed_mean_v.reshape(*mean_v.shape[:-1], width // 2),
+                step_v.reshape(*mean_v.shape[:-1], 1),
+                scale_v.reshape(*rotated_v.shape[:-1], 1),
+            ),
+        )
+    states = 1 << (10 - bits)
+    trace_states = states // (4 if bits == 2 else 2)
+    max_rows = 4096 if bits == 4 else 2048
+    # Keep both key and value trellis backtraces within the existing 16 MiB budget.
+    batch = min(len(flat_k), max_rows, (8 << 20) // (width * trace_states))
+    batch -= batch % tokens
+    normalized_k = rotated_k.new_empty((batch, width))
+    normalized_v = rotated_k.new_empty((batch, width))
+    back_k = rotated_k.new_empty((batch, width, trace_states), dtype=torch.uint8)
+    back_v = rotated_k.new_empty((batch, width, trace_states), dtype=torch.uint8)
+    warps = 2 if bits == 2 else 1
+    with torch.cuda.device(rotated_k.device):
+        for start in range(0, len(flat_k), batch):
+            count = min(batch, len(flat_k) - start)
+            first_head = start // tokens
+            last_head = (start + count) // tokens
+            _center_encode_pair_block[(count, 2)](
+                flat_k[start:], flat_v[start:], flat_mean_k[first_head:last_head],
+                flat_mean_v[first_head:last_head], normalized_k, normalized_v,
+                packed_mean_k[first_head:last_head], packed_mean_v[first_head:last_head],
+                step_k[first_head:last_head], step_v[first_head:last_head],
+                scale_k[start:], scale_v[start:], book, back_k, back_v,
+                payload_k[start:], payload_v[start:], width, tokens, bits,
+                num_warps=warps, enable_fp_fusion=False,
+            )
+    return (
+        (
+            payload_k.view(*rotated_k.shape[:-1], -1),
+            packed_mean_k.view(*mean_k.shape[:-1], width // 2),
+            step_k.view(*mean_k.shape[:-1], 1),
+            scale_k.view(*rotated_k.shape[:-1], 1),
+        ),
+        (
+            payload_v.view(*rotated_v.shape[:-1], -1),
+            packed_mean_v.view(*mean_v.shape[:-1], width // 2),
+            step_v.view(*mean_v.shape[:-1], 1),
+            scale_v.view(*rotated_v.shape[:-1], 1),
+
+        ),
+    )
+
+
 def _replay_fields(chunk, name, bits, width, device, grouped):
     codes, mean, scale, step = (chunk[name + suffix] for suffix in ("_codes", "_mean", "_scale", "_step"))
     if (
@@ -504,6 +587,70 @@ if tl is not None:
         _encode_row(NORMALIZED, BOOK, BACK, OUT, row, D, B)
 
     @jit
+    def _center_encode_pair_block(
+        XK, XV, MEANK, MEANV, NORMALIZEDK, NORMALIZEDV,
+        PACKED_MEANK, PACKED_MEANV, STEPK, STEPV, SCALEK, SCALEV,
+        BOOK, BACKK, BACKV, OUTK, OUTV,
+        D: tl.constexpr, T: tl.constexpr, B: tl.constexpr,
+    ):
+        row = tl.program_id(0)
+        which = tl.program_id(1)
+        head = row // T
+        col = tl.arange(0, D)
+        if which == 0:
+            mean = tl.load(MEANK + head * D + col)
+        else:
+            mean = tl.load(MEANV + head * D + col)
+        maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
+        step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+        step_float = step.to(tl.float32)
+        denominator = tl.maximum(step_float, 1e-30, propagate_nan=tl.PropagateNan.ALL)
+        level = tl.clamp(
+            libdevice.nearbyint(tl.div_rn(mean, denominator)),
+            -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+        )
+        codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
+        if row % T == 0:
+            lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
+            packed = lo | (hi << 4)
+            if which == 0:
+                tl.store(PACKED_MEANK + head * (D // 2) + tl.arange(0, D // 2), packed)
+                tl.store(STEPK + head, step)
+            else:
+                tl.store(PACKED_MEANV + head * (D // 2) + tl.arange(0, D // 2), packed)
+                tl.store(STEPV + head, step)
+        offset = row.to(tl.int64) * D + col
+        if which == 0:
+            residual = tl.load(XK + offset) - level * step_float
+        else:
+            residual = tl.load(XV + offset) - level * step_float
+        centered = residual - tl.sum(residual, 0) * (1.0 / D)
+        variance = tl.sum(centered * centered, 0) * (1.0 / D)
+        rho = tl.sqrt_rn(variance)
+        rho = tl.maximum(rho, 1e-12, propagate_nan=tl.PropagateNan.ALL)
+        regular = tl.div_rn(2.0 * residual, rho)
+        regular_scale = rho * 0.5
+        peak = tl.max(tl.abs(residual), 0)
+        bounded = tl.div_rn(residual, peak)
+        centered_bounded = bounded - tl.sum(bounded, 0) * (1.0 / D)
+        bounded_rho = tl.sqrt_rn(tl.sum(centered_bounded * centered_bounded, 0) * (1.0 / D))
+        bounded_normalized = tl.div_rn(2.0 * bounded, bounded_rho)
+        bounded_scale = (bounded_rho * 0.5) * peak
+        overflow = tl.abs(rho) > 3.4028234663852886e38
+        normalized = tl.where(overflow, bounded_normalized, regular)
+        scale = tl.where(overflow, bounded_scale, regular_scale)
+        if which == 0:
+            tl.store(NORMALIZEDK + offset, normalized)
+            tl.store(SCALEK + row, scale)
+            tl.debug_barrier()
+            _encode_row(NORMALIZEDK, BOOK, BACKK, OUTK, row, D, B)
+        else:
+            tl.store(NORMALIZEDV + offset, normalized)
+            tl.store(SCALEV + row, scale)
+            tl.debug_barrier()
+            _encode_row(NORMALIZEDV, BOOK, BACKV, OUTV, row, D, B)
+
+    @jit
     def _hadamard_vector(x, col, LOG_D: tl.constexpr):
         for stage in tl.static_range(LOG_D):
             stride = 1 << stage
@@ -513,6 +660,16 @@ if tl is not None:
                 partner = tl.gather(x, col ^ stride, 0)
             x = tl.where((col & stride) == 0, x + partner, partner - x)
         return x
+
+    @jit
+    def _rotate_vector(values, signs, col, LOG_D: tl.constexpr, INVERSE: tl.constexpr):
+        values = values.to(tl.float32)
+        if INVERSE:
+            values *= signs
+        values = _hadamard_vector(values, col, LOG_D) * ((1 << LOG_D) ** -0.5)
+        if not INVERSE:
+            values *= signs
+        return values
 
     @jit
     def _rotate_rows(
@@ -529,14 +686,34 @@ if tl is not None:
             source = batch * strides[0] + head * strides[1] + token * strides[2] + col * strides[3]
         else:
             source = offset
-        values = tl.load(X + source).to(tl.float32)
+        values = tl.load(X + source)
         signs = tl.load(SIGNS + col)
-        if INVERSE:
-            values *= signs
-        values = _hadamard_vector(values, col, LOG_D) * (D**-0.5)
-        if not INVERSE:
-            values *= signs
+        values = _rotate_vector(values, signs, col, LOG_D, INVERSE)
         tl.store(OUT + offset, values)
+
+    @jit
+    def _rotate_pair_rows(
+        XK, XV, SIGNS, OK, OV, D: tl.constexpr, LOG_D: tl.constexpr,
+        strides=(), HEADS: tl.constexpr = 0, TOKENS: tl.constexpr = 0,
+    ):
+        row = tl.program_id(0)
+        which = tl.program_id(1)
+        col = tl.arange(0, D)
+        offset = row.to(tl.int64) * D + col
+        if HEADS:
+            batch = row.to(tl.int64) // (HEADS * TOKENS)
+            head = row // TOKENS % HEADS
+            token = row % TOKENS
+            source = batch * strides[0] + head * strides[1] + token * strides[2] + col * strides[3]
+        else:
+            source = offset
+        signs = tl.load(SIGNS + col)
+        if which == 0:
+            values = _rotate_vector(tl.load(XK + source), signs, col, LOG_D, False)
+            tl.store(OK + offset, values)
+        else:
+            values = _rotate_vector(tl.load(XV + source), signs, col, LOG_D, False)
+            tl.store(OV + offset, values)
 
     @jit
     def _unseal_tile(
@@ -952,19 +1129,43 @@ def center_for_sealing(rotated, mean):
     return normalized, residual, packed_mean, step, scale, rho
 
 
-def rotate_for_sealing(rows, signs):
-    width = rows.shape[-1]
-    out = rows.new_empty(rows.shape, dtype=torch.float32)
+def _rotation_input(rows):
     layout = ()
     if rows.ndim == 4 and not rows.is_contiguous():
         layout = (rows.stride(), rows.shape[1], rows.shape[2])
     else:
         rows = rows.contiguous()
+    return rows, layout
+
+
+def rotate_for_sealing(rows, signs):
+    width = rows.shape[-1]
+    out = rows.new_empty(rows.shape, dtype=torch.float32)
+    rows, layout = _rotation_input(rows)
     with torch.cuda.device(rows.device):
         _rotate_rows[(rows.numel() // width,)](
             rows, signs, out, width, width.bit_length() - 1, False, *layout,
         )
     return out
+
+
+def rotate_pair_for_sealing(rows_k, rows_v, signs):
+    """Rotate equal-shaped key and value rows in one paired launch."""
+    if rows_v.shape != rows_k.shape or rows_v.dtype != rows_k.dtype or rows_v.device != rows_k.device:
+        raise ValueError("SealKV CUDA paired rotation requires matching key and value rows")
+    width = rows_k.shape[-1]
+    out_k = rows_k.new_empty(rows_k.shape, dtype=torch.float32)
+    out_v = rows_v.new_empty(rows_v.shape, dtype=torch.float32)
+    rows_k, layout_k = _rotation_input(rows_k)
+    rows_v, layout_v = _rotation_input(rows_v)
+    if layout_k != layout_v:
+        raise ValueError("SealKV CUDA paired rotation requires matching row layouts")
+    with torch.cuda.device(rows_k.device):
+        _rotate_pair_rows[(rows_k.numel() // width, 2)](
+            rows_k, rows_v, signs, out_k, out_v, width, width.bit_length() - 1,
+            *layout_k,
+        )
+    return out_k, out_v
 
 
 def uses_grouped_tiles(query, heads):
