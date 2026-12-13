@@ -65,6 +65,7 @@ class MptModel(MptPreTrainedModel):
         position_ids=None,
         inputs_embeds=None,
         use_cache=None,
+        token_type_ids=None,
         **kwargs,
     ):
         if (input_ids is None) == (inputs_embeds is None):
@@ -80,6 +81,27 @@ class MptModel(MptPreTrainedModel):
         bias = build_mpt_alibi_tensor(
             self.config.attention_heads, key_length, self.config.attn_config.alibi_bias_max, hidden.device
         )
+        if self.config.attn_config.attn_uses_sequence_id:
+            if token_type_ids is None and self.training:
+                raise ValueError("token_type_ids are required when attn_uses_sequence_id is enabled during training.")
+            if token_type_ids is not None:
+                ids = token_type_ids.to(hidden.device)
+                queries = torch.arange(hidden.size(1), device=hidden.device) + offset
+                if ids.size(1) < offset + hidden.size(1):
+                    raise ValueError("token_type_ids must cover cached and current tokens.")
+                capacity = mask.size(-1) if mask is not None else ids.size(1)
+                key_ids = torch.nn.functional.pad(ids[:, :capacity], (0, max(0, capacity - ids.size(1))))
+                same_document = key_ids[:, None, :] == ids.index_select(1, queries)[:, :, None]
+                blocked = ~same_document[:, None]
+                minimum = torch.finfo(hidden.dtype).min
+                if mask is None:
+                    keys = torch.arange(capacity, device=hidden.device)
+                    blocked = blocked | (keys > queries[:, None])
+                    mask = hidden.new_zeros(blocked.shape)
+                elif mask.dtype == torch.bool:
+                    blocked = blocked | ~mask
+                    mask = hidden.new_zeros(blocked.shape)
+                mask = mask.masked_fill(blocked, minimum)
         for layer in self.blocks:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, position_bias=bias, **kwargs)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)

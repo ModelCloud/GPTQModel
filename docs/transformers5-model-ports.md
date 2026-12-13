@@ -298,6 +298,22 @@ flowchart LR
     I --> A["Apply the indexed attention mask"]
 ```
 
+## MPT sequence IDs
+
+MPT previously built only a causal mask even when `attn_uses_sequence_id`
+was enabled. In that mode, the native decoder now uses the current query
+positions to select the matching token types and disallows keys from other
+documents. Training requires the documented `token_type_ids` input. For
+cached continuation, the IDs cover both the cached prefix and current
+queries.
+
+```mermaid
+flowchart LR
+    I["Query and key sequence IDs"] --> E["Compare IDs at physical cache positions"]
+    E --> M["Combine the sequence and causal masks"]
+    M --> A["Apply the composed attention mask"]
+```
+
 ## Integrated definitions
 
 | Definition / model type | Implementation | Limits |
