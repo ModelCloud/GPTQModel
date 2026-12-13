@@ -17,8 +17,8 @@ def device():
     if not torch.cuda.is_available():
         pytest.skip("requires CUDA or ROCm")
     x = torch.empty(0, device="cuda")
-    if not supported_device(x):
-        pytest.skip("requires RTX 4090 or Radeon AI PRO R9700")
+    if not supported_device(x, kernel="vector_norm"):
+        pytest.skip("requires RTX 4090, RTX 5090, or Radeon AI PRO R9700")
     return x.device
 
 
@@ -170,3 +170,87 @@ def test_swept_row_norm_shapes_use_native_dispatch(device, shape, dtype, order):
     assert actual is not None
     expected = torch.linalg.vector_norm(x.double(), ord=order, dim=-1, keepdim=True)
     torch.testing.assert_close(actual, expected.to(actual.dtype), rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("rows,width", [(67, 12291), (769, 8195)])
+def test_tiled_range_safe_norm_checks_full_rows_with_partial_tiles(device, dtype, rows, width, monkeypatch):
+    source = torch.randn((rows, width), dtype=dtype, generator=torch.Generator().manual_seed(916))
+    source[0].zero_()
+    source[1].fill_(2.0**-100)
+    source[2].fill_(2.0**70)
+    source[3, 0] = float("inf")
+    source[3, -1] = float("nan")
+    source[4, -1] = float("inf")
+    source[-1].zero_()
+    source[-1, -1] = 2.0**126
+    expected = torch.linalg.vector_norm(source.double(), dim=-1)
+
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("the padded column-major operand must use native row norms")
+
+    stream = torch.cuda.Stream(device=device)
+    with torch.cuda.stream(stream):
+        backing = torch.empty((width, rows + 10), device=device, dtype=dtype)
+        operand = backing[:, 5:-5].mT
+        operand.copy_(source)
+        monkeypatch.setattr(torch.linalg, "vector_norm", unexpected_fallback)
+        actual = range_safe_vector_norm_rows(operand).cpu()
+    torch.testing.assert_close(actual, expected, rtol=1e-6, atol=0, equal_nan=True)
+    torch.testing.assert_close(actual[:5], expected[:5], rtol=1e-13, atol=0, equal_nan=True)
+    assert actual[-1].item() == 2.0**126
+
+
+def test_tiled_range_safe_norm_graph_replay(device):
+    stream = torch.cuda.Stream(device=device)
+    with torch.cuda.stream(stream):
+        backing = torch.full((16384, 77), 2.0, device=device, dtype=torch.bfloat16)
+        operand = backing[:, 4:-4].mT
+        range_safe_vector_norm_rows(operand)
+    stream.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        result = range_safe_vector_norm_rows(operand)
+    with torch.cuda.stream(stream):
+        operand.fill_(-3.0)
+        operand[-1].zero_()
+        operand[-1, -1] = 2.0**70
+        graph.replay()
+        actual = result.cpu()
+    expected = torch.full((69,), 384.0, dtype=torch.float64)
+    expected[-1] = 2.0**70
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_vector_norm_out_and_positional_keepdim(device):
+    x = torch.full((1024, 11008), 2.0, device=device, dtype=torch.float32)
+    out = torch.empty((1024, 1), device=device)
+    actual = linalg_dispatch("vector_norm", x, 2, -1, True, dtype=torch.float32, out=out)
+    assert actual is out
+    expected = torch.full_like(out, 2.0 * math.sqrt(11008))
+    torch.testing.assert_close(actual, expected, rtol=1e-6, atol=0)
+    native = try_gpu("vector_norm", x, 2, -1, True, dtype=torch.float32, out=None)
+    assert native is not None
+    torch.testing.assert_close(native, expected, rtol=1e-6, atol=0)
+
+
+def test_vector_norm_uses_input_device_in_mixed_cuda_process(device, monkeypatch):
+    if torch.version.hip:
+        pytest.skip("requires both CUDA targets")
+    devices = {torch.cuda.get_device_capability(index): index for index in range(torch.cuda.device_count())}
+    if (8, 9) not in devices or (12, 0) not in devices:
+        pytest.skip("requires an RTX 4090 and RTX 5090")
+
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("both CUDA devices must use the native calibration norm")
+
+    monkeypatch.setattr(torch.linalg, "vector_norm", unexpected_fallback)
+    for target, current in [((12, 0), (8, 9)), ((8, 9), (12, 0))]:
+        ordinal = torch.device("cuda", devices[target])
+        backing = torch.full((16384, 73), 2.0, device=ordinal)
+        operand = backing[:, 2:-2].mT
+        with torch.cuda.device(devices[current]):
+            actual = range_safe_vector_norm_rows(operand)
+            assert torch.cuda.current_device() == devices[current]
+        assert actual.device == ordinal
+        torch.testing.assert_close(actual.cpu(), torch.full((69,), 256., dtype=torch.float64), rtol=0, atol=0)

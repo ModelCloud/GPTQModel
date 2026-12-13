@@ -2137,8 +2137,9 @@ class GPTQ:
         features = matrix.shape[feature_dim]
         narrow_safe = matrix.dtype == torch.float16
         wide = not narrow_safe and matrix.device.type in ("cpu", "cuda")
-        norm_dtype = torch.float64 if wide else torch.float32
-        norms = torch.empty(rows, dtype=norm_dtype, device=matrix.device)
+        wide_chunks: list[torch.Tensor] = []
+        if not wide:
+            norms = torch.empty(rows, dtype=torch.float32, device=matrix.device)
         # Keep fallback staging bounded even when the caller accumulates the
         # Hessian in one chunk.
         step = chunk_size if chunk_size is not None else max(1, (1 << 20) // max(1, features))
@@ -2147,7 +2148,7 @@ class GPTQ:
             stop = min(start + step, rows)
             block = matrix[start:stop] if row_dim == 0 else matrix[:, start:stop]
             if wide:
-                norms[start:stop] = range_safe_vector_norm_rows(block.movedim(feature_dim, -1))
+                wide_chunks.append(range_safe_vector_norm_rows(block.movedim(feature_dim, -1)))
             elif narrow_safe:
                 norms[start:stop] = linalg_dispatch(
                     "vector_norm", block, ord=2, dim=feature_dim, dtype=torch.float32
@@ -2161,6 +2162,10 @@ class GPTQ:
                 norms[start:stop] = (
                     torch.linalg.vector_norm(block / divisor, dim=feature_dim) * divisor.squeeze(feature_dim)
                 )
+        if wide:
+            # Each GPU reduction already owns its result. Join the chunk
+            # outputs once so a single chunk needs no extra allocation or copy.
+            return wide_chunks[0] if len(wide_chunks) == 1 else torch.cat(wide_chunks)
         return norms
 
     def _sink_row_cap_state(

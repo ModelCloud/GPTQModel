@@ -8,7 +8,7 @@ import math
 
 import torch
 
-from ._gpu_bridge import KernelBuildError, load_kernel, supported_device
+from ._gpu_bridge import KernelBuildError, _device_target, load_kernel, supported_device
 
 
 _LOW_PRECISION = (torch.float16, torch.bfloat16)
@@ -62,10 +62,21 @@ _RDNA4_LOW_PRECISION_WIDTHS = {
 }
 
 
-def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, dtype=None, *, keepdim=False) -> bool:
+def _blackwell_rows_supported(rows: int, width: int, fp32: bool) -> bool:
+    if width == 6144:
+        return 32 <= rows <= (1536 if fp32 else 4096)
+    if width not in (8192, 11008, 12288, 14336):
+        return False
+    if fp32:
+        return (1024 if width == 8192 else 768) <= rows <= 1536
+    return 1536 <= rows <= (2048 if width == 14336 else 4096)
+
+
+def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dtype=None, out=None) -> bool:
     """Check the validated envelope without compilation or synchronization."""
     if (
-        type(x) is not torch.Tensor
+        out is not None
+        or type(x) is not torch.Tensor
         or x.device.type != "cuda"
         or x.requires_grad
         or torch.autograd.forward_ad._current_level >= 0
@@ -86,6 +97,9 @@ def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, dtype=None, *, keepd
         dtype != torch.float32 and (ord != math.inf or dtype not in (None, x.dtype))
     ):
         return False
+    target = _device_target(x.device)
+    if target is None:
+        return False
 
     if dim is None:
         if ord != 2:
@@ -98,6 +112,8 @@ def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, dtype=None, *, keepd
     elif type(dim) is int and dim in (-1, x.dim() - 1) and x.shape[-1] > 0:
         width = x.shape[-1]
         shape = (x.numel() // width, width)
+        if target == "sm_120":
+            return _blackwell_rows_supported(shape[0], width, fp32)
         supported = shape in (_FP32_ROWS if fp32 else _LOW_PRECISION_ROWS)
         if torch.version.hip:
             supported |= shape in _HIP_WIDE_ROWS or (
@@ -113,7 +129,7 @@ def vector_norm_supported(x: torch.Tensor, ord=2, dim=None, dtype=None, *, keepd
             supported = shape[0] in row_counts.get(width, ())
     else:
         return False
-    return supported and supported_device(x)
+    return supported
 
 
 def vector_norm(x: torch.Tensor, ord=2, dim=None, keepdim=False, dtype=None) -> torch.Tensor:
@@ -125,12 +141,12 @@ def vector_norm(x: torch.Tensor, ord=2, dim=None, keepdim=False, dtype=None) -> 
     return _unchecked_vector_norm(x, ord=ord, dim=dim, keepdim=keepdim, dtype=dtype)
 
 
-def _unchecked_vector_norm(x, ord=2, dim=None, keepdim=False, dtype=None):
+def _unchecked_vector_norm(x, ord=2, dim=None, keepdim=False, *, dtype=None, out=None):
     if dtype is None:
         dtype = x.dtype
         if dtype in _LOW_PRECISION and torch.is_autocast_enabled("cuda"):
             dtype = torch.float32
-    return load_kernel("vector_norm").vector_norm(x, dim is None, ord == math.inf, keepdim, dtype)
+    return load_kernel("vector_norm", x.device).vector_norm(x, dim is None, ord == math.inf, keepdim, dtype)
 
 
 def range_safe_vector_norm_rows(x: torch.Tensor) -> torch.Tensor:
@@ -144,16 +160,17 @@ def range_safe_vector_norm_rows(x: torch.Tensor) -> torch.Tensor:
     if (
         x.dtype in (torch.bfloat16, torch.float32)
         and x.dim() == 2
+        and x.layout == torch.strided
         and all(0 < size <= 2**31 - 1 for size in x.shape)
         and not x.is_neg()
         and not x.requires_grad
         and not torch.compiler.is_compiling()
         and torch.autograd.forward_ad._current_level < 0
         and not torch._C._are_functorch_transforms_active()
-        and supported_device(x)
+        and supported_device(x, kernel="vector_norm")
     ):
         try:
-            kernel = load_kernel("vector_norm")
+            kernel = load_kernel("vector_norm", x.device)
         except KernelBuildError:
             pass
         else:

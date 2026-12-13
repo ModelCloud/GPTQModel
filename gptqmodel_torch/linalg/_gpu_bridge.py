@@ -19,7 +19,7 @@ class KernelBuildError(RuntimeError):
     """The native implementation could not be loaded on this installation."""
 
 
-_BLACKWELL_KERNELS = frozenset({"cholesky", "cholesky_inverse", "eigh", "solve_triangular"})
+_BLACKWELL_KERNELS = frozenset({"cholesky", "cholesky_inverse", "eigh", "solve_triangular", "vector_norm"})
 
 
 @functools.cache

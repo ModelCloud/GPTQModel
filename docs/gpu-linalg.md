@@ -2,7 +2,7 @@
 
 GPT-QModel selects standalone kernels for measured input shapes on the NVIDIA
 GeForce RTX 4090 and AMD Radeon AI PRO R9700. Cholesky factorization, Cholesky
-inverse, symmetric eigendecomposition, and rank-2 triangular solves have measured
+inverse, symmetric eigendecomposition, vector norms, and rank-2 triangular solves have measured
 coverage on the RTX 5090.
 Each backend compiles the same CUDA source at first use, with HIP translation for AMD.
 The integrated and standalone wheels both include the source.
@@ -10,7 +10,7 @@ The integrated and standalone wheels both include the source.
 | Input | Previous route | Current route |
 | --- | --- | --- |
 | RTX 4090 or R9700 | PyTorch | `try_gpu` checks the operation's measured envelope |
-| RTX 5090 Cholesky factorization, Cholesky inverse, symmetric eigendecomposition, and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
+| RTX 5090 Cholesky factorization, Cholesky inverse, symmetric eigendecomposition, vector norm, and rank-2 triangular solve | PyTorch | `try_gpu` checks the measured envelope and loads the `sm_120` extension |
 | CPU or MPS with an eligible Metal operation | Metal dispatcher | Metal dispatcher |
 | Other devices and shapes, autograd, and `torch.compile` | PyTorch | PyTorch |
 
@@ -384,6 +384,57 @@ that energy in FP32 and BF16 inputs by reaccumulating the row in FP64.
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-transposed --iterations 10
+```
+
+### Column tiles for wide calibration rows
+
+Long feature-major rows can leave too few blocks active when each block
+owns every column of a few rows. For measured shapes, `split_column_major_norm`
+assigns a separate block to each column tile and produces one FP32 sum
+per row and tile. The final block combines those sums and applies the
+range check to the full row. A row whose total overflows or risks losing
+subnormal square energy is recomputed from the input in FP64. Padded
+column-major views and tail tiles follow the same rule. The calibration
+caller uses the result directly when a batch contains one chunk. For
+multiple chunks, it concatenates their results once.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Wide feature-major calibration rows | Each block visits all columns of its rows | Blocks visit separate column tiles and the final kernel combines their sums |
+| Short feature-major rows and larger row groups | Fixed block geometry within the coalesced region | Choose direct block width and rows per block from the measured shape and device family |
+| Calibration chunk results | Copy each chunk into a preallocated row vector | Return the single chunk or concatenate the chunk outputs once |
+| RTX 5090 | Torch norms | Measured row and global norms and range-safe calibration norms use the `sm_120` extension |
+| Explicit `out` for `vector_norm` | Native predicate could reject the keyword | Torch writes the destination tensor |
+
+```mermaid
+flowchart TD
+    D["Vector norm or range_safe_vector_norm_rows"] --> T{Eligible device and input}
+    T -- Torch path --> O[torch.linalg.vector_norm]
+    T -- Eligible --> L[load_kernel on input ordinal]
+    L -- Build unavailable --> O
+    L -- Ready --> P{Range-safe column tiles}
+    P -- Wide qualified shapes --> S[split_column_major_norm]
+    S --> F[Combine float sums in range_safe_column_major_norm]
+    P -- Other range-safe inputs --> F2[Reduce in one block per row group]
+    P -- Ordinary norm --> N[Row or global reduction]
+    F --> Q{Full row sum in range}
+    F2 --> Q
+    Q -- Yes --> V[Return FP64-stored row norm]
+    Q -- Exceptional --> R[Recompute affected row in FP64]
+    R --> V
+    V --> C[Use a single calibration chunk or concatenate the chunks]
+```
+
+RTX 5090 row dispatch covers aligned contiguous FP32, FP16, and BF16
+projections from width 6,144 through 14,336 within the shape limits in
+`_blackwell_rows_supported`. The global L2 route covers 16 Mi-element FP32
+and 32 Mi-element FP16 or BF16 inputs. The range-safe helper also supports
+strided layouts. The benchmarks sweep padded and aligned column-major views
+across small chunk sizes and wider batches.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-transposed --iterations 10
+PYTHONPATH=. python scripts/bench_gpu_vector_norm.py --sweep-rows --iterations 30
 ```
 
 ## Cholesky inverse at small aligned widths
