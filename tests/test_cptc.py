@@ -1127,6 +1127,30 @@ def test_yaqa_feedback_reuses_the_validated_e2m5_block(device):
     assert gathers == 47
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_encoded_block_peak_avoids_a_full_magnitude_buffer(device):
+    from gptqmodel.quantization import cptc as codec
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    device = torch.device(device)
+    spec = CPTCSpec(bits=4, trellis_depth=16 if device.type == "cuda" else 4)
+    weight = torch.randn((64, 64), generator=torch.Generator().manual_seed(9215)).to(device)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        packed, table, coeffs, scales = codec.quantize_weight(weight, spec, device=device)
+
+    width = weight.shape[1]
+    restored = _decode_oracle(packed.cpu(), table.cpu(), coeffs.cpu(), scales.cpu(), spec, width)
+    source = weight.cpu().reshape_as(restored)
+    assert torch.isfinite(restored).all()
+    assert (restored.square().mean() / source.square().mean()).item() == pytest.approx(1.0, abs=0.15)
+    assert not any(
+        event.key == "aten::abs" and len(event.input_shapes[0]) == 2
+        and event.input_shapes[0][1] == spec.block_size
+        for event in profile.key_averages(group_by_input_shape=True)
+    )
+
+
 def test_yaqa_reuses_native_l16_search_table_layout(cptc_gpu):
     device, _ = cptc_gpu
     rng = torch.Generator().manual_seed(8907)
