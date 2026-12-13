@@ -23,6 +23,11 @@ tensors' values and dtypes, including BF16 tensors outside the FP16 range.
 | `w4afp8` | E4M3, one dynamic scale per token | Exact E4M3 representation of each centered INT4 code | Apply each original GPTQ group scale to its FP8 MMA partial result |
 | `w4a_nvfp4` | E2M1, least-squares-refined E4M3 scale per 16 values, calibrated global scale | Two exact E2M1 planes satisfying `centered_code = low + 4 × high` | Add the two native FP4 partial results per group, then apply the original GPTQ scale |
 
+The code-preserving NVFP4 RMSNorm computes reciprocal RMS in FP32 and
+applies it as a per-token multiplier to the carrier on the same device.
+This internal norm path does not materialize a host scalar. The public
+`rescale_tokens` method validates caller-provided multipliers synchronously.
+
 The second path uses NVIDIA's block-scaled FP4 operand layout. It does not
 round an arbitrary INT4 value to one FP4 code or approximate an arbitrary GPTQ
 scale with an E4M3 hardware scale. The `w4afp8` policy follows the per-token

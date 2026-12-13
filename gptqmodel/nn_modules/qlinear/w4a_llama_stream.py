@@ -144,7 +144,9 @@ def _norm_forward(self, hidden_states: W4AActivation) -> W4AActivation:
     # consumed. Across a mode change the operand must be repacked.
     if (getattr(self, "_w4a_preserve_norm_codes", False) and mode == "w4a_nvfp4"
             and hidden_states.mode == mode and hidden_states.recipe == recipe):
-        return hidden_states.rescale_tokens(inv_rms.reshape(-1))
+        # The reciprocal RMS comes from the norm arithmetic on this device.
+        # Keep that result and any nonfinite inputs in the tensor path.
+        return hidden_states._rescale_tokens(inv_rms.reshape(-1), validate_finiteness=False)
     y = x * inv_rms
     y = y * self.weight.float()
     consumers = getattr(self, "_w4a_output_scale_consumers", (None,))
