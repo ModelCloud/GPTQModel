@@ -341,6 +341,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             self.weight_scale,
             self.weight_scale_2,
             bias=self.bias,
+            clamp_zero_block_scales=True,
         )
 
     def post_init(self, **kwargs):
