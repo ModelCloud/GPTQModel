@@ -6,24 +6,27 @@ from __future__ import annotations
 
 import torch
 
-from ._gpu_bridge import load_kernel, supported_device
+from ._gpu_bridge import _device_target, load_kernel, supported_device
 
 
 def _blocked_supported(matrix: torch.Tensor) -> bool:
     if matrix.ndim != 2 or matrix.dtype != torch.float64:
         return False
     rows, columns = matrix.shape
-    if rows != columns or rows < 192:
+    if rows != columns or rows < 160:
         return False
     if torch.version.hip is None:
-        return rows <= 1280 and rows % 32 == 0
+        return rows <= 2048 and rows % 32 == 0
     return (rows <= 512 and rows % 32 == 0) or (rows <= 2560 and rows % 64 == 0)
 
 
-def qr_supported(matrix: torch.Tensor, *, mode: str = "reduced") -> bool:
+def qr_supported(
+    matrix: torch.Tensor, mode: str = "reduced", *, out: tuple[torch.Tensor, torch.Tensor] | None = None,
+) -> bool:
     """Whether the measured CUDA/HIP envelope includes this QR factorization."""
     if not (
-        mode == "reduced"
+        out is None
+        and mode == "reduced"
         and matrix.ndim >= 2
         and 0 < matrix.shape[-1] <= matrix.shape[-2]
         and matrix.dtype in (torch.float32, torch.float64)
@@ -31,12 +34,16 @@ def qr_supported(matrix: torch.Tensor, *, mode: str = "reduced") -> bool:
         and not matrix.is_neg()
         and (not torch.is_grad_enabled() or not matrix.requires_grad)
         and torch.autograd.forward_ad._current_level < 0
-        and supported_device(matrix)
+        and supported_device(matrix, kernel="qr")
     ):
         return False
     rows, columns = matrix.shape[-2:]
     batch = matrix.numel() // (rows * columns)
     if rows <= 64:
+        return 0 < batch <= 32
+    if rows == columns and rows <= 128:
+        if _device_target(matrix.device) == "sm_120" and batch == 1:
+            return rows <= 96 or (rows == 128 and matrix.dtype == torch.float64)
         return 0 < batch <= 32
     if 0 < batch <= 32 and rows <= 256 and columns < rows:
         if torch.version.hip is not None:
@@ -51,13 +58,13 @@ def qr_supported(matrix: torch.Tensor, *, mode: str = "reduced") -> bool:
         if matrix.dtype == torch.float64:
             return columns <= 16 or (batch >= 2 and columns <= 40) or batch >= 3
         return columns <= 8 or (batch >= 3 and columns <= 48) or batch >= 8
-    if rows == columns == 128:
-        return 8 <= batch <= 32 or (torch.version.hip is not None and batch == 1)
     return (rows == columns == 256 and batch == 8) or _blocked_supported(matrix)
 
 
-def _unchecked_qr(matrix: torch.Tensor, *, mode: str = "reduced"):
-    extension = load_kernel("qr")
+def _unchecked_qr(
+    matrix: torch.Tensor, mode: str = "reduced", *, out: tuple[torch.Tensor, torch.Tensor] | None = None,
+):
+    extension = load_kernel("qr", matrix.device)
     factors = extension.qr_blocked(matrix) if _blocked_supported(matrix) else extension.qr(matrix)
     return torch.return_types.linalg_qr(factors)
 
