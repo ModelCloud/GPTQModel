@@ -53,6 +53,34 @@ def test_rotation_is_orthogonal(width):
     assert math.isclose(float(rotated.trace()), float(hessian.trace()), rel_tol=1e-5)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_tetra_butterfly_preserves_finite_normalized_coefficients(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    config = TetraConfig()
+    rotation = TetraRotation(64, config.rotation_seed).to(torch.device(device))
+    weight = rotation.signs.expand(2, 64).clone() * 2.0**123
+    expected = torch.zeros_like(weight)
+    expected[:, 0] = 2.0**126
+    task = Tetra(nn.Linear(64, 2, bias=False, device=device), config)
+    task.nsamples = 64
+    calibration = torch.eye(64, device=device)
+    ordinary, _ = task.quantize_weight(weight / 2.0**123, calibration, target_dtype=torch.float32)
+
+    actual, loss = task.quantize_weight(weight, calibration, target_dtype=torch.float32)
+    torch.testing.assert_close(rotation.apply_rows(weight), expected, rtol=0, atol=0)
+    torch.testing.assert_close(rotation.unrotate_rows(expected), weight, rtol=0, atol=0)
+    torch.testing.assert_close(actual.codes, ordinary.codes, rtol=0, atol=0)
+    assert torch.isfinite(actual.row_scales).all()
+    assert loss < 1e-12
+    ordinary_rows = torch.randn((2, 64), generator=torch.Generator().manual_seed(9062)).to(device)
+    mixed = rotation.apply_rows(torch.cat((weight, ordinary_rows)))
+    torch.testing.assert_close(mixed[:2], expected, rtol=0, atol=0)
+    torch.testing.assert_close(mixed[2:], rotation.apply_rows(ordinary_rows), rtol=0, atol=0)
+    hessian = calibration * 2.0**127
+    torch.testing.assert_close(rotation.rotate_hessian(hessian), hessian, rtol=0, atol=0)
+
+
 def test_rotation_shape_and_power_of_two_split():
     rotation = TetraRotation(576, seed=1)
     assert rotation.m == 64
