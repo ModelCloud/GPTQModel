@@ -87,3 +87,48 @@ was below `3.5e-7` against a FP64 PyTorch reference.
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --row-major
 PYTHONPATH=. python scripts/bench_gpu_cholesky_inverse.py --out --row-major --upper
 ```
+
+## Cholesky batches and blocked FP64 factors
+
+On RTX 4090, measured FP32 orders 25–32 use native `cholesky_ex`, and checked
+`cholesky` also covers orders 17–22. Validation covered both selected triangles,
+an unbatched column-major layout, and batch counts 1, 3, 7, 16, 32, 64, and 128.
+
+For FP64 on R9700, every `update_trailing` launch also factors its leading
+diagonal tile. Each level reads its predecessor's pivot status and publishes
+its own. A kernel boundary orders the next `solve_panel` launch. This reduces
+the blocked sequence to two launches per additional tile, including when a
+failed pivot must be propagated to the end of the factorization.
+
+| Stage | Separate launches | R9700 fused sequence |
+| --- | --- | --- |
+| Panel | Factor the diagonal and solve the panel | Factor the first diagonal, then solve each panel |
+| Trailing update | Update the lower trailing triangle and launch the next diagonal factorization separately | The leading CTA updates and factors the next diagonal tile |
+| Failure reporting | Reuse one scalar status | Read the preceding level and carry its first failing pivot forward |
+
+```mermaid
+flowchart TD
+    A["factor copies the selected input triangle"] --> B["factor_diagonal factors the first tile"]
+    B --> C["solve_panel reads current level status"]
+    C --> D["update_trailing updates the trailing triangle"]
+    D --> E["Leading CTA factors next diagonal or carries failure"]
+    E -->|more panels| C
+    E -->|last tile| F["Return factor and final pivot status"]
+```
+
+| Target and case | Timed calls | Minimum speedup | Median speedup |
+| --- | ---: | ---: | ---: |
+| RTX 4090 FP32 `cholesky_ex` orders 25–32 versus Torch | 112 | 1.34× | 2.59× |
+| RTX 4090 FP32 checked `cholesky` orders 17–22 versus Torch | 84 | 1.27× | 1.38× |
+| R9700 FP64 orders 384, 512, 768, 1024 versus previous native | 16 | 1.04× | 1.06× |
+| R9700 newly enabled FP64 orders 448, 640, 896 versus Torch | 12 | 1.06× | 1.33× |
+
+The warmed wall-time sweep alternated calls on resident tensors. The factors
+and pivot status matched the previous CUDA/HIP implementation exactly in all
+timed cases. The largest normalized reconstruction residuals were below
+`6.5e-8` in FP32 and `7.0e-16` in FP64.
+
+```bash
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 32 --sizes 17 20 22 25 28 32
+PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --upper --column-major --sizes 384 448 512 640 768 896 1024
+```

@@ -27,26 +27,23 @@ __device__ double subtract_product(double value, double left, double right) {
 
 // The same right-looking factorization serves the batched small-matrix case
 // and the diagonal tile of a large matrix. A block owns its complete tile.
-template <typename scalar_t, int Tile, bool Small>
-__global__ void factor_diagonal(
+template <typename scalar_t, int Tile>
+__device__ void factor_tile(
     const scalar_t* input,
     scalar_t* factor,
     int32_t* info,
     int n,
     int row_stride,
     int col_stride,
-    int offset) {
+    int offset,
+    int batch) {
     __shared__ scalar_t tile[Tile][Tile + 1];
     __shared__ int32_t failed_pivot;
     __shared__ scalar_t inverse_pivot;
     const int tid = threadIdx.x;
-    const int batch = blockIdx.x;
     const int remaining = n - offset;
     const int width = remaining < Tile ? remaining : Tile;
 
-    if (!Small && offset != 0 && info[batch] != 0) {
-        return;
-    }
     const int base = batch * n * n;
     for (int item = tid; item < Tile * Tile; item += blockDim.x) {
         const int row = item / Tile;
@@ -102,6 +99,16 @@ __global__ void factor_diagonal(
             factor[base + (offset + row) * n + offset + col] = row >= col ? tile[row][col] : 0;
         }
     }
+}
+
+template <typename scalar_t, int Tile, bool Small>
+__global__ void factor_diagonal(
+    const scalar_t* input, scalar_t* factor, int32_t* info,
+    int n, int row_stride, int col_stride, int offset) {
+    if (!Small && offset != 0 && info[0] != 0) {
+        return;
+    }
+    factor_tile<scalar_t, Tile>(input, factor, info, n, row_stride, col_stride, offset, blockIdx.x);
 }
 
 template <typename scalar_t>
@@ -166,12 +173,18 @@ __global__ void solve_panel(scalar_t* matrix, const int32_t* info, int n, int of
 
 // Each block updates one tile of the lower trailing triangle. Each thread
 // accumulates a 4x4 output patch in FP32 or FP64, matching the input dtype.
-template <typename scalar_t>
-__global__ void update_trailing(scalar_t* matrix, const int32_t* info, int n, int offset) {
+template <typename scalar_t, bool FactorNext = false>
+__global__ void update_trailing(
+    scalar_t* matrix, const int32_t* info, int32_t* next_info, int n, int offset) {
+    const int tile = blockIdx.x;
     if (*info != 0) {
+        if constexpr (FactorNext) {
+            if (tile == 0 && threadIdx.x == 0) {
+                *next_info = *info;
+            }
+        }
         return;
     }
-    const int tile = blockIdx.x;
     const int tile_row = static_cast<int>((sqrtf(8.0f * tile + 1.0f) - 1.0f) * 0.5f);
     const int tile_col = tile - tile_row * (tile_row + 1) / 2;
     const int first_row = offset + (tile_row + 1) * kTile;
@@ -228,6 +241,14 @@ __global__ void update_trailing(scalar_t* matrix, const int32_t* info, int n, in
             }
         }
     }
+    // No other trailing tile reads this diagonal tile. Factor it in the
+    // same CTA and leave its status for the next panel launch.
+    if constexpr (FactorNext) {
+        if (tile == 0) {
+            __syncthreads();
+            factor_tile<scalar_t, kTile>(matrix, matrix, next_info, n, n, 1, offset + kTile, 0);
+        }
+    }
 }
 
 std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) {
@@ -249,8 +270,15 @@ std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) 
     const c10::cuda::CUDAGuard device_guard(matrix.device());
     const auto stream = c10::cuda::getCurrentCUDAStream(matrix.get_device());
     at::Tensor output = at::empty(matrix.sizes(), matrix.options());
-    at::Tensor info = at::empty(
-        matrix.sizes().slice(0, matrix.dim() - 2), matrix.options().dtype(at::kInt));
+    const auto status_options = matrix.options().dtype(at::kInt);
+    const int levels = (n + kTile - 1) / kTile;
+#if defined(__HIP_PLATFORM_AMD__)
+    const bool fused = matrix.scalar_type() == at::kDouble && n >= 384 && n <= 1024;
+#else
+    constexpr bool fused = false;
+#endif
+    at::Tensor info = fused ? at::empty({levels}, status_options)
+        : at::empty(matrix.sizes().slice(0, matrix.dim() - 2), status_options);
     const int row_stride = matrix.stride(upper ? -1 : -2);
     const int col_stride = matrix.stride(upper ? -2 : -1);
     const int batch = static_cast<int>(batch64);
@@ -268,20 +296,30 @@ std::tuple<at::Tensor, at::Tensor> factor(const at::Tensor& matrix, bool upper) 
         } else {
             copy_triangle<<<(n * n + kThreads - 1) / kThreads, kThreads, 0, stream>>>(
                 source, destination, n, row_stride, col_stride);
-            for (int start = 0; start < n; start += kTile) {
-                factor_diagonal<scalar_t, kTile, false><<<1, kThreads, 0, stream>>>(
-                    destination, destination, status, n, n, 1, start);
-                const int tiles = (n - start - 1) / kTile;
+            for (int level = 0; level < levels; ++level) {
+                const int start = level * kTile;
+                const int tiles = levels - level - 1;
+                auto* level_status = status + (fused ? level : 0);
+                if (!fused || level == 0) {
+                    factor_diagonal<scalar_t, kTile, false><<<1, kThreads, 0, stream>>>(
+                        destination, destination, level_status, n, n, 1, start);
+                }
                 if (tiles != 0) {
-                    solve_panel<<<tiles, kTile, 0, stream>>>(destination, status, n, start);
-                    update_trailing<<<tiles * (tiles + 1) / 2, 64, 0, stream>>>(
-                        destination, status, n, start);
+                    solve_panel<<<tiles, kTile, 0, stream>>>(destination, level_status, n, start);
+                    const int blocks = tiles * (tiles + 1) / 2;
+                    if (fused) {
+                        update_trailing<scalar_t, true><<<blocks, 64, 0, stream>>>(
+                            destination, level_status, level_status + 1, n, start);
+                    } else {
+                        update_trailing<scalar_t><<<blocks, 64, 0, stream>>>(
+                            destination, level_status, nullptr, n, start);
+                    }
                 }
             }
         }
         C10_CUDA_KERNEL_LAUNCH_CHECK();
     });
-    return {upper ? output.transpose(-1, -2) : output, info};
+    return {upper ? output.transpose(-1, -2) : output, fused ? info.select(0, levels - 1) : info};
 }
 }  // namespace
 

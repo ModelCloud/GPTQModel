@@ -25,14 +25,9 @@ def _supported(matrix: torch.Tensor, *, check_errors: bool) -> bool:
         return False
     if not (matrix.is_contiguous() or (matrix.ndim == 2 and matrix.stride() == (1, n))):
         return False
-    # A single block handles small independent factorizations. The GPU
-    # speed crossover depends on dtype and whether Torch checks status.
-    if torch.version.hip:
-        small_limit = 32
-    elif matrix.dtype == torch.float32:
-        small_limit = 16 if check_errors else 24
-    else:
-        small_limit = 32
+    # A block factors each small matrix independently. Checked and
+    # unchecked calls share the same measured shape envelope.
+    small_limit = 22 if check_errors and matrix.dtype == torch.float32 and not torch.version.hip else 32
     if n <= small_limit:
         return matrix.ndim == 2 or 0 < math.prod(matrix.shape[:-2]) <= 128
     # The blocked algorithm beats the native solver only for the measured
@@ -40,7 +35,7 @@ def _supported(matrix: torch.Tensor, *, check_errors: bool) -> bool:
     if matrix.ndim != 2 or matrix.dtype != torch.float64:
         return False
     if torch.version.hip:
-        return n in (384, 512, 768, 1024)
+        return n in (384, 448, 512, 640, 768, 896, 1024)
     return 256 <= n <= 2048 and n % 128 == 0
 
 

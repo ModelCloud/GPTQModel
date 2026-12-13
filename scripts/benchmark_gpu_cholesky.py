@@ -12,6 +12,7 @@ from time import perf_counter
 import torch
 
 from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
 
 
 def sample(function, iterations):
@@ -43,12 +44,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sizes", type=int, nargs="+", default=[4, 8, 16, 24, 32, 64, 256, 512, 768, 1024, 1536, 2048])
     parser.add_argument("--batch", type=int, default=1)
+    parser.add_argument("--upper", action="store_true", help="Read the upper triangle")
+    parser.add_argument("--column-major", action="store_true", help="Use a column-major unbatched matrix")
+    parser.add_argument("--dispatch", action="store_true", help="Measure only shapes selected by the dispatcher")
     args = parser.parse_args()
     device = torch.device("cuda")
     if not torch.cuda.is_available() or not supported_device(torch.empty((), device=device)):
         parser.error("this benchmark requires a GeForce RTX 4090 or Radeon AI PRO R9700")
     if not 1 <= args.batch <= 128 or (args.batch > 1 and max(args.sizes) > 32):
         parser.error("batched inputs require batch 2 through 128 and sizes up to 32")
+    if args.column_major and args.batch > 1:
+        parser.error("column-major inputs must be unbatched")
     if min(args.sizes) < 1 or max(args.sizes) > 2048:
         parser.error("sizes must be in the range 1 through 2048")
 
@@ -63,15 +69,21 @@ def main():
             shape = (n, n) if args.batch == 1 else (args.batch, n, n)
             inputs = torch.randn(shape, dtype=torch.float64, device=device)
             matrix = (inputs @ inputs.mT + torch.eye(n, dtype=torch.float64, device=device) * (n * 0.01)).to(dtype)
-            output, info = kernel.factor(matrix, False)
+            if args.column_major:
+                matrix = matrix.mT.contiguous().mT
+            output, info = kernel.factor(matrix, args.upper)
             torch._linalg_check_errors(info, "linalg.cholesky_ex", is_matrix=matrix.ndim == 2)
-            oracle = torch.linalg.cholesky(matrix.double())
+            oracle = torch.linalg.cholesky(matrix.double(), upper=args.upper)
             factor_error = ((output.double() - oracle).norm() / oracle.norm()).item()
             for check in (False, True):
                 name = "cholesky" if check else "cholesky_ex"
+                if args.dispatch and try_gpu(name, matrix, upper=args.upper) is None:
+                    continue
 
                 def custom():
-                    factor, status = kernel.factor(matrix, False)
+                    if args.dispatch:
+                        return linalg_dispatch(name, matrix, upper=args.upper)
+                    factor, status = kernel.factor(matrix, args.upper)
                     if check:
                         torch._linalg_check_errors(status, "linalg.cholesky", is_matrix=matrix.ndim == 2)
                         return factor
@@ -79,8 +91,8 @@ def main():
 
                 def native():
                     if check:
-                        return torch.linalg.cholesky(matrix)
-                    return torch.linalg.cholesky_ex(matrix)
+                        return torch.linalg.cholesky(matrix, upper=args.upper)
+                    return torch.linalg.cholesky_ex(matrix, upper=args.upper)
 
                 (torch_gpu, torch_wall), (kernel_gpu, kernel_wall) = compare(native, custom, 20 if n < 512 else 10)
                 print(
