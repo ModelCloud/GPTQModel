@@ -336,6 +336,27 @@ def test_scalar_fallback_nf28():
     assert torch.allclose(layer(x), x @ weight.T + bias, rtol=1e-5, atol=1e-5)
 
 
+def test_bias_free_forward_reuses_one_zero_operand():
+    from torch.profiler import ProfilerActivity, profile
+
+    torch.manual_seed(9)
+    weight = torch.randn(4, 24, dtype=torch.float32)
+    x = torch.randn(3, 24, dtype=torch.float32)
+    layer = _layer(weight)
+
+    with profile(activities=[ProfilerActivity.CPU]) as prof:
+        output = layer(x)
+
+    zeros = [event.key for event in prof.key_averages() if "zero" in event.key.lower()]
+    assert zeros == []
+    explicit = cpu.NfxCpuLinear(
+        layer.packed, layer.escapes, layer.exp_base, 24, 4, torch.float32,
+        torch.zeros(4, dtype=torch.float32),
+    )
+    assert torch.equal(output, explicit(x))
+    assert "_zero_bias" not in layer.state_dict()
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_prefill_preserves_projection_dtype_and_hooks(dtype):
     weight = torch.randn(4, 24, dtype=dtype)

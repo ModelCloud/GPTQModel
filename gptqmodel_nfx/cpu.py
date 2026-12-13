@@ -276,6 +276,14 @@ class NfxCpuLinear(NativeLinear):
         if packed.device.type != "cpu":
             raise ValueError("CPU layers require CPU packed buffers")
         self.force_scalar = force_scalar
+        # The native entry point always takes a bias vector. A bias-free layer
+        # reuses one zero operand instead of materializing a fresh vector on
+        # every call (#8813). Non-persistent: it is derived state.
+        self.register_buffer(
+            "_zero_bias",
+            None if bias is not None else torch.zeros(out_features, dtype=dtype, device=packed.device),
+            persistent=False,
+        )
 
     @classmethod
     def from_state_dict(
@@ -358,7 +366,9 @@ class NfxCpuLinear(NativeLinear):
             with torch.autocast("cpu", enabled=False):
                 return torch.nn.functional.linear(x, self.decode(), bias).reshape(shape)
         if bias is None:
-            bias = x.new_zeros(self.out_features)
+            bias = getattr(self, "_zero_bias", None)
+            if bias is None:
+                bias = x.new_zeros(self.out_features)
         else:
             bias = bias.contiguous()
         kernel = mod.linear28 if self.dtype == torch.float32 else mod.linear57
