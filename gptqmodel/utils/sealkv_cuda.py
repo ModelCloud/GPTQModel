@@ -433,7 +433,7 @@ if tl is not None:
             -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
         )
         # Torch casts a NaN level to INT64_MIN, whose low nibble is zero.
-        codes = tl.where(level == level, level, 0.0).to(tl.int32) + 8
+        codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
         lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
         tl.store(PACKED_MEAN + head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
         tl.store(STEP + head, step)
@@ -476,7 +476,7 @@ if tl is not None:
             libdevice.nearbyint(tl.div_rn(mean, denominator)),
             -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
         )
-        codes = tl.where(level == level, level, 0.0).to(tl.int32) + 8
+        codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
         if row % T == 0:
             lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
             tl.store(PACKED_MEAN + head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
