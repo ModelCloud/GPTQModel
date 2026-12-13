@@ -355,6 +355,25 @@ for each assignment because Lloyd updates can change the centers.
 | Large codebook lookup | Prepare centered operands on every column | Prepare once per fixed codebook and data dtype in the current group |
 | Small assignment and ambiguous rows | Evaluate direct distances | Evaluate direct distances with the same precision and tie handling |
 
+### Row-normalized hard assignment
+
+With `enable_norm=True` and `norm_dim=1`, each component of a vector
+represents a different output row. `VPTQ.quantize_weight` puts the target in
+the coordinates of the stored row scales and offsets. `_quantize_column`
+uses the row scales to measure main and residual assignments in the original
+weight space. `_exact_assign` multiplies each component error by its row
+scale before squaring and reducing. Padded output rows contribute zero to the
+distance. Previously the assignment treated unequal rows as equally scaled
+and could select a different packed index.
+
+```mermaid
+flowchart LR
+    A["VPTQ.quantize_weight resolves stored row affine"] --> B["_vptq_pass groups row scales by vector width"]
+    B --> C["_quantize_column prepares main or residual vector"]
+    C --> D["_exact_assign scores scaled component errors"]
+    D --> E["Emit nearest stored code index"]
+```
+
 ## Inference and checkpoint compatibility
 
 Checkpoints saved by GPT-QModel contain `FORMAT.VPTQ`. `BACKEND.AUTO`, the
