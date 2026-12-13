@@ -157,15 +157,20 @@ def test_mlx_sealkv_direct_replay_preserves_packed_history(kb, codebook, spans):
 
 @pytest.mark.parametrize(
     "kb,codebook,dtype,group",
-    [(2, "cptc-rate2", mx.bfloat16, 4), (3, "cptc-rate3", mx.float16, 2),
-     (3, "cptc-rate3", mx.bfloat16, 1)],
+    [
+        (2, "cptc-rate2", mx.bfloat16, 4),
+        (3, "cptc-rate3", mx.float16, 4),
+        (3, "cptc-rate3", mx.float16, 2),
+        (3, "cptc-rate3", mx.bfloat16, 1),
+    ],
 )
 def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, dtype, group):
     from gptqmodel.utils.sealkv_mlx import replay
 
     mx.random.seed(305)
     cache = SealKVMlxCache(SealKVConfig(kb, 2, codebook=codebook), 128, dtype=dtype)
-    keys, values = (mx.random.normal((2, 2, 4096, 128), dtype=dtype) for _ in range(2))
+    context = 32768 if group == 4 else 4096
+    keys, values = (mx.random.normal((2, 2, context, 128), dtype=dtype) for _ in range(2))
     cache.update_and_fetch(keys, values)
     reference = copy(cache)
     q = mx.random.normal((2, 2 * group, 1, 128), dtype=dtype)
@@ -174,7 +179,7 @@ def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, 
     actual = cache.attend_packed(q, k, v, scale)
     dk, dv = reference.update_and_fetch(k, v)
     expected = mx.fast.scaled_dot_product_attention(q, dk, dv, scale=scale)
-    assert cache.size() == reference.size() == 4097
+    assert cache.size() == reference.size() == context + 1
     assert cache.nbytes == reference.nbytes
     assert actual.dtype == dtype
     np.testing.assert_allclose(

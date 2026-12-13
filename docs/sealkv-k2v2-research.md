@@ -478,6 +478,29 @@ python scripts/benchmark_sealkv_mlx.py --packed-attention --packed-span-blocks 3
   --output research/sealkv_mlx_packed_32.csv
 ```
 
+### Metal matrix accumulation for long packed spans
+
+For four query heads per KV head and at least 32,384 packed tokens in one
+span, Metal uses FP32 SIMD-group matrix operations for the weighted value
+sum. Each group writes its result directly from the matrix fragment.
+Shorter spans and smaller head groups use scalar accumulation. A decode
+step can use both paths when a new seal appends a short span.
+
+Median milliseconds per layer on Apple M6, batch 1, four query heads per KV
+head, and 13 paired runs against merge commit `217fa1d`. Both sides
+use the same input query, protected regions, and packed coefficients.
+
+| Context | K2V2 rate-2 before → after | K3V2 rate-3 before → after |
+|---|---:|---:|
+| 32K | 1.177 → 1.094 | 1.602 → 1.530 |
+| 64K | 2.114 → 1.963 | 2.493 → 2.343 |
+| 128K | 4.080 → 3.773 | 4.839 → 4.539 |
+
+The 32K parity test compares the mixed matrix and scalar result with an
+FP32 reconstruction of the packed cache and verifies the appended cache
+against the replay path. These timings cover the layer kernel. Full-model
+timing for the four-query geometry and CUDA timing remain open.
+
 ## What the source and papers show
 
 | Failure mode | Evidence and diagnostic |
