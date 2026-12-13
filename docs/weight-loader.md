@@ -364,3 +364,25 @@ flowchart TD
     C -->|Yes| R["Use the canonical projection suffix"]
     C -->|No| K
 ```
+
+## Configuration ownership for text-only task selection
+
+When a composite checkpoint selects a text-only model, the task owns a copy of
+the text config. Parent quantization metadata is copied into that selected
+config. This preserves the supplied composite config and lets later
+selections reflect the caller's current parent or child policy.
+
+| Operation | Previous ownership | Current ownership |
+| --- | --- | --- |
+| Select a text-only task | Reuse the caller's nested text config | Copy the nested text config |
+| Apply parent quantization policy | Attach the caller's dictionary to the shared child | Copy the dictionary into the selected model's config |
+| Construct a second text task | Can inherit stale parent metadata | Resolve the current parent and child policies |
+
+```mermaid
+flowchart TD
+    T["_NativeModel._task_config"] --> S{"Task takes the text subconfig?"}
+    S -->|No| C["Use the composite config"]
+    S -->|Yes| B["Copy the selected text config"]
+    B --> P["Copy an available parent quantization policy"]
+    P --> M["Construct or load the selected text task"]
+```
