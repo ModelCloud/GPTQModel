@@ -3,6 +3,7 @@
 """Whisper speech encoder, text decoder and audio classification head."""
 
 import math
+from copy import deepcopy
 
 import numpy as np
 import torch
@@ -362,6 +363,7 @@ class WhisperForCausalLM(_WhisperLM, GenerationMixin):
     main_input_name = "input_ids"
 
     def __init__(self, config):
+        config = deepcopy(config)
         config.is_encoder_decoder = False
         super().__init__(config)
         self.model = WhisperDecoderWrapper(config)
