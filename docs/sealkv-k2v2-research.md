@@ -679,3 +679,56 @@ The CPU probe ranks quality candidates. It cannot establish native throughput. U
 | Adaptive table from both K2 reconstructions | Two K2 encodes per key block in the control, plus error scoring | Table selection and potentially a larger lookup working set |
 
 Measure end-to-end time to first token and prompt throughput with sealing enabled. Measure steady-state tokens per second and median, p95 and p99 inter-token latency with the normal serving entry point. Time sealing steps separately so a 16-step cadence cannot hide spikes in the median. The existing `--prefill-seal`, `--decode-step`, `--seal-latency` and `--cuda-graph` modes provide attribution. For a candidate whose kernel needs new layout or dispatch, retain it only after checking runtime performance and held-out generation quality on the same prompts. [Native benchmark driver](../scripts/benchmark_sealkv_attention.py), [SealKV kernel and serving protocol](https://arxiv.org/html/2612.02036v1#A3)
+
+## Checkpoint-only balancing of RoPE pairs
+
+For each Qwen3 rotary pair, take the RMS of its two query-normalization gains
+and likewise its two key-normalization gains. Scale the key pair by the square
+root of the query-to-key RMS ratio, divide all scales by their geometric mean,
+and clamp to [0.5, 2]. Encode the scaled keys with shared rate-2. The probe
+divides reconstructed keys by the same scales. A packed implementation could
+apply the reciprocal on the query side. Values use ordinary shared rate-2.
+
+The expanded Qwen3-0.6B screen used eight technical documents, two disjoint
+768-token windows each, seven layers and all eight KV heads. It evaluated
+the final 32 queries, sealing positions 128 through 479. For each matched
+head/window, divide balanced attention-output NMSE by the smaller NMSE of
+native K2V2 and plain shared rate-2. A document wins if its median of those
+16 ratios is below one.
+
+| Layer | Documents won | Head/windows won | Worst document median | Worst individual ratio |
+|---|---:|---:|---:|---:|
+| 0 | 8/8 | 128/128 | 0.038 | 0.29 |
+| 4 | 8/8 | 104/128 | 0.80 | 3.48 |
+| 9 | 8/8 | 96/128 | 0.95 | 2.46 |
+| 13 | 4/8 | 66/128 | 1.15 | 2.13 |
+| 18 | 0/8 | 39/128 | 1.23 | 3.47 |
+| 23 | 2/8 | 60/128 | 1.11 | 3.58 |
+| 27 | 0/8 | 31/128 | 1.62 | 15.84 |
+
+First-layer long-context replay on one repository document stream gave the
+following median paired output-error ratios across all eight KV heads.
+Every tested head improved against both baselines at every length.
+
+| Context | Balanced / native K2V2 | Balanced / shared rate-2 |
+|---|---:|---:|
+| 32K | 0.142 | 0.194 |
+| 64K | 0.190 | 0.151 |
+| 128K | 0.116 | 0.135 |
+
+Layer 0 is the strongest candidate for end-to-end validation. Layers 4 and
+9 merit individual trials. Layer selection is empirical even though computing
+the scales requires only checkpoint weights. Independent workloads, other
+checkpoints, generation accuracy and native prefill/decode speed remain open.
+
+Run the screen with the pinned Qwen3-0.6B checkpoint cached locally. The
+short-context documents used the working tree at dce130c. Long replay pins
+its source corpus to that commit. Raw [expanded results](../research/sealkv_rope_pairs_expanded.csv)
+include all three encoders. The long-context files use the head number as suffix.
+
+```sh
+python scripts/benchmark_sealkv_rope_pairs.py --expanded
+for head in 0 1 2 3 4 5 6 7; do
+    python scripts/benchmark_sealkv_rope_pairs.py --head "$head"
+done
+```
