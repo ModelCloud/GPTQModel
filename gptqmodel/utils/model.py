@@ -66,6 +66,7 @@ from ..quantization import FORMAT, QuantizeConfig
 from ..quantization.config import (
     FORMAT_FIELD_CHECKPOINT,
     FORMAT_FIELD_CODE,
+    META_FIELD_EXPORT_ID,
     META_FIELD_QUANTIZER,
     META_QUANTIZER_GPTQMODEL,
     METHOD,
@@ -1160,6 +1161,108 @@ def _retag_converted_legacy_int3_checkpoint(model: nn.Module) -> None:
     meta[META_FIELD_QUANTIZER] = kept
 
 
+
+def _restore_hf_bridge_canonical_weights(model: nn.Module, meta) -> None:
+    """Read canonical GPT-QModel keys into the external HF model's existing slots."""
+
+    if not isinstance(meta, dict):
+        return
+    producers = meta.get(META_FIELD_QUANTIZER)
+    if isinstance(producers, str):
+        producers = (producers,)
+    if not isinstance(producers, (list, tuple)) or not any(
+        isinstance(item, str) and item.split(":", 1)[0].lower() == META_QUANTIZER_GPTQMODEL
+        for item in producers
+    ):
+        return
+
+    external_quantizer = getattr(model, "hf_quantizer", None)
+    if external_quantizer is None or not external_quantizer.pre_quantized:
+        return
+
+    source = getattr(model, "name_or_path", None)
+    if not source:
+        return
+
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    from ..weight_loader.session import CheckpointSession
+
+    checkpoint = next(
+        (
+            path for name in ("model.safetensors", "model.safetensors.index.json")
+            if (path := cached_file(
+                source, name, local_files_only=True,
+                _commit_hash=getattr(model.config, "_commit_hash", None),
+                _raise_exceptions_for_missing_entries=False,
+                _raise_exceptions_for_connection_errors=False,
+            )) is not None
+        ),
+        None,
+    )
+    export_id = meta.get(META_FIELD_EXPORT_ID)
+    if checkpoint is None:
+        if export_id is not None:
+            raise RuntimeError(
+                "The Transformers GPTQ bridge could not identify the selected GPT-QModel export. "
+                "Load this checkpoint with GPTQModel.load."
+            )
+        return
+    session = CheckpointSession(os.path.dirname(checkpoint), checkpoint_file=checkpoint)
+    if export_id is not None and any(
+        (session.metadata(shard) or {}).get(META_FIELD_EXPORT_ID) != export_id
+        for shard in set(session.weight_map.values())
+    ):
+        raise RuntimeError(
+            "The Transformers GPTQ bridge found a different GPT-QModel export than the loaded config. "
+            "Load this checkpoint with GPTQModel.load."
+        )
+    live = model.state_dict(keep_vars=True)
+    replacements = {}
+    for name, tensor in live.items():
+        if session.has(name):
+            continue
+        canonical = canonicalize_checkpoint_key(name)
+        if canonical != name and session.has(canonical):
+            replacements[canonical] = (name, tensor)
+    if not replacements:
+        return
+    if export_id is None:
+        raise RuntimeError(
+            "This canonical GPT-QModel checkpoint lacks the Transformers bridge export identifier. "
+            "Load with GPTQModel.load and re-save to enable plain Transformers loading."
+        )
+
+    missing_packed = sorted(
+        name for name in session.weight_map
+        if name.endswith(".qweight") and name not in live and name not in replacements
+    )
+    if missing_packed:
+        raise RuntimeError(
+            f"The Transformers GPTQ bridge has no live owner for packed tensors {missing_packed[:4]}. "
+            "Load this checkpoint with GPTQModel.load."
+        )
+
+    refs = {}
+    for canonical, (name, tensor) in replacements.items():
+        ref = session.ref(canonical)
+        if tensor.is_meta or tuple(tensor.shape) != ref.shape:
+            raise RuntimeError(
+                f"The Transformers GPTQ bridge cannot restore {canonical!r} into {name!r} "
+                f"with shape {tuple(tensor.shape)} on {tensor.device}. "
+                "Load this checkpoint with GPTQModel.load."
+            )
+        refs[canonical] = ref
+
+    # Optimum calls the conversion hook before converting the qzeros words or
+    # locking the kernel in post_init. Preserve tied and already placed slots
+    # by copying into their existing storage.
+    with torch.no_grad():
+        for canonical, (_, tensor) in replacements.items():
+            tensor.copy_(refs[canonical].load(device=tensor.device))
+    log.info("Transformers GPTQ bridge restored %s canonical checkpoint tensors.", len(replacements))
+
+
 # public/stable api exposed to transformer/optimum
 def hf_convert_gptq_v1_to_v2_format(
     model: nn.Module,
@@ -1174,6 +1277,7 @@ def hf_convert_gptq_v1_to_v2_format(
         source_format = None
     converted = False
     if source_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
+        _restore_hf_bridge_canonical_weights(model, meta)
         # Optimum calls this before `save_pretrained()` can run. Record the
         # on-disk layout here so the state-dict hook emits the checkpoint
         # convention instead of the kernel's runtime one.

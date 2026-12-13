@@ -113,6 +113,7 @@ FIRST_VERSION_WITH_CANONICAL_INT3_QZEROS = "7.0.0"
 META_FIELD = "meta"
 # quantizer is the tool that did the quantization
 META_FIELD_QUANTIZER = "quantizer"
+META_FIELD_EXPORT_ID = "gptqmodel_export_id"
 
 META_QUANTIZER_GPTQMODEL = "gptqmodel"
 
