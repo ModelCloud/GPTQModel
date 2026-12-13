@@ -29,7 +29,7 @@ import transformers
 from ..utils.model import find_modules
 from .awq.search import AWQ_SCALE_GRID, weight_mean
 from .awq.search import candidate_scales as awq_scale_candidates
-from .config import SINQConfig
+from .config import SINQConfig, clone_weight_only_config_for_module
 from .sinq import SINQ, _kurtosis, apply_sinq_scale
 
 
@@ -79,22 +79,14 @@ def _awq_weight_mean(weight: torch.Tensor, group_size: int) -> torch.Tensor:
     equivalent, so it is normalized separately.
     """
 
-    rows, columns = weight.shape
+    columns = weight.shape[1]
     effective = columns if group_size <= 0 else min(group_size, columns)
-    if columns % effective == 0:
-        helper_group_size = group_size if 0 < group_size <= columns else -1
-        return weight_mean([weight.detach()], helper_group_size).float()
+    tail = columns % effective
+    if not tail:
+        return weight_mean([weight.detach()], effective).float()
 
-    normalized = weight.detach().float().abs()
-    full = columns // effective
-    if full:
-        view = normalized[:, : full * effective].reshape(rows, full, effective)
-        view = view / view.amax(dim=2, keepdim=True).clamp_min(1e-6)
-        normalized = torch.cat(
-            (view.reshape(rows, full * effective), normalized[:, full * effective :]),
-            dim=1,
-        )
-    return normalized.mean(dim=0)
+    prefix, suffix = weight.detach().split((columns - tail, tail), dim=1)
+    return torch.cat((weight_mean([prefix], effective), weight_mean([suffix], -1))).float()
 
 
 def _candidate_step_error(
@@ -194,7 +186,8 @@ def compute_sinq_awq_scale(
 
     x_mean = flat.abs().mean(dim=0)
     w_mean = _awq_weight_mean(weight, qcfg.group_size)
-    reference = flat @ weight.t()
+    with torch.autocast(device_type=weight.device.type, enabled=False):
+        reference = flat @ weight.t()
 
     task = SINQ(linear, qcfg)
     group_size = in_features if qcfg.group_size == -1 else qcfg.group_size
@@ -211,7 +204,8 @@ def compute_sinq_awq_scale(
         effective = apply_sinq_scale(
             tiles.replay, tiles.sinq_scale, tiles.group_size
         )
-        error = (flat @ effective.t() - reference).square().mean()
+        with torch.autocast(device_type=weight.device.type, enabled=False):
+            error = (flat @ effective.t() - reference).square().mean()
         del tiles, effective
         return float(error.item())
 
@@ -400,14 +394,21 @@ def compute_sinq_awq_scales(
         if activation is None:
             result.skipped.append(name)
             continue
+        resolved = qcfg.resolve_module_config(name)
+        in_features = module.weight.shape[0] if isinstance(module, transformers.Conv1D) else module.in_features
+        module_config = clone_weight_only_config_for_module(
+            qcfg, name, resolved_cfg=resolved, in_features=in_features,
+        )
+        if module_config is None:
+            continue
         try:
             scale, _loss = compute_sinq_awq_scale(
                 module,
                 activation,
-                qcfg,
+                module_config,
                 grid=grid,
-                search=qcfg.awq_search,
-                topk=qcfg.awq_topk,
+                search=module_config.awq_search,
+                topk=module_config.awq_topk,
             )
         except ValueError as exc:
             # A layout the search cannot represent (for example a fused module

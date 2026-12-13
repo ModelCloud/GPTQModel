@@ -51,6 +51,29 @@ repository was read only to compare behavior; no reference code was copied.
 - Published `quant_method: "gptqmodel_sinq"` and a save-time warning because
   Transformers 5.23 owns the plain `sinq` name with a different layout.
 
+## A-SINQ search uses the resolved weight grid
+
+The activation pre-pass formerly prepared every candidate on the model-wide
+grid. Weight-only packing could later apply a dynamic bit width or group size
+to the same projection, so the candidate search measured a different grid from
+the one it exported. The pre-pass now resolves the same effective configuration
+as packing, using the projection's logical input width.
+
+```mermaid
+flowchart TD
+    C["compute_sinq_awq_scales"] --> D["clone_weight_only_config_for_module"]
+    D -- excluded --> E["Skip the target"]
+    D -- included --> S["compute_sinq_awq_scale<br/>resolved formats and groups"]
+    S --> F["FP32 score on plain SINQ plus candidate scales"]
+    F --> P["WeightOnlyProcessor.quantize_module<br/>same resolved grid"]
+    style E fill:#ffe9b3,stroke:#b38600
+```
+
+The candidate scorer disables ambient autocast for the reconstruction
+matmuls. Its shared AWQ weight statistic normalizes each group, including a
+short final group, by its own magnitude. Plain SINQ remains the baseline
+candidate on the resolved grid.
+
 ## Precision expectations
 
 4-bit is the recommended default. 3-bit remains behind calibrated GPTQ, and

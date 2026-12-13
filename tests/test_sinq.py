@@ -3529,3 +3529,65 @@ def test_sinq_awq_tiny_model_requires_and_uses_calibration(tmp_path):
     linear = model.model.get_submodule(calibrated)
     assert isinstance(linear, SinqLinear)
     assert bool((linear.sinq_scale != 1).any())
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_sinq_awq_search_keeps_scale_selection_under_autocast(device):
+    gen = torch.Generator().manual_seed(7)
+    linear = nn.Linear(64, 32, bias=False)
+    # Account for the initial linear's random draws without mutating global RNG.
+    torch.rand(linear.weight.shape, generator=gen)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn((32, 64), generator=gen) * 0.05)
+        linear.weight[:, :8].mul_(3)
+    linear = linear.to(device)
+    rows = torch.randn(64, 64, generator=gen).to(device)
+    rows[:, :8].mul_(7)
+    config = SINQConfig(bits=4, group_size=32, kurtosis_threshold=None, offload_to_disk=False)
+    ordinary, loss = compute_sinq_awq_scale(linear, rows, config, grid=8)
+    with torch.autocast(device, dtype=torch.bfloat16):
+        selected, cast_loss = compute_sinq_awq_scale(linear, rows, config, grid=8)
+    assert ordinary is not None and selected is not None
+    torch.testing.assert_close(selected, ordinary, rtol=0, atol=0)
+    assert cast_loss == loss
+
+
+def test_sinq_awq_normalizes_partial_group_against_its_own_range():
+    w = torch.tensor([[0.5, 1.0, 0.002, 0.001], [2.0, 1.0, 0.006, 0.001]])
+    groups = w.double().abs().split(3, dim=1)
+    expected = torch.cat([(group / (group.amax(1, keepdim=True) + 1e-6)).mean(0)
+                          for group in groups]).float()
+    torch.testing.assert_close(_awq_weight_mean(w, 3), expected, rtol=1e-6, atol=1e-6)
+
+
+def test_sinq_awq_calibrates_the_dynamic_weight_grid():
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(3)
+        embed = nn.Embedding(64, 32)
+        proj = nn.Linear(32, 16, bias=False)
+    model = nn.Sequential(embed, proj).eval()
+    with torch.no_grad():
+        embed.weight[:, :8].mul_(5)
+        proj.weight[:, :8].mul_(3)
+    ids = torch.arange(64)[None]
+    rows = embed(ids).detach().reshape(-1, 32).double()
+    weight = proj.weight.detach().double()
+    config = SINQConfig(bits=4, group_size=16, awq=True, awq_search="full",
+                        offload_to_disk=False, dynamic={"+:1": {"bits": 2, "group_size": 8}})
+    actual_grid = SINQConfig(bits=2, group_size=8, awq=True, awq_search="full", offload_to_disk=False)
+    result = compute_sinq_awq_scales(model, [{"input": ids}], config,
+                                     device=torch.device("cpu"), max_samples=1, grid=8)
+    expected_scale, _ = compute_sinq_awq_scale(proj, rows.float(), actual_grid, grid=8, search="full")
+    assert expected_scale is not None
+    selected = result.scales["1"]
+    torch.testing.assert_close(selected, expected_scale, rtol=0, atol=0)
+
+    def mse(scale):
+        task = SINQ(proj, actual_grid, awq_scale=scale)
+        replay = task.quantize()[0]
+        effective = apply_sinq_scale(replay.double(), task.sinq_scale.double(), 8)
+        return float((rows @ (effective - weight).T).square().mean())
+
+    assert mse(selected) < mse(None)
