@@ -231,6 +231,56 @@ def test_load_into_existing_keeps_slot_device_and_dtype(tmp_path):
     assert model.head.weight is model.embed.weight
 
 
+def test_inplace_checkpoint_plans_skipped_and_unowned_tensors_before_reads(tmp_path, monkeypatch):
+    from gptqmodel.weight_loader import reader
+
+    checkpoint = tmp_path / "model.safetensors"
+    state = {
+        "left.weight": torch.full((2, 2), 3.0),
+        "right.weight": torch.full((2048, 2048), 7.0),
+        "other.weight": torch.full((1024, 1024), 9.0),
+    }
+    save_file(state, checkpoint)
+    model = nn.ModuleDict({
+        "left": nn.Linear(2, 2, bias=False),
+        "right": nn.Linear(2048, 2048, bias=False),
+        "missing": nn.Linear(2, 2, bias=False),
+    })
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.zero_()
+    actual_ranges = {}
+    original = reader.CheckpointIndex.load
+
+    def track(index, *args, **kwargs):
+        for ref, value in original(index, *args, **kwargs):
+            actual_ranges[ref.name] = ref.wire.nbytes
+            yield ref, value
+
+    monkeypatch.setattr(reader.CheckpointIndex, "load", track)
+    report = load_into_existing(model, checkpoint, skip=("right.weight",))
+    assert actual_ranges == {"left.weight": 16}
+    assert report.loaded == ["left.weight"]
+    assert report.missing == ["missing.weight"]
+    assert report.unexpected == ["other.weight"]
+    torch.testing.assert_close(model["left"].weight, state["left.weight"], rtol=0, atol=0)
+    assert torch.count_nonzero(model["right"].weight).item() == 0
+
+
+def test_strict_inplace_skip_is_not_missing(tmp_path):
+    checkpoint = tmp_path / "model.safetensors"
+    save_file({"left.weight": torch.full((2, 2), 3.0), "right.weight": torch.full((2, 2), 7.0)}, checkpoint)
+    model = nn.ModuleDict({
+        "left": nn.Linear(2, 2, bias=False),
+        "right": nn.Linear(2, 2, bias=False),
+    })
+    initial = model["right"].weight.detach().clone()
+    report = load_into_existing(model, checkpoint, strict=True, skip=("right.weight",))
+    assert report.loaded == ["left.weight"]
+    assert report.missing == report.unexpected == []
+    torch.testing.assert_close(model["right"].weight, initial, rtol=0, atol=0)
+
+
 def test_bind_co_locates_explicitly_split_ties():
     model = Tiny()  # head tied to embed
     split = Placement({"": "cpu", "head": "cpu>cpu", "layers": "cpu"})

@@ -238,6 +238,30 @@ loader.dispatch(model)
 - `load_into_existing(model, checkpoint)` copies each tensor onto the device
   and dtype its model slot already has (no placement to apply).
 
+
+### In-place checkpoint reads
+
+`load_into_existing` resolves the checkpoint inventory into a write plan
+before reading any tensor payload. Skipped owners are absent from both the
+plan and the missing report. Unowned keys still appear in the unexpected
+report, and their payloads are left unread.
+
+| Source owner | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Skipped model tensor | Read the payload and report it missing | Skip both the payload and the missing report |
+| Unowned checkpoint tensor | Read the payload and report it unexpected | Report it unexpected from the inventory |
+| Selected tensor | Assign its payload | Assign its payload through the targeted reader |
+
+```mermaid
+flowchart TD
+    S["load_into_existing inspects indexed tensor refs"] --> O{"Requested runtime owner?"}
+    O -->|Skipped| E["Omit from plan and missing report"]
+    O -->|Unowned| U["Report unexpected key"]
+    O -->|Selected| L["Read targeted payload range"]
+    L --> W["Assign tensor and report it loaded"]
+```
+
+
 ### Hooks and offload store
 
 `AlignDevicesHook`, `CpuOffload`, `SequentialHook`, `add_hook_to_module`,
