@@ -148,3 +148,25 @@ flowchart TD
     F -- "yes" --> B
     F -- "no" --> G["Return available text or report an empty corpus"]
 ```
+
+## Block-float calibration Gram matrices
+
+One-pass collection and sequential replay use the same Gram helper. It
+identifies an activation view by its storage address, shape, strides, dtype
+and device, and retains the source while the window is open. Identical QKV
+and gate/up views share a matrix. Views that enumerate the same storage in
+a different order accumulate separate matrices.
+
+The older collectors omitted view layout from their cache keys and could
+let ambient autocast narrow the Gram product. The helper computes the product
+from FP32 activations with autocast disabled for that operation.
+
+```mermaid
+flowchart LR
+    A[Calibration linear input] --> B{Exact view already seen in window}
+    B -->|Yes| C[Reuse existing FP32 Gram]
+    B -->|No| D[Compute FP32 Gram with autocast disabled]
+    D --> E[Store Gram and owning view]
+    C --> F[Accumulate layer Hessian]
+    E --> F
+```
