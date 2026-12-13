@@ -680,7 +680,7 @@ def block_ldl(H: torch.Tensor, b: int, verbose: bool):
 
         # Invert each diagonal block
         try:
-            DL = torch.linalg.inv(DL)
+            DL = gpu_or_torch("inv", DL)
         except Exception as e:
             from .....quantization.gptq import _is_memory_allocation_failure
 
