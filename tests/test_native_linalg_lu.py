@@ -95,3 +95,34 @@ def test_solve_matches_oracle_and_checks_singularity(device):
     matrix[0, 4].zero_()
     with pytest.raises(torch.linalg.LinAlgError):
         native.solve(matrix, rhs)
+
+
+def _exl3_diagonal_blocks(matrix):
+    batch, n, _ = matrix.shape
+    packed = torch.empty(batch * n, batch * n, dtype=matrix.dtype, device=matrix.device)
+    blocks = packed.view(batch, n, batch, n).diagonal(dim1=0, dim2=2).permute(2, 0, 1)
+    blocks.copy_(matrix)
+    return blocks
+
+
+def test_inv_ex_matches_oracle_on_strided_exl3_blocks(device):
+    batch, n = 128, 16
+    matrix = _system(batch, n, torch.float32, device).tril()
+    matrix.diagonal(dim1=-2, dim2=-1).add_(2)
+    blocks = _exl3_diagonal_blocks(matrix)
+    assert not blocks.is_contiguous()
+
+    result = native.inv_ex(blocks)
+    assert result.inverse.dtype == blocks.dtype
+    assert result.inverse.device == device
+    torch.testing.assert_close(result.info, torch.zeros_like(result.info))
+    _assert_relative(result.inverse, torch.linalg.inv(matrix.double()))
+
+
+def test_inv_ex_singular_pivot_info(device):
+    matrix = torch.eye(16, device=device).expand(2, -1, -1).clone()
+    matrix[1, 4, 4] = 0
+    expected = torch.tensor([0, 5], dtype=torch.int32, device=device)
+    torch.testing.assert_close(native.inv_ex(matrix).info, expected)
+    with pytest.raises(torch.linalg.LinAlgError):
+        native.inv_ex(matrix, check_errors=True)
