@@ -308,9 +308,9 @@ def test_autoawq_gemv_fast_version_loads_without_pack_dtype(tmp_path):
 
     assert model.quantize_config.format == FORMAT.GEMV_FAST
     assert model.quantize_config.pack_dtype == torch.int16
-    q_proj = model.model.model.layers[0].self_attn.q_proj
-    assert type(q_proj).__name__ == "AwqGEMVFastTorchLinear"
-    assert q_proj.qweight.dtype == torch.int16
+    query = model.model.model.layers[0].self_attn.q
+    assert type(query).__name__ == "AwqGEMVFastTorchLinear"
+    assert query.qweight.dtype == torch.int16
 
     logits = _logits(model.model)
     assert torch.isfinite(logits).all()
