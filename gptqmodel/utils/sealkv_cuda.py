@@ -189,9 +189,10 @@ if tl is not None:
     def _replay_pair_kernel(
         K, V, BOOK, SIGNS, OUT_K, OUT_V, D: tl.constexpr, KB: tl.constexpr, VB: tl.constexpr,
         TOKENS: tl.constexpr, LOG_D: tl.constexpr, HEADS_PER_BLOCK: tl.constexpr,
-        GROUP_TOKENS: tl.constexpr, out_tokens, token_offset,
+        GROUP_TOKENS: tl.constexpr, out_tokens, token_offset, nrows, ROWS: tl.constexpr,
     ):
-        row = tl.program_id(0)
+        row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+        active = row < nrows
         col = tl.arange(0, D)
         key = tl.program_id(1) == 0
         group = tl.program_id(2)
@@ -201,12 +202,12 @@ if tl is not None:
             fields = _select_replay_fields(group == i, candidate, fields)
         codes, mean, scale, step = fields
         if KB == VB or key:
-            value = _replay_values(codes, mean, scale, step, BOOK, SIGNS, row, col, True, D, KB, TOKENS, LOG_D)
+            value = _replay_values(codes, mean, scale, step, BOOK, SIGNS, row, col, active, D, KB, TOKENS, LOG_D)
         else:
-            value = _replay_values(codes, mean, scale, step, BOOK, SIGNS, row, col, True, D, VB, TOKENS, LOG_D)
+            value = _replay_values(codes, mean, scale, step, BOOK, SIGNS, row, col, active, D, VB, TOKENS, LOG_D)
         out = tl.where(key, OUT_K, OUT_V)
         output_row = _replay_output_row(row, out_tokens, token_offset + group * GROUP_TOKENS, TOKENS, HEADS_PER_BLOCK)
-        tl.store(out + output_row * D + col, value)
+        tl.store(out + (output_row * D)[:, None] + col[None, :], value, active[:, None])
 
 
 def _check_book(book, device):
@@ -316,10 +317,13 @@ def replay_pairs(groups, key_bits, value_bits, book, signs, dtype, *, out, token
         return out
     batch, heads, tokens = shape[-3:]
     nrows = codes.numel() // codes.shape[-1]
+    rows = min(16, 1024 // width)
+    warps = 2 if width >= 128 else 4
     with torch.cuda.device(signs.device):
-        _replay_pair_kernel[(nrows, 2, len(groups))](
+        _replay_pair_kernel[((nrows + rows - 1) // rows, 2, len(groups))](
             keys, values, book, signs, out_key, out_value, width, key_bits, value_bits, tokens,
-            width.bit_length() - 1, batch * heads, group_tokens, out_key.shape[-2], token_offset, enable_fp_fusion=False,
+            width.bit_length() - 1, batch * heads, group_tokens, out_key.shape[-2], token_offset, nrows, rows,
+            num_warps=warps, enable_fp_fusion=False,
         )
     return out
 
