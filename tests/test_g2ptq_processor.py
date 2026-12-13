@@ -4,6 +4,7 @@
 """G2PTQ configuration, block statistics, and end-to-end lifecycle tests."""
 
 import json
+import weakref
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -1060,6 +1061,37 @@ def test_grouped_fisher_does_not_erase_a_live_input_channel(static_groups):
     # With 4-bit symmetric quantization and max |w| = 7, zero point is 8,
     # scale is 1, and the live outlier is exactly representable at code 15.
     torch.testing.assert_close(codes, torch.tensor([[9, 15, 9, 9], [9, 15, 9, 9]], dtype=torch.int))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA grouped factors")
+def test_grouped_inverse_consumes_each_factor_before_computing_next(monkeypatch):
+    device = torch.device("cuda")
+    groups, width = 4, 16
+    layer = nn.Linear(width, 16, bias=False, device=device)
+    config = GPTQConfig(
+        bits=4, group_size=8, offload_to_disk=False,
+        g2ptq=G2PTQConfig(alpha_mse=0.2, num_groups=groups),
+    )
+    task = G2PTQ(layer, qcfg=config)
+    task.quantizer.configure(perchannel=True)
+    task.add_batch(torch.eye(width, device=device), None)
+    task.set_block_statistics(
+        group_hessians=torch.eye(width, device=device).repeat(groups, 1, 1),
+        weight_gradient=torch.full_like(layer.weight, 0.1),
+    )
+    inverse = task.hessian_inverse
+    observed = []
+
+    def track(hessian):
+        assert all(reference() is None for reference in observed)
+        result, damp = inverse(hessian)
+        observed.append(weakref.ref(result))
+        return result, damp
+
+    monkeypatch.setattr(task, "hessian_inverse", track)
+    replay, *_ = task.quantize()
+    assert len(observed) == groups
+    assert torch.isfinite(replay).all()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Accelerator required")
