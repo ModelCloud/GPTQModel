@@ -259,6 +259,31 @@ context at every step. The decoder now builds the table for the current
 key axis. A static cache still uses its full masked capacity, while dynamic
 decode builds only the live suffix.
 
+## Idefics2 image batch membership
+
+Idefics2 and SmolVLM now use an explicit pixel mask, when supplied, to decide
+which image slots belong to the image tower. Pixel values are used as a
+padding sentinel only when no mask was given. The native merger validates
+projected features against each text row before scattering them into the
+prompt, including calls with precomputed features.
+
+| Input | Before | After |
+| --- | --- | --- |
+| Explicit valid zero-valued image | Dropped by the pixel-value sentinel | Encoded according to the supplied mask |
+| Incorrect placeholder count in one row | Global scatter could use features from another row | Rejected before text embedding insertion |
+
+```mermaid
+flowchart LR
+    P["get_image_features"] --> M{"Pixel mask supplied"}
+    M -->|Yes| V["Select slots with valid pixels"]
+    M -->|No| S["Select nonzero image slots"]
+    V --> C["Encode features by row"]
+    S --> C
+    C --> N{"inputs_merger counts agree for each row"}
+    N -->|Yes| D["Scatter features into the text row"]
+    N -->|No| E["Raise ValueError"]
+```
+
 ## Optional dependencies
 
 | Extra | Packages | Used by |
