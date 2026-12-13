@@ -281,7 +281,9 @@ def test_tied_untie_moves_the_offload_hook(tied_quantized_checkpoint):
 
     model = GPTQModel.load(tied_quantized_checkpoint, device="cuda:0")
     assert model.model.config.tie_word_embeddings
-    names = ["model.embed_tokens", f"model.layers.{_LAYERS - 1}", _head_name(model)]
+    input_name = model.get_input_embeddings_name()
+    assert input_name is not None
+    names = [input_name, f"model.layers.{_LAYERS - 1}", _head_name(model)]
     _attach_offload_cycle(model, names, execution_device=torch.device("cuda:0"))
     prompt = _PROMPT.to("cuda:0")
     with torch.inference_mode():
