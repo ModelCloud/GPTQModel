@@ -749,14 +749,14 @@ at::Tensor vptq_dequantize_cuda(
     int64_t in_features, int64_t out_features, int64_t vector_len,
     int64_t outlier_size, int64_t outlier_vector_len, int64_t num_centroids,
     int64_t num_res_centroids, int64_t index_bits, int64_t res_bits,
-    int64_t norm_dim, bool preserve_half_range) {
+    int64_t norm_dim, bool preserve_half_range, bool validate_on_device) {
   TORCH_CHECK(indices.is_cuda(), "VPTQ CUDA indices must be a CUDA tensor");
   c10::cuda::CUDAGuard guard(indices.device());
   validate_vptq_inputs(
       indices, centroids, res_centroids, outlier_indices, outlier_centroids,
       inverse_perm, weight_scale, weight_bias, group_size, in_features,
       out_features, vector_len, outlier_size, outlier_vector_len, num_centroids,
-      num_res_centroids, index_bits, res_bits, norm_dim);
+      num_res_centroids, index_bits, res_bits, norm_dim, validate_on_device);
 
   const auto out_dtype = preserve_half_range ? at::kFloat : centroids.scalar_type();
   auto out = at::empty({out_features, in_features}, centroids.options().dtype(out_dtype));
