@@ -72,6 +72,26 @@ def _logits(model: nn.Module, input_ids: torch.Tensor, attention_mask: torch.Ten
     return model(input_ids=input_ids, attention_mask=attention_mask, use_cache=False).logits
 
 
+class _TokenKLDivergence(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, student_logits, teacher_log_probs, valid):
+        student_log_probs = F.log_softmax(student_logits.float(), dim=-1)
+        teacher_probs = teacher_log_probs.exp()
+        ctx.save_for_backward(student_log_probs, teacher_probs, valid)
+        ctx.logit_dtype = student_logits.dtype
+        divergence = (teacher_log_probs - student_log_probs).mul_(teacher_probs).sum(-1)
+        return divergence.masked_fill_(~valid, 0)
+
+    @staticmethod
+    def backward(ctx, grad_tokens):
+        student_log_probs, teacher_probs, valid = ctx.saved_tensors
+        # Differentiate the two normalized distributions directly. Subtracting
+        # their probabilities gives an exact zero for equal logits.
+        grad_logits = student_log_probs.exp().sub_(teacher_probs)
+        grad_logits.mul_(grad_tokens.unsqueeze(-1)).masked_fill_(~valid.unsqueeze(-1), 0)
+        return grad_logits.to(ctx.logit_dtype), None, None
+
+
 def norm_type_of(module: nn.Module) -> Optional[NormType]:
     """Normalization family of ``module``, or ``None`` when it is not a norm.
 
@@ -423,12 +443,10 @@ def tune_norm_params(
                         "Norm tuning: teacher and student logits must have the same shape, "
                         f"got {tuple(target.shape)} and {tuple(student_logits.shape)}."
                     )
-                student = F.log_softmax(student_logits.float(), dim=-1)
-                del student_logits
-                token_kl = (target - student).mul_(target.exp()).sum(-1)
+                token_kl = _TokenKLDivergence.apply(student_logits, target, mask != 0)
                 kl = (token_kl * mask).sum() / mask.sum().clamp_min(1.0)
                 kl.backward()
-                del target, student, token_kl
+                del student_logits, target, token_kl
 
                 report_step = step == 1 or step % log_every == 0 or step == config.steps
                 if regularized or report_step:
