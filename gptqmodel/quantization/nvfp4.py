@@ -520,18 +520,20 @@ def schur_replay_group(
 
     # Fixed-code proposal: J iterations from the incoming scale.
     scale = old_scale.clone()
-    for _ in range(max(1, int(iterations))):
-        codes = round_fn(w0 / scale[:, None])
-        weighted = codes @ s_g
-        numerator = (weighted * w0).sum(-1)
-        denominator = (weighted * codes).sum(-1)
-        updated = numerator / denominator.clamp_min(_SCORE_FLOOR)
-        usable = (
-            (denominator > 1e-12)
-            & torch.isfinite(updated)
-            & (updated > 0.0)
-        )
-        scale = torch.where(usable, updated, scale)
+    # Autocast can narrow the FP32 matmul that sets the candidate window.
+    with torch.autocast(device.type, enabled=False):
+        for _ in range(max(1, int(iterations))):
+            codes = round_fn(w0 / scale[:, None])
+            weighted = codes @ s_g
+            numerator = (weighted * w0).sum(-1)
+            denominator = (weighted * codes).sum(-1)
+            updated = numerator / denominator.clamp_min(_SCORE_FLOOR)
+            usable = (
+                (denominator > 1e-12)
+                & torch.isfinite(updated)
+                & (updated > 0.0)
+            )
+            scale = torch.where(usable, updated, scale)
 
     if grid is None:
         grid = e4m3_positive_values(device=device) * global_scale
@@ -566,9 +568,11 @@ def schur_replay_group(
     row_divisor = _pow2_divisor(residual.abs().amax(dim=(1, 2)))
     curvature_divisor = _pow2_divisor(s_g.abs().amax())
     normalized = residual / row_divisor[:, None, None]
-    scores = torch.einsum(
-        "mkb,bc,mkc->mk", normalized, s_g / curvature_divisor, normalized
-    )
+    # Rank all candidates in FP32 even under the caller's autocast context.
+    with torch.autocast(device.type, enabled=False):
+        scores = torch.einsum(
+            "mkb,bc,mkc->mk", normalized, s_g / curvature_divisor, normalized
+        )
     old_scores = scores[:, 0]
     best_scores = scores.min(dim=-1).values
     # Exact ties prefer the old scale (candidate 0).  The tolerance only
