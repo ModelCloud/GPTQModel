@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native ByteLevel decoding for package-owned Rust tokenizer providers."""
 
+import json
 import sys
 from array import array
 from codecs import charmap_encode
@@ -16,6 +17,15 @@ _EXPLICIT_PIPELINE = frozenset({
 })
 _MIN_IDS_TO_BUILD = 128
 _UNSET = object()
+
+
+def _is_bytelevel_decoder(decoder):
+    if type(decoder) is decoders.ByteLevel:
+        return True
+    if type(decoder) is not decoders.Sequence:
+        return False
+    stages = json.loads(decoder.__getstate__())["decoders"]
+    return len(stages) == 1 and stages[0]["type"] == "ByteLevel"
 
 
 def _supports_compact_decode():
@@ -146,7 +156,7 @@ class _OwnedDecode:
             self._decoder_keep = decode
 
     def _capture_decoder(self, skip_special_tokens):
-        if type(self.backend.decoder) is decoders.ByteLevel and type(self.backend.model) is models.BPE:
+        if type(self.backend.model) is models.BPE and _is_bytelevel_decoder(self.backend.decoder):
             pieces = _DecodeVocabulary(self.backend, skip_special_tokens)
             return partial(self._build_compact, pieces)
         return None
