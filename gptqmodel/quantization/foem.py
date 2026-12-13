@@ -357,9 +357,12 @@ class FOEM(GPTQ):
         device_count += token_count
         scale = math.sqrt(2 / device_count)
         scaled_inp = scale * inp.float()
-        hessian.add_(scaled_inp.matmul(scaled_inp.t()))
+        # `addmm_` keeps the FP32 product wide: an ambient autocast context
+        # narrows an out-of-place `matmul` to BF16 before the in-place add,
+        # while the in-place fused form accumulates in the accumulator dtype.
+        hessian.addmm_(scaled_inp, scaled_inp.t())
         if use_native:
-            dxxT.add_((scale * native_inp - scaled_inp).matmul(scaled_inp.t()))
+            dxxT.addmm_(scale * native_inp - scaled_inp, scaled_inp.t())
 
         if self._foem_active_device is not None:
             self._foem_active_count = device_count

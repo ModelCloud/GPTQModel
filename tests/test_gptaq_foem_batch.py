@@ -361,3 +361,31 @@ def test_foem_token_normalisation_matches_gptq_hessian_and_loss():
         atol=0,
     )
     torch.testing.assert_close(foem_out[0], gptq_out[0], rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["gptaq", "foem"])
+def test_hessian_capture_ignores_ambient_autocast(kind):
+    """An ambient BF16 autocast must not narrow the FP32 Hessian product (#8257)."""
+
+    torch.manual_seed(8257)
+    module = nn.Linear(128, 32, bias=False)
+    x = torch.randn(1, 257, 128)
+    native = x + 0.08 * torch.randn_like(x)
+    xx = x[0].double()
+    denom = 257 if kind == "foem" else 1
+    oracle = (2 / denom) * (xx.T @ xx)
+
+    captured = []
+    for enabled in (False, True):
+        named = NamedModule(module, name="proj", full_name="model.layers.0.proj", layer_index=0)
+        named.state[NATIVE_INPUTS_STATE_KEY] = [native.clone()]
+        solver = _cls(kind)(named, _qcfg(kind))
+        with torch.autocast("cpu", dtype=torch.bfloat16, enabled=enabled):
+            solver.add_batch(x, None)
+        captured.append((solver.H.detach().clone(), solver.dXXT.detach().clone()))
+
+    # The wide product is accurate; before the fix autocast held ~2e-3 error.
+    error = float((captured[0][0].double() - oracle).norm() / oracle.norm())
+    assert error < 1e-5
+    assert torch.equal(captured[1][0], captured[0][0])
+    assert torch.equal(captured[1][1], captured[0][1])
