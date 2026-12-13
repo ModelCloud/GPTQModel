@@ -626,6 +626,14 @@ at::Tensor cptc_mma(const at::Tensor& input, const at::Tensor& packed, const at:
   return splits == 1 ? output.squeeze(0) : output.sum(0);
 }
 
+at::Tensor cptc_prepare_encode_table(const at::Tensor& decoded, int64_t bits) {
+  check_tensor(decoded, decoded, at::kHalf, "decoded states");
+  TORCH_CHECK(bits >= 1 && bits <= 6 && decoded.dim() == 1 && decoded.numel() == 65536,
+              "CPTC: invalid cached Viterbi table shape");
+  const c10::cuda::CUDAGuard guard(decoded.device());
+  return decoded.view({65536 >> bits, -1, 2}).transpose(0, 1).contiguous();
+}
+
 static at::Tensor encode(const at::Tensor& blocks, const at::Tensor& decoded, int64_t bits,
                          const at::Tensor& metadata, bool exact = false) {
   check_tensor(blocks, blocks, at::kFloat, "Viterbi input");
@@ -633,10 +641,13 @@ static at::Tensor encode(const at::Tensor& blocks, const at::Tensor& decoded, in
   check_tensor(decoded, blocks, cached ? at::kHalf : at::kFloat, "decoded states");
   TORCH_CHECK(bits >= 1 && bits <= 6 && blocks.dim() == 2 && blocks.size(0) > 0 &&
               blocks.size(0) <= 4096 && (blocks.size(1) == 128 || blocks.size(1) == 256) &&
-              decoded.dim() == 1 && decoded.numel() >= (1 << bits) && decoded.numel() <= 65536 &&
+              decoded.numel() >= (1 << bits) && decoded.numel() <= 65536 &&
               !(decoded.numel() & (decoded.numel() - 1)), "CPTC: invalid Viterbi input shape");
   const c10::cuda::CUDAGuard guard(blocks.device());
   const int prefixes = decoded.numel() >> bits;
+  const bool prepared = cached && decoded.dim() == 3 && decoded.size(0) == (1 << (bits - 1)) &&
+                        decoded.size(1) == prefixes && decoded.size(2) == 2;
+  TORCH_CHECK(decoded.dim() == 1 || prepared, "CPTC: invalid Viterbi table layout");
   const int length = blocks.size(1);
   if (metadata.defined()) {
     check_tensor(metadata, blocks, at::kByte, "scale parity metadata");
@@ -663,7 +674,7 @@ static at::Tensor encode(const at::Tensor& blocks, const at::Tensor& decoded, in
       : metadata.defined()
           ? (bits == 3 ? encode_kernel<3, true, true> : encode_kernel<4, true, true>)
           : (cached ? cached_kernels : kernels)[bits - 1];
-  const auto codebook = cached ? decoded.view({prefixes, -1, 2}).transpose(0, 1).contiguous() : decoded;
+  const auto codebook = cached && !prepared ? cptc_prepare_encode_table(decoded, bits) : decoded;
   kernel<<<blocks.size(0), cached ? kCachedEncodeThreads : kThreads, shared_bytes, at::cuda::getCurrentCUDAStream()>>>(
       blocks.data_ptr<float>(), codebook.const_data_ptr(), path.data_ptr<int32_t>(),
       back.data_ptr<uint8_t>(), global.defined() ? global.data_ptr<float>() : nullptr,

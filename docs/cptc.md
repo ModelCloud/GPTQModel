@@ -461,6 +461,17 @@ For a CPU trellis with carry bits, the quantizer can load the
 symbol is independent and `viterbi_encode` selects the nearest codebook entry
 in Torch. CPU quantization skips the extension load for that geometry.
 
+The cached L16 FP16 encoder uses a transposed table layout. Quantization now
+prepares that layout once while a codebook is live. The ordinary, parity,
+and exact parity retry calls can all consume the prepared table.
+
+```mermaid
+flowchart LR
+    A["Before: one fixed codebook"] --> B["Each wave copies the native table layout"]
+    C["Now: one fixed codebook"] --> D["Prepare native layout once"]
+    D --> E["Encode waves and parity retries"]
+```
+
 ```mermaid
 flowchart TD
     A["quantize_weight / fit_gaussian_table / quantize_calibrated_weight"] --> B["encoder_ops(device, bits, trellis_depth)"]

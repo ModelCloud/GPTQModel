@@ -99,7 +99,7 @@ def _exact_parity_search(blocks, decoded, spec, codes):
     return search(blocks, metadata, seam)
 
 
-def encode_parity(blocks, decoded, spec, native, codes):
+def encode_parity(blocks, decoded, spec, native, codes, search_table=None):
     """Encode constrained paths, retrying invalid heuristic paths with two parities."""
     from .cptc import _encode_batch_size, pack_states
 
@@ -110,16 +110,17 @@ def encode_parity(blocks, decoded, spec, native, codes):
 
     accelerated = (decoded.is_cuda and native is not None and decoded.dtype == torch.float16
                    and spec.bits in (3, 4) and spec.trellis_depth == 16)
+    search_table = decoded if search_table is None else search_table
     batch_size = max(1, _encode_batch_size(spec) // 2) if accelerated else min(8, _encode_batch_size(spec))
     paths = []
     for targets, expected in zip(blocks.split(batch_size), codes.split(batch_size), strict=True):
         targets, expected = targets.contiguous(), expected.contiguous()
         if accelerated:
-            result = native.encode_parity(targets, decoded, spec.bits, expected)
+            result = native.encode_parity(targets, search_table, spec.bits, expected)
             failed = (~valid(result, expected)).nonzero().flatten()
             if failed.numel():
                 retry_codes = expected[failed]
-                exact = native.encode_parity(targets[failed], decoded, spec.bits, retry_codes, True)
+                exact = native.encode_parity(targets[failed], search_table, spec.bits, retry_codes, True)
                 if not bool(valid(exact, retry_codes).all()):
                     raise RuntimeError("CPTC could not encode a closed path with the requested scale bytes")
                 result.index_copy_(0, failed, exact)
@@ -131,7 +132,7 @@ def encode_parity(blocks, decoded, spec, native, codes):
     return torch.cat(paths)
 
 
-def encode_scaled_parity(blocks, counts, loading, limits, decoded, spec, native, anchor):
+def encode_scaled_parity(blocks, counts, loading, limits, decoded, spec, native, anchor, search_table=None):
     from .cptc import _block_scales
 
     groups = blocks.reshape(blocks.shape[0], -1, SCALE_GROUP)
@@ -141,7 +142,7 @@ def encode_scaled_parity(blocks, counts, loading, limits, decoded, spec, native,
     targets = groups / torch.where(scales > 0, scales, 1).unsqueeze(-1)
     torch.nan_to_num_(targets, nan=0.0, posinf=2048.0, neginf=-2048.0)
     targets.clamp_(-2048, 2048)
-    paths = encode_parity(targets.flatten(1), decoded, spec, native, codes)
+    paths = encode_parity(targets.flatten(1), decoded, spec, native, codes, search_table)
     values = decoded[paths]
     if values.dtype != torch.float32:
         values = values.float()
