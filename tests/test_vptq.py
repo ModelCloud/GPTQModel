@@ -2324,6 +2324,61 @@ def test_vptq_residual_reduces_hessian_error():
     assert residual_loss < base_loss
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_vptq_screen_uses_its_bound_precision_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator(device=device).manual_seed(8441)
+    centers = torch.randn(4096, 8, device=device, generator=generator)
+    spans = torch.randn(4096, 8, device=device, generator=generator) * 0.04
+    codebook = torch.stack((centers - spans, centers + spans), dim=1).reshape(-1, 8).bfloat16().float()
+    vectors = centers[:160] + spans[:160] * 0.012
+    expected = (vectors.double()[:, None] - codebook.double()[None]).square().sum(-1).argmin(-1)
+    source = torch.nn.Linear(1, vectors.numel(), bias=False, device=device)
+    solver = VPTQ(source, VPTQConfig(vector_lens=[-1, 8], num_centroids=[-1, 8192]))
+    solver._outlier_size = 0
+    solver._group_size = 1
+
+    for enabled in (False, True):
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            quantized, _, indices, _ = solver._vptq_pass(
+                weight=vectors.reshape(-1, 1),
+                inv_hessian=torch.eye(1, device=device),
+                group_bounds=[(0, 0), (0, 1)],
+                vector_lens=(-1, 8),
+                centroids={1: codebook},
+                res_centroids=None,
+                enable_residual=False,
+            )
+        torch.testing.assert_close(indices[1][:, 0], expected, rtol=0, atol=0)
+        torch.testing.assert_close(quantized.reshape_as(vectors), codebook[expected], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_vptq_feedback_retains_fp32_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator(device=device).manual_seed(47)
+    weight = torch.randn(16, 3, generator=generator, device=device)
+    factor = torch.tensor([[1.0, 0.219, 0.413], [0.0, 1.0, 0.619], [0.0, 0.0, 1.0]], device=device)
+    centroids = torch.randn(8, 4, generator=generator, device=device)
+    source = torch.nn.Linear(3, 16, bias=False, device=device)
+    solver = VPTQ(source, VPTQConfig(vector_lens=[-1, 4], num_centroids=[-1, 8], block_size=2))
+    solver._outlier_size = 0
+    solver._group_size = 3
+
+    def run(enabled):
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            quantized, errors, indices, _ = solver._vptq_pass(
+                weight=weight, inv_hessian=factor, group_bounds=[(0, 0), (0, 3)], vector_lens=(-1, 4),
+                centroids={1: centroids}, res_centroids=None, enable_residual=False,
+            )
+        return quantized, errors, indices[1]
+
+    for actual, expected in zip(run(True), run(False)):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_vptq_nearest_centroid_tie_breaks_to_lower_index():
     """An exact tie must pick the lower codebook index; one ULP must not."""
 

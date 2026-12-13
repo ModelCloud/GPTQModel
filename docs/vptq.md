@@ -324,6 +324,8 @@ flowchart TD
   clear the runner-up by that bound is re-decided from direct float64
   differences against the whole codebook. Far-outlier entries inflate the bound,
   so they route to the direct pass instead of hiding a close neighbour.
+  Explicit score and column-feedback output datatypes keep these reductions
+  in their working precision under ambient autocast.
 * The residual always comes from a direct difference at the stored index, so it
   cannot be negative and it agrees with the codebook entry the checkpoint
   records.
