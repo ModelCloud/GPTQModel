@@ -406,6 +406,43 @@ PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --batch 32 --si
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --dispatch --sizes $(seq 256 64 2048)
 ```
 
+## Reduced SVD with a long dimension up to 256
+
+The reduced FP32 SVD uses FP64 Jacobi arithmetic for long dimensions
+129–256 and short dimensions up to 32. RTX 4090 uses a batch floor by
+short dimension. R9700 qualified single matrices throughout this range.
+Both orientations use the same solver.
+
+| Case | Before | After |
+| --- | --- | --- |
+| Long dimension 129–256 | PyTorch | Native for qualified reduced shapes |
+| Rank-deficient SVD scratch | Fixed shared allocation | Tail of the per-matrix workspace |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{svd_supported}
+    G -- Outside supported range --> T[PyTorch]
+    G -- Eligible --> K[jacobi_svd_kernel]
+    K -- Success --> F[Reduced factors]
+    K -- Nonconvergence --> T
+```
+
+The sweep crossed 12 long dimensions, 11 short dimensions, both
+orientations, and eight batch forms through 32 matrices.
+
+| GPU | Cases | Median SVD vs Torch | Minimum SVD vs Torch |
+| --- | ---: | ---: | ---: |
+| RTX 4090 | 1,568 | 7.83× | 1.06× |
+| Radeon AI PRO R9700 | 2,112 | 6.21× | 1.11× |
+
+The maximum relative reconstruction error was `7.37e-8` against an
+FP64 reference. Tests also exercise rank-deficient inputs and the
+full-factor fallback.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-long-rectangular --iterations 2
+```
+
 ## Smaller rectangular SVD and pseudoinverse batches
 
 The existing FP64 Jacobi kernel now handles more low-batch FP32 input
