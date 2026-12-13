@@ -739,12 +739,13 @@ def quantize_activation(
     pad = groups * group - cols
     if pad:
         work = torch.nn.functional.pad(wide, (0, pad))
-        # Padding must not win either extremum, so the min view pads with
-        # ``+inf`` and the max view with ``-inf``.
-        min_pad = wide.new_full((rows, pad), float("inf"))
-        max_pad = wide.new_full((rows, pad), float("-inf"))
-        grouped_min = torch.cat((wide, min_pad), dim=1).reshape(rows, groups, group).amin(-1)
-        grouped_max = torch.cat((wide, max_pad), dim=1).reshape(rows, groups, group).amax(-1)
+        # Only the quantization buffer needs padding. Reduce the actual tail
+        # separately so padded values cannot contribute either extremum.
+        prefix = (groups - 1) * group
+        full = wide[:, :prefix].reshape(rows, groups - 1, group)
+        tail = wide[:, prefix:]
+        grouped_min = torch.cat((full.amin(-1), tail.amin(1, keepdim=True)), dim=1)
+        grouped_max = torch.cat((full.amax(-1), tail.amax(1, keepdim=True)), dim=1)
     else:
         work = wide
         grouped_min = wide.reshape(rows, groups, group).amin(-1)
