@@ -367,6 +367,6 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> svd(const at::Tensor& matrix) {
 
 }  // namespace
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m, pybind11::mod_gil_not_used()) {
     m.def("svd", &svd);
 }

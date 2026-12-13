@@ -67,6 +67,11 @@ def try_gpu(name: str, *args, **kwargs):
             return op(*args, **kwargs)
     except KernelBuildError:
         pass
+    except torch.linalg.LinAlgError:
+        # Bounded Jacobi can decline an input. Torch can retry the
+        # decomposition and apply its own convergence and rank policy.
+        if name not in ("svd", "pinv"):
+            raise
     return None
 
 
