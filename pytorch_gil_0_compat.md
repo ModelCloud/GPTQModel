@@ -141,6 +141,7 @@ results below for that build.
 | `gptqmodel.utils.nf12_hip.embedding` / `linear` / `decode_fp32` / `sub_fp32` / `rowmajor_pack` / `rowmajor_embedding` | SAFE (concurrent), ROCm RDNA4 | canonical and production row-major BF16 embedding lookup, FP32 widening decode, fused `w - wq` diff, plus M16 linear inference | `scripts/gil0_api_probe.py --only gptqmodel_nf12_hip.embedding` passes canonical lookup, row-major lookup, `decode_fp32` bit equality against `decode().float()`, `sub_fp32` bit equality against `decode_fp32` with a zero `wq`, and cached-dispatcher M16 linear on two Radeon AI PRO R9700 GPUs with Python 3.14.10, PyTorch 2.16.0.dev20261025+rocm10.1 and `PYTHON_GIL=0`. JIT and both devices are prewarmed under a lock; workers select their device explicitly, use separate streams, and compare exact BF16 embedding bits including signed zero and invalid-ID rows against a dense Torch gather. The linear output is checked bit-exactly against the first decoded weight column with a one-hot activation. The probe covers read-only packed inputs, not simultaneous mutation, and does not qualify gfx1250 hardware. |
 | `gptqmodel.utils.macaq_triton.mxfp4_w4a4_linear` | SAFE (concurrent) with cold JIT serialized, ROCm gfx1201 | MACaQ packed W4A4 inference | `scripts/gil0_api_probe.py --only 'MACaQ Triton W4A4'` passed three separate child processes on two Radeon AI PRO R9700 GPUs with Python 3.14.10t, PyTorch 2.16.0.dev20261025+rocm10.1, Triton 3.9, and `PYTHON_GIL=0`. Each process used eight threads × four calls, thread-local device selection and streams, and compared complete BF16 outputs exactly with serial prewarmed outputs. The probe covers read-only packed weights, the fused activation transform, activation packing and GEMM. Cold concurrent compilation is covered by the process-wide `_TRITON_COMPILE_LOCK` in `gptqmodel.utils.triton_jit` (manual finding 10); the probe still prewarms, and shared-weight mutation is out of scope. |
 | `awq_gemm_kernel` (`gptqmodel.quantization.awq.modules.triton.gemm`) | SAFE (concurrent) with cold JIT serialized, ROCm gfx1201 | AWQ 4-bit GEMM inference | Issue #4094: `PYTHON_GIL=0`, empty `TRITON_CACHE_DIR`, 24 threads calling `generate()` on `AWQ-Llama-3.2-1B-g128-gemm` aborted 4/4 runs with `Critical nanobind error: inst_dealloc("triton._C.libtriton.ir.type")` and exit code 134. With `_TRITON_COMPILE_LOCK`, the same 24-thread cold run exits 0 in 4/4 runs (`tests/test_awq_triton_cold_jit.py` repeats it twice). Warm-cache runs were already safe. |
+| GPTQ Triton GEMM during two-GPU embedding requantization | CAUTION on cold JIT, NVIDIA Ada | Decoder replay before final-norm calibration | [#9300](https://github.com/ModelCloud/GPTQModel/issues/9300) records a cold compile abort on two RTX 4090s with CPython 3.14.10t, Torch 2.15.0+cu132, and Triton 3.9. All five selected endpoint tests passed after warming the cache with the same runtime and the GIL disabled. The warm run qualifies those cached specializations. |
 | `gptqmodel_nfx.nf12.prepare_fp32_gate` and packed FP32 B1 router | SAFE after JIT prewarm; CAUTION on cold Triton compilation | lossless compressed router preparation and staged verifier projection | The original probe passed 3/3 child processes on 2026-11-11, each 8 threads × 4 iterations, Python 3.14.7 GIL disabled, PyTorch 2.15.0+cu132 and two NVIDIA PG506 SM80 GPUs. On 2026-11-12, source-replacement checks passed 13/14 child processes with Python 3.14.10 GIL disabled, PyTorch 2.16.0.dev20261102+cu130 and two RTX 4090s. Three later unprewarmed children crashed with a Triton nanobind deallocation error during the replacement fallback; after the probe prewarmed that kernel on each GPU under its initialization lock, 3/3 children passed. The specific cold-compilation root cause is not proven. Preparation serializes cache publication and Torch indexing under `_gate_lock`; source revisions are checked at lookup. Mutating through `.data` or an inference tensor requires an explicit reprepare. ROCm is unsupported by this CUDA package. |
 | Tensor `_version`, `data_ptr`, `device`, `dtype`, `shape`, `is_inference` | SAFE (concurrent), NVIDIA CUDA in measured build | NF12 prepared-view revision key | `scripts/gil0_api_probe.py --only 'Tensor cache revision metadata'` passed three child processes on 2026-11-12, each 8 threads × 4 iterations, on the same free-threaded Python 3.14.10, PyTorch 2.16.0.dev20261102+cu130, two RTX 4090s. The probe checks that ordinary `copy_` increments `_version` while identity/metadata stay stable, and that inference tensors report no version counter. It does not test concurrent mutation of one shared source tensor. |
 | `gptqmodel_nfx.nf12.linear_fp32` Ampere prefill gate | SAFE (concurrent), NVIDIA CUDA | 384x5120 FP32 router prefill from NF12 weights | `scripts/gil0_api_probe.py --only gptqmodel_nfx.nf12.prefill_gate` passed three separate processes on 2026-11-11, each 8 threads × 4 iterations on two NVIDIA PG506 SM80 GPUs with Python 3.14.7 GIL disabled and PyTorch 2.15.0+cu132. The probe prewarms the Triton kernel, gives each worker a device and input, checks the FP32 output and bias, and synchronizes its stream. It covers `torch.cuda.get_device_capability`, call-local `nf12.decode`, `torch.empty`, and the Triton launch. ROCm takes the existing fallback. |
@@ -465,14 +466,23 @@ instance` and exit code 134 (SIGABRT). On ROCm gfx1201, 24 threads launching
 `awq_gemm_kernel` aborted 4/4 cold runs; the same shape aborted 4/4 at 32
 threads. GIL=1 and warm-cache GIL=0 runs were clean.
 
-`patch_triton_jit_compile()` now wraps `JITFunction._do_compile` with
-`_single_flight_triton_compile`: it takes `_TRITON_COMPILE_LOCK`, rechecks the
-per-device kernel cache for the specialization key, and compiles only on a
-real miss. Same-key misses collapse into one compile; different keys are
-serialized because the unsafe state is inside libtriton, not one JITFunction.
-The lock is only taken on a cache miss, so steady-state launches are unchanged.
-The MACaQ Triton kernels use the same `JITFunction.run` path and are covered by
-the same patch.
+GPT-QModel's `triton_jit.jit` creates a package-owned `JITFunction`
+subclass. On a cache miss, its `_do_compile` takes `_TRITON_COMPILE_LOCK` and
+rechecks the per-device kernel cache before compiling. The lock collapses
+same-key misses and serializes different keys across GPT-QModel kernels.
+Steady-state launches keep using the cached specialization. The MACaQ Triton
+kernels use this same compile path.
+
+In [#9300](https://github.com/ModelCloud/GPTQModel/issues/9300), the ordinary
+OUTPUT requantization case stopped during a cold GPTQ GEMM compile in a
+decoder worker before final-norm replay. The failure occurred while the
+serialized path was active, both on base `694f9acd6` and with the
+[#9293](https://github.com/ModelCloud/GPTQModel/pull/9293) fix. The smaller
+cold vector and packed GPTQ GEMM probes passed on the tested main- and
+worker-thread paths. The full run's additional trigger remains unknown.
+After warming the compiler cache, all five selected endpoint tests passed
+on two RTX 4090s with the GIL confirmed disabled after imports and after
+the tests.
 
 Regression: `tests/test_awq_triton_cold_jit.py` runs a `PYTHON_GIL=0` child
 with an empty `TRITON_CACHE_DIR` and 24 concurrent `generate()` calls, twice,
