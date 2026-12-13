@@ -99,6 +99,11 @@ def benchmark(args, rows):
                 return (mx.fast.scaled_dot_product_attention(query, keys, values, scale=WIDTH**-0.5),)
 
             timings(rows, "decode_step", length, key_bits, caches, decode, args.decode_repeats, restore)
+            if args.packed_attention:
+                def decode_packed(cache):
+                    return (cache.attend_packed(query, token["k"], token["v"], WIDTH**-0.5),)
+
+                timings(rows, "decode_packed", length, key_bits, caches, decode_packed, args.decode_repeats, restore)
 
         if args.long_prefill_repeats:
             for length in (32768, 65536, 131072):
@@ -129,6 +134,7 @@ def main():
     parser.add_argument("--prefill-repeats", type=int, default=7)
     parser.add_argument("--long-prefill-repeats", type=int, default=0, help="also time 32K, 64K and 128K cache builds")
     parser.add_argument("--packed-span-blocks", type=int, default=0, help="split the packed history to model chunked prefill")
+    parser.add_argument("--packed-attention", action="store_true", help="also time direct packed Metal decode")
     args = parser.parse_args()
     if min(args.decode_repeats, args.seal_repeats, args.prefill_repeats) < 1:
         parser.error("repeat counts must be positive")

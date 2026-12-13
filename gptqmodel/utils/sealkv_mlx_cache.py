@@ -15,6 +15,7 @@ import mlx.core as mx
 
 from .sealkv import SealKVConfig, _codec_tables
 from .sealkv_mlx import _REPLAY_SPANS, center, encode, replay, replay_cache, unrotate
+from .sealkv_mlx_attention import packed_attention
 
 
 class SealKVMlxCache:
@@ -161,8 +162,7 @@ class SealKVMlxCache:
             })
         return chunks
 
-    # -- mlx_lm KVCache API --------------------------------------------
-    def update_and_fetch(self, keys, values):
+    def _stage_update(self, keys, values):
         chunks = self._stage(keys, values)
         if (
             keys.shape[-2] == 1
@@ -170,6 +170,45 @@ class SealKVMlxCache:
             and self._can_replay_spans(chunks)
         ):
             chunks = self._compact_for_decode(chunks)
+        return chunks
+
+    def can_attend_packed(self, attention_heads, key_value_heads, dtype):
+        return (
+            self.head_dim == 128
+            and self.config.key_bits in (2, 3)
+            and self.config.value_bits == 2
+            and self.offset + 1 >= 4096
+            and dtype == self.dtype
+            and dtype in (mx.bfloat16, mx.float16)
+            and key_value_heads > 0
+            and attention_heads % key_value_heads == 0
+            and attention_heads // key_value_heads in (1, 2, 4)
+            and self._can_replay_spans(self._chunks)
+        )
+
+    def attend_packed(self, query, key, value, scale):
+        if (
+            query.ndim != 4
+            or key.ndim != 4
+            or query.shape[-2:] != (1, 128)
+            or key.shape[-2:] != (1, 128)
+            or key.shape != value.shape
+            or query.shape[0] != key.shape[0]
+            or not query.size
+            or not query.dtype == key.dtype == value.dtype
+            or not self.can_attend_packed(query.shape[1], key.shape[1], query.dtype)
+            or key.shape[:2] != self._chunks[0]["k"].shape[:2]
+        ):
+            raise ValueError("Unsupported geometry or cache state for packed Metal attention")
+        chunks = self._stage_update(key, value)
+        output = packed_attention(query, chunks, self.book, self.signs, self.config.key_bits, scale)
+        self._chunks = chunks
+        self.offset += 1
+        return output
+
+    # -- mlx_lm KVCache API --------------------------------------------
+    def update_and_fetch(self, keys, values):
+        chunks = self._stage_update(keys, values)
         output = self._materialize(chunks) if self.offset else (keys, values)
         self._chunks = chunks
         self.offset += keys.shape[-2]

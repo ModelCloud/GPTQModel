@@ -410,6 +410,74 @@ python scripts/benchmark_sealkv_mlx.py --decode-repeats 5 --long-prefill-repeats
   --output research/sealkv_mlx_prefill_fused_center.csv
 ```
 
+### Packed Metal attention on Qwen3
+
+Single-token Qwen3 MLX decode can read packed SealKV records directly from
+4K tokens onward with head width 128, K2V2 or K3V2, and one, two or four
+query heads per KV head. The initial implementation at `e4f52ce`
+reconstructed each tile in the attention dtype and used a separate path for
+the protected regions. Prefill and decode with explicit masks use the
+existing attention path.
+
+Median milliseconds per layer on Apple M6, batch 1 with BF16 cache input.
+Each figure uses 21 runs. The packed kernel and the baseline see the same
+synthetic records and append the same token.
+
+| Context | K2V2 rate-2 replay → packed | K3V2 rate-3 replay → packed |
+|---|---:|---:|
+| 32K | 2.212 → 1.454 | 2.348 → 1.659 |
+| 64K | 4.332 → 2.636 | 4.518 → 3.068 |
+| 128K | 8.844 → 5.100 | 9.459 → 5.990 |
+| 128K, first decode after 512-token spans | 10.300 → 6.540 | 10.991 → 7.633 |
+
+The fragmented case includes the packed-span coalescing performed on the
+first decode. The kernel changes floating-point reduction order. Tests
+compare the attention result against MLX replay and SDPA, and exercise the
+actual Qwen3 generation adapter. CUDA uses its existing implementation.
+
+On the Qwen3-0.6B BF16 checkpoint at revision `c1899de`, full-model decode at 8K went
+from 26.40 to 20.71 ms per token for K2V2 and 24.43 to 18.72 ms for K3V2.
+The input combines repository documentation and uses 512-token prefill
+steps. The variants share the prefilled cache and receive the same input
+token at each step. Median timing excludes the first four of 20 steps.
+Both presets matched the baseline greedy token on all 20 compared steps.
+
+The updated kernel applies the signed Hadamard transform to the query,
+attends to the packed coefficients in FP32, and applies the inverse
+transform to the merged value. The transform is orthogonal, so this
+preserves the real-arithmetic attention equations. It bypasses the
+intermediate BF16 or FP16 rounding of each reconstructed key and value.
+The protected regions run in the same tile launch. For fragmented histories
+the reducer sums the weighted span outputs without concatenating the large
+partial arrays. The stored codes, scales and means stay the same.
+
+The next timings compare the initial and updated packed kernels on the
+same seeded records, with four query heads per KV head. Each entry is the
+median of 13 paired runs in milliseconds per layer on Apple M6, batch 1.
+
+| Context | K2V2 initial → updated | K3V2 initial → updated |
+|---|---:|---:|
+| 32K | 1.423 → 1.187 | 1.645 → 1.401 |
+| 64K | 2.612 → 2.111 | 3.049 → 2.494 |
+| 128K | 5.052 → 4.110 | 5.915 → 4.862 |
+
+With 512-token spans at 128K, the first decode including coalescing fell from
+6.540 to 5.892 ms for K2V2 and from 7.633 to 6.560 ms for K3V2, using the same
+21-run layout as the initial fragmented-history benchmark.
+
+On the shared 8K Qwen3-0.6B input, the updated kernel reduced median
+full-model decode from 17.35 to 14.76 ms per token for K2V2 and from
+18.69 to 16.01 ms per token for K3V2. Both presets matched 20 of 20 next-token
+choices. Tests compare the optimized attention with a dense FP32 reference
+constructed directly from the packed cache before rounding to the model dtype.
+
+```sh
+python scripts/benchmark_sealkv_mlx.py --packed-attention \
+  --output research/sealkv_mlx_packed_0.csv
+python scripts/benchmark_sealkv_mlx.py --packed-attention --packed-span-blocks 32 \
+  --output research/sealkv_mlx_packed_32.csv
+```
+
 ## What the source and papers show
 
 | Failure mode | Evidence and diagnostic |

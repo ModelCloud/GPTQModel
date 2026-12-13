@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SealKV MLX cache materialisation against the Torch reference layer."""
 
+from copy import copy
 from types import SimpleNamespace
 
 import numpy as np
@@ -154,6 +155,50 @@ def test_mlx_sealkv_direct_replay_preserves_packed_history(kb, codebook, spans):
         )
 
 
+@pytest.mark.parametrize(
+    "kb,codebook,dtype,group",
+    [(2, "cptc-rate2", mx.bfloat16, 4), (3, "cptc-rate3", mx.float16, 2),
+     (3, "cptc-rate3", mx.bfloat16, 1)],
+)
+def test_mlx_sealkv_packed_attention_matches_replay_across_a_seal(kb, codebook, dtype, group):
+    from gptqmodel.utils.sealkv_mlx import replay
+
+    mx.random.seed(305)
+    cache = SealKVMlxCache(SealKVConfig(kb, 2, codebook=codebook), 128, dtype=dtype)
+    keys, values = (mx.random.normal((2, 2, 4096, 128), dtype=dtype) for _ in range(2))
+    cache.update_and_fetch(keys, values)
+    reference = copy(cache)
+    q = mx.random.normal((2, 2 * group, 1, 128), dtype=dtype)
+    k, v = (mx.random.normal((2, 2, 1, 128), dtype=dtype) for _ in range(2))
+    scale = 128**-0.5
+    actual = cache.attend_packed(q, k, v, scale)
+    dk, dv = reference.update_and_fetch(k, v)
+    expected = mx.fast.scaled_dot_product_attention(q, dk, dv, scale=scale)
+    assert cache.size() == reference.size() == 4097
+    assert cache.nbytes == reference.nbytes
+    assert actual.dtype == dtype
+    np.testing.assert_allclose(
+        np.array(actual.astype(mx.float32)), np.array(expected.astype(mx.float32)), rtol=0.002, atol=0.002,
+    )
+    dense = []
+    for name, bits in (("k", kb), ("v", 2)):
+        spans = []
+        for chunk in reference._chunks:
+            if name in chunk:
+                spans.append(chunk[name].astype(mx.float32))
+            else:
+                fields = [chunk[f"{name}_{field}"] for field in ("codes", "mean", "scale", "step")]
+                fp32 = replay(*fields, cache.book, cache.signs, bits=bits)
+                spans.append(fp32.reshape(2, 2, -1, 128))
+        dense.append(mx.concatenate(spans, axis=-2))
+    grouped_q = q.astype(mx.float32).reshape(2, 2, group, 128)
+    scores = (grouped_q @ dense[0].swapaxes(-1, -2)) * scale
+    oracle = (mx.softmax(scores, axis=-1) @ dense[1]).reshape(q.shape)
+    np.testing.assert_allclose(np.array(actual.astype(mx.float32)), np.array(oracle), rtol=0.002, atol=0.002)
+    for observed, ref in zip(cache.keys_and_values(), (dk, dv)):
+        np.testing.assert_array_equal(np.array(observed.astype(mx.float32)), np.array(ref.astype(mx.float32)))
+
+
 class _Args:
     head_dim = 64
     hidden_size = 256
@@ -270,9 +315,50 @@ def test_mlx_sealkv_cache_runs_through_llama_attention():
     mx.eval(logits)
     assert logits.shape == (1, 416, 128)
     assert np.isfinite(np.array(logits)).all()
-
     assert all(len(layer._chunks) >= 3 for layer in cache)
     logits = model(mx.array([[8]]), cache=cache)
     mx.eval(logits)
     assert logits.shape == (1, 1, 128)
     assert np.isfinite(np.array(logits)).all()
+
+
+def test_mlx_qwen3_generate_uses_packed_sealkv(monkeypatch):
+    from mlx_lm.models.qwen3 import Model, ModelArgs
+
+    from gptqmodel.utils import mlx as mlx_utils
+
+    args = ModelArgs(
+        model_type="qwen3", hidden_size=128, intermediate_size=256,
+        num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=1,
+        rms_norm_eps=1e-5, vocab_size=128, head_dim=128, rope_theta=1000000.0,
+        max_position_embeddings=8192, tie_word_embeddings=True,
+    )
+    mx.random.seed(18)
+    original = Model(args)
+    original.set_dtype(mx.bfloat16)
+    source_attention = original.layers[0].self_attn
+    packed_calls = []
+    attend_packed = SealKVMlxCache.attend_packed
+
+    def record_packed_call(cache, *args):
+        packed_calls.append(cache.size())
+        return attend_packed(cache, *args)
+
+    def generate(model, prompt_cache, **kwargs):
+        prompt = (mx.arange(4096) % args.vocab_size)[None, :]
+        mx.eval(model(prompt, cache=prompt_cache))
+        reference = [copy(cache) for cache in prompt_cache]
+        token = mx.array([[4]])
+        expected = original(token, cache=reference)
+        actual = model(token, cache=prompt_cache)
+        expected, actual = (np.array(x.astype(mx.float32)) for x in (expected, actual))
+        np.testing.assert_array_equal(actual.argmax(axis=-1), expected.argmax(axis=-1))
+        assert np.linalg.norm(actual - expected) < 0.01 * np.linalg.norm(expected)
+        return "ok"
+
+    monkeypatch.setattr(SealKVMlxCache, "attend_packed", record_packed_call)
+    monkeypatch.setattr(mlx_utils, "generate", generate)
+    config = SealKVConfig(2, 2, codebook="cptc-rate2")
+    assert mlx_utils.mlx_generate(original, None, prompt=[1], kv=config, max_new_tokens=1) == "ok"
+    assert packed_calls == [4096]
+    assert original.layers[0].self_attn is source_attention
