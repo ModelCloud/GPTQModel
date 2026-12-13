@@ -15,7 +15,7 @@ class Qwen3_5_MoeQModel(BaseQwen3VLGPTQ):
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForImageTextToText",
         processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
-        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        tokenizer_class="gptqmodel.models.ports.qwen3_5_tokenizer.Qwen3_5TokenizerLoader",
     )
     # Qwen3.5 computes multimodal RoPE from this processor-produced field.
     # Keep it opt-in on the shared VL base because Mage-VL's processor does
