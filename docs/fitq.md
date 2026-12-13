@@ -398,6 +398,11 @@ loader dtype cast can round them:
 The buffers carry every field a `.fitq` `packed` record needs; a `.fitq`
 container writer is not part of this change.
 
+Positive row scales include FP16 subnormals down to `2^-24`. Scale-grid
+candidates and row refits use that storage range. The reconstruction-error
+guard still rejects a layer when its packed values cannot match the source
+weight closely enough.
+
 ## Measured results
 
 <!-- results:begin -->
