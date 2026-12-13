@@ -781,6 +781,8 @@ def _save_model_configs_without_weights(
         save_dir: str,
         source_model_dir: Optional[str] = None,
         trust_remote_code: bool = False,
+        *,
+        export_config=None,
 ) -> bool:
     """Serialize HF model metadata without invoking weight-file cleanup.
 
@@ -792,7 +794,7 @@ def _save_model_configs_without_weights(
     """
 
     os.makedirs(save_dir, exist_ok=True)
-    config = model.config
+    config = model.config if export_config is None else export_config
 
     dtype = getattr(model, "dtype", None)
     if dtype is not None:
@@ -2659,8 +2661,6 @@ def ModelWriter(cls):
             config.quantization_config["modules_in_block_to_quantize"] = (
                 explicit_quantized_modules
             )
-        model_for_save.config = config
-
         def strip_attention_impl_fields(target: Any) -> Dict[str, Any]:
             removed: Dict[str, Any] = {}
             for attr in ("attn_implementation", "_attn_implementation"):
@@ -2679,7 +2679,7 @@ def ModelWriter(cls):
         preserve_remote_code = False
 
         try:
-            removed_config_attention_attrs = strip_attention_impl_fields(model_for_save.config)
+            removed_config_attention_attrs = strip_attention_impl_fields(config)
             if generation_config is not None:
                 removed_generation_attention_attrs = strip_attention_impl_fields(generation_config)
 
@@ -2692,10 +2692,11 @@ def ModelWriter(cls):
                 save_dir,
                 self.model_local_path,
                 trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
+                export_config=config,
             )
         finally:
             for attr, value in removed_config_attention_attrs.items():
-                setattr(model_for_save.config, attr, value)
+                setattr(config, attr, value)
             if generation_config is not None:
                 for attr, value in removed_generation_attention_attrs.items():
                     setattr(generation_config, attr, value)

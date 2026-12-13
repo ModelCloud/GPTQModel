@@ -74,3 +74,23 @@ flowchart TD
     P --> C["Retire superseded checkpoint paths within destination"]
     C --> R["reshard finds current model payloads"]
 ```
+
+### Live and exported model configuration
+
+`save_quantized` passes its detached publication config to
+`_save_model_configs_without_weights`. The live model and its decoder continue
+to share their original config. The exported artifact carries the save-time
+quantization metadata and generation settings from that save.
+
+| Operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Save a newly quantized model | Replace the live outer config with the export copy | Serialize the copy directly |
+| Update public cache policy after save | The decoder can follow a different config | The decoder follows the shared live config |
+
+```mermaid
+flowchart TD
+    Q["save_quantized"] --> C["Build detached export config"]
+    C --> S["_save_model_configs_without_weights writes export metadata"]
+    Q --> L["Live model and decoder retain shared config"]
+    L --> F["Next forward observes updated public settings"]
+```

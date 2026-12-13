@@ -284,3 +284,28 @@ def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
 
     model.save(str(destination), max_shard_size=None)
     assert json.loads((destination / "generation_config.json").read_text())["eos_token_id"] == 17
+
+
+def test_quantized_save_keeps_live_decoder_configuration_shared(tmp_path):
+    source = _tiny_source(tmp_path / "source")
+    qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
+    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
+    live = model.model
+    runtime_config = live.config
+    assert runtime_config is live.model.config
+    ids = torch.tensor([[1, 3, 5, 7]])
+
+    runtime_config.use_cache = True
+    with torch.inference_mode():
+        assert live(ids).past_key_values is not None
+    target = tmp_path / "published"
+    model.save(str(target), max_shard_size=None)
+
+    live.config.use_cache = False
+    with torch.inference_mode():
+        assert live(ids).past_key_values is None
+    assert live.config is live.model.config is runtime_config
+    saved = json.loads((target / "config.json").read_text(encoding="utf-8"))
+    assert saved["quantization_config"]["bits"] == 4
+    assert saved["use_cache"] is True
