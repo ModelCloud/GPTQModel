@@ -24,10 +24,6 @@ import torch.nn as nn
 from transformers import initialization as init
 from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
-from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import (
     ModelOutput,
@@ -45,6 +41,13 @@ from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balan
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutput,
+    BaseModelOutputWithPooling,
+    FlashAttentionKwargs,
+    GradientCheckpointingLayer,
+)
 from .configuration_interns1 import InternS1Config, InternS1VisionConfig
 from .text_interns1 import InternS1MoeModel
 

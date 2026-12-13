@@ -4,19 +4,30 @@
 
 import torch
 from torch import nn
-
-from gptqmodel_torch.activations import ACT2FN
-from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
-from transformers.modeling_outputs import MoeModelOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
 
+from gptqmodel_torch.activations import ACT2FN
+
+from ...runtime import FlashAttentionKwargs, MoeModelOutputWithPast
 from ..granite_swa.modeling_granite_swa import (
-    GraniteSWAAttention, GraniteSWAModel, GraniteSWAPreTrainedModel, GraniteSWARMSNorm,
-    GraniteSWARotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward, repeat_kv, rotate_half,
+    GraniteSWAAttention,
+    GraniteSWAModel,
+    GraniteSWAPreTrainedModel,
+    GraniteSWARMSNorm,
+    GraniteSWARotaryEmbedding,
+    apply_rotary_pos_emb,
+    eager_attention_forward,
+    repeat_kv,
+    rotate_half,
 )
 from ..granitemoe.modeling_granitemoe import (
-    GraniteMoeDecoderLayer, GraniteMoeExperts, GraniteMoeForCausalLM, GraniteMoeMoE,
-    GraniteMoePreTrainedModel, GraniteMoeTopKRouter, load_balancing_loss_func,
+    GraniteMoeDecoderLayer,
+    GraniteMoeExperts,
+    GraniteMoeForCausalLM,
+    GraniteMoeMoE,
+    GraniteMoePreTrainedModel,
+    GraniteMoeTopKRouter,
+    load_balancing_loss_func,
 )
 from .configuration_granitemoe_swa import GraniteMoeSWAConfig
 

@@ -4,7 +4,6 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -18,6 +17,7 @@ from ..native.gpt_neox.modeling_gpt_neox import (
     GPTNeoXRotaryEmbedding,
 )
 from ..native.llama.modeling_llama import LlamaForCausalLM
+from ..runtime import GradientCheckpointingLayer
 
 
 class GPTNeoXJapaneseConfig(GPTNeoXConfig):

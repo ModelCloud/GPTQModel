@@ -15,9 +15,6 @@ from torch import nn
 from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.generation.utils import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
@@ -31,6 +28,12 @@ from ..native.nemotron_h.modeling_nemotron_h import (
     NemotronHMamba2Mixer,
     NemotronHPreTrainedModel,
     NemotronHRMSNorm,
+)
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    CausalLMOutputWithPast,
+    GradientCheckpointingLayer,
 )
 from .configuration_nemotron_h_puzzle import NemotronHPuzzleConfig
 

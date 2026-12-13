@@ -6,11 +6,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers import GenerationMixin
-from transformers.modeling_outputs import (
-    BaseModelOutputWithPooling,
-    MultimodalBaseModelOutputWithPast,
-    MultimodalCausalLMOutputWithPast,
-)
 from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
@@ -19,6 +14,11 @@ from ..native.auto import NativePreTrainedModel
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..rotary import VisionRotaryEmbedding
+from ..runtime import (
+    BaseModelOutputWithPooling,
+    MultimodalBaseModelOutputWithPast,
+    MultimodalCausalLMOutputWithPast,
+)
 from .configuration_ovis2_5 import Siglip2NavitConfig
 from .vision_ovis2_5 import (
     PackedVisionEncoder,

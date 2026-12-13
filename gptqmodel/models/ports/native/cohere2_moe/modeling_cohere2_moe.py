@@ -7,13 +7,12 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.integrations.moe import use_experts_implementation
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
+from ...runtime import GradientCheckpointingLayer, MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from ..cohere2.modeling_cohere2 import (
     Cohere2Attention,
     Cohere2DecoderLayer,

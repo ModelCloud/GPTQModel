@@ -17,7 +17,7 @@ from transformers.utils import auto_docstring
 
 from ..configuration import ModelingConfig
 from ..native.decoder_geometry import InferredHeadDim
-from ..rope_scaling import RopeParameters
+from ..rope_parameters import RopeParameters
 from .configuration_wavtokenizer import WavTokenizerEncoderConfig
 
 

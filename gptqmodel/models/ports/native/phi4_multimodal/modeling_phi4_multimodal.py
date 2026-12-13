@@ -3,53 +3,69 @@
 """Phi-4 decoder with tiled image and acoustic feature embeddings."""
 
 import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.masking_utils import create_bidirectional_mask
-from transformers.modeling_outputs import BaseModelOutputWithPooling
-from transformers.utils.output_capturing import capture_outputs
-from transformers.utils.deprecation import deprecate_kwarg
 from transformers.generation import GenerationMixin
+from transformers.masking_utils import create_bidirectional_mask
+from transformers.utils.deprecation import deprecate_kwarg
+from transformers.utils.output_capturing import capture_outputs
+
+from ...runtime import BaseModelOutputWithPooling
 from ..clip.modeling_clip import eager_attention_forward as simple_eager_attention_forward
 from ..phi3.modeling_phi3 import (
     Phi3Attention as Phi4MultimodalAttention,
-    Phi3MLP as Phi4MultimodalMLP,
+)
+from ..phi3.modeling_phi3 import (
     Phi3DecoderLayer as Phi4MultimodalDecoderLayer,
-    Phi3RMSNorm as Phi4MultimodalRMSNorm,
-    Phi3RotaryEmbedding as Phi4MultimodalRotaryEmbedding,
-    Phi3PreTrainedModel,
-    Phi3Model,
+)
+from ..phi3.modeling_phi3 import (
     Phi3ForCausalLM,
-    rotate_half,
-    repeat_kv,
-    eager_attention_forward,
+    Phi3Model,
+    Phi3PreTrainedModel,
     apply_rotary_pos_emb,
+    eager_attention_forward,
+    repeat_kv,
+    rotate_half,
+)
+from ..phi3.modeling_phi3 import (
+    Phi3MLP as Phi4MultimodalMLP,
+)
+from ..phi3.modeling_phi3 import (
+    Phi3RMSNorm as Phi4MultimodalRMSNorm,
+)
+from ..phi3.modeling_phi3 import (
+    Phi3RotaryEmbedding as Phi4MultimodalRotaryEmbedding,
+)
+from ..siglip.modeling_siglip import (
+    SiglipAttention,
+    SiglipEncoder,
+    SiglipEncoderLayer,
 )
 from ..siglip.modeling_siglip import (
     SiglipMLP as Phi4MultimodalVisionMLP,
-    SiglipAttention,
-    SiglipEncoderLayer,
-    SiglipEncoder,
+)
+from ..siglip.modeling_siglip import (
     SiglipMultiheadAttentionPoolingHead as Phi4MultimodalVisionMultiheadAttentionPoolingHead,
 )
-from .configuration_phi4_multimodal import Phi4MultimodalConfig, Phi4MultimodalVisionConfig
 from .audio_encoder import (
+    Phi4MultimodalAudioAttention,
+    Phi4MultimodalAudioConformerEncoderLayer,
+    Phi4MultimodalAudioConvModule,
+    Phi4MultimodalAudioDepthWiseSeparableConv1d,
+    Phi4MultimodalAudioEmbedding,
+    Phi4MultimodalAudioGluPointWiseConv,
+    Phi4MultimodalAudioMeanVarianceNormLayer,
+    Phi4MultimodalAudioMLP,
+    Phi4MultimodalAudioModel,
+    Phi4MultimodalAudioNemoConvSubsampling,
+    Phi4MultimodalAudioPreTrainedModel,
+    Phi4MultimodalAudioRelativeAttentionBias,
     adaptive_enc_mask,
     unfold_tensor,
-    Phi4MultimodalAudioPreTrainedModel,
-    Phi4MultimodalAudioModel,
-    Phi4MultimodalAudioEmbedding,
-    Phi4MultimodalAudioAttention,
-    Phi4MultimodalAudioConvModule,
-    Phi4MultimodalAudioConformerEncoderLayer,
-    Phi4MultimodalAudioDepthWiseSeparableConv1d,
-    Phi4MultimodalAudioGluPointWiseConv,
-    Phi4MultimodalAudioMLP,
-    Phi4MultimodalAudioMeanVarianceNormLayer,
-    Phi4MultimodalAudioNemoConvSubsampling,
-    Phi4MultimodalAudioRelativeAttentionBias,
 )
+from .configuration_phi4_multimodal import Phi4MultimodalConfig, Phi4MultimodalVisionConfig
 
 
 class Phi4MultimodalVisionAttention(SiglipAttention):

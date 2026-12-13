@@ -25,7 +25,7 @@ from gptqmodel_torch.mla_config import LatentProjectionConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 from ..mlp_schedule import DensePrefixMLPConfig
 
 

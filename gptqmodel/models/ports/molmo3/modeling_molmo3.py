@@ -8,9 +8,6 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin, LogitsProcessorList
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import ModelOutput
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
@@ -22,6 +19,14 @@ from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import eager_attention_forward
 from ..native.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3RMSNorm, Qwen3RotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipMLP
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithPast,
+    BaseModelOutputWithPooling,
+    CausalLMOutputWithPast,
+    GradientCheckpointingLayer,
+    slice_logits_to_keep,
+)
 from .checkpoint import checkpoint_mapping
 from .configuration_molmo3 import Molmo3Config, Molmo3TextConfig, Molmo3VisionConfig
 from .grounding import (

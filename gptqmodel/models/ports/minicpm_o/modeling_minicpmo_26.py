@@ -25,8 +25,8 @@ import numpy as np
 import torch
 from PIL import Image
 from torch import nn
-from transformers.modeling_outputs import ModelOutput
 
+from ..runtime import ModelOutput
 from .cache import cache_from_pairs, cache_pairs
 from .modeling_minicpmo import MiniCPMO, MiniCPMOPreTrainedModel, MultiModalProjector
 from .native import Qwen2ForCausalLM

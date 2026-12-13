@@ -3,8 +3,6 @@
 
 import torch
 from torch import nn
-from transformers.modeling_outputs import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
-from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.activations import ACT2FN
@@ -14,6 +12,7 @@ from ..configuration import ModelingConfig
 from ..native.llava.modeling_llava import LlavaForConditionalGeneration, LlavaModel, LlavaPreTrainedModel
 from ..native.smolvlm.configuration_smolvlm import SmolVLMVisionConfig
 from ..native.smolvlm.modeling_smolvlm import SmolVLMVisionTransformer
+from ..runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast, slice_logits_to_keep
 
 
 class AriaVisionConfig(SmolVLMVisionConfig):

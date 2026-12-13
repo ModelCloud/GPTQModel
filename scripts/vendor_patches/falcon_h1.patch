@@ -6,15 +6,16 @@
  # Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
  # Copyright 2025 TII and the HuggingFace Inc. team. All rights reserved.
  #
-@@ -17,20 +18,22 @@
+@@ -16,21 +17,22 @@
+ """FalconH1 model configuration"""
  
  from huggingface_hub.dataclasses import strict
++from transformers.utils import auto_docstring
  
 -from transformers.configuration_utils import PreTrainedConfig
- from transformers.modeling_rope_utils import RopeParameters
- from transformers.utils import auto_docstring
-+
 +from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from transformers.utils import auto_docstring
 +from ..decoder_geometry import InferredHeadDim
  
  
@@ -34,7 +35,7 @@
          significantly.
      projectors_bias (`bool`, *optional*, defaults to `False`):
          Flag indicating whether or not to use bias in the input and output projections (["in_proj", "out_proj"]) of the attention block
-@@ -40,7 +43,7 @@
+@@ -40,7 +42,7 @@
          The multiplier for the embedding layer. This is used to scale the output of the embedding layer.
      mlp_multipliers (`list[float]`, *optional*):
          The multipliers for the MLP layers. This is used to scale the output of the MLP layers. The first value is
@@ -43,7 +44,7 @@
      key_multiplier (`float`, *optional*):
          The multiplier for the key layer. This is used to scale the output of the key layer.
      attention_out_multiplier (`float`, *optional*):
-@@ -56,7 +59,7 @@
+@@ -56,7 +58,7 @@
      """
  
      model_type = "falcon_h1"
@@ -52,7 +53,7 @@
      attribute_map = {"layer_types": "layers_block_type"}
  
      vocab_size: int = 128000
-@@ -65,12 +68,13 @@
+@@ -65,12 +67,13 @@
      intermediate_size: int = 14336
      num_hidden_layers: int = 32
      num_attention_heads: int = 32
@@ -67,7 +68,7 @@
      pad_token_id: int | None = 0
      bos_token_id: int | None = 1
      eos_token_id: int | list[int] | None = 2
-@@ -104,6 +108,9 @@
+@@ -104,6 +107,9 @@
      mlp_bias: bool = False
  
      def __post_init__(self, **kwargs):

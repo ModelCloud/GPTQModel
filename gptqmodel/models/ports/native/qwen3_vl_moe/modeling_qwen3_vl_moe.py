@@ -4,13 +4,13 @@
 
 from dataclasses import dataclass
 
-from transformers.modeling_outputs import (
+from transformers.utils.output_capturing import OutputRecorder
+
+from ...runtime import (
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
     MultimodalMoeCausalLMOutputWithPast,
 )
-from transformers.utils.output_capturing import OutputRecorder
-
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoePreTrainedModel, Qwen3MoeSparseMoeBlock, Qwen3MoeTopKRouter
 from ..qwen3_vl.modeling_qwen3_vl import (
     Qwen3VLForConditionalGeneration,

@@ -6,15 +6,16 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from transformers.integrations.moe import use_experts_implementation
-from transformers.modeling_outputs import MoeModelOutputWithPast, MoeCausalLMOutputWithPast
 from transformers.utils.output_capturing import OutputRecorder
+
+from ...runtime import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
 from ..lfm2.modeling_lfm2 import (
-    Lfm2PreTrainedModel,
-    Lfm2Model,
-    Lfm2ForCausalLM,
-    Lfm2DecoderLayer,
-    Lfm2MLP,
     Lfm2Attention,
+    Lfm2DecoderLayer,
+    Lfm2ForCausalLM,
+    Lfm2MLP,
+    Lfm2Model,
+    Lfm2PreTrainedModel,
 )
 from .configuration_lfm2_moe import Lfm2MoeConfig
 

@@ -12,11 +12,11 @@ import torch.nn.functional as F
 from torch import nn
 from torch.nn import LayerNorm
 from transformers.cache_utils import Cache
-from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils import logging
 
 from gptqmodel_torch.nn import rotate_pairs
 
+from ..runtime import GradientCheckpointingLayer
 from .configuration_chatglm import ChatGLMConfig
 
 

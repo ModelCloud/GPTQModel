@@ -16,7 +16,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ..configuration import ModelingConfig
-from ..rope_scaling import RopeParameters
+from ..rope_parameters import RopeParameters
 
 
 @strict

@@ -6,16 +6,17 @@
  from huggingface_hub.dataclasses import strict
 -
 -from transformers.configuration_utils import PreTrainedConfig
- from transformers.modeling_rope_utils import RopeParameters
+-from ...rope_parameters import RopeParameters
  from transformers.utils import auto_docstring
  from transformers.utils.type_validators import interval
- 
++
 +from gptqmodel_torch.deltanet_config import OlmoDeltaNetConfig
 +
 +from ...configuration import ModelingConfig
 +from ...configuration_group import GroupedConfigMixin
++from ...rope_parameters import RopeParameters
 +from ..decoder_geometry import InferredHeadDim
-+
+ 
  
  @auto_docstring(checkpoint="allenai/Olmo-Hybrid-7B")
  @strict

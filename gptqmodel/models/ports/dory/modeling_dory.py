@@ -9,9 +9,7 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import PreTrainedModel
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
@@ -21,6 +19,7 @@ from gptqmodel_torch.dory import DoryL2Norm, dory_ffn_input, dory_gate, dory_int
 from ..layer_rotary import LayerRotaryEmbedding
 from ..model_entry import TypedPreTrainedModel
 from ..native.llama.modeling_llama import LlamaForCausalLM, apply_rotary_pos_emb, eager_attention_forward
+from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPast, GradientCheckpointingLayer
 from .checkpoint import weight_mapping
 from .configuration_dory import DoryConfig
 

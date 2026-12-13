@@ -11,9 +11,7 @@ from transformers.core_model_loading import Concatenate, MergeModulelist, Weight
 from transformers.generation import GenerationMixin
 from transformers.integrations import use_experts_implementation
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast, TokenClassifierOutput
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
+from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import can_return_tuple
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
@@ -32,6 +30,13 @@ from gptqmodel_torch.nn import softcap_logits
 from ..model_entry import TypedPreTrainedModel
 from ..native.lfm3.modeling_lfm3 import Lfm3RotaryEmbedding
 from ..native.llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GradientCheckpointingLayer,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    TokenClassifierOutput,
+)
 from .configuration import BeamConfig
 
 

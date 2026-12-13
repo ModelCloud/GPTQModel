@@ -15,7 +15,6 @@ import torch
 from torch import nn
 from transformers import GenerationMixin
 from transformers.cache_utils import DynamicCache
-from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.openvla_ops import (
@@ -32,6 +31,7 @@ from gptqmodel_torch.openvla_ops import (
 from ....utils.dependency import require_timm_version
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
+from ..runtime import CausalLMOutputWithPast
 from .configuration_prismatic import OpenVLAConfig, PrismaticConfig
 
 

@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen3 Omni MoE audio-visual thinker."""
 
-from transformers.modeling_outputs import MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
-
 from gptqmodel_torch.qwen3_vl_ops import Qwen3OmniMoeVisionPatchMerger as Qwen3OmniMoeVisionPatchMerger
 
+from ...runtime import MultimodalMoeBaseModelOutputWithPast, MultimodalMoeCausalLMOutputWithPast
 from .._qwen_omni_audio import OmniAudioEncoder
 from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel, OmniVisionRotaryAlias
 from ..qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel

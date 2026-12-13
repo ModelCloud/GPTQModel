@@ -21,7 +21,7 @@ from transformers.utils import auto_docstring
 from gptqmodel_torch.hunyuan_layers import hunyuan_rope_parameters
 
 from ...configuration import ModelingConfig
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 
 
 @auto_docstring(checkpoint="tencent/Hunyuan-7B-Instruct")

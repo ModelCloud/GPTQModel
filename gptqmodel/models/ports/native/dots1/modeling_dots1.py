@@ -3,9 +3,9 @@
 """Dots1 checkpoint decoder implemented for GPT-QModel."""
 
 from transformers.masking_utils import create_masks_for_generate
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.output_capturing import OutputRecorder
 
+from ...runtime import ALL_ATTENTION_FUNCTIONS
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..dense_attention import DenseGqaAttention
 from ..llama.modeling_llama import LlamaRotaryEmbedding

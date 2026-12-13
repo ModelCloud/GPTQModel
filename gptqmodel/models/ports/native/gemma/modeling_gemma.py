@@ -5,12 +5,7 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import (
-    GenericForSequenceClassification,
-    GenericForTokenClassification,
-    GradientCheckpointingLayer,
-)
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+from transformers.modeling_layers import GenericForSequenceClassification, GenericForTokenClassification
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
@@ -20,6 +15,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 
 from ...rotary import RotaryEmbedding
+from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward

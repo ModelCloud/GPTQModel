@@ -1,11 +1,17 @@
 --- a/muse_glimmer/configuration_muse_glimmer.py
 +++ b/muse_glimmer/configuration_muse_glimmer.py
-@@ -19,10 +19,12 @@
- from transformers.modeling_rope_utils import RopeParameters
- from transformers.utils import auto_docstring
- 
-+from ...configuration import ModelingConfig
+@@ -14,15 +14,16 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
++from transformers.utils import auto_docstring
 +
++from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from transformers.utils import auto_docstring
+ 
  
  @auto_docstring(checkpoint="meta-models/Muse-Glimmer-30B")
  @strict
@@ -14,7 +20,7 @@
      r"""
      pos_emb_height (`int`, *optional*):
          Initial position embedding height.
-@@ -49,9 +51,9 @@
+@@ -49,9 +50,9 @@
      rope_parameters: dict | None = None
      base_model_tp_plan = {
          "patch_embedder.patch_embedding": "colwise_gather_output",
@@ -27,7 +33,7 @@
          "layers.*.attn.proj": "rowwise",
          "layers.*.mlp.fc1": "colwise",
          "layers.*.mlp.fc2": "rowwise",
-@@ -73,7 +75,7 @@
+@@ -73,7 +74,7 @@
  
  @auto_docstring(checkpoint="meta-models/Muse-Glimmer-30B")
  @strict
@@ -36,7 +42,7 @@
      r"""
      final_logit_softcapping (`float`, *optional*, defaults to 20.0):
          scaling factor when applying tanh softcapping on the logits.
-@@ -93,17 +95,17 @@
+@@ -93,17 +94,17 @@
  
      model_type = "muse_glimmer_text"
      base_model_tp_plan = {
@@ -63,7 +69,7 @@
          "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
          "norm": (["hidden_states"], ["hidden_states"]),
      }
-@@ -166,7 +168,7 @@
+@@ -166,7 +167,7 @@
  
  @auto_docstring(checkpoint="meta-models/Muse-Glimmer-30B")
  @strict
@@ -72,3 +78,14 @@
      r"""
      out_hidden_size (`int`, *optional*, defaults to 6144):
          Output dimension of the vision encoder after patch merging (input width of the multimodal projection).
+@@ -194,8 +195,8 @@
+         "vision_config": MuseGlimmerVisionConfig,
+     }
+     base_model_tp_plan = {
+-        "vision_adapter.fc1": "colwise",
+-        "vision_adapter.fc2": "rowwise",
++        "vision_adapter.up": "colwise",
++        "vision_adapter.down": "rowwise",
+         "vision_projection": "colwise_gather_output",
+     }
+ 

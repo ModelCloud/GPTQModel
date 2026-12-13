@@ -5,7 +5,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils import ModelOutput
 from transformers.utils.generic import can_return_tuple
 
@@ -14,6 +13,7 @@ from gptqmodel_torch.xlnet_state import xlnet_generation_inputs
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
+from ..runtime import GradientCheckpointingLayer
 
 
 class XLNetConfig(ModelingConfig):

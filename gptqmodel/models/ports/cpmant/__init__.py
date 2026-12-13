@@ -4,8 +4,6 @@
 from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
@@ -14,6 +12,7 @@ from gptqmodel_torch.cpmant_layers import CpmAntAttention, CpmAntLayer, build_ba
 from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
 from ..native.llama.modeling_llama import LlamaForCausalLM
+from ..runtime import BaseModelOutputWithPast, GradientCheckpointingLayer
 
 
 class CpmAntConfig(ModelingConfig):

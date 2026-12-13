@@ -22,7 +22,7 @@ from gptqmodel_torch.qwen_omni_audio_window import SpatialAudioWindowConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 from ..configuration_omni_geometry import OmniSpatialConfig, OmniThinkerSpatialConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 from ..decoder_geometry import DecoderGeometryOverrides, InferredHeadDim

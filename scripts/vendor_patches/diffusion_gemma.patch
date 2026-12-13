@@ -140,6 +140,26 @@
  # Do not edit by hand except to keep it on the 5.26 ABI; see docs/transformers5-model-ports.md.
  # Copyright 2026 the HuggingFace Team. All rights reserved.
  #
+@@ -24,7 +25,6 @@
+ from typing import Any
+ 
+ import torch
+-
+ from transformers.cache_utils import (
+     Cache,
+     DynamicCache,
+@@ -46,9 +46,10 @@
+     STATIC_CACHE_IMPLEMENTATIONS,
+ )
+ from transformers.generation.streamers import BaseStreamer
+-from ...runtime import ModelOutput
+ from transformers.utils import logging
+ from transformers.utils.deprecation import deprecate_kwarg
++
++from ...runtime import ModelOutput
+ 
+ 
+ logger = logging.get_logger(__name__)
 @@ -825,13 +826,14 @@
          # 2. Finalize and return
          if streamer is not None:

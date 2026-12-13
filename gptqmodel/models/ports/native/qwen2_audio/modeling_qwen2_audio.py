@@ -9,12 +9,12 @@ from torch import nn
 from torch.nn import functional as F
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_bidirectional_mask
-from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.log_mel_encoder import log_mel_embeddings
 
+from ...runtime import BaseModelOutput, BaseModelOutputWithPast, CausalLMOutputWithPast
 from ..auto import AutoModel, NativePreTrainedModel
 from ..voxtral.modeling_voxtral import VoxtralEncoder
 from .configuration_qwen2_audio import Qwen2AudioConfig, Qwen2AudioEncoderConfig

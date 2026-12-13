@@ -5,13 +5,18 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from gptqmodel_torch.activations import ACT2FN
 from transformers.generation import GenerationMixin
-from transformers.modeling_outputs import BaseModelOutputWithPast, BaseModelOutputWithPooling, CausalLMOutputWithPast
-from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.output_capturing import capture_outputs
 
+from gptqmodel_torch.activations import ACT2FN
+
+from ...runtime import (
+    BaseModelOutputWithPast,
+    BaseModelOutputWithPooling,
+    CausalLMOutputWithPast,
+    slice_logits_to_keep,
+)
 from ..auto import AutoModel, NativePreTrainedModel
 from ..whisper.modeling_whisper import WhisperEncoder, WhisperEncoderLayer
 from .configuration_voxtral import VoxtralConfig, VoxtralEncoderConfig

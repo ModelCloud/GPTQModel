@@ -21,7 +21,7 @@ from gptqmodel_torch.expert_selection import OcrExpertSelectionConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 
 
 @auto_docstring(checkpoint="baidu/Unlimited-OCR")

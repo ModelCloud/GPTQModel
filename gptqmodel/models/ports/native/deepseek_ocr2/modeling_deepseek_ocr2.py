@@ -3,32 +3,34 @@
 """DeepSeek OCR2 patch encoder, visual queries and expert decoder."""
 
 from dataclasses import dataclass
+
 import torch
 from torch import nn
 from transformers import initialization as init
 from transformers.generation import GenerationMixin
-from transformers.modeling_outputs import (
-    BaseModelOutputWithPooling,
+from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
+from transformers.utils.output_capturing import OutputRecorder, capture_outputs
+
+from ...runtime import (
     BaseModelOutput,
+    BaseModelOutputWithPooling,
     MultimodalMoeBaseModelOutputWithPast,
     MultimodalMoeCausalLMOutputWithPast,
+    slice_logits_to_keep,
 )
-from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
-from transformers.utils.output_capturing import capture_outputs, OutputRecorder
-from transformers.modeling_utils import slice_logits_to_keep
 from ..auto import NativePreTrainedModel
 from ..deepseek_v2.modeling_deepseek_v2 import DeepseekV2Moe, DeepseekV2TopkRouter
 from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3DecoderLayer, DeepseekV3Model, DeepseekV3PreTrainedModel
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
 from ..got_ocr2.modeling_got_ocr2 import GotOcr2VisionEncoder
 from ..llama.modeling_llama import LlamaAttention, LlamaMLP, LlamaRMSNorm, LlamaRotaryEmbedding
-from ..qwen2.modeling_qwen2 import Qwen2DecoderLayer, Qwen2RotaryEmbedding, Qwen2RMSNorm, Qwen2Attention
+from ..qwen2.modeling_qwen2 import Qwen2Attention, Qwen2DecoderLayer, Qwen2RMSNorm, Qwen2RotaryEmbedding
 from .configuration_deepseek_ocr2 import (
     DeepseekOcr2Config,
+    DeepseekOcr2SamVisionConfig,
     DeepseekOcr2TextConfig,
     DeepseekOcr2VisionConfig,
     DeepseekOcr2VisionEncoderConfig,
-    DeepseekOcr2SamVisionConfig,
 )
 
 

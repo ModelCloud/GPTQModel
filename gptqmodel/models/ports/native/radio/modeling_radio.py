@@ -6,15 +6,13 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutput
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils import ModelOutput
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ...runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutput, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import eager_attention_forward
 from .configuration_radio import RadioConfig

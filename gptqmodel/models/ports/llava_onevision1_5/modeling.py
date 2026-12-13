@@ -3,11 +3,6 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_outputs import (
-    BaseModelOutputWithPooling,
-    MultimodalBaseModelOutputWithPast,
-    MultimodalCausalLMOutputWithPast,
-)
 from transformers.utils import can_return_tuple
 from transformers.vision_utils import get_vision_position_ids
 
@@ -19,6 +14,11 @@ from ..native.qwen3_vl.modeling_qwen3_vl import (
     Qwen3VLVisionRotaryEmbedding,
 )
 from ..native.siglip.modeling_siglip import SiglipMLP
+from ..runtime import (
+    BaseModelOutputWithPooling,
+    MultimodalBaseModelOutputWithPast,
+    MultimodalCausalLMOutputWithPast,
+)
 from .configuration import LlavaOnevision15Config, LlavaOnevision15VisionConfig
 
 

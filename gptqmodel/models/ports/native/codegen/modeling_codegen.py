@@ -5,10 +5,6 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import (
-    GradientCheckpointingLayer,
-)
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.gptj_ops import apply_rotary_pos_emb as apply_rotary_pos_emb
@@ -16,6 +12,7 @@ from gptqmodel_torch.gptj_ops import create_sinusoidal_positions as create_sinus
 from gptqmodel_torch.gptj_ops import eager_attention_forward as eager_attention_forward
 from gptqmodel_torch.gptj_ops import rotate_every_two as rotate_every_two
 
+from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel
 from ..gptj.modeling_gptj import GPTJBlock, GPTJForCausalLM, GPTJModel
 from .configuration_codegen import CodeGenConfig

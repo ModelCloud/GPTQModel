@@ -8,9 +8,7 @@ from transformers.modeling_layers import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
-    GradientCheckpointingLayer,
 )
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from gptqmodel_torch.attention import expand_single_head_kv as repeat_kv  # noqa: F401 - model module export
 from gptqmodel_torch.attention import qwen_eager_attention as eager_attention_forward
@@ -18,6 +16,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import PreNormDecoderForward

@@ -8,7 +8,6 @@ from __future__ import annotations
 import torch
 from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
-from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -19,6 +18,7 @@ from ...dispatch import is_dispatch_cache
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM, Qwen2Model, Qwen2PreTrainedModel
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
+from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast
 from .configuration_locateanything import normalize_block_config
 from .mask_utils import (
     apply_cached_window,

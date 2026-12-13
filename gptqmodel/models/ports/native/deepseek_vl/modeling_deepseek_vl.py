@@ -4,10 +4,9 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_outputs import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
-from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
 
+from ...runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast, slice_logits_to_keep
 from ..auto import AutoModel, NativePreTrainedModel
 from .configuration_deepseek_vl import DeepseekVLConfig
 

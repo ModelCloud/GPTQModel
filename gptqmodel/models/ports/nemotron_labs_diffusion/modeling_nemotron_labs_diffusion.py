@@ -10,11 +10,11 @@ import torch
 from torch import nn
 from torch.nn import CrossEntropyLoss
 from transformers.cache_utils import Cache
-from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import ModelOutput
 
+from ..runtime import BaseModelOutput
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
 from .generation import DiffusionGenerationMixin
 from .modeling_ministral import Ministral3Model, Ministral3PreTrainedModel

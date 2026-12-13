@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from transformers.generation import GenerationMixin
-from transformers.modeling_outputs import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
 from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.lfm2_vl import Lfm2VlMultiModalProjector
 
+from ...runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
 from ..auto import AutoModel, NativePreTrainedModel
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
 from .configuration_lfm2_vl import Lfm2VlConfig

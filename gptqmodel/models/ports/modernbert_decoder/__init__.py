@@ -7,9 +7,6 @@ from transformers.conversion_mapping import (
     register_checkpoint_conversion_mapping,
 )
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import CausalLMOutputWithPast
-from transformers.modeling_utils import slice_logits_to_keep
 from transformers.utils import can_return_tuple
 
 from gptqmodel_torch.activations import ACT2FN
@@ -19,6 +16,7 @@ from ..inkling2_loop.conversion import CheckpointRename
 from ..native.gemma2.modeling_gemma2 import Gemma2Model
 from ..native.gemma3.modeling_gemma3 import Gemma3PreTrainedModel, Gemma3RotaryEmbedding
 from ..native.llama.modeling_llama import LlamaAttention
+from ..runtime import CausalLMOutputWithPast, GradientCheckpointingLayer, slice_logits_to_keep
 
 
 _CHECKPOINT_CONVERSION_MAPPING = [

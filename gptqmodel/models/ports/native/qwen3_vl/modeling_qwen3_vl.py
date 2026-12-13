@@ -7,7 +7,6 @@ from math import isqrt
 
 import torch
 from torch import nn
-from transformers.modeling_outputs import BaseModelOutputWithPooling
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 from transformers.vision_utils import (
@@ -24,6 +23,7 @@ from gptqmodel_torch.qwen3_vl_ops import (
     timestamped_video_grids,
 )
 
+from ...runtime import BaseModelOutputWithPooling
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
 from .._qwen2_vision import AxialRotaryEmbedding, VisionAttention, VisionBlock
 from ..decoder_rotary import default_rotary_frequencies

@@ -18,7 +18,7 @@ from huggingface_hub.dataclasses import strict
 from transformers.utils import auto_docstring
 
 from ...configuration import ModelingConfig
-from ...rope_scaling import RopeParameters
+from ...rope_parameters import RopeParameters
 
 
 @auto_docstring(checkpoint="mistral-labs/pixtral-12b")

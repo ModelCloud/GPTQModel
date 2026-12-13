@@ -5,9 +5,9 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.generic import is_flash_attention_requested
 
+from ...runtime import ALL_ATTENTION_FUNCTIONS
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from .._qwen2_vision import AxialRotaryEmbedding, PackedVisionModel, VisionBlock, apply_rotary_pos_emb_vision
 from ..dense_mlp import ActivatedGatedMLP

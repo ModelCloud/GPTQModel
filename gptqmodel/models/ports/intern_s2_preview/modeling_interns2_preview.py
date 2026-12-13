@@ -25,9 +25,6 @@ import torch.nn as nn
 from transformers.cache_utils import Cache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling, ModelOutput
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple, logging, torch_compilable_check
 from transformers.utils.deprecation import deprecate_kwarg
@@ -45,6 +42,13 @@ from ..native.qwen3_5_moe.modeling_qwen3_5_moe import (
 from ..native.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeTextModel as InternS2PreviewTextModel
 from ..native.qwen3_5_moe.modeling_qwen3_5_moe import (
     Qwen3_5MoeVisionModel as InternS2PreviewVisionModel,
+)
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutput,
+    BaseModelOutputWithPooling,
+    GradientCheckpointingLayer,
+    ModelOutput,
 )
 from .configuration_interns2_preview import (
     InternS2PreviewConfig,

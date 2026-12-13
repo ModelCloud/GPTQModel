@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """NanoChat with nonparametric RMS normalization and soft-capped logits."""
 from torch import nn
-from transformers.modeling_layers import GradientCheckpointingLayer
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -16,6 +15,7 @@ from ..native.llama.modeling_llama import (
     LlamaRotaryEmbedding,
 )
 from ..native.qwen3.modeling_qwen3 import Qwen3Attention
+from ..runtime import GradientCheckpointingLayer
 
 
 class NanoChatConfig(LlamaConfig):

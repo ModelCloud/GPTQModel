@@ -7,7 +7,6 @@ import torch
 from torch import nn
 from transformers import GenerationMixin
 from transformers.cache_utils import Cache, DynamicCache, EncoderDecoderCache
-from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.utils import ModelOutput, can_return_tuple
 
 from gptqmodel_torch.prophetnet_config import RelativePositionConfig
@@ -16,6 +15,7 @@ from gptqmodel_torch.prophetnet_layers import ProphetNetDecoder, ProphetNetLayer
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
 from ..native.auto import NativePreTrainedModel
+from ..runtime import GradientCheckpointingLayer
 
 
 class ProphetNetConfig(GroupedConfigMixin, ModelingConfig):

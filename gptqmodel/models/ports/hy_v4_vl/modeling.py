@@ -10,12 +10,6 @@ from torch.nn import functional as F
 from transformers import DynamicCache, GenerationMixin, PreTrainedModel
 from transformers.integrations import use_experts_implementation
 from transformers.masking_utils import create_causal_mask
-from transformers.modeling_outputs import (
-    BaseModelOutputWithPooling,
-    MoeCausalLMOutputWithPast,
-    MoeModelOutputWithPast,
-    MultimodalMoeBaseModelOutputWithPast,
-)
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
 
 from ..model_entry import TypedPreTrainedModel
@@ -32,6 +26,12 @@ from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32TopkRouter,
 )
 from ..native.hunyuan_vl.modeling_hunyuan_vl import HunYuanVLVisionBlock, HunYuanVLVisionPatchEmbed
+from ..runtime import (
+    BaseModelOutputWithPooling,
+    MoeCausalLMOutputWithPast,
+    MoeModelOutputWithPast,
+    MultimodalMoeBaseModelOutputWithPast,
+)
 from .checkpoint import checkpoint_mapping
 from .configuration import HYV4VLConfig, HYV4VLTextConfig, HYV4VLVisionConfig
 

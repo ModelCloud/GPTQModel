@@ -4,10 +4,10 @@
 import torch
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_outputs import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
 
 from gptqmodel_torch.vision_patches import merge_square_patches
 
+from ...runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
 from ..clip.modeling_clip import CLIPMLP, CLIPAttention
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder
 from ..idefics2.modeling_idefics2 import (

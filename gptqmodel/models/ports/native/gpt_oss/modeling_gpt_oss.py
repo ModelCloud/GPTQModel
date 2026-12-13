@@ -8,15 +8,15 @@ from torch.nn import functional as F
 from transformers.cache_utils import DynamicCache
 from transformers.integrations.moe import use_experts_implementation
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.modeling_outputs import MoeModelOutputWithPast
-from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 
+from ...runtime import ALL_ATTENTION_FUNCTIONS, MoeModelOutputWithPast
 from ..llama.modeling_llama import LlamaAttention, LlamaRotaryEmbedding, repeat_kv
 from ..mixtral import modeling_mixtral as mixtral
 from .configuration_gpt_oss import GptOssConfig
+
 
 load_balancing_loss_func = mixtral.load_balancing_loss_func
 

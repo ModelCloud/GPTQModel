@@ -4,14 +4,15 @@
  # See the License for the specific language governing permissions and
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
--
- from transformers.configuration_utils import PreTrainedConfig
- from transformers.modeling_rope_utils import RopeParameters
- from transformers.utils import auto_docstring
++from transformers.configuration_utils import PreTrainedConfig
++from transformers.utils import auto_docstring
  
+-from transformers.configuration_utils import PreTrainedConfig
 +from ...configuration import ModelingConfig
+ from ...rope_parameters import RopeParameters
+-from transformers.utils import auto_docstring
 +from ..configuration_vision_geometry import AxialVisionConfig
-+
+ 
  
  @auto_docstring(checkpoint="Qwen/Qwen3-VL-30B-A3B-Instruct")
  @strict

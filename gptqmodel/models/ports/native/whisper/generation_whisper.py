@@ -22,9 +22,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
-
 from transformers.cache_utils import EncoderDecoderCache
-
 from transformers.generation import GenerationConfig, GenerationMixin
 from transformers.generation.logits_process import (
     LogitsProcessorList,
@@ -34,9 +32,10 @@ from transformers.generation.logits_process import (
     WhisperTimeStampLogitsProcessor,
 )
 from transformers.generation.stopping_criteria import StoppingCriteriaList
-from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils import logging
 from transformers.utils.deprecation import deprecate_kwarg
+
+from ...runtime import BaseModelOutput
 from .tokenization_whisper import TASK_IDS, TO_LANGUAGE_CODE
 
 

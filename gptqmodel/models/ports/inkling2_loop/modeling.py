@@ -36,13 +36,7 @@ from transformers.masking_utils import (
     create_sliding_window_causal_mask,
     find_first_full_attention_index,
 )
-from transformers.modeling_layers import GradientCheckpointingLayer
-from transformers.modeling_outputs import (
-    BaseModelOutputWithPooling,
-    ModelOutput,
-    MoeModelOutputWithPast,
-)
-from transformers.modeling_utils import PreTrainedModel, slice_logits_to_keep
+from transformers.modeling_utils import PreTrainedModel
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.inkling2_layers import (
@@ -62,6 +56,13 @@ from gptqmodel_torch.inkling2_layers import (
 )
 
 from ..model_entry import TypedPreTrainedModel
+from ..runtime import (
+    BaseModelOutputWithPooling,
+    GradientCheckpointingLayer,
+    ModelOutput,
+    MoeModelOutputWithPast,
+    slice_logits_to_keep,
+)
 from .configuration import Inkling2LoopConfig, Inkling2LoopTextConfig
 from .conversion import build_checkpoint_mapping, dense_expert_conversions
 from .experts import Inkling2LoopExperts, build_experts

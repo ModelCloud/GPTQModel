@@ -1,17 +1,24 @@
 --- a/unlimited_ocr/configuration_unlimited_ocr.py
 +++ b/unlimited_ocr/configuration_unlimited_ocr.py
-@@ -19,10 +19,15 @@
- from transformers.modeling_rope_utils import RopeParameters
- from transformers.utils import auto_docstring
- 
+@@ -14,15 +14,19 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ from huggingface_hub.dataclasses import strict
+-
+ from transformers.configuration_utils import PreTrainedConfig
++from transformers.utils import auto_docstring
++
++from gptqmodel_torch.expert_selection import OcrExpertSelectionConfig
++
++from ...configuration import ModelingConfig
++from ...configuration_group import GroupedConfigMixin
+ from ...rope_parameters import RopeParameters
+-from transformers.utils import auto_docstring
+-
 -
 -@auto_docstring(checkpoint="baidu/Unlimited-OCR")
 -@strict
 -class UnlimitedOcrSamVisionConfig(PreTrainedConfig):
-+from gptqmodel_torch.expert_selection import OcrExpertSelectionConfig
-+
-+from ...configuration_group import GroupedConfigMixin
-+from ...configuration import ModelingConfig
 +
 +
 +@auto_docstring(checkpoint="baidu/Unlimited-OCR")
@@ -20,7 +27,7 @@
      r"""
      output_channels (`int`, *optional*, defaults to 256):
          Dimensionality of the output channels in the Patch Encoder.
-@@ -67,7 +72,7 @@
+@@ -67,7 +71,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
@@ -29,7 +36,7 @@
      r"""
      Example:
  
-@@ -105,7 +110,7 @@
+@@ -105,7 +109,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
@@ -38,7 +45,7 @@
      r"""
      sam_config (`dict` or `UnlimitedOcrSamVisionConfig`, *optional*):
          Configuration for the SAM vision encoder. Defaults to `UnlimitedOcrSamVisionConfig()`.
-@@ -134,7 +139,7 @@
+@@ -134,7 +138,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
@@ -47,7 +54,7 @@
      r"""
      n_group (`int`, *optional*):
          Number of groups for grouped top-k expert routing.
-@@ -158,23 +163,24 @@
+@@ -158,23 +162,24 @@
      >>> configuration = model.config
      ```"""
  
@@ -83,7 +90,7 @@
          "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
          "norm": (["hidden_states"], ["hidden_states"]),
      }
-@@ -201,7 +207,7 @@
+@@ -201,7 +206,7 @@
      head_dim: int | None = None
      base_model_ep_plan = {
          "layers.*.mlp.experts.gate_up_proj": "grouped_gemm",
@@ -92,7 +99,7 @@
          "layers.*.mlp.experts": "ep_dispatch_experts",
      }
      attribute_map = {
-@@ -251,7 +257,7 @@
+@@ -251,7 +256,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
