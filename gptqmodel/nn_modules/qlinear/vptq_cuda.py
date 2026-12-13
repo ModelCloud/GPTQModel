@@ -15,7 +15,7 @@ from ...utils.backend import BACKEND
 from ...utils.rocm import IS_ROCM
 from ...utils.vptq_cuda import vptq_cuda_runtime_available, vptq_cuda_runtime_error
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import bias_narrows_losslessly, linear_fp32_reduce, linear_needs_wide_bias, linear_wide_bias
+from ._numerics import bias_narrows_losslessly, linear_fp32_reduce, linear_needs_wide_bias
 from .vptq_torch import VPTQLinear
 
 
@@ -212,6 +212,8 @@ class VPTQCudaLinear(VPTQLinear):
             weight = self._dequantize_cuda(preserve_half_range=preserve_half_range)
             execution_bias = self._promote_stored_bias(x, bias)
             if preserve_half_range:
+                from ._numerics import linear_wide_bias
+
                 out = linear_wide_bias(x, weight, execution_bias)
             else:
                 out = linear_fp32_reduce(x, weight.to(dtype=x.dtype), execution_bias)
