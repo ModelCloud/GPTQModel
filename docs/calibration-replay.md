@@ -339,3 +339,30 @@ flowchart TD
   Capture --> Serial --> Rewrite --> Layer
   Capture --> Worker --> Rewrite
 ```
+
+## Reusing captured token validity
+
+A decoder may receive a full square attention mask even when calibration
+statistics only need a row of valid token positions for each sample.
+`StageInputsCapture` derives these compact rows once from each captured layer
+mask. `CapturedAttentionMasks` stores them alongside the original attention
+masks, without adding arguments to model forwards. Continuation stores only
+the original masks, preserving the existing checkpoint layout and calibration
+identity. A resumed cache can derive the compact mask from its original masks.
+
+| Step | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Capture | Store the original attention mask. | Store the original mask and its compact token validity. |
+| Serial or worker replay | Normalize the square mask per forward. | Reuse token validity when the token grid matches and normalize otherwise. |
+| Model replay overrides | Adjust the decoder mask and the statistic mask when required. | Apply the same definition hooks after retrieving the base mask. |
+
+```mermaid
+flowchart TD
+    A["StageInputsCapture captures the decoder mask"] --> B["normalize_replay_keep_mask"]
+    B --> C["CapturedAttentionMasks records full and compact masks"]
+    C --> D{"replay_keep_mask finds the same token grid"}
+    D -- "yes" --> E["Move the compact mask to the replay device"]
+    D -- "no or missing compact mask" --> F["normalize_replay_keep_mask derives the vector"]
+    E --> G["prepare_layer_replay_keep_mask and processor.calibration_keep_mask"]
+    F --> G
+```

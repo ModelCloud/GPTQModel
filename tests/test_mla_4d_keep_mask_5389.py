@@ -263,3 +263,27 @@ def test_kv_b_proj_sample_is_the_same_at_batch_size_one_and_many(tmp_path, monke
         "batched calibration must accumulate the same rows per attention projection; "
         f"batch_size=4 {at_many} vs batch_size=1 {at_one}"
     )
+
+
+@pytest.mark.slow
+def test_eager_replay_reuses_the_token_mask_of_each_calibration_batch(tmp_path, monkeypatch):
+    from gptqmodel.looper import forward_executor, stage_inputs_capture
+    from gptqmodel.utils import looper_helpers
+    from gptqmodel.utils.attn_mask import normalize_seq_mask
+
+    _tiny_mla_model(tmp_path)
+    normalized = []
+
+    def observe(mask, seq_len=None):
+        keep = normalize_seq_mask(mask, seq_len=seq_len)
+        if torch.is_tensor(mask) and mask.ndim > 2:
+            normalized.append(keep.clone())
+        return keep
+
+    for owner in (stage_inputs_capture, forward_executor, looper_helpers):
+        monkeypatch.setattr(owner, "normalize_seq_mask", observe, raising=False)
+
+    _attention_rows(tmp_path, 4, monkeypatch)
+
+    assert len(normalized) == 2
+    assert normalized[0].sum().item() + normalized[1].sum().item() == sum(LENGTHS)

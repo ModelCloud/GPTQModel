@@ -14,7 +14,6 @@ import torch
 
 from .. import DEVICE_THREAD_POOL
 from ..nn_modules.hooked_linear import StopForward
-from ..utils.attn_mask import normalize_seq_mask
 from ..utils.logger import setup_logger
 from ..utils.looper_helpers import (
     clone_module_for_devices,
@@ -22,11 +21,12 @@ from ..utils.looper_helpers import (
     move_nested_to_device,
     rehome_module_to_device,
     release_module_replicas,
+    replay_keep_mask,
     select_forward_devices,
 )
 from ..utils.model import move_to, nested_move_to
 from ..utils.torch import torch_sync
-from .input_cache import spill_writer
+from .input_cache import CapturedAttentionMasks, spill_writer
 
 
 if TYPE_CHECKING:  # pragma: no cover - imports for typing only
@@ -486,10 +486,12 @@ class ForwardExecutor:
                 raw_mask = attention_masks[batch_idx]
                 attn_tensor = raw_mask if raw_mask is None else move_nested_to_device(raw_mask, device=exec_device)
 
-                keep_mask = None
-                if attn_tensor is not None:
-                    seq_len = layer_input[0].shape[1] if (len(layer_input) > 0 and layer_input[0].dim() >= 2) else None
-                    keep_mask = normalize_seq_mask(attn_tensor, seq_len=seq_len)
+                keep_mask = replay_keep_mask(
+                    CapturedAttentionMasks.keep_for_batch(attention_masks, batch_idx),
+                    attn_tensor,
+                    layer_input,
+                    exec_device,
+                )
 
                 additional_inputs: Dict[str, Optional[torch.Tensor]] = {"attention_mask": attn_tensor}
 
@@ -880,6 +882,7 @@ class ForwardExecutor:
                             reuse_kv=reuse_kv,
                             prev_kv=prev_kv,
                             write_shared_kv_cache=write_shared_kv_cache,
+                            captured_keep_mask=CapturedAttentionMasks.keep_for_batch(attention_masks, batch_idx),
                         )
                     )
 
