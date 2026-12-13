@@ -273,8 +273,11 @@ def retie_tied_weights(model) -> bool:
     return bool(snapshot)
 
 
-def tensors_equal_in_chunks(slice_a, slice_b, *, chunk_rows: int = 8) -> bool:
-    """Compare two safetensors ``get_slice`` handles without loading them whole."""
+_TIED_WEIGHT_COMPARE_WINDOW_BYTES = 2 * 1024**2
+
+
+def tensors_equal_in_chunks(slice_a, slice_b) -> bool:
+    """Compare two weight slices with bounded CPU reads and early exit."""
 
     shape_a = tuple(slice_a.get_shape())
     if shape_a != tuple(slice_b.get_shape()):
@@ -282,8 +285,21 @@ def tensors_equal_in_chunks(slice_a, slice_b, *, chunk_rows: int = 8) -> bool:
     if not shape_a:
         return bool(torch.equal(slice_a[:], slice_b[:]))
     rows = shape_a[0]
-    step = max(1, min(chunk_rows, rows))
-    for start in range(0, rows, step):
+    if rows == 0:
+        return True
+
+    # Read one row to establish the real materialized dtype and row width
+    # on both sides. Also reject an early mismatch before reading a window.
+    first_a, first_b = slice_a[:1], slice_b[:1]
+    if not torch.equal(first_a, first_b):
+        return False
+    row_bytes = max(first_a.nbytes, first_b.nbytes)
+    del first_a, first_b
+    if row_bytes == 0:
+        return True
+
+    step = max(1, _TIED_WEIGHT_COMPARE_WINDOW_BYTES // row_bytes)
+    for start in range(1, rows, step):
         end = min(start + step, rows)
         if not torch.equal(slice_a[start:end], slice_b[start:end]):
             return False
