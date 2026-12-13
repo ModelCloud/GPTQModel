@@ -42,6 +42,29 @@ inline float sealkv_inverse(float value, uint lane, threadgroup float* scratch) 
     }
     return value * metal::rsqrt(float(M));
 }
+
+template <uint M>
+inline void sealkv_hadamard_registers(thread float* values, uint lane) {
+    #pragma unroll
+    for (uint width = 1u; width < 32u; width <<= 1u) {
+        #pragma unroll
+        for (uint i = 0; i < M / 32u; ++i) {
+            float other = simd_shuffle_xor(values[i], width);
+            values[i] = (lane & width) == 0u ? values[i] + other : other - values[i];
+        }
+    }
+    #pragma unroll
+    for (uint width = 1u; width < M / 32u; width <<= 1u) {
+        #pragma unroll
+        for (uint i = 0; i < M / 64u; ++i) {
+            uint index = 2u * (i & ~(width - 1u)) + (i & (width - 1u));
+            float left = values[index];
+            float right = values[index + width];
+            values[index] = left + right;
+            values[index + width] = left - right;
+        }
+    }
+}
 """
 
 
@@ -49,7 +72,7 @@ inline float sealkv_inverse(float value, uint lane, threadgroup float* scratch) 
 def _encode_kernel():
     return mx.fast.metal_kernel(
         name="gptqmodel_sealkv_encode",
-        input_names=["rows", "book"],
+        input_names=["rows", "book", "rho"],
         output_names=["output"],
         source=r"""
             #pragma clang fp contract(off)
@@ -63,6 +86,7 @@ def _encode_kernel():
             threadgroup float cost[2][states];
             threadgroup float minima[states / 32u];
             threadgroup ushort winners[states / 32u];
+            threadgroup float samples[D];
             // Eight predecessor choices occupy 16 bits at rate 2 and
             // at most 32 bits at rates 3 and 4. Keep the trace on chip.
             threadgroup ushort trace_lo[trace_size];
@@ -72,11 +96,18 @@ def _encode_kernel():
             for (uint b = 0; b < branches; ++b) {
                 levels[b] = book[b * states + lane];
             }
+            if (NORMALIZE) {
+                float norm = rho[row];
+                for (uint i = lane; i < D; i += states) {
+                    samples[i] = 2.0f * rows[ulong(row) * D + i] / norm;
+                }
+            }
             cost[0][lane] = 0.0f;
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
             for (uint i = 0; i < bootstrap; ++i) {
-                float x = rows[ulong(row) * D + bootstrap - 1u - i];
+                uint coord = bootstrap - 1u - i;
+                float x = NORMALIZE ? samples[coord] : rows[ulong(row) * D + coord];
                 uint bank = i & 1u;
                 float best = INFINITY;
                 #pragma unroll
@@ -113,7 +144,7 @@ def _encode_kernel():
             for (uint i = 0; i < D; ++i) {
                 uint coord = D - 1u - i;
                 uint bank = i & 1u;
-                float x = rows[ulong(row) * D + coord];
+                float x = NORMALIZE ? samples[coord] : rows[ulong(row) * D + coord];
                 float best = INFINITY;
                 uint choice = 0;
                 #pragma unroll
@@ -207,6 +238,116 @@ def _replay_kernel():
     )
 
 
+@lru_cache(maxsize=1)
+def _unrotate_kernel():
+    return mx.fast.metal_kernel(
+        name="gptqmodel_sealkv_unrotate",
+        input_names=["x", "signs", "count"],
+        output_names=["output"],
+        header=_REPLAY_HELPERS,
+        source=r"""
+            uint row = threadgroup_position_in_grid.x * ROWS + simdgroup_index_in_threadgroup;
+            if (row >= count[0]) return;
+            uint lane = thread_index_in_simdgroup;
+            ulong base = ulong(row) * M;
+            float values[M / 32u];
+            #pragma unroll
+            for (uint i = 0; i < M / 32u; ++i) {
+                values[i] = float(x[base + 32u * i + lane]);
+            }
+            sealkv_hadamard_registers<M>(values, lane);
+            float scale = metal::rsqrt(float(M));
+            #pragma unroll
+            for (uint i = 0; i < M / 32u; ++i) {
+                uint col = 32u * i + lane;
+                output[base + col] = (values[i] * scale) * signs[col];
+            }
+        """,
+    )
+
+
+def unrotate(rows, signs):
+    """Apply the inverse signed rotation from the input dtype into FP32."""
+    width = rows.shape[-1]
+    count = rows.size // width
+    if not count:
+        return mx.empty(rows.shape, dtype=mx.float32)
+    if width in (32, 64, 128, 256) and mx.default_device() == mx.gpu:
+        threads = _CACHE_REPLAY_ROWS * 32
+        groups = (count + _CACHE_REPLAY_ROWS - 1) // _CACHE_REPLAY_ROWS
+        return _unrotate_kernel()(
+            inputs=[rows, signs, mx.array([count], dtype=mx.uint32)],
+            template=[("M", width), ("ROWS", _CACHE_REPLAY_ROWS)],
+            grid=(groups * threads, 1, 1),
+            threadgroup=(threads, 1, 1),
+            output_shapes=[rows.shape],
+            output_dtypes=[mx.float32],
+        )[0]
+    hadamard = llvq_rotate_mlx(
+        rows.astype(mx.float32).reshape(count, width), mx.ones_like(signs), width=width, blocks=1,
+    )
+    return hadamard.reshape(rows.shape) * signs
+
+
+@lru_cache(maxsize=1)
+def _center_kernel():
+    return mx.fast.metal_kernel(
+        name="gptqmodel_sealkv_center",
+        input_names=["rotated", "mean"],
+        output_names=["residual", "packed", "step"],
+        source=r"""
+            #pragma clang fp contract(off)
+            uint block = threadgroup_position_in_grid.x;
+            uint col = thread_position_in_threadgroup.x;
+            uint group = simdgroup_index_in_threadgroup;
+            threadgroup float maxima[D / 32u];
+            float m = mean[ulong(block) * D + col];
+            float maximum = simd_max(metal::abs(m));
+            if (D > 32) {
+                if ((col & 31u) == 0u) maxima[group] = maximum;
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                maximum = maxima[0];
+                #pragma unroll
+                for (uint i = 1u; i < D / 32u; ++i) maximum = metal::max(maximum, maxima[i]);
+            }
+            bfloat16_t step_bf16 = bfloat16_t(maximum / 7.0f);
+            float scale = float(step_bf16);
+            int level = int(metal::clamp(metal::rint(m / metal::max(scale, 1e-30f)), -8.0f, 7.0f)) + 8;
+            int other = simd_shuffle_xor(level, 1u);
+            if ((col & 1u) == 0u) {
+                packed[ulong(block) * (D / 2u) + (col >> 1)] = uchar(level | (other << 4));
+            }
+            if (col == 0u) step[block] = step_bf16;
+            float offset = float(level - 8) * scale;
+            ulong row = ulong(block) * 16u * D + col;
+            #pragma unroll
+            for (uint i = 0u; i < 16u; ++i) {
+                residual[row + i * D] = rotated[row + i * D] - offset;
+            }
+        """,
+    )
+
+
+def center(rotated):
+    """Center rotated keys or values using the packed block mean."""
+    mean = rotated.mean(axis=-2, keepdims=True)
+    width = rotated.shape[-1]
+    if mean.size and rotated.shape[-2] == 16 and width in (32, 64, 128, 256) and mx.default_device() == mx.gpu:
+        return _center_kernel()(
+            inputs=[rotated, mean],
+            template=[("D", width)],
+            grid=(mean.size, 1, 1),
+            threadgroup=(width, 1, 1),
+            output_shapes=[rotated.shape, (*mean.shape[:-1], width // 2), (*mean.shape[:-1], 1)],
+            output_dtypes=[mx.float32, mx.uint8, mx.bfloat16],
+        )
+    step = (mx.abs(mean).max(axis=-1, keepdims=True) / 7.0).astype(mx.bfloat16)
+    step_f32 = step.astype(mx.float32)
+    levels = mx.clip(mx.round(mean / mx.maximum(step_f32, 1e-30)), -8, 7).astype(mx.int32)
+    residual = rotated - levels.astype(mx.float32) * step_f32
+    return residual, _pack_codes(levels + 8, 4), step
+
+
 @lru_cache(maxsize=_REPLAY_SPANS)
 def _cache_replay_kernel(spans):
     fields = ("codes", "mean", "scale", "step")
@@ -280,25 +421,7 @@ def _cache_replay_kernel(spans):
             }
             // Keep one row in a SIMD group. The first five stages shuffle
             // within a slice, and the remaining stages combine registers.
-            #pragma unroll
-            for (uint width = 1u; width < 32u; width <<= 1u) {
-                #pragma unroll
-                for (uint i = 0; i < M / 32u; ++i) {
-                    float other = simd_shuffle_xor(values[i], width);
-                    values[i] = (lane & width) == 0u ? values[i] + other : other - values[i];
-                }
-            }
-            #pragma unroll
-            for (uint width = 1u; width < M / 32u; width <<= 1u) {
-                #pragma unroll
-                for (uint i = 0; i < M / 64u; ++i) {
-                    uint index = 2u * (i & ~(width - 1u)) + (i & (width - 1u));
-                    float left = values[index];
-                    float right = values[index + width];
-                    values[index] = left + right;
-                    values[index + width] = left - right;
-                }
-            }
+            sealkv_hadamard_registers<M>(values, lane);
             float output_scale = metal::rsqrt(float(M));
             #pragma unroll
             for (uint i = 0; i < M / 32u; ++i) {
@@ -405,8 +528,8 @@ def _window_codes(codes, bits, width):
     return index
 
 
-def encode(rows, bits, book):
-    """Encode FP32 rows with the SealKV tail-biting Viterbi pass."""
+def encode(rows, bits, book, *, rho=None):
+    """Encode FP32 rows, normalizing residuals when a row scale is supplied."""
 
     if bits not in (2, 3, 4):
         raise ValueError("SealKV MLX encode supports 2, 3 or 4 bits")
@@ -417,6 +540,8 @@ def encode(rows, bits, book):
         raise ValueError("SealKV MLX encode requires a power-of-two width in [8, 256]")
     if book.shape != (1024,):
         raise ValueError("SealKV MLX encode requires a 1024-entry codebook")
+    if rho is not None and rho.shape != (*rows.shape[:-1], 1):
+        raise ValueError("SealKV MLX encode requires one normalization scale per row")
 
     packed_shape = (*rows.shape[:-1], width * bits // 8)
     if not rows.size:
@@ -425,14 +550,16 @@ def encode(rows, bits, book):
     if mx.default_device() == mx.gpu:
         states = 1 << (10 - bits)
         packed = _encode_kernel()(
-            inputs=[flat, book.astype(mx.float32)],
-            template=[("D", int(width)), ("BITS", int(bits))],
+            inputs=[flat, book.astype(mx.float32), book if rho is None else rho.astype(mx.float32)],
+            template=[("D", int(width)), ("BITS", int(bits)), ("NORMALIZE", rho is not None)],
             grid=(flat.shape[0] * states, 1, 1),
             threadgroup=(states, 1, 1),
             output_shapes=[packed_shape],
             output_dtypes=[mx.uint8],
         )[0]
         return packed
+    if rho is not None:
+        flat = 2.0 * flat / rho.reshape(-1, 1)
     return _encode_reference(flat, bits, book).reshape(packed_shape)
 
 

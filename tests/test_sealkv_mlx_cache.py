@@ -91,6 +91,38 @@ def test_mlx_sealkv_cache_head_dim_width():
     )
 
 
+def test_mlx_sealkv_fused_seal_preserves_packed_fields():
+    from gptqmodel.quantization.mlx_llvq import llvq_rotate_mlx
+    from gptqmodel.utils.sealkv_mlx import encode
+    from gptqmodel.utils.turboquant_mlx import _pack_codes
+
+    mx.random.seed(313)
+    cache = SealKVMlxCache(SealKVConfig(3, 2, codebook="cptc-rate3"), 128, dtype=mx.bfloat16)
+    shape = (2, 2, 8, 16, 128)
+    block = {name: mx.random.normal(shape, dtype=mx.bfloat16) for name in ("k", "v")}
+    actual = cache._seal(block)
+    for name, bits in (("k", 3), ("v", 2)):
+        source = block[name].astype(mx.float32).reshape(-1, 128)
+        rotated = llvq_rotate_mlx(source, mx.ones((128,)), width=128, blocks=1).reshape(shape) * cache.signs
+        mean = rotated.mean(axis=-2, keepdims=True)
+        step = (mx.abs(mean).max(axis=-1, keepdims=True) / 7).astype(mx.bfloat16)
+        levels = mx.clip(mx.round(mean / mx.maximum(step.astype(mx.float32), 1e-30)), -8, 7).astype(mx.int32)
+        residual = rotated - levels.astype(mx.float32) * step.astype(mx.float32)
+        rho = mx.maximum(mx.std(residual, axis=-1, keepdims=True), 1e-12)
+        expected = {
+            "codes": encode(2.0 * residual / rho, bits, cache.book),
+            "mean": _pack_codes(levels + 8, 4),
+            "scale": (rho / 2.0).astype(mx.bfloat16),
+            "step": step,
+        }
+        for field, tensor in expected.items():
+            observed = actual[f"{name}_{field}"]
+            assert observed.dtype == tensor.dtype
+            np.testing.assert_array_equal(
+                np.array(observed.astype(mx.float32)), np.array(tensor.astype(mx.float32)),
+            )
+
+
 @pytest.mark.parametrize("kb,codebook", [(2, "cptc-rate2"), (3, "cptc-rate3")])
 @pytest.mark.parametrize("spans", [1, 2, 4, 9])
 def test_mlx_sealkv_direct_replay_preserves_packed_history(kb, codebook, spans):

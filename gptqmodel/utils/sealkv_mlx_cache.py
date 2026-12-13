@@ -13,10 +13,8 @@ from __future__ import annotations
 
 import mlx.core as mx
 
-from ..quantization.mlx_llvq import llvq_rotate_mlx
 from .sealkv import SealKVConfig, _codec_tables
-from .sealkv_mlx import _REPLAY_SPANS, encode, replay, replay_cache
-from .turboquant_mlx import _pack_codes
+from .sealkv_mlx import _REPLAY_SPANS, center, encode, replay, replay_cache, unrotate
 
 
 class SealKVMlxCache:
@@ -39,38 +37,20 @@ class SealKVMlxCache:
         self.book = mx.array(book.detach().float().numpy())
 
     # -- codec ---------------------------------------------------------
-    def _unrotate(self, values):
-        shape = values.shape
-        hadamard = llvq_rotate_mlx(
-            values.astype(mx.float32).reshape(-1, self.head_dim),
-            mx.ones_like(self.signs),
-            width=self.head_dim,
-            blocks=1,
-        )
-        return hadamard.reshape(shape) * self.signs
-
     def _seal(self, block):
         record = {}
         for name, bits in (
             ("k", self.config.key_bits), ("v", self.config.value_bits),
         ):
-            rotated = self._unrotate(block[name])
-            mean = rotated.mean(axis=-2, keepdims=True)
-            step = (mx.abs(mean).max(axis=-1, keepdims=True) / 7.0).astype(mx.bfloat16)
-            step_f32 = step.astype(mx.float32)
-            levels = mx.clip(
-                mx.round(mean / mx.maximum(step_f32, 1e-30)), -8, 7,
-            ).astype(mx.int32)
-            residual = rotated - levels.astype(mx.float32) * step_f32
+            rotated = unrotate(block[name], self.signs)
+            residual, mean, step = center(rotated)
             rho = mx.maximum(
                 mx.std(residual, axis=-1, keepdims=True), 1e-12,
             )
             scale = (rho / 2.0).astype(mx.bfloat16)
-            record[name + "_codes"] = encode(
-                (2.0 * residual / rho).astype(mx.float32), bits, self.book,
-            )
+            record[name + "_codes"] = encode(residual, bits, self.book, rho=rho)
             record[name + "_scale"] = scale
-            record[name + "_mean"] = _pack_codes(levels + 8, 4)
+            record[name + "_mean"] = mean
             record[name + "_step"] = step
         return record
 
