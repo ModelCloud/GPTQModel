@@ -5,6 +5,14 @@ When updating the source release for the existing generated bundle, refresh it a
 `scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
 and run the native parity, auto-registry and definition-loading tests.
 
+## SigLIP2 positional interpolation scratch
+
+The positional resize previously formed the two-axis interpolation matrix
+for every patch in the batch before applying one weighted projection. Native
+and standalone towers now bound the temporary matrix by processing output
+positions in chunks. Each chunk uses the same interpolation weights and
+matrix multiplication as the original path.
+
 ## Models introduced in Transformers 5.23 through 5.25.1
 
 Comparing the 5.22.2 distribution with 5.25.1 yields 26 new model families. This count includes config-only families that share an existing decoder. Text, vision and audio components within one composite model count as one family.
