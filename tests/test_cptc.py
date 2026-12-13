@@ -1312,6 +1312,54 @@ def test_cptc_checkpoint_load_rejects_non_finite_scale():
         restored.post_init()
 
 
+def test_cptc_calibration_failure_cancels_inflight_pool_prewarm(tmp_path, monkeypatch):
+    import threading
+
+    from gptqmodel.utils import cptc_cpu, threadx
+
+    folder = tmp_path / "dense"
+    config = LlamaConfig(
+        vocab_size=8, hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+        num_attention_heads=2, num_key_value_heads=2, max_position_embeddings=32,
+    )
+    LlamaForCausalLM(config).save_pretrained(folder)
+    tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(folder)
+    qcfg = CPTCConfig(yaqa=True, trellis_depth=8, offload_to_disk=False, device="cpu")
+    model = GPTQModel.load(str(folder), quantize_config=qcfg, dtype=torch.float32)
+    threadx.shutdown_cpu_process_pool()
+    monkeypatch.setattr(threadx, "cpu_pack_workers", lambda total=None: 2)
+    entered, resume = threading.Event(), threading.Event()
+    running = []
+    original = cptc_cpu.cpu_ops
+
+    def paused_cpu_ops():
+        if threading.current_thread() is not threading.main_thread():
+            running.append(threading.current_thread())
+            entered.set()
+            if not resume.wait(timeout=30):
+                raise RuntimeError("prewarm test timed out")
+        return original()
+
+    monkeypatch.setattr(cptc_cpu, "cpu_ops", paused_cpu_ops)
+    try:
+        with pytest.raises(ValueError, match="empty after"):
+            model.quantize(CalibrationConfig(dataset=[[1, 2]], min_length=10))
+        assert entered.wait(timeout=10)
+        resume.set()
+        running[0].join(timeout=30)
+        assert not running[0].is_alive()
+        assert threadx._CPU_PROCESS_POOL is None
+
+        monkeypatch.setattr(cptc_cpu, "cpu_ops", original)
+        model.quantize(CalibrationConfig(dataset=[[1, 2, 1, 2]], min_length=1))
+        assert model.quantized
+        assert threadx._CPU_PROCESS_POOL is None
+    finally:
+        resume.set()
+        threadx.shutdown_cpu_process_pool()
+
+
 def test_cptc_legacy_dynamic_rules_survive_canonical_reload_and_resave(tmp_path, monkeypatch):
     monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda: 1)
     dense, quantized, resaved = (tmp_path / name for name in ("dense", "quantized", "resaved"))

@@ -629,9 +629,11 @@ def get_cpu_process_pool(workers: Optional[int] = None) -> Optional[CpuProcessPo
 
 
 def shutdown_cpu_process_pool(wait: bool = True) -> None:
-    global _CPU_PROCESS_POOL
-    with _CPU_PROCESS_POOL_LOCK:
-        pool, _CPU_PROCESS_POOL = _CPU_PROCESS_POOL, None
+    global _CPU_PROCESS_POOL, _PREWARM_THREAD
+    with _PREWARM_LOCK:
+        _PREWARM_THREAD = None
+        with _CPU_PROCESS_POOL_LOCK:
+            pool, _CPU_PROCESS_POOL = _CPU_PROCESS_POOL, None
     if pool is not None:
         pool.shutdown(wait=wait)
 
@@ -685,7 +687,12 @@ def prewarm_cpu_process_pool(warm_cptc_encoder: bool = False) -> bool:
                     from .cptc_cpu import cpu_ops
 
                     cpu_ops()
-                pool = get_cpu_process_pool()
+                with _PREWARM_LOCK:
+                    # A run can finish while the worker is still loading its
+                    # extension. Do not publish a pool after its teardown.
+                    if _PREWARM_THREAD is not threading.current_thread():
+                        return
+                    pool = get_cpu_process_pool()
                 if pool is not None:
                     pool.map(_cpu_pack_warmup_task, range(pool.workers), chunksize=1)
             except Exception:  # pragma: no cover - optional acceleration
