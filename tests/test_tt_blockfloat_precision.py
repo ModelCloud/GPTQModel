@@ -255,3 +255,24 @@ def test_pack_keeps_bias_independent_of_dense_source():
     torch.testing.assert_close(got, torch.full((1, 4), 17.25), rtol=0, atol=0)
     torch.testing.assert_close(packed.state_dict()["bias"], torch.full((4,), 1.25), rtol=0, atol=0)
     assert packed.bias.data_ptr() != source.bias.data_ptr()
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_cpu_fp16_output_recovers_fp32_accumulation_overflow(bits):
+    levels = 1 << (bits - 2)
+    codes = torch.full((1, 16), 2 * levels - 1, dtype=torch.uint8)
+    codes[:, :2] += levels
+    layer = TTBlockfloatLinear(
+        bits=bits, in_features=16, out_features=1, bias=True,
+        backend=BACKEND.TT_BLOCKFLOAT, dtype=torch.float16,
+    ).eval()
+    layer.set_quantized_state(codes, torch.tensor([[127]], dtype=torch.int8))
+    layer.bias.fill_(1)
+    x = torch.zeros((1, 16), dtype=torch.float16)
+    x[0, :2] = torch.tensor([2, -2], dtype=x.dtype)
+    weight = torch.zeros((1, 16), dtype=torch.float64)
+    weight[0, :2] = 2.0**127
+    assert torch.equal(layer.dequantize().double(), weight)
+    expected = (x.double() @ weight.T + 1).half()
+    assert expected.item() == 1
+    assert torch.equal(layer(x), expected)

@@ -103,3 +103,44 @@ def test_tt_calibration_does_not_share_gram_between_distinct_views(sequential):
     quantize_model_blockfloat(model, _tokenizer, bits=4, text="fixed tokens", nsamples=1,
                               seqlen=32, block_axis="out", sequential=sequential)
     torch.testing.assert_close(model.model.layers[0].transposed.weight, expected, rtol=0, atol=0)
+
+
+class _InplaceCalibrationBranches(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.q = nn.Linear(32, 32, bias=False)
+        self.k = nn.Linear(32, 32, bias=False)
+        self.activate = nn.ReLU(inplace=True)
+
+    def forward(self, x, **_kwargs):
+        return self.q(x) + self.k(self.activate(x))
+
+
+@pytest.mark.parametrize("sequential", [False, True])
+def test_tt_calibration_refreshes_gram_after_inplace_update(sequential):
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(13)
+        values = torch.randn(96, 32)
+        model = _CalibrationModel(values).eval()
+        model.model.layers[0] = _InplaceCalibrationBranches()
+    x = values[:32].double()
+    source_q = x.T @ x
+    relu = x.relu()
+    source_k = relu.T @ relu
+    weight = model.model.layers[0].k.weight.detach().clone()
+    expected = gptq_solve_blockfloat(weight, source_k, bits=4, block_axis="out")
+    assert not torch.equal(expected, gptq_solve_blockfloat(weight, source_q, bits=4, block_axis="out"))
+
+    kwargs = {"text": "fixed tokens", "nsamples": 1, "seqlen": 32}
+    if not sequential:
+        for context in (torch.no_grad(), torch.inference_mode()):
+            with context:
+                result = collect_layer_hessians(model, _tokenizer, **kwargs)
+            torch.testing.assert_close(result["0.q"].double(), source_q, rtol=1e-5, atol=2e-5)
+            torch.testing.assert_close(result["0.k"].double(), source_k, rtol=1e-5, atol=2e-5)
+
+    report = quantize_model_blockfloat(
+        model, _tokenizer, bits=4, block_axis="out", sequential=sequential, **kwargs
+    )
+    assert report["0.k"]["on_grid"]
+    assert torch.equal(model.model.layers[0].k.weight, expected)

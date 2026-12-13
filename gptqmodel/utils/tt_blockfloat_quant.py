@@ -812,17 +812,24 @@ def _decoder_blocks(model) -> list:
 
 def _calibration_gram(x: torch.Tensor, cache: dict) -> tuple[torch.Tensor, int]:
     """Reuse identical activation views and accumulate their Gram in FP32."""
-    key = (x.device, x.dtype, x.data_ptr(), tuple(x.shape), x.stride())
-    cached = cache.get(key)
-    if cached is None:
-        xf = x.detach().to(torch.float32).reshape(-1, x.shape[-1])
-        with fp32_epilogue_context(x.device.type):
-            gram = xf.T @ xf
+    try:
+        version = x._version
+    except RuntimeError:
+        # Inference tensors can change in place without advancing a counter.
+        version = None
+    key = None if version is None else (x.device, x.dtype, x.data_ptr(), tuple(x.shape), x.stride(), version)
+    cached = cache.get(key) if key is not None else None
+    if cached is not None:
+        return cached[1], cached[2]
+
+    xf = x.detach().to(torch.float32).reshape(-1, x.shape[-1])
+    with fp32_epilogue_context(x.device.type):
+        gram = xf.T @ xf
+    if key is not None:
         # Retain the source while the window is live so its allocation cannot
         # be reused by a different view with the same metadata.
-        cached = (x, gram, xf.shape[0])
-        cache[key] = cached
-    return cached[1], cached[2]
+        cache[key] = (x, gram, xf.shape[0])
+    return gram, xf.shape[0]
 
 
 def collect_layer_hessians(
@@ -1174,7 +1181,8 @@ def is_on_blockfloat_grid(
     if w.shape[-1] % block:
         return False
     blocked = w.reshape(*w.shape[:-1], w.shape[-1] // block, block)
-    return _exact_blockfloat_exponents(blocked, 1 << stored_mantissa_bits(bits)) is not None
+    exponents, _ = _exact_blockfloat_exponents(blocked, 1 << stored_mantissa_bits(bits))
+    return exponents is not None
 
 
 def _input_embedding_path(model) -> str | None:
@@ -1247,7 +1255,10 @@ BLOCKFLOAT_PAYLOAD = "blockfloat.safetensors"
 BLOCKFLOAT_PAYLOAD_LEGACY = "blockfloat.pt"
 
 
-def _exact_blockfloat_exponents(blocked: torch.Tensor, levels: int) -> torch.Tensor | None:
+def _exact_blockfloat_exponents(
+    blocked: torch.Tensor, levels: int
+) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    """Recover the exact exponents and return codes when one candidate pass suffices."""
     # Recover each block's exponent. floor(log2(max)) is right only when the block
     # max sits in the lower half of its binade, so search the neighbours and keep
     # the candidate that reproduces the block exactly. The search is per block:
@@ -1278,8 +1289,8 @@ def _exact_blockfloat_exponents(blocked: torch.Tensor, levels: int) -> torch.Ten
         chosen = torch.where(take, candidate, chosen)
         matched = matched | take
         if bool(matched.all()):
-            return chosen
-    return None
+            return chosen, blocked_codes if shift == 0 else None
+    return None, None
 
 
 def decompose_blockfloat(
@@ -1301,11 +1312,12 @@ def decompose_blockfloat(
     # 2**(bits-1) levels per sign for 4-bit, so the code fits a nibble exactly.
     offset = 2 * levels - 1
     blocked = w.reshape(rows, cols // block, block)
-    chosen = _exact_blockfloat_exponents(blocked, levels)
+    chosen, blocked_codes = _exact_blockfloat_exponents(blocked, levels)
     if chosen is None:
         raise ValueError("weight is not exactly on the block-float grid")
-    scale = torch.pow(2.0, chosen).unsqueeze(-1)
-    blocked_codes = torch.round(blocked / scale * levels)
+    if blocked_codes is None:
+        scale = torch.pow(2.0, chosen).unsqueeze(-1)
+        blocked_codes = torch.round(blocked / scale * levels)
     packed = (blocked_codes + offset).reshape(w.shape).to(torch.uint8)
     return packed, chosen.to(torch.int8)
 

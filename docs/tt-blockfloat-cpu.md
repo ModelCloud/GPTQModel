@@ -238,25 +238,38 @@ flowchart TD
 
 ## Block-float calibration Gram matrices
 
-One-pass collection and sequential replay use the same Gram helper. It
-identifies an activation view by its storage address, shape, strides, dtype
-and device, and retains the source while the window is open. Identical QKV
-and gate/up views share a matrix. Views that enumerate the same storage in
-a different order accumulate separate matrices.
+One-pass collection and sequential replay use the same `_calibration_gram`
+helper. It identifies a versioned activation by its storage address, shape,
+strides, dtype, device, and version counter. Retaining the source while the
+window is open prevents allocation reuse. An in-place update changes the
+version, so a later projection computes a new Gram. When a tensor has no
+version counter, the helper computes its Gram for each consumer.
 
-The older collectors omitted view layout from their cache keys and could
-let ambient autocast narrow the Gram product. The helper computes the product
-from FP32 activations with autocast disabled for that operation.
+The helper multiplies FP32 activations with autocast disabled.
 
 ```mermaid
 flowchart LR
-    A[Calibration linear input] --> B{Exact view already seen in window}
-    B -->|Yes| C[Reuse existing FP32 Gram]
-    B -->|No| D[Compute FP32 Gram with autocast disabled]
-    D --> E[Store Gram and owning view]
-    C --> F[Accumulate layer Hessian]
-    E --> F
+    A["Calibration linear input"] --> B{"Tensor has a version counter?"}
+    B -->|"No"| D["Compute FP32 Gram"]
+    B -->|"Yes"| E{"Same view and version cached?"}
+    E -->|"Yes"| C["Reuse FP32 Gram"]
+    E -->|"No"| G["Compute and cache FP32 Gram"]
+    C --> F["Accumulate layer Hessian"]
+    D --> F
+    G --> F
 ```
+
+| Calibration input | Previous | Current |
+| --- | --- | --- |
+| Unchanged QKV or gate/up views | Reuse Gram | Reuse Gram |
+| View modified in place between projections | Reuse the pre-update Gram | Compute a Gram for the new version |
+| Tensor without a version counter | Reuse by address and layout | Compute the Gram for each consumer |
+
+## CPU accumulation recovery
+
+For CPU inference, an FP32 TT reduction that overflows retries in FP64 before
+the final activation-dtype cast. The retry covers FP16, BF16, and FP32 inputs
+because TT exponents can encode weights beyond the activation dtype's range.
 
 ## Packed checkpoint reload
 
