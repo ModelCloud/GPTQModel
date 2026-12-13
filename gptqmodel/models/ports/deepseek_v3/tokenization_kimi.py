@@ -102,24 +102,6 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
             token_ids = [token_ids]
         return self.model.decode(token_ids)
 
-    @staticmethod
-    def _split_whitespaces_or_nonwhitespaces(text: str, max_consecutive_slice_len: int):
-        length = 0
-        is_space = text[0].isspace() if text else False
-        start = 0
-        for i, char in enumerate(text):
-            now_space = char.isspace()
-            if is_space != now_space:
-                length = 1
-                is_space = now_space
-            else:
-                length += 1
-                if length > max_consecutive_slice_len:
-                    yield text[start:i]
-                    start = i
-                    length = 1
-        yield text[start:]
-
     def pre_tokenizer_process(self, text: str) -> list[str]:
         return [text]
 

@@ -7,7 +7,7 @@ from hashlib import sha256
 from logging import getLogger
 from pathlib import Path
 from shutil import copyfile
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Union, cast
+from typing import Any, Dict, List, Optional, Tuple, Union, cast
 
 from tokenizers import AddedToken
 from transformers.convert_slow_tokenizer import bytes_to_unicode
@@ -239,31 +239,6 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PreTrainedTokenizer):
             token_ids = [token_ids]
 
         return self.model.decode(cast(List[int], token_ids))
-
-    @staticmethod
-    def _split_whitespaces_or_nonwhitespaces(
-            s: str, max_consecutive_slice_len: int) -> Iterator[str]:
-        """
-        Splits the string `s` so that each substring contains no more than `max_consecutive_slice_len`
-        consecutive whitespaces or consecutive non-whitespaces.
-        """
-        current_slice_len = 0
-        current_slice_is_space = s[0].isspace() if len(s) > 0 else False
-        slice_start = 0
-
-        for i in range(len(s)):
-            is_now_space = s[i].isspace()
-
-            if current_slice_is_space ^ is_now_space:
-                current_slice_len = 1
-                current_slice_is_space = is_now_space
-            else:
-                current_slice_len += 1
-                if current_slice_len > max_consecutive_slice_len:
-                    yield s[slice_start:i]
-                    slice_start = i
-                    current_slice_len = 1
-        yield s[slice_start:]
 
     def pre_tokenizer_process(self, text: str) -> List[str]:
         """
