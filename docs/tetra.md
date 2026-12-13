@@ -285,6 +285,18 @@ identity Hessian. Both cases record `fallback_used`.
 
 ## Failure contracts
 
+The diagnostic reports squared reconstruction error relative to the original
+source projection. Calibration-dead columns are zeroed only in the private
+solver weights.
+
+```mermaid
+flowchart LR
+    A["Before: neutralized solver weights"] --> B["Fit and score the reconstruction"]
+    C["Now: neutralized solver weights"] --> D["Fit the reconstruction"]
+    E["Original source weights"] --> F["Score the reconstruction"]
+    D --> F
+```
+
 - The encoder only emits rank vectors that are members of the shared table;
   a word that fails that check raises instead of producing a checkpoint.
 - A block whose target is zero encodes to word zero and reconstructs to zero.

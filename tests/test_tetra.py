@@ -365,6 +365,30 @@ def test_tetra_packed_quiet_row_uses_its_actual_scale(device):
     torch.testing.assert_close(output[1], output[0], atol=0, rtol=1e-6)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float64))
+def test_tetra_reconstruction_loss_scores_original_dead_column_weights(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(9062)
+    weight = torch.randn((8, 64), generator=rng).to(device=device, dtype=dtype) * 0.1
+    weight[:, 7] += 8
+    source = weight.clone()
+    hessian = torch.eye(64, device=device)
+    hessian[7, 7] = 0
+    task = Tetra(nn.Linear(64, 8, bias=False, device=device), TetraConfig())
+    task.nsamples = 64
+    result, loss = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+    torch.testing.assert_close(weight, source, rtol=0, atol=0)
+    expected = (result.quantized_weight.double() - weight.double()).square().sum() / weight.double().square().sum()
+    assert expected > 0.9
+    assert loss == pytest.approx(expected.item(), rel=1e-14)
+    masked = weight.clone()
+    masked[:, 7] = 0
+    reference, _ = task.quantize_weight(masked, hessian, target_dtype=torch.float32)
+    torch.testing.assert_close(result.codes, reference.codes, rtol=0, atol=0)
+
+
 def test_dead_hessian_falls_back_to_identity():
     width, height = 48, 8
     layer = nn.Linear(width, height, bias=False)
