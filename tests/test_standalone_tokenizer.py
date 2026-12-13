@@ -33,12 +33,25 @@ def test_unknown_tokenizer_asset_format_is_rejected():
         load_tokenizer("tokenizer.model", asset_format="unknown")
 
 
+def _write_qwen_graph(path):
+    from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers
+
+    from gptqmodel_torch.tokenization.local_asset import _QWEN_PRETOKENIZE
+
+    tokenizer = Tokenizer(models.BPE({"hello": 0, **dict(zip("helo", range(1, 5)))}, [], ignore_merges=True))
+    tokenizer.pre_tokenizer = pre_tokenizers.Sequence([
+        pre_tokenizers.Split(Regex(_QWEN_PRETOKENIZE), behavior="isolated"),
+        pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+    ])
+    tokenizer.decoder = decoders.ByteLevel()
+    tokenizer.save(str(path))
+
+
 def test_serialized_tokenizer_delegates_to_native_loader(tmp_path, monkeypatch):
     from tokenicer import local_asset
-    from tokenizers import Tokenizer, models
 
     path = tmp_path / "tokenizer.json"
-    Tokenizer(models.WordLevel({"hello": 0})).save(str(path))
+    _write_qwen_graph(path)
     called = []
 
     class NativeGraph:
@@ -67,10 +80,9 @@ def test_serialized_tokenizer_delegates_to_native_loader(tmp_path, monkeypatch):
 @pytest.mark.parametrize("has_capability", [False, True], ids=["older-tokenicer", "unsupported-graph"])
 def test_serialized_tokenizer_keeps_rust_graph_coverage(tmp_path, monkeypatch, has_capability):
     from tokenicer import local_asset
-    from tokenizers import Tokenizer, models
 
     path = tmp_path / "tokenizer.json"
-    Tokenizer(models.WordLevel({"hello": 0})).save(str(path))
+    _write_qwen_graph(path)
 
     def older_loader(filename):
         pytest.fail("native eligibility is unavailable in older TokeNicer versions")
@@ -83,3 +95,21 @@ def test_serialized_tokenizer_keeps_rust_graph_coverage(tmp_path, monkeypatch, h
     tokenizer = load_tokenizer(path)
     assert tokenizer.encode("hello", add_special_tokens=False) == [0]
     assert tokenizer.decode([0]) == "hello"
+
+
+def test_serialized_tokenizer_keeps_unqualified_bytelevel_in_rust(tmp_path, monkeypatch):
+    from tokenicer import local_asset
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+
+    def native_loader(filename, *, require_native_bpe=False):
+        pytest.fail("unqualified profiles must use the Rust graph")
+
+    monkeypatch.setattr(local_asset, "load_serialized", native_loader)
+    path = tmp_path / "tokenizer.json"
+    tokenizer = Tokenizer(models.BPE({"h": 0}, []))
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
+    tokenizer.decoder = decoders.ByteLevel()
+    tokenizer.save(str(path))
+    loaded = load_tokenizer(path)
+    assert loaded.encode("h") == [0]
+    assert loaded.decode([0]) == "h"

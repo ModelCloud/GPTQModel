@@ -72,27 +72,75 @@ class _NativeSerializedTokenizer:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 
 
+def _has_qualified_qwen_graph(graph):
+    """Restrict native routing to the published Qwen2, Qwen3 and Qwen4 graph stages."""
+    pre = graph.get("pre_tokenizer") or {}
+    decoder = graph.get("decoder") or {}
+    processor = graph.get("post_processor") or {}
+    entries = graph.get("added_tokens", ())
+    if not all(isinstance(node, dict) for node in (pre, decoder, processor)):
+        return False
+    stages = pre.get("pretokenizers", ())
+    if (
+        graph.get("version") != "1.0"
+        or pre.get("type") != "Sequence"
+        or not isinstance(stages, list)
+        or len(stages) != 2
+        or not all(isinstance(stage, dict) for stage in stages)
+        or not isinstance(entries, (list, tuple))
+        or decoder.get("type") != "ByteLevel"
+        or processor.get("type") not in (None, "ByteLevel")
+        or graph.get("normalizer") not in (None, {"type": "NFC"})
+        or graph.get("padding") is not None
+        or graph.get("truncation") is not None
+    ):
+        return False
+    split, bytelevel = stages
+    pattern = split.get("pattern") or {}
+    qwen4_pattern = _QWEN_PRETOKENIZE.replace(
+        r"\p{L}+", r"[\p{L}\p{M}]+"
+    ).replace(r"[^\s\p{L}\p{N}]", r"[^\s\p{L}\p{M}\p{N}]")
+    return (
+        split.get("type") == "Split"
+        and isinstance(pattern, dict)
+        and pattern.get("Regex") in (_QWEN_PRETOKENIZE, qwen4_pattern)
+        and split.get("behavior") == "Isolated"
+        and split.get("invert") is False
+        and bytelevel.get("type") == "ByteLevel"
+        and bytelevel.get("add_prefix_space") is False
+        and bytelevel.get("use_regex") is False
+        and all(
+            isinstance(entry, dict)
+            and isinstance(entry.get("content"), str)
+            and entry["content"].isascii()
+            and not any(entry.get(key) for key in ("normalized", "lstrip", "rstrip", "single_word"))
+            for entry in entries
+        )
+    )
+
+
 def load_serialized(tokenizer_file):
     """Load an explicit tokenizer.json, preferring TokeNicer's native BPE."""
-    from tokenicer.local_asset import load_serialized as load_tokenicer_graph
-
     path = Path(tokenizer_file)
     if path.name != "tokenizer.json" or not path.is_file():
         raise ValueError("Tokenicer: expected an explicit local tokenizer.json file")
-    if "require_native_bpe" in signature(load_tokenicer_graph).parameters:
-        try:
-            return _NativeSerializedTokenizer(load_tokenicer_graph(path, require_native_bpe=True))
-        except (NotImplementedError, ValueError):
-            # The Rust provider retains its graph coverage and error reporting
-            # when the installed TokeNicer cannot represent the saved graph.
-            pass
-
-    from tokenizers import Tokenizer
-
     content = path.read_bytes()
     graph = json.loads(content)
     if not isinstance(graph, dict):
         raise ValueError("Tokenicer: serialized tokenizer must be an object")
+    if _has_qualified_qwen_graph(graph):
+        from tokenicer.local_asset import load_serialized as load_tokenicer_graph
+
+        if "require_native_bpe" in signature(load_tokenicer_graph).parameters:
+            try:
+                return _NativeSerializedTokenizer(load_tokenicer_graph(path, require_native_bpe=True))
+            except (NotImplementedError, ValueError):
+                # The Rust provider retains its error reporting for supported
+                # profiles that this TokeNicer build cannot represent.
+                pass
+
+    from tokenizers import Tokenizer
+
     if normalize_legacy_metaspace(graph):
         content = json.dumps(graph, ensure_ascii=False).encode("utf-8")
     return _SerializedTokenizer(Tokenizer.from_buffer(content))
