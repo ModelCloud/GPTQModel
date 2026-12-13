@@ -738,7 +738,11 @@ def gptq_nvfp4_quantize(
         units[:, start:stop] = torch.stack(group_units, dim=1)
 
     codes = e2m1_codes(units)
-    quantized = units * scales.repeat_interleave(NVFP4_BLOCK, dim=1)
+    # Broadcast each block scale over its 16 columns in place of a dense
+    # ``repeat_interleave``: the expansion allocated one FP32 element per
+    # weight and doubled the finalization's peak allocation (#8554). The
+    # elementwise products and their bit patterns are unchanged.
+    quantized = (units.reshape(rows, groups, NVFP4_BLOCK) * scales.unsqueeze(-1)).reshape(rows, columns)
 
     stats = None
     if selector == "schur_replay":
