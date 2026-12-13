@@ -852,6 +852,12 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
     from gptqmodel_torch.tokenization.legacy import load_legacy_tokenizer
 
     model_type = getattr(config, "model_type", None)
+    if model_type == "deepseek_v2" and prefer_serialized_tokenizer:
+        from gptqmodel_torch.tokenization.deepseek import load_release_bytelevel
+
+        tokenizer = load_release_bytelevel(path, load_kwargs)
+        if tokenizer is not None:
+            return tokenizer
     provider = NativeTokenizer.tokenizer_class(path, model_type=model_type, config=config, **load_kwargs)
     if provider is TokenizersBackend:
         legacy = load_legacy_tokenizer(path, model_config=config, **load_kwargs)

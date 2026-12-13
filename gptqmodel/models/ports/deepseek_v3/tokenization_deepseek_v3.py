@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Select the standalone Kimi-K2 tokenizer without changing native DeepSeek."""
+"""Select package-owned Kimi-K2 and DeepSeek V3 tokenizers."""
 
 import json
 from importlib import import_module
@@ -10,6 +10,7 @@ from transformers import PreTrainedConfig, TokenizersBackend
 from transformers.utils.hub import cached_file
 
 from gptqmodel_torch.tokenization import Tokenicer
+from gptqmodel_torch.tokenization.deepseek import load_release_bytelevel
 
 from ..native.auto import _registry
 from .configuration_deepseek_v3 import DeepseekV3Config
@@ -81,6 +82,9 @@ class DeepseekV3Tokenizer:
             )
             if serialized is not None:
                 specification = json.loads(Path(serialized).read_text(encoding="utf-8"))
+                release = load_release_bytelevel(model_id_or_path, kwargs, metadata=metadata, graph=specification)
+                if release is not None:
+                    return release
                 pending = [specification.get("pre_tokenizer") or {}]
                 while pending:
                     component = pending.pop()

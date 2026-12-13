@@ -13,7 +13,7 @@ import pytest
 import torch
 from huggingface_hub import hf_hub_download
 from safetensors.torch import save_file
-from transformers import AutoConfig, AutoTokenizer
+from transformers import AutoConfig, AutoTokenizer, TokenizersBackend
 from transformers.models.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config as NativeDeepseekV3Config
 from transformers.models.deepseek_v3.modeling_deepseek_v3 import DeepseekV3ForCausalLM as NativeDeepseekV3ForCausalLM
 
@@ -470,8 +470,9 @@ def test_real_native_deepseek_tokenizer_control(
         tmp_path, model_config=config, trust_remote_code=trust,
         code_revision="never-import", local_files_only=True,
     )
-    assert type(tokenizer).__module__.startswith("transformers.")
-    assert tokenizer.encode(TOKENIZER_TEXT) == NATIVE_IDS
+    assert isinstance(tokenizer, TokenizersBackend)
+    assert tokenizer.encode(TOKENIZER_TEXT) == [0, *NATIVE_IDS]
+    assert tokenizer.encode(TOKENIZER_TEXT, add_special_tokens=False) == NATIVE_IDS
     assert tokenizer.decode(NATIVE_IDS) == TOKENIZER_TEXT
     assert tokenizer.pad_token_id == config.pad_token_id == 1
     assert not marker.exists()
@@ -666,7 +667,7 @@ def test_tokenizer_factory_preserves_subfolder_and_source(tmp_path, real_tokeniz
     tokenizer = load_hf_tokenizer(
         str(tmp_path), model_config=config, subfolder="nested", local_files_only=True,
     )
-    assert tokenizer.encode(TOKENIZER_TEXT) == (KIMI_IDS if model_type == "kimi_k2" else NATIVE_IDS)
+    assert tokenizer.encode(TOKENIZER_TEXT) == (KIMI_IDS if model_type == "kimi_k2" else [0, *NATIVE_IDS])
     assert not marker.exists()
 
 

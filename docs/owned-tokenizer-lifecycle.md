@@ -56,6 +56,16 @@ flowchart TD
 
 The installation includes tokenizer support for original decoder vocabularies and the Emu3 visual token set. The in-tree readers handle binary SentencePiece model files and tiktoken-format rank files. Install `gptqmodel[moses]` for the Moses processing used by original XLM and BioGPT vocabularies, or `gptqmodel[roformer]` for RoFormer segmentation.
 
+## DeepSeek ByteLevel release defaults
+
+The DeepSeek V2 and V3 loaders apply the saved BOS and EOS settings when a
+checkpoint declares the historical Llama fast tokenizer with the published
+ByteLevel BPE post-processor. Explicit load-time BOS/EOS settings take
+precedence. Passing `add_special_tokens=False` still omits inserted tokens.
+The same provider uses TokeNicer's native ByteLevel decoder when available.
+Offsets, token insertion, padding and truncation use the saved framework
+provider.
+
 ## Marian, PLBART, and BertGeneration decode
 
 The original Marian and PLBART providers remap ordinary token IDs to TokeNicer
