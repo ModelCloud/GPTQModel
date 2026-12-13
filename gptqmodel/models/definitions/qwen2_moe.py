@@ -21,6 +21,9 @@ class Qwen2MoeQModel(BaseQModel):
 
     shared_input_verified_model_types = frozenset({"qwen2_moe"})
 
+    # The tree describes both MLP layouts, but each decoder layer owns one.
+    layer_modules_strict = False
+
     # allow dynamic expert index for layer_modules so we don't need to write out 64 layers here
     # config.num_experts contains the actual expert count used for index
     dynamic_expert_index = "num_experts"
