@@ -358,8 +358,8 @@ def _solve_scales(
 
     size = gram.shape[-1]
 
-    def solve(matrix: torch.Tensor):
-        solution, info = linalg_dispatch("solve_ex", matrix, rhs.unsqueeze(-1))
+    def solve(matrix: torch.Tensor, target: torch.Tensor):
+        solution, info = linalg_dispatch("solve_ex", matrix, target.unsqueeze(-1))
         solution = solution.squeeze(-1)
         ok = (
             (info == 0)
@@ -368,14 +368,16 @@ def _solve_scales(
         )
         return solution, ok
 
-    solution, solved = solve(gram)
+    solution, solved = solve(gram, rhs)
     if not bool(solved.all()):
+        retry_rows = (~solved).nonzero().flatten()
+        selected = gram.index_select(0, retry_rows)
         eye = torch.eye(size, dtype=gram.dtype, device=gram.device).unsqueeze(0)
-        damping = (0.01 * gram.diagonal(dim1=1, dim2=2).amax(dim=1)).clamp_min(1e-6)
-        damped = gram + damping.unsqueeze(1).unsqueeze(2) * eye
-        damped_solution, damped_solved = solve(damped)
-        solution = torch.where(solved.unsqueeze(1), solution, damped_solution)
-        solved = solved | damped_solved
+        damping = (0.01 * selected.diagonal(dim1=1, dim2=2).amax(dim=1)).clamp_min(1e-6)
+        selected.add_(damping.unsqueeze(1).unsqueeze(2) * eye)
+        damped_solution, damped_solved = solve(selected, rhs.index_select(0, retry_rows))
+        solution.index_copy_(0, retry_rows, damped_solution)
+        solved.index_copy_(0, retry_rows, damped_solved)
     return solution, solved
 
 

@@ -92,6 +92,24 @@ the repository's GPTQ defaults instead of silently overriding the caller.
 
 ## Algorithm
 
+When a per-row scale system fails its undamped solve or exceeds the scale
+bound, `_solve_scales` retries only that row's Gram system with diagonal
+damping. The accepted systems keep their undamped values.
+
+| Damped scale retry | Before | After |
+| --- | --- | --- |
+| Some rows fail | Dampen and solve the entire batch again | Gather and solve the failed rows, then write those answers back |
+| All rows pass | Keep the original solve | Keep the original solve |
+
+```mermaid
+flowchart TD
+    A["_solve_scales: solve the request"] --> B{"All rows pass?"}
+    B -- Yes --> C["Return the undamped values"]
+    B -- No --> D["Gather failed rows and add diagonal damping"]
+    D --> E["Solve the failed rows and write them back"]
+    E --> F["Return values and validity mask"]
+```
+
 For one output row `w`, groups `G_t`, centered integers `q_j` and group scales
 `s_t`, JointQ minimizes
 
