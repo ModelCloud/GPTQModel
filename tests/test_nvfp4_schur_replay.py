@@ -180,6 +180,25 @@ def test_schur_replay_preserves_packed_codes_under_autocast(device, seed):
     )
 
 
+def test_loss_diagnostic_matches_the_full_fp64_objective():
+    generator = torch.Generator().manual_seed(41)
+    # More rows than one diagnostic tile so the tiled reduction is exercised.
+    weight = torch.randn(300, 64, generator=generator) * 0.1
+    samples = torch.randn(40, 64, generator=generator)
+    layer = torch.nn.Linear(64, 300, bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(weight)
+    task = NVFP4Task(layer)
+    task.add_batch(samples)
+    result, _, loss = task.quantize()
+
+    metric = (samples.T @ samples).double()
+    delta = (result.weight - weight).double()
+    source = weight.double()
+    expected = ((delta @ metric * delta).sum() / (source @ metric * source).sum()).item()
+    assert loss == pytest.approx(expected, rel=1e-12)
+
+
 def test_task_releases_reconstructed_weight_after_solve():
     layer = torch.nn.Linear(NVFP4_BLOCK, 4, bias=False)
     task = NVFP4Task(layer)

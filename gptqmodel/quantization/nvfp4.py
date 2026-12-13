@@ -65,6 +65,8 @@ NVFP4_MAX_HALF_WINDOW = 32
 _DEFAULT_ITERATIONS = 3
 _DEFAULT_DAMP_PERCENT = 0.01
 _SCORE_FLOOR = 1e-30
+# Output rows per FP64 loss-diagnostic tile, bounding the transient copies.
+_LOSS_TILE_ROWS = 256
 
 
 @dataclass(frozen=True)
@@ -1016,11 +1018,22 @@ class NVFP4Task:
                 damp_percent=float(self.qcfg.damp_percent),
                 _factor_cache=self._shared_hessian_cache,
             )
-            delta = (result.weight - weight).double()
             metric = hessian.double()
-            source = weight.double()
-            error = float((delta @ metric * delta).sum().item())
-            energy = float((source @ metric * source).sum().item())
+            # The diagnostic is telemetry taken after the packed bytes and
+            # replay weight are fixed. Widen and reduce in bounded output-row
+            # tiles so the FP64 copies and the (rows @ metric) intermediates
+            # never cover the whole matrix at once (#8797).
+            error_total = torch.zeros((), dtype=torch.float64, device=metric.device)
+            energy_total = torch.zeros((), dtype=torch.float64, device=metric.device)
+            for start in range(0, weight.shape[0], _LOSS_TILE_ROWS):
+                stop = min(start + _LOSS_TILE_ROWS, weight.shape[0])
+                source = weight[start:stop].double()
+                # Keep the residual in the source dtype before widening.
+                delta = (result.weight[start:stop] - weight[start:stop]).double()
+                error_total += (delta @ metric * delta).sum()
+                energy_total += (source @ metric * source).sum()
+            error = float(error_total.item())
+            energy = float(energy_total.item())
         loss = error / energy if energy > 0.0 else error
         duration = time.time() - started
         return result, duration, loss
