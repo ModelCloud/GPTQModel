@@ -1,10 +1,35 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Native decode for the Kimi rank-file tokenizer providers."""
+"""Shared native text operations for Kimi rank-file tokenizers."""
+
+from collections.abc import Iterator
 
 
 class KimiNativeDecodeMixin:
-    """Send unmodified model IDs directly to TokeNicer's byte decoder."""
+    """Use a shared input splitter and TokeNicer's native byte decoder."""
+
+    @staticmethod
+    def _split_whitespaces_or_nonwhitespaces(text: str, max_consecutive_slice_len: int) -> Iterator[str]:
+        """Bound consecutive whitespace and non-whitespace runs in each slice."""
+        if len(text) <= max_consecutive_slice_len:
+            yield text
+            return
+
+        length = 0
+        is_space = text[0].isspace() if text else False
+        start = 0
+        for index, char in enumerate(text):
+            now_space = char.isspace()
+            if is_space != now_space:
+                length = 1
+                is_space = now_space
+            else:
+                length += 1
+                if length > max_consecutive_slice_len:
+                    yield text[start:index]
+                    start = index
+                    length = 1
+        yield text[start:]
 
     def _decode(
         self,
