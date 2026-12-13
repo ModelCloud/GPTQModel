@@ -295,6 +295,23 @@ flowchart TD
     S --> State["Use saved recurrent state when present<br/>Write the final state back to the cache"]
 ```
 
+## DBRX router query scope
+
+The fused DBRX decoder previously handed every cached key slot to the router
+loss, while converted DBRX already selected current queries. Both averaged
+over the valid-token count, which is zero for an entirely masked batch.
+
+```mermaid
+flowchart LR
+    M["2D padding mask"] --> S["Select positions from the pre-forward cache offset"]
+    S --> R["Match mask to current router rows"]
+    R --> W["Sum expert choices and probability mass for valid rows"]
+    W --> L["Reduce with the valid-token denominator, bounded below by one"]
+```
+
+Static cache masks can include capacity past the current queries. Using the
+pre-forward cache offset keeps those slots out of the auxiliary loss.
+
 ## Ernie 4.5 VL MoE router scope
 
 The released text router and canonical dense MLP both use a gate key after

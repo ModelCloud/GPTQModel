@@ -10,6 +10,17 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 
+def router_query_mask(attention_mask, query_length, cache):
+    """Select the current query positions from the full padding mask."""
+    if attention_mask is None:
+        return None
+    if attention_mask.ndim != 2:
+        raise ValueError("Router auxiliary loss requires a 2D padding mask.")
+    start = cache.get_seq_length() if cache is not None else 0
+    positions = torch.arange(query_length, device=attention_mask.device) + start
+    return attention_mask.index_select(1, positions)
+
+
 def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_mask=None):
     """Weight each expert's mean routing probability by its token assignment frequency."""
     if not isinstance(gate_logits, tuple):
@@ -27,8 +38,8 @@ def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_m
         mass = mass + (probabilities.float() * weight).sum(dim=0)
         tokens += layer.shape[0]
 
-    denominator = tokens if valid is None else valid.sum() * len(gate_logits)
+    denominator = tokens if valid is None else (valid.sum() * len(gate_logits)).clamp_min(1)
     return (counts / denominator * (mass / denominator)).sum() * num_experts
 
 
-__all__ = ["apply_rotary_pos_emb", "eager_attention_forward", "load_balancing_loss_func", "repeat_kv", "rotate_half"]
+__all__ = ["apply_rotary_pos_emb", "eager_attention_forward", "load_balancing_loss_func", "repeat_kv", "router_query_mask", "rotate_half"]
