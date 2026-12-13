@@ -7,6 +7,7 @@ import torch
 
 try:
     import triton.language as tl
+    from triton.language.extra.cuda import libdevice
 
     from .triton_jit import jit
 except ImportError:
@@ -49,6 +50,14 @@ if tl is not None:
         tl.store(NORMALIZED + row * D + columns, normalized)
         tl.store(SCALE + row, scale)
 
+    @jit
+    def _trellis_predecessors(errors, BRANCHES: tl.constexpr, STATES: tl.constexpr):
+        # Each predecessor feeds BRANCHES consecutive transitions.
+        groups = tl.reshape(errors, (BRANCHES, STATES // BRANCHES))
+        return tl.reshape(
+            tl.broadcast_to(groups[:, :, None], (BRANCHES, STATES // BRANCHES, BRANCHES)),
+            (BRANCHES, STATES),
+        )
 
     @jit
     def _encode_kernel(X, BOOK, BACK, OUT, D: tl.constexpr, B: tl.constexpr):
@@ -57,20 +66,19 @@ if tl is not None:
         branches: tl.constexpr = 1 << B
         index = tl.arange(0, 1024)
         state_ids = tl.arange(0, states)
-        book = tl.load(BOOK + index)
+        book = tl.reshape(tl.load(BOOK + index), (branches, states))
         errors = tl.full((states,), 0, tl.float32)
         for i in tl.static_range(10 // B + 1):
             x = tl.load(X + row * D + 10 // B - i)
             delta = book - x
-            costs = tl.gather(errors, index >> B, 0) + delta * delta
-            errors = tl.min(tl.reshape(costs, (branches, states)), 0)
+            costs = _trellis_predecessors(errors, branches, states) + delta * delta
+            errors = tl.min(costs, 0)
         boundary = tl.argmin(errors, 0)
         errors = tl.where(state_ids == boundary, 0.0, float("inf"))
         for i in range(D):
             coord = D - 1 - i
             delta = book - tl.load(X + row * D + coord)
-            costs = tl.gather(errors, index >> B, 0) + delta * delta
-            transitions = tl.reshape(costs, (branches, states))
+            transitions = _trellis_predecessors(errors, branches, states) + delta * delta
             errors, choice = tl.min(transitions, 0, return_indices=True)
             tl.store(BACK + (row * D + coord) * states + state_ids, choice.to(tl.uint8))
         tl.debug_barrier()
@@ -151,10 +159,16 @@ def encode(rows, bits, book):
     # Limit backtrace workspace to 16 MiB at the largest supported geometry.
     batch = min(256, len(flat))
     back = rows.new_empty((batch, width, 1 << (10 - bits)), dtype=torch.uint8)
+    # The 2-bit trellis has 256 predecessor states. Two warps give those
+    # states more registers, while the smaller trellises fit in one warp.
+    warps = 2 if bits == 2 else 1
     with torch.cuda.device(rows.device):
         for start in range(0, len(flat), batch):
             count = min(batch, len(flat) - start)
-            _encode_kernel[(count,)](flat[start:], book, back, payload[start:], width, bits, enable_fp_fusion=False)
+            _encode_kernel[(count,)](
+                flat[start:], book, back, payload[start:], width, bits,
+                num_warps=warps, enable_fp_fusion=False,
+            )
     return payload.view(*rows.shape[:-1], -1)
 
 
@@ -212,6 +226,31 @@ def replay(chunk, name, bits, book, signs, dtype):
 
 
 if tl is not None:
+
+    @jit
+    def _maximum_propagating_nan(a, b):
+        return tl.maximum(a, b, propagate_nan=tl.PropagateNan.ALL)
+
+    @jit
+    def _center_block(X, MEAN, RESIDUAL, PACKED_MEAN, STEP, D: tl.constexpr, T: tl.constexpr):
+        head = tl.program_id(0).to(tl.int64)
+        col = tl.arange(0, D)
+        mean = tl.load(MEAN + head * D + col)
+        maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
+        step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+        step_float = step.to(tl.float32)
+        denominator = tl.maximum(step_float, 1e-30, propagate_nan=tl.PropagateNan.ALL)
+        level = tl.clamp(
+            libdevice.nearbyint(tl.div_rn(mean, denominator)),
+            -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+        )
+        # Torch casts a NaN level to INT64_MIN, whose low nibble is zero.
+        codes = tl.where(level == level, level, 0.0).to(tl.int32) + 8
+        lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
+        tl.store(PACKED_MEAN + head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
+        tl.store(STEP + head, step)
+        offset = (head * T + tl.arange(0, T))[:, None] * D + col[None, :]
+        tl.store(RESIDUAL + offset, tl.load(X + offset) - (level * step_float)[None, :])
 
     @jit
     def _hadamard_vector(x, col, LOG_D: tl.constexpr):
@@ -600,6 +639,18 @@ if tl is not None:
         if ROTATE:
             out = _hadamard_vector(out * tl.load(SIGNS + col), col, LOG_D) * (D**-0.5)
         tl.store(OUT + qrow.to(tl.int64) * D + col, out)
+
+
+def center_for_sealing(rotated, mean):
+    tokens, width = rotated.shape[-2:]
+    residual = torch.empty_like(rotated)
+    packed_mean = mean.new_empty((*mean.shape[:-1], width // 2), dtype=torch.uint8)
+    step = mean.new_empty((*mean.shape[:-1], 1), dtype=torch.bfloat16)
+    with torch.cuda.device(rotated.device):
+        _center_block[(mean.numel() // width,)](
+            rotated, mean, residual, packed_mean, step, width, tokens, enable_fp_fusion=False,
+        )
+    return residual, packed_mean, step
 
 
 def rotate_for_sealing(rows, signs):

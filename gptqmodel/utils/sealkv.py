@@ -121,9 +121,14 @@ class SealKVLayer(TurboQuantLayer):
             else:
                 rotated = _unrotate(rows.float(), self.signs)
             mean = rotated.mean(-2, keepdim=True)
-            step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
-            levels = (mean / step.float().clamp_min(1e-30)).round().clamp(-8, 7).long()
-            residual = rotated - levels * step.float()
+            cuda_block = self.cuda_backend and rows.numel() and rows.shape[-2] == self.block_size
+            if cuda_block:
+                residual, packed_mean, step = self.cuda_backend.center_for_sealing(rotated, mean)
+            else:
+                step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
+                levels = (mean / step.float().clamp_min(1e-30)).round().clamp(-8, 7).long()
+                residual = rotated - levels * step.float()
+                packed_mean = _pack_codes(levels + 8, 4)
             rho = residual.std(-1, correction=0, keepdim=True).clamp_min(1e-12)
             if self.cuda_backend and residual.numel():
                 normalized, scale = self.cuda_backend.normalize_residual(residual, rho)
@@ -133,7 +138,7 @@ class SealKVLayer(TurboQuantLayer):
                 encoder = self.mlx_backend.encode_torch if self.mlx_backend and residual.numel() else _encode
             record[name + "_codes"] = encoder(normalized, bits, self.book)
             record[name + "_scale"] = scale
-            record[name + "_mean"] = _pack_codes(levels + 8, 4)
+            record[name + "_mean"] = packed_mean
             record[name + "_step"] = step
         return record
 

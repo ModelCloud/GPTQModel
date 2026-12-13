@@ -134,6 +134,8 @@ def test_cuda_codec_matches_torch(bits, width, dtype):
         rows[0].zero_()  # equal-cost branches must use the same predecessor
         actual = sealkv_cuda.encode(rows, bits, layer.book)
         assert torch.equal(actual, _encode(rows, bits, layer.book))
+        x[0, 0].zero_()
+        x[0, 1].mul_(1e-13)
         block = layer._seal({"k": x, "v": -x})
         output = layer._read(block, "k", bits)
         layer.cuda_backend = None
