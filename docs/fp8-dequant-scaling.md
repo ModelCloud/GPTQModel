@@ -100,3 +100,25 @@ which removes the fp16-before-bias rounding it previously had.
   weight.
 
 Introduced by issue #3984.
+
+## AWQ Triton GEMM with wide checkpoint scales
+
+The packed AWQ affine tile contains integer differences between codes and
+zero points. Each scheduled K tile stays inside one scale group. On NVIDIA,
+the wide-scale kernel reduces those unscaled integers against the FP16
+activation, applies the original group scale once to the tile result, and
+accumulates the scaled partials in FP64. This keeps the scale and the final
+bias out of the FP16 operands. Schedules requiring an unfused decode use
+the original scale with the shared wide epilogue.
+
+```mermaid
+flowchart TD
+    A["AwqGEMMTritonLinear.forward"] --> B{"Scale metadata"}
+    B -->|FP16| C["Existing FP16 tile path"]
+    B -->|Wider| D{"Fused NVIDIA schedule?"}
+    D -->|Yes| E["Reduce unscaled codes in FP32"]
+    E --> F["Apply scale and sum tile partials in FP64"]
+    D -->|No| G["Decode original scales and use wide GEMM"]
+    F --> H["Add bias and round to output dtype"]
+    G --> H
+```
