@@ -410,6 +410,46 @@ python scripts/benchmark_sealkv_mlx.py --decode-repeats 5 --long-prefill-repeats
   --output research/sealkv_mlx_prefill_fused_center.csv
 ```
 
+### Packed Metal attention on Qwen3
+
+Single-token Qwen3 MLX decode can read packed SealKV records directly from
+4K tokens onward with head width 128, K2V2 or K3V2, and one, two or four
+query heads per KV head. Each Metal tile reconstructs its keys and values
+in the attention dtype, computes softmax in FP32 and emits a weighted
+output and log normalizer. A final reduction combines the packed tiles with
+the dense protected regions. The stored codes, scales and means stay the
+same. Prefill and decode with explicit masks use the existing attention path.
+
+Median milliseconds per layer on Apple M6, batch 1 with BF16 cache input.
+Each figure uses 21 runs. The packed kernel and the baseline see the same
+synthetic records and append the same token.
+
+| Context | K2V2 rate-2 replay → packed | K3V2 rate-3 replay → packed |
+|---|---:|---:|
+| 32K | 2.212 → 1.454 | 2.348 → 1.659 |
+| 64K | 4.332 → 2.636 | 4.518 → 3.068 |
+| 128K | 8.844 → 5.100 | 9.459 → 5.990 |
+| 128K, first decode after 512-token spans | 10.300 → 6.540 | 10.991 → 7.633 |
+
+The fragmented case includes the packed-span coalescing performed on the
+first decode. The kernel changes floating-point reduction order. Tests
+compare the attention result against MLX replay and SDPA, and exercise the
+actual Qwen3 generation adapter. CUDA uses its existing implementation.
+
+On the Qwen3-0.6B BF16 checkpoint at revision `c1899de`, full-model decode at 8K went
+from 26.40 to 20.71 ms per token for K2V2 and 24.43 to 18.72 ms for K3V2.
+The input combines repository documentation and uses 512-token prefill
+steps. The variants share the prefilled cache and receive the same input
+token at each step. Median timing excludes the first four of 20 steps.
+Both presets matched the baseline greedy token on all 20 compared steps.
+
+```sh
+python scripts/benchmark_sealkv_mlx.py --packed-attention \
+  --output research/sealkv_mlx_packed_0.csv
+python scripts/benchmark_sealkv_mlx.py --packed-attention --packed-span-blocks 32 \
+  --output research/sealkv_mlx_packed_32.csv
+```
+
 ## What the source and papers show
 
 | Failure mode | Evidence and diagnostic |

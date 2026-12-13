@@ -1244,7 +1244,10 @@ def mlx_generate(model, tokenizer, **kwargs,):
                 "MLX KV-cache quantization does not support max_kv_size"
             )
         if isinstance(kv, SealKVConfig):
+            from ..models.ports.qwen3.mlx_attention import with_sealkv_attention
+
             sampling_params["prompt_cache"] = make_sealkv_mlx_cache(model, kv)
+            model = with_sealkv_attention(model, kv)
         elif isinstance(kv, TurboQuantConfig):
             sampling_params["prompt_cache"] = make_turboquant_mlx_cache(model, kv)
         else:

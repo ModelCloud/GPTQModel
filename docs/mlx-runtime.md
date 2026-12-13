@@ -609,6 +609,22 @@ The tested FP32 cache outputs match the Torch
 codebooks. Sliding-window models are rejected because the SealKV window
 would conflict with the model's own cache policy.
 
+For Qwen3 generation, GPT-QModel also supports packed Metal attention at
+4K or longer with a 128-wide head and K2V2 or K3V2. A generation-scoped view
+shares the Qwen3 weights and rotary modules. Eligible BF16 or FP16 decode
+steps reconstruct keys and values inside each attention tile. Prefill,
+explicit masks and other geometries use the original MLX attention path.
+See the [packed attention measurements](sealkv-k2v2-research.md#packed-metal-attention-on-qwen3).
+
+```mermaid
+flowchart LR
+    G["mlx_generate with SealKV"] --> V["Qwen3 generation view"]
+    V --> E{"Eligible single-token decode"}
+    E -->|Yes| P["SealKVMlxCache.attend_packed"]
+    P --> M["Merge packed tile and protected-region outputs"]
+    E -->|No| R["Cache replay and MLX attention"]
+```
+
 | Cache step | Context | Torch CPU | MLX Metal | Speedup |
 | --- | ---: | ---: | ---: | ---: |
 | Seal + materialize 400 tokens | 128 sink | 128.2 ms | **44.4 ms** | **2.9x** |
