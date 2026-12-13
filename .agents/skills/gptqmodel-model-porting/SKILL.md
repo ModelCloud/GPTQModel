@@ -170,7 +170,15 @@ forward-path hits that discover model geometry or select a module.
      generated tokens (cached generation vs no-cache full forward), and
      state_dict keys and shapes match the pinned reference class after
      accounting for explicit released-to-runtime key pairs.
+     Load translated weights strictly into the receiving model. Keep local
+     equations and AWQ group assertions in the runtime vocabulary. See
+     [parity across a rename](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
      The oracle may import `transformers.models.*` **in tests only**.
+   - **Module ownership.** When changing a base class, wrapper or registered
+     name, check inherited properties and class defaults against the actual
+     owner. Exercise token-ID lookup after a supported embedding replacement
+     and include headless variants of shared decoders. See the
+     [forward lookup fixtures](../gptqmodel-regression-test-design/SKILL.md#registered-modules-and-forward-lookup).
    - **Release inventory:** compare the full-size meta model's keys and shapes
      in the release namespace with the pinned inventory (store a sha256, not
      the JSON). For a renamed slot, also load a released-key sentinel. For a

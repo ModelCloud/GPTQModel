@@ -105,6 +105,16 @@ leave an initialized weight in place, and checking the translator's candidate
 names alone stops before the copy. The [lazy mapping fixtures](../../../tests/test_lazy_turtle_conversion_mapping.py)
 provide small shells and local shard helpers.
 
+**Parity across a rename.** Name each side of the comparison. A local
+equation or AWQ group reads the port's `self_attn.q`. A pinned Qwen3
+reference expects `self_attn.q_proj`. Translate the weights once in the
+direction of the receiving model and load strictly. For a pure rename,
+check that distinct source keys have distinct destinations before building
+the dictionary. Swapping same-shaped K and V can pass a strict load.
+Give them distinct values and check each destination against its named
+source before comparing outputs. See the [Ovis2.5 reference export](../../../tests/test_ovis2_5_local_port.py)
+and [Kimi vision import](../../../tests/test_kimi_k25_local_port.py).
+
 **Fused expert banks.** Vary the source layout and target names independently.
 A shell with only `gate_proj`, `up_proj` and `down_proj` children can pass
 while canonical children stay on meta. For a dense, gate-first bank, write
@@ -131,6 +141,29 @@ Gemma 4 vision with `patch_size=8` must build an RGB patch projection with
 group that accepts both forms together, give one member conflicting values
 and assert that ingestion rejects the conflict. See the [vision tower](../../../gptqmodel_torch/gemma4_composite.py)
 and [patch projection](../../../gptqmodel_torch/gemma4_media.py).
+
+#### Registered modules and forward lookup
+
+**Embedding replacement.** A wrapper setter can register a second table
+that its getter finds first while the decoder still reads the original.
+Start with the [tiny MiniCPM-O 2.6 model](../../../tests/test_minicpm_o_local_port.py).
+Record its state keys and `llm.model.token_embedding`. Pass a new table
+of the same shape and dtype to the wrapper's `set_input_embeddings`. Assert that
+`get_input_embeddings()` and the original slot both hold the replacement
+by identity and that the key set is unchanged. Hook both tables, run
+`input_ids=torch.tensor([[2, 5]])` through the wrapper and check that only
+the replacement served those IDs. Remove the hooks in `finally`.
+Supplying `inputs_embeds` can bypass the lookup entirely.
+
+**Inherited properties and defaults.** A class attribute can hide a
+registered child, and a property can call itself when its owner is `self`.
+For a shared decoder change, construct both a [headless Qwen2-VL](../../../tests/test_standalone_model_config.py)
+and a nested Qwen2 on CPU. Compare `embed(ids)` with the indexed rows of
+`state_dict()["token_embedding.weight"]` on the headless model and
+`state_dict()["model.token_embedding.weight"]` on the nested model.
+For an optional child, compare the live attribute by
+identity with its entry in `dict(model.named_modules())` when enabled.
+Check the disabled branch separately as in the [Granite hybrid fixture](../../../tests/test_standalone_granitemoehybrid.py).
 
 #### Native port checkpoint fixtures
 
