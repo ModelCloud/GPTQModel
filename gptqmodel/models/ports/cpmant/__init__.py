@@ -3,6 +3,10 @@
 """CPM-Ant's prompt-conditioned decoder and segment-relative attention bias."""
 from torch import nn
 from transformers.cache_utils import DynamicCache
+from transformers.conversion_mapping import (
+    get_checkpoint_conversion_mapping,
+    register_checkpoint_conversion_mapping,
+)
 from transformers.generation import GenerationMixin
 from transformers.utils.generic import merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
@@ -10,9 +14,20 @@ from transformers.utils.output_capturing import capture_outputs
 from gptqmodel_torch.cpmant_layers import CpmAntAttention, CpmAntLayer, build_backbone, decode
 
 from ..configuration import ModelingConfig
+from ..inkling2_loop.conversion import CheckpointRename
 from ..native.auto import NativePreTrainedModel
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..runtime import BaseModelOutputWithPast, GradientCheckpointingLayer
+
+
+_CHECKPOINT_CONVERSION_MAPPING = [
+    CheckpointRename(source_patterns=r"\.self_att\.self_attention\.", target_patterns=r".self_attn.attention."),
+    CheckpointRename(source_patterns=r"\.self_att\.", target_patterns=r".self_attn."),
+    CheckpointRename(source_patterns=r"\.ffn\.ffn\.", target_patterns=r".mlp.ffn."),
+    CheckpointRename(source_patterns=r"\.ffn\.layernorm_before_ffn\.", target_patterns=r".mlp.layernorm_before_ffn."),
+]
+if get_checkpoint_conversion_mapping("cpmant") is None:
+    register_checkpoint_conversion_mapping("cpmant", _CHECKPOINT_CONVERSION_MAPPING)
 
 
 class CpmAntConfig(ModelingConfig):
