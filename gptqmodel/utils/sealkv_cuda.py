@@ -490,6 +490,7 @@ if tl is not None:
         col,
         blocks,
         tail,
+        tail_stride,
         BH: tl.constexpr,
         QH: tl.constexpr,
         GROUP: tl.constexpr,
@@ -520,24 +521,28 @@ if tl is not None:
             t = (split - 128 // T) * T + lane
             valid = t < tail
             pos = 128 + blocks * 16 + t
-            offset = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
+            offset = (kvrow.to(tl.int64) * tail_stride + t * D)[:, None] + col[None, :]
             if len(APPEND):
-                # Each grouped CTA owns its tail tile and can publish both
-                # copies to the next tail while the values are in registers.
-                new_k, new_v, out_k, out_v, kh, kd, vh, vd = APPEND
+                new_k, new_v, out_k, out_v, kb, kh, kd, vb, vh, vd, IN_PLACE = APPEND
                 old = t < tail - 1
                 added = (t == tail - 1)[:, None]
-                offset = ((kvrow.to(tl.int64) * (tail - 1) + t) * D)[:, None] + col[None, :]
                 k = tl.load(TK + offset, old[:, None], 0)
                 v = tl.load(TV + offset, old[:, None], 0)
                 if (split - 128 // T) == (tail - 1) // T:
-                    key = tl.load(new_k + kvrow.to(tl.int64) * kh + col * kd)
-                    value = tl.load(new_v + kvrow.to(tl.int64) * vh + col * vd)
+                    batch = (kvrow // (QH // GROUP)).to(tl.int64)
+                    head = (kvrow % (QH // GROUP)).to(tl.int64)
+                    key = tl.load(new_k + batch * kb + head * kh + col * kd)
+                    value = tl.load(new_v + batch * vb + head * vh + col * vd)
                     k = tl.where(added, key[None, :], k)
                     v = tl.where(added, value[None, :], v)
-                dest = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
-                tl.store(out_k + dest, k, valid[:, None])
-                tl.store(out_v + dest, v, valid[:, None])
+                    if IN_PLACE:
+                        dest = kvrow.to(tl.int64) * tail_stride + (tail - 1) * D + col
+                        tl.store(out_k + dest, key)
+                        tl.store(out_v + dest, value)
+                if not IN_PLACE:
+                    dest = ((kvrow.to(tl.int64) * tail + t) * D)[:, None] + col[None, :]
+                    tl.store(out_k + dest, k, valid[:, None])
+                    tl.store(out_v + dest, v, valid[:, None])
             else:
                 k = tl.load(TK + offset, valid[:, None], 0)
                 v = tl.load(TV + offset, valid[:, None], 0)
@@ -588,7 +593,7 @@ if tl is not None:
             accum = tl.sum(p[:, None] * v, 0)
         return m, total, accum
 
-    @jit
+    @jit(do_not_specialize=["tail_stride"])
     def _attention_split(
         Q,
         QR,
@@ -611,6 +616,7 @@ if tl is not None:
         LSE,
         blocks,
         tail,
+        tail_stride,
         splits,
         BH: tl.constexpr,
         QH: tl.constexpr,
@@ -680,6 +686,7 @@ if tl is not None:
             col,
             blocks,
             tail,
+            tail_stride,
             BH,
             QH,
             GROUP,
@@ -724,6 +731,7 @@ if tl is not None:
                     col,
                     blocks,
                     tail,
+                    tail_stride,
                     BH,
                     QH,
                     GROUP,
@@ -895,6 +903,7 @@ def _packed_attention(
             lse,
             blocks,
             tail["k"].shape[-2] + bool(append),
+            tail["k"].stride(1),
             splits,
             batch * heads,
             qheads,
