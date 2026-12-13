@@ -118,24 +118,25 @@ Previously the tuner cloned every prepared batch before drawing any batch.
 
 ## Teacher target reuse during tuning
 
-`tune_norm_params` can retain the detached, full-precision log-probabilities
-for the most recent calibration batch. Only a separate package-native
-teacher is eligible. The retained target is limited to 16 MiB on the
-student's device and is released when a different batch is sampled or tuning
-exits. Arbitrary caller-supplied modules keep their per-step forwards.
+`tune_norm_params` can retain detached FP32 log probabilities for multiple
+immutable calibration batches. A separate package-native teacher is eligible.
+The least recently used targets are evicted as needed to keep their aggregate
+payload within 16 MiB on the student's device. External teachers and oversized
+targets continue to run on each visit.
 
-| Selection | Previous flow | Current flow |
+| Selection | Previous one-entry cache | Current byte-bounded cache |
 | --- | --- | --- |
-| Same batch and a bounded native target | Run teacher at every optimizer step | Reuse the exact target |
-| New batch, oversized target or external teacher | Run teacher | Run teacher |
+| Repeat of the last batch | Reuse exact target | Reuse exact target |
+| Nonconsecutive revisit | Rerun the teacher | Reuse while retained |
+| Oversized target or external teacher | Run teacher | Run teacher |
 
 ```mermaid
 flowchart TD
-    A["tune_norm_params samples a batch"] --> B{"Cached target for this batch?"}
-    B -->|Yes| E["Compute student KL"]
-    B -->|No| C["Release previous target and run teacher"]
-    C --> D{"Separate native teacher and target at most 16 MiB?"}
-    D -->|Yes| F["Retain detached log probabilities"]
+    A["tune_norm_params samples a batch"] --> B{"Target cached under batch index?"}
+    B -->|Yes| E["Update recency and compute student KL"]
+    B -->|No| C["Run teacher"]
+    C --> D{"Native teacher and target fits the byte budget?"}
+    D -->|Yes| F["Evict oldest entries as needed and retain target"]
     F --> E
     D -->|No| E
 ```
