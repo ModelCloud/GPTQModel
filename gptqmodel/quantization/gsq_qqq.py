@@ -99,8 +99,9 @@ def qqq_calibration_moments(inputs, *, teacher_inputs=None):
         if not torch.isfinite(scale).all() or (scale <= 0).any():
             raise ValueError("QQQ activation scales must be finite and positive")
         deployed = codes.float() * scale
-        hessian = deployed.T @ deployed
-        cross = (teacher.float() - deployed).T @ deployed
+        with torch.autocast(device_type=inputs.device.type, enabled=False):
+            hessian = deployed.T @ deployed
+            cross = (teacher.float() - deployed).T @ deployed
         return hessian, cross, inputs.shape[0]
 
 
