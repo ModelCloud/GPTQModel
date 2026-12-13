@@ -82,6 +82,29 @@ def validate_rotation_dimensions(config, rotation: str) -> None:
         )
 
 
+def _validate_norm_fold(layernorm, linears, name):
+    gain = layernorm.weight.detach()
+    gain_min, gain_max = torch.aminmax(gain)
+    max_gain = max(abs(float(gain_min)), abs(float(gain_max)))
+    norm_bias = getattr(layernorm, "bias", None)
+    for linear in linears:
+        weight = linear.weight.detach()
+        weight_min, weight_max = torch.aminmax(weight)
+        max_weight = max(abs(float(weight_min)), abs(float(weight_max)))
+        if not max_gain * max_weight <= torch.finfo(weight.dtype).max:
+            # The conservative bound can overestimate when the largest gain
+            # and weight use different columns or the value rounds inward.
+            candidate = (weight.double() * gain.double()).to(weight.dtype)
+            if not bool(torch.isfinite(candidate).all()):
+                raise ValueError(f"Rotation norm fold for {name} is not representable in {weight.dtype}.")
+        if norm_bias is not None:
+            folded_bias = weight.double() @ norm_bias.detach().double()
+            if linear.bias is not None:
+                folded_bias.add_(linear.bias.detach().double())
+            if not bool(torch.isfinite(folded_bias.to(weight.dtype)).all()):
+                raise ValueError(f"Rotation norm fold bias for {name} is not representable in {weight.dtype}.")
+
+
 def fuse_ln_linear(
         layernorm: torch.nn.Module, linear_layers: typing.Iterable[torch.nn.Linear]
 ) -> None:
@@ -95,10 +118,10 @@ def fuse_ln_linear(
         W_ = linear.weight.data.double()
         linear.weight.data = (W_ * layernorm.weight.double()).to(linear_dtype)
 
-        if hasattr(layernorm, "bias"):
+        if getattr(layernorm, "bias", None) is not None:
             if linear.bias is None:
                 linear.bias = torch.nn.Parameter(
-                    torch.zeros(linear.out_features, dtype=torch.float64)
+                    torch.zeros(linear.out_features, dtype=torch.float64, device=W_.device)
                 )
             linear.bias.data = linear.bias.data.double() + torch.matmul(
                 W_, layernorm.bias.double()
@@ -153,8 +176,8 @@ def _rotation_parents(plan: ModulePlan):
 
 
 def fuse_layer_norms(model: PreTrainedModel, pre_lm_head_norm_module_name: str, layers_node: str, lm_head_name: str,
-                     plan: ModulePlan = None):
-    layers , _ = get_module_by_name_prefix(model, layers_node)
+                     plan: ModulePlan = None, *, untie_output_head: bool = False):
+    layers, layers_path = get_module_by_name_prefix(model, layers_node)
     plan = plan or _default_rotation_plan()
     norm_roles = tuple(spec.name for spec in plan.specs if not spec.parent and "norm" in spec.flags)
     if len(norm_roles) != 2:
@@ -162,29 +185,33 @@ def fuse_layer_norms(model: PreTrainedModel, pre_lm_head_norm_module_name: str, 
     input_norm, post_norm = norm_roles
     attn_parent, mlp_parent = _rotation_parents(plan)
 
-    # Fuse the linear operations in Layernorm into the adjacent linear blocks.
-    for layer in layers:
-        # fuse the input layernorms into the linear layers
-        fuse_ln_linear(
+    folds = []
+    for index, layer in enumerate(layers):
+        layer_path = f"{layers_path}.{index}"
+        folds.append((
             layer.get_submodule(post_norm),
-            [_resolve_role(layer, plan, mlp_parent, "up"), _resolve_role(layer, plan, mlp_parent, "gate")],
-        )
-        fuse_ln_linear(
+            tuple(_resolve_role(layer, plan, mlp_parent, role) for role in ("up", "gate")),
+            f"{layer_path}.{post_norm}",
+        ))
+        folds.append((
             layer.get_submodule(input_norm),
-            [
-                _resolve_role(layer, plan, attn_parent, "q"),
-                _resolve_role(layer, plan, attn_parent, "k"),
-                _resolve_role(layer, plan, attn_parent, "v"),
-            ],
-        )
-        reset_ln(layer.get_submodule(post_norm))
-        reset_ln(layer.get_submodule(input_norm))
-
+            tuple(_resolve_role(layer, plan, attn_parent, role) for role in ("q", "k", "v")),
+            f"{layer_path}.{input_norm}",
+        ))
     pre_head_layernorm, _ = get_module_by_name_prefix(model, pre_lm_head_norm_module_name)
     lm_head, _ = get_module_by_name_prefix(model, lm_head_name)
+    folds.append((pre_head_layernorm, (lm_head,), pre_lm_head_norm_module_name))
 
-    fuse_ln_linear(pre_head_layernorm, [lm_head])
-    reset_ln(pre_head_layernorm)
+    # A failure in a later layer must leave earlier layers and tied endpoints intact.
+    for norm, linears, name in folds:
+        _validate_norm_fold(norm, linears, name)
+    if untie_output_head and model.config.tie_word_embeddings:
+        log.info("Rotation requires word embeddings to be untied. Untying.")
+        model.config.tie_word_embeddings = False
+        lm_head.weight = torch.nn.Parameter(lm_head.weight.detach().clone())
+    for norm, linears, _ in folds:
+        fuse_ln_linear(norm, linears)
+        reset_ln(norm)
     return model
 
 
