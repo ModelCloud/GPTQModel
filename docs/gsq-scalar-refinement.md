@@ -65,6 +65,13 @@ The returned `weight` is the exact replay tensor used for the decision, and
 accepts a candidate keeps its initializer verbatim, so a finite `-65504`
 endpoint is not replaced by a regenerated `-inf` decode.
 
+The fixed-code scale refit divides the projected residual correlation by
+the squared basis norm whenever the norm is positive and finite. This
+preserves the least-squares optimum when the calibration Gram is uniformly
+small. Previously an absolute FP32 epsilon skipped valid scale updates even
+for normal-range basis energy. The stored-grid acceptance still evaluates
+the actual candidate after scale rounding.
+
 ## Why the relaxation was removed from the code path
 
 The previous version optimized `sum(p * codes)`, the expectation of a code

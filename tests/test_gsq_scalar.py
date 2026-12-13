@@ -643,3 +643,27 @@ def test_gsq_gptq_keeps_the_initializer_verbatim_when_no_trial_wins():
         module, codes, result.zeros, result.g_idx, target, torch.eye(weight.shape[1]),
     )
     assert measured == pytest.approx(result.after, rel=1e-6, abs=1e-6)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_gsq_learns_same_stored_scale_under_small_finite_gram(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    centered = torch.tensor([[-3, -2, -1, 0, 0, 1, 2, 3]], device=device, dtype=torch.float32)
+    source = (centered * 0.125).half()
+    target = (centered * 0.1328125).half()
+    group = torch.zeros(8, device=device, dtype=torch.int32)
+    zero = torch.full((1, 1), 8.0, device=device)
+    config = GSQConfig(enabled=True, steps=2, candidates=4, learn_scales=True)
+
+    for power in (0, -30):
+        metric = torch.eye(8, device=device) * 2.0**power
+        projected = centered.double() @ metric.double()
+        expected_scale = (projected * target).sum() / (projected * centered).sum()
+        result = refine_gptq_scalar(
+            source, torch.full((1, 1), 0.125, device=device), zero, group,
+            target=target, hessian=metric, config=config, bits=4,
+        )
+        torch.testing.assert_close(result.scales.double().squeeze(), expected_scale, rtol=0, atol=0)
+        torch.testing.assert_close(result.weight, target, rtol=0, atol=0)
+        assert result.after == 0.0
