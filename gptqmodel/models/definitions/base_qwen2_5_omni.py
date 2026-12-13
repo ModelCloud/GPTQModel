@@ -18,7 +18,6 @@ from .._const import CPU
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ._omni_thinker_layout import OmniThinkerCheckpointLayoutMixin
-from ._thinker_embeddings import ThinkerEmbeddingsMixin
 from ._vlm_calibration import prepare_text_template_batch
 
 
@@ -34,7 +33,7 @@ _THINKER_LAYER_MODULES = {
 }
 
 
-class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, ThinkerEmbeddingsMixin, BaseQModel):
+class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
     ATTENTION_MASKS_REQUIRED_FOR_INPUT = True
     ATTENTION_MASKS_DTYPE = torch.long
     lazy_checkpoint_aliases = (
