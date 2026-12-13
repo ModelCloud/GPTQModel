@@ -214,6 +214,24 @@ either GPU family. On a measured GPU family the forward uses a fused Triton
 ternary GEMM; CPU, unmeasured GPU families and compiled traces keep the
 portable Torch loop. Neither path keeps a dense weight copy.
 
+The portable loop keeps the accumulator in FP32 when the activation magnitude
+and the per-coefficient bound from FP16 scales and shifts leave room for the
+full dot product. Above that bound, it widens the group products and the
+cross-group sum before adding the bias. Compiled forwards keep the selection
+on the live activation.
+
+```mermaid
+flowchart TD
+    A["TwlaTorchLinear.forward"] --> B{"Fused device and layout?"}
+    B -->|Yes| C["Fused ternary GEMM"]
+    B -->|No| D{"FP32 product range safe?"}
+    D -->|Yes| E["FP32 group products"]
+    D -->|No| F["FP64 group products"]
+    E --> G["Accumulate groups and add bias"]
+    F --> G
+    G --> H["Round once to activation dtype"]
+```
+
 ## Forward dispatch
 
 The fused kernel decodes the packed words, applies the per-group scale and
