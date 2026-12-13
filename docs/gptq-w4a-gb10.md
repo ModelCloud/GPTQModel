@@ -161,6 +161,23 @@ propagated through calibration replay, `HookedLinear` Hessian capture, runtime
 carriers, and fused packing so a saved checkpoint cannot silently switch
 scale selection.
 
+## FP8 carrier output and empty input
+
+Both W4A linears share `_forward_fp8_operand` for encoded FP8 inputs. The
+Gluon kernel adds the bias in its FP32 accumulator and stores directly in the
+carrier's model dtype. Earlier it stored a temporary FP32 projection and
+then cast that projection separately. Empty carrier and tensor inputs
+validate their layout and return before staging an E4M3 weight operand.
+
+```mermaid
+flowchart TD
+    A["W4A FP8 forward"] --> B{"Validated input with zero rows?"}
+    B -->|Yes| C["Return model-dtype empty output"]
+    B -->|No| D["fp8_weight_operand"]
+    D --> E["fp8_linear_prepacked"]
+    E --> F["FP32 reduction and bias, then model-dtype store"]
+```
+
 ## Platform support
 
 Both policies are CUDA-only. The FP8 GEMM is a Triton Gluon `mma_v2` kernel
@@ -1351,6 +1368,25 @@ approximately:
 | ---: | ---: | ---: | ---: |
 | 1 | 16.55 µs | 110.07 µs | 9.18 µs |
 | 128 | 53.16 µs | 128.39 µs | 17.50 µs |
+
+### NVFP4 pack grid and swizzled scale padding
+
+The swizzled scale allocation always rounds its logical row count up to a
+multiple of 128. Previously, the quantizer grid also used every padded row.
+For at most 16 real rows, with K at least 1024 for least-squares recipes or at
+least 4096 for other recipes, the packer fills the scale padding and launches
+quantization for the real rows. The final scale layout remains identical for
+both routes.
+
+```mermaid
+flowchart TD
+    A["nvfp4_pack_and_swizzle"] --> B["Compute padded scale shape"]
+    B --> C{"Short batch and wide input?"}
+    C -->|Yes| D["Zero-initialize scale tensor"]
+    D --> E["Launch pack on actual rows"]
+    C -->|No| F["Allocate scale tensor"]
+    F --> G["Launch pack on padded rows"]
+```
 
 These are layer microbenchmarks, not full-model throughput. One Triton kernel
 packs FP4 activation codes and swizzles E4M3 scales; another fuses both FP4

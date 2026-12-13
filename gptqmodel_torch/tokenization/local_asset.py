@@ -4,6 +4,7 @@
 """Load explicitly selected local tokenizer assets."""
 
 import json
+from array import array
 from inspect import signature
 from pathlib import Path
 
@@ -216,6 +217,72 @@ def _local_file(filename):
     if not path.is_file():
         raise ValueError(f"Tokenicer: expected an explicit local tokenizer file, got {filename!r}")
     return path
+
+
+class _NativeByteLevelBPE:
+    def __init__(self, encoder, decoder):
+        self._encoder = encoder
+        self._decoder = decoder
+
+    def encode_single_piece(self, piece):
+        # Latin-1 maps each raw byte to exactly one code point for PairBPE.
+        return self._encoder.encode(piece.decode("latin-1"))
+
+    def decode_str(self, ids):
+        return self._decoder.decode_str(ids)
+
+
+def _bind_native_bytelevel_bpe(vocabulary, ranks, byte_decoder):
+    """Bind exact pair-ranked encode and ByteLevel decode using parsed BPE tables."""
+    try:
+        from tokenicer.engines import EngineConfig
+        from tokenicer.engines._jit import native
+        from tokenicer.local_asset import load_qwen_bpe as load_tokenicer_bpe
+    except ImportError:
+        return None
+
+    if "require_native_bpe" not in signature(load_tokenicer_bpe).parameters:
+        return None
+    size = len(vocabulary)
+    if not size or any(type(token_id) is not int or not 0 <= token_id < size for token_id in vocabulary.values()):
+        return None
+
+    backend = native(EngineConfig())
+    pair_bpe = getattr(backend, "PairBPE", None)
+    if pair_bpe is None:
+        return None
+    try:
+        merges = array("I")
+        for rank, (pair, position) in enumerate(ranks.items()):
+            if len(pair) != 2 or position != rank:
+                return None
+            left, right = pair
+            merges.extend((vocabulary[left], vocabulary[right], vocabulary[left + right]))
+
+        byte_symbols = {byte: vocabulary[char] for char, byte in byte_decoder.items()}
+        characters = array("I")
+        for byte in range(256):
+            symbol = byte_symbols[byte]
+            characters.extend((byte, symbol, symbol))
+        outputs = array("I", (token_id for token_id in range(size) for _ in range(2)))
+
+        # Reject spellings outside the byte alphabet, including literal spaces.
+        alphabet = dict.fromkeys(range(256), 256)
+        alphabet.update({ord(char): byte for char, byte in byte_decoder.items()})
+        blob = bytearray()
+        offsets = array("I", [0])
+        token_ids = array("I")
+        for piece, token_id in vocabulary.items():
+            blob.extend(piece.translate(alphabet).encode("latin-1"))
+            offsets.append(len(blob))
+            token_ids.append(token_id)
+
+        # Each subject is already split by the checkpoint's own pattern.
+        encoder = pair_bpe(merges, r"(?s:.+)", characters, outputs)
+        decoder = backend.Encoder(r"(?!)", blob, offsets, token_ids)
+    except (KeyError, OverflowError, ValueError):
+        return None
+    return _NativeByteLevelBPE(encoder, decoder)
 
 
 def _named_special_tokens(config):

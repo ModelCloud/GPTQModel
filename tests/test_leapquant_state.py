@@ -315,6 +315,39 @@ def test_packed_restore_rejects_out_of_range_packed_codes(bits):
     torch.testing.assert_close(state.materialize(), before, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("migrate", [False, True])
+@pytest.mark.parametrize("use_triton", [False, True])
+def test_leapquant_unindexed_cuda_binds_the_allocated_ordinal(migrate, use_triton):
+    if torch.cuda.device_count() < 2:
+        pytest.skip("requires two CUDA or ROCm devices")
+    if use_triton:
+        from gptqmodel.utils.leapquant_triton import TRITON_AVAILABLE
+        if not TRITON_AVAILABLE:
+            pytest.skip("requires Triton")
+    config = LeapQuantConfig(rank=int(use_triton), window=4, use_triton=use_triton)
+    if migrate:
+        state = LeapQuantState(1, 1, 16, 16, config, gate_dim=1, device="cuda:1")
+        with torch.cuda.device(0):
+            state.to("cuda")
+    else:
+        with torch.cuda.device(0):
+            state = LeapQuantState(1, 1, 16, 16, config, gate_dim=1, device="cuda")
+    assert state.codes.device == torch.device("cuda:0")
+    query = torch.ones((1, 1, 16), device="cuda:0")
+    alpha = torch.full((1, 1), 0.75, device="cuda:0")
+    beta = torch.ones_like(alpha)
+
+    with torch.cuda.device(1):
+        output = state.step(query, query * 0.25, query * 0.5, alpha, beta)
+        assert state.window_count == 1
+        assert state._step_backend == ("triton" if use_triton else "torch")
+        assert state.device == output.device == torch.device("cuda:0")
+        torch.testing.assert_close(output, torch.full_like(output, 2.0), rtol=0, atol=0)
+        state.reset()
+        assert state.window_count == 0
+        assert state.codes.device == torch.device("cuda:0")
+
+
 def test_reorder_is_atomic():
     query, key, value, alpha, _beta = _fixture("cpu", tokens=2)
     state = LeapQuantState(2, 2, 8, 8, LeapQuantConfig(bits=8, window=4, rank=2), gate_dim=1, device="cpu")

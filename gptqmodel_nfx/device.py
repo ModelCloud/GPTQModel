@@ -304,7 +304,8 @@ class NfxDeviceLinear(NativeLinear):
         x = x.reshape(-1, self.in_features)
         bias = self.bias
         needs_grad = torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad))
-        if needs_grad:
+        # Raw native writes cannot carry canonical forward-mode tangents.
+        if needs_grad or (self.packed is not None and torch.autograd.forward_ad._current_level >= 0):
             packed, escapes = self.packed, self.escapes
             if packed is None:
                 packed, escapes, _ = self._planes().canonical()
@@ -364,10 +365,11 @@ class NfxDeviceLinear(NativeLinear):
         if x.data_ptr() % 16:
             # An offset view can be contiguous yet unaligned for vector loads.
             x = x.clone()
-        if bias is None:
-            bias = torch.zeros(self.out_features, dtype=self.dtype, device=x.device)
-        else:
+        if bias is not None:
             bias = bias.resolve_neg().contiguous()
+        elif torch.version.hip is not None:
+            # The separately tuned ROCm extension still takes a bias tensor.
+            bias = torch.zeros(self.out_features, dtype=self.dtype, device=x.device)
         mod = self.load_kernel()
         if self.dtype == torch.float32:
             out = mod.linear28(x, packed, escapes, self.exp_base, bias, self.mtile)

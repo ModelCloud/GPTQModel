@@ -276,34 +276,5 @@ class W4ANVFP4Linear(W4AFP8Linear):
         result = output.reshape(original_shape)
         return result
 
-    def _forward_fp8_operand(self, x) -> torch.Tensor:
-        """Consume an FP8 carrier over the same native GPTQ INT4 weights.
-
-        Mixed-precision recipes keep the MLP on NVFP4 and step attention down
-        to FP8. Both operands describe one INT4 weight tensor, so the FP8 lane
-        reuses the inherited per-forward E4M3 staging. Nothing expanded is
-        retained between calls.
-        """
-        from .w4a_activation import pack_activation
-
-        if x.shape[-1] != self.in_features:
-            raise ValueError("W4AFP8 requires a matching scale-aware FP8 activation.")
-        needs_rotation = bool(self.online_full_had or self.online_partial_had)
-        if x.rotation_applied and not needs_rotation:
-            raise ValueError("This FP8 operand was rotated for a different Linear contract.")
-        if needs_rotation and not x.rotation_applied:
-            rotated = self._apply_rotation_to_input(x.decode(torch.float32))
-            x = pack_activation(rotated, "w4afp8", model_dtype=x.model_dtype)
-        # Validate the operand and the weight layout before touching the kernel
-        # module, so a stale cache is reported as such on every host.
-        weight = self._fp8_gemm_weight(x.codes.shape[0])
-        from .w4a_triton import fp8_linear_prepacked
-
-        result = fp8_linear_prepacked(
-            x.codes, x.scales, weight, self.scales, self.bias, torch.float32,
-        )
-        result = result.reshape(x.shape[:-1] + (self.out_features,))
-        return result.to(x.model_dtype)
-
 
 __all__ = ["W4ANVFP4Linear", "nvfp4_global_scale", "nvfp4_input"]

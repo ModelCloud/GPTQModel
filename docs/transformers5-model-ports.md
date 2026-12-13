@@ -190,6 +190,13 @@ decode step, the loss and greedy `generate`. A rewrite that cannot reproduce
 native tuple semantics stays verbatim, with an exact
 `STALE_PATTERN_EXCEPTIONS` entry in `tests/test_model_port_policy.py`.
 
+## MPT output logit scaling
+
+The shared causal head previously returned the raw MPT projection even when
+the checkpoint supplied `logit_scale`. MPT now resolves the numeric scale
+at construction, including `inv_sqrt_d_model`, and applies it to the projected
+logits before computing loss or returning scores to generation.
+
 ## Qwen2-Audio placeholder expansion
 
 Qwen2-Audio previously read two CUDA scalars and wrote embeddings for each
@@ -242,6 +249,15 @@ keyword arguments, so generation projected every prompt token. The explicit
 parameter lets generation request one row, while a full forward retains
 all rows by default.
 
+## GPTBigCode encoder attention cache
+
+Cross-attention previously received a plain self-attention cache from the
+default decoder path, so it projected the complete encoder sequence again
+for every decoder token. The cross-attention variant now allocates a split
+cache when the model owns cache construction. The first cross-attention call
+stores its encoder keys and values. Subsequent decoder calls reuse those
+values while appending decoder tokens to the self-attention cache.
+
 ## Defused models in Python
 
 `gptqmodel_torch.defusing` identifies vendored classes by their original Transformers class paths
@@ -269,6 +285,15 @@ defusing. Whole-model Python pickles created with external Defuser can contain
 its original module paths. Load such pickles in their original environment and
 save a GPT-QModel safetensors checkpoint for use in the new environment.
 
+## MPT prefix attention
+
+MPT previously constructed a causal mask even when its config marked the
+model as prefix-LM. The native decoder now passes prefix membership into the
+mask builder as one bidirectional block per row. The normal causal mask
+still applies to the suffix, and padding and unwritten cache slots remain
+masked. A prepared four-dimensional attention mask can supply the complete
+visibility pattern directly.
+
 ## Packed documents in token-level DSA
 
 DeepSeek V3.2 and GLM MoE DSA used to apply one causal indexer mask across
@@ -282,6 +307,15 @@ flowchart LR
     D --> S["Select keys within the query document"]
     S --> A["Build the attention mask in physical token order"]
 ```
+
+## GPTNeo local attention over a static cache
+
+GPTNeo previously selected local attention windows from the last rows of a
+context-sized triangle. An allocated static cache placed those rows at its
+capacity rather than the current query position. Eager attention now builds
+the local window from logical queries and the key tensor's cache offset,
+combines that visibility with the supplied mask, and fills blocked scores
+once. The reusable context-sized triangle is gone.
 
 ## GLM5-Next indexed attention with packed samples
 
@@ -451,6 +485,14 @@ flowchart LR
     T --> S
 ```
 
+## GPTBigCode cross-attention weight ownership
+
+GPTBigCode's optional cross-attention modules previously had no module-plan
+owners. The plan now declares its normalization and all three projections as
+dense. Decoder text calibration supplies no independent encoder activations,
+so this branch stays dense for GPTQ and AWQ while its weights remain part of
+the checkpoint inventory.
+
 ## DBRX router query scope
 
 The fused DBRX decoder previously handed every cached key slot to the router
@@ -467,6 +509,14 @@ flowchart LR
 
 Static cache masks can include capacity past the current queries. Using the
 pre-forward cache offset keeps those slots out of the auxiliary loss.
+
+## GPTBigCode mask allocation
+
+GPTBigCode previously built and initialized a persistent-in-memory causal
+triangle from its configured context limit. The decoder already builds the
+forward mask from the current query and cache. It now relies on that mask
+alone, so there is no context-squared buffer at construction or checkpoint
+load.
 
 ## Ernie 4.5 VL MoE router scope
 

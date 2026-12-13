@@ -264,3 +264,18 @@ streams; see `pytorch_gil_0_compat.md`.
 This mechanism was introduced in [#3819](https://github.com/ModelCloud/GPTQModel/pull/3819).
 The capture-safe extraction table was added in
 [#5094](https://github.com/ModelCloud/GPTQModel/pull/5094).
+
+## Empty standalone projections
+
+`awq_linear` returns an empty result after checking the packed layout and the
+supported empty-input geometry. The previous path always selected a decode
+dtype and materialized the full matrix. An empty call that requests
+gradients follows the regular projection so its autograd edges are retained.
+
+```mermaid
+flowchart LR
+    A["awq_linear validates packed shapes"] --> B{"Supported empty call without gradients?"}
+    B -- "Yes" --> C["Return empty output in activation dtype"]
+    B -- "No" --> D["Choose decode dtype"]
+    D --> E["Decode weights for this projection"]
+```

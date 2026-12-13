@@ -185,3 +185,25 @@ flowchart LR
     C --> F[Accumulate layer Hessian]
     E --> F
 ```
+
+## Packed checkpoint reload
+
+The CPU loader builds a meta shell before installing the packed owners. It
+reconstructs init-only buffers such as rotary frequencies using their native
+constructor and allocates CPU storage for the checkpoint-owned dense slots that
+survive replacement. Architectures that require real tensors during
+construction retain their dense construction fallback.
+
+| Reload stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Construct registered decoder linears | Allocate and initialize dense CPU weights | Create meta placeholders |
+| Restore packed linears and embedding | Replace existing dense tensors | Replace meta placeholders |
+| Load dense parameters and buffers | Fill already allocated CPU slots | Allocate and fill the surviving slots |
+
+```mermaid
+flowchart TD
+    C["Read packed archive and native configuration"] --> M["Construct the meta shell and restore init-only buffers"]
+    M --> P["Install packed CPU owners"]
+    P --> D["Allocate remaining dense checkpoint slots and preserve ties"]
+    D --> L["Load exact packed state and copy dense values in the requested dtype"]
+```

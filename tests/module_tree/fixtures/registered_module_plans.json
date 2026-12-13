@@ -2233,6 +2233,8 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
+        ["ln_cross_attn:!"],
+        ["crossattention.q:!", "crossattention.fused_qkv:!", "crossattention.out:!"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]

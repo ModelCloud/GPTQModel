@@ -26,7 +26,7 @@ from ..utils.looper_helpers import (
 )
 from ..utils.model import move_to, nested_move_to
 from ..utils.torch import torch_sync
-from .input_cache import CapturedAttentionMasks, spill_writer
+from .input_cache import CapturedAttentionMasks, DiskBackedLayerOutputWriter, spill_writer
 
 
 if TYPE_CHECKING:  # pragma: no cover - imports for typing only
@@ -95,8 +95,11 @@ class ForwardExecutor:
         return []
 
     @staticmethod
-    def _store_output(collection, index: int, tensor: torch.Tensor) -> None:
-        value = [tensor]
+    def _store_output(collection, index: int, tensor: torch.Tensor, *, target_device: torch.device) -> None:
+        if isinstance(collection, DiskBackedLayerOutputWriter):
+            collection.put(index, [tensor], restore_device=target_device)
+            return
+        value = [move_to(tensor, device=target_device)]
         put = getattr(collection, "put", None)
         if callable(put):
             put(index, value)
@@ -433,6 +436,7 @@ class ForwardExecutor:
             progress_total_rows=progress_total_rows,
         )
         processed_rows = 0
+        module_placed = preserve_module_devices
         stage_label = progress_stage or "Forward"
         committed_indices = frozenset(
             getattr(outputs, "committed_indices", frozenset())
@@ -530,7 +534,7 @@ class ForwardExecutor:
                     processor, calibration_keep_mask, padding_mask=keep_mask
                 )
 
-                if not preserve_module_devices:
+                if not module_placed:
                     rehome_module_to_device(
                         module,
                         cur_layer_device,
@@ -538,6 +542,7 @@ class ForwardExecutor:
                         move_buffers=True,
                         root_module=getattr(self.looper.gptq_model, "model", None),
                     )
+                    module_placed = True
 
                 with self._moe_forward_context(
                     module=module,
@@ -602,8 +607,7 @@ class ForwardExecutor:
                         # This preserves calibration data placement when calibration_data_device is set
                         calib_device_cfg = self.looper.gptq_model.quantize_config.calibration_data_device
                         target_device = input_device if calib_device_cfg is not None else cur_layer_device
-                        primary = move_to(primary, device=target_device)
-                        self._store_output(outputs, batch_idx, primary)
+                        self._store_output(outputs, batch_idx, primary, target_device=target_device)
                     else:
                         # StopForward is a normal MoE early-stop outcome. Keep
                         # the batch's slot so later batches stay aligned with
@@ -909,11 +913,10 @@ class ForwardExecutor:
                             # Move each batch result to its final target device as
                             # soon as the worker finishes.
                             primary = module_output[0] if isinstance(module_output, tuple) else module_output
-                            primary = move_to(primary, device=target_device)
                             if callable(getattr(output_collection, "put", None)):
-                                self._store_output(output_collection, batch_idx, primary)
+                                self._store_output(output_collection, batch_idx, primary, target_device=target_device)
                             else:
-                                results[batch_idx] = primary
+                                results[batch_idx] = move_to(primary, device=target_device)
                             del module_output
                         elif callable(getattr(output_collection, "put", None)):
                             # The list path records the gap when it assembles

@@ -185,17 +185,21 @@ def _grouped_fp8_gemm(
     gl.store(Out + rows[:, None] * N + cols[None, :], total, (rows[:, None] < M) & (cols[None, :] < N))
 
 
-def fp8_linear(x: torch.Tensor, weight_e4m3: torch.Tensor, scales: torch.Tensor,
-               bias: torch.Tensor | None) -> torch.Tensor:
-    """Run per-token E4M3 quantization and group-aware native FP8 MMA."""
-    if x.device.type != "cuda" or weight_e4m3.device != x.device:
+def _validate_fp8_linear_input(x: torch.Tensor, weight_device: torch.device, k: int) -> None:
+    if x.device.type != "cuda" or weight_device != x.device:
         raise ValueError("W4AFP8 needs activation and prepared weights on the same CUDA device.")
     if x.dtype not in (torch.float16, torch.bfloat16):
         raise ValueError("W4AFP8 supports FP16 and BF16 inputs.")
-    packed_rows, n = weight_e4m3.shape
-    k = packed_rows * 8 if weight_e4m3.dtype == torch.int32 else packed_rows
     if x.shape[-1] != k or k % 128:
         raise ValueError("W4AFP8 requires K divisible by 128 and matching the weight cache.")
+
+
+def fp8_linear(x: torch.Tensor, weight_e4m3: torch.Tensor, scales: torch.Tensor,
+               bias: torch.Tensor | None) -> torch.Tensor:
+    """Run per-token E4M3 quantization and group-aware native FP8 MMA."""
+    weight_rows, n = weight_e4m3.shape
+    k = weight_rows * 8 if weight_e4m3.dtype == torch.int32 else weight_rows
+    _validate_fp8_linear_input(x, weight_e4m3.device, k)
     shape = x.shape[:-1] + (n,)
     rows = x.numel() // k
     if rows == 0:
@@ -281,25 +285,32 @@ def fp8_pack(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return q, row_scale
 
 
+def _validate_prepacked_fp8_input(
+    q: torch.Tensor, row_scale: torch.Tensor, weight_device: torch.device, k: int,
+    scales: torch.Tensor, bias: torch.Tensor | None,
+) -> None:
+    unsupported = native_fp8_gemm_error()
+    if unsupported is not None:
+        raise unsupported
+    if q.dtype != torch.float8_e4m3fn or q.ndim != 2 or q.shape[1] != k:
+        raise ValueError("FP8 operand has the wrong dtype or K dimension.")
+    if (q.device.type != "cuda" or q.device != weight_device or
+            q.device != row_scale.device or q.device != scales.device or
+            (bias is not None and bias.device != q.device)):
+        raise ValueError("FP8 codes, scales, weights, and bias must share one CUDA device.")
+    if row_scale.shape != (q.shape[0],) or row_scale.dtype != torch.float32 or k % 128:
+        raise ValueError("FP8 operand requires one FP32 scale per row and K divisible by 128.")
+
+
 def fp8_linear_prepacked(q: torch.Tensor, row_scale: torch.Tensor,
                          weight_e4m3: torch.Tensor, scales: torch.Tensor,
                          bias: torch.Tensor | None, output_dtype: torch.dtype) -> torch.Tensor:
     """Consume encoded FP8 and E4M3 weights or centered GPTQ packed words."""
-    unsupported = native_fp8_gemm_error()
-    if unsupported is not None:
-        raise unsupported
+    weight_rows, n = weight_e4m3.shape
     packed_weight = weight_e4m3.dtype == torch.int32
-    k_weight = weight_e4m3.shape[0] * 8 if packed_weight else weight_e4m3.shape[0]
-    if q.dtype != torch.float8_e4m3fn or q.ndim != 2 or q.shape[1] != k_weight:
-        raise ValueError("FP8 operand has the wrong dtype or K dimension.")
-    if (q.device.type != "cuda" or q.device != weight_e4m3.device or
-            q.device != row_scale.device or q.device != scales.device or
-            (bias is not None and bias.device != q.device)):
-        raise ValueError("FP8 codes, scales, weights, and bias must share one CUDA device.")
-    rows, k = q.shape
-    n = weight_e4m3.shape[1]
-    if row_scale.shape != (rows,) or row_scale.dtype != torch.float32 or k % 128:
-        raise ValueError("FP8 operand requires one FP32 scale per row and K divisible by 128.")
+    k = weight_rows * 8 if packed_weight else weight_rows
+    _validate_prepacked_fp8_input(q, row_scale, weight_e4m3.device, k, scales, bias)
+    rows = q.shape[0]
     output = torch.empty((rows, n), device=q.device, dtype=output_dtype)
     if not rows:
         return output

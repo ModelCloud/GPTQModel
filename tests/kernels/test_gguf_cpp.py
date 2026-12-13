@@ -25,9 +25,10 @@ def _build_quant_modules(
     bits: str,
     *,
     include_cuda: bool = False,
+    bias: bool = True,
 ) -> tuple[GGUFTorchLinear, GGUFCppKernel, GGUFCudaKernel | None]:
     torch.manual_seed(7)
-    linear = torch.nn.Linear(64, 48, bias=True, dtype=torch.float16).cpu().eval()
+    linear = torch.nn.Linear(64, 48, bias=bias, dtype=torch.float16).cpu().eval()
 
     torch_kernel = GGUFTorchLinear(
         bits=bits,
@@ -36,7 +37,7 @@ def _build_quant_modules(
         desc_act=False,
         in_features=64,
         out_features=48,
-        bias=True,
+        bias=bias,
         register_buffers=True,
     )
     torch_kernel.pack_original(linear, scales=None, zeros=None)
@@ -48,7 +49,7 @@ def _build_quant_modules(
         desc_act=False,
         in_features=64,
         out_features=48,
-        bias=True,
+        bias=bias,
         register_buffers=True,
     )
     cpp_kernel.load_state_dict(torch_kernel.state_dict(), strict=True)
@@ -62,7 +63,7 @@ def _build_quant_modules(
             desc_act=False,
             in_features=64,
             out_features=48,
-            bias=True,
+            bias=bias,
             register_buffers=True,
         )
         cuda_kernel.load_state_dict(torch_kernel.state_dict(), strict=True)
@@ -246,7 +247,7 @@ def test_gguf_cuda_kernel_reuses_cached_plan():
     if not ok:
         pytest.skip(f"llama-cpp-python CUDA unavailable: {err}")
 
-    _, _, cuda_kernel = _build_quant_modules("q4_k_m", include_cuda=True)
+    _, _, cuda_kernel = _build_quant_modules("q4_k_m", include_cuda=True, bias=False)
     assert cuda_kernel is not None
     cuda_kernel = cuda_kernel.to(device="cuda")
     x = torch.randn(9, 64, dtype=torch.float16, device="cuda")
