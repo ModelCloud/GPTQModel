@@ -364,7 +364,10 @@ if tl is not None:
         return tl.maximum(a, b, propagate_nan=tl.PropagateNan.ALL)
 
     @jit
-    def _center_block(X, MEAN, RESIDUAL, PACKED_MEAN, STEP, RHO, D: tl.constexpr, T: tl.constexpr):
+    def _center_block(
+        X, MEAN, RESIDUAL, NORMALIZED, PACKED_MEAN, STEP, SCALE, RHO,
+        D: tl.constexpr, T: tl.constexpr,
+    ):
         head = tl.program_id(0).to(tl.int64)
         col = tl.arange(0, D)
         mean = tl.load(MEAN + head * D + col)
@@ -386,7 +389,22 @@ if tl is not None:
         tl.store(RESIDUAL + offset, residual)
         centered = residual - tl.sum(residual, 1)[:, None] * (1.0 / D)
         variance = tl.sum(centered * centered, 1) * (1.0 / D)
-        tl.store(RHO + head * T + tl.arange(0, T), tl.sqrt_rn(variance))
+        rho = tl.sqrt_rn(variance)
+        tl.store(RHO + head * T + tl.arange(0, T), rho)
+        rho = tl.maximum(rho, 1e-12, propagate_nan=tl.PropagateNan.ALL)
+        regular = tl.div_rn(2.0 * residual, rho[:, None])
+        regular_scale = rho * 0.5
+        peak = tl.max(tl.abs(residual), 1)
+        bounded = tl.div_rn(residual, peak[:, None])
+        centered_bounded = bounded - tl.sum(bounded, 1)[:, None] * (1.0 / D)
+        bounded_rho = tl.sqrt_rn(tl.sum(centered_bounded * centered_bounded, 1) * (1.0 / D))
+        bounded_normalized = tl.div_rn(2.0 * bounded, bounded_rho[:, None])
+        bounded_scale = (bounded_rho * 0.5) * peak
+        overflow = tl.abs(rho) > 3.4028234663852886e38
+        normalized = tl.where(overflow[:, None], bounded_normalized, regular)
+        scale = tl.where(overflow, bounded_scale, regular_scale)
+        tl.store(NORMALIZED + offset, normalized)
+        tl.store(SCALE + head * T + tl.arange(0, T), scale)
 
     @jit
     def _hadamard_vector(x, col, LOG_D: tl.constexpr):
@@ -824,14 +842,17 @@ if tl is not None:
 def center_for_sealing(rotated, mean):
     tokens, width = rotated.shape[-2:]
     residual = torch.empty_like(rotated)
+    normalized = torch.empty_like(rotated)
     packed_mean = mean.new_empty((*mean.shape[:-1], width // 2), dtype=torch.uint8)
     step = mean.new_empty((*mean.shape[:-1], 1), dtype=torch.bfloat16)
     rho = rotated.new_empty((*rotated.shape[:-1], 1))
+    scale = rotated.new_empty((*rotated.shape[:-1], 1), dtype=torch.bfloat16)
     with torch.cuda.device(rotated.device):
         _center_block[(mean.numel() // width,)](
-            rotated, mean, residual, packed_mean, step, rho, width, tokens, enable_fp_fusion=False,
+            rotated, mean, residual, normalized, packed_mean, step, scale, rho,
+            width, tokens, enable_fp_fusion=False,
         )
-    return residual, packed_mean, step, rho
+    return normalized, residual, packed_mean, step, scale, rho
 
 
 def rotate_for_sealing(rows, signs):

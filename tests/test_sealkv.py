@@ -268,7 +268,7 @@ def test_fused_centering_preserves_exact_sealed_payload(bits):
     for name in ("k", "v"):
         rotated = layer.cuda_backend.rotate_for_sealing(block[name], layer.signs)
         mean = rotated.mean(-2, keepdim=True)
-        residual, packed_mean, step, _ = layer.cuda_backend.center_for_sealing(rotated, mean)
+        _, residual, packed_mean, step, _, _ = layer.cuda_backend.center_for_sealing(rotated, mean)
         normalized, scale = layer.cuda_backend.normalize_residual(
             residual, residual.std(-1, correction=0, keepdim=True),
         )
