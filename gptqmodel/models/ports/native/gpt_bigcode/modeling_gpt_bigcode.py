@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
+from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_bidirectional_mask, create_causal_mask
 from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
@@ -190,6 +190,8 @@ class GPTBigCodeModel(GPTBigCodePreTrainedModel):
             original_shape = inputs_embeds.shape[:-1]
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
+            if self.config.add_cross_attention:
+                cache = EncoderDecoderCache(cache, DynamicCache(config=self.config))
         if position_ids is None:
             offset = cache.get_seq_length() if cache is not None else 0
             position_ids = (torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + offset).unsqueeze(0)
