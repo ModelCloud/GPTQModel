@@ -4,14 +4,12 @@
 
 import math
 
-import pcre
 import torch
 from torch import nn
 
 from .checkpoint import rename_checkpoint_keys
 from .deepseek import _RoutedMLP
 from .exaone_config import exaone4_config, exaone_config, exaone_moe_config
-from .exaone_keys import checkpoint_key_mapping
 from .gpt2 import _Transformer
 from .llama import (
     _MLP,
@@ -30,12 +28,6 @@ from .nn import rotary_cos_sin
 from .olmo2 import _Layer as _PostNormLayer
 
 
-class _ReleasedMLP(_MLP):
-    gate_name = "c_fc_0"
-    up_name = "c_fc_1"
-    down_name = "c_proj"
-
-
 class _ReleasedBlock(nn.Module):
     def __init__(self, config, index, heads, kv, dim, group):
         super().__init__()
@@ -43,7 +35,7 @@ class _ReleasedBlock(nn.Module):
         self.self_attn = nn.Module()
         self.self_attn.attention = _Attention(config, index, heads, kv, dim, group)
         self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
-        self.mlp = _ReleasedMLP(config, group)
+        self.mlp = _MLP(config, group)
 
     def forward(self, x, rotations, mask, cache):
         x = x + self.self_attn.attention(self.input_layernorm(x), rotations, mask, cache)
@@ -142,13 +134,13 @@ class StandaloneExaone(_StandaloneDecoder):
 
     @staticmethod
     def normalize_checkpoint_index(index):
-        rules = [(pcre.compile(pattern), replacement) for pattern, replacement in checkpoint_key_mapping(True).items()]
         def rename(name):
-            for pattern, replacement in rules:
-                key, count = pattern.subn(replacement, name)
-                if count:
-                    return key
-            return name
+            return (
+                name.replace(".mlp.c_fc_0.", ".mlp.gate.")
+                .replace(".mlp.c_fc_1.", ".mlp.up.")
+                .replace(".mlp.c_proj.", ".mlp.down.")
+                .replace(".attn.attention.", ".self_attn.attention.")
+            )
 
         return rename_checkpoint_keys(index, rename, "EXAONE")
 

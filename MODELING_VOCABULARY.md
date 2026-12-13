@@ -253,7 +253,6 @@ entry here, and do not copy their `*_name` indirection into new code.
 | Module | Released runtime names | Canonical target |
 | --- | --- | --- |
 | `gptqmodel_torch/llama.py::_W1W3W2MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel_torch/exaone.py::_ReleasedMLP` | `c_fc_0`, `c_fc_1`, `c_proj` | `gate`, `up`, `down` |
 | `gptqmodel_torch/dbrx.py::_Expert` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel_torch/ovis_legacy.py::_AIMFeedForward` | `fc1`, `fc3`, `fc2` | `gate`, `up`, `down` |
 | `gptqmodel_torch/phi3.py::_FusedPhi3MLP` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |

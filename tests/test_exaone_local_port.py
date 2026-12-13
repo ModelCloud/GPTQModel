@@ -118,7 +118,7 @@ def upstream_computation(weights, config, tokens, positions, padding=None, past=
         attended = scores.float().softmax(-1).to(q.dtype) @ value
         hidden = hidden + linear(attended.transpose(1, 2).reshape(batch, length, -1), prefix + "self_attn.attention.out")
         x = norm(hidden, prefix + "post_attention_layernorm")
-        hidden = hidden + linear(F.silu(linear(x, prefix + "mlp.c_fc_0")) * linear(x, prefix + "mlp.c_fc_1"), prefix + "mlp.c_proj")
+        hidden = hidden + linear(F.silu(linear(x, prefix + "mlp.gate")) * linear(x, prefix + "mlp.up"), prefix + "mlp.down")
     return linear(norm(hidden, "transformer.final_layernorm"), "lm_head").float(), new_cache
 
 

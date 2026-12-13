@@ -27,6 +27,8 @@ FFN_PROJECTION_ALIASES = {
     "lin2": "down",
     "c_fc": "up",
     "c_proj": "down",
+    "c_fc_0": "gate",
+    "c_fc_1": "up",
     # BART/OPT-family feed-forward pair sits directly on the decoder layer.
     "fc1": "up",
     "fc2": "down",

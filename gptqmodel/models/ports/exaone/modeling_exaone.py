@@ -172,13 +172,13 @@ class ExaoneAttention(nn.Module):
 class ExaoneGatedMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.c_fc_0 = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.mlp_bias)
-        self.c_fc_1 = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.mlp_bias)
-        self.c_proj = nn.Linear(config.intermediate_size, config.hidden_size, bias=config.mlp_bias)
+        self.gate = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.mlp_bias)
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.mlp_bias)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=config.mlp_bias)
         self.act = ACT2FN[config.activation_function]
 
     def forward(self, hidden_states):
-        return self.c_proj(self.act(self.c_fc_0(hidden_states)) * self.c_fc_1(hidden_states))
+        return self.down(self.act(self.gate(hidden_states)) * self.up(hidden_states))
 
 
 class ExaoneBlock(GradientCheckpointingLayer):

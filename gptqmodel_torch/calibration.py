@@ -907,7 +907,7 @@ _CALIBRATION_PLANS.update({
         ("self_attn.out",), ("mlp.0",), ("mlp.2",),
     ), "transformer.h"),
     "exaone": CalibrationPlan(
-        (*_NESTED_ATTENTION, ("mlp.c_fc_0", "mlp.c_fc_1"), ("mlp.c_proj",)),
+        (*_NESTED_ATTENTION, ("mlp.gate", "mlp.up"), ("mlp.down",)),
         "transformer.h",
     ),
     "gpt_neo": CalibrationPlan((*_NESTED_SELF_ATTENTION, *_GPT2_MLP), _GPT2.layers, _GPT2.extra_embeddings),
