@@ -198,6 +198,28 @@ threaded PyTorch, large trained-checkpoint or model-quality qualification is
 claimed. Existing norm lifecycle tests separately cover persistence. No shared
 quantization algorithm, norm optimizer or model registry fixture is changed.
 
+## Attended-token distillation
+
+`_TokenKLDivergence` measures the forward KL from the existing FP32
+log-probabilities. Its backward subtracts the two normalized probability
+vectors directly, so identical teacher and student logits give an exact
+zero gradient. Masked positions contribute zero divergence and zero logit
+gradient. A teacher can therefore leave their logits undefined.
+
+| Situation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Identical logits | Log-softmax backward could leave a rounding residual | Exact zero gradient |
+| Undefined teacher values at padding | Nonfinite terms could poison the attended update | Padding contributes zero |
+| Distinct finite attended logits | KL and log-softmax chain rule | Same KL with the analytical probability difference |
+
+```mermaid
+flowchart TD
+    A["Read matching teacher/student logit geometry"] --> B["_TokenKLDivergence computes FP32 KL"]
+    B --> C["Zero masked token losses"]
+    C --> D["Backward takes the probability difference"]
+    D --> E["Zero masked logit gradients and restore the logit dtype"]
+```
+
 ## Gradient validation during norm tuning
 
 The optimizer proceeds only when every selected parameter has a gradient and
