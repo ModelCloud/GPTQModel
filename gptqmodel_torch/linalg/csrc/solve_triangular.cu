@@ -168,7 +168,8 @@ torch::Tensor solve_triangular(const torch::Tensor& factor, const torch::Tensor&
 
 // Quantizer feedback often takes a diagonal view of a larger factor and a
 // transposed RHS. Read both layouts directly and keep substitution in FP32
-// or FP64 registers. The output retains the dense layout of the RHS.
+// or FP64 registers. Store the solution row-major so the quantizer's
+// transposed result uses the same GEMM operand layout as the general solve.
 template <typename T, int Capacity, bool Upper, bool Exact>
 __global__ void solve_matrix_columns(
     const T* __restrict__ factor, const T* __restrict__ rhs, T* __restrict__ output,
@@ -225,20 +226,7 @@ __global__ void solve_matrix_columns(
       const T inverse = reciprocal[row];
       solved[step] = isfinite(inverse) && fabs(inverse) >= std::numeric_limits<T>::min()
           ? residual * inverse : residual / triangle[row][row];
-      if (column_major) {
-        tile[row][lane] = solved[step];
-      } else {
-        output[row * width + column] = solved[step];
-      }
-    }
-  }
-  if (column_major) {
-    __syncthreads();
-    for (int i = lane; i < threads * rows; i += threads) {
-      const int column = i / rows;
-      if (start + column < width) {
-        output[start * rows + i] = tile[i % rows][column];
-      }
+      output[row * width + column] = solved[step];
     }
   }
 }
@@ -275,7 +263,7 @@ torch::Tensor solve_matrix(const torch::Tensor& factor, const torch::Tensor& rhs
   const bool column_major = !rhs.is_contiguous();
   TORCH_CHECK(!column_major || (rhs.stride(0) == 1 && rhs.stride(1) == rows), "expected a dense RHS matrix");
   const c10::cuda::CUDAGuard guard(factor.device());
-  auto output = torch::empty_strided(rhs.sizes(), rhs.strides(), rhs.options());
+  auto output = torch::empty(rhs.sizes(), rhs.options());
   AT_DISPATCH_FLOATING_TYPES(factor.scalar_type(), "triangular_solve_matrix", [&] {
     if (rows <= 8) {
       launch_matrix<scalar_t, 8>(factor, rhs, output, upper, unitriangular, column_major);

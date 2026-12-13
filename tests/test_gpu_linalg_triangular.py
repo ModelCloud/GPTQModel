@@ -74,8 +74,9 @@ def test_matrix_solve_reads_sliced_factor_and_dense_rhs(device, dtype, rows, wid
     if torch.version.hip is None and dtype == torch.float64 and rows == 32 and column_major:
         assert result is None
         result = linalg_dispatch("solve_triangular", factor, rhs, upper=upper, unitriangular=unit)
-    assert result is not None
-    assert result.dtype == dtype and result.device == device and result.stride() == rhs.stride()
+    else:
+        assert result is not None and result.is_contiguous()
+    assert result.dtype == dtype and result.device == device
     tolerance = 1e-6 if dtype == torch.float32 else 1e-13
     torch.testing.assert_close(result.cpu().double(), expected, atol=tolerance, rtol=tolerance)
 
@@ -102,6 +103,7 @@ def test_quantizer_dispatch_uses_matrix_view_kernel(device, monkeypatch):
     monkeypatch.setattr(triangular._native, "triangular_solve", unexpected_fallback)
     monkeypatch.setattr(torch.linalg, "solve_triangular", unexpected_fallback)
     result = triangular.solve_triangular(factor, rhs)
+    assert result.is_contiguous()
     torch.testing.assert_close(result, rhs, atol=0, rtol=0)
 
 
