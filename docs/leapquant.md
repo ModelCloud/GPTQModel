@@ -177,6 +177,13 @@ The packed widths use the same symmetric integer grid as 8-bit:
 every stored code fits the symmetric range and the packer never needs an
 out-of-range sentinel.
 
+Value scaling uses the measured FP32 column maximum. With smoothing enabled,
+the key scale uses the square root of the mean absolute residual per row.
+Both scales preserve positive measurements, including magnitudes below
+`1e-12`. A measured zero uses the positive sentinel so zero rows and columns
+can be packed without dividing by zero. The previous floor rounded small
+nonzero states entirely to zero before the next decode.
+
 For 4-bit rows, the first code occupies the low nibble and the second the high
 nibble. For 6-bit rows, four codes form one 24-bit little-endian group: code 0
 is bits 0-5, code 1 is bits 6-11, code 2 is bits 12-17, and code 3 is bits
