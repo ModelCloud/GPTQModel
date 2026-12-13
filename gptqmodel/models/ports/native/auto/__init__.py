@@ -542,6 +542,17 @@ def _prefer_fast_tokenizer(tokenizer_class, use_fast):
     return tokenizer_class
 
 
+def _tokenizer_model_type(model_id_or_path, model_type, config, selection):
+    if model_type is None:
+        model_type = getattr(config, "model_type", None)
+    if model_type is None:
+        try:
+            model_type = _checkpoint_model_type(model_id_or_path, **selection)
+        except (OSError, ValueError):
+            return None
+    return _canonical_model_type(model_type) if model_type is not None else None
+
+
 class NativeTokenizer:
     """Vendored or framework tokenizer class; checkpoint Python is never imported."""
 
@@ -565,14 +576,7 @@ class NativeTokenizer:
 
         selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
         tokenizer_config = _checkpoint_json(model_id_or_path, "tokenizer_config.json", **selection)
-        if model_type is None:
-            model_type = getattr(config, "model_type", None)
-        if model_type is None:
-            try:
-                model_type = _checkpoint_model_type(model_id_or_path, **selection)
-            except (OSError, ValueError):
-                model_type = None
-        model_type = _canonical_model_type(model_type) if model_type is not None else None
+        model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
         model_name = getattr(config, "model_name", None)
         overridden = model_type in _registry.TOKENIZER_HUB_CLASS_OVERRIDES or model_name in _registry.TOKENIZER_HUB_CLASS_OVERRIDES
         entry = _local.TOKENIZER.get(model_type)
@@ -635,6 +639,13 @@ class NativeTokenizer:
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None)
         tokenizer_class = cls.tokenizer_class(model_id_or_path, model_type=model_type, config=config, **kwargs)
+        if tokenizer_class.__name__ == "Qwen2Tokenizer":
+            selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
+            model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
+            if model_type in {"qwen2_audio", "qwen2_vl", "qwen3_vl"}:
+                from ...qwen.tokenization_qwen2 import load_owned_qwen2_provider
+
+                return load_owned_qwen2_provider(tokenizer_class, model_id_or_path, **kwargs)
         tokenizer = Tokenicer.load_provider(tokenizer_class, model_id_or_path, **kwargs)
         return enable_owned_serialized_decode(tokenizer, tokenizer_class, kwargs)
 

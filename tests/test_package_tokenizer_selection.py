@@ -128,7 +128,7 @@ def _write_qwen_bpe(directory, model_type, tokenizer_class, *, prefix=False):
     return path
 
 
-@pytest.mark.parametrize("model_type", ["qwen2", "qwen3"])
+@pytest.mark.parametrize("model_type", ["qwen2", "qwen3", "qwen2_vl", "qwen3_vl", "qwen2_audio"])
 def test_owned_qwen_decode_preserves_standard_provider(tmp_path, monkeypatch, model_type):
     from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as VendoredQwen2Tokenizer
     from gptqmodel.models.ports.qwen import tokenization_qwen2
@@ -168,10 +168,42 @@ def test_owned_qwen_decode_preserves_standard_provider(tmp_path, monkeypatch, mo
     assert actual.decode(ids) == raw.decode(ids, skip_special_tokens=False)
     assert probes == [tuple(long_ids), tuple(ids)]
 
+    explicit = load_hf_tokenizer(path, model_config=load_model_config(path), tokenizer_file=os.path.join(path, "tokenizer.json"))
+    assert type(explicit) is VendoredQwen2Tokenizer
+    assert explicit.decode(ids) == reference.decode(ids)
+
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: None)
     fallback = load_hf_tokenizer(path, model_config=load_model_config(path))
     assert type(fallback) is VendoredQwen2Tokenizer
     assert fallback.decode(ids) == reference.decode(ids)
+
+
+@pytest.mark.parametrize("model_type", ["qwen2_vl_text", "qwen3_vl_moe"])
+def test_unqualified_qwen_multimodal_alias_preserves_vendored_provider(tmp_path, monkeypatch, model_type):
+    from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as VendoredQwen2Tokenizer
+    from gptqmodel.models.ports.qwen import tokenization_qwen2
+    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+
+    path = _write_qwen_bpe(tmp_path / "ckpt", model_type, "Qwen2Tokenizer")
+    monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: pytest.fail("unqualified provider"))
+    tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
+    assert type(tokenizer) is VendoredQwen2Tokenizer
+
+
+@pytest.mark.parametrize("model_type", ["qwen2_audio", "qwen3_vl"])
+def test_owned_qwen_multimodal_preserves_serialized_provider(tmp_path, monkeypatch, model_type):
+    from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+    from gptqmodel.models.ports.qwen import tokenization_qwen2
+    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend as OwnedSerializedBackend
+
+    path = _write_qwen_bpe(tmp_path / "ckpt", model_type, "PreTrainedTokenizerFast", prefix=True)
+    monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: pytest.fail("serialized provider"))
+    tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
+    expected = TokenizersBackend.from_pretrained(path)
+    assert type(tokenizer) in (TokenizersBackend, OwnedSerializedBackend)
+    assert tokenizer("ab a", return_offsets_mapping=True).data == expected("ab a", return_offsets_mapping=True).data
 
 
 def test_owned_qwen_convert_tokens_to_string_preserves_native_decode_cache(tmp_path):

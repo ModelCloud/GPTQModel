@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 import copy
+from dataclasses import replace
 
 from ...utils.model import MODALITY
 from ..base import BaseQModel
@@ -18,13 +19,15 @@ class Qwen2VLQModel(BaseQwen2VLGPTQ):
         config_class="gptqmodel.models.ports.qwen2_vl.Qwen2VLConfigLoader",
         model_class="gptqmodel.models.ports.qwen2_vl.Qwen2VLModelLoader",
         processor_class="gptqmodel.models.ports.qwen2_vl.Qwen2VLProcessorLoader",
-        tokenizer_class="gptqmodel.models.ports.qwen2_vl.Qwen2Tokenizer",
+        tokenizer_class="gptqmodel.models.ports.qwen2_vl.Qwen2VLTokenizer",
     )
     fusable = FusableConfig("qwen2_vl").merge(LlamaFusableConfig())
 
 
 class Qwen2VLTextQModel(Qwen2VLQModel):
     """Headless native `Qwen2VLTextModel` (`qwen2_vl_text`): decoder at the root, no vision tower."""
+
+    loader = replace(Qwen2VLQModel.loader, tokenizer_class="gptqmodel.models.ports.qwen2_vl.Qwen2Tokenizer")
 
     module_tree = ["layers", "#", copy.deepcopy(BaseQwen2VLGPTQ.module_tree[-1])]
     pre_lm_head_norm_module = "norm"
