@@ -197,6 +197,20 @@ defusing. Whole-model Python pickles created with external Defuser can contain
 its original module paths. Load such pickles in their original environment and
 save a GPT-QModel safetensors checkpoint for use in the new environment.
 
+## Packed documents in token-level DSA
+
+DeepSeek V3.2 and GLM MoE DSA used to apply one causal indexer mask across
+an entire packed row. The indexer now gets the document boundaries from
+the packed mask and excludes earlier documents before top-k selection.
+
+```mermaid
+flowchart LR
+    P["Packed query boundaries"] --> C["Build cumulative compression counts"]
+    C --> D["Find document starts from count jumps"]
+    D --> S["Select keys within the query document"]
+    S --> A["Build the attention mask in physical token order"]
+```
+
 ## GLM5-Next indexed attention with packed samples
 
 The indexer previously grouped all tokens in the packed row together. Each

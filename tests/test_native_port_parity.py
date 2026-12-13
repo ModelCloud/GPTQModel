@@ -532,6 +532,37 @@ def test_vendored_family_call_variants_match_transformers(family):
     assert sorted(raised) == sorted(NATIVE_UNSUPPORTED.get(family, {})), {label: unsupported[label] for label in raised}
 
 
+@pytest.mark.parametrize(
+    ("family", "name"),
+    [("deepseek_v32", "DeepseekV32ForCausalLM"), ("glm_moe_dsa", "GlmMoeDsaForCausalLM")],
+)
+@pytest.mark.parametrize("lengths", [(4, 4), (2, 3, 3)])
+def test_token_level_dsa_separates_packed_documents(family, name, lengths):
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    oracle_config, port_config = _classes(family, spec["config_module"], spec["config_class"])
+    oracle_class, port_class = _classes(family, f"modeling_{family}", name)
+    oracle, port = _build_pair(
+        oracle_class, port_class, oracle_config.from_dict(spec["config"]), port_config.from_dict(spec["config"]),
+        attn_implementation="sdpa",
+    )
+    ids = torch.tensor([[22, 32, 42, 52, 19, 29, 39, 49]])
+    boundaries = torch.tensor([0, *lengths], dtype=torch.int32).cumsum(0, dtype=torch.int32)
+    options = {
+        "position_ids": torch.cat([torch.arange(length) for length in lengths]).unsqueeze(0), "use_cache": False,
+        "cu_seq_lens_q": boundaries, "cu_seq_lens_k": boundaries,
+        "max_length_q": max(lengths), "max_length_k": max(lengths),
+    }
+    with torch.inference_mode():
+        expected = torch.cat([oracle(part, use_cache=False).logits for part in ids.split(lengths, dim=1)], dim=1)
+        torch.testing.assert_close(oracle(ids, **options).logits, expected, atol=2e-7, rtol=1e-6)
+        actual = port(ids, **options).logits
+        torch.testing.assert_close(actual, expected, atol=2e-7, rtol=1e-6)
+        ids[0, 0] = 63
+        torch.testing.assert_close(
+            port(ids, **options).logits[:, lengths[0]:], actual[:, lengths[0]:], atol=2e-7, rtol=1e-6,
+        )
+
+
 def _glm5_next_indexed_attention_pair():
     family = "glm5_next"
     spec = json.loads((FIXTURES / f"{family}.json").read_text())
