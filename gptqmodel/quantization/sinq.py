@@ -323,8 +323,11 @@ class SINQ(RTN):
         module,
         qcfg: SINQConfig,
         awq_scale: torch.Tensor | None = None,
+        *,
+        replay_stored_codebook_scale: bool = False,
     ):
         super().__init__(module=module, qcfg=qcfg)
+        self._replay_stored_codebook_scale = replay_stored_codebook_scale
         self.sinkhorn_stats: dict[str, object] | None = None
         self.sinq_scale: torch.Tensor | None = None
         if awq_scale is not None:
@@ -453,6 +456,7 @@ class SINQ(RTN):
                 row_scale,
                 self.qcfg.codebook,
                 codes_out=codes_out,
+                replay_stored_scale=self._replay_stored_codebook_scale,
             )
             if scale_view is not None:
                 col_scale = col_scale / scale_view
@@ -479,6 +483,7 @@ class SINQ(RTN):
         codebook: str,
         *,
         codes_out: torch.Tensor | None = None,
+        replay_stored_scale: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Fit the NF4/NF3 grid on a Sinkhorn-normalized tile.
 
@@ -543,8 +548,16 @@ class SINQ(RTN):
         codes = codes.view_as(centered)
         if codes_out is not None:
             codes_out.copy_(codes)
-        dequant = (levels[codes] - zero) * step * unit * row_scale
         stored_scale = step * unit * row_scale
+        values = levels[codes] - zero
+        if replay_stored_scale:
+            # A-SINQ scores the same step that its fitted codes will use
+            # after packing. The scorer rejects unrepresentable scales.
+            decoded_scale = stored_scale.to(torch.float16).float()
+            usable = torch.isfinite(decoded_scale) & (decoded_scale > 0.0)
+            dequant = values * torch.where(usable, decoded_scale, 1.0)
+        else:
+            dequant = values * step * unit * row_scale
         if not bool(
             torch.isfinite(dequant).all() and torch.isfinite(stored_scale).all()
         ):
