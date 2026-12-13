@@ -158,14 +158,18 @@ def search(
 
 def replay_mse(pairs: Iterable[tuple[torch.Tensor, torch.Tensor]], *, device, denominator_floor: int) -> torch.Tensor:
     """Reduce reference and quantized replay chunks in production scoring order."""
-    # W * X: the running sum stays on the device in float64 and is read
-    # once per ratio; accumulating in float64 keeps the reduction
-    # bit-identical to the previous host-side sum.
+    # Keep the running sum on the device. The scale search reads only its
+    # final winning score on the host.
     sq_sum = None
     total_elements = 0
     for ref_chunk, int_w_output in pairs:
-        diff = (ref_chunk - int_w_output).float()
-        chunk_sq = diff.pow(2).sum().double()
+        # Subtraction in the replay dtype can round away a candidate's
+        # advantage or overflow before the cast. The full FP16 range fits
+        # FP32 subtraction and squaring. BF16 and FP32 need FP64 intermediates.
+        # Reuse the widened reference chunk as scratch for both operations.
+        dtype = torch.float32 if ref_chunk.dtype == int_w_output.dtype == torch.float16 else torch.float64
+        diff = ref_chunk.to(dtype=dtype, copy=True)
+        chunk_sq = diff.sub_(int_w_output).square_().sum().double()
         sq_sum = chunk_sq if sq_sum is None else sq_sum + chunk_sq
         total_elements += diff.numel()
     if sq_sum is None:

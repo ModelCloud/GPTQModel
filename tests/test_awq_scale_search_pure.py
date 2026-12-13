@@ -257,12 +257,57 @@ def test_scale_search_survives_a_dead_layer_in_fp16():
     assert all(bool(torch.isfinite(loss)) for loss in history)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_replay_mse_preserves_finite_dtype_extrema(device, dtype):
+    from gptqmodel_torch.awq_search import replay_mse
+
+    endpoint = float(torch.finfo(dtype).max)
+    reference = torch.tensor([endpoint, -endpoint], dtype=dtype, device=device)
+    candidate = -reference
+
+    loss = replay_mse(
+        [(reference[:1], candidate[:1]), (reference[1:], candidate[1:])],
+        device=device,
+        denominator_floor=1,
+    )
+
+    assert loss.item() == pytest.approx((2.0 * endpoint) ** 2, rel=1e-7, abs=1e-6)
+    assert reference.tolist() == [endpoint, -endpoint]
+    assert candidate.tolist() == [-endpoint, endpoint]
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_search_chooses_lower_bfloat16_loss_before_rounding(device):
+    from gptqmodel_torch.awq_search import replay_mse
+
+    reference = torch.ones(1, device=device, dtype=torch.bfloat16)
+    candidates = [torch.tensor([value], device=device) for value in (-0.01, -0.009)]
+    expected = [(1.0 - value.to(torch.bfloat16).item()) ** 2 for value in candidates]
+    assert expected[1] < expected[0]
+
+    def objective(value):
+        output = value.to(torch.bfloat16)
+        return replay_mse([(reference, output)], device=device, denominator_floor=1)
+
+    selected, loss, history = search(objective, candidates)
+
+    assert selected.item() == candidates[1].item()
+    assert loss == expected[1]
+    assert [score.item() for score in history] == expected
+
+
 def test_shared_search_and_packed_replay_with_frameworks_blocked():
     import subprocess
     import sys
     from pathlib import Path
 
     program = """
+import math
 import sys
 class Guard:
     def find_spec(self, name, *args):
@@ -286,14 +331,16 @@ for device in ['cpu'] + (['cuda'] if torch.cuda.is_available() else []):
         packed = quantize_awq_weight(w * s, group_size=16)
         replay = awq_linear(x / s, **packed, group_size=16, bits=4)
         chunks = list(zip(ref.split(5), replay.split(5)))
-        expected = sum((a-b).float().square().sum().item() for a,b in chunks) / ref.numel()
+        expected = sum((a.double() - b.double()).square().sum().item() for a,b in chunks) / ref.numel()
         independent.append((expected, s.clone()))
         loss = replay_mse(iter(chunks), device=device, denominator_floor=1)
-        assert loss.dtype == torch.float64 and loss.item() == expected
+        assert loss.dtype == torch.float64
+        assert math.isclose(loss.item(), expected, rel_tol=1e-7, abs_tol=1e-8)
         return loss
     actual, loss, history = search(objective, scales)
     best, expected = min(independent, key=lambda item: item[0])
-    assert loss == best and torch.equal(actual, expected.cpu()) and len(history) == 20
+    assert math.isclose(loss, best, rel_tol=1e-7, abs_tol=1e-8)
+    assert torch.equal(actual, expected.cpu()) and len(history) == 20
     assert replay_mse([], device=device, denominator_floor=1).item() == 0
     assert replay_mse([], device=device, denominator_floor=0).isnan()
 """
