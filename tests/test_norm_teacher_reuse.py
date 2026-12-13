@@ -60,6 +60,34 @@ def test_norm_tuning_reuses_native_teacher_target_without_changing_training(monk
     assert student.model.norm.weight[0] != 1.2
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_norm_tuning_transfers_each_student_calibration_input_once():
+    torch.manual_seed(8261)
+    teacher = LlamaForCausalLM(LlamaConfig(
+        vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+        num_attention_heads=2, num_key_value_heads=1,
+    )).cuda().eval()
+    student = copy.deepcopy(teacher)
+    with torch.no_grad():
+        student.model.norm.weight[::2].mul_(1.2)
+    control = copy.deepcopy(student)
+    input_ids = torch.arange(29).reshape(1, 29)
+    mask = (input_ids != 28).long()
+    batches = [{"input_ids": input_ids, "attention_mask": mask}]
+    device_batches = [{"input_ids": input_ids.cuda(), "attention_mask": mask.cuda()}]
+    steps = 4
+    config = NormConfig(teacher=teacher, steps=steps, reg=0)
+    baseline = tune_norm_params(control, teacher, device_batches, ["model.norm"], config)
+    with torch.profiler.profile(activities=[
+        torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA,
+    ]) as profile:
+        result = tune_norm_params(student, teacher, batches, ["model.norm"], config)
+    copies = [event for event in profile.events() if "Memcpy HtoD" in event.name]
+    assert len(copies) == 2 * steps
+    assert result["history"] == baseline["history"]
+    torch.testing.assert_close(student.model.norm.weight, control.model.norm.weight, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("device", [
     "cpu",
     pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")),

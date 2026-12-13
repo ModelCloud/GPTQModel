@@ -221,3 +221,24 @@ flowchart TD
     D -->|No| E
     style E fill:#fee2e2,stroke:#dc2626
 ```
+
+## Calibration input placement during norm tuning
+
+The student forward and the loss use the same device copy of the attention
+mask. On a target-cache miss, a separate native teacher on the student's device
+also reads the staged calibration input. A teacher on a different device or a
+non-native teacher still receives inputs through its own placement path.
+
+| Consumer | Previous placement | Current placement |
+| --- | --- | --- |
+| Student forward and loss | Copy the attention mask separately for both consumers | Use one device copy and convert it to FP32 for the loss |
+| Native teacher on the student device | Stage input IDs and the mask separately on a target miss | Share the device inputs on a target miss |
+
+```mermaid
+flowchart TD
+    A["tune_norm_params selects a calibration batch"] --> B{"Target miss with a separate native teacher on the student device?"}
+    B -->|Yes| C["Stage IDs and mask for the teacher and student"]
+    B -->|No| D["Run the teacher through its own placement only if needed"]
+    C --> E["Use one student mask for forward and loss"]
+    D --> E
+```
