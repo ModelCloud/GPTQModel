@@ -312,7 +312,13 @@ class StageInputsCapture:
         # Use calibration_data_device to specify device for calibration data (or "balanced" for round-robin across GPUs)
         def _materialize_capture_layer(index: int, path: Optional[str]) -> torch.nn.Module:
             layer = layers[index]
-            layer_device = _dispatch_execution_device(layer) or CPU
+            layer_device = _dispatch_execution_device(layer)
+            if layer_device is None and multi_branch:
+                # Full capture executes the resident layers to reach later
+                # branches. Keep their placement aligned with the forward.
+                layer_device = get_device(layer)
+            if layer_device is None or layer_device == META:
+                layer_device = CPU
             if index == 0 and self._first_layer_has_deferred_floatx_source(layer, module_path=path):
                 self.logger.info(
                     "Floatx input capture: keeping first decoder layer lazy; its pre-hook runs before packed weights are used."
@@ -350,9 +356,7 @@ class StageInputsCapture:
 
         # Prepare devices for balanced mode
         balanced_devices: List[torch.device] = []
-        balanced_mode = False
         if calib_device_cfg == "balanced":
-            balanced_mode = True
             # Get all available devices of same type as the quantization device
             all_devices = select_forward_devices(self.gptq_model.quantize_config.device)
             # Apply compute_device_filter if set
@@ -369,8 +373,7 @@ class StageInputsCapture:
         else:
             data_device = cur_layer_device
 
-        # Round-robin counter for balanced mode
-        balanced_rr_counter = [0]  # Use list to allow modification in nested function
+        batch_device = data_device
 
         cache_forward_pb = None
         processed_rows = 0
@@ -445,19 +448,11 @@ class StageInputsCapture:
                 )
             return layer_input, attention_mask, pos_ids, one_kwargs
 
-        def _batch_device() -> torch.device:
-            # Select device for this batch (round-robin for balanced mode)
-            if balanced_mode and balanced_devices:
-                device = balanced_devices[balanced_rr_counter[0] % len(balanced_devices)]
-                balanced_rr_counter[0] += 1
-                return device
-            return data_device
-
         def store_input_hook(module, args, kwargs):
             """Captures the incoming batch for the first layer and aborts the forward."""
 
             layer_input, attention_mask, pos_ids, one_kwargs = _capture_layer_inputs(
-                module, args, kwargs, _batch_device(),
+                module, args, kwargs, batch_device,
             )
             layer_inputs.append(layer_input)
             attention_masks.capture(attention_mask, normalize_replay_keep_mask(attention_mask, layer_input))
@@ -528,7 +523,7 @@ class StageInputsCapture:
                     batch_captured.add(branch_index)
                     capture = branch_captures[branch_index]
                     layer_input, attention_mask, pos_ids, one_kwargs = _capture_layer_inputs(
-                        module, args, kwargs, _batch_device(),
+                        module, args, kwargs, batch_device,
                     )
                     capture["layer_inputs"].append(layer_input)
                     capture["attention_masks"].capture(
@@ -582,6 +577,8 @@ class StageInputsCapture:
                 spill = spill_writer(spill_path, layer_index=0, expected_batches=calibration_batches)
             for batch_index, example in enumerate(calibration_data, start=1):
                 batch_captured.clear()
+                if balanced_devices:
+                    batch_device = balanced_devices[(batch_index - 1) % len(balanced_devices)]
                 if self.gptq_model.ATTENTION_MASKS_REQUIRED_FOR_INPUT:
                     forward_device = self.gptq_model.quantize_config.device
                 else:
