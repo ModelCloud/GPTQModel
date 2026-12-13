@@ -110,6 +110,23 @@ flowchart TD
 to the bound preparer itself, so the minimum length no longer travels through a
 `functools.partial`.
 
+### Re-iterable sources with automatic batch sizing
+
+Automatic sizing inspects the same calibration rows that dataset preparation
+will later tokenize, trim and collate. Previously, sizing inspected a
+re-iterable source twice and preparation opened it again. Each pass could
+repeat stream I/O or observe different rows. The quantization entry point now
+materializes such sources before sizing and passes the captured rows on to
+preparation.
+
+```mermaid
+flowchart LR
+    A["Re-iterable calibration source"] --> B["Capture rows once"]
+    B --> C["Estimate automatic batch size"]
+    B --> D["Prepare calibration rows"]
+    C --> D
+```
+
 ## Spilling layer inputs to disk
 
 `CalibrationConfig(spill_path=dir)` keeps the calibration activations that

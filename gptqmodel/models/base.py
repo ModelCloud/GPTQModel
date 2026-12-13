@@ -770,6 +770,9 @@ def _calibration_rows(calibration) -> List[Any]:
     """
 
     dataset = calibration.dataset
+    if isinstance(dataset, list):
+        return dataset
+
     columns = _frame_columns(dataset)
     if columns is not None:
         return _columnar_mapping_examples(columns)
@@ -890,8 +893,9 @@ def _materialized_calibration_config(calibration):
     and EoRA passes separately. A generator (or ``iter(list)``/``map``) is
     exhausted by the first read, so the later preparation saw no rows and
     failed with "Quantize: calibration dataset is empty" (#5567). Materialise
-    the inputs up front so every read and every processor sees the same rows;
-    sized containers and ``datasets.IterableDataset`` are returned unchanged.
+    the inputs up front so every read and every processor sees the same rows.
+    A re-iterable stream is also materialized when auto sizing would read it
+    before preparation.
     """
 
     from dataclasses import replace
@@ -899,6 +903,10 @@ def _materialized_calibration_config(calibration):
     from ..looper.loop_processor import _reusable_calibration_dataset
 
     dataset = _reusable_calibration_dataset(calibration.dataset)
+    if calibration.batch_size == AUTO_BATCH_SIZE and dataset is not None and not isinstance(dataset, (list, tuple, Mapping)):
+        # Sizing scans sequence lengths and preparation needs the same rows.
+        # Re-iterable streams can otherwise reopen their source for each scan.
+        dataset = _calibration_rows(replace(calibration, dataset=dataset))
     adapter_dataset = _reusable_calibration_dataset(calibration.adapter_dataset)
     if dataset is calibration.dataset and adapter_dataset is calibration.adapter_dataset:
         return calibration
