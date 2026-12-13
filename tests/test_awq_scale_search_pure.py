@@ -379,3 +379,21 @@ def test_activation_mean_keeps_extreme_finite_rows_on_the_scale_grid(device, dty
     expected_grid = torch.tensor([float(hi) ** (ratio / 2), float(hi) ** (-ratio / 2)],
                                  dtype=dtype, device=device)
     torch.testing.assert_close(candidate, expected_grid, rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_awq_search_preserves_caller_grid_between_objectives(device):
+    first_candidate = torch.tensor([1.0], device=device)
+    second_candidate = torch.tensor([2.0], device=device)
+    grid = [first_candidate, second_candidate]
+    first, first_loss, _ = search(lambda scale: (scale - 2).square().sum(), grid)
+    second, second_loss, _ = search(lambda scale: (scale - 1).square().sum(), grid)
+
+    assert first_candidate.item() == 1.0
+    assert second_candidate.item() == 2.0
+    assert (first.item(), first_loss) == (2.0, 0.0)
+    assert (second.item(), second_loss) == (1.0, 0.0)
+    if device == "cpu":
+        assert second.data_ptr() != first_candidate.data_ptr()
