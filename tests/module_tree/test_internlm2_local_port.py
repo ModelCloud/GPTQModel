@@ -37,7 +37,7 @@ def test_checkpoint_weights_exactly_owned_by_live_plan(heads, bias, device):
     model, wrapper = build(heads, bias, device)
     assert MODEL_MAP["internlm2"] is InternLM2QModel
     assert wrapper.lm_head == "output"
-    expected = {"model.tok_embeddings.weight", "model.norm.weight", "output.weight"}
+    expected = {"model.token_embedding.weight", "model.norm.weight", "output.weight"}
     plan = wrapper.module_plan()
     for i, layer in enumerate(model.model.layers):
         prefix = f"model.layers.{i}."

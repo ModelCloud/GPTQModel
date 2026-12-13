@@ -9653,6 +9653,7 @@ class BaseQModel(nn.Module):
         "word_embeddings",
         "tok_embeddings",
         "embed_in",
+        "token_embedding",
     )
     _OUTPUT_HEAD_CHILD_NAMES = ("lm_head", "embed_out", "output")
 

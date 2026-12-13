@@ -169,16 +169,17 @@ class _InternLayer(nn.Module):
 class StandaloneInternLM2(_ScaledRotaryDecoder):
     family = "internlm2"
     layer_class = _InternLayer
-    token_embedding_name = "tok_embeddings"
+    token_embedding_name = "token_embedding"
     lm_projection_name = "output"
-    tied_embedding_key = "model.tok_embeddings.weight"
+    tied_embedding_key = "model.token_embedding.weight"
     tied_head_key = "output.weight"
 
     @staticmethod
     def checkpoint_export_key(name):
         """Emit the published ``wqkv``/``wo``/``w1``/``w3``/``w2`` leaves."""
         return (
-            name.replace(".attention.qkv.", ".attention.wqkv.")
+            name.replace(".token_embedding.", ".tok_embeddings.")
+            .replace(".attention.qkv.", ".attention.wqkv.")
             .replace(".attention.out.", ".attention.wo.")
             .replace(".feed_forward.gate.", ".feed_forward.w1.")
             .replace(".feed_forward.up.", ".feed_forward.w3.")
