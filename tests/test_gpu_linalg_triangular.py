@@ -1,0 +1,102 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+
+from gptqmodel_torch.linalg import _gpu_solve_triangular as native
+from gptqmodel_torch.linalg._gpu_bridge import KernelBuildError, supported_device
+
+
+@pytest.fixture
+def device():
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    device = torch.device("cuda", torch.cuda.current_device())
+    if not supported_device(torch.empty((), device=device)):
+        pytest.skip("requires an RTX 4090 or Radeon AI PRO R9700")
+    try:
+        native.load_kernel("solve_triangular")
+    except KernelBuildError as error:
+        pytest.skip(str(error))
+    return device
+
+
+def _operands(width, rows, device, interleaved):
+    batch = width // rows
+    matrix = torch.randn(width, width, device=device, dtype=torch.float64) * 0.05
+    matrix = matrix.tril()
+    matrix.diagonal().fill_(1.5)
+    if not interleaved:
+        matrix = matrix.mT.contiguous().mT
+    system = matrix.reshape(batch, rows, batch, rows).diagonal(dim1=0, dim2=2).movedim(-1, 0).mT
+    rhs = matrix.reshape(width, batch, rows).permute(1, 2, 0)
+    return system, rhs
+
+
+@pytest.mark.parametrize("interleaved", [False, True])
+@pytest.mark.parametrize("width,rows", [(520, 8), (768, 16), (2048, 16)])
+@pytest.mark.parametrize("upper,unit", [(True, False), (False, True)])
+def test_triangular_matches_cpu_oracle(device, interleaved, width, rows, upper, unit):
+    system, rhs = _operands(width, rows, device, interleaved)
+    if not upper:
+        system = system.mT.clone()
+    system = system.masked_fill(torch.ones_like(system, dtype=torch.bool).tril(-1) if upper else
+                                torch.ones_like(system, dtype=torch.bool).triu(1), torch.nan)
+    if unit:
+        system.diagonal(dim1=-2, dim2=-1).fill_(torch.nan)
+    assert native.solve_triangular_supported(system, rhs, upper=upper, unitriangular=unit)
+    expected = torch.linalg.solve_triangular(system.cpu(), rhs.cpu(), upper=upper, unitriangular=unit)
+    actual = native.solve_triangular(system, rhs, upper=upper, unitriangular=unit)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=1e-13, atol=1e-14)
+    assert actual.device == device
+
+
+def test_triangular_extreme_reciprocal_preserves_quotient(device):
+    batch, rows, width = 64, 8, 512
+    diagonal = torch.tensor([2.0**-1025, 2.0**1023] * 4, dtype=torch.float64, device=device)
+    system = torch.diag(diagonal).expand(batch, -1, -1)
+    rhs = diagonal.reshape(1, rows, 1).expand(batch, rows, width).contiguous()
+    result = native.solve_triangular(system, rhs)
+    torch.testing.assert_close(result, torch.ones_like(rhs), atol=0, rtol=0)
+
+
+def test_triangular_fallback_envelope(device):
+    system, rhs = _operands(512, 8, device, True)
+    assert not native.solve_triangular_supported(system, rhs[..., :-1])
+    assert not native.solve_triangular_supported(system, rhs[..., :0])
+    assert not native.solve_triangular_supported(system, rhs, left=False)
+    assert not native.solve_triangular_supported(system, rhs.requires_grad_())
+    with pytest.raises(ValueError, match="outside the CUDA/HIP triangular solve envelope"):
+        native.solve_triangular(system, rhs)
+
+
+def test_triangular_yaqa_dispatch_uses_view_kernel(device, monkeypatch):
+    from gptqmodel.utils.triangular import solve_triangular
+
+    system, rhs = _operands(512, 8, device, True)
+    expected = torch.linalg.solve_triangular(system.cpu(), rhs.cpu(), upper=True)
+    load_kernel = native.load_kernel
+    seen = []
+
+    def record(name):
+        seen.append(name)
+        return load_kernel(name)
+
+    monkeypatch.setattr(native, "load_kernel", record)
+    actual = solve_triangular(system, rhs, upper=True)
+    assert seen == ["solve_triangular"]
+    assert actual.stride() == rhs.stride()
+    torch.testing.assert_close(actual.cpu(), expected, rtol=1e-13, atol=1e-14)
+
+
+def test_triangular_captures_current_stream(device):
+    system, rhs = _operands(512, 8, device, True)
+    expected = native.solve_triangular(system, rhs, upper=True)
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream(device))
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        captured = native.solve_triangular(system, rhs, upper=True)
+    graph.replay()
+    torch.testing.assert_close(captured, expected, rtol=0, atol=0)

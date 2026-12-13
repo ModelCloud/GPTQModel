@@ -24,6 +24,23 @@ except ImportError:  # pragma: no cover - depends on the installation
     _native = None
 
 
+def _solve_triangular_fp64(system, rhs, *, upper, unit_diagonal):
+    """Try the CUDA/HIP kernel that reads the CPTC YAQA views directly."""
+
+    try:
+        from gptqmodel_torch.linalg._gpu_bridge import KernelBuildError
+        from gptqmodel_torch.linalg._gpu_solve_triangular import solve_triangular, solve_triangular_supported
+    except ImportError:  # pragma: no cover - older standalone installation
+        return None
+
+    if solve_triangular_supported(system, rhs, upper=upper, unitriangular=unit_diagonal):
+        try:
+            return solve_triangular(system, rhs, upper=upper, unitriangular=unit_diagonal)
+        except KernelBuildError:  # pragma: no cover - toolchain dependent
+            pass
+    return None
+
+
 def solve_triangular(
     system: torch.Tensor,
     rhs: torch.Tensor,
@@ -40,7 +57,12 @@ def solve_triangular(
     """
 
     needs_grad = torch.is_grad_enabled() and (system.requires_grad or rhs.requires_grad)
-    if _native is not None and not needs_grad and not torch.compiler.is_compiling():
+    use_native = not needs_grad and not torch.compiler.is_compiling()
+    if use_native and system.is_cuda and system.dtype == torch.float64:
+        solution = _solve_triangular_fp64(system, rhs, upper=upper, unit_diagonal=unit_diagonal)
+        if solution is not None:
+            return solution
+    if _native is not None and use_native:
         try:
             if _native.triangular_solve_supported(system, rhs):
                 return _native.triangular_solve(system, rhs, upper=upper, unit_diagonal=unit_diagonal)
@@ -48,7 +70,7 @@ def solve_triangular(
             # An older gptqmodel-torch without the general op, or a host where
             # the JIT build failed: keep the library solve.
             pass
-    if not needs_grad and not torch.compiler.is_compiling():
+    if use_native:
         from . import metal_linalg
 
         if metal_linalg.available():
