@@ -334,7 +334,13 @@ def test_dense_attention_matches_native_llama_oracle(dtype):
     )
     config._attn_implementation = "eager"
     native = LlamaAttention(config, 0).eval().to(dtype)
-    native.load_state_dict(attention.state_dict(), strict=True)
+    release_names = {
+        "q.weight": "q_proj.weight",
+        "k.weight": "k_proj.weight",
+        "v.weight": "v_proj.weight",
+        "out.weight": "o_proj.weight",
+    }
+    native.load_state_dict({release_names[name]: weight for name, weight in attention.state_dict().items()}, strict=True)
     hidden = torch.randn(2, 7, 16, dtype=dtype)
     positions = torch.arange(3, 10).unsqueeze(0)
     mask = torch.zeros(2, 1, 7, 7, dtype=dtype).masked_fill(
@@ -397,7 +403,7 @@ def test_mla_matches_pinned_absorbed_weight_equations(q_lora, dtype):
 
     with torch.no_grad():
         query = (
-            F.linear(hidden, attn.q_proj.weight)
+            F.linear(hidden, attn.q.weight)
             if q_lora is None
             else F.linear(norm(F.linear(hidden, attn.q_a_proj.weight), attn.q_a_layernorm), attn.q_b_proj.weight)
         )
@@ -413,7 +419,7 @@ def test_mla_matches_pinned_absorbed_weight_equations(q_lora, dtype):
         scores *= 8**-0.5 * (1 + 0.1 * math.log(4)) ** 2
         probabilities = (scores + mask).softmax(-1, dtype=torch.float32).to(dtype)
         output = (probabilities @ latent.unsqueeze(1)) @ value_weight.mT
-        expected = F.linear(output.transpose(1, 2).reshape(2, 7, -1), attn.o_proj.weight)
+        expected = F.linear(output.transpose(1, 2).reshape(2, 7, -1), attn.out.weight)
         actual = attn(hidden, position_embeddings=rotary(hidden, positions, 47), attention_mask=mask)[0]
         tolerance = 2e-8 if dtype == torch.float32 else 8e-4
         torch.testing.assert_close(actual, expected, atol=tolerance, rtol=0.02 if dtype != torch.float32 else 1e-5)
@@ -471,7 +477,7 @@ def test_featureless_awq_packs_or_rejects_missing_features(
     excluded = {
         key: value.clone()
         for key, value in model.state_dict().items()
-        if "layernorm" in key or ".gate." in key or "embed_tokens" in key or ".norm." in key
+        if "layernorm" in key or ".router." in key or "token_embedding" in key or ".norm." in key
     }
     for index, layer in enumerate(model.language.model.layers):
         state = processor._get_layer_state(index)
@@ -542,10 +548,10 @@ def test_dense_only_tied_biased_config_outputs_and_save(tmp_path, mla):
         output = model(ids, use_cache=False)
     assert len(output.attentions) == 2
     assert len(output.hidden_states) == 3
-    assert model.language.lm_head.weight is model.language.model.embed_tokens.weight
+    assert model.language.lm_head.weight is model.language.model.token_embedding.weight
     model.save_pretrained(tmp_path)
     restored = DeepSeekVLV2QModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
-    assert restored.language.lm_head.weight is restored.language.model.embed_tokens.weight
+    assert restored.language.lm_head.weight is restored.language.model.token_embedding.weight
     with torch.no_grad():
         torch.testing.assert_close(restored(ids, use_cache=False).logits, output.logits, atol=0, rtol=0)
 
@@ -568,17 +574,17 @@ def test_routed_and_shared_moe_matches_independent_full_consumer_sum(method):
     # Deliberately assign varied router/correction scores, so routing is not a
     # degenerate all-experts/tied-score fixture.
     with torch.no_grad():
-        moe.gate.weight.copy_(torch.randn_like(moe.gate.weight) * 0.15)
+        moe.router.weight.copy_(torch.randn_like(moe.router.weight) * 0.15)
         if method == "noaux_tc":
-            moe.gate.e_score_correction_bias.copy_(torch.tensor([0.1, -0.2, 0.3, -0.1]))
-        indices, weights, _ = moe.gate(hidden)
+            moe.router.e_score_correction_bias.copy_(torch.tensor([0.1, -0.2, 0.3, -0.1]))
+        indices, weights, _ = moe.router(hidden)
         assert indices.unique().numel() > 2
         expected = torch.zeros_like(hidden)
 
         def mlp(x, expert):
             return F.linear(
-                F.silu(F.linear(x, expert.gate_proj.weight)) * F.linear(x, expert.up_proj.weight),
-                expert.down_proj.weight,
+                F.silu(F.linear(x, expert.gate.weight)) * F.linear(x, expert.up.weight),
+                expert.down.weight,
             )
 
         for batch in range(2):
@@ -721,7 +727,7 @@ def test_awq_quantize_tiny_deepseek_vl2_replays_rotary_seq_len(tmp_path, monkeyp
         assert actual_seq_len == max(activation_length, highest_position)
     quant_log = {(row["layer"], row["module"]): row for row in quantized.quant_log}
     for layer_index in range(config.language_config.num_hidden_layers):
-        for projection in ("q_proj", "k_proj", "v_proj"):
+        for projection in ("q", "k", "v"):
             row = quant_log[(layer_index, f"self_attn.{projection}")]
             assert row["loss"] != "not applicable", (
                 f"layer {layer_index} self_attn.{projection} used the plain "
