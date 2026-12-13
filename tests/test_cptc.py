@@ -34,7 +34,12 @@ from gptqmodel.quantization.cptc import (
 )
 from gptqmodel.quantization.cptc_hessian import HessianSketch
 from gptqmodel.quantization.cptc_parity import encode_parity, packed_scale_codes
-from gptqmodel.quantization.cptc_yaqa import _wavefront_tiles, block_feedback, rotate_matrix
+from gptqmodel.quantization.cptc_yaqa import (
+    _wavefront_tiles,
+    block_feedback,
+    quantize_calibrated_weight,
+    rotate_matrix,
+)
 from gptqmodel.utils import arch, cptc
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import select_quant_linear
@@ -951,6 +956,27 @@ def test_yaqa_hessian_accumulates_in_fp32_under_autocast(device, tokens):
         assert observed.dtype == torch.float32
         error = torch.linalg.norm(observed.double() - expected) / torch.linalg.norm(expected)
         assert error < 1e-6
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_yaqa_packed_payload_is_independent_of_autocast(device):
+    if device == "cuda" and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
+        pytest.skip("BF16 accelerator autocast is unavailable")
+    rng = torch.Generator().manual_seed(3)
+    weight = torch.randn((64, 64), generator=rng).to(device)
+    left = torch.randn((48, 64), generator=rng).to(device=device, dtype=torch.float64)
+    right = torch.randn((48, 64), generator=rng).to(device=device, dtype=torch.float64)
+    sketch = HessianSketch((left.T @ left).float(), (right.T @ right).float())
+    spec = CPTCSpec(4, 8, 6, 128)
+    options = {"device": device, "seed": 8, "name": "autocast"}
+    expected = quantize_calibrated_weight(weight, spec, sketch, **options)
+
+    with torch.autocast(device, dtype=torch.bfloat16):
+        actual = quantize_calibrated_weight(weight, spec, sketch, **options)
+        assert torch.is_autocast_enabled(device)
+
+    for result, reference in zip(actual, expected, strict=True):
+        torch.testing.assert_close(result, reference, rtol=0.0, atol=0.0)
 
 
 def test_yaqa_partial_trace_and_tile_feedback():

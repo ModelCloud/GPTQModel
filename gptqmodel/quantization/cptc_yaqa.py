@@ -240,7 +240,7 @@ def quantize_calibrated_weight(
     shape = (n // tile_rows, k // TILE_COLUMNS)
     packed = torch.empty((*shape, spec.block_bytes), dtype=torch.uint8, device=device)
     valid = torch.ones((), dtype=torch.bool, device=device)
-    with tf32_high_precision_guard():
+    with tf32_high_precision_guard(), torch.autocast(device_type=device.type, enabled=False):
         rotated = rotate_matrix(weight.to(device=device, dtype=torch.float32), input_signs, output_signs)
         indices = _indices(spec, device)
         if codebook_format == CPTC_CODEBOOK_BF16:
