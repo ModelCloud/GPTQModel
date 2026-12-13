@@ -333,6 +333,18 @@ if tl is not None:
         return decoded * scale[:, None] + level * step[:, None]
 
     @jit
+    def _round_tf32(x):
+        # Triton's single-term TF32 dot otherwise truncates FP32 operands.
+        return tl.inline_asm_elementwise(
+            "cvt.rna.tf32.f32 $0, $1;",
+            constraints="=r,f",
+            args=[x],
+            dtype=tl.uint32,
+            is_pure=True,
+            pack=1,
+        ).to(tl.float32, bitcast=True)
+
+    @jit
     def _attention_tile(
         SK,
         SV,
@@ -372,6 +384,7 @@ if tl is not None:
         G: tl.constexpr,
         STRIP: tl.constexpr,
         QTYPE: tl.constexpr,
+        WIDE_DOT: tl.constexpr,
         APPEND,
     ):
         if G > 1:
@@ -418,7 +431,9 @@ if tl is not None:
             direct_words: tl.constexpr = KB == 4 or VB != 2
             k = _unseal_tile(KC, KM, KS, KT, BOOK, record, t % 16, col, valid, KB, D, direct_words)
             v = _unseal_tile(VC, VM, VS, VT, BOOK, record, t % 16, col, valid, VB, D, direct_words)
-        if G > 1:
+        if WIDE_DOT:
+            score = tl.dot(q, tl.trans(_round_tf32(k)), input_precision="tf32") * SCALE
+        elif G > 1:
             score = tl.dot(q.to(QTYPE), tl.trans(k.to(QTYPE))) * SCALE
         else:
             score = tl.sum(k * q[None, :], 1) * SCALE
@@ -441,7 +456,10 @@ if tl is not None:
             m = tl.max(score, 1)
             p = tl.exp(score - tl.where(m == -float("inf"), 0.0, m)[:, None])
             total = tl.sum(p, 1)
-            accum = tl.dot(p.to(QTYPE), v.to(QTYPE))
+            if WIDE_DOT:
+                accum = tl.dot(_round_tf32(p), _round_tf32(v), input_precision="tf32")
+            else:
+                accum = tl.dot(p.to(QTYPE), v.to(QTYPE))
         else:
             m = tl.max(score, 0)
             p = tl.exp(score - tl.where(m == -float("inf"), 0.0, m))
@@ -489,6 +507,7 @@ if tl is not None:
         G: tl.constexpr,
         QUERY_ROTATED: tl.constexpr,
         ROTATED_OUTPUT: tl.constexpr,
+        WIDE_DOT: tl.constexpr,
         STRIP: tl.constexpr,
         APPEND,
     ):
@@ -502,15 +521,20 @@ if tl is not None:
             kvrow = qrow // GROUP
         col = tl.arange(0, D)
         lane = tl.arange(0, T)
-        qptr = Q
-        if QUERY_ROTATED and split >= 384 // T:
-            qptr = QR
         if G > 1:
-            q = tl.load(qptr + qrow.to(tl.int64)[:, None] * D + col[None, :], g[:, None] < GROUP, 0).to(tl.float32)
+            offsets = qrow.to(tl.int64)[:, None] * D + col[None, :]
+            active = g[:, None] < GROUP
         else:
-            q = tl.load(qptr + qrow.to(tl.int64) * D + col).to(tl.float32)
+            offsets = qrow.to(tl.int64) * D + col
+            active = True
+        if QUERY_ROTATED and split >= 384 // T:
+            q = tl.load(QR + offsets, active, 0).to(tl.float32)
+        else:
+            q = tl.load(Q + offsets, active, 0).to(tl.float32)
         if not QUERY_ROTATED and split >= 384 // T:
             q = _hadamard_vector(q, col, LOG_D) * (D**-0.5) * tl.load(SIGNS + col)
+        if WIDE_DOT:
+            q = _round_tf32(q)
         m, total, accum = _attention_tile(
             SK,
             SV,
@@ -550,6 +574,7 @@ if tl is not None:
             G,
             STRIP,
             Q.dtype.element_ty,
+            WIDE_DOT,
             APPEND,
         )
         if STRIP > 1 and split >= 384 // T:
@@ -593,6 +618,7 @@ if tl is not None:
                     G,
                     STRIP,
                     Q.dtype.element_ty,
+                    WIDE_DOT,
                     APPEND,
                 )
                 maximum = tl.maximum(m, tile_m)
@@ -719,7 +745,11 @@ def _packed_attention(
             and (rotated or (batch == 1 and 4096 <= context <= 6144))
         )
         q = query.contiguous()
-        qr = torch.empty_like(q) if rotated else q
+        # Early rotation creates values finer than the BF16 input grid. Keep
+        # them through the grouped dots and round only the output to BF16.
+        wide_dot = rotated and grouped and q.dtype == torch.bfloat16
+        rotation_dtype = torch.float32 if wide_dot else q.dtype
+        qr = torch.empty_like(q, dtype=rotation_dtype) if rotated else q
         merged = torch.empty_like(q, dtype=torch.float32) if rotated and not merge_rotates else out
         if rotated:
             _rotate_rows[(batch * qheads,)](q, signs, qr, dim, dim.bit_length() - 1, False)
@@ -753,6 +783,7 @@ def _packed_attention(
             16 if grouped else 1,
             rotated,
             rotated or merge_rotates,
+            wide_dot,
             strip,
             append,
         )

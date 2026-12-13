@@ -302,14 +302,35 @@ def test_fused_attention_with_rotated_query(batch, heads, blocks):
     arena = {n: torch.stack([records[i % 2][n] for i in range(blocks)]) for n in records[0]}
     mask = torch.rand(1, 1, 1, 384 + 16 * blocks, device=q.device) > 0.3
     out = sealkv_cuda._packed_attention(q, sink, tail, arena, blocks, layer.book, layer.signs, 3, 2, mask, dim**-0.5)
-    dense = []
-    for name, bits in (("k", 3), ("v", 2)):
-        pair = [layer._read(record, name, bits) for record in records]
-        dense.append(torch.cat([sink[name], *[pair[i % 2] for i in range(blocks)], tail[name]], dim=-2))
-    expected = torch.nn.functional.scaled_dot_product_attention(
-        q.float(), *(t.float() for t in dense), attn_mask=mask, enable_gqa=True
+    assert out.dtype == q.dtype
+    # Decode the two distinct packed records with an explicit FP64 Walsh
+    # matrix. Score one batch item at a time to bound reference scratch.
+    walsh = torch.tensor(
+        [[(-1) ** ((i & j).bit_count()) for j in range(dim)] for i in range(dim)], dtype=torch.float64
     )
-    torch.testing.assert_close(out.float(), expected, rtol=0.015, atol=0.004)
+    signs = layer.signs.cpu().double()
+    codebook = layer.book.cpu().double()
+    mask = mask.cpu()
+    for batch_index in range(batch):
+        dense = []
+        for name, bits in (("k", 3), ("v", 2)):
+            decoded = []
+            for record in records:
+                payload = record[name + "_codes"][batch_index]
+                decoded.append(_decode_sealkv_record(
+                    payload, record[name + "_mean"][batch_index],
+                    record[name + "_scale"][batch_index], record[name + "_step"][batch_index],
+                    bits, signs, codebook, walsh,
+                ))
+            dense.append(torch.cat([
+                sink[name][batch_index].cpu().double(),
+                *(decoded[i % 2] for i in range(blocks)),
+                tail[name][batch_index].cpu().double(),
+            ], dim=-2))
+        keys, values = (operand.repeat_interleave(qheads // heads, dim=0) for operand in dense)
+        scores = (q[batch_index].cpu().double() @ keys.transpose(-2, -1)) / math.sqrt(dim)
+        expected = scores.masked_fill(~mask[0], -torch.inf).softmax(dim=-1) @ values
+        torch.testing.assert_close(out[batch_index].cpu().double(), expected, rtol=0.002, atol=0.002)
 
 
 def _unpack_sealkv_fields(payload, width, bits):
@@ -318,6 +339,18 @@ def _unpack_sealkv_fields(payload, width, bits):
     offset = torch.arange(width) * bits
     byte = offset // 8
     return ((payload[..., byte] | (payload[..., byte + 1] << 8)) >> (offset % 8)) & ((1 << bits) - 1)
+
+
+def _decode_sealkv_record(codes, mean, scale, step, bits, signs, codebook, walsh):
+    width = signs.numel()
+    symbols = _unpack_sealkv_fields(codes, width, bits)
+    index = symbols.clone()
+    for shift in range(1, (10 + bits - 1) // bits):
+        index |= symbols.roll(-shift, -1) << (shift * bits)
+    mean = _unpack_sealkv_fields(mean, width, 4) - 8
+    rotated = codebook[index & 1023] * scale.cpu().double()
+    rotated += mean * step.cpu().double()
+    return ((rotated * signs) @ walsh) / math.sqrt(width)
 
 
 def _sealed_cache_attention_oracle(layer, query, mask):
@@ -334,14 +367,11 @@ def _sealed_cache_attention_oracle(layer, query, mask):
             if name in record:
                 rows.append(record[name].cpu().double())
                 continue
-            symbols = _unpack_sealkv_fields(record[name + "_codes"], width, bits)
-            index = symbols.clone()
-            for shift in range(1, (10 + bits - 1) // bits):
-                index |= symbols.roll(-shift, -1) << (shift * bits)
-            mean = _unpack_sealkv_fields(record[name + "_mean"], width, 4) - 8
-            rotated = codebook[index & 1023] * record[name + "_scale"].cpu().double()
-            rotated += mean * record[name + "_step"].cpu().double()
-            rows.append(((rotated * signs) @ walsh) / math.sqrt(width))
+            rows.append(_decode_sealkv_record(
+                record[name + "_codes"], record[name + "_mean"],
+                record[name + "_scale"], record[name + "_step"],
+                bits, signs, codebook, walsh,
+            ))
         dense = torch.cat(rows, dim=-2)
         operands.append(dense.repeat_interleave(query.shape[1] // dense.shape[1], dim=1))
     keys, values = operands

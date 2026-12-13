@@ -486,6 +486,30 @@ flowchart LR
     Bounded --> Store
 ```
 
+### Precision for early-rotated grouped BF16 decode
+
+Previously, the early query rotation rounded the query to BF16. The grouped
+kernel also converted reconstructed keys, values and softmax probabilities
+to BF16 before the two tensor-core reductions.
+
+```mermaid
+flowchart LR
+    A[BF16 query] --> B[Rotate into FP32 scratch]
+    C[Packed cache] --> D[Reconstruct K and V within each tile]
+    B --> E[Nearest-rounded TF32 score dot]
+    D --> E
+    E --> F[FP32 softmax]
+    F --> G[Nearest-rounded TF32 value dot]
+    D --> G
+    G --> H[Merge splits and inverse-rotate in FP32]
+    H --> I[Write BF16 output]
+```
+
+This path is specialized for grouped BF16 decode when early query rotation is
+selected. The native CUDA path requires NVIDIA SM80 or newer, which supports
+the nearest-rounding TF32 instruction. Devices outside that CUDA path continue
+to use their existing Torch or Metal decode.
+
 ### SealKV quality versus BF16
 
 GPT-QModel scored the same 1,024 next tokens at each prompt length on WikiText-2
