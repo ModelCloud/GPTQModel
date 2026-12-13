@@ -15,7 +15,7 @@ from transformers.utils.output_capturing import OutputRecorder, capture_outputs
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import dbrx_topk
 
-from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, load_balancing_loss_func
+from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, load_balancing_loss_func, router_query_mask
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     GradientCheckpointingLayer,
@@ -220,6 +220,10 @@ class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
                 labels=None, use_cache=None, output_router_logits=None, logits_to_keep=0, **kwargs):
+        router_mask = None
+        if output_router_logits and attention_mask is not None:
+            length = (input_ids if input_ids is not None else inputs_embeds).shape[1]
+            router_mask = router_query_mask(attention_mask, length, cache)
         output = self.transformer(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
                                   cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,
                                   output_router_logits=output_router_logits, **kwargs)
@@ -229,7 +233,7 @@ class DbrxForCausalLM(DbrxPreTrainedModel, GenerationMixin):
         aux_loss = None
         if output_router_logits:
             cfg = self.config.ffn_config
-            aux_loss = load_balancing_loss_func(output.router_logits, cfg.moe_num_experts, cfg.moe_top_k, attention_mask)
+            aux_loss = load_balancing_loss_func(output.router_logits, cfg.moe_num_experts, cfg.moe_top_k, router_mask)
             if loss is not None:
                 loss = loss + cfg.moe_loss_weight * aux_loss.to(loss.device)
         return MoeCausalLMOutputWithPast(logits=logits, loss=loss, aux_loss=aux_loss, cache=output.cache,
