@@ -51,18 +51,20 @@ def _value_contrast_scale(residual, packed, scale, values, book):
     return mx.maximum(scale + delta, 0).astype(mx.bfloat16)
 
 
+def _encode_rows(rows, signs, book, bits):
+    residual, mean, step = center(unrotate(rows, signs))
+    rho = mx.maximum(mx.std(residual, axis=-1, keepdims=True), 1e-12)
+    scale = (rho / 2.0).astype(mx.bfloat16)
+    return encode(residual, bits, book, rho=rho), scale, mean, step, residual
+
+
 def _seal_block(block, signs, book, key_bits, value_bits, fit):
     record = {}
     for name, bits in (("k", key_bits), ("v", value_bits)):
-        rotated = unrotate(block[name], signs)
-        residual, mean, step = center(rotated)
-        rho = mx.maximum(
-            mx.std(residual, axis=-1, keepdims=True), 1e-12,
-        )
-        scale = (rho / 2.0).astype(mx.bfloat16)
-        record[name + "_codes"] = encode(residual, bits, book, rho=rho)
+        codes, scale, mean, step, residual = _encode_rows(block[name], signs, book, bits)
         if fit and name == "k":
-            scale = _value_contrast_scale(residual, record["k_codes"], scale, block["v"], book)
+            scale = _value_contrast_scale(residual, codes, scale, block["v"], book)
+        record[name + "_codes"] = codes
         record[name + "_scale"] = scale
         record[name + "_mean"] = mean
         record[name + "_step"] = step
@@ -71,7 +73,17 @@ def _seal_block(block, signs, book, key_bits, value_bits, fit):
 
 @mx.compile
 def _metal_contrast_seal(block, signs, book):
-    return _seal_block(block, signs, book, 2, 2, True)
+    # Both streams use the same rate-2 trellis and rotation. Dispatch them
+    # together for incremental seals, where only a few rows are available.
+    if block["k"].shape[-3] != 1:
+        return _seal_block(block, signs, book, 2, 2, True)
+    rows = mx.stack([block["k"], block["v"]])
+    codes, scale, mean, step, residual = _encode_rows(rows, signs, book, 2)
+    key_scale = _value_contrast_scale(residual[0], codes[0], scale[0], block["v"], book)
+    return {
+        "k_codes": codes[0], "k_scale": key_scale, "k_mean": mean[0], "k_step": step[0],
+        "v_codes": codes[1], "v_scale": scale[1], "v_mean": mean[1], "v_step": step[1],
+    }
 
 
 class SealKVMlxCache:
