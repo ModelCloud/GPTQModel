@@ -51,7 +51,7 @@ def expected_tokenizer_module(architecture):
         # The vendored LlamaTokenizer, registered with Tokenicer as
         # Transformers' own class by load_hf_tokenizer.
         return "gptqmodel.models.ports.native.llama."
-    return "gptqmodel.models.ports.native.qwen2."
+    return ("gptqmodel.models.ports.native.qwen2.", "gptqmodel.models.ports.qwen.tokenization_qwen2")
 
 
 def source_token_ids(architecture, text):
