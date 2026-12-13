@@ -530,37 +530,29 @@ class ADMMQ(GPTQ):
         scale = torch.cat([grid.scale for grid in grids], dim=1)
         zero = torch.cat([grid.zero for grid in grids], dim=1)
         group_size = self.columns if int(cfg.group_size) <= 0 else int(cfg.group_size)
-        group_of_column = torch.arange(self.columns, device=device) // group_size
-        column_scale = scale[:, group_of_column]
-        column_zero = zero[:, group_of_column]
         code_lo = torch.cat(
-            [
-                grid.code_lo.expand(-1, grid.end - grid.start)
-                if grid.code_lo is not None
-                else torch.zeros(
-                    (quantized.shape[0], grid.end - grid.start),
-                    device=device,
-                    dtype=quantized.dtype,
-                )
-                for grid in grids
-            ],
+            [grid.code_lo if grid.code_lo is not None else torch.zeros_like(grid.scale) for grid in grids],
             dim=1,
         )
         code_hi = torch.cat(
-            [
-                grid.code_hi.expand(-1, grid.end - grid.start)
-                if grid.code_hi is not None
-                else torch.full(
-                    (quantized.shape[0], grid.end - grid.start),
-                    float(grid.maxq),
-                    device=device,
-                    dtype=quantized.dtype,
-                )
-                for grid in grids
-            ],
+            [grid.code_hi if grid.code_hi is not None else torch.full_like(grid.scale, grid.maxq) for grid in grids],
             dim=1,
         )
-        code = torch.round(quantized / column_scale) + column_zero
+
+        # Broadcast group metadata into the code buffer. The final partial
+        # group needs its own view, since it has no padding in the source.
+        full_groups, tail = divmod(self.columns, group_size)
+        full_columns = full_groups * group_size
+        code = torch.empty_like(quantized)
+        grouped_shape = (quantized.shape[0], full_groups, group_size)
+        grouped_code = code[:, :full_columns].view(grouped_shape)
+        grouped_weight = quantized[:, :full_columns].view(grouped_shape)
+        torch.div(grouped_weight, scale[:, :full_groups, None], out=grouped_code)
+        grouped_code.round_().add_(zero[:, :full_groups, None])
+        if tail:
+            tail_code = code[:, full_columns:]
+            torch.div(quantized[:, full_columns:], scale[:, -1:], out=tail_code)
+            tail_code.round_().add_(zero[:, -1:])
 
         generator = torch.Generator(device="cpu").manual_seed(int(cfg.pairswap_seed))
         gradient = (weight - quantized) @ hessian
@@ -584,6 +576,8 @@ class ADMMQ(GPTQ):
                 pairs = orders[batch_index]
                 first = pairs[:, 1]
                 second = pairs[:, 2]
+                first_group = first // group_size
+                second_group = second // group_size
 
                 deltas = pairswap_delta(
                     gradient[:, first],
@@ -591,13 +585,13 @@ class ADMMQ(GPTQ):
                     hessian[first, first].unsqueeze(0),
                     hessian[second, second].unsqueeze(0),
                     hessian[first, second].unsqueeze(0),
-                    column_scale[:, first],
-                    column_scale[:, second],
+                    scale[:, first_group],
+                    scale[:, second_group],
                 )
-                up_first = code[:, first] < code_hi[:, first]
-                down_first = code[:, first] > code_lo[:, first]
-                up_second = code[:, second] < code_hi[:, second]
-                down_second = code[:, second] > code_lo[:, second]
+                up_first = code[:, first] < code_hi[:, first_group]
+                down_first = code[:, first] > code_lo[:, first_group]
+                up_second = code[:, second] < code_hi[:, second_group]
+                down_second = code[:, second] > code_lo[:, second_group]
                 valid = (
                     up_first & up_second,
                     up_first & down_second,
@@ -627,8 +621,10 @@ class ADMMQ(GPTQ):
                 # FP32 grid step would accumulate error in the replay weight.
                 code[:, first_column] += torch.where(improving, sign_first, 0.0)
                 code[:, second_column] += torch.where(improving, sign_second, 0.0)
-                new_first = column_scale[:, first_column] * (code[:, first_column] - column_zero[:, first_column])
-                new_second = column_scale[:, second_column] * (code[:, second_column] - column_zero[:, second_column])
+                selected_first = first_column // group_size
+                selected_second = second_column // group_size
+                new_first = scale[:, selected_first] * (code[:, first_column] - zero[:, selected_first])
+                new_second = scale[:, selected_second] * (code[:, second_column] - zero[:, selected_second])
                 shift_first = new_first - quantized[:, first_column]
                 shift_second = new_second - quantized[:, second_column]
                 quantized[:, first_column] = new_first

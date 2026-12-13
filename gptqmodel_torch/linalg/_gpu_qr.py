@@ -15,7 +15,8 @@ def _blocked_supported(matrix: torch.Tensor) -> bool:
         and matrix.ndim == 2
         and matrix.dtype == torch.float64
         and matrix.shape[0] == matrix.shape[1]
-        and matrix.shape[0] in (256, 512, 768, 1024, 1536, 2048)
+        and 256 <= matrix.shape[0] <= 2048
+        and matrix.shape[0] % 64 == 0
     )
 
 
@@ -37,6 +38,13 @@ def qr_supported(matrix: torch.Tensor, *, mode: str = "reduced") -> bool:
     batch = matrix.numel() // (rows * columns)
     if rows <= 64:
         return 0 < batch <= 32
+    if 0 < batch <= 32 and rows <= 256 and columns < rows:
+        if torch.version.hip is not None:
+            return columns <= 96 and (rows <= 128 or columns <= 64 or batch >= 2)
+        if matrix.dtype == torch.float64:
+            return columns <= 96 and (rows <= 128 or batch >= 2)
+        return ((rows <= 128 and columns <= 96 and batch >= 2)
+                or (columns <= 64 and batch >= 4))
     if rows == columns == 128:
         return 8 <= batch <= 32 or (torch.version.hip is not None and batch == 1)
     return (rows == columns == 256 and batch == 8) or _blocked_supported(matrix)

@@ -256,19 +256,19 @@ def _restore_checkpoint_runtime_dynamic_rules(config, rules):
     config._runtime_dynamic_exclusions = runtime_exclusions
 
 
-def checkpoint_calibration_batch_size(config, model) -> int | None:
-    """Resolve the saved physical calibration batch before its identity is computed."""
+def checkpoint_calibration_batch_sizes(config, model) -> tuple[int | None, int | None] | None:
+    """Resolve published batch sizes before computing calibration identity."""
     if config.resume == "never":
         return None
     root = config.resolve_path(model.quantize_config.offload_to_disk_path)
     if not (Path(root) / "CURRENT").exists():
         return None
     with CheckpointStore(replace(config, path=root)) as store:
-        return store.published_calibration_batch_size()
+        return store.published_calibration_batch_sizes()
 
 
 @contextmanager
-def checkpoint_session(config, model, *, calibration_batch_size=None):
+def checkpoint_session(config, model, *, calibration_batch_size=None, adapter_calibration_batch_size=None):
     from .checkpoint import CheckpointExtension
 
     if threading.current_thread() is not threading.main_thread():
@@ -283,9 +283,14 @@ def checkpoint_session(config, model, *, calibration_batch_size=None):
         # root. An explicit path remains independent and can be durable across
         # separately loaded model/config objects.
         config = replace(config, path=checkpoint_root)
-    checkpoint_options = (
-        {} if calibration_batch_size is None else {"calibration_batch_size": calibration_batch_size}
-    )
+    checkpoint_options = {
+        name: size
+        for name, size in (
+            ("calibration_batch_size", calibration_batch_size),
+            ("adapter_calibration_batch_size", adapter_calibration_batch_size),
+        )
+        if size is not None
+    }
     with CheckpointExtension(config, QuantizationCheckpointAdapter(), **checkpoint_options) as extension:
         attempt = tempfile.mkdtemp(prefix="attempt-", dir=extension.store.root)
         # Checkpointed quantization deliberately uses the same disk-offload

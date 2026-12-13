@@ -109,6 +109,40 @@ __global__ void row_norm(const T* input, Out* output, int vectors) {
   }
 }
 
+template <typename T, typename Acc, bool Vectorized>
+__device__ Acc accumulate_row(const T* data, int width, int64_t stride) {
+  if constexpr (Vectorized) {
+    const auto* vectors = reinterpret_cast<const Vector<T>*>(data);
+    return accumulate<false, T, Acc>(vectors, threadIdx.x, width / kVector, kThreads);
+  }
+  Acc sum = 0;
+  for (int col = threadIdx.x; col < width; col += kThreads) {
+    const auto value = static_cast<Acc>(data[col * stride]);
+    sum += value * value;
+  }
+  return sum;
+}
+
+template <typename T, bool Vectorized>
+__global__ void range_safe_row_norm(
+    const T* input, double* output, int width, int64_t row_stride, int64_t column_stride) {
+  __shared__ float row_sum;
+  const auto* row = input + static_cast<int64_t>(blockIdx.x) * row_stride;
+  const float sum = reduce_block<false>(accumulate_row<T, float, Vectorized>(row, width, column_stride));
+  if (threadIdx.x == 0) {
+    row_sum = sum;
+  }
+  __syncthreads();
+  if (isinf(row_sum) || row_sum < 0x1p-126f) {
+    const double wide = reduce_block<false>(accumulate_row<T, double, Vectorized>(row, width, column_stride));
+    if (threadIdx.x == 0) {
+      output[blockIdx.x] = sqrt(wide);
+    }
+  } else if (threadIdx.x == 0) {
+    output[blockIdx.x] = static_cast<double>(sqrtf(row_sum));
+  }
+}
+
 template <bool Max, typename T, typename Acc>
 __global__ void partial_norm(const T* input, Acc* partial, int vectors) {
   const auto* data = reinterpret_cast<const Vector<T>*>(input);
@@ -236,8 +270,40 @@ at::Tensor vector_norm(const at::Tensor& x, bool global, bool max, bool keepdim,
   return output;
 }
 
+template <typename T>
+void launch_range_safe_rows(const at::Tensor& x, at::Tensor& out, cudaStream_t stream) {
+  const int width = x.size(1);
+  const int rows = x.size(0);
+  const int64_t row_stride = x.stride(0);
+  const int64_t column_stride = x.stride(1);
+  const T* input = x.const_data_ptr<T>();
+  double* output = out.data_ptr<double>();
+  const bool aligned = column_stride == 1 && row_stride % kVector == 0 && width % kVector == 0 &&
+      reinterpret_cast<uintptr_t>(input) % alignof(Vector<T>) == 0;
+  if (aligned) {
+    range_safe_row_norm<T, true><<<rows, kThreads, 0, stream>>>(input, output, width, row_stride, column_stride);
+  } else {
+    range_safe_row_norm<T, false><<<rows, kThreads, 0, stream>>>(input, output, width, row_stride, column_stride);
+  }
+}
+
+at::Tensor range_safe_vector_norm_rows(const at::Tensor& x) {
+  TORCH_CHECK(x.is_cuda() && x.dim() == 2 && x.size(0) > 0 && x.size(0) <= INT32_MAX &&
+                  x.size(1) > 0 && x.size(1) <= INT32_MAX && !x.is_neg(),
+              "range_safe_vector_norm_rows expects a nonempty real CUDA/ROCm matrix");
+  const c10::cuda::CUDAGuard guard(x.device());
+  auto stream = at::cuda::getCurrentCUDAStream();
+  auto out = at::empty({x.size(0)}, x.options().dtype(at::kDouble));
+  AT_DISPATCH_SWITCH(x.scalar_type(), "range_safe_vector_norm_rows",
+      AT_DISPATCH_CASE(at::kFloat, [&] { launch_range_safe_rows<scalar_t>(x, out, stream); })
+      AT_DISPATCH_CASE(at::kBFloat16, [&] { launch_range_safe_rows<scalar_t>(x, out, stream); }));
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return out;
+}
+
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module, pybind11::mod_gil_not_used()) {
   module.def("vector_norm", &vector_norm);
+  module.def("range_safe_vector_norm_rows", &range_safe_vector_norm_rows);
 }

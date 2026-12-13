@@ -59,6 +59,26 @@ def _objective(quantized: torch.Tensor, weight: torch.Tensor, hessian: torch.Ten
     return (torch.trace(delta @ hessian @ delta.T) / weight.shape[0]).item()
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_schur_narrow_scale_proposal_preserves_power_of_two_rescaling(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    rng = torch.Generator().manual_seed(5)
+    weights = (torch.randn((8, 32), generator=rng) / 8).to(device)
+    samples = torch.randn((80, 32), generator=rng).to(device)
+    hessian = samples.T @ samples
+    factor = 2.0**126
+    expected = gptq_nvfp4_quantize(weights, hessian, half_window=1)
+    result = gptq_nvfp4_quantize(weights * factor, hessian, half_window=1)
+
+    assert torch.isfinite(result.weight).all()
+    assert expected.stats.changed_groups > 0
+    torch.testing.assert_close(result.global_scale / factor, expected.global_scale, rtol=0, atol=0)
+    torch.testing.assert_close(result.scale_codes, expected.scale_codes, rtol=0, atol=0)
+    torch.testing.assert_close(result.packed, expected.packed, rtol=0, atol=0)
+    torch.testing.assert_close(result.weight / factor, expected.weight, rtol=0, atol=0)
+
+
 def test_e4m3_grid_is_the_126_positive_finite_values():
     grid = e4m3_positive_values()
     assert grid.numel() == 126

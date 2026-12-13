@@ -47,6 +47,7 @@ from gptqmodel.quantization.sinq import (
 )
 from gptqmodel.quantization.sinq_awq import (
     _awq_weight_mean,
+    _candidate_step_error,
     _target_linears,
     awq_scale_candidates,
     capture_linear_inputs,
@@ -772,6 +773,29 @@ def test_group_gate_rejects_mismatched_tile_mask():
             iters=1,
             weight_dtype=torch.float32,
         )
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("mask", ((True, True, True), (False, False, False), (True, False, True)))
+def test_group_gate_routes_tiles_with_one_mask_reduction(device, mask):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(8785)
+    blocks = torch.randn((3, 8, 8), generator=generator).to(device)
+    task = SINQ(nn.Linear(8, 8, bias=False, device=device), SINQConfig(bits=4, group_size=8))
+    options = {"iters": 2, "weight_dtype": torch.float32}
+    expected_parts = [task._fit_tiles(block.unsqueeze(0), apply=apply, **options) for block, apply in zip(blocks, mask)]
+    tensor_mask = torch.tensor(mask, device=device)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        actual = task._fit_tiles(blocks, apply=tensor_mask, **options)
+
+    for result, parts in zip(actual, zip(*expected_parts), strict=True):
+        torch.testing.assert_close(result, torch.cat(parts), rtol=0, atol=0)
+    reductions = sum(
+        event.count for event in profile.key_averages(group_by_input_shape=True)
+        if event.key in ("aten::sum", "aten::all", "aten::any") and event.input_shapes[0] == [len(mask)]
+    )
+    assert reductions == 1
 
 
 def test_group_gate_rescues_only_inside_gated_modules():
@@ -3038,6 +3062,51 @@ def test_sinq_awq_skips_the_sinkhorn_column_estimate():
     assert asinq.sinkhorn_stats["applied"] is False
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("search", ["full", "two-stage"])
+def test_sinq_awq_score_keeps_finite_calibration_mse(device, search):
+    from gptqmodel.quantization.sinq_awq import _awq_weight_mean
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    generator = torch.Generator().manual_seed(8655)
+    linear = nn.Linear(64, 32, device=device, dtype=torch.float32, bias=False)
+    with torch.no_grad():
+        linear.weight.copy_(torch.randn(32, 64, generator=generator))
+    activations = torch.randn(128, 64, generator=generator).to(device)
+    activations *= torch.logspace(-1, 1, 64, device=device) * 2.0**85
+    config = SINQConfig(bits=4, group_size=32, kurtosis_threshold=0.001, offload_to_disk=False)
+    weight = linear.weight.detach()
+    x_mean = activations.abs().mean(0)
+    candidates = list(awq_scale_candidates(x_mean, _awq_weight_mean(weight, 32), n_grid=8))
+    if search == "two-stage":
+        # Compute the proxy independently from the group ranges in FP64.
+        proxies = []
+        for candidate in candidates:
+            folded = (weight.double() * candidate.double()).view(32, 2, 32)
+            step = ((folded.amax(-1) - folded.amin(-1)) / 15).repeat_interleave(32, dim=1)
+            proxies.append(float((step / candidate.double() * x_mean.double()).square().mean()))
+        retained = sorted(sorted(range(len(candidates)), key=proxies.__getitem__)[:4])
+        candidates = [candidates[index] for index in retained]
+    candidates.insert(0, None)
+    task = SINQ(linear, config)
+    target = activations.double() @ weight.double().T
+    losses = []
+    for candidate in candidates:
+        tiles = task._quantize_tensor(weight, weight.dtype, awq_scale=candidate)
+        effective = apply_sinq_scale(tiles.replay, tiles.sinq_scale, tiles.group_size)
+        prediction = activations.double() @ effective.double().T
+        assert prediction.float().isfinite().all()
+        losses.append(float((prediction - target).square().mean()))
+
+    winner = min(range(len(losses)), key=losses.__getitem__)
+    assert winner > 0
+    scale, loss = compute_sinq_awq_scale(linear, activations, config, grid=8, search=search)
+    assert scale is not None
+    torch.testing.assert_close(scale, candidates[winner].cpu(), rtol=0, atol=0)
+    assert loss == pytest.approx(losses[winner], rel=1e-5)
+
+
 def test_sinq_awq_search_keeps_plain_sinq_when_no_candidate_wins(monkeypatch):
     linear = _make_linear(64, 32, dtype=torch.float32)
     activations = torch.randn(128, 64)
@@ -3158,6 +3227,30 @@ def test_sinq_awq_search_folds_2d_scale_per_output_row_tile(out_features):
         assert scale is None
     else:
         torch.testing.assert_close(scale, expected_scale, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("width", (128, 137))
+def test_asinq_step_proxy_reuses_folded_weight_storage(device, width):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(8809)
+    weight = torch.randn((width, 96), generator=rng).to(device).T
+    scale = torch.rand(width, generator=rng).to(device) + 0.125
+    activation = torch.rand(width, generator=rng).to(device) + 0.125
+    group = 64
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = _candidate_step_error(weight, activation, scale, group, 15)
+
+    losses = []
+    for block, step_scale, step_activation in zip(
+        weight.double().split(group, dim=1), scale.double().split(group), activation.double().split(group), strict=True
+    ):
+        folded = block * step_scale
+        step = (folded.amax(dim=1, keepdim=True) - folded.amin(dim=1, keepdim=True)) / 15
+        losses.append((step / step_scale * step_activation).square())
+    assert actual == pytest.approx(torch.cat(losses, dim=1).mean().item() / 12, rel=1e-6)
+    assert all(event.key != "aten::repeat_interleave" for event in profile.key_averages())
 
 
 def test_sinq_awq_two_stage_matches_full_grid(monkeypatch):

@@ -45,7 +45,11 @@ def _check_factors(matrix, q, r, tolerance):
 
 
 @pytest.mark.parametrize("dtype,tolerance", [(torch.float32, 1e-6), (torch.float64, 1e-13)])
-@pytest.mark.parametrize("shape", [(4, 4), (2, 3, 31, 19), (8, 64, 64), (64, 48), (8, 128, 128), (8, 256, 256)])
+@pytest.mark.parametrize(
+    "shape",
+    [(4, 4), (2, 3, 31, 19), (48, 16), (8, 64, 64), (64, 48),
+     (2, 96, 48), (8, 128, 128), (4, 191, 64), (8, 256, 256)],
+)
 def test_qr_reconstructs_and_matches_torch(gpu_device, dtype, tolerance, shape):
     generator = torch.Generator().manual_seed(42)
     matrix = torch.randn(shape, generator=generator, dtype=dtype).to(gpu_device)
@@ -116,7 +120,7 @@ def test_qr_replays_with_changed_input(gpu_device):
         _check_factors(matrix, q, r, 1e-6)
 
 
-@pytest.mark.parametrize("size", [1024, 2048])
+@pytest.mark.parametrize("size", [320, 1024, 1792, 2048])
 def test_blocked_qr_gpu_dispatch(gpu_device, size):
     generator = torch.Generator().manual_seed(91)
     matrix = torch.randn((size, size), generator=generator, dtype=torch.float64).to(gpu_device)

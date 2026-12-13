@@ -217,7 +217,8 @@ def _qwen2_vl(kind):
 
 
 def _mllama():
-    from transformers import MllamaConfig, MllamaForConditionalGeneration
+    from gptqmodel.models.ports.native.mllama.configuration_mllama import MllamaConfig
+    from gptqmodel.models.ports.native.mllama.modeling_mllama import MllamaForConditionalGeneration
 
     torch.manual_seed(0)
     config = MllamaConfig(
@@ -487,8 +488,14 @@ def test_qwen_vl_batch_capture_builds_the_4d_mask(kind):
         torch.testing.assert_close(expected, actual, rtol=0, atol=0)
 
 
-def test_mllama_batch_capture_builds_the_4d_mask():
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_mllama_batch_capture_builds_the_4d_mask(device):
     model, example = _mllama()
+    model.to(device=device)
+    example = {key: value.to(device=device) for key, value in example.items()}
     language_model = model.model.language_model
     native = _record_native_layers(
         [language_model.layers[0]],
@@ -507,7 +514,7 @@ def test_mllama_batch_capture_builds_the_4d_mask():
 
     handle = language_model.layers[0].register_forward_pre_hook(capture_first, with_kwargs=True)
     try:
-        qmodel.run_input_capture(example, use_cache=False, data_device=_cpu())
+        qmodel.run_input_capture(example, use_cache=False, data_device=torch.device(device))
     except _StopCapture:
         pass
     finally:

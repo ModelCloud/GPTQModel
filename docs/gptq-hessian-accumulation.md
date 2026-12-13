@@ -98,7 +98,7 @@ without the capture observing the change. Tests:
 `desc_act=True` disables `act_group_aware`, so a few massive-activation
 ("attention sink") rows own the largest Hessian diagonal and `desc_act`
 saturates the columns correlated with them (issue #4742).
-`GPTQ.resolve_sink_row_cap_threshold` bounds each row's norm at
+`GPTQ._sink_row_cap_state` bounds each row's norm at
 `min(p99.9, HessianConfig.sink_row_cap_median_multiple x median)` and
 `GPTQ.compute_hessian_xtx` scales the row before the fp32 `X^T X` GEMM.
 `add_batch` runs inside the layer forward hooks, so the whole decision is
@@ -108,16 +108,19 @@ tensor-only: a `bool()`/`float()` there drains the CUDA queue on every batch
 ```mermaid
 flowchart TD
     A["compute_hessian_xtx(matrix)"] --> B["resolve_hessian_chunk_size"]
-    B --> C["resolve_sink_row_cap_threshold(matrix, chunk_size)"]
+    B --> C["resolve_sink_row_cap_scale(matrix, chunk_size)"]
     C --> D{"sink_row_cap_median_multiple()"}
     D -- None --> E["no cap"]
-    D -- "N > 0" --> F["_sink_row_norms: fp32 row L2, chunk-staged"]
-    F --> G["torch.sort(norms) once"]
+    D -- "N > 0" --> F["_sink_row_norms: chunked row L2"]
+    F --> R{"FP32 sum of squares outside its usable range?"}
+    R -- Yes --> Wide["Recompute the affected rows in FP64 where available"]
+    R -- No --> G["torch.sort(norms) once"]
+    Wide --> G
     G --> H["threshold = min(ordered[p99.9], N x ordered[median])"]
     H --> I{"every norm finite and threshold > 0?"}
     I -- No --> J["threshold = +inf, so every scale is 1"]
     I -- Yes --> K["keep threshold"]
-    K --> L["_sink_row_cap_scale_from_threshold: clamp(threshold / norm, max=1)"]
+    K --> L["Reuse row norms to clamp(threshold / norm, max=1)"]
     J --> L
     L --> M{"chunk_size is None?"}
     M -- Yes --> N["fp32 fast path: (X * s)^T (X * s)"]
@@ -132,6 +135,15 @@ flowchart TD
 | Capped batch layout | left the fp32 `matmul` fast path for the chunk-workspace lease (`chunk_size = rows`) | folded into the fp32 fast-path GEMM |
 | Quantiles | two `kthvalue` calls | one `torch.sort` |
 | Numerics | per-batch `min(p99.9, N x median)` | unchanged: bitwise `H`, same PPL |
+
+The previous FP32 reduction could overflow while squaring finite BF16 or
+FP32 inputs. One overflowing sum caused the non-finite policy to disable the
+cap for that batch. CPU and qualified native GPU paths now recompute rows
+whose squared norms overflow or enter the subnormal range. The CUDA/HIP
+recompute is a device-side branch within the same launch. Other CUDA/ROCm
+devices use PyTorch FP64 row norms. Devices without FP64 scale by the row
+maximum before squaring to retain finite norms in the FP32 output range.
+The same row norms drive both the threshold and the row scales.
 
 Caching the threshold on the first batch (the cheapest way to skip the sort) is
 rejected: it decides later batches against a stale bound, and on
@@ -180,6 +192,27 @@ flowchart TD
 An unkeyed caller takes the earliest tagged capture if one exists. Consuming
 a capture removes its tensor reference. The solver's existing adoption and
 fallback paths discard all outstanding entries.
+
+## FOEM raw-weight feedback
+
+FOEM uses the unmodified weight only for its beta term. A positive beta
+keeps the raw snapshot through the solve and moves it during a CPU retry.
+With beta zero, the solve uses its ordinary Hessian and optional alpha
+correction without capturing the unmodified weight.
+
+| FOEM beta | Before | After |
+| --- | --- | --- |
+| Zero | Copy the raw layer and each raw block, then apply zero-valued updates | Allocate neither raw copy and omit those updates |
+| Positive | Retain the raw reference during block feedback | Retain the same reference and feedback |
+
+```mermaid
+flowchart TD
+  A["FOEM.quantize: prepare working weights"] --> B{"Beta nonzero?"}
+  B -- Yes --> C["Copy raw weights for beta feedback and any CPU retry"]
+  B -- No --> D["Keep ordinary and alpha feedback"]
+  C --> E["Block pass and pack"]
+  D --> E
+```
 
 ## Shared-input dedup for calibrated quantizers
 

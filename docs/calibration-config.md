@@ -127,6 +127,23 @@ flowchart LR
     C --> D
 ```
 
+### Text sizing and the adapter pass
+
+Automatic sizing uses encoded token lengths. The standard token-input path
+encodes raw text once and passes those IDs and masks on to preparation.
+Previously the estimator measured a sample selected by character length,
+which could miss a denser, shorter string. It also used the main dataset's
+batch size for a separate EoRA dataset. Each dataset now has its own memory
+estimate and the prepared adapter stream uses its own batch size.
+
+```mermaid
+flowchart LR
+    A["Raw main text"] --> B["Encode and count actual tokens"]
+    B --> C["Prepare main calibration at its automatic size"]
+    D["Separate EoRA samples"] --> E["Measure their own encoded lengths"]
+    E --> F["Prepare EoRA at its independent automatic size"]
+```
+
 ## Spilling layer inputs to disk
 
 `CalibrationConfig(spill_path=dir)` keeps the calibration activations that

@@ -1,4 +1,5 @@
 #include "allspark_utils.cuh"
+#include <algorithm>
 #include <torch/all.h>
 #include <cublas_v2.h>
 
@@ -467,9 +468,9 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
           // the partial sum first.
           float v_low = C_frag[m_idx][n_idx][k_idx * 2];
           float v_high = C_frag[m_idx][n_idx][k_idx * 2 + 1];
+          const int col_base = blockIdx.y * Ntile + warp_id * WARP_NTILE +
+              n_idx * 8 + (lane_id % 4) * 2;
           if (params.C_bias_ptr != nullptr) {
-            const int col_base = blockIdx.y * Ntile + warp_id * WARP_NTILE +
-                n_idx * 8 + (lane_id % 4) * 2;
             if (col_base < params.N) {
               v_low += params.C_bias_f32
                   ? static_cast<const float*>(params.C_bias_ptr)[col_base]
@@ -485,6 +486,21 @@ struct ComputeTile_W8A16_PerC_MtilexNtilex32_multistage_SM8x_SplitK {
           }
           FType low16 = static_cast<FType>(v_low);
           FType high16 = static_cast<FType>(v_high);
+          if constexpr (std::is_same_v<FType, half>) {
+            if (!isfinite(v_low) || !isfinite(v_high)) {
+              const int row = blockIdx.x * Mtile + m_idx * 16 + lane_id / 4 + k_idx * 8;
+              if (row < params.M && col_base < params.N && !isfinite(v_low)) {
+                low16 = recover_fp16_decoded_coefficient(
+                    v_low, params.A_ptr, params.B_ptr, params.B_scale_ptr, params.B_zero_ptr,
+                    params.C_bias_ptr, params.C_bias_f32, row, col_base, params.K);
+              }
+              if (row < params.M && col_base + 1 < params.N && !isfinite(v_high)) {
+                high16 = recover_fp16_decoded_coefficient(
+                    v_high, params.A_ptr, params.B_ptr, params.B_scale_ptr, params.B_zero_ptr,
+                    params.C_bias_ptr, params.C_bias_f32, row, col_base + 1, params.K);
+              }
+            }
+          }
           uint32_t tmp = (reinterpret_cast<uint32_t&>(low16) & 0xffff) |
                          (reinterpret_cast<uint32_t&>(high16) << 16);
           int sts_offset =
@@ -775,7 +791,8 @@ void ampere_hgemm_W8A16_perc_f16_f16_MtilexNtilex32_mma16816_multistage_AN_BTN32
     __CALL_IF(64, 256, 256, false, true)
 
     // SplitK reduce
-    f16_gemm_splitk_reduce(C_split, C, M, N, grid_z, stream, bias, bias32);
+    f16_gemm_splitk_reduce(C_split, C, M, N, grid_z, stream, bias, bias32,
+                          A, B, B_scale, B_zero, K);
   }
 }
 
@@ -997,6 +1014,22 @@ void allspark_qgemm_w8a16_perc_ampere(
   }
 }
 
+// cuBLAS owns its output store, so check its results in the same stream
+// after it returns. The native MMA epilogues can recover before their store.
+__global__ void repair_fp16_cublas_output(
+    const half* activations, const uint8_t* packed, const half* scales,
+    const half* zeros, half* output, int64_t elements, int n, int k) {
+  for (int64_t index = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+       index < elements; index += int64_t(gridDim.x) * blockDim.x) {
+    const float current = __half2float(output[index]);
+    if (!isfinite(current)) {
+      output[index] = recover_fp16_decoded_coefficient(
+          current, activations, packed, scales, zeros, nullptr, false,
+          index / n, index % n, k);
+    }
+  }
+}
+
 }  // namespace allspark
 
 torch::Tensor allspark_w8a16_gemm(
@@ -1075,8 +1108,9 @@ torch::Tensor allspark_w8a16_gemm(
   // biased call always runs the split-K MMA kernel and needs its workspace even
   // when m is above the cuBLAS threshold.
   size_t ws_size = 0;
-  if (allspark::allspark_use_cublas(m, static_cast<int>(CUBLAS_M_THRESHOLD),
-                                    bias_ptr)) {
+  const bool use_cublas = allspark::allspark_use_cublas(
+      m, static_cast<int>(CUBLAS_M_THRESHOLD), bias_ptr);
+  if (use_cublas) {
     ws_size = k * n * 2;  // sizeof(f16)==2
   } else {
     ws_size = allspark::allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
@@ -1097,6 +1131,16 @@ torch::Tensor allspark_w8a16_gemm(
         reinterpret_cast<__half*>(c_ptr), m, n_32align, n, k, ws,
         fused_gemm_params, group_size, CUBLAS_M_THRESHOLD, sm_version, stream,
         handle, bias_ptr, bias32);
+    const int64_t output_elements = c.numel();
+    if (use_cublas && output_elements != 0) {
+      constexpr int threads = 128;
+      const int blocks = std::min<int64_t>((output_elements + threads - 1) / threads, 4096);
+      allspark::repair_fp16_cublas_output<<<blocks, threads, 0, stream>>>(
+          reinterpret_cast<const __half*>(a_ptr), b_ptr,
+          reinterpret_cast<const __half*>(b_scale_ptr),
+          reinterpret_cast<const __half*>(b_zero_ptr),
+          reinterpret_cast<__half*>(c_ptr), output_elements, n, k);
+    }
   } else if (a.dtype() == at::ScalarType::BFloat16) {
     allspark::allspark_qgemm_w8a16_perc_ampere<__nv_bfloat16, uint8_t>(
         reinterpret_cast<const __nv_bfloat16*>(a_ptr), b_ptr,

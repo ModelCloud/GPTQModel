@@ -70,11 +70,20 @@ def test_loaded_quantized_resave_preserves_bf16_non_quantized_bits(tmp_path):
     source.save_pretrained(source_dir)
     _save_tokenizer(source_dir)
 
+    runtime_projections = {
+        "q_proj": "q",
+        "k_proj": "k",
+        "v_proj": "v",
+        "o_proj": "out",
+        "gate_proj": "gate",
+        "up_proj": "up",
+        "down_proj": "down",
+    }
     expected = {
         "norm": _bf16_bits(source.model.norm.weight),
         "input_layernorm": _bf16_bits(source.model.layers[0].input_layernorm.weight),
         "bias": {
-            name: _bf16_bits(parameter)
+            ".".join(runtime_projections.get(part, part) for part in name.split(".")): _bf16_bits(parameter)
             for name, parameter in source.named_parameters()
             if name.endswith("bias")
         },

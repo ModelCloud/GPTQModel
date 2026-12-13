@@ -226,10 +226,12 @@ def encode_matrix(
         offset = ((bits >> spec.mantissa_bits) & spec.exp_mask) - 2 * exp_base
         meta = (sign << spec.delta_bits) | offset
         rows = packed[chunk]
-        rows[:, :meta_bytes] = _pack_fixed(meta, 1 + spec.delta_bits)
-        rows[:, meta_bytes:] = _pack_fixed(bits & spec.mantissa_mask, spec.mantissa_bits)
         in_window = ((offset >= 0) & (offset <= spec.delta_mask)).all(-1)
         escaped = (~in_window | (meta == 0).all(-1)).nonzero().flatten()
+        # Every byte of an escaped row is written by the escape record below.
+        if escaped.numel() != rows.shape[0]:
+            rows[:, :meta_bytes] = _pack_fixed(meta, 1 + spec.delta_bits)
+            rows[:, meta_bytes:] = _pack_fixed(bits & spec.mantissa_mask, spec.mantissa_bits)
         if escaped.numel():
             end = next_index + escaped.numel()
             if end > 2**32:

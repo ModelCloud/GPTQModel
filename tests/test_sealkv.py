@@ -80,18 +80,18 @@ def test_sealed_payload_and_replay(device, codebook, bits):
 
 
 def test_replay_reuses_only_unchanged_consecutive_blocks():
-    from gptqmodel.utils.sealkv import _PackedBlock, _replay_group_view
+    from gptqmodel.utils.sealkv import _packed_group_view, _PackedBlock
 
     packed = {"k_codes": torch.arange(24, dtype=torch.uint8).view(4, 2, 3)}
     blocks = [_PackedBlock({"k_codes": view}, packed, i) for i, view in enumerate(packed["k_codes"].unbind())]
     fields = ("k_codes",)
-    view = _replay_group_view(blocks[1:3], fields)["k_codes"]
+    view = _packed_group_view(blocks[1:3], fields)["k_codes"]
     assert view.data_ptr() == packed["k_codes"][1].data_ptr()
     torch.testing.assert_close(view, packed["k_codes"][1:3], rtol=0, atol=0)
 
     blocks[2]["k_codes"] = torch.zeros_like(blocks[2]["k_codes"])
     for group in (blocks, [blocks[1], blocks[0]]):
-        assert _replay_group_view(group, fields) is None
+        assert _packed_group_view(group, fields) is None
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -363,8 +363,13 @@ def test_batched_prefill_preserves_individual_seal_records():
             torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
     check_materialize()
+    # Force an independent block alongside intact prefill groups.
+    layer._chunks[-2]["k_codes"] = layer._chunks[-2]["k_codes"].clone()
+    original = layer._chunks[1:-1]
     layer._arena = layer._stage_arena(layer._chunks)
     layer._arena_used = blocks
+    for name, packed in layer._arena.items():
+        torch.testing.assert_close(packed[:blocks], torch.stack([block[name] for block in original]), rtol=0, atol=0)
     check_materialize()
     actual = layer.update(keys[..., :34, :], values[..., :34, :])
     assert len(layer._chunks) == blocks + 4

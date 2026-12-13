@@ -382,6 +382,28 @@ selectable.
 | Availability check | `validate_once` only rejected ROCm and a missing CUDA device, so a raised rank would have selected a kernel whose JIT extension never built | `validate_once` also probes `vptq_cuda_runtime_available()` and returns that build error, so AUTO falls back to `VPTQLinear`. |
 | Benchmark script bias | `scripts/benchmark_vptq_cuda.py` passed the stored FP32 `module.bias` straight to the native op, which `RuntimeError`s on the dtype mismatch | The script narrows an exactly representable bias the way `VPTQCudaLinear.forward` does. |
 
+CUDA linear inference preserves finite FP16 codebook sums even when they
+cannot be represented by one FP16 coefficient. The ordinary kernel still
+rounds each in-range value to the checkpoint precision. Previously both the
+packed GEMV and the native prefill reconstruction rounded every coefficient
+back to the codebook dtype before applying the activation.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward"] --> B{"Fused CUDA decode selected"}
+    B -->|yes| C["Round ordinary coefficients; keep exceptional finite FP16 sums wide"]
+    B -->|no| D{"Codebook range fits the FP16 operand"}
+    D -->|yes| E["Native dequantization and existing GEMM"]
+    D -->|no| F["Native dequantization preserves the FP32 weight and wide bias epilogue"]
+    C --> G["Round only the completed output to the activation dtype"]
+    E --> G
+    F --> G
+```
+
+The prefill range verdict follows the live checkpoint payload. Its FP32
+reconstruction exists only for the duration of the operation.
+
+
 ```mermaid
 flowchart TD
     A["GPTQModel.load(backend=BACKEND.AUTO or unset)"] --> B["select_quant_linear()<br/>METHOD.VPTQ / FORMAT.VPTQ"]
@@ -536,3 +558,26 @@ flowchart LR
     C --> E[Mask main and residual fields]
     D --> E
 ```
+
+### CUDA decode validation
+
+VPTQ CUDA validates packed codebook bounds, optional outlier indices and
+inverse permutations. Previously even prepared modules read the packed
+validation flag and permutation bounds synchronously from the GPU on each
+eager decode call.
+
+```mermaid
+flowchart TD
+    A["vptq_cuda_linear"] --> B["Validate shape, layout, dtype and device"]
+    B --> C{"Graph capture or prepared module operands"}
+    C -->|yes| D["Check packed and optional vector bounds on the GPU stream"]
+    C -->|no| E["Check values and report any bounds error before returning to the caller"]
+    D --> F["Launch the packed reduction after validation"]
+    E --> F
+```
+
+A prepared module records operand identity and version after post-load
+validation. Replacements and version changes keep the synchronous path
+until the module is prepared again. The ordinary raw operator keeps
+synchronous validation by default. The stream-ordered checks report invalid
+values before packed reduction and need no temporary status tensor.

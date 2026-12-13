@@ -18,6 +18,7 @@ MoE expert, for example) falls back to plain SINQ.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional
@@ -106,24 +107,21 @@ def _candidate_step_error(
     quantizer before one is chosen.
     """
 
-    folded = weight * scale.unsqueeze(0)
+    folded = torch.empty_like(weight, dtype=torch.result_type(weight, scale), memory_format=torch.contiguous_format)
+    torch.mul(weight, scale.unsqueeze(0), out=folded)
     out_features, in_features = folded.shape
     full_groups, remainder = divmod(in_features, group_size)
-    steps = []
+    full_columns = full_groups * group_size
     if full_groups:
-        blocks = folded[:, : full_groups * group_size].reshape(
-            out_features, full_groups, group_size
-        )
-        step = (blocks.amax(dim=2) - blocks.amin(dim=2)) / maxq
-        steps.append(step.repeat_interleave(group_size, dim=1))
+        blocks = folded[:, :full_columns].view(out_features, full_groups, group_size)
+        step = (blocks.amax(dim=2, keepdim=True) - blocks.amin(dim=2, keepdim=True)) / maxq
+        group_scale = scale[:full_columns].view(1, full_groups, group_size)
+        torch.div(step, group_scale, out=blocks)
     if remainder:
-        block = folded[:, full_groups * group_size :]
-        step = ((block.amax(dim=1) - block.amin(dim=1)) / maxq).unsqueeze(1)
-        steps.append(step.repeat_interleave(remainder, dim=1))
-    step = torch.cat(steps, dim=1) / scale.unsqueeze(0)
-    return float(
-        (step.square() * x_mean.square().unsqueeze(0)).mean() / 12.0
-    )
+        block = folded[:, full_columns:]
+        step = (block.amax(dim=1, keepdim=True) - block.amin(dim=1, keepdim=True)) / maxq
+        torch.div(step, scale[full_columns:], out=block)
+    return float(folded.square_().mul_(x_mean.square().unsqueeze(0)).mean() / 12.0)
 
 
 def _top_candidates(
@@ -184,10 +182,36 @@ def compute_sinq_awq_scale(
             f"{type(linear).__name__} in_features {in_features}."
         )
 
-    x_mean = flat.abs().mean(dim=0)
+    absolute = flat.abs()
+    low_weight, high_weight = weight.aminmax()
+    activation_peak, weight_peak = torch.stack((absolute.amax(), torch.maximum(low_weight.abs(), high_weight.abs()))).tolist()
+    peak_product = activation_peak * weight_peak
+    fp32 = torch.finfo(torch.float32)
+    # Reserve room for both projections' residuals and their squared sum.
+    # Near the low end, normalize before computing a subnormal squared loss.
+    output_values = max(flat.shape[0] * weight.shape[0], 1)
+    projection_limit = math.sqrt(fp32.max / output_values) / (4 * in_features)
+    normalize = (
+        peak_product > projection_limit
+        or 0 < peak_product < math.sqrt(fp32.tiny)
+        or activation_peak > fp32.max / max(flat.shape[0], 1)
+    )
+    if normalize:
+        activation_unit = math.ldexp(1.0, max(math.frexp(activation_peak)[1] - 1, -126))
+        weight_unit = math.ldexp(1.0, max(math.frexp(weight_peak)[1] - 1, -126))
+        score_mean = absolute.div_(activation_unit).mean(dim=0)
+        x_mean = score_mean * activation_unit
+        score_inputs = flat / activation_unit
+        score_weight = weight / weight_unit
+    else:
+        activation_unit = weight_unit = 1.0
+        x_mean = score_mean = absolute.mean(dim=0)
+        score_inputs = flat
+        score_weight = weight
+    del absolute
     w_mean = _awq_weight_mean(weight, qcfg.group_size)
     with torch.autocast(device_type=weight.device.type, enabled=False):
-        reference = flat @ weight.t()
+        reference = score_inputs @ score_weight.t()
 
     task = SINQ(linear, qcfg)
     group_size = in_features if qcfg.group_size == -1 else qcfg.group_size
@@ -205,7 +229,9 @@ def compute_sinq_awq_scale(
             tiles.replay, tiles.sinq_scale, tiles.group_size
         )
         with torch.autocast(device_type=weight.device.type, enabled=False):
-            error = (flat @ effective.t() - reference).square().mean()
+            if normalize:
+                effective.div_(weight_unit)
+            error = (score_inputs @ effective.t() - reference).square().mean()
         del tiles, effective
         return float(error.item())
 
@@ -224,8 +250,8 @@ def compute_sinq_awq_scale(
         and qcfg.codebook == "uniform"
     ):
         selected = _top_candidates(
-            weight,
-            x_mean,
+            score_weight,
+            score_mean,
             candidates,
             group_size,
             2**qcfg.bits - 1,
@@ -233,6 +259,8 @@ def compute_sinq_awq_scale(
         )
     else:
         selected = list(range(len(candidates)))
+
+    del score_weight
 
     # Plain SINQ is a candidate so the calibration pass can never pick a
     # scale that scores worse than the calibration-free path.
@@ -245,7 +273,7 @@ def compute_sinq_awq_scale(
             best_error = value
             best_scale = scale.detach().to(device="cpu", dtype=torch.float32)
 
-    return best_scale, best_error
+    return best_scale, best_error * (activation_unit * weight_unit) ** 2
 
 
 def _target_linears(

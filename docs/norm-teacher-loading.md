@@ -100,6 +100,22 @@ are not reloaded, moved, cast or deleted; the tuner restores their original
 training mode and does not modify teacher weights or gradient flags. This does
 not add a general rollback guarantee after an optimizer step has succeeded.
 
+## Preparing the scheduled calibration batches
+
+`tune_norm_params` draws its schedule from the configured seed and number
+of steps. It snapshots each distinct batch in that schedule before the first
+teacher or student forward. Repeated visits reuse the same snapshot and the
+clones make caller-provided inference tensors safe for autograd.
+
+```mermaid
+flowchart TD
+    A["Draw schedule using NormConfig.seed and steps"] --> B["Clone each distinct selected batch"]
+    B --> C["Replay batches in the scheduled order"]
+    C --> D["Release snapshots when tuning returns"]
+```
+
+Previously the tuner cloned every prepared batch before drawing any batch.
+
 ## Teacher target reuse during tuning
 
 `tune_norm_params` can retain the detached, full-precision log-probabilities

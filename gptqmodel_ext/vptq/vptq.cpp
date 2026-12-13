@@ -26,7 +26,8 @@ at::Tensor vptq_dequantize_dispatch(
     int64_t num_res_centroids,
     int64_t index_bits,
     int64_t res_bits,
-    int64_t norm_dim) {
+    int64_t norm_dim,
+    bool preserve_half_range) {
   return gptqmodel::vptq::vptq_dequantize_cuda(
       indices,
       centroids,
@@ -46,7 +47,8 @@ at::Tensor vptq_dequantize_dispatch(
       num_res_centroids,
       index_bits,
       res_bits,
-      norm_dim);
+      norm_dim,
+      preserve_half_range);
 }
 
 at::Tensor vptq_linear_dispatch(
@@ -70,7 +72,8 @@ at::Tensor vptq_linear_dispatch(
     int64_t num_res_centroids,
     int64_t index_bits,
     int64_t res_bits,
-    int64_t norm_dim) {
+    int64_t norm_dim,
+    bool validate_on_device) {
   return gptqmodel::vptq::vptq_linear_cuda(
       x,
       indices,
@@ -92,7 +95,8 @@ at::Tensor vptq_linear_dispatch(
       num_res_centroids,
       index_bits,
       res_bits,
-      norm_dim);
+      norm_dim,
+      validate_on_device);
 }
 
 }  // namespace
@@ -105,7 +109,7 @@ TORCH_LIBRARY(gptqmodel_vptq, m) {
       "Tensor? weight_scale, Tensor? weight_bias, "
       "int group_size, int in_features, int out_features, int vector_len, "
       "int outlier_size, int outlier_vector_len, int num_centroids, "
-      "int num_res_centroids, int index_bits, int res_bits, int norm_dim"
+      "int num_res_centroids, int index_bits, int res_bits, int norm_dim, bool preserve_half_range=False"
       ") -> Tensor");
   m.def(
       "vptq_linear("
@@ -114,7 +118,7 @@ TORCH_LIBRARY(gptqmodel_vptq, m) {
       "Tensor? weight_scale, Tensor? weight_bias, Tensor? bias, "
       "int group_size, int in_features, int out_features, int vector_len, "
       "int outlier_size, int outlier_vector_len, int num_centroids, "
-      "int num_res_centroids, int index_bits, int res_bits, int norm_dim"
+      "int num_res_centroids, int index_bits, int res_bits, int norm_dim, bool validate_on_device=False"
       ") -> Tensor");
 }
 

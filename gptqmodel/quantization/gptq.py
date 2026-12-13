@@ -22,6 +22,7 @@ from torch.nn.modules.conv import _ConvNd
 
 from gptqmodel_torch.layout import is_transformers_conv1d
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+from gptqmodel_torch.linalg._gpu_vector_norm import range_safe_vector_norm_rows
 
 from .._alloc_conf import large_hessian_alloc_hint
 from ..looper.named_module import NamedModule
@@ -70,6 +71,17 @@ from .quantizer import (
 
 
 log = setup_logger()
+
+
+@contextlib.contextmanager
+def native_correction_precision(device: torch.device):
+    """Keep native correction math in FP32, including a CPU allocation retry."""
+    device_types = (device.type,) if device.type == "cpu" else (device.type, "cpu")
+    with contextlib.ExitStack() as contexts:
+        for device_type in device_types:
+            if torch.amp.is_autocast_available(device_type) and torch.is_autocast_enabled(device_type):
+                contexts.enter_context(torch.autocast(device_type=device_type, enabled=False))
+        yield
 
 
 # Accelerator solver/allocator status codes that mean "allocation failed" even
@@ -2111,7 +2123,7 @@ class GPTQ:
         *,
         feature_dim: int = 1,
     ) -> torch.Tensor:
-        """Return per-row fp32 L2 norms, staged chunk-by-chunk (device-only).
+        """Return range-safe per-row L2 norms, chunked without reading the host.
 
         ``feature_dim`` is the axis the norm reduces over; the other axis holds
         the rows. ``compute_hessian_xtx`` receives ``[rows, columns]``
@@ -2123,18 +2135,61 @@ class GPTQ:
         row_dim = 1 - feature_dim
         rows = matrix.shape[row_dim]
         features = matrix.shape[feature_dim]
-        norms = torch.empty(rows, dtype=torch.float32, device=matrix.device)
-        # Keep the fp32 staging bounded even when the caller accumulates the
+        narrow_safe = matrix.dtype == torch.float16
+        wide = not narrow_safe and matrix.device.type in ("cpu", "cuda")
+        norm_dtype = torch.float64 if wide else torch.float32
+        norms = torch.empty(rows, dtype=norm_dtype, device=matrix.device)
+        # Keep fallback staging bounded even when the caller accumulates the
         # Hessian in one chunk.
         step = chunk_size if chunk_size is not None else max(1, (1 << 20) // max(1, features))
         step = min(step, rows)
         for start in range(0, rows, step):
             stop = min(start + step, rows)
             block = matrix[start:stop] if row_dim == 0 else matrix[:, start:stop]
-            norms[start:stop] = linalg_dispatch(
-                "vector_norm", block, ord=2, dim=feature_dim, dtype=torch.float32
-            )
+            if wide:
+                norms[start:stop] = range_safe_vector_norm_rows(block.movedim(feature_dim, -1))
+            elif narrow_safe:
+                norms[start:stop] = linalg_dispatch(
+                    "vector_norm", block, ord=2, dim=feature_dim, dtype=torch.float32
+                )
+            else:
+                # Devices without FP64 can still avoid an overflowing
+                # square by dividing each row by its maximum magnitude.
+                block = block.float()
+                largest = block.abs().amax(dim=feature_dim, keepdim=True)
+                divisor = torch.where(torch.isfinite(largest) & (largest > 0.0), largest, 1.0)
+                norms[start:stop] = (
+                    torch.linalg.vector_norm(block / divisor, dim=feature_dim) * divisor.squeeze(feature_dim)
+                )
         return norms
+
+    def _sink_row_cap_state(
+        self,
+        matrix: torch.Tensor,
+        chunk_size: Optional[int],
+        *,
+        feature_dim: int,
+    ) -> Optional[tuple[torch.Tensor, torch.Tensor]]:
+        """Resolve the batch-local norms and scalar threshold without a host read."""
+        multiple = self.sink_row_cap_median_multiple()
+        rows = matrix.shape[1 - feature_dim]
+        if multiple is None or rows == 0:
+            return None
+
+        norms = self._sink_row_norms(matrix, chunk_size, feature_dim=feature_dim)
+        # A single device sort provides both the median and nearest-rank
+        # percentile for the whole batch, independently of the chunk layout.
+        ordered = torch.sort(norms, stable=True).values
+        median = ordered[(rows + 1) // 2 - 1]
+        rank = max(1, min(rows, math.ceil(SINK_ROW_CAP_PERCENTILE / 100.0 * rows)))
+        percentile = ordered[rank - 1]
+        threshold = torch.minimum(percentile, median * multiple)
+        if norms.dtype == torch.float64:
+            # Retain the FP32 cutoff rounding while it fits in that range.
+            narrow = torch.minimum(percentile.float(), median.float() * multiple)
+            threshold = torch.where(torch.isfinite(narrow) & (narrow > 0.0), narrow, threshold)
+        usable = torch.isfinite(norms).all() & torch.isfinite(threshold) & (threshold > 0.0)
+        return norms, torch.where(usable, threshold, torch.full_like(threshold, float("inf")))
 
     def resolve_sink_row_cap_threshold(
         self,
@@ -2143,70 +2198,9 @@ class GPTQ:
         *,
         feature_dim: int = 1,
     ) -> Optional[torch.Tensor]:
-        """Return the scalar sink-row norm cap threshold, or ``None``.
-
-        The threshold is ``min(p99.9 of the row norms, multiple x median)``.
-        The percentile alone is not enough on a small batch, where it *is* the
-        largest row (two sink rows in a 64-row batch sit above p99.9); the
-        median multiple then supplies the bound. On a large calibration window
-        the percentile is the binding term and the cap only touches the few
-        extreme rows.
-
-        The threshold is derived from the whole batch, not per chunk, so the
-        result does not depend on ``HessianConfig.chunk_size``. Row norms are
-        computed chunk-by-chunk in fp32, so the whole matrix is never staged in
-        fp32 just to take the norms.
-
-        Everything is a tensor op: ``compute_hessian_xtx`` runs inside the layer
-        forward hooks, so a ``bool()``/``float()`` here would drain the CUDA
-        queue on every ``add_batch`` (issue #4950). A non-finite or non-positive
-        threshold becomes ``+inf`` (which makes every scale 1) instead of an
-        early ``None``, so the decision never reads the host.
-        """
-
-        multiple = self.sink_row_cap_median_multiple()
-        if multiple is None:
-            return None
-
-        rows = matrix.shape[1 - feature_dim]
-        if rows == 0:
-            return None
-
-        norms = self._sink_row_norms(matrix, chunk_size, feature_dim=feature_dim)
-        # One device sort serves both quantiles: two ``kthvalue`` calls cost
-        # ~1.5x more and are the only per-batch work the cap still adds.
-        ordered = torch.sort(norms, stable=True).values
-        median = ordered[(rows + 1) // 2 - 1]
-        rank = max(1, min(rows, math.ceil(SINK_ROW_CAP_PERCENTILE / 100.0 * rows)))
-        percentile = ordered[rank - 1]
-        threshold = torch.minimum(percentile, median * multiple)
-        # ``main`` returned ``None`` (no cap) on any non-finite row norm or a
-        # non-positive threshold. Folding that into the tensor keeps the
-        # decision identical without a host read.
-        usable = (
-            torch.isfinite(norms).all()
-            & torch.isfinite(threshold)
-            & (threshold > 0.0)
-        )
-        return torch.where(usable, threshold, torch.full_like(threshold, float("inf")))
-
-    def _sink_row_cap_scale_from_threshold(
-        self,
-        matrix: torch.Tensor,
-        threshold: torch.Tensor,
-        chunk_size: Optional[int],
-        *,
-        feature_dim: int = 1,
-    ) -> torch.Tensor:
-        """Turn a scalar cap threshold into a per-row clamp scale (device-only)."""
-
-        norms = self._sink_row_norms(matrix, chunk_size, feature_dim=feature_dim)
-        usable_rows = torch.isfinite(norms) & (norms > 0.0)
-        ratio = torch.clamp(
-            threshold / norms.clamp_min(torch.finfo(torch.float32).tiny),
-            max=1.0,
-        )
-        return torch.where(usable_rows, ratio, torch.ones_like(norms))
+        """Return min(p99.9 of row norms, multiple x median) for this batch."""
+        state = self._sink_row_cap_state(matrix, chunk_size, feature_dim=feature_dim)
+        return None if state is None else state[1]
 
     def resolve_sink_row_cap_scale(
         self,
@@ -2217,23 +2211,17 @@ class GPTQ:
     ) -> Optional[torch.Tensor]:
         """Return a per-row clamp scale that caps sink-row norms, or ``None``.
 
-        This is a pure function of ``matrix`` (used by the #4742 regression
-        tests). ``compute_hessian_xtx`` resolves the threshold and the scale
-        separately so the threshold never depends on the chunk layout.
-
-        ``feature_dim=0`` serves the ``[columns, rows]`` activation layout the
-        GPTAQ/FOEM accumulators use; the returned scale has one entry per row
-        (calibration token or conv patch).
+        ``feature_dim=0`` serves the ``[columns, rows]`` activation layout used
+        by GPTAQ and FOEM. Each scale applies to one calibration row.
         """
-
-        threshold = self.resolve_sink_row_cap_threshold(
-            matrix, chunk_size, feature_dim=feature_dim
-        )
-        if threshold is None:
+        state = self._sink_row_cap_state(matrix, chunk_size, feature_dim=feature_dim)
+        if state is None:
             return None
-        return self._sink_row_cap_scale_from_threshold(
-            matrix, threshold, chunk_size, feature_dim=feature_dim
-        )
+
+        norms, threshold = state
+        usable_rows = torch.isfinite(norms) & (norms > 0.0)
+        ratio = (threshold / norms.clamp_min(torch.finfo(norms.dtype).tiny)).clamp(max=1.0)
+        return torch.where(usable_rows, ratio, torch.ones_like(norms)).float()
 
     def compute_hessian_xtx(
         self,
@@ -2284,12 +2272,7 @@ class GPTQ:
         self._borrow_workspace_stage_dtype = stage_dtype
         self._borrow_workspace_last_chunk_rows = chunk_size if chunk_size is not None else rows
 
-        threshold = self.resolve_sink_row_cap_threshold(matrix, chunk_size)
-        cap_scale = (
-            self._sink_row_cap_scale_from_threshold(matrix, threshold, chunk_size)
-            if threshold is not None
-            else None
-        )
+        cap_scale = self.resolve_sink_row_cap_scale(matrix, chunk_size)
         scale = cap_scale
         if row_scale is not None:
             scale = row_scale if scale is None else scale * row_scale

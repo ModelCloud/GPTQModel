@@ -9,7 +9,7 @@ import torch
 
 from gptqmodel_torch.linalg._gpu_bridge import supported_device
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
-from gptqmodel_torch.linalg._gpu_vector_norm import vector_norm, vector_norm_supported
+from gptqmodel_torch.linalg._gpu_vector_norm import range_safe_vector_norm_rows, vector_norm, vector_norm_supported
 
 
 @pytest.fixture
@@ -20,6 +20,28 @@ def device():
     if not supported_device(x):
         pytest.skip("requires RTX 4090 or Radeon AI PRO R9700")
     return x.device
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("contiguous", [True, False])
+def test_range_safe_row_norm_keeps_native_path_for_mixed_magnitudes(device, dtype, contiguous, monkeypatch):
+    rows = torch.ones((6, 2048), dtype=dtype)
+    rows[1].zero_()
+    rows[1, 17] = 2.0**70
+    rows[2].fill_(2.0**126)
+    rows[3].fill_(2.0**-100)
+    rows[4, 19] = float("inf")
+    rows[5, 7] = float("nan")
+    expected = torch.linalg.vector_norm(rows.double(), dim=1)
+    x = rows.to(device) if contiguous else rows.T.contiguous().to(device).T
+
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("mixed-magnitude norms must stay on the native path")
+
+    monkeypatch.setattr(torch.linalg, "vector_norm", unexpected_fallback)
+    with torch.cuda.stream(torch.cuda.Stream(device=device)):
+        actual = range_safe_vector_norm_rows(x).cpu()
+    torch.testing.assert_close(actual, expected, rtol=1e-7, atol=0, equal_nan=True)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])

@@ -272,6 +272,12 @@ class _ImageTokenDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
     def calibration_decoder(self):
         return self._text_forward.__self__
 
+    def initialize_runtime_buffers(self, device):
+        """No per-device buffers by default."""
+
+    def allows_nonfinite_dense(self, name, value):
+        return False
+
     @property
     def device(self):
         return self.get_input_embeddings().weight.device

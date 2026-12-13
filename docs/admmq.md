@@ -569,6 +569,24 @@ by Transformers, vLLM and SGLang as a standard GPTQ artifact.
 - Definitions with their own projection quantizer (for example DeepSeek V4.1
   Flash) keep their existing GPTQ/EXL3 gate.
 
+### PairSwap grid workspace
+
+| Step | Previous | Current |
+| --- | --- | --- |
+| Initialize codes | Build four full-width scale, zero and code-bound tensors | Broadcast per-group scales and zeros into the code buffer |
+| Score sampled pairs | Index full-width grid metadata by input column | Map the sampled columns to their groups and gather the compact metadata |
+| Apply a winning pair | Decode with the selected entries of the full-width scales and zeros | Decode with the scales and zeros from the selected groups |
+
+```mermaid
+flowchart TD
+    Groups[_pairswap receives compact fitted grids] --> Init[Broadcast scales and zeros into the code buffer]
+    Init --> Samples[Draw seeded pairs and look up their groups]
+    Samples --> Gain{A pair decreases the objective}
+    Gain -- yes --> Apply[Update the selected codes and decode them using group metadata]
+    Gain -- no --> Continue[Continue with the next batch or finish]
+    Apply --> Continue
+```
+
 ## Citation
 
 If you use ADMM-Q, cite the original paper:

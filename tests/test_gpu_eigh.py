@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from gptqmodel_torch.linalg._gpu_bridge import supported_device
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 from gptqmodel_torch.linalg._gpu_eigh import eigh, eigh_supported
 
 
@@ -19,7 +20,9 @@ def gpu():
 
 
 def _shape_limit(dtype):
-    return 32 if torch.version.hip else 16 if dtype == torch.float64 else 4
+    if torch.version.hip:
+        return 44 if dtype == torch.float64 else 36
+    return 20 if dtype == torch.float64 else 4
 
 
 def test_eigh_cpu_stays_on_torch():
@@ -35,13 +38,47 @@ def test_eigh_envelope(gpu, dtype):
     assert eigh_supported(torch.empty((limit, limit), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((limit + 1, limit + 1), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((0, 0), dtype=dtype, device=gpu))
-    assert not eigh_supported(torch.empty((1, 4, 4), dtype=dtype, device=gpu))
+    assert eigh_supported(torch.empty((1, 4, 4), dtype=dtype, device=gpu))
+    assert eigh_supported(torch.empty((64, 4, 4), dtype=dtype, device=gpu))
+    assert eigh_supported(torch.empty((8, 1, 1), dtype=dtype, device=gpu)) == (torch.version.hip is None)
+    assert not eigh_supported(torch.empty((0, 4, 4), dtype=dtype, device=gpu))
+    assert not eigh_supported(torch.empty((65, 4, 4), dtype=dtype, device=gpu))
+    assert not eigh_supported(torch.empty((2, 2, 4, 4), dtype=dtype, device=gpu))
     assert not eigh_supported(torch.empty((4, 4), dtype=torch.complex64, device=gpu))
     assert not eigh_supported(torch.empty((4, 4), dtype=dtype, device=gpu), UPLO="X")
     matrix = torch.empty((4, 4), dtype=dtype, device=gpu, requires_grad=True)
     assert not eigh_supported(matrix)
     with torch.no_grad():
         assert eigh_supported(matrix)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("layout", ["strided", "broadcast"])
+def test_eigh_batched_strides(gpu, dtype, layout, monkeypatch):
+    rows = _shape_limit(dtype)
+    samples = torch.randn(5, rows, rows, generator=torch.Generator().manual_seed(26), dtype=torch.float64)
+    symmetric = (samples + samples.mT).to(dtype)
+    if layout == "broadcast":
+        symmetric = symmetric[:1].expand_as(symmetric)
+    expected = torch.linalg.eigvalsh(symmetric.double())
+    triangle = symmetric.triu().masked_fill(torch.ones(rows, rows, dtype=torch.bool).tril(-1), float("nan"))
+    view = torch.empty((10, rows * 2, rows * 3), dtype=dtype, device=gpu)[::2, ::2, ::3]
+    view.copy_(triangle)
+    if layout == "broadcast":
+        view = view[:1].expand_as(view)
+
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("eigh left the native path for a finite supported batch")
+
+    monkeypatch.setattr(torch.linalg, "eigh", unexpected_fallback)
+    result = linalg_dispatch("eigh", view, UPLO="U")
+    values, vectors = (tensor.cpu().double() for tensor in result)
+    assert result.eigenvectors.stride() == (rows * rows, 1, rows)
+    atol = 3e-7 if dtype == torch.float32 else 1e-12
+    torch.testing.assert_close(values, expected, rtol=atol, atol=atol)
+    assert ((vectors * values.unsqueeze(-2)) @ vectors.mT - symmetric).norm() <= atol * symmetric.norm()
+    assert (vectors.mT @ vectors - torch.eye(rows)).norm() <= atol * (view.shape[0] * rows)**0.5
+    torch.testing.assert_close(view.cpu(), triangle, rtol=0, atol=0, equal_nan=True)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
@@ -92,8 +129,11 @@ def test_eigh_stably_orders_tied_diagonal(gpu):
     assert torch.equal(vectors.cpu(), torch.eye(4, dtype=matrix.dtype)[:, [1, 2, 3, 0]])
 
 
-def test_eigh_nonfinite_status_uses_torch(gpu, monkeypatch):
+@pytest.mark.parametrize("batched", [False, True])
+def test_eigh_nonfinite_status_uses_torch(gpu, monkeypatch, batched):
     matrix = torch.tensor([[1.0, 0.0], [float("nan"), 1.0]], device=gpu)
+    if batched:
+        matrix = torch.stack((torch.eye(2, device=gpu), matrix, torch.eye(2, device=gpu)))
     expected = object()
 
     def torch_eigh(operand, *, UPLO):
@@ -119,3 +159,22 @@ def test_eigh_scales_the_rotation_without_rescaling_the_spectrum(gpu, scale, mon
     vectors = vectors.cpu()
     torch.testing.assert_close(scaled_values, expected, rtol=1e-14, atol=0)
     torch.testing.assert_close((vectors * scaled_values) @ vectors.T, source, rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("diagonal", [256.0, 1024.0, 2048.0])
+def test_eigh_keeps_small_eigenvalue_of_unbalanced_pair(gpu, dtype, diagonal, monkeypatch):
+    source = torch.tensor([[2.0**120, 2.0**65], [2.0**65, diagonal]], dtype=torch.float64)
+    # det(A) / lambda_max rounds to diagonal - 1024 in FP64.
+    expected = torch.linalg.eigvalsh(source)
+    assert expected[0].item() == diagonal - 1024.0
+
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("the ill-scaled finite input must stay on the native path")
+
+    monkeypatch.setattr(torch.linalg, "eigh", unexpected_fallback)
+    values, vectors = eigh(source.to(device=gpu, dtype=dtype))
+    torch.testing.assert_close(values.cpu().double(), expected, rtol=0, atol=0)
+    # The diagonal-dominant matrix makes the valid rotation tiny but exact;
+    # even a small sine is significant for the off-diagonal residual.
+    assert vectors[0, 0].abs().item() == 2.0**-55

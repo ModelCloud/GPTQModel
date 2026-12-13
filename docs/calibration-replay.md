@@ -135,6 +135,23 @@ padding-equivalent for a causal and for a sliding-window causal mask, because
 Memory cost is one extra mask per additional layer type per calibration batch
 (two types is the common case: one sliding mask plus one causal mask).
 
+## Sharing masks within full looped capture
+
+A full looped calibration forward can pass one mask to several layers and
+to repeated invocations of a layer. Each source batch now keeps one host
+copy of an unchanged mask. Versioned tensors have separate entries after
+mutation. For inference tensors, sharing requires a model whose capture
+masks are read-only throughout the forward, as in Inkling2. The previous
+path copied the same CUDA mask to the host from every invocation.
+
+```mermaid
+flowchart LR
+    A["Layer invocation in one source batch"] --> B{"Same eligible mask identity and version?"}
+    B -- "yes" --> C["Reuse the host mask"]
+    B -- "no" --> D["Copy to host and record eligible snapshot"]
+    D --> E["Clear memo before the next source batch"]
+```
+
 ## Raw example inputs in definitions
 
 The capture stage hands the same moved example to `begin_input_capture_example`
@@ -386,3 +403,18 @@ flowchart TD
 
 Matching is per batch and follows any captured first-layer branch caches.
 The continuation still stores the raw attention masks.
+
+## KV-cache setting during a calibration run
+
+The looper temporarily disables decoder KV caching while capturing and
+replaying calibration batches. The run restores the original setting after
+normal completion or exit recovery. Previously the normal return restored
+it, and the optional checkpoint wrapper handled recovery for checkpointed
+runs. An exception during ordinary capture left caching disabled.
+
+```mermaid
+flowchart LR
+    A["Record the original KV-cache setting"] --> B["Run capture and replay with caching disabled"]
+    B --> C["Finish or recover the run"]
+    C --> D["Restore the original setting"]
+```

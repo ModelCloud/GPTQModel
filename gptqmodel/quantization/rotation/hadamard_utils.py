@@ -129,9 +129,9 @@ def _walsh_basis(size: int, device) -> torch.Tensor:
     return basis
 
 
-def random_hadamard_matrix(size, device):
+def random_hadamard_matrix(size, device, *, generator=None):
     # Preserve the original draw order and sqrt rounding for fixed-seed packing.
-    signs = torch.randint(0, 2, (size,)).to(dtype=torch.float64)
+    signs = torch.randint(0, 2, (size,), generator=generator).to(dtype=torch.float64)
     signs.mul_(2).sub_(1).div_(torch.tensor(size).sqrt())
     factor, order = get_hadK(size)
     inner = size // order

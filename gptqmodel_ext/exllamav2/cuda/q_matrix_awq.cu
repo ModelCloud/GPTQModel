@@ -10,6 +10,7 @@
 #include "quant/qdq_5.cuh"
 #include "quant/qdq_6.cuh"
 #include "quant/qdq_8.cuh"
+#include "gptq_decode_range.cuh"
 
 #define BLOCK_KN_SIZE 128
 

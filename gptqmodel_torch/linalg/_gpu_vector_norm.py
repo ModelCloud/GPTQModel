@@ -8,7 +8,7 @@ import math
 
 import torch
 
-from ._gpu_bridge import load_kernel, supported_device
+from ._gpu_bridge import KernelBuildError, load_kernel, supported_device
 
 
 _LOW_PRECISION = (torch.float16, torch.bfloat16)
@@ -131,3 +131,31 @@ def _unchecked_vector_norm(x, ord=2, dim=None, keepdim=False, dtype=None):
         if dtype in _LOW_PRECISION and torch.is_autocast_enabled("cuda"):
             dtype = torch.float32
     return load_kernel("vector_norm").vector_norm(x, dim is None, ord == math.inf, keepdim, dtype)
+
+
+def range_safe_vector_norm_rows(x: torch.Tensor) -> torch.Tensor:
+    """Compute FP64 row norms, accumulating wide only on exceptional native rows."""
+    if x.device.type == "cpu" and x.dtype in (torch.bfloat16, torch.float32):
+        norms = torch.linalg.vector_norm(x, dim=1, dtype=torch.float32).double()
+        exceptional = torch.where(norms.isinf() | (norms < 2.0**-63))[0]
+        rows = x.index_select(0, exceptional)
+        norms.index_copy_(0, exceptional, torch.linalg.vector_norm(rows, dim=1, dtype=torch.float64))
+        return norms
+    if (
+        x.dtype in (torch.bfloat16, torch.float32)
+        and x.dim() == 2
+        and all(0 < size <= 2**31 - 1 for size in x.shape)
+        and not x.is_neg()
+        and not x.requires_grad
+        and not torch.compiler.is_compiling()
+        and torch.autograd.forward_ad._current_level < 0
+        and not torch._C._are_functorch_transforms_active()
+        and supported_device(x)
+    ):
+        try:
+            kernel = load_kernel("vector_norm")
+        except KernelBuildError:
+            pass
+        else:
+            return kernel.range_safe_vector_norm_rows(x)
+    return torch.linalg.vector_norm(x, dim=1, dtype=torch.float64)

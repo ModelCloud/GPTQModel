@@ -348,7 +348,11 @@ def fit_gaussian_table(
         cells = torch.where(mirrored, 2 * (spec.table_size - 1) - cells, cells)
         targets = torch.where(mirrored, -samples.flatten(), samples.flatten())
         counts = torch.bincount(cells, minlength=spec.table_size)
-        sums = torch.bincount(cells, weights=targets, minlength=spec.table_size)
+        if targets.is_cuda and torch.are_deterministic_algorithms_enabled():
+            # Weighted CUDA bincount has no deterministic implementation.
+            sums = targets.new_zeros(spec.table_size).scatter_add_(0, cells, targets)
+        else:
+            sums = torch.bincount(cells, weights=targets, minlength=spec.table_size)
         means = torch.where(counts > 0, sums / counts.clamp_min(1), table)
         if spec.trellis_depth > 6:
             means[-1] = 0
@@ -522,7 +526,7 @@ def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
     # the last wave (#8574).
     peak = decoded_values.abs().amax()
     overflow = finite & ~torch.isfinite(peak)
-    return scale, paths, finite, overflow, peak
+    return scale, paths, finite, overflow, peak, decoded_values
 
 
 def _resolve_storage_device(weight_device, device, storage_device):
@@ -635,9 +639,10 @@ def quantize_weight(
             )
             invalid |= ~finite
         else:
-            scale, path, finite, block_overflow, block_peak = _encode_block_batch(
+            scale, path, finite, block_overflow, block_peak, decoded_values = _encode_block_batch(
                 blocks, counts_all[block_start:block_end], _TABLE_STORAGE_SCALE, limits, decoded, spec, native,
             )
+            del decoded_values
             invalid |= ~finite
             overflow |= block_overflow
             overflow_peak = torch.maximum(

@@ -29,6 +29,77 @@ loaded kernel follow that operation's status and exception contract. A kernel
 is enabled only for envelopes measured against the matching PyTorch operation
 with accuracy and warmed performance checks on the target GPU.
 
+## Symmetric Jacobi pivot cutoff
+
+| Step | Previous | Current |
+| --- | --- | --- |
+| Candidate pivot | Compare to machine epsilon times the larger diagonal magnitude | Keep the same test |
+| Pivot below the cutoff on an imbalanced pair | Skip the rotation | Estimate the smaller diagonal's correction as `(pivot / large_diagonal) * pivot` and rotate if it exceeds the smaller diagonal's rounding threshold |
+| Finish | Return sorted diagonal entries and rotate the eigenvectors when a pivot is applied | Keep the same result layout and convergence status |
+
+Dividing before multiplying keeps the correction estimate within range. For
+`[[2**120, 2**65], [2**65, 256]]`, the relative pivot is `2**-55`, and a
+rotation changes the smaller eigenvalue from the input diagonal of `256`
+to `-768`.
+
+```mermaid
+flowchart TD
+    Pair[symmetric_eigh reads one pivot and its two diagonals] --> Global{Pivot exceeds the larger diagonal cutoff}
+    Global -- yes --> Rotate[Apply the Jacobi rotation]
+    Global -- no --> Correction{Imbalanced pair with a significant smaller-diagonal correction}
+    Correction -- yes --> Rotate
+    Correction -- no --> Keep[Keep the current diagonal pair]
+```
+
+## Tall and blocked QR
+
+Reduced QR uses the compact Householder kernel for measured tall matrix
+families through 256 rows and 96 columns. The dispatcher checks dtype,
+row and column bounds, and batch count for each GPU. On R9700, unbatched
+FP64 square matrices use blocked QR at all 64-aligned orders from 256
+through 2048.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Compact factorization | Fuse QR outputs through 32 rows | Also fuse both outputs through 64 rows for up to 16 columns |
+| Reflector scaling | Divide each entry by the pivot scale | Reuse a guarded reciprocal for HIP and CUDA FP64 |
+| Blocked FP64 panel | Materialize triangular `T`, then multiply it by the stored reflectors `V` | Form `T` in shared memory and emit `W` from a single `wy_kernel` launch |
+
+```mermaid
+flowchart TD
+    Dispatch[linalg_dispatch] --> Eligible{qr_supported}
+    Eligible -- otherwise --> Torch[torch.linalg.qr]
+    Eligible -- compact --> Factor[factor_kernel]
+    Factor --> Narrow{Small or narrow matrix?}
+    Narrow -- yes --> Result[Return Q and R]
+    Narrow -- otherwise --> Form[form_q_kernel] --> Result
+    Eligible -- blocked --> Panel[panel_kernel and Gram projection]
+    Panel --> WY[wy_kernel forms T and W]
+    WY --> Update[Apply reflector updates]
+    Update --> Result
+```
+
+The warm dispatch sweep covered FP32 and FP64, batches 1, 2, 4, 8, and 32,
+and tall shapes near the row and column boundaries as well as square
+matrices. The blocked sweep covered all 29 orders from 256 through 2048
+in steps of 64.
+
+| Newly enabled cases | Shape and dtype combinations | Minimum vs Torch | Median vs Torch | Maximum vs Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 compact | 668 | 1.13× | 5.44× | 31.80× |
+| Radeon AI PRO R9700 compact | 904 | 1.66× | 15.18× | 84.29× |
+| Radeon AI PRO R9700 blocked FP64 | 23 | 1.27× | 1.83× | 2.90× |
+
+Across the six previously dispatched blocked FP64 orders, median speedup
+over the previous native path was 1.06×. The reconstructed input and
+orthogonality errors, normalized by the input and identity norms
+respectively, stayed below `4.8e-7` for FP32 and `1.8e-15` for FP64.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-tall
+PYTHONPATH=. python scripts/bench_gpu_qr.py --blocked
+```
+
 ## Vector norm row coverage
 
 The vector norm dispatcher selects supported row shapes separately for
@@ -154,4 +225,74 @@ or pseudoinverse error against the FP64 reference was below `5.2e-8`.
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-small-batches --iterations 5
 PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op pinv --sweep-small-batches --iterations 5
+```
+
+## Single-RHS LU solve coverage
+
+On R9700, the single-RHS LU kernel packs two order-9–16 systems into a
+wave and four order-6–8 FP64 systems into a wave at batches of 256 or more.
+Each subgroup keeps the previous pivot and arithmetic order. Its shuffle
+mask accounts for partial groups at the end of a batch. RTX 4090 uses
+full-warp systems for these orders.
+
+The single-RHS dispatcher also qualifies additional orders 33, 36, 40,
+44, 48, 52, 56, 60 and 64 at measured batch counts from 64 through 512.
+Qualification covered FP32 and FP64 and both row-major and column-major
+matrix storage. The batch limits depend on GPU and dtype because the
+Torch solver crossover differs across these configurations.
+
+| GPU | Newly enabled wide `solve_ex` cases | Median versus Torch | Newly enabled checked `solve` cases | Median versus Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 204 | 1.82× | 204 | 1.63× |
+| Radeon AI PRO R9700 | 128 | 1.42× | 128 | 1.29× |
+
+The R9700 packed subgroup sweep showed a 1.06× median for orders 9–16
+against the previous native path. The wide-system sweep matched that
+path exactly on identical operands. The largest observed normalized
+batch error was below `2.5e-7` against a FP64 reference.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_lu.py --small
+PYTHONPATH=. python scripts/bench_gpu_lu.py
+```
+
+## Small batched symmetric eigensolve
+
+`linalg_dispatch("eigh", matrix, UPLO=...)` uses the native Jacobi solver
+for square FP32 and FP64 matrices and one-dimensional batches of up to 64.
+On RTX 4090 the order limits are 4 for FP32 and 20 for FP64. On R9700
+the limits are 36 and 44, respectively. R9700 uses Torch for batches
+containing multiple order-1 matrices.
+
+| Stage | Previous | Current |
+| --- | --- | --- |
+| Batch routing | Torch handles rank-3 input | A native block solves each matrix in the measured envelope |
+| Solver status | Read the scalar status | Reduce per-matrix status for a batch, then read once |
+| Input layout | One strided matrix | Independent batch, row, and column strides, including a zero batch stride |
+
+```mermaid
+flowchart TD
+    Dispatch[linalg_dispatch] --> Eligible{eigh_supported}
+    Eligible -- yes --> Solve[Launch symmetric_eigh per matrix]
+    Eligible -- otherwise --> Torch[torch.linalg.eigh]
+    Solve --> Status{Any solver failure?}
+    Status -- yes --> Torch
+    Status -- no --> Result[Return ascending values and eigenvectors]
+```
+
+The qualification sweep timed warm public dispatch over consecutive matrix
+orders and batch counts 1, 2, 5, 17, 33, and 64, with unbatched cases as
+well. It used symmetric and covariance inputs and both triangle selections.
+
+| Newly enabled cases | Shape and dtype combinations | Minimum vs Torch | Median vs Torch | Maximum vs Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 148 | 1.22× | 1.71× | 3.22× |
+| Radeon AI PRO R9700 | 486 | 1.17× | 2.19× | 4.28× |
+
+The maximum normalized reconstruction error was below `1e-7` for FP32
+and `1.1e-14` for FP64. The sweep also checked orthogonality and eigenvalues
+against a CPU FP64 reference.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_eigh.py --sweep-batches
 ```

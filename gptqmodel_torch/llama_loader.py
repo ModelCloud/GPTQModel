@@ -9,7 +9,6 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from .dimensions import model_dimensions
 from .checkpoint import (
     CheckpointIndexView,
     _checkpoint_index,
@@ -19,6 +18,7 @@ from .checkpoint import (
     checkpoint_tied_keys,
 )
 from .checkpoint_inspection import read_config
+from .dimensions import model_dimensions
 from .gptq import GPTQLinear
 from .llama import _AWQLinear, decoder_class
 from .mx import E8M0Linear
@@ -121,7 +121,7 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
                     raise ValueError("Tied embedding and language head contain different weights")
                 continue
             shared = tensor
-        if name == "scales" and isinstance(module, (GPTQLinear, E8M0Linear)):
+        if name == "scales" and isinstance(module, (_AWQLinear, GPTQLinear, E8M0Linear)):
             module.set_scales(tensor, device=device)
             continue
         tensor_dtype = checkpoint_float_dtype(key, dtype, keep_in_fp32) if slot.is_floating_point() else None

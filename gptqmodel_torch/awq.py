@@ -11,6 +11,7 @@ from functools import partial
 
 import torch
 
+from .decode_dtype import decode_dtype_for_extremes, scale_magnitude_extremes
 from .nn import fixed_row_projection, linear_with_checkpoint_bias
 
 
@@ -93,53 +94,15 @@ def awq_affine_codes(
     *,
     weight_dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
-    """Round AWQ codes on the checkpoint scale grid.
+    """Round zero-centered integers on the stored AWQ scale grid.
 
     Weight is [out_features, in_features]. Scales and zeros are [out_features,
-    groups], with group_index mapping input columns to groups. The returned
-    codes have the arithmetic dtype. Callers cast them to their packed dtype.
-
-    Keep the historical operation order for finite quotients. If a quotient
-    overflows, use a division-first FP64 expression for those codes.
+    groups], with group_index mapping input columns to groups.
     """
-    scales32 = scales.float()
-    offsets = zeros.float() * scales32
-    codes = weight.to(weight_dtype) + offsets.index_select(1, group_index)
-    codes.div_(scales32.index_select(1, group_index))
-    non_finite = ~torch.isfinite(codes)
-    codes.round_().clamp_(0, max_code)
-    if not non_finite.any():
-        return codes
-
-    # Round on the CPU when the device cannot do FP64 arithmetic. Casting a
-    # recovered quotient to FP32 before rounding can snap it onto a half-step.
-    wide_device = weight.device if weight.device.type in ("cpu", "cuda") else "cpu"
-    wide_scales = scales.to(device=wide_device, dtype=torch.float64)
-    wide_zeros = zeros.to(device=wide_device, dtype=torch.float64)
-    wide_group_index = group_index.to(wide_device)
-
-    # Bound FP64 scratch even when every group overflows.
-    tile_columns = max(1, (1 << 20) // weight.shape[0])
-    for start in range(0, weight.shape[1], tile_columns):
-        columns = slice(start, start + tile_columns)
-        recover = non_finite[:, columns]
-        if not recover.any():
-            continue
-
-        groups = wide_group_index[columns]
-        weight64 = weight[:, columns].to(device=wide_device, dtype=torch.float64)
-        scales64 = wide_scales.index_select(1, groups)
-        zeros64 = wide_zeros.index_select(1, groups)
-        finite_inputs = (
-            torch.isfinite(weight64)
-            & torch.isfinite(scales64)
-            & (scales64 != 0)
-            & torch.isfinite(zeros64)
-        )
-        recovered = (weight64 / scales64 + zeros64).round_().clamp_(0, max_code)
-        tile = codes[:, columns]
-        tile.copy_(torch.where(recover & finite_inputs.to(recover), recovered.to(tile), tile))
-    return codes
+    dtype = torch.promote_types(torch.promote_types(weight_dtype, scales.dtype), torch.float32)
+    codes = weight.to(dtype=dtype, copy=True)
+    codes.div_(scales.to(dtype).index_select(1, group_index)).round_()
+    return codes.add_(zeros.to(dtype).index_select(1, group_index)).clamp_(0, max_code)
 
 
 def _unpack_columnwise(
@@ -354,7 +317,20 @@ def dequantize_gemm(qweight, qzeros, scales, bits, group_size, *, shifts=None, t
     return weight
 
 
-def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_tile_size=0):
+def awq_decode_dtype(scales, bits):
+    """Choose a range-safe decode without changing the checkpoint tensor."""
+    if scales.dtype == torch.float64:
+        return torch.float64
+    if torch.compiler.is_compiling() or (
+        scales.device.type == "cuda" and torch.cuda.is_current_stream_capturing()
+    ):
+        # A stateless projection may be captured without prepared metadata.
+        # Use a conservative dtype without reading a device scalar.
+        return torch.float32 if scales.dtype == torch.float16 else torch.float64
+    return decode_dtype_for_extremes(scale_magnitude_extremes(scales), scales.dtype, bits)
+
+
+def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_tile_size=0, decode_dtype=None):
     """Apply one packed AWQ projection with the checkpoint's scale dtype."""
     if type(bits) is not int or not 2 <= bits <= 8:
         raise ValueError("bits must be an integer between 2 and 8")
@@ -369,7 +345,17 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
         raise ValueError("Packed AWQ shapes do not match the bit width and scales")
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("Expected packed int32 AWQ weights and zero points")
-    weight = dequantize_gemm(qweight, qzeros, scales, bits, group_size)
+    if decode_dtype is None:
+        decode_dtype = awq_decode_dtype(scales, bits)
+    if x.device.type == "mps" and decode_dtype == torch.float64:
+        # MPS has no FP64 arithmetic. A checkpoint that exceeds even the
+        # FP32 weight range needs a call-local CPU decode and projection.
+        return awq_linear(
+            x.cpu(), qweight.cpu(), qzeros.cpu(), scales.cpu(),
+            bits=bits, group_size=group_size, bias=None if bias is None else bias.cpu(),
+            decode_dtype=decode_dtype,
+        ).to(x.device)
+    weight = dequantize_gemm(qweight, qzeros, scales.to(dtype=decode_dtype), bits, group_size)
     if (
         x.device.type == "cuda" and torch.version.hip is None
         and x.dtype == weight.dtype and x.dtype in (torch.float16, torch.bfloat16)
