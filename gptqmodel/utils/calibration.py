@@ -314,8 +314,8 @@ def _column_entries(value: Any) -> Optional[List[Any]]:
     return None
 
 
-def _pin_hf_attention_mask_column(rows: List[Any]) -> List[Any]:
-    """Pin an HF dataset's float 0/1 ``attention_mask`` column to integers.
+def _pin_binary_attention_masks(rows: List[Any]) -> List[Any]:
+    """Pin a row collection's float 0/1 attention masks to integers.
 
     A ``Dataset`` is columnar, so the 0/1-versus-additive convention can be
     decided from the whole column exactly as ``_columnar_mapping_examples``
@@ -324,22 +324,20 @@ def _pin_hf_attention_mask_column(rows: List[Any]) -> List[Any]:
     that attends everything (#5134, #5506). Pinning the column to ``int64``
     keeps the per-row normalizer on the 0/1 branch.
 
-    Anything that is not a uniform list of mappings with an ``attention_mask``
-    is returned unchanged, and so is a column without a 0/1 sentinel.
+    Rows without an explicit attention mask do not affect the convention.
+    Collections without a binary 0/1 sentinel are returned unchanged.
     """
 
     masks: List[Any] = []
     for row in rows:
-        if not isinstance(row, Mapping) or "attention_mask" not in row:
-            return rows
-        masks.append(row["attention_mask"])
+        masks.append(row.get("attention_mask") if isinstance(row, Mapping) else None)
     if not _columnar_attention_mask_is_binary(masks):
         return rows
     pinned = []
     for row, mask in zip(rows, masks):
-        updated = dict(row)
-        updated["attention_mask"] = None if mask is None else torch.as_tensor(mask).to(torch.int64)
-        pinned.append(updated)
+        pinned.append(
+            row if mask is None else {**row, "attention_mask": torch.as_tensor(mask).to(torch.int64)}
+        )
     return pinned
 
 
@@ -352,16 +350,13 @@ def _hf_dataset_rows(dataset: Any) -> Optional[List[Any]]:
     row was rejected purely because of that format (issue #4882). Clearing the
     format keeps the same rows, so the rejection depends on the content only.
 
-    The rows are still columnar data, so a float 0/1 ``attention_mask`` column
-    is pinned before the split (#5506).
     """
 
     hf_dataset_types = _hf_dataset_types()
     if not hf_dataset_types or not isinstance(dataset, hf_dataset_types):
         return None
     reset_format = getattr(dataset, "with_format", None)
-    rows = list(reset_format(None) if callable(reset_format) else dataset)
-    return _pin_hf_attention_mask_column(rows)
+    return list(reset_format(None) if callable(reset_format) else dataset)
 
 
 def _frame_columns(dataset: Any) -> Optional[Mapping[str, Any]]:
@@ -806,15 +801,6 @@ def _columnar_mapping_examples(mapping: Mapping) -> List[Dict[str, Any]]:
                 f"expected {row_count} (same as `{primary}`)."
             )
 
-    mask_column = columns.get("attention_mask")
-    if mask_column is not None and _columnar_attention_mask_is_binary(mask_column):
-        # Pin the column's 0/1 convention as integers so the per-row mask
-        # normalizer keeps an all-zero row as all-padding (#5368).
-        columns["attention_mask"] = [
-            None if entry is None else torch.as_tensor(entry).to(torch.int64)
-            for entry in mask_column
-        ]
-
     return [
         {name: column[row_index] for name, column in columns.items()}
         for row_index in range(row_count)
@@ -1078,7 +1064,7 @@ def prepare_calibration_dataset(
     # A numpy/pandas-formatted row keeps ``messages``/``tools`` in ``ndarray``/
     # ``Series`` objects that a chat template cannot render as a conversation
     # (#4936). Unwrap them once, for every input shape, before templating.
-    raw_examples = [_to_python_containers(example) for example in raw_examples]
+    raw_examples = _pin_binary_attention_masks([_to_python_containers(example) for example in raw_examples])
 
     message_examples = 0
     message_template_name = None
