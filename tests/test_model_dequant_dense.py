@@ -236,10 +236,6 @@ def test_dequantize_model_awq_checkpoint_reloads(tmp_path):
 @pytest.mark.parametrize(
     ("method", "format_name"),
     [
-        ("macaq", "mxfp4_macaq"),
-        # A rotation-free MACaQ checkpoint stores `format: "mxfp4"` next to
-        # `method: "macaq"`, so the format string alone reads as MXFP4.
-        ("macaq", "mxfp4"),
         ("gguf", "q4_k_m"),
         ("exl3", "exl3"),
     ],
@@ -247,10 +243,11 @@ def test_dequantize_model_awq_checkpoint_reloads(tmp_path):
 def test_dequantize_model_refuses_a_method_without_a_dense_decoder(tmp_path, method, format_name):
     """Tensor-name sniffing decoded these with a different layout (#4786).
 
-    Paro carries ``.qweight`` without ``.g_idx`` and was decoded as AWQ;
-    MACaQ's ``format: "mxfp4_macaq"`` matched the ``mxfp4`` substring. Both
-    dropped their rotation, reported success, and wrote a dense checkpoint
-    whose weights ran but were garbage (nll 1.5 -> 13).
+    Paro and MACaQ each carry packed tensor names that overlap another
+    method. Decoding them with the wrong layout dropped their rotation,
+    reported success, and wrote a dense checkpoint whose weights ran but were
+    garbage (nll 1.5 -> 13); they now have explicit decoders and are covered
+    by their own export tests.
     """
 
     model_dir = tmp_path / "quantized"

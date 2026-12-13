@@ -286,8 +286,8 @@ def test_paro_dense_export_streams_the_identity_basis(monkeypatch, tmp_path):
     state = _paro_identity_state(in_features=in_features, out_features=8, krot=2)
     # Force multiple chunks so the test exercises the streamed path even on a
     # small layer.
-    monkeypatch.setattr(model_dequant, "_PARO_DENSE_IDENTITY_BYTES", 16 * 1024)
-    rows = model_dequant._paro_dense_identity_rows(in_features)
+    monkeypatch.setattr(model_dequant, "_DENSE_IDENTITY_BYTES", 16 * 1024)
+    rows = model_dequant._dense_identity_rows(in_features)
     assert 0 < rows < in_features
 
     out = _convert_state(tmp_path, state, {"bits": 4, "group_size": 16, "krot": 2})
