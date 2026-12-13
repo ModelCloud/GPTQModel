@@ -156,7 +156,8 @@ LLAMA4_VISION = {
     "projector_output_dim": 32, "pixel_shuffle_ratio": 0.5,
 }
 LLAMA4_IMAGE_TOKEN = 98
-def test_compass_generation_from_image_prefix_uses_saved_rotary_delta():
+@pytest.mark.parametrize("explicit_text_types", [False, True])
+def test_compass_generation_from_image_prefix_uses_saved_rotary_delta(explicit_text_types):
     family = "cohere_compass"
     spec = json.loads((FIXTURES / f"{family}.json").read_text())
     oracle_config, port_config = _classes(family, spec["config_module"], spec["config_class"])
@@ -179,6 +180,8 @@ def test_compass_generation_from_image_prefix_uses_saved_rotary_delta():
     text = torch.arange(21, 23).expand(2, -1)
     spatial = torch.arange(9, 11).expand(3, 2, -1)
     options = {"do_sample": False, "max_new_tokens": 1, "output_scores": True, "return_dict_in_generate": True}
+    if explicit_text_types:
+        options["mm_token_type_ids"] = torch.zeros_like(new_ids)
 
     with torch.inference_mode():
         reference_prefix = oracle(**prefill)
