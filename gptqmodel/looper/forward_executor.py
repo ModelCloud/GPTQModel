@@ -433,6 +433,7 @@ class ForwardExecutor:
             progress_total_rows=progress_total_rows,
         )
         processed_rows = 0
+        module_placed = preserve_module_devices
         stage_label = progress_stage or "Forward"
         committed_indices = frozenset(
             getattr(outputs, "committed_indices", frozenset())
@@ -530,7 +531,7 @@ class ForwardExecutor:
                     processor, calibration_keep_mask, padding_mask=keep_mask
                 )
 
-                if not preserve_module_devices:
+                if not module_placed:
                     rehome_module_to_device(
                         module,
                         cur_layer_device,
@@ -538,6 +539,7 @@ class ForwardExecutor:
                         move_buffers=True,
                         root_module=getattr(self.looper.gptq_model, "model", None),
                     )
+                    module_placed = True
 
                 with self._moe_forward_context(
                     module=module,
