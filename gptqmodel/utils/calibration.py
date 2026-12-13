@@ -1546,11 +1546,7 @@ def prepare_calibration_dataset(
             # The separator is inserted between already-tokenized documents, so
             # it must not contribute special tokens (a BOS here lands at every
             # document boundary).
-            new_line = tokenizer(  # type: ignore[call-arg]
-                separator,
-                add_special_tokens=False,
-                return_tensors="pt",
-            )
+            new_line = _tokenize_text_value(separator, -1, add_special_tokens=False)
             new_line_input_ids = _convert_tensor_to_list(new_line["input_ids"])[0]
             new_line_attention_mask = _convert_tensor_to_list(new_line["attention_mask"])[0]
         else:
