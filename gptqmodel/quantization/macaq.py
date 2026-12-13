@@ -123,14 +123,16 @@ def restore_weight_frame(
     dequantized: torch.Tensor,
     bh: Optional[torch.Tensor],
     pre_scale: Optional[torch.Tensor],
+    *,
+    dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
-    """Undo the stored MACaQ weight transform in FP32 for replay and loss."""
-    restored = dequantized.float()
+    """Undo the stored MACaQ weight transform for replay, loss, or export."""
+    restored = dequantized.to(dtype)
     if bh is not None:
         with torch.autocast(device_type=restored.device.type, enabled=False):
-            restored = rotate_blocks(restored, bh.float().T)
+            restored = rotate_blocks(restored, bh.to(dtype).T)
     if pre_scale is not None:
-        restored = restored * pre_scale.float().unsqueeze(0)
+        restored = restored * pre_scale.to(dtype).unsqueeze(0)
     return restored
 
 
@@ -485,6 +487,10 @@ def dequantize_mxfp4(
     sign = torch.where((code >> 3) & 1 == 1, -1.0, 1.0)
     values = sign * magnitude
     values = values.view(out_features, groups, MXFP4_BLOCK)
+    # The FP64 exporter folds the activation transform after decoding. A
+    # large code times its E8M0 scale may overflow FP32 before that fold.
+    if dtype == torch.float64:
+        values = values.to(dtype)
     values = values * scale.unsqueeze(-1)
     return values.reshape(out_features, in_features).to(dtype)
 

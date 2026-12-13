@@ -78,6 +78,30 @@ converting that layout and supplying the required transform state.
 optional bias), so nothing MACaQ-specific is stored. See
 [Rotation-free weight-only MXFP4](#rotation-free-weight-only-mxfp4).
 
+## Dense Hugging Face export
+
+`scripts/dequantize_model.py` recognizes MACaQ by its checkpoint method, including
+transform-free checkpoints stored as `mxfp4`. A dense linear represents the
+packed effective weight under W4A16 semantics. The export folds the saved
+MACaQ transforms into the weight and leaves the optional bias in its source
+shard. W4A4 activation rounding is input-dependent and is absent from the
+dense model. Use a native MACaQ checkpoint to retain W4A4 execution.
+
+| Step | Before | Dense export |
+| --- | --- | --- |
+| Format selection | Recognized MACaQ and raised a missing-decoder error | Routes to `convert_macaq_file` |
+| Shard ownership | No dense output | Emits the weight in the `W_packed` shard and preserves the bias in its source shard |
+| Effective weight | No dense output | Decodes output-row tiles, folds the saved transforms in FP64, and rounds to the requested output dtype |
+
+```mermaid
+flowchart TD
+    A["dequantize_model detects MACaQ"] --> B["convert_macaq_file finds W_packed owners"]
+    B --> C["Resolve and validate packed tensors and configured transforms"]
+    C -->|Missing or invalid tensors| E["Fail with module and tensor names"]
+    C -->|Valid tensors| D["dequantize_mxfp4 and restore_weight_frame in FP64"]
+    D --> F["Round to target dtype and publish dense safetensors shard"]
+```
+
 ## Quantization and runtime flow
 
 The backend is resolved once during preflight. `MACAQ_TORCH` remains selected

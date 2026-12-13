@@ -13,7 +13,7 @@ import json
 
 import pytest
 import torch
-from safetensors.torch import load_file
+from safetensors.torch import load_file, save_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
@@ -64,14 +64,19 @@ def _quantize(source, **config_kwargs):
 def _effective_weight(module):
     """The module's dense weight, with activation quantization disabled."""
 
-    old = module.activation_precision
-    module.activation_precision = "w4a16"
-    try:
-        with torch.inference_mode():
-            weight = module(torch.eye(module.in_features, dtype=torch.float32))
-        return weight.t().contiguous()
-    finally:
-        module.activation_precision = old
+    # Decode the checkpoint wire format independently in FP64.
+    magnitude = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6], dtype=torch.float64)
+    packed = module.W_packed
+    codes = torch.stack((packed & 15, packed >> 4), dim=-1).reshape(module.out_features, -1)
+    weights = magnitude[(codes & 7).long()] * torch.where((codes & 8) != 0, -1.0, 1.0)
+    scales = torch.exp2(module.W_scales.double() - 127)
+    weights = weights * scales.repeat_interleave(32, dim=1)
+    if module.BH is not None:
+        block = module.BH.shape[0]
+        weights = (weights.unflatten(1, (-1, block)) @ module.BH.double().T).flatten(1)
+    if module.pre_scale is not None:
+        weights *= module.pre_scale.double()
+    return weights.float()
 
 
 def _kernel_state(model):
@@ -152,7 +157,7 @@ def test_macaq_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
         assert canonical in state, canonical
         assert torch.equal(state[canonical], bias), canonical
 
-    loaded = AutoModelForCausalLM.from_pretrained(str(dense), torch_dtype=torch.float16)
+    loaded = AutoModelForCausalLM.from_pretrained(str(dense), dtype=torch.float16)
     with torch.inference_mode():
         logits = loaded(torch.tensor([[1, 3, 5, 7]])).logits
     assert logits.shape == (1, 4, 64)
@@ -194,3 +199,111 @@ def test_macaq_plain_mxfp4_exports_without_activation_transforms(tmp_path):
         canonical = _canonical_name(name)
         assert torch.equal(state[canonical], weight), canonical
     assert not any(key.endswith(".BH") or key.endswith(".pre_scale") for key in state)
+
+
+def _write_packed_fixture(tmp_path, packed_tensors, **config_overrides):
+    source = tmp_path / "checkpoint"
+    source.mkdir()
+    selected = {"method": "macaq", "format": "mxfp4_macaq", "bits": 4, "group_size": 32}
+    selected.update(config_overrides)
+    (source / "config.json").write_text(json.dumps({"quantization_config": selected}))
+    weight_map = {}
+    for index, (name, tensor) in enumerate(packed_tensors.items()):
+        filename = f"model-{index:05}.safetensors"
+        save_file({f"proj.{name}": tensor}, str(source / filename))
+        weight_map[f"proj.{name}"] = filename
+    (source / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+    return source
+
+
+def test_macaq_dense_export_honors_local_rotation_and_preserves_shard_bias(tmp_path):
+    packed = {
+        "W_packed": torch.full((2, 16), 0x22, dtype=torch.uint8),
+        "W_scales": torch.full((2, 1), 127, dtype=torch.uint8),
+        "BH": torch.diag(torch.arange(1.0, 33.0)),
+        "pre_scale": torch.full((32,), 2.0),
+        "bias": torch.tensor([2.0, -3.0]),
+    }
+    source = _write_packed_fixture(
+        tmp_path,
+        packed,
+        rotation=None,
+        macaq_rotation="none",
+        pre_mode="none",
+        dynamic={"^proj$": {"rotation": "hadamard", "pre_mode": "balance"}},
+    )
+    output = tmp_path / "dense"
+    dequantize_model(source, output, target_dtype=torch.float32, device="cpu")
+    state = _read_dense(output)
+    torch.testing.assert_close(state["proj.weight"], 2 * torch.arange(1.0, 33.0).repeat(2, 1), rtol=0, atol=0)
+    torch.testing.assert_close(state["proj.bias"], packed["bias"], rtol=0, atol=0)
+    assert sum(
+        "proj.bias" in load_file(str(path))
+        for path in output.glob("*.safetensors")
+    ) == 1
+
+
+def test_macaq_dense_export_publishes_split_bias_once(tmp_path):
+    source = _write_packed_fixture(
+        tmp_path,
+        {
+            "W_packed": torch.full((2, 16), 0x22, dtype=torch.uint8),
+            "W_scales": torch.full((2, 1), 127, dtype=torch.uint8),
+            "bias": torch.tensor([2.0, -3.0]),
+        },
+        macaq_rotation="none",
+        pre_mode="none",
+    )
+    output = tmp_path / "dense"
+    dequantize_model(source, output, target_dtype=torch.float32, device="cpu")
+    shards_with_bias = [
+        path.name
+        for path in output.glob("*.safetensors")
+        if "proj.bias" in load_file(str(path))
+    ]
+    assert shards_with_bias == ["model-00002.safetensors"]
+    index = json.loads((output / "model.safetensors.index.json").read_text())
+    assert index["weight_map"]["proj.bias"] == shards_with_bias[0]
+
+
+@pytest.mark.parametrize("field", ["BH", "pre_scale"])
+def test_macaq_dense_export_rejects_missing_declared_transform(tmp_path, field):
+    packed = {
+        "W_packed": torch.full((2, 16), 0x22, dtype=torch.uint8),
+        "W_scales": torch.full((2, 1), 127, dtype=torch.uint8),
+        "BH": torch.eye(32),
+        "pre_scale": torch.ones(32),
+    }
+    del packed[field]
+    source = _write_packed_fixture(tmp_path, packed, rotation=None, macaq_rotation="hadamard")
+    with pytest.raises(KeyError, match=field):
+        dequantize_model(source, tmp_path / "dense", target_dtype=torch.float32, device="cpu")
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
+)
+def test_macaq_dense_export_folds_extreme_finite_weight_before_rounding(tmp_path, device):
+    hadamard = torch.ones((1, 1))
+    for _ in range(6):
+        hadamard = torch.cat((
+            torch.cat((hadamard, hadamard), dim=1),
+            torch.cat((hadamard, -hadamard), dim=1),
+        ), dim=0)
+    source = _write_packed_fixture(
+        tmp_path,
+        {
+            "W_packed": torch.full((1, 32), 0x77, dtype=torch.uint8),
+            "W_scales": torch.full((1, 2), 254, dtype=torch.uint8),
+            "BH": hadamard / 8,
+            "pre_scale": torch.full((64,), 1 / 128),
+        },
+        had_block=64,
+        macaq_rotation="hadamard",
+    )
+    output = tmp_path / "dense"
+    dequantize_model(source, output, target_dtype=torch.float32, device=device)
+    expected = torch.zeros((1, 64))
+    expected[0, 0] = 6 * 2.0**123
+    torch.testing.assert_close(_read_dense(output)["proj.weight"], expected, rtol=0, atol=0)
