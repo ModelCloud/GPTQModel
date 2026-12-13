@@ -969,6 +969,36 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             torch.testing.assert_close(q @ r, matrix, rtol=1e-12, atol=1e-12)
         return True
 
+    norm_thread = threading.local()
+    norm_device_lock = threading.Lock()
+    norm_worker_count = 0
+
+    def native_vector_norm() -> None:
+        """Check independent row and full reductions on per-worker streams."""
+        from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+        nonlocal norm_worker_count
+        if not hasattr(norm_thread, "device"):
+            with norm_device_lock:
+                worker_index = norm_worker_count
+                norm_worker_count += 1
+            norm_thread.device = worker_index % 2
+            norm_thread.value = 1 + worker_index
+            norm_thread.stream = torch.cuda.Stream(device=norm_thread.device)
+
+        torch.cuda.set_device(norm_thread.device)
+        with torch.cuda.stream(norm_thread.stream):
+            x = torch.full((4096, 4096), norm_thread.value, device="cuda", dtype=torch.float32)
+            global_norm = try_gpu("vector_norm", x)
+            row_norm = try_gpu("vector_norm", x, ord=float("inf"), dim=-1)
+            if global_norm is None or row_norm is None:
+                raise AssertionError("native vector norm did not dispatch")
+            actual_global = global_norm.cpu()
+            actual_row = row_norm.cpu()
+        norm_thread.stream.synchronize()
+        torch.testing.assert_close(actual_global, torch.tensor(norm_thread.value * 4096.0), rtol=0, atol=0)
+        torch.testing.assert_close(actual_row, torch.full((4096,), float(norm_thread.value)), rtol=0, atol=0)
+
     def awq_fp32_dequantize() -> bool:
         """Exercise the shared AWQ FP32 dense fallback on two worker devices."""
         from gptqmodel.quantization.awq.utils.packing_utils import dequantize_gemm
@@ -1505,6 +1535,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "Native GPU eigh": native_gpu_eigh,
         "Native CUDA/HIP LU": native_linalg_lu,
         "Native GPU SVD and pinv": native_gpu_svd_and_pinv,
+        "GPT-QModel native vector norm": native_vector_norm,
         "AWQ FP32 dequantize_gemm": awq_fp32_dequantize,
         "AWQ tiled dequantize_gemm": awq_tiled_dequantize,
         "GPTQ native GPU Cholesky": gpu_cholesky,
@@ -1639,6 +1670,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "Native GPU eigh",
                 "Native CUDA/HIP LU",
                 "Native GPU SVD and pinv",
+                "GPT-QModel native vector norm",
                 "AWQ FP32 dequantize_gemm",
                 "AWQ tiled dequantize_gemm",
                 "GPTQ native GPU Cholesky",
@@ -1679,6 +1711,12 @@ def run_child(name: str) -> int:
         if not all(supported_device(torch.empty(0, device=f"cuda:{index}")) for index in (0, 1)):
             print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or Radeon AI PRO R9700 GPUs"}))
             return 0
+    if name == "GPT-QModel native vector norm":
+        from gptqmodel_torch.linalg._gpu_bridge import supported_device
+
+        if not all(supported_device(torch.empty(0, device=f"cuda:{device}")) for device in range(2)):
+            print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or Radeon AI PRO R9700 GPUs"}))
+            return 0
     if name in {
         "ADMM-Q eigensolve and rank update",
         "Native GPU eigh",
@@ -1687,6 +1725,7 @@ def run_child(name: str) -> int:
         "CUDA/HIP FP64 triangular solve",
         "Native CUDA/HIP LU",
         "Native GPU SVD and pinv",
+        "GPT-QModel native vector norm",
     } and getattr(
         sys, "_is_gil_enabled", lambda: True
     )():
