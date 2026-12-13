@@ -288,49 +288,6 @@ def test_quantize_weight_shapes_and_tail():
     assert torch.equal(_pack_codes(words), result.codes)
 
 
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
-@pytest.mark.parametrize("method", ["tetra", "llvq"])
-def test_pack_feedback_uses_the_owned_rotated_weights(device, method, monkeypatch):
-    from gptqmodel.looper.llvq_processor import LLVQ
-    from gptqmodel.quantization.config import CodeBookSearchConfig, LLVQConfig
-
-    if device == "cuda" and not torch.cuda.is_available():
-        pytest.skip("requires CUDA or ROCm")
-    generator = torch.Generator().manual_seed(9209)
-    weight = torch.randn((8, 65), generator=generator).to(device)
-    original = weight.clone()
-    hessian = _spd(65, 19).to(device)
-    layer = nn.Linear(65, 8, bias=False, device=device)
-    if method == "llvq":
-        task = LLVQ(layer, LLVQConfig(codebook_search=CodeBookSearchConfig("fast")))
-    else:
-        task = Tetra(layer, TetraConfig(search_effort="fast"))
-    task.nsamples = 64
-
-    prepare = task._prepare_rotation
-    owned_storage = set()
-    encode = task.encode_blocks
-    first_block_storage = []
-
-    def record_rotation(source):
-        rotated, rotation = prepare(source)
-        owned_storage.add(rotated.untyped_storage().data_ptr())
-        return rotated, rotation
-
-    def record_block(block, *args, **kwargs):
-        first_block_storage.append(block.untyped_storage().data_ptr())
-        return encode(block, *args, **kwargs)
-
-    monkeypatch.setattr(task, "_prepare_rotation", record_rotation)
-    monkeypatch.setattr(task, "encode_blocks", record_block)
-    actual, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
-
-    assert torch.equal(weight, original)
-    assert torch.isfinite(actual.quantized_weight).all()
-    assert len(first_block_storage) == 2
-    assert set(first_block_storage) == owned_storage
-
-
 def test_quantize_weight_keeps_a_remainder_exact():
     width, height = 125, 16
     layer = nn.Linear(width, height, bias=False)
@@ -570,6 +527,49 @@ def test_config_round_trip_preserves_fields():
 def test_config_rejects_a_non_finite_rotation_seed(bad):
     with pytest.raises((ValueError, TypeError, OverflowError)):
         TetraConfig(rotation_seed=bad, offload_to_disk=False)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("method", ["tetra", "llvq"])
+def test_pack_feedback_uses_the_owned_rotated_weights(device, method, monkeypatch):
+    from gptqmodel.looper.llvq_processor import LLVQ
+    from gptqmodel.quantization.config import CodeBookSearchConfig, LLVQConfig
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(9209)
+    weight = torch.randn((8, 65), generator=generator).to(device)
+    original = weight.clone()
+    hessian = _spd(65, 19).to(device)
+    layer = nn.Linear(65, 8, bias=False, device=device)
+    if method == "llvq":
+        task = LLVQ(layer, LLVQConfig(codebook_search=CodeBookSearchConfig("fast")))
+    else:
+        task = Tetra(layer, TetraConfig(search_effort="fast"))
+    task.nsamples = 64
+
+    prepare = task._prepare_rotation
+    owned_storage = set()
+    encode = task.encode_blocks
+    first_block_storage = []
+
+    def record_rotation(source):
+        rotated, rotation = prepare(source)
+        owned_storage.add(rotated.untyped_storage().data_ptr())
+        return rotated, rotation
+
+    def record_block(block, *args, **kwargs):
+        first_block_storage.append(block.untyped_storage().data_ptr())
+        return encode(block, *args, **kwargs)
+
+    monkeypatch.setattr(task, "_prepare_rotation", record_rotation)
+    monkeypatch.setattr(task, "encode_blocks", record_block)
+    actual, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+
+    assert torch.equal(weight, original)
+    assert torch.isfinite(actual.quantized_weight).all()
+    assert len(first_block_storage) == 2
+    assert set(first_block_storage) == owned_storage
 
 
 def test_run_plan_declares_tetra_checkpointing():
