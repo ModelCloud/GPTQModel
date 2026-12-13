@@ -163,6 +163,33 @@ def test_packed_prefill_transform_batches_fields_across_groups():
     torch.testing.assert_close(layer._chunks[-1]["v"], tail["v"].repeat_interleave(2, dim=0), rtol=0, atol=0)
 
 
+@pytest.mark.parametrize(
+    "batch,context,output_only,key_bits,value_bits,expected",
+    [
+        (1, 4096, True, 2, 2, 1),
+        (1, 8192, False, 2, 2, 1),
+        (1, 12288, False, 2, 2, 4),
+        (1, 16384, False, 2, 2, 4),
+        (1, 24576, False, 2, 2, 8),
+        (8, 4096, False, 2, 2, 4),
+        (8, 8192, False, 2, 2, 4),
+        (8, 32768, False, 2, 2, 8),
+        (8, 32768, False, 4, 2, 16),
+        (1, 65536, False, 2, 4, 8),
+        (1, 65536, False, 4, 2, 16),
+        (8, 65536, False, 2, 4, 32),
+        (8, 65536, False, 4, 2, 32),
+    ],
+)
+def test_packed_attention_strip_schedule(batch, context, output_only, key_bits, value_bits, expected):
+    from gptqmodel.utils.sealkv_cuda import _attention_strip
+
+    blocks = (context - 384) // 16
+    assert _attention_strip(
+        batch, 32, 128, context, blocks, torch.bfloat16, output_only, key_bits, value_bits,
+    ) == expected
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @torch.inference_mode()
 def test_grouped_cuda_replay_masks_partial_row_tile():

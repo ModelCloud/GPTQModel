@@ -186,7 +186,7 @@ if __name__ == "__main__":
     modes.add_argument("--decode-step", action="store_true", help="time a non-sealing decode step including cache append")
     modes.add_argument("--prefill-seal", action="store_true", help="time packed-cache construction on an initial prefill")
     modes.add_argument("--materialize", action="store_true", help="time reconstruction of an existing packed cache")
-    parser.add_argument("--strip", type=int, choices=[1, 2, 4, 8], nargs="+",
+    parser.add_argument("--strip", type=int, choices=[1, 2, 4, 8, 16, 32], nargs="+",
                         help="override the number of packed tiles per attention split")
     parser.add_argument("--cuda-graph", action="store_true", help="measure attention via CUDA graph replay")
     args = parser.parse_args()
