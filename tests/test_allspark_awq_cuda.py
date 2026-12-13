@@ -403,7 +403,7 @@ def test_awq_wide_coefficients_preserve_zero_point_and_bias(bias_dtype):
     from gptqmodel.utils.allspark import ALLSPARK_M_CUBLAS_THRESHOLD
 
     assert prewarm_allspark_extension()
-    k, n = 80, 272
+    k, n = (512, 512) if bias_dtype is not None else (80, 272)
     zeros = (torch.arange(n, device="cuda", dtype=torch.int32) % 200 + 10).view(1, n)
     delta = torch.arange(k, device="cuda", dtype=torch.int32).view(k, 1) % 7 - 3
     codes = zeros + delta

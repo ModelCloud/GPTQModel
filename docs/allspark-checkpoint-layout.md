@@ -132,17 +132,19 @@ output directly.
 
 ```mermaid
 flowchart TD
-    A["allspark_w8a16_gemm"] --> B["Packed MMA or cuBLAS prefill"]
-    B --> EY{"Nonempty FP16 output"}
-    EY -->|yes| C["repair_fp16_decoded_range on the same stream"]
-    EY -->|no| F["Return output"]
-    C --> D{"Output nonfinite and affine scale can overflow FP16"}
-    D -->|yes| E["Read packed N32K16 bytes and reduce with bias in FP64"]
-    D -->|no| F
+    A["allspark_w8a16_gemm"] --> B["Packed MMA"]
+    A --> C["Unbiased cuBLAS prefill"]
+    B --> D["Fused store or f16_gemm_splitk_reduce_kernel"]
+    C --> E["repair_fp16_cublas_output on the same stream"]
+    D --> F{"FP16 reduction nonfinite"}
     E --> F
+    F -->|yes| G["recover_fp16_decoded_coefficient checks the scale and recomputes"]
+    F -->|no| H["Store or keep the regular output"]
+    G --> H
 ```
 
-The correction walks only exceptional outputs. It applies the original
-byte code and optional AWQ zero point, adds the original supplied bias, and
-rounds the rebuilt output once. No expanded weights or extra workspace are
-allocated. CUDA graphs record the correction along with the initial GEMM.
+The native MMA epilogues can recompute an exceptional result before storing
+it. The cuBLAS path follows its output with a check in the same stream. Both
+use the original byte code and optional AWQ zero point, include any supplied
+bias, and round the rebuilt result once. They allocate no expanded weights or
+extra workspace for correction. CUDA graphs record the same operations.
