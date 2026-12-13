@@ -16,8 +16,8 @@ minimizes::
 
 ADMM-Q replaces GPTQ's greedy column sweep with an ADMM split between the
 continuous Hessian-weighted update and the discrete quantization projection.
-Each grid start preconditions and factorizes the Hessian once, then uses two
-matrix products per iteration. A guarded grid refresh and a pair-swap local
+The grid starts share the prepared Hessian eigensystem and use two matrix
+products per iteration. A guarded grid refresh and a pair-swap local
 search refine the discrete solution.  The returned tensors use the ordinary
 GPTQ checkpoint contract, so packing, saving and inference are unchanged.
 """
@@ -29,7 +29,8 @@ import math
 import statistics
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from functools import cache
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
@@ -428,6 +429,12 @@ class ADMMQ(GPTQ):
         diagonal = hessian.diagonal()
         diagonal.add_(float(self.qcfg.damp_percent) * diagonal.mean())
 
+        # Reuse the preconditioned operands once a factorization succeeds.
+        # Exceptions do not populate the cache, so an alternate start can retry.
+        @cache
+        def prepare_system():
+            return self._prepare_admm_system(weight, hessian, eigh_durations=eigh_durations)
+
         evaluated = []
         objectives = {}
         failed_starts = []
@@ -437,7 +444,7 @@ class ADMMQ(GPTQ):
             evaluated.append(norm)
             try:
                 quantized, grids, diagnostics = self._admm_solve_with_norm(
-                    weight, hessian, norm, eigh_durations=eigh_durations
+                    weight, hessian, norm, prepare_system
                 )
             except _AdmmNumericalFailure as exc:
                 failed_starts.append({"mse_norm": norm, "reason": exc.reason})
@@ -661,19 +668,14 @@ class ADMMQ(GPTQ):
             return True
         return condition_number > float(cfg.pairswap_condition_threshold)
 
-    def _admm_solve_with_norm(
+    def _prepare_admm_system(
         self,
         weight: torch.Tensor,
         hessian: torch.Tensor,
-        mse_norm: float,
         *,
         eigh_durations: List[float],
-    ) -> Tuple[torch.Tensor, List[_Grid], dict]:
-        """Run Algorithm 1 from one fitted grid using the already-damped Hessian."""
-
-        cfg = self.qcfg
-        rows, columns = weight.shape
-        dtype = weight.dtype
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float]:
+        """Prepare the system shared by the candidate grids for this layer attempt."""
 
         diagonal = hessian.diagonal()
         safe_diagonal = torch.where(diagonal > 0, diagonal, torch.ones_like(diagonal))
@@ -710,9 +712,24 @@ class ADMMQ(GPTQ):
         # thresholds and change the schedule or PairSwap decision.
         eigenvalues64 = eigenvalues64.clamp_min(0)
         condition_number = self._condition_number(eigenvalues64)
-        eigenvalues = eigenvalues64.to(dtype)
-        eigenvectors = eigenvectors64.to(dtype)
+        eigenvalues = eigenvalues64.to(weight.dtype)
+        eigenvectors = eigenvectors64.to(weight.dtype)
         del eigenvalues64, eigenvectors64
+        return column_sigma, weight_scaled, hessian_weight, eigenvalues, eigenvectors, condition_number
+
+    def _admm_solve_with_norm(
+        self,
+        weight: torch.Tensor,
+        hessian: torch.Tensor,
+        mse_norm: float,
+        prepare_system: Callable[[], Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float]],
+    ) -> Tuple[torch.Tensor, List[_Grid], dict]:
+        """Run Algorithm 1 from one fitted grid using the already-damped Hessian."""
+
+        cfg = self.qcfg
+        rows, columns = weight.shape
+        dtype = weight.dtype
+        column_sigma, weight_scaled, hessian_weight, eigenvalues, eigenvectors, condition_number = prepare_system()
         rho_initial, rho_update = admm_penalty_schedule(
             condition_number,
             float(cfg.rho),

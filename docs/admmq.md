@@ -67,7 +67,7 @@ its own Hessian for damping and activation ordering.
 
 1. Damp `H` once and precondition it by its diagonal:
    `Sigma = diag(H)^(-1/2)`, `H' = Sigma H Sigma`, `W' = W Sigma^(-1)`.
-2. Factorize `H'` once per grid start with a float64 symmetric eigendecomposition
+2. Factorize `H'` once per successful layer attempt with a float64 symmetric eigendecomposition
    (`H' = Q Lambda Q^T`). The adaptive-penalty and PairSwap gates read the
    float64 spectrum before it is cast to the weight dtype. The iteration runs
    in the weight dtype.
@@ -107,6 +107,29 @@ its own Hessian for damping and activation ordering.
    non-finite reconstruction loss, stop the layer solve and keep the GPTQ
    family's RTN quantization for that layer. The run continues; only a
    non-finite RTN fallback is an error.
+
+### Grid preparation and retry
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Successful factorization | Every grid start prepared and factorized the same damped Hessian | Subsequent starts reuse the successful preparation for this solve attempt |
+| Failed factorization | The alternate grid could attempt another factorization | A failed preparation leaves the next attempt free to retry |
+| Candidate selection | The lower final objective wins | The lower final objective wins |
+
+```mermaid
+flowchart TD
+  A["_admm_weight_solve damps the Hessian"] --> B["_admm_solve_with_norm selects a grid start"]
+  B --> C{"Has prepare_system succeeded?"}
+  C -- No --> D["_prepare_admm_system"]
+  D -- Success --> E["Retain the prepared system for this attempt"]
+  D -- Failure --> F["Record failed start and try the alternate if eligible"]
+  F -- Alternate --> B
+  F -- Exhausted --> G["Existing RTN fallback"]
+  C -- Yes --> H["Fit and solve candidate with shared system"]
+  E --> H
+  H -- Next grid --> B
+  H -- Complete --> I["Return the eligible result with lowest objective"]
+```
 
 With `pairswap_mode="auto"`, the condition number uses the full preconditioned
 spectrum. A zero eigenvalue gives an infinite condition number and enables
