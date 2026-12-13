@@ -2094,7 +2094,17 @@ def _cleanup_legacy_leaf_group_dir(save_dir: str, group_name: str) -> None:
 
 def _authenticate_checkpoint_generation(save_dir, weight_map, state_dict, metadata):
     """Authenticate a complete previous generation before retaining its identity."""
-    if not weight_map or weight_map.keys() != state_dict.keys():
+    if not weight_map:
+        filename = "model.safetensors"
+        path = join(save_dir, filename)
+        if _physical_shard_identity(path) is None:
+            return None, {}
+        try:
+            with safe_open(path) as archive:
+                weight_map = dict.fromkeys(archive.keys(), filename)
+        except (OSError, ValueError):
+            return None, {}
+    if weight_map.keys() != state_dict.keys():
         return None, {}
     try:
         config = _read_json_object(join(save_dir, "quantize_config.json"))
@@ -2109,9 +2119,7 @@ def _authenticate_checkpoint_generation(save_dir, weight_map, state_dict, metada
     by_shard: Dict[str, list[TensorSource]] = {}
     try:
         for name, entry in state_dict.items():
-            relative = weight_map[name]
-            validate_relative_checkpoint_path(relative, kind="checkpoint shard name")
-            path = os.path.abspath(join(save_dir, relative))
+            path = resolve_checkpoint_path(save_dir, weight_map[name], kind="checkpoint shard name")
             by_shard.setdefault(path, []).append(entry)
     except CheckpointPathError:
         return None, {}

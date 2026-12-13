@@ -73,11 +73,11 @@ def test_interrupted_shard_write_preserves_previous_generation(tmp_path, monkeyp
         assert torch.equal(reloaded.model(tokens, use_cache=False).logits, new.model(tokens, use_cache=False).logits)
 
 
-@pytest.mark.parametrize("split_by", [None, "layer"])
-def test_unchanged_save_authenticates_existing_shards(tmp_path, monkeypatch, split_by):
+@pytest.mark.parametrize("split_by, shard_size", [(None, 1024), ("layer", 1024), (None, None)])
+def test_unchanged_save_authenticates_existing_shards(tmp_path, monkeypatch, split_by, shard_size):
     model = _quantize(tmp_path / "dense", 44)
     output = tmp_path / "quant"
-    model.save(str(output), max_shard_size=1024, split_by=split_by)
+    model.save(str(output), max_shard_size=shard_size, split_by=split_by)
     old_id = _export_id(output)
     previous_shards = {name: value for name, value in _files(output).items() if name.suffix == ".safetensors"}
 
@@ -89,7 +89,7 @@ def test_unchanged_save_authenticates_existing_shards(tmp_path, monkeypatch, spl
         return real_write(path, *args, **kwargs)
 
     monkeypatch.setattr(writer_utils, "_write_shard_file", observe_write)
-    model.save(str(output), max_shard_size=1024, split_by=split_by)
+    model.save(str(output), max_shard_size=shard_size, split_by=split_by)
 
     assert _export_id(output) == old_id
     assert not writes
