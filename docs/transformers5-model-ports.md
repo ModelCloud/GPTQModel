@@ -469,6 +469,14 @@ flowchart LR
     T --> S
 ```
 
+## GPTBigCode cross-attention weight ownership
+
+GPTBigCode's optional cross-attention modules previously had no module-plan
+owners. The plan now declares its normalization and all three projections as
+dense. Decoder text calibration supplies no independent encoder activations,
+so this branch stays dense for GPTQ and AWQ while its weights remain part of
+the checkpoint inventory.
+
 ## DBRX router query scope
 
 The fused DBRX decoder previously handed every cached key slot to the router
