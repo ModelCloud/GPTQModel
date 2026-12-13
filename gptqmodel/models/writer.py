@@ -10,6 +10,8 @@ import csv
 import json
 import os
 import shutil
+import stat
+import tempfile
 import uuid
 from os.path import isfile, join
 from typing import Any, Dict, List, Optional, Union
@@ -79,6 +81,8 @@ from ..utils.model import (
     _atomic_shard_path,
     _checkpoint_tensor_keys,
     _converted_safetensors_names,
+    _existing_shard_matches,
+    _physical_shard_identity,
     _validate_offload_sources_outside_save_dir,
     convert_loaded_qzeros_for_format_change,
     copy_py_files,
@@ -2088,6 +2092,90 @@ def _cleanup_legacy_leaf_group_dir(save_dir: str, group_name: str) -> None:
         pass
 
 
+def _authenticate_checkpoint_generation(save_dir, weight_map, state_dict, metadata):
+    """Authenticate a complete previous generation before retaining its identity."""
+    if not weight_map or weight_map.keys() != state_dict.keys():
+        return None, {}
+    try:
+        config = _read_json_object(join(save_dir, "quantize_config.json"))
+    except (OSError, ValueError):
+        return None, {}
+    meta = config.get("meta")
+    export_id = meta.get(META_FIELD_EXPORT_ID) if isinstance(meta, dict) else None
+    if not isinstance(export_id, str) or not export_id:
+        return None, {}
+
+    expected_metadata = {**metadata, META_FIELD_EXPORT_ID: export_id}
+    by_shard: Dict[str, list[TensorSource]] = {}
+    try:
+        for name, entry in state_dict.items():
+            relative = weight_map[name]
+            validate_relative_checkpoint_path(relative, kind="checkpoint shard name")
+            path = os.path.abspath(join(save_dir, relative))
+            by_shard.setdefault(path, []).append(entry)
+    except CheckpointPathError:
+        return None, {}
+    authenticated = {}
+    for path, entries in by_shard.items():
+        identity = _physical_shard_identity(path)
+        if identity is None or not _existing_shard_matches(path, entries, expected_metadata):
+            return None, {}
+        if _physical_shard_identity(path) != identity:
+            return None, {}
+        authenticated[path] = (tuple(entry.name for entry in entries), identity)
+    return export_id, authenticated
+
+
+def _publish_staged_checkpoint(staging_dir: str, save_dir: str, index_name: str, *, remove_index: bool) -> None:
+    """Install complete staged files and restore the previous files on a publication error."""
+    files = [
+        os.path.relpath(join(root, name), staging_dir)
+        for root, _, names in os.walk(staging_dir)
+        for name in names
+    ]
+    files.sort(key=lambda name: (name == index_name, name))
+    if remove_index and os.path.isfile(join(save_dir, index_name)):
+        files.append(index_name)
+
+    rollback_dir = tempfile.mkdtemp(prefix=".gptqmodel-rollback-", dir=save_dir)
+    saved = {}
+    applied = []
+    try:
+        for position, name in enumerate(files):
+            target = join(save_dir, name)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if os.path.lexists(target):
+                backup = join(rollback_dir, str(position))
+                try:
+                    os.link(target, backup, follow_symlinks=False)
+                except OSError:
+                    shutil.copy2(target, backup, follow_symlinks=False)
+                saved[target] = backup
+                source = join(staging_dir, name)
+                if not os.path.islink(target) and os.path.isfile(source):
+                    os.chmod(source, stat.S_IMODE(os.stat(target).st_mode))
+
+        for name in files:
+            target = join(save_dir, name)
+            if remove_index and name == index_name:
+                os.unlink(target)
+            else:
+                os.replace(join(staging_dir, name), target)
+            applied.append(target)
+    except BaseException:
+        try:
+            for target in reversed(applied):
+                if target in saved:
+                    os.replace(saved[target], target)
+                else:
+                    os.unlink(target)
+        except OSError as exc:
+            raise RuntimeError(f"Checkpoint recovery files remain in {rollback_dir}") from exc
+        shutil.rmtree(rollback_dir)
+        raise
+    shutil.rmtree(rollback_dir)
+
+
 def _stream_state_dict_to_layer_dirs(
     state_dict: Dict[str, Any],
     save_dir: str,
@@ -2098,6 +2186,8 @@ def _stream_state_dict_to_layer_dirs(
     model,
     *,
     retire_old_shards: bool = True,
+    staging_dir: Optional[str] = None,
+    authenticated_shards: Optional[Dict[str, tuple[tuple[str, ...], tuple[int, int, int, int]]]] = None,
 ) -> tuple[List[str], Dict[str, str], int]:
     grouped_state_dict: Dict[str, Dict[str, Any]] = {}
     layer_groups: Dict[str, bool] = {}
@@ -2137,7 +2227,9 @@ def _stream_state_dict_to_layer_dirs(
             relative_prefix = "" if not group_dir_name else f"{group_dir_name}/"
             group_cleanup_base_names = cleanup_base_names
 
-        os.makedirs(group_dir, exist_ok=True)
+        if staging_dir is None:
+            os.makedirs(group_dir, exist_ok=True)
+        staged_group = None if staging_dir is None else join(staging_dir, relative_prefix)
 
         group_expected_files, group_tensor_to_filename, group_total_size = streaming_state_dict_to_shards(
             group_state_dict,
@@ -2146,6 +2238,8 @@ def _stream_state_dict_to_layer_dirs(
             single_file_name=group_model_save_name,
             metadata=metadata,
             max_shard_size=max_shard_size,
+            staging_dir=staged_group,
+            authenticated_shards=authenticated_shards,
         )
         total_size += group_total_size
 
@@ -2557,10 +2651,9 @@ def ModelWriter(cls):
 
         quant_method, runtime_format = _quant_runtime_format(quantize_config)
 
-        export_id = None
-        if quant_method == METHOD.GPTQ and runtime_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
-            export_id = uuid.uuid4().hex
-            quantize_config.meta_set(META_FIELD_EXPORT_ID, export_id)
+        uses_export_id = quant_method == METHOD.GPTQ and runtime_format in (
+            FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P,
+        )
 
         # Fail before writing any config when a loaded checkpoint's format was
         # changed to a layout that cannot be converted exactly.
@@ -2694,137 +2787,10 @@ def ModelWriter(cls):
         _validate_nf12_payload_ownership(self)
         _validate_offload_sources_outside_save_dir(state_dict, save_dir)
 
-        os.makedirs(save_dir, exist_ok=True)
-
-        if self.quant_log:
-            with open(os.path.join(save_dir, "quant_log.csv"), mode='w', newline='') as file:
-                w = csv.writer(file)
-                w.writerow([PROCESS_LOG_LAYER, PROCESS_LOG_MODULE, QUANT_LOG_LOSS,
-                            QUANT_LOG_LOSS_KIND, QUANT_LOG_NSAMPLES, QUANT_LOG_DAMP, PROCESS_LOG_TIME])
-                w.writerows([[entry.get(PROCESS_LOG_LAYER), entry.get(PROCESS_LOG_MODULE), entry.get(QUANT_LOG_LOSS),
-                              entry.get(QUANT_LOG_LOSS_KIND), entry.get(QUANT_LOG_NSAMPLES), entry.get(QUANT_LOG_DAMP),
-                              entry.get(PROCESS_LOG_TIME)] for entry in self.quant_log])
-
-        # --- start config save block ---
-        # Keep the Transformers config small. EXL3's per-tensor storage map can
-        # be tens of megabytes and already has an authoritative home in
-        # quantize_config.json. Embedding a second copy in config.json exceeds
-        # Hub's config renderer limit and makes ordinary AutoConfig loading
-        # needlessly expensive. vLLM/GPTQModel load the complete EXL3 manifest
-        # from the external quantization config filename.
-        config.quantization_config = _quantization_config_for_model_config(
-            quantize_config,
-            runtime_format,
-        )
-        # Optimum's HF loader guesses the decoder container from a short list
-        # unless the checkpoint names it. A loaded checkpoint's explicit value
-        # wins so a re-save never rewrites it.
-        source_quantization_config = getattr(
-            getattr(self.model, "config", None), "quantization_config", None
-        )
-        if isinstance(source_quantization_config, dict):
-            existing_block_name = source_quantization_config.get("block_name_to_quantize")
-        else:
-            existing_block_name = getattr(
-                source_quantization_config, "block_name_to_quantize", None
-            )
-        block_name = (
-            existing_block_name
-            if isinstance(existing_block_name, str) and existing_block_name
-            else _gptq_block_name_to_quantize(self, model_for_save, quantize_config)
-        )
-        if block_name:
-            config.quantization_config["block_name_to_quantize"] = block_name
-        explicit_quantized_modules = _gptq_explicit_quantized_modules(
-            quantize_config, model_for_save, owner=self
-        )
-        if explicit_quantized_modules is not None:
-            # Optimum quantizes exactly this set; without it, dynamic `-:` and
-            # definition `:!` exclusions load as uninitialized Marlin layers in
-            # plain HF.
-            config.quantization_config["modules_in_block_to_quantize"] = (
-                explicit_quantized_modules
-            )
-        def strip_attention_impl_fields(target: Any) -> Dict[str, Any]:
-            removed: Dict[str, Any] = {}
-            for attr in ("attn_implementation", "_attn_implementation"):
-                if hasattr(target, attr):
-                    removed[attr] = getattr(target, attr)
-                    # Avoid AttributeError: property '_attn_implementation' of 'Qwen2Config' object has no deleter
-                    try:
-                        delattr(target, attr)
-                    except Exception:
-                        pass
-            return removed
-
-        generation_config = getattr(model_for_save, "generation_config", None)
-        removed_config_attention_attrs: Dict[str, Any] = {}
-        removed_generation_attention_attrs: Dict[str, Any] = {}
-        preserve_remote_code = False
-
-        try:
-            removed_config_attention_attrs = strip_attention_impl_fields(config)
-            if generation_config is not None:
-                removed_generation_attention_attrs = strip_attention_impl_fields(generation_config)
-
-            # Save model metadata directly. Calling model.save_pretrained with
-            # an empty state_dict deletes resumable shards in recent
-            # Transformers releases because they are absent from the supplied
-            # (empty) checkpoint.
-            preserve_remote_code = _save_model_configs_without_weights(
-                model_for_save,
-                save_dir,
-                self.model_local_path,
-                trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
-                export_config=config,
-            )
-        finally:
-            for attr, value in removed_config_attention_attrs.items():
-                setattr(config, attr, value)
-            if generation_config is not None:
-                for attr, value in removed_generation_attention_attrs.items():
-                    setattr(generation_config, attr, value)
-
-        gen_config_path = os.path.join(save_dir, "generation_config.json")
-        if sanitize_generation_config_file(gen_config_path):
-            log.info("Model: Sanitized `generation_config.json` before packaging.")
-
-        # Save `quantize_config.json`
-        prepare_quantize_config_for_save = getattr(self, "prepare_quantize_config_for_save", None)
-        if callable(prepare_quantize_config_for_save):
-            prepare_quantize_config_for_save(quantize_config)
-        # `-:` exclusions may be regexes. vLLM/SGLang consume
-        # `modules_to_not_convert` as plain substrings, so resolve them to the
-        # modules this checkpoint actually left dense (#6190).
-        resolve_excluded_modules = getattr(quantize_config, "resolve_excluded_modules", None)
-        if callable(resolve_excluded_modules):
-            resolve_excluded_modules(model_for_save)
-        quantize_config.save_pretrained(save_dir)
-
-        if quantize_config.dynamic:
-            # Transformers sorts nested keys, but dynamic rules use first-match order.
-            saved_quant_config = _read_json_object(os.path.join(save_dir, "quantize_config.json"))
-            saved_config = _read_json_object(os.path.join(save_dir, "config.json"))
-            saved_config["quantization_config"]["dynamic"] = (
-                saved_quant_config["dynamic"]
-            )
-            excluded = saved_quant_config.get("modules_to_not_convert")
-            if excluded:
-                saved_config["quantization_config"]["modules_to_not_convert"] = excluded
-            else:
-                saved_config["quantization_config"].pop("modules_to_not_convert", None)
-            _write_config_json(save_dir, saved_config)
-
-        log.info("Model: Saved quantized config metadata to `%s`.", save_dir)
-
-        # --- end config save block ---
-
         model_base_name = "model"
         model_save_name = model_base_name + ".safetensors"
 
         metadata_dict["format"] = "pt"
-        if export_id is not None:
-            metadata_dict[META_FIELD_EXPORT_ID] = export_id
         if quant_method == METHOD.NVFP4:
             metadata_dict.update(
                 quant_method=METHOD.NVFP4.value,
@@ -2850,50 +2816,201 @@ def ModelWriter(cls):
                 "split_by=None for SGLang deployments."
             )
 
-        previous_shards = set()
-        if split_by_mode is None:
-            previous_map = _read_safetensors_weight_map(save_dir)
-            previous_shards = set(previous_map.values()) if previous_map else set()
-
-        if split_by_mode == "layer":
-            expected_files, tensor_to_filename, total_size_bytes = _stream_state_dict_to_layer_dirs(
-                state_dict,
-                save_dir=save_dir,
-                model_base_name="layer",
-                metadata=metadata_dict,
-                max_shard_size=max_shard_size_bytes,
-                layer_prefixes=self.extract_layers_node(),
-                model=model_for_save,
+        previous_map = _read_safetensors_weight_map(save_dir)
+        previous_shards = set(previous_map.values()) if previous_map else set()
+        authenticated_shards = {}
+        if uses_export_id:
+            export_id, authenticated_shards = _authenticate_checkpoint_generation(
+                save_dir, previous_map, state_dict, metadata_dict,
             )
-        else:
-            expected_files, tensor_to_filename, total_size_bytes = streaming_state_dict_to_shards(
-                state_dict,
-                save_dir=save_dir,
-                model_base_name=model_base_name,
-                single_file_name=model_save_name,
-                metadata=metadata_dict,
-                max_shard_size=max_shard_size_bytes,
-            )
+            if export_id is None:
+                export_id = uuid.uuid4().hex
+            quantize_config.meta_set(META_FIELD_EXPORT_ID, export_id)
+            metadata_dict[META_FIELD_EXPORT_ID] = export_id
 
-        total_size_mb = total_size_bytes / (1024 * 1024)
+        os.makedirs(save_dir, exist_ok=True)
         index_save_name = model_save_name + ".index.json"
-        index_save_path = join(save_dir, index_save_name)
+        with tempfile.TemporaryDirectory(prefix=".gptqmodel-stage-", dir=save_dir) as stage:
+            if split_by_mode == "layer":
+                expected_files, tensor_to_filename, total_size_bytes = _stream_state_dict_to_layer_dirs(
+                    state_dict,
+                    save_dir=save_dir,
+                    model_base_name="layer",
+                    metadata=metadata_dict,
+                    max_shard_size=max_shard_size_bytes,
+                    layer_prefixes=self.extract_layers_node(),
+                    model=model_for_save,
+                    retire_old_shards=False,
+                    staging_dir=stage,
+                    authenticated_shards=authenticated_shards,
+                )
+            else:
+                expected_files, tensor_to_filename, total_size_bytes = streaming_state_dict_to_shards(
+                    state_dict,
+                    save_dir=save_dir,
+                    model_base_name=model_base_name,
+                    single_file_name=model_save_name,
+                    metadata=metadata_dict,
+                    max_shard_size=max_shard_size_bytes,
+                    staging_dir=stage,
+                    authenticated_shards=authenticated_shards,
+                )
 
-        if split_by_mode == "layer" or len(expected_files) > 1:
-            index = {
-                "metadata": {"total_size": total_size_bytes},
-                "weight_map": tensor_to_filename,
-            }
-            with _atomic_shard_path(index_save_path) as temporary:
-                with open(temporary, "w", encoding="utf-8") as f:
-                    content = json.dumps(index, indent=2, sort_keys=True) + "\n"
-                    f.write(content)
-        elif os.path.exists(index_save_path):
-            os.remove(index_save_path)
+            if self.quant_log:
+                with open(os.path.join(stage, "quant_log.csv"), mode='w', newline='') as file:
+                    w = csv.writer(file)
+                    w.writerow([PROCESS_LOG_LAYER, PROCESS_LOG_MODULE, QUANT_LOG_LOSS,
+                                QUANT_LOG_LOSS_KIND, QUANT_LOG_NSAMPLES, QUANT_LOG_DAMP, PROCESS_LOG_TIME])
+                    w.writerows([[entry.get(PROCESS_LOG_LAYER), entry.get(PROCESS_LOG_MODULE), entry.get(QUANT_LOG_LOSS),
+                                  entry.get(QUANT_LOG_LOSS_KIND), entry.get(QUANT_LOG_NSAMPLES), entry.get(QUANT_LOG_DAMP),
+                                  entry.get(PROCESS_LOG_TIME)] for entry in self.quant_log])
 
-        if split_by_mode is None:
-            _remove_weight_files(save_dir, model_base_name, keep=[*expected_files, index_save_name])
-            _retire_superseded_weight_shards(save_dir, previous_shards, expected_files)
+            # --- start config save block ---
+            # Keep the Transformers config small. EXL3's per-tensor storage map can
+            # be tens of megabytes and already has an authoritative home in
+            # quantize_config.json. Embedding a second copy in config.json exceeds
+            # Hub's config renderer limit and makes ordinary AutoConfig loading
+            # needlessly expensive. vLLM/GPTQModel load the complete EXL3 manifest
+            # from the external quantization config filename.
+            config.quantization_config = _quantization_config_for_model_config(
+                quantize_config,
+                runtime_format,
+            )
+            # Optimum's HF loader guesses the decoder container from a short list
+            # unless the checkpoint names it. A loaded checkpoint's explicit value
+            # wins so a re-save never rewrites it.
+            source_quantization_config = getattr(
+                getattr(self.model, "config", None), "quantization_config", None
+            )
+            if isinstance(source_quantization_config, dict):
+                existing_block_name = source_quantization_config.get("block_name_to_quantize")
+            else:
+                existing_block_name = getattr(
+                    source_quantization_config, "block_name_to_quantize", None
+                )
+            block_name = (
+                existing_block_name
+                if isinstance(existing_block_name, str) and existing_block_name
+                else _gptq_block_name_to_quantize(self, model_for_save, quantize_config)
+            )
+            if block_name:
+                config.quantization_config["block_name_to_quantize"] = block_name
+            explicit_quantized_modules = _gptq_explicit_quantized_modules(
+                quantize_config, model_for_save, owner=self
+            )
+            if explicit_quantized_modules is not None:
+                # Optimum quantizes exactly this set; without it, dynamic `-:` and
+                # definition `:!` exclusions load as uninitialized Marlin layers in
+                # plain HF.
+                config.quantization_config["modules_in_block_to_quantize"] = (
+                    explicit_quantized_modules
+                )
+            def strip_attention_impl_fields(target: Any) -> Dict[str, Any]:
+                removed: Dict[str, Any] = {}
+                for attr in ("attn_implementation", "_attn_implementation"):
+                    if hasattr(target, attr):
+                        removed[attr] = getattr(target, attr)
+                        # Avoid AttributeError: property '_attn_implementation' of 'Qwen2Config' object has no deleter
+                        try:
+                            delattr(target, attr)
+                        except Exception:
+                            pass
+                return removed
+
+            generation_config = getattr(model_for_save, "generation_config", None)
+            removed_config_attention_attrs: Dict[str, Any] = {}
+            removed_generation_attention_attrs: Dict[str, Any] = {}
+            preserve_remote_code = False
+
+            try:
+                removed_config_attention_attrs = strip_attention_impl_fields(config)
+                if generation_config is not None:
+                    removed_generation_attention_attrs = strip_attention_impl_fields(generation_config)
+
+                # Save model metadata directly. Calling model.save_pretrained with
+                # an empty state_dict deletes resumable shards in recent
+                # Transformers releases because they are absent from the supplied
+                # (empty) checkpoint.
+                preserve_remote_code = _save_model_configs_without_weights(
+                    model_for_save,
+                    stage,
+                    self.model_local_path,
+                    trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
+                    export_config=config,
+                )
+            finally:
+                for attr, value in removed_config_attention_attrs.items():
+                    setattr(config, attr, value)
+                if generation_config is not None:
+                    for attr, value in removed_generation_attention_attrs.items():
+                        setattr(generation_config, attr, value)
+
+            gen_config_path = os.path.join(stage, "generation_config.json")
+            if sanitize_generation_config_file(gen_config_path):
+                log.info("Model: Sanitized `generation_config.json` before packaging.")
+
+            # Save `quantize_config.json`
+            prepare_quantize_config_for_save = getattr(self, "prepare_quantize_config_for_save", None)
+            if callable(prepare_quantize_config_for_save):
+                prepare_quantize_config_for_save(quantize_config)
+            # `-:` exclusions may be regexes. vLLM/SGLang consume
+            # `modules_to_not_convert` as plain substrings, so resolve them to the
+            # modules this checkpoint actually left dense (#6190).
+            resolve_excluded_modules = getattr(quantize_config, "resolve_excluded_modules", None)
+            if callable(resolve_excluded_modules):
+                resolve_excluded_modules(model_for_save)
+            quantize_config.save_pretrained(stage)
+
+            if quantize_config.dynamic:
+                # Transformers sorts nested keys, but dynamic rules use first-match order.
+                saved_quant_config = _read_json_object(os.path.join(stage, "quantize_config.json"))
+                saved_config = _read_json_object(os.path.join(stage, "config.json"))
+                saved_config["quantization_config"]["dynamic"] = (
+                    saved_quant_config["dynamic"]
+                )
+                excluded = saved_quant_config.get("modules_to_not_convert")
+                if excluded:
+                    saved_config["quantization_config"]["modules_to_not_convert"] = excluded
+                else:
+                    saved_config["quantization_config"].pop("modules_to_not_convert", None)
+                _write_config_json(stage, saved_config)
+
+            # --- end config save block ---
+
+            if quant_method == METHOD.VPTQ:
+                from ..nn_modules.qlinear.vptq_torch import VPTQLinear
+
+                # Key the exact output dimensions by the packed names the decoder reads.
+                shapes = {}
+                for name, module in model_for_save.named_modules():
+                    if isinstance(module, VPTQLinear):
+                        indices_key = f"{name}.indices"
+                        if callable(checkpoint_key_for_save):
+                            indices_key = checkpoint_key_for_save(indices_key)
+                        shape = [module.out_features, module.in_features]
+                        shapes[indices_key.removesuffix(".indices")] = (
+                            {"shape": shape, "transpose": True}
+                            if getattr(module, "dense_weight_transposed", False)
+                            else shape
+                        )
+                with _atomic_shard_path(join(stage, VPTQ_WEIGHT_SHAPES_FILE)) as temporary:
+                    with open(temporary, "w", encoding="utf-8") as handle:
+                        handle.write(json.dumps(shapes, indent=2, sort_keys=True) + "\n")
+
+            needs_index = split_by_mode == "layer" or len(expected_files) > 1
+            if needs_index:
+                index = {
+                    "metadata": {"total_size": total_size_bytes},
+                    "weight_map": tensor_to_filename,
+                }
+                with open(join(stage, index_save_name), "w", encoding="utf-8") as f:
+                    f.write(json.dumps(index, indent=2, sort_keys=True) + "\n")
+            _publish_staged_checkpoint(stage, save_dir, index_save_name, remove_index=not needs_index)
+
+        log.info("Model: Saved quantized config metadata to `%s`.", save_dir)
+        total_size_mb = total_size_bytes / (1024 * 1024)
+        _remove_weight_files(save_dir, model_base_name, keep=[*expected_files, index_save_name])
+        _retire_superseded_weight_shards(save_dir, previous_shards, expected_files)
 
         # A stale legacy export in the output directory would shadow the
         # canonical files written above on the next load.
@@ -2903,26 +3020,6 @@ def ModelWriter(cls):
         legacy_group_size = getattr(self.quantize_config, "group_size", None)
         if legacy_bits is not None and legacy_group_size is not None:
             _remove_weight_files(save_dir, f"gptq_model-{legacy_bits}bit-{legacy_group_size}g")
-
-        if quant_method == METHOD.VPTQ:
-            from ..nn_modules.qlinear.vptq_torch import VPTQLinear
-
-            # Key the exact output dimensions by the packed names the decoder reads.
-            shapes = {}
-            for name, module in model_for_save.named_modules():
-                if isinstance(module, VPTQLinear):
-                    indices_key = f"{name}.indices"
-                    if callable(checkpoint_key_for_save):
-                        indices_key = checkpoint_key_for_save(indices_key)
-                    shape = [module.out_features, module.in_features]
-                    shapes[indices_key.removesuffix(".indices")] = (
-                        {"shape": shape, "transpose": True}
-                        if getattr(module, "dense_weight_transposed", False)
-                        else shape
-                    )
-            with _atomic_shard_path(join(save_dir, VPTQ_WEIGHT_SHAPES_FILE)) as temporary:
-                with open(temporary, "w", encoding="utf-8") as handle:
-                    handle.write(json.dumps(shapes, indent=2, sort_keys=True) + "\n")
 
         state_dict.clear()
 
