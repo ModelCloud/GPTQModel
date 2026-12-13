@@ -17,8 +17,9 @@ from tokenizers import (
 )
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
-from .engines.sentencepiece import ModelProto
+from .engines.sentencepiece import ModelProto, SentencePieceProcessor, _literal_decode_model
 from .engines.sentencepiece_backend import SentencePieceBackend
+from .engines.sentencepiece_model_pb2 import NORMAL
 from .legacy_bpe import copy_assets
 
 
@@ -197,6 +198,7 @@ class RoCBertTokenizer(BertTokenizer):
 class BertGenerationTokenizer(SentencePieceBackend):
     vocab_files_names = {"vocab_file": "spiece.model"}
     model_input_names = ["input_ids", "attention_mask"]
+    _decode_piece_types = None, b""  # Older pickled providers have no table.
 
     def __init__(
         self,
@@ -216,6 +218,50 @@ class BertGenerationTokenizer(SentencePieceBackend):
             unk_token=unk_token,
             sep_token=sep_token,
             pad_token=pad_token,
+            **kwargs,
+        )
+        raw, pieces = _literal_decode_model(self.sp_model)
+        self._decode_piece_types = raw, bytes(piece.type == NORMAL for piece in pieces)
+
+    def _decode(
+        self,
+        token_ids,
+        skip_special_tokens=False,
+        clean_up_tokenization_spaces=None,
+        **kwargs,
+    ):
+        raw, ordinary = self._decode_piece_types
+        if (
+            type(self) is BertGenerationTokenizer
+            and type(token_ids) is list
+            and ordinary
+            and type(self.sp_model) is SentencePieceProcessor
+            and raw is self.sp_model.serialized_model_proto()
+        ):
+            skipped = set(self.all_special_ids) if skip_special_tokens else ()
+            added = self._added_tokens_decoder
+            native_ids = []
+            for index in reversed(token_ids):
+                if type(index) is not int:
+                    break
+                if index in skipped:
+                    continue
+                if not 0 <= index < len(ordinary) or not ordinary[index] or index in added:
+                    break
+                native_ids.append(index)
+            else:
+                native_ids.reverse()
+                text = self.sp_model.DecodeIds(native_ids).strip()
+                cleanup = (
+                    self.clean_up_tokenization_spaces
+                    if clean_up_tokenization_spaces is None
+                    else clean_up_tokenization_spaces
+                )
+                return self.clean_up_tokenization(text) if cleanup else text
+        return super()._decode(
+            token_ids,
+            skip_special_tokens=skip_special_tokens,
+            clean_up_tokenization_spaces=clean_up_tokenization_spaces,
             **kwargs,
         )
 
