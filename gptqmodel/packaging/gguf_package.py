@@ -479,7 +479,13 @@ def _build_tokenizer_metadata(
     )
 
 
-def _map_name(tensor_map: Any, hf_name: str) -> Optional[str]:
+def _map_name(tensor_map: Any, canonical_map: Any, hf_name: str) -> Optional[str]:
+    if canonical_map is not None:
+        stem, separator, suffix = hf_name.rpartition(".")
+        if suffix in {"weight", "bias"}:
+            canonical_name = canonical_map.get_name(stem)
+            if canonical_name is not None:
+                return canonical_name + separator + suffix
     return tensor_map.get_name(hf_name, try_suffixes=(".weight", ".bias"))
 
 
@@ -531,6 +537,11 @@ def _plan_tensors(
     config: GGUFPackageConfig,
 ) -> _Plan:
     from ..nn_modules.qlinear.gguf import _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE, _GGUF_TYPE_INFO
+    from ..utils import internal_gguf
+
+    canonical_map = None
+    if spec.arch == internal_gguf.MODEL_ARCH_QWEN3:
+        canonical_map = internal_gguf.get_tensor_name_map(spec.arch, _require_int(model_config, "num_hidden_layers"))
 
     source_names = list(reader.weight_map)
     quantized_modules = {name[: -len(".qweight")] for name in source_names if name.endswith(".qweight")}
@@ -555,7 +566,7 @@ def _plan_tensors(
 
         if name.endswith(".qweight"):
             module = name[: -len(".qweight")]
-            gguf_name = _map_name(tensor_map, module + ".weight")
+            gguf_name = _map_name(tensor_map, canonical_map, module + ".weight")
             if gguf_name is None:
                 unmapped.append(name)
                 continue
@@ -620,7 +631,7 @@ def _plan_tensors(
                 "A GGUF checkpoint stores only `qweight` and an optional `bias` for a quantized linear."
             )
 
-        gguf_name = _map_name(tensor_map, name)
+        gguf_name = _map_name(tensor_map, canonical_map, name)
         if gguf_name is None:
             unmapped.append(name)
             continue

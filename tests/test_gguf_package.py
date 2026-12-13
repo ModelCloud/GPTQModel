@@ -234,13 +234,34 @@ def _name_map(model_type):
     return gguf.get_tensor_name_map(ARCH_ENUM[model_type], LAYERS)
 
 
-def test_packed_rows_are_copied_byte_for_byte(tmp_path):
+@pytest.mark.parametrize("canonical", [False, True], ids=["released", "canonical"])
+def test_packed_rows_are_copied_byte_for_byte(tmp_path, canonical):
     root = tmp_path / "ckpt"
     root.mkdir()
-    _, tensors = _build_checkpoint(root, dynamic={".*down_proj": {"bits": "q6_k"}})
-    out = _run_package(root, tmp_path)
+    from safetensors.torch import save_file
 
+    down = "down" if canonical else "down_proj"
+    _, tensors = _build_checkpoint(root, dynamic={rf".*\.{down}$": {"bits": "q6_k"}})
+    if canonical:
+        names = {
+            "embed_tokens": "token_embedding",
+            "q_proj": "q",
+            "k_proj": "k",
+            "v_proj": "v",
+            "o_proj": "out",
+            "gate_proj": "gate",
+            "up_proj": "up",
+            "down_proj": "down",
+        }
+        canonical_tensors = {
+            ".".join(names.get(part, part) for part in key.split(".")): value
+            for key, value in tensors.items()
+        }
+        save_file(canonical_tensors, root / "model.safetensors")
+
+    out = _run_package(root, tmp_path)
     written = _tensors(out)
+    np.testing.assert_array_equal(written["token_embd.weight"].data, tensors["model.embed_tokens.weight"].numpy())
     name_map = _name_map("qwen3")
     packed = {name: value for name, value in tensors.items() if name.endswith(".qweight")}
     assert packed
