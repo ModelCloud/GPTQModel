@@ -12,10 +12,13 @@ import os
 
 import torch
 from torch import nn
-from transformers.utils import is_torch_mps_available, is_torch_npu_available, is_torch_xpu_available
+from transformers.utils import is_torch_mps_available, is_torch_npu_available, is_torch_xpu_available, logging
 from transformers.utils.import_utils import is_torch_greater_or_equal, is_torchdynamo_compiling
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+
+
+logger = logging.get_logger(__name__)
 
 
 _TORCH_GE_2_8 = is_torch_greater_or_equal("2.8", accept_dev=True)
@@ -77,7 +80,7 @@ def sdpa_attention_forward(
     if kwargs.get("softcap") is not None:
         raise ValueError("`sdpa` attention does not support `softcap`; use eager or flex_attention")
     if kwargs.get("output_attentions", False):
-        raise ValueError("`sdpa` attention does not support `output_attentions=True`; use eager")
+        logger.warning_once("`sdpa` attention does not support `output_attentions=True`; use eager")
 
     sdpa_kwargs = {}
     q_length = query.shape[2]
