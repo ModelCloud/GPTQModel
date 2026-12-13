@@ -727,3 +727,23 @@ def test_tetra_quantize_keeps_fp32_rotation_and_codes_under_autocast(device, wid
         assert error <= 1e-6
     for attr in ("codes", "row_scales", "gain_centroids", "tail", "quantized_weight"):
         torch.testing.assert_close(getattr(actual, attr), getattr(expected, attr), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_tetra_reconstruction_loss_widens_only_bounded_panels(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(9098)
+    weight = torch.randn((329, 64), generator=rng).to(device)
+    samples = torch.randn((73, 64), generator=rng).to(device)
+    hessian = samples.T @ samples
+    task = Tetra(nn.Linear(64, 329, bias=False, device=device), TetraConfig())
+    task.nsamples = len(samples)
+    counter = _LargestFloat64Allocation()
+    with counter:
+        result, loss = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+
+    source = weight.double()
+    expected = (result.quantized_weight.double() - source).square().sum() / source.square().sum()
+    assert loss == pytest.approx(expected.item(), rel=1e-14)
+    assert counter.largest < weight.numel()
