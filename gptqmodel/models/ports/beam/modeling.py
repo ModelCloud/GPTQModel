@@ -117,7 +117,7 @@ class Experts(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.num_experts = c.experts
-        self.gate_up_proj = nn.Parameter(torch.empty(c.experts, 2 * c.moe_intermediate_size, c.hidden_size))
+        self.fused_gate_up = nn.Parameter(torch.empty(c.experts, 2 * c.moe_intermediate_size, c.hidden_size))
         self.down = nn.Parameter(torch.empty(c.experts, c.hidden_size, c.moe_intermediate_size))
         self.act_fn = ACT2FN[c.hidden_act]
 
@@ -127,7 +127,7 @@ class Experts(nn.Module):
             token, slot = (indices == expert).nonzero(as_tuple=True)
             block = self._modules.get(str(expert.item()))
             if block is None:
-                gate, up = F.linear(x[token], self.gate_up_proj[expert]).chunk(2, -1)
+                gate, up = F.linear(x[token], self.fused_gate_up[expert]).chunk(2, -1)
             else:
                 gate, up = block.gate(x[token]), block.up(x[token])
             product = beam_gated_product(gate, up, self.act_fn)
@@ -187,7 +187,7 @@ class BeamPreTrainedModel(TypedPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Experts):
-            init.normal_(module.gate_up_proj, std=self.config.initializer_range)
+            init.normal_(module.fused_gate_up, std=self.config.initializer_range)
             init.normal_(module.down, std=self.config.initializer_range)
         elif isinstance(module, BeamRMSNorm):
             init.ones_(module.weight)
@@ -213,7 +213,7 @@ class BeamPreTrainedModel(TypedPreTrainedModel):
             ),
             WeightConverter(
                 source_patterns=["mlp.experts.*.gate.weight", "mlp.experts.*.up.weight"],
-                target_patterns="mlp.experts.gate_up_proj",
+                target_patterns="mlp.experts.fused_gate_up",
                 operations=[MergeModulelist(dim=0), Concatenate(dim=1)],
             ),
             WeightConverter(
