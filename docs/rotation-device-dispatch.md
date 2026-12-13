@@ -98,6 +98,28 @@ per-output scratch and reads the source row again for each coefficient it
 recomputes. It preserves mixed-magnitude rows by leaving source values at
 their original magnitude before reduction.
 
+### Mixed-width cancellation
+
+A mixed transform first applies a Walsh butterfly inside each block, then
+mixes the blocks using its small signed factor. The first result may exceed
+the carrier's range even when some final coefficients cancel exactly. If a
+mixed output is nonfinite, recover it from the original carrier and the full
+factorized dot product with FP64 arithmetic, then round it once.
+
+```mermaid
+flowchart TD
+    A["matmul_hadU_cuda applies the Walsh stage and small factor"] --> B{"Output coefficient finite?"}
+    B -->|Yes| C["Keep the original coefficient"]
+    B -->|No| D["Recover from original activation and factor in FP64"]
+    D --> E["Round to the activation dtype"]
+```
+
+CUDA scans outputs on the device. Only groups with nonfinite outputs enter
+the recovery loop. Each dot product uses bounded tiles. The Torch path keeps
+the same finite coefficients and computes the wide correction when needed.
+This recovery can cost more when many outputs overflow, and the usual CUDA
+path incurs one additional launch.
+
 ## Before and after
 
 | Mechanism | Before | After |
