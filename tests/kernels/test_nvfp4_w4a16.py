@@ -339,6 +339,50 @@ def test_mxfp8_scale_covers_exactly_32_columns():
 
 
 @pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
+@pytest.mark.parametrize(
+    ("dtype", "left_byte", "right_byte", "left_x", "right_x"),
+    [
+        (torch.bfloat16, 0, 1, 2.0 ** 120, -2.0 ** 119),
+        (torch.float32, 0, 1, 2.0 ** 120, -2.0 ** 119),
+        (torch.float16, 143, 127, 0.25, -2.0),
+        (torch.float16, 102, 127, 32768.0, 0.0),
+        (torch.float16, 126, 128, 2.0, -3.0),
+    ],
+)
+def test_mxfp8_packed_expert_keeps_scale_range(dtype, left_byte, right_byte, left_x, right_x):
+    from gptqmodel.models.ports.inkling2_loop.experts import Inkling2LoopPackedExpertLinear
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    # E4M3 0x38 is +1, 0xB8 is -1. Vary the sign and group on each output.
+    raw = torch.empty((2, 64), dtype=torch.uint8, device=device)
+    raw[0, :32] = 0x38
+    raw[0, 32:] = 0xB8
+    raw[1] = 0x38
+    scales = torch.tensor(
+        [[left_byte, right_byte], [right_byte, left_byte]], dtype=torch.uint8, device=device
+    )
+    expert = Inkling2LoopPackedExpertLinear(
+        in_features=64, out_features=2, fmt="mxfp8", weight=raw.view(torch.float8_e4m3fn), scales=scales
+    ).eval()
+    x = torch.zeros((17, 64), dtype=dtype, device=device)
+    x[::2, 0] = left_x
+    x[1::2, 33] = right_x
+    independent_dense = torch.tensor(
+        [
+            [2.0 ** (left_byte - 127)] * 32 + [-2.0 ** (right_byte - 127)] * 32,
+            [2.0 ** (right_byte - 127)] * 32 + [2.0 ** (left_byte - 127)] * 32,
+        ],
+        device=device,
+        dtype=torch.float64,
+    )
+    with torch.inference_mode():
+        actual = expert(x)
+    expected = (x.double() @ independent_dense.T).to(dtype)
+    assert actual.dtype == dtype
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
 def test_mxfp8_e8m0_nan_scale_propagates():
     device = torch.device("cuda", torch.cuda.current_device())
     weight = torch.ones((1, 32), device=device).to(torch.float8_e4m3fn)

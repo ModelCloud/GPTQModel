@@ -226,6 +226,33 @@ if TRITON_AVAILABLE:
 
 
     @triton_jit
+    def _decode_e8m0(byte):
+        # Byte 0 is 2**-127, a binary32 subnormal that exp2.approx flushes.
+        normal = byte.to(tl.int32) << 23
+        bits = tl.where(byte == 0, 0x00400000, tl.where(byte == 255, 0x7FC00000, normal))
+        return bits.to(tl.float32, bitcast=True)
+
+
+    @triton_jit
+    def _mxfp8_wide_tile(
+        a_ptr, b_ptr, bsc_ptr, bias_ptr, K,
+        offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn,
+        HAS_BIAS: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+    ):
+        acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float64)
+        for column in range(K):
+            activation = tl.load(a_ptr + offs_m * stride_am + column, mask=m_mask, other=0.0)
+            raw = tl.load(b_ptr + offs_n * stride_bn + column, mask=n_mask, other=0)
+            scales = tl.load(bsc_ptr + offs_n * stride_bsn + column // 32, mask=n_mask, other=127)
+            weight = _decode_e4m3(raw).to(tl.float64) * _decode_e8m0(scales).to(tl.float64)
+            acc += activation[:, None].to(tl.float64) * weight[None, :]
+        if HAS_BIAS:
+            bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float64)
+            acc += bias[None, :]
+        return acc
+
+
+    @triton_jit
     def _mxfp8_w8a16_kernel(
         a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, M, N, K,
         stride_am, stride_bn, stride_bsn, stride_cm,
@@ -246,6 +273,9 @@ if TRITON_AVAILABLE:
         bsc_ptrs = bsc_ptr + offs_n[:, None] * stride_bsn + offs_ks[None, :]
 
         acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+        FP16: tl.constexpr = a_ptr.dtype.element_ty == tl.float16
+        if FP16:
+            needs_wide = tl.full((BLOCK_N, BLOCK_K // 32), False, tl.int1)
         for block in range(0, tl.cdiv(K, BLOCK_K)):
             a_mask = m_mask[:, None] & (block * BLOCK_K + offs_ka < K)[None, :]
             s_mask = n_mask[:, None] & (block * (BLOCK_K // 32) + offs_ks < K // 32)[None, :]
@@ -253,9 +283,11 @@ if TRITON_AVAILABLE:
             raw = tl.load(b_ptrs, mask=n_mask[:, None] & (block * BLOCK_K + offs_ka < K)[None, :], other=0)
             exponents = tl.load(bsc_ptrs, mask=s_mask, other=127)
             weight = _decode_e4m3(raw)
-            # E8M0 0xFF is the format's NaN, not 2 ** 128.
-            factor = tl.exp2(exponents.to(tl.float32) - 127.0)
-            factor = tl.where(exponents == 255, float("nan"), factor)
+            if FP16:
+                # These exponents keep the entire finite E4M3 range, 2**-9
+                # through 448, exact in FP16. Byte 255 encodes a NaN.
+                needs_wide |= (exponents < 112) | ((exponents > 134) & (exponents != 255))
+            factor = _decode_e8m0(exponents)
             weight = tl.reshape(weight, (BLOCK_N, BLOCK_K // 32, 32))
             weight = weight * tl.expand_dims(factor, 2)
             weight = tl.reshape(weight, (BLOCK_N, BLOCK_K)).to(a.dtype)
@@ -268,7 +300,16 @@ if TRITON_AVAILABLE:
             bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float32)
             acc = acc + bias[None, :]
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
-        tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
+        output = acc.to(c_ptr.dtype.element_ty)
+        if FP16:
+            if tl.sum(tl.sum(needs_wide.to(tl.int32), 1), 0) > 0:
+                wide = _mxfp8_wide_tile(
+                    a_ptr, b_ptr, bsc_ptr, bias_ptr, K,
+                    offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn,
+                    HAS_BIAS, BLOCK_M, BLOCK_N,
+                )
+                output = wide.to(c_ptr.dtype.element_ty)
+        tl.store(c_ptrs, output, mask=m_mask[:, None] & n_mask[None, :])
 
 
 
