@@ -418,3 +418,20 @@ flowchart LR
     B --> C["Finish or recover the run"]
     C --> D["Restore the original setting"]
 ```
+
+## Trailing dynamically excluded decoder layers
+
+The production looper computes the final quantized layer from the live
+owners in each decoder layer. A hybrid definition can declare projections
+for several layer types. The union alone cannot distinguish a projection
+excluded by the caller from a projection that was never present in that
+layer. Endpoint requantization still plans any additional replay it needs.
+
+```mermaid
+flowchart TD
+    P["ModuleLooper plans the decoder extent"] --> L["Inspect layers from last to first"]
+    L --> M["Intersect declared projections with live module owners"]
+    M --> D{"Any remaining projection passes dynamic exclusions?"}
+    D -- "yes" --> E["plan_layer_count uses this last quantized layer"]
+    D -- "no" --> L
+```
