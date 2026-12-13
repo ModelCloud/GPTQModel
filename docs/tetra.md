@@ -41,6 +41,11 @@ flowchart TD
     T --> U["Save checkpoint"]
 ```
 
+The row scale preserves the true RMS block norm down to the smallest
+positive FP32 value. Gain fitting uses that stored scale, including for
+quiet rows in an otherwise ordinary layer. An exactly zero row uses a
+positive placeholder and encodes zero.
+
 The encoder searches two trial scales (`1.0` and `1.14` times the
 shape-gain scale) and a short shrink grid. `search_effort` selects the grid:
 

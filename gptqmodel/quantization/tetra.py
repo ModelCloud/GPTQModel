@@ -160,7 +160,8 @@ def _block_gains(
     rows, columns = weight.shape
     nblocks = columns // block
     blocks = weight[:, : nblocks * block].reshape(rows, nblocks, block)
-    scales = row_scales.to(torch.float64).clamp_min(1e-12).expand(rows)
+    scales = row_scales.to(torch.float64).expand(rows)
+    scales = torch.where(scales <= 0, 1e-12, scales)
     gains = torch.empty((rows, nblocks), dtype=torch.float64, device=weight.device)
     max_blocks = max(1, _BLOCK_GAIN_CHUNK_BYTES // (block * 8))
     blocks_per_chunk = min(nblocks, max_blocks)
@@ -521,9 +522,14 @@ class Tetra:
             )
 
         packed_columns = weight_rot[:, : nblocks * DIM]
-        magnitude = packed_columns.abs().amax(dim=1).clamp_min(1e-12)
-        unit_weights = packed_columns / magnitude.unsqueeze(1)
-        row_scales = (torch.sqrt(unit_weights.square().sum(dim=1) / nblocks) * magnitude).clamp_min(1e-12)
+        magnitude = packed_columns.abs().amax(dim=1)
+        zero_rows = magnitude == 0
+        unit_weights = packed_columns / torch.where(zero_rows, 1.0, magnitude).unsqueeze(1)
+        row_scales = torch.sqrt(unit_weights.square().sum(dim=1) / nblocks) * magnitude
+        # Keep the existing zero-row placeholder, and floor nonzero rows only
+        # at the smallest positive scale the checkpoint dtype can represent.
+        limits = torch.finfo(row_scales.dtype)
+        row_scales = torch.where(zero_rows, 1e-12, row_scales.clamp_min(limits.tiny * limits.eps))
         del unit_weights
         if not bool(torch.isfinite(row_scales).all()):
             raise ValueError(f"Tetra: row scales for {self.name!r} cannot be stored as finite float32 values.")

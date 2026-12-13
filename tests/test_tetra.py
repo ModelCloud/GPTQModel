@@ -334,6 +334,37 @@ def test_quantize_large_finite_weights_retain_their_scale():
     assert loss == pytest.approx(baseline_loss, rel=1e-6)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_tetra_packed_quiet_row_uses_its_actual_scale(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
+
+    generator = torch.Generator().manual_seed(8456)
+    ordinary = torch.randn(128, 48, generator=generator, device="cpu").to(device) * 0.125
+    config = TetraConfig(search_effort="fast", rotation_seed=5, offload_to_disk=False)
+    output = []
+    for multiplier in (1.0, 2.0**-48):
+        weight = ordinary.clone()
+        weight[0] *= multiplier
+        weight[1].zero_()
+        layer = nn.Linear(48, 128, bias=False, device=device)
+        layer.weight.data.copy_(weight)
+        task = Tetra(layer, config)
+        task.add_batch(torch.eye(48, device=device))
+        result, *_ = task.quantize()
+        row_scale = weight[0].double().norm().cpu() / math.sqrt(2)
+        torch.testing.assert_close(result.row_scales[0].double(), row_scale, atol=0, rtol=1e-6)
+        assert torch.count_nonzero(result.quantized_weight[1]) == 0
+        kernel = TetraLinear(bits=2, in_features=48, out_features=128, dtype=torch.float32)
+        kernel.pack(layer, tetra_result=result)
+        x = ordinary[0].unsqueeze(0) / multiplier
+        output.append(kernel.to(device)(x)[0, 0])
+
+    assert output[0].abs() > 0.5
+    torch.testing.assert_close(output[1], output[0], atol=0, rtol=1e-6)
+
+
 def test_dead_hessian_falls_back_to_identity():
     width, height = 48, 8
     layer = nn.Linear(width, height, bias=False)
