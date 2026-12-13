@@ -133,14 +133,16 @@ def test_packed_prefill_transform_batches_fields_across_groups():
             packed[name] = torch.arange(offset + index * size, offset + (index + 1) * size).reshape(shape)
         return packed
 
-    first = group(0)
-    second = group(1_000_000)
+    groups = [group(index * 1_000_000) for index in range(40)]
     dense = {
         "k": torch.zeros(2, 1, 1, 32, dtype=torch.uint8),
         "v": torch.ones(2, 1, 1, 32, dtype=torch.uint8),
     }
     tail = {name: tensor + 2 for name, tensor in dense.items()}
-    layer._chunks = [dense, *_packed_blocks(first), *_packed_blocks(second), tail]
+    packed_blocks = []
+    for packed in groups:
+        packed_blocks.extend(_packed_blocks(packed))
+    layer._chunks = [dense, *packed_blocks, tail]
     calls = []
 
     def repeat(tensor, dim):
@@ -149,12 +151,12 @@ def test_packed_prefill_transform_batches_fields_across_groups():
 
     layer._transform_packed_batch(repeat, 4)
 
-    # One launch per sink field, one per packed field across both groups, and
+    # One launch per sink field, one per packed field across all groups, and
     # one per tail field.
     assert len(calls) == 12
     actual = _packed_group_view(layer._chunks[1:-1], fields)
     expected = {
-        name: torch.cat((first[name].repeat_interleave(2, dim=1), second[name].repeat_interleave(2, dim=1)), dim=0)
+        name: torch.cat([packed[name].repeat_interleave(2, dim=1) for packed in groups], dim=0)
         for name in fields
     }
     for name in fields:
