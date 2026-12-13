@@ -511,14 +511,40 @@ class SealKVLayer(TurboQuantLayer):
         if self._arena is not None:
             arena = {name: transform(tensor[:used], 1) for name, tensor in self._arena.items()}
             chunks.extend(_ArenaBlock(arena, i) for i in range(used))
-        pending = self._chunks[1 + used:]
-        for _, records in groupby(pending, key=lambda block: id(getattr(block, "group", None))):
+        groups = []
+        for _, records in groupby(self._chunks[1 + used:], key=lambda block: id(getattr(block, "group", None))):
             records = list(records)
-            packed = _packed_group_view(records, tuple(records[0]))
-            if packed is not None:
-                chunks.extend(_packed_blocks({name: transform(tensor, 1) for name, tensor in packed.items()}))
-            else:
+            groups.append((records, _packed_group_view(records, tuple(records[0]))))
+        i = 0
+        while i < len(groups):
+            records, packed = groups[i]
+            if packed is None:
                 chunks.extend({name: transform(tensor, 0) for name, tensor in record.items()} for record in records)
+                i += 1
+                continue
+            # A prefill can contain many independently sealed packed groups.
+            # Merge up to 32 before transforming so each field uses one CUDA
+            # launch instead of one launch per group while bounding scratch.
+            batch = [packed]
+            fields = tuple(packed)
+            signature = {name: (tensor.shape[1:], tensor.dtype, tensor.device) for name, tensor in packed.items()}
+            i += 1
+            while i < len(groups) and len(batch) < 32:
+                _, candidate = groups[i]
+                if candidate is None or tuple(candidate) != fields:
+                    break
+                if any(
+                    (candidate[name].shape[1:], candidate[name].dtype, candidate[name].device) != signature[name]
+                    for name in fields
+                ):
+                    break
+                batch.append(candidate)
+                i += 1
+            if len(batch) == 1:
+                merged = packed
+            else:
+                merged = {name: torch.cat([item[name] for item in batch], dim=0) for name in fields}
+            chunks.extend(_packed_blocks({name: transform(tensor, 1) for name, tensor in merged.items()}))
         if self._mu_k is not None:
             self._mu_k = transform(self._mu_k, 0)
         self._arena = arena
