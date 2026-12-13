@@ -217,16 +217,16 @@ def test_qwen3_omni_quantize_save_reload_round_trip(tiny_qwen3_omni_checkpoint, 
 
     # The lazy loader must have materialized the endpoint the crash was about.
     text_model = thinker_text_model(model.model)
-    assert text_model.embed_tokens.weight.device.type == "cpu"
+    assert text_model.token_embedding.weight.device.type == "cpu"
     assert text_model.rotary_emb.inv_freq.device.type == "cpu"
 
     output = tmp_path / "quantized"
     model.save(str(output))
     saved = load_file(str(output / "model.safetensors"))
 
-    assert "thinker.audio_tower.layers.0.self_attn.q_proj.weight" in saved
+    assert "thinker.audio_tower.layers.0.self_attn.q.weight" in saved
     assert "thinker.visual.patch_embed.proj.weight" in saved
-    assert "thinker.model.embed_tokens.weight" in saved
+    assert "thinker.model.token_embedding.weight" in saved
     assert "thinker.model.layers.0.input_layernorm.weight" in saved
     assert not any(
         key.startswith(
@@ -235,17 +235,17 @@ def test_qwen3_omni_quantize_save_reload_round_trip(tiny_qwen3_omni_checkpoint, 
         for key in saved
     )
 
-    dtype = saved["thinker.model.embed_tokens.weight"].dtype
+    dtype = saved["thinker.model.token_embedding.weight"].dtype
     reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=dtype)
     multimodal = thinker_multimodal_model(reloaded.model)
     text_model = thinker_text_model(reloaded.model)
     for name, tensor in (
         (
-            "thinker.audio_tower.layers.0.self_attn.q_proj.weight",
-            multimodal.audio_tower.layers[0].self_attn.q_proj.weight,
+            "thinker.audio_tower.layers.0.self_attn.q.weight",
+            multimodal.audio_tower.layers[0].self_attn.q.weight,
         ),
         ("thinker.visual.patch_embed.proj.weight", multimodal.visual.patch_embed.proj.weight),
-        ("thinker.model.embed_tokens.weight", text_model.embed_tokens.weight),
+        ("thinker.model.token_embedding.weight", text_model.token_embedding.weight),
     ):
         torch.testing.assert_close(
             tensor, saved[name], rtol=0, atol=0, msg=lambda message, name=name: f"{name}: {message}"
