@@ -5057,6 +5057,8 @@ def _prepare_variable_quant_buffers(model, headers, key_converter=None) -> None:
         if not dot or buffer_name not in declared:
             continue
         runtime_key = key_converter(key) if callable(key_converter) else key
+        if not isinstance(runtime_key, str):
+            continue
         module_name = runtime_key[: -len(dot + buffer_name)]
         try:
             module = model.get_submodule(module_name)
@@ -5728,6 +5730,7 @@ def load_checkpoint_in_model_then_tie_weights(
         # legacy floor-width qzeros buffer first, then restore the current
         # width after the copy.
         _prepare_legacy_qzeros_buffers(model, headers, key_converter=key_converter)
+        _prepare_variable_quant_buffers(model, headers, key_converter=key_converter)
     if checkpoint is not None and (callable(key_converter) or fp8_weight_names):
         # Rename the header keys lazily instead of copying every shard
         # (issues #4959, #5584). A legacy-layout VL checkpoint can be many
@@ -5778,11 +5781,10 @@ def load_checkpoint_in_model_then_tie_weights(
             headers if converted_checkpoint is None
             else _checkpoint_tensor_headers(converted_checkpoint)
         )
-        # Lazily loaded source shards still use the legacy names, so the
-        # buffers are looked up through the same converter as the placement.
-        _prepare_variable_quant_buffers(
-            model, load_headers, key_converter if lazy_loaded else None,
-        )
+        if converted_checkpoint is not None:
+            # A materialized converter can introduce buffers not present in
+            # the source inventory, so size those from its resulting header.
+            _prepare_variable_quant_buffers(model, load_headers)
         if not lazy_loaded:
             _load_with_weight_loader(
                 model,
