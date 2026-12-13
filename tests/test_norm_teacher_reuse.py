@@ -58,3 +58,40 @@ def test_norm_tuning_reuses_native_teacher_target_without_changing_training(monk
     assert reused["history"] == baseline["history"]
     torch.testing.assert_close(student.model.norm.weight, control.model.norm.weight, rtol=0, atol=0)
     assert student.model.norm.weight[0] != 1.2
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")),
+])
+def test_norm_tuning_preserves_callers_torch_rng_and_training_trajectory(device):
+
+    torch.manual_seed(8261)
+    teacher = LlamaForCausalLM(LlamaConfig(
+        vocab_size=32, hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+        num_attention_heads=4, num_key_value_heads=4, attention_dropout=0.2,
+    )).to(device).eval()
+    student = copy.deepcopy(teacher)
+    with torch.no_grad():
+        student.model.norm.weight[::2].mul_(1.2)
+    batches = [{"input_ids": torch.tensor([[1, 2, 3, 4]])}]
+    control = copy.deepcopy(student)
+    batches.append({"input_ids": torch.tensor([[5, 6, 7, 8]])})
+    config = NormConfig(teacher=teacher, steps=3, seed=17)
+
+    torch.manual_seed(9911)
+    expected_state = torch.random.get_rng_state()
+    expected_cuda_state = torch.cuda.get_rng_state() if device == "cuda" else None
+    first = tune_norm_params(student, teacher, batches, ["model.norm"], config)
+    actual_state = torch.random.get_rng_state()
+    actual_cuda_state = torch.cuda.get_rng_state() if device == "cuda" else None
+
+    torch.manual_seed(123)
+    second = tune_norm_params(control, teacher, batches, ["model.norm"], config)
+    assert first["history"] == second["history"]
+    torch.testing.assert_close(student.model.norm.weight, control.model.norm.weight, rtol=0, atol=0)
+    assert student.model.norm.weight[0] != 1.2
+    assert torch.equal(actual_state, expected_state)
+
+    if device == "cuda":
+        assert torch.equal(actual_cuda_state, expected_cuda_state)
