@@ -67,34 +67,6 @@ def resize_token_embeddings(model, *args, **kwargs):
     return _FrameworkModel.resize_token_embeddings(_proxy(model), *args, **kwargs)
 
 
-def compiled_call(model, compile_config):
-    return _FrameworkModel.get_compiled_call(_proxy(model), compile_config)
-
-
-def activation_checkpointing_enable(model, *args, **kwargs):
-    return _FrameworkModel.activation_checkpointing_enable(_proxy(model), *args, **kwargs)
-
-
-def activation_checkpointing_disable(model):
-    return _FrameworkModel.activation_checkpointing_disable(_proxy(model))
-
-
-def gradient_checkpointing_enable(model, *args, **kwargs):
-    return _FrameworkModel.gradient_checkpointing_enable(_proxy(model), *args, **kwargs)
-
-
-def gradient_checkpointing_disable(model):
-    return _FrameworkModel.gradient_checkpointing_disable(_proxy(model))
-
-
-def enable_input_require_grads(model):
-    return _FrameworkModel.enable_input_require_grads(_proxy(model))
-
-
-def disable_input_require_grads(model):
-    return _FrameworkModel.disable_input_require_grads(_proxy(model))
-
-
 def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
     return _FrameworkModel._load_pretrained_model(
         model, state_dict, checkpoint_files, load_config, expected_keys
