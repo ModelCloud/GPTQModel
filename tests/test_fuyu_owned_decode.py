@@ -14,7 +14,7 @@ from gptqmodel.utils.hf import load_hf_tokenizer
 from gptqmodel_torch.tokenization import owned_byte_fallback, owned_serialized
 
 
-def _checkpoint(path, config_cls):
+def _checkpoint(path, config_cls, *, duplicate_special=False):
     config = config_cls()
     config.save_pretrained(path)
     vocab = [(piece, -1.0) for piece in ("<unk>", "▁a", "b", "<0xC3>", "<0xA9>", "<0xFF>")]
@@ -27,6 +27,8 @@ def _checkpoint(path, config_cls):
             byte_fallback=True,
         )
     else:
+        if duplicate_special:
+            vocab.append(("b", -1.0))
         model = models.Unigram(vocab, unk_id=0, byte_fallback=True)
     backend = Tokenizer(model)
     backend.pre_tokenizer = pre_tokenizers.Metaspace(split=False)
@@ -35,6 +37,8 @@ def _checkpoint(path, config_cls):
     ])
     backend.add_special_tokens([AddedToken("<extra>", special=True, normalized=False)])
     backend.add_tokens([AddedToken("▁", special=False, normalized=False)])
+    if duplicate_special:
+        backend.add_special_tokens([AddedToken("b", special=True, normalized=False)])
     RustTokenizer(
         tokenizer_object=backend,
         unk_token="<unk>",
@@ -179,3 +183,20 @@ def test_large_bpe_byte_fallback_keeps_the_existing_provider(tmp_path, monkeypat
 
     assert type(tokenizer) is RustTokenizer
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "config_cls, owner", [(FuyuConfig, tokenization_fuyu), (PersimmonConfig, owned_serialized)],
+    ids=["fuyu", "persimmon"],
+)
+def test_owned_byte_fallback_filters_every_id_for_a_special_spelling(tmp_path, monkeypatch, config_cls, owner):
+    config = _checkpoint(tmp_path, config_cls, duplicate_special=True)
+    reference = RustTokenizer.from_pretrained(tmp_path)
+    calls = []
+    _test_builders(monkeypatch, calls, owner)
+    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    row = [1, 2, 6] * 64
+    assert reference.decode(row, skip_special_tokens=True) == " ".join(["a"] * 64)
+    assert tokenizer.decode(row, skip_special_tokens=True) == reference.decode(row, skip_special_tokens=True)
+    assert tokenizer.decode(row) == reference.decode(row)
+    assert ("decode", True) in calls

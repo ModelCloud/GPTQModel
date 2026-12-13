@@ -46,22 +46,38 @@ def _byte_fallback_descriptor(backend):
 
 
 class _ByteFallbackVocabulary(_DecodeVocabulary):
-    def values(self):
-        return (piece for _, piece in self.items())
+    def __init__(self, backend):
+        super().__init__(backend, False)
+        self._skip_spellings = self._get_skip_spellings()
+        self.skipped_ids = None if self._skip_spellings is None else set()
 
-    def skipped_ids(self):
+    def values(self):
+        return (piece for _, piece in super().items())
+
+    def items(self):
+        if not self._skip_spellings:
+            yield from super().items()
+            return
+        for token_id, piece in super().items():
+            if piece in self._skip_spellings:
+                self.skipped_ids.add(token_id)
+            yield token_id, piece
+
+    def _get_skip_spellings(self):
         added = self.backend.get_added_tokens_decoder()
         if not added:
             return set()
         # Strip can turn one ordinary metaspace into an empty string.
         # An ordinary non-byte prefix keeps that Strip away from the probe.
-        for token_id, piece in islice(self.items(), 1024):
+        for token_id, piece in islice(super().items(), 1024):
             if piece.startswith("<0x"):
                 continue
             prefix = self.backend.decode([token_id], skip_special_tokens=True)
             if prefix:
+                # Rust skips by spelling, including other IDs that have no
+                # added-token descriptor of their own.
                 return {
-                    added_id
+                    self.backend.id_to_token(added_id)
                     for added_id in added
                     if self.backend.decode([token_id, added_id], skip_special_tokens=True) == prefix
                 }
@@ -89,13 +105,13 @@ class _OwnedByteFallbackDecode(_OwnedDecode):
             descriptor = _byte_fallback_descriptor(self.backend)
             if descriptor is None:
                 return None
-            pieces = _ByteFallbackVocabulary(self.backend, False)
-            skipped = pieces.skipped_ids()
-            return partial(self._build_shared, pieces, descriptor, skipped, skip_special_tokens)
+            pieces = _ByteFallbackVocabulary(self.backend)
+            return partial(self._build_shared, pieces, descriptor, skip_special_tokens)
         return partial(self._select_decoder, skip_special_tokens)
 
-    def _build_shared(self, pieces, descriptor, skipped, skip_special_tokens):
+    def _build_shared(self, pieces, descriptor, skip_special_tokens):
         decoder, strip = self.build_decoder(pieces, descriptor)
+        skipped = pieces.skipped_ids
         skip_bits = self._build_skip_mask(skipped, pieces.size) if skipped is not None else None
         self._shared = decoder, strip, skip_bits
         return self._select_decoder(skip_special_tokens)
