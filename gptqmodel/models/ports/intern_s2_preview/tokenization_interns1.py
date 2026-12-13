@@ -25,12 +25,12 @@ from importlib import import_module
 from typing import Optional, Union
 
 import pcre
-from transformers.convert_slow_tokenizer import bytes_to_unicode
 from transformers.tokenization_python import PreTrainedTokenizer
 from transformers.tokenization_utils_base import AddedToken, TextInput
 from transformers.utils import logging
 
 from gptqmodel_torch.tokenization import SentencePieceProcessor
+from gptqmodel_torch.tokenization.bpe import bytes_to_unicode, get_pairs
 
 
 logger = logging.get_logger(__name__)
@@ -385,21 +385,6 @@ class SmilesCheckModule(InternS1CheckModuleMixin):
         if all_lower and digits_cnt < 2:
             return False
         return self.check_brackets(text)
-
-
-# Copied from transformers.models.gpt2.tokenization_gpt2.get_pairs
-def get_pairs(word):
-    """
-    Return set of symbol pairs in a word.
-
-    Word is represented as tuple of symbols (symbols being variable-length strings).
-    """
-    pairs = set()
-    prev_char = word[0]
-    for char in word[1:]:
-        pairs.add((prev_char, char))
-        prev_char = char
-    return pairs
 
 
 # @requires(backends=("sentencepiece",))
