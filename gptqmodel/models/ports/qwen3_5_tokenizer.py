@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Owned ByteLevel decode for the released Qwen3.5 tokenizer provider."""
+
+from gptqmodel_torch.tokenization import Tokenicer, owned_bytelevel
+from gptqmodel_torch.tokenization.equivalence import register_transformers_equivalent
+
+from .native.auto import NativeTokenizer
+from .native.qwen3_5.tokenization_qwen3_5 import Qwen3_5Tokenizer as _VendoredQwen3_5Tokenizer
+
+
+class Qwen3_5Tokenizer(owned_bytelevel.OwnedByteLevelDecode, _VendoredQwen3_5Tokenizer):
+    # Transformers uses a class-local constructor when preparing its backend.
+    __init__ = _VendoredQwen3_5Tokenizer.__init__
+
+
+register_transformers_equivalent(Qwen3_5Tokenizer, "Qwen3_5Tokenizer")
+
+
+class Qwen3_5TokenizerLoader:
+    @classmethod
+    def from_pretrained(cls, path, *, model_type=None, config=None, **kwargs):
+        kwargs.pop("trust_remote_code", None)
+        provider = NativeTokenizer.tokenizer_class(
+            path, model_type=model_type, config=config, **kwargs
+        )
+        builder = None
+        if (
+            provider is _VendoredQwen3_5Tokenizer
+            and not owned_bytelevel._EXPLICIT_PIPELINE.intersection(kwargs)
+            and kwargs.get("gguf_file") is None
+            and kwargs.get("use_fast") is not False
+        ):
+            builder = owned_bytelevel._native_decoder_builder()
+            if builder is not None:
+                provider = Qwen3_5Tokenizer
+        tokenizer = Tokenicer.load_provider(provider, path, **kwargs)
+        if builder is not None and type(tokenizer) is provider:
+            tokenizer._enable_owned_decode(builder)
+        return tokenizer
