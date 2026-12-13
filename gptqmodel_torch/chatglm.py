@@ -7,6 +7,7 @@ from functools import partial
 import torch
 from torch import nn
 
+from .checkpoint_keys import chatglm_checkpoint_key_for_load, chatglm_checkpoint_key_for_save
 from .llama import (
     _positive_float,
     _positive_int,
@@ -185,12 +186,7 @@ class StandaloneChatGLM(_StandaloneDecoder):
     def normalize_checkpoint_index(self, index):
         from .checkpoint import rename_checkpoint_keys
 
-        index = rename_checkpoint_keys(
-            index,
-            lambda name: name.replace(".mlp.dense_h_to_4h.", ".mlp.fused_gate_up.")
-            .replace(".mlp.up.", ".mlp.fused_gate_up."),
-            "ChatGLM",
-        )
+        index = rename_checkpoint_keys(index, chatglm_checkpoint_key_for_load, "ChatGLM")
         # The original forward derives frequencies from config. Preserve the
         # serialized buffer for consumers of older checkpoint schemas.
         ref = index.refs.get(self.auxiliary_tensor_keys[0])
@@ -200,7 +196,4 @@ class StandaloneChatGLM(_StandaloneDecoder):
             raise ValueError("Invalid ChatGLM rotary frequency buffer")
         return index
 
-    @staticmethod
-    def checkpoint_export_key(name):
-        """Publish the released fused SwiGLU input as ``dense_h_to_4h``."""
-        return name.replace(".mlp.fused_gate_up.", ".mlp.dense_h_to_4h.")
+    checkpoint_export_key = staticmethod(chatglm_checkpoint_key_for_save)
