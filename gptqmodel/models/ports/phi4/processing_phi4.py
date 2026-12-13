@@ -19,6 +19,8 @@ from transformers.processing_utils import ProcessorMixin
 from transformers.tokenization_utils_base import PaddingStrategy, TextInput, TruncationStrategy
 from transformers.utils import TensorType, logging
 
+from .tokenization_phi4 import Phi4MMTokenizer, enable_owned_phi4mm_decode
+
 
 logger = logging.get_logger(__name__)
 _COMPATIBLE_IMAGE_SPECIAL_TOKEN_PATTERN = "<\\|image_\\d+\\|>"
@@ -366,7 +368,6 @@ class Phi4MMProcessor(ProcessorMixin):
 
     @classmethod
     def from_pretrained(cls, model_id_or_path, tokenizer=None, config=None, **kwargs):
-        from transformers import TokenizersBackend
         from transformers.utils.hub import cached_file
 
         kwargs.pop("trust_remote_code", None)
@@ -380,7 +381,8 @@ class Phi4MMProcessor(ProcessorMixin):
         with open(path, encoding="utf-8") as handle:
             settings = json.load(handle)
         if tokenizer is None:
-            tokenizer = TokenizersBackend.from_pretrained(model_id_or_path, **asset_kwargs)
+            tokenizer = Phi4MMTokenizer.from_pretrained(model_id_or_path, **asset_kwargs)
+            tokenizer = enable_owned_phi4mm_decode(tokenizer, kwargs)
         return cls(
             Phi4MMImageProcessor(dynamic_hd=settings.get("dynamic_hd", 36)),
             Phi4MMAudioFeatureExtractor(
