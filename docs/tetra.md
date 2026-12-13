@@ -245,6 +245,18 @@ flowchart TD
 
 ## Checkpoint lifecycle
 
+On little-endian CPU and CUDA devices the serializer copies the low six
+bytes from each int64 packed word into an owned tensor. The checkpoint keeps
+the same byte order as the explicit shift-and-mask path.
+
+```mermaid
+flowchart LR
+    A["Before: int64 packed word"] --> B["Shift, mask, and write each byte"]
+    C["Now: little-endian int64 packed word"] --> D["Copy the low six bytes"]
+    B --> E["Owned checkpoint payload"]
+    D --> E
+```
+
 ```mermaid
 stateDiagram-v2
     [*] --> Packed: TetraLinear.pack

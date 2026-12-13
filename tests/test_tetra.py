@@ -4,6 +4,7 @@
 """Tetra quantizer, rotation and configuration coverage."""
 
 import math
+import sys
 
 import pytest
 import torch
@@ -262,6 +263,28 @@ def test_gain_centroid_fit_bounds_float64_scratch_for_wide_rows(monkeypatch):
 
     assert counter.largest <= chunk_elements
     assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_tetra_packs_little_endian_words_without_wide_shift_passes(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    words = torch.tensor(
+        [[0xFEDCBA987654, -1, 0], [0x123456789ABC, 0x8000FFFF0001, -0x800000000000]],
+        device=device, dtype=torch.int64,
+    )
+    for layout in (words, words.T, words[:1, :1]):
+        expected = torch.tensor([
+            [list((int(word) & ((1 << 48) - 1)).to_bytes(6, "little")) for word in row]
+            for row in layout.tolist()
+        ], device=device, dtype=torch.uint8)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            packed = _pack_codes(layout)
+        torch.testing.assert_close(packed, expected, rtol=0, atol=0)
+        assert packed.is_contiguous()
+        assert packed.data_ptr() != layout.data_ptr()
+        if sys.byteorder == "little":
+            assert not any("right_shift" in event.key or "rshift" in event.key for event in profile.key_averages())
 
 
 def test_quantize_weight_shapes_and_tail():
