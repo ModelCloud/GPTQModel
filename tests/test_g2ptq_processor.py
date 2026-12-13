@@ -30,6 +30,29 @@ from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.utils.backend import BACKEND
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_grouped_fisher_accumulates_fp32_with_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(8664)
+    rows = torch.randn(127, 32, generator=generator)
+    saliency = torch.randn(127, 24, generator=generator).square()
+    rows[:, :9] += 0.5 * rows[:, 9:18]
+    saliency[:, 8:16] = 0
+    expected_weights = saliency.double().reshape(127, 3, 8).mean(-1)
+    reference = torch.stack([rows.double().T @ (rows.double() * w[:, None]) for w in expected_weights.T])
+    samples = rows.to(device)
+    weights = saliency.to(device)
+    with torch.autocast(device, dtype=torch.bfloat16):
+        actual = None
+        for begin, end in ((0, 63), (63, 127)):
+            actual = G2PTQProcessor._accumulate_grouped_hessian(
+                actual, samples[begin:end], weights[begin:end], num_groups=3,
+            )
+    assert not torch.count_nonzero(actual[1])
+    assert (actual.cpu().double() - reference).norm() / reference.norm() <= 1e-6
+
+
 class _WarningRecorder:
     """Capture LogBar warnings without depending on the shared logger history."""
 
