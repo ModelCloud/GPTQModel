@@ -336,7 +336,7 @@ class NfxCpuLinear(NativeLinear):
         if x.device.type != "cpu" or x.ndim < 1 or x.shape[-1] != self.in_features:
             raise ValueError("expected CPU activations with final dimension equal to in_features")
         shape = (*x.shape[:-1], self.out_features)
-        x = x.reshape(-1, self.in_features).contiguous()
+        x = x.reshape(-1, self.in_features).resolve_neg().contiguous()
         full_precision = self.dtype == torch.float64 or torch.get_float32_matmul_precision() == "highest"
         rows = x.shape[0]
         bias = self.bias
@@ -358,7 +358,7 @@ class NfxCpuLinear(NativeLinear):
             with torch.autocast("cpu", enabled=False):
                 return torch.nn.functional.linear(x, self.decode(), bias).reshape(shape)
         if bias is not None:
-            bias = bias.contiguous()
+            bias = bias.resolve_neg().contiguous()
         kernel = mod.linear28 if self.dtype == torch.float32 else mod.linear57
         result = kernel(x, self.packed, self.escapes, self.exp_base, bias, self.mtile, self.force_scalar, prefill)
         return result.reshape(shape)
