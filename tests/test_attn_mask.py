@@ -192,3 +192,30 @@ def test_apply_keep_mask_bt_retains_order():
 
     expected = torch.stack([x[0, 0], x[0, 2], x[1, 1], x[1, 2]])
     torch.testing.assert_close(compact, expected)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_keep_mask_compacts_once_in_batch_major_order(device):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class CountIndex(TorchDispatchMode):
+        calls = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten.index.Tensor:
+                self.calls += 1
+            return func(*args, **(kwargs or {}))
+
+    x = torch.arange(24, device=device).reshape(3, 4, 2)
+    mask = torch.tensor([[1, 0, 1, 0], [0, 0, 0, 0], [1, 1, 1, 1]], dtype=torch.bool, device=device)
+    counter = CountIndex()
+    with counter:
+        actual = apply_keep_mask_bt(x, mask)
+
+    assert counter.calls == 1
+    torch.testing.assert_close(actual, x.reshape(12, 2)[[0, 2, 8, 9, 10, 11]])
+    assert apply_keep_mask_bt(x, torch.zeros_like(mask)).shape == (0, 2)
+    torch.testing.assert_close(apply_keep_mask_bt(x, torch.ones_like(mask)), x.reshape(12, 2))

@@ -146,11 +146,7 @@ def apply_keep_mask_bt(x: torch.Tensor, keep_mask_bs: torch.Tensor | None) -> to
     if keep_mask_bs.shape != (B, S):
         raise AssertionError(f"Mask shape {keep_mask_bs.shape} does not match leading dims {(B, S)} of x={tuple(x.shape)}")
 
-    # Concatenate variable-length selections per batch along the sequence axis:
-    kept_rows = [x[b, keep_mask_bs[b]] for b in range(B)]
-    if len(kept_rows) == 0:
-        return x.new_zeros((0,) + x.shape[2:], dtype=x.dtype, device=x.device)
-    return torch.cat(kept_rows, dim=0).contiguous()
+    return x[keep_mask_bs]
 
 
 def calibration_row_keep(input_ids, attention_mask=None) -> tuple[torch.Tensor, torch.Tensor] | None:
