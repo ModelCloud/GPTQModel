@@ -76,12 +76,12 @@ def test_cuda_prefill_seals_bounded_groups_with_identical_payload(bits, monkeypa
     config = LlamaConfig(hidden_size=128, head_dim=64, num_attention_heads=2, num_hidden_layers=1)
     layer = make_kv_quant_cache(config, SealKVConfig(bits, bits)).layers[0]
     rng = torch.Generator().manual_seed(8347)
-    x = torch.randn(2, 2, 537, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
-    y = torch.randn(2, 2, 537, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
+    x = torch.randn(2, 2, 921, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
+    y = torch.randn(2, 2, 921, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
     layer.lazy_initialization(x, y)
     assert layer.cuda_backend is not None
     seal = layer._seal
-    sink, block, sealed = 128, 16, 160
+    sink, block, sealed = 128, 16, 544
     expected = [
         seal({"k": x[..., start:start + block, :], "v": y[..., start:start + block, :]})
         for start in range(sink, sink + sealed, block)
@@ -95,7 +95,7 @@ def test_cuda_prefill_seals_bounded_groups_with_identical_payload(bits, monkeypa
 
     monkeypatch.setattr(layer, "_seal", trace)
     layer.update(x, y)
-    assert group_sizes == [8, 2]
+    assert group_sizes == [32, 2]
     assert len(layer._chunks) == len(expected) + 2
     for expected_block, observed in zip(expected, layer._chunks[1:-1], strict=True):
         for field, value in expected_block.items():
@@ -249,6 +249,34 @@ def test_decode_appends_strided_tail_in_attention(monkeypatch):
     keys, values = layer.materialize()
     expected = torch.nn.functional.scaled_dot_product_attention(q.float(), keys.float(), values.float(), enable_gqa=True)
     torch.testing.assert_close(out.float(), expected, rtol=0.01, atol=0.002)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_batched_prefill_preserves_individual_seal_records():
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(12)
+    blocks, dim = 35, 64
+    length = 128 + 16 * blocks + 253
+    keys, values = (
+        torch.randn(2, 4, length, 2 * dim, device="cuda", dtype=torch.bfloat16)[..., ::2] for _ in range(2)
+    )
+    if not sealkv_cuda.supported(keys):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    cfg = LlamaConfig(head_dim=dim, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(4, 2)).layers[0]
+    stored_keys, stored_values = layer.update(keys, values)
+    assert stored_keys is keys and stored_values is values
+    assert len(layer._chunks) == blocks + 2
+    for i, record in enumerate(layer._chunks[1:-1]):
+        start = 128 + i * 16
+        expected = layer._seal({"k": keys[..., start:start + 16, :], "v": values[..., start:start + 16, :]})
+        for name, data in record.items():
+            assert data.is_contiguous()
+            torch.testing.assert_close(data, expected[name], rtol=0, atol=0)
+    torch.testing.assert_close(layer._chunks[-1]["k"], keys[..., -253:, :], rtol=0, atol=0)
+    torch.testing.assert_close(layer._chunks[-1]["v"], values[..., -253:, :], rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
