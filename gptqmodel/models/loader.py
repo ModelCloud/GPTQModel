@@ -1008,6 +1008,47 @@ def _assign_greedy_device_ids(
     return assignments
 
 
+def _fit_layerwise_auxiliaries(model, assignment, budget_entries, reserved, tied_head_weight):
+    """Check the final placement bytes and fit additional tensor owners."""
+
+    modules = dict(model.named_modules())
+    sizes = dict.fromkeys(assignment, 0)
+    for name, tensor in chain(model.named_parameters(), model.named_buffers()):
+        if name == tied_head_weight:
+            continue
+        owner = name
+        while owner not in sizes and owner:
+            owner = owner.rpartition(".")[0]
+        if owner not in sizes:
+            raise ValueError(f"the placement budget has no owner for `{name}`.")
+        sizes[owner] += tensor.nbytes
+
+    available = dict(budget_entries)
+    for name, device in assignment.items():
+        if name in reserved:
+            available[device] -= sizes[name]
+            if available[device] < 0:
+                raise ValueError(f"the placement budget for `{device}` cannot hold `{name}`.")
+
+    has_accelerator = any(device != "cpu" for device in available)
+    for name, preferred in assignment.items():
+        if name in reserved:
+            continue
+        size = sizes[name]
+        if available[preferred] < size:
+            # A parameterless structural module needs its buffers resident
+            # on an accelerator when the rest of the stream runs there.
+            structural = next(modules[name].parameters(), None) is None
+            preferred = next((
+                device for device, remaining in available.items()
+                if size <= remaining and not (device == "cpu" and has_accelerator and structural)
+            ), None)
+            if preferred is None:
+                raise ValueError(f"the placement budget cannot hold `{name}` ({size} bytes).")
+            assignment[name] = preferred
+        available[preferred] -= size
+
+
 def _build_layerwise_assignment(
     model,
     device,
@@ -1115,6 +1156,8 @@ def _build_layerwise_assignment(
             if lname is not None:
                 layer_name2devid[lname] = gpu
 
+    reserved = set(assignment)
+
     # Ignored modules - skip input embeddings to avoid overriding GPU 0 assignment
     # Iterate over modules that should be ignored during default layer-wise mapping
     for entry in ignore_modules:
@@ -1158,7 +1201,9 @@ def _build_layerwise_assignment(
                 head = getattr(model, cand)
                 break
 
-    if head is not None:
+    tied_head_weight = None
+    head_name = mod2name.get(head)
+    if head_name is not None:
         resolved_tie = lm_head_is_tied(model)
         if resolved_tie is None:
             resolved_tie = word_embeddings_tied(getattr(model, "config", None))
@@ -1167,6 +1212,7 @@ def _build_layerwise_assignment(
             # A tied head is the same tensor as the input embedding, so
             # it follows that placement instead of consuming budget.
             assign(head, in_emb_device_id if in_emb_device_id is not None else device_ids[0], override=True)
+            tied_head_weight = f"{head_name}.weight"
         elif device_budgets is not None:
             head_size = _module_tensor_bytes(head)
             placement = _assign_greedy_device_ids(
@@ -1175,6 +1221,7 @@ def _build_layerwise_assignment(
             assign(head, placement[0], override=True)
         else:
             assign(head, device_ids[-1], override=True)
+        reserved.add(head_name)
 
     # -------------------------------------------------------------
     # 5. Safety check: ensure all params are covered
@@ -1227,6 +1274,8 @@ def _build_layerwise_assignment(
     # If any tensors remain unmapped, assign them to the last GPU as a fallback
     assign_leftover_params(missing_after_prune)
     assignment = co_locate_shared_module_aliases(model, assignment)
+    if budget is not None:
+        _fit_layerwise_auxiliaries(model, assignment, budget_entries, reserved & assignment.keys(), tied_head_weight)
     # optional logging for debug
     log.info(f"Loader: Built map across {num_gpus} GPU(s), "
           f"{len(assignment)} entries. First 8: {list(assignment.items())[:8]}")

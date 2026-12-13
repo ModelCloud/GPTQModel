@@ -134,6 +134,21 @@ flowchart TD
     class F failure
 ```
 
+Quantized reload first reserves the input embedding, decoder blocks and
+output head. The final targets also account for resident auxiliary tensors.
+An auxiliary owner keeps its preferred device when it fits. Otherwise it uses
+the first configured device with sufficient remaining capacity.
+
+```mermaid
+flowchart TD
+    A["_build_layerwise_assignment reserves core modules"] --> B["_fit_layerwise_auxiliaries totals each assigned owner"]
+    B --> C{"Can the remaining budget hold the auxiliary owner?"}
+    C -- Yes --> D["Use the preferred or next eligible target"]
+    C -- No --> E["Raise a placement budget error"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111
+    class E failure
+```
+
 ## Public API: `placement=`
 
 GPT-QModel does not consume Accelerate's placement vocabulary. `GPTQModel.load`,
