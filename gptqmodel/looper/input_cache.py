@@ -471,6 +471,7 @@ class DiskBackedLayerOutputWriter:
         self._complete: DiskBackedLayerOutputSequence | None = None
         self._on_finalize = on_finalize
         self._on_finalize_called = False
+        self._scratch_cleanup: weakref.finalize | None = None
 
         if self.destination.exists():
             complete = DiskBackedLayerOutputSequence.open(
@@ -778,11 +779,14 @@ class DiskBackedLayerOutputWriter:
         return self._complete
 
     def abort(self) -> None:
-        # Complete shards and their progress manifest deliberately survive.
         with self._lock:
             self._pending.clear()
             self._closed = True
-            self._discard_uncommitted_stages()
+            if self._scratch_cleanup is not None:
+                self._scratch_cleanup()
+            else:
+                # Durable shards and their progress manifest survive an abort.
+                self._discard_uncommitted_stages()
 
 
 def spill_writer(
@@ -822,4 +826,5 @@ def spill_writer(
         shutil.rmtree(root, True)
         raise
     unfinished = weakref.finalize(writer, shutil.rmtree, root, True)
+    writer._scratch_cleanup = unfinished
     return writer
