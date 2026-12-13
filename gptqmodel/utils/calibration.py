@@ -835,6 +835,10 @@ def _is_integer_sequence(value: Any) -> bool:
     return _is_integer_scalar(value)
 
 
+def tokenize_calibration_text(tokenizer, text, *, add_special_tokens=True):
+    return tokenizer(text, add_special_tokens=add_special_tokens, return_tensors="pt")
+
+
 def _message_template(tokenizer):
     """Resolve the tokenizer's chat formatter, or ``(None, None)``.
 
@@ -1014,10 +1018,6 @@ def calibration_masked_input_width(ids, mask):
     if keep is None or ids.ndim != 2 or keep.shape != ids.shape:
         return None
     return max((stop - start for start, stop in map(_calibration_attention_span, keep.tolist())), default=0)
-
-
-def tokenize_calibration_text(tokenizer, text, *, add_special_tokens=True):
-    return tokenizer(text, add_special_tokens=add_special_tokens, return_tensors="pt")
 
 
 def prepare_calibration_dataset(

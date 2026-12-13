@@ -3211,7 +3211,8 @@ class BaseQModel(nn.Module):
         """Reuse the standard tokenizer's exact IDs for sizing and preparation."""
         prepare = self.prepare_dataset
         if (
-            calibration.dataset is None
+            calibration.batch_size != AUTO_BATCH_SIZE
+            or calibration.dataset is None
             or calibration.concat_size
             or self.tokenizer is None
             or self.conversation_calibration
@@ -4189,6 +4190,7 @@ class BaseQModel(nn.Module):
                 model_config=getattr(self.model, "config", None),
             )
 
+        calibration = self._tokenize_auto_calibration_text(calibration)
         batches = self.prepare_dataset(
             calibration_dataset=calibration.dataset,
             calibration_dataset_concat_size=calibration.concat_size,
@@ -5024,6 +5026,8 @@ class BaseQModel(nn.Module):
                 "The saved adapter is unaffected."
             )
             self.quantize_config.auto_dtype_cast = AutoDtypeCast.OFF
+
+        calibration = self._tokenize_auto_calibration_text(calibration)
 
         # init processor with EoRA processor
         calibration_config = calibration.bind(
