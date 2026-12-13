@@ -520,13 +520,18 @@ def schur_replay_group(
     else:
         s_g = s_g.to(device=device, dtype=torch.float32)
 
+    # Express the positive-curvature check in normalized units. A purely
+    # dimensional scale change must not disable otherwise valid proposals.
+    curvature_divisor = _pow2_divisor(s_g.abs().amax())
+    normalized_curvature = s_g / curvature_divisor
+
     # Fixed-code proposal: J iterations from the incoming scale.
     scale = old_scale.clone()
     # Autocast can narrow the FP32 matmul that sets the candidate window.
     with torch.autocast(device.type, enabled=False):
         for _ in range(max(1, int(iterations))):
             codes = round_fn(w0 / scale[:, None])
-            weighted = codes @ s_g
+            weighted = codes @ normalized_curvature
             numerator = (weighted * w0).sum(-1)
             denominator = (weighted * codes).sum(-1)
             updated = numerator / denominator.clamp_min(_SCORE_FLOOR)
@@ -568,12 +573,11 @@ def schur_replay_group(
     # candidate order and exact ties are unchanged; a power-of-two division is
     # exact for normal values.  The physical scores are restored in float64.
     row_divisor = _pow2_divisor(residual.abs().amax(dim=(1, 2)))
-    curvature_divisor = _pow2_divisor(s_g.abs().amax())
     normalized = residual / row_divisor[:, None, None]
     # Rank all candidates in FP32 even under the caller's autocast context.
     with torch.autocast(device.type, enabled=False):
         scores = torch.einsum(
-            "mkb,bc,mkc->mk", normalized, s_g / curvature_divisor, normalized
+            "mkb,bc,mkc->mk", normalized, normalized_curvature, normalized
         )
     old_scores = scores[:, 0]
     best_scores = scores.min(dim=-1).values
@@ -623,10 +627,10 @@ def _damped_inverse_factor(hessian: torch.Tensor, damp_percent: float) -> torch.
 
 def _solve_factor(hessian: torch.Tensor, damp_percent: float) -> tuple[torch.Tensor, float]:
     # A covariance's off-diagonal magnitude is bounded by its largest
-    # diagonal. Leave ordinary solves bit-identical. Exceptional covariances
-    # need headroom for symmetrization, damping and Schur curvature products.
+    # diagonal. Leave ordinary solves bit-identical. Extreme covariances
+    # need headroom for symmetrization, damping, inversion and Schur products.
     peak = float(hessian.diagonal().amax())
-    if math.isfinite(peak) and peak > 2.0**120:
+    if math.isfinite(peak) and peak > 0 and not 2.0**-120 <= peak <= 2.0**120:
         factor = math.ldexp(1.0, math.frexp(peak)[1] - 1)
         hessian = (hessian.double() / factor).float()
     else:
