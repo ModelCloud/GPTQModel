@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from gptqmodel.models.ports.llada2.modeling_llada2_moe import LLaDA2MoeRotaryEmbedding
 from gptqmodel.models.ports.native.cohere.modeling_cohere import CohereRotaryEmbedding
 from gptqmodel.models.ports.native.gemma.modeling_gemma import GemmaRotaryEmbedding
 from gptqmodel.models.ports.native.gemma3.modeling_gemma3 import Gemma3RotaryEmbedding
@@ -26,6 +27,7 @@ from gptqmodel.models.ports.native.mistral.modeling_mistral import MistralRotary
 from gptqmodel.models.ports.native.phi.modeling_phi import PhiRotaryEmbedding
 from gptqmodel.models.ports.native.starcoder2.modeling_starcoder2 import Starcoder2RotaryEmbedding
 from gptqmodel.models.ports.rotary import INTERLEAVED, PatternRotaryEmbedding, RotaryEmbedding
+from gptqmodel.models.ports.xing4_0.modeling_xing4_0 import Xing4_0RotaryEmbedding
 
 
 SINGLE_PATTERN = (
@@ -78,6 +80,27 @@ def test_single_pattern_forward_matches_the_declared_layout(cls):
     )
     torch.testing.assert_close(cos, expected_cos)
     torch.testing.assert_close(sin, expected_sin)
+
+
+@pytest.mark.parametrize(
+    ("cls", "partial", "output_dtype"),
+    [(Xing4_0RotaryEmbedding, 1.0, torch.float32), (LLaDA2MoeRotaryEmbedding, 0.5, torch.bfloat16)],
+)
+def test_custom_ports_use_shared_batched_rotary_phase(cls, partial, output_dtype):
+    module = cls(_config(
+        rope_parameters={"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": partial}
+    ))
+    positions = torch.tensor([[0, 13, 131071], [9, 220, 23456]])
+    x = torch.zeros(2, 3, 8, dtype=torch.bfloat16)
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        actual = module(x, positions)
+    width = int(8 * partial)
+    frequencies = (10000.0 ** (torch.arange(0, width, 2, dtype=torch.float32) / width)).reciprocal()
+    expected = _reference(positions, frequencies, output_dtype, 1.0, interleaved=False)
+    for got, want in zip(actual, expected, strict=True):
+        assert got.dtype == output_dtype
+        torch.testing.assert_close(got, want, rtol=0, atol=0)
+    assert cls.forward is RotaryEmbedding.forward
 
 
 def test_default_frequencies_honor_partial_rotation():

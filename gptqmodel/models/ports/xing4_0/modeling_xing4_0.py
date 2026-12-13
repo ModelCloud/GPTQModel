@@ -15,7 +15,7 @@ from transformers.masking_utils import create_causal_mask
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, auto_docstring, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
-from transformers.utils.generic import is_flash_attention_requested, maybe_autocast, merge_with_config_defaults
+from transformers.utils.generic import is_flash_attention_requested, merge_with_config_defaults
 from transformers.utils.output_capturing import capture_outputs
 
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
@@ -29,7 +29,6 @@ from ..native.deepseek_v3.modeling_deepseek_v3 import (
     eager_attention_forward,
     yarn_apply_mscale,
 )
-from ..rope_parameters import dynamic_rope_update
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -57,6 +56,7 @@ class Xing4_0UnweightedRMSNorm(nn.Module):
 
 
 class Xing4_0RotaryEmbedding(RotaryEmbedding):
+    output_dtype = torch.float32
 
     @staticmethod
     def compute_default_rope_parameters(
@@ -87,20 +87,6 @@ class Xing4_0RotaryEmbedding(RotaryEmbedding):
                 base ** (torch.arange(0, dim, 2, dtype=torch.int64).to(device=device, dtype=torch.float) / dim)
         )
         return inv_freq, attention_factor
-
-    @torch.no_grad()
-    @dynamic_rope_update  # power user: used with advanced RoPE types (e.g. dynamic rope)
-    def forward(self, x, position_ids):
-        inv_freq_expanded = self.inv_freq[None, :, None].float().expand(position_ids.shape[0], -1, 1).to(x.device)
-        position_ids_expanded = position_ids[:, None, :].float()
-
-        device_type = x.device.type if isinstance(x.device.type, str) and x.device.type != "mps" else "cpu"
-        with maybe_autocast(device_type=device_type, enabled=False):  # Force float32
-            freqs = (inv_freq_expanded.float() @ position_ids_expanded.float()).transpose(1, 2)
-            emb = torch.cat((freqs, freqs), dim=-1)
-            cos = emb.cos() * self.attention_scaling
-            sin = emb.sin() * self.attention_scaling
-        return cos.float(), sin.float()
 
 
 class Xing4_0MLP(DeepseekV3MLP):

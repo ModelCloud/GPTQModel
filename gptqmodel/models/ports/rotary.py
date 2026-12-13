@@ -46,9 +46,13 @@ def default_rope_frequencies(config, device=None, layer_type=None):
 
 
 class RotaryEmbedding(nn.Module):
-    """One rope pattern for the whole model."""
+    """One rope pattern for the whole model.
+
+    Set ``output_dtype`` for a family that consumes a fixed-width phase table.
+    """
 
     layout = SPLIT_HALF
+    output_dtype = None
 
     def __init__(self, config, device=None):
         super().__init__()
@@ -81,7 +85,7 @@ class RotaryEmbedding(nn.Module):
         return rotary_cos_sin(
             position_ids,
             self.inv_freq,
-            x.dtype,
+            self.output_dtype or x.dtype,
             self.attention_scaling,
             interleaved=self.layout == INTERLEAVED,
         )
