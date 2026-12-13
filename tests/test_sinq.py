@@ -774,6 +774,29 @@ def test_group_gate_rejects_mismatched_tile_mask():
         )
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("mask", ((True, True, True), (False, False, False), (True, False, True)))
+def test_group_gate_routes_tiles_with_one_mask_reduction(device, mask):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(8785)
+    blocks = torch.randn((3, 8, 8), generator=generator).to(device)
+    task = SINQ(nn.Linear(8, 8, bias=False, device=device), SINQConfig(bits=4, group_size=8))
+    options = {"iters": 2, "weight_dtype": torch.float32}
+    expected_parts = [task._fit_tiles(block.unsqueeze(0), apply=apply, **options) for block, apply in zip(blocks, mask)]
+    tensor_mask = torch.tensor(mask, device=device)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        actual = task._fit_tiles(blocks, apply=tensor_mask, **options)
+
+    for result, parts in zip(actual, zip(*expected_parts), strict=True):
+        torch.testing.assert_close(result, torch.cat(parts), rtol=0, atol=0)
+    reductions = sum(
+        event.count for event in profile.key_averages(group_by_input_shape=True)
+        if event.key in ("aten::sum", "aten::all", "aten::any") and event.input_shapes[0] == [len(mask)]
+    )
+    assert reductions == 1
+
+
 def test_group_gate_rescues_only_inside_gated_modules():
     linear = nn.Linear(32, 8, bias=False)
     base = torch.linspace(-0.1, 0.1, 64).reshape(8, 8)

@@ -293,6 +293,14 @@ Sinkhorn walk.
 - `"module"`: one decision per linear layer, using the kurtosis of the whole
   weight. A gated layer is bit-identical to RTN.
 
+```mermaid
+flowchart LR
+    A["Before: per-tile mask"] --> B["Read all and any decisions separately"]
+    B --> C["For mixed tiles, read each partition's nonempty flag"]
+    D["Now: per-tile mask"] --> E["Read the enabled tile count once"]
+    E --> F["Route all, none, or two nonempty partitions"]
+```
+
 ### 5. Inference dispatch
 
 `SinqLinear.forward` routes the 1D uniform affine path through the shared
