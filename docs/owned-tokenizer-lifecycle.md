@@ -250,7 +250,10 @@ flowchart TD
 Cold requests shorter than 128 IDs use the existing provider. The same native
 table serves both special-token settings, and token mutation, decoder exposure,
 or raw backend access releases the table. Save and copy use the inherited
-snapshot ownership rule. TokeNicer 0.1.6 falls back through the original provider.
+snapshot ownership rule. TokeNicer 0.1.6 uses its bounded native decoder for
+rows up to 2,048 IDs when the output fits its scratch buffer. The existing
+provider handles longer rows, unsupported IDs and any result containing
+U+FFFD so malformed byte-run replacement follows the saved graph.
 
 ## Historical validation
 
