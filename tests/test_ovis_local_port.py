@@ -124,15 +124,15 @@ def vision_oracle(model, pixels):
     if cfg.model_type == "clip_visual_tokenizer":
         x = _norm(x, backbone.pre_layrnorm)
     for layer in backbone.encoder.layers:
-        hidden = _norm(x, layer.layer_norm1)
+        hidden = _norm(x, layer.input_layernorm)
         shape = (len(hidden), len(hidden[0]), 2, 8)
-        q = _linear(hidden, layer.self_attn.q_proj).reshape(shape).transpose(1, 2)
-        k = _linear(hidden, layer.self_attn.k_proj).reshape(shape).transpose(1, 2)
-        v = _linear(hidden, layer.self_attn.v_proj).reshape(shape).transpose(1, 2)
+        q = _linear(hidden, layer.self_attn.q).reshape(shape).transpose(1, 2)
+        k = _linear(hidden, layer.self_attn.k).reshape(shape).transpose(1, 2)
+        v = _linear(hidden, layer.self_attn.v).reshape(shape).transpose(1, 2)
         weights = (q @ k.transpose(-1, -2) / (8**0.5)).softmax(-1)
-        x = x + _linear((weights @ v).transpose(1, 2).reshape_as(hidden), layer.self_attn.out_proj)
-        hidden = _norm(x, layer.layer_norm2)
-        x = x + _linear(F.gelu(_linear(hidden, layer.mlp.fc1)), layer.mlp.fc2)
+        x = x + _linear((weights @ v).transpose(1, 2).reshape_as(hidden), layer.self_attn.out)
+        hidden = _norm(x, layer.post_attention_layernorm)
+        x = x + _linear(F.gelu(_linear(hidden, layer.mlp.up)), layer.mlp.down)
     if cfg.drop_cls_token:
         x = x[:, 1:]
     if cfg.hd_booster:
@@ -613,13 +613,13 @@ def test_awq_scale_folds_are_neutral_on_every_decoder_variant(layout, kv_heads):
         groups = {(source, tuple(targets)) for source, targets, _consumers in checked}
         mlp_norm = "pre_feedforward_layernorm" if "gemma2" in layout else "post_attention_layernorm"
         expected = {
-            ("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")),
-            (mlp_norm, ("mlp.gate_proj", "mlp.up_proj")),
-            ("mlp.up_proj", ("mlp.down_proj",)),
+            ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
+            (mlp_norm, ("mlp.gate", "mlp.up")),
+            ("mlp.up", ("mlp.down",)),
         }
         if kv_heads == 4:
-            # o_proj reads the value width only without grouped KV heads.
-            expected.add(("self_attn.v_proj", ("self_attn.o_proj",)))
+            # `out` reads the value width only without grouped KV heads.
+            expected.add(("self_attn.v", ("self_attn.out",)))
         assert groups == expected
         # Gemma 2's post-attention norm is a sandwich post-norm on the residual
         # branch; folding gate/up into it would change the layer output.
