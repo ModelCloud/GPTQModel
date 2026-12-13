@@ -1917,3 +1917,25 @@ def test_paro_cuda_long_prefill_stores_rows_above_int32_element_count(monkeypatc
     assert error <= 2e-3, (
         f"Paro long-prefill relative error {error:.3e} above 2^31 output elements"
     )
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("fp32_accum", [False, True])
+def test_native_paro_bias_cancels_before_fp16_rounding(fp32_accum):
+    layer = ParoLinear(
+        bits=4, group_size=128, sym=True, desc_act=False, in_features=128,
+        out_features=128, bias=True, register_buffers=True, krot=8,
+        fp32_accum=fp32_accum,
+    ).cuda().eval()
+    layer.qweight.fill_(0x11111111)
+    layer.qzeros.zero_()
+    layer.scales.fill_(1.0)
+    layer.bias.fill_(-1024.0)
+    layer.post_init()
+
+    x = torch.full((1, 128), 516.0, device="cuda", dtype=torch.float16)
+    expected = (x.double().sum(dim=1, keepdim=True) - 1024.0).to(x.dtype).expand(-1, 128)
+    with torch.inference_mode():
+        assert layer._cuda_awq_kernel_supported(x.dtype)
+        torch.testing.assert_close(layer(x), expected, rtol=0, atol=0)

@@ -998,7 +998,7 @@ class ParoLinear(AwqTorchLinear):
         use_cached_runtime_dtype = self.cache_runtime_dtype or (
             self.auto_cache_bf16_runtime_dtype and compute_dtype == torch.bfloat16
         )
-        kernel_scales, kernel_bias = self._runtime_dtype_tensors(
+        kernel_scales, _ = self._runtime_dtype_tensors(
             kernel_input.device,
             compute_dtype,
             cache=use_cached_runtime_dtype,
@@ -1014,7 +1014,7 @@ class ParoLinear(AwqTorchLinear):
             # native kernel is fixed independently in gptqmodel_ext/awq; the
             # 4096-row ceiling keeps that escape for every shape.
             return self._forward_dense_batch(kernel_input_2d)
-        if self.bias is not None and self.fp32_accum:
+        if self.bias is not None:
             # The split-K partials are already FP32.  Ask for an FP32 result
             # and add the stored bias there, so a finite sum that overflows the
             # activation dtype is not rounded before the bias cancels it.
@@ -1038,8 +1038,6 @@ class ParoLinear(AwqTorchLinear):
             fp32_accum=self.fp32_accum,
             kernel=self.kernel,
         )
-        if kernel_bias is not None:
-            out = out + kernel_bias
         if out.dtype != x_flat.dtype:
             out = out.to(dtype=x_flat.dtype)
         return out
