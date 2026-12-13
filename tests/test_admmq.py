@@ -823,6 +823,41 @@ def test_pairswap_bounds_host_reads_per_batch(device, improves):
     assert reads == 2  # One gain per batch and one flip count per solve.
 
 
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires NVIDIA CUDA")
+def test_pairswap_applied_batch_has_no_extra_device_to_host_transfer():
+    device = torch.device("cuda")
+    weight = torch.full((1, 4), 0.75, device=device)
+    initial = torch.zeros_like(weight)
+    hessian = torch.eye(4, device=device)
+    scale = torch.ones((1, 1), device=device)
+    grid = _Grid(0, 4, scale, torch.zeros_like(scale), None, None, 7)
+    config = _small_config(
+        group_size=-1, pairswap_mode="always", pairswap_rounds=1,
+        pairswap_batch=1, pairswap_pairs=2, pairswap_seed=17,
+    )
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+    expected, expected_flips = _pairswap_reference(solver, weight, initial.clone(), hessian, [grid])
+    solver._pairswap(weight, initial.clone(), hessian, [grid])
+    initial = initial.clone()
+    torch.cuda.synchronize()
+
+    # Torch's CPU trace records the CUDA metadata copy even when the
+    # full suite has already run other CUDA profilers in this process.
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True,
+    ) as trace:
+        actual, flips = solver._pairswap(weight, initial, hessian, [grid])
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert flips == expected_flips == 1
+    chosen_column_copies = [
+        event for event in trace.events()
+        if event.key == "aten::_to_copy" and event.input_shapes[0] in ([2], [3])
+    ]
+    assert not chosen_column_copies
+    assert sum(event.key == "aten::_local_scalar_dense" for event in trace.events()) == 2
+
+
 def test_projection_objective_is_squared_frobenius_norm():
     target = torch.tensor([[1.0, -2.0], [3.0, 0.5]])
     projected = torch.tensor([[1.5, -2.0], [2.0, 1.5]])

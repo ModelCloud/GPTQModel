@@ -557,10 +557,7 @@ class ADMMQ(GPTQ):
         generator = torch.Generator(device="cpu").manual_seed(int(cfg.pairswap_seed))
         gradient = (weight - quantized) @ hessian
         batches_per_round = max(1, int(cfg.pairswap_batch))
-        # Include the pair ordinal so the selected row can be read back in one transfer.
-        host_orders = torch.empty((batches_per_round, count, 3), dtype=torch.int64, device="cpu")
-        host_orders[:, :, 0] = torch.arange(count, device="cpu")
-        host_columns = host_orders[:, :, 1:]
+        host_columns = torch.empty((batches_per_round, count, 2), dtype=torch.int64, device="cpu")
         flips = torch.zeros((), dtype=torch.int64, device=device)
 
         for _ in range(rounds):
@@ -570,12 +567,12 @@ class ADMMQ(GPTQ):
                 host_columns[batch_index].copy_(
                     torch.randperm(self.columns, generator=generator, device="cpu")[: 2 * count].view(count, 2)
                 )
-            orders = host_orders.to(device)
+            orders = host_columns.to(device)
             applied_any = False
             for batch_index in range(batches_per_round):
                 pairs = orders[batch_index]
-                first = pairs[:, 1]
-                second = pairs[:, 2]
+                first = pairs[:, 0]
+                second = pairs[:, 1]
                 first_group = first // group_size
                 second_group = second // group_size
 
@@ -602,16 +599,13 @@ class ADMMQ(GPTQ):
                 masked = [torch.where(ok, delta, zero_delta) for ok, delta in zip(valid, deltas)]
                 best_delta, best_combo = torch.stack(masked, dim=0).min(dim=0)
                 gain = (-best_delta).relu().sum(dim=0)
-                # max(dim=...) returns the first pair on ties. Keep the index
-                # on the device until the gain has been checked.
+                # Keep the first winner on ties. Return a negative sentinel
+                # for an inactive batch and recover columns from the host draw.
                 best_gain, pair_index = gain.max(dim=0)
-                if float(best_gain.item()) <= 0.0:
+                chosen_pair = int(torch.where(best_gain <= 0.0, -1, pair_index).item())
+                if chosen_pair < 0:
                     continue
-
-                # A 0-D tensor used as a Python index triggers a scalar read.
-                # Gather the columns on-device and read all three indices together.
-                selected = pairs.index_select(0, pair_index.view(1)).view(3)
-                chosen_pair, first_column, second_column = selected.tolist()
+                first_column, second_column = host_columns[batch_index, chosen_pair].tolist()
 
                 improving = best_delta[:, chosen_pair] < 0.0
                 combo = best_combo[:, chosen_pair]
