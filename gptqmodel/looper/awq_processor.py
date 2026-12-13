@@ -5553,9 +5553,18 @@ class AWQProcessor(LoopProcessor):
         input_feat = input_feat.view(-1, input_feat.shape[-1])
         input_feat = input_feat.reshape(1, input_feat.shape[0], -1, group_size)
 
-        # Compute input feature step size (minimum 1)
-        step_size = max(1, input_feat.shape[1] // n_sample_token)
-        input_feat = input_feat[:, ::step_size]
+        if n_sample_token <= 0:
+            raise ValueError("AWQ clip search requires a positive token budget.")
+        token_rows = input_feat.shape[1]
+        step_size = max(1, token_rows // n_sample_token)
+        if (token_rows + step_size - 1) // step_size <= n_sample_token:
+            input_feat = input_feat[:, ::step_size]
+        else:
+            # The old stride exceeds the cap. Spread the exact sample across
+            # the capture, including both endpoints when selecting multiple rows.
+            indices = torch.arange(n_sample_token, device=input_feat.device)
+            indices = indices * (token_rows - 1) // max(n_sample_token - 1, 1)
+            input_feat = input_feat.index_select(1, indices)
 
         w = w.reshape(org_w_shape[0], 1, -1, group_size)
 
