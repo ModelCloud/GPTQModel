@@ -71,7 +71,7 @@ def _install_w4a16_recorder(monkeypatch):
     seen = []
 
     def fake_w4a16(x, w_packed, w_scales, *, pre_scale=None, bh=None, bias=None,
-                   compute_dtype=None):
+                   compute_dtype=None, wide_weight=False):
         dtype = compute_dtype or x.dtype
         seen.append(dtype)
         xb = x.to(dtype)
