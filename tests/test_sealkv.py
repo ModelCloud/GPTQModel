@@ -80,20 +80,18 @@ def test_sealed_payload_and_replay(device, codebook, bits):
 
 
 def test_replay_reuses_only_unchanged_consecutive_blocks():
-    from gptqmodel.utils.sealkv import _PackedBlock, _replay_group
+    from gptqmodel.utils.sealkv import _PackedBlock, _replay_group_view
 
     packed = {"k_codes": torch.arange(24, dtype=torch.uint8).view(4, 2, 3)}
     blocks = [_PackedBlock({"k_codes": view}, packed, i) for i, view in enumerate(packed["k_codes"].unbind())]
     fields = ("k_codes",)
-    view = _replay_group(blocks[1:3], fields)["k_codes"]
+    view = _replay_group_view(blocks[1:3], fields)["k_codes"]
     assert view.data_ptr() == packed["k_codes"][1].data_ptr()
     torch.testing.assert_close(view, packed["k_codes"][1:3], rtol=0, atol=0)
 
     blocks[2]["k_codes"] = torch.zeros_like(blocks[2]["k_codes"])
     for group in (blocks, [blocks[1], blocks[0]]):
-        materialized = _replay_group(group, fields)["k_codes"]
-        expected = torch.stack([block["k_codes"] for block in group])
-        torch.testing.assert_close(materialized, expected, rtol=0, atol=0)
+        assert _replay_group_view(group, fields) is None
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -117,7 +115,7 @@ def test_grouped_cuda_replay_masks_partial_row_tile():
     assert (out[..., ::10, :] == -7).all()
 
     outputs = (torch.full_like(out, -7), torch.full_like(out, -7))
-    sealkv_cuda.replay_pair(packed, 3, 2, layer.book, layer.signs, layer.dtype, out=outputs, token_offset=1)
+    sealkv_cuda.replay_pairs((packed,), 3, 2, layer.book, layer.signs, layer.dtype, out=outputs, token_offset=1)
     for name, bits, actual in zip(("k", "v"), (3, 2), outputs):
         expected = torch.cat([layer._read(chunk, name, bits) for chunk in chunks], dim=-2)
         torch.testing.assert_close(actual[..., 1:-1, :], expected, rtol=0, atol=0)
@@ -337,7 +335,7 @@ def test_batched_prefill_preserves_individual_seal_records():
     from gptqmodel.utils import sealkv_cuda
 
     torch.manual_seed(12)
-    blocks, dim = 35, 64
+    blocks, dim = 133, 64
     length = 128 + 16 * blocks + 253
     keys, values = (
         torch.randn(2, 4, length, 2 * dim, device="cuda", dtype=torch.bfloat16)[..., ::2] for _ in range(2)

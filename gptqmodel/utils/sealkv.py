@@ -108,7 +108,7 @@ class _PackedBlock(dict):
         self.group = None
 
 
-def _replay_group(group, fields):
+def _replay_group_view(group, fields):
     first = group[0]
     if isinstance(first, _PackedBlock) and first.group is not None and all(
         isinstance(block, _PackedBlock)
@@ -120,7 +120,7 @@ def _replay_group(group, fields):
         if first.index == 0 and end == first.group[fields[0]].shape[0]:
             return first.group
         return {key: first.group[key][first.index:end] for key in fields}
-    return {key: torch.stack([chunk[key] for chunk in group]) for key in fields}
+    return None
 
 
 class _SealKVState(_TurboQuantState):
@@ -242,12 +242,30 @@ class SealKVLayer(TurboQuantLayer):
         output = tuple(output)
         if cached < len(middle):
             fields = tuple(name + suffix for name in ("k", "v") for suffix in suffixes)
-            for i in range(cached, len(middle), group_size):
-                packed = _replay_group(middle[i:i + group_size], fields)
-                self.cuda_backend.replay_pair(
-                    packed, *widths, self.book, self.signs, self.dtype,
+            i = cached
+            while i < len(middle):
+                records = middle[i:i + group_size]
+                packed = _replay_group_view(records, fields)
+                if packed is None:
+                    packed = {key: torch.stack([block[key] for block in records]) for key in fields}
+                    groups = (packed,)
+                else:
+                    groups = (packed,)
+                    # Combine complete encoder groups when all packed storage can be reused.
+                    if i + 4 * group_size <= len(middle):
+                        views = [packed]
+                        for offset in range(i + group_size, i + 4 * group_size, group_size):
+                            view = _replay_group_view(middle[offset:offset + group_size], fields)
+                            if view is None:
+                                break
+                            views.append(view)
+                        if len(views) == 4:
+                            groups = tuple(views)
+                self.cuda_backend.replay_pairs(
+                    groups, *widths, self.book, self.signs, self.dtype,
                     out=output, token_offset=start + i * self.block_size,
                 )
+                i += len(groups) * group_size
         return output
 
     def _materialize(self, chunks):
