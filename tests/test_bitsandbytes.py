@@ -1424,12 +1424,7 @@ def test_detect_and_dequantize_bitsandbytes_checkpoint(tmp_path, bits: int):
         rtol=1e-3,
         atol=1e-3,
     )
-    torch.testing.assert_close(
-        bias.to(torch.float32),
-        kernel.bias.to(torch.float32),
-        rtol=1e-5,
-        atol=1e-5,
-    )
+    torch.testing.assert_close(bias, kernel.bias.to(torch.float16), rtol=0, atol=0)
 
 
 def _save_tiny_tokenizer(directory) -> None:
@@ -1569,3 +1564,42 @@ def test_gptqmodel_load_reloads_bitsandbytes_4bit_checkpoint(tmp_path):
         logits = loaded.model(torch.tensor([[1]], dtype=torch.long)).logits
     assert logits.shape == (1, 1, vocab_size)
     assert torch.isfinite(logits).all()
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+@pytest.mark.parametrize("rows", [1, 17])
+def test_nf4_keeps_wide_packed_bias(rows):
+    linear = torch.nn.Linear(128, 16)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[:, 0] = 1.0
+        linear.bias.fill_(-32767.5)
+    kwargs = {
+        "bits": 4,
+        "group_size": -1,
+        "sym": True,
+        "desc_act": False,
+        "in_features": 128,
+        "out_features": 16,
+        "bias": True,
+        "dtype": torch.float16,
+        "format": "nf4",
+        "block_size": 128,
+        "compress_statistics": False,
+    }
+    packed = BitsAndBytesLinear(**kwargs, register_buffers=False)
+    packed.pack_original(linear, None, None)
+    saved = packed.state_dict()
+    loaded = BitsAndBytesLinear(**kwargs)
+    loaded.load_state_dict(saved)
+    loaded = loaded.cuda().eval()
+    loaded.post_init()
+    x = torch.zeros(rows, 128, device="cuda", dtype=torch.float16)
+    x[:, 0] = 32768.0
+    expected = (32768.0 + linear.bias.detach()).to(x.dtype).expand(rows, -1)
+    with torch.inference_mode():
+        actual = loaded(x)
+    torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
+    torch.testing.assert_close(saved["bias"], linear.bias.detach(), rtol=0, atol=0)
+    torch.testing.assert_close(loaded.bias.cpu(), linear.bias.detach(), rtol=0, atol=0)
