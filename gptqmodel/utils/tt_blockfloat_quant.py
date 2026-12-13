@@ -2080,7 +2080,8 @@ def save_blockfloat_model(
                 tensors[f"{prefix}.bias"] = bias.detach().contiguous()
             continue
         layer_width = embed_bits if is_embedding else _layer_bits(bits, prefix)
-        weight = module.weight.detach().to(torch.float32)
+        dense_weight = module.weight.detach()
+        weight = dense_weight.to(torch.float32)
         # ``"out"`` stores W^T so the 16-value blocks run along the last dim.
         stored = weight.T.contiguous() if block_axis == "out" else weight
         try:
@@ -2088,7 +2089,7 @@ def save_blockfloat_model(
         except ValueError:
             # Not on the grid (or not quantized): keep it dense like any other
             # float tensor rather than claiming a format it does not have.
-            tensors[f"{prefix}.weight"] = weight.contiguous()
+            tensors[f"{prefix}.weight"] = dense_weight.contiguous()
             continue
         tensors[f"{prefix}.codes"] = _pack_codes(codes, layer_width).contiguous()
         tensors[f"{prefix}.code_shape"] = torch.tensor(
@@ -2099,9 +2100,10 @@ def save_blockfloat_model(
         if not is_embedding and getattr(module, "bias", None) is not None:
             tensors[f"{prefix}.bias"] = module.bias.detach().contiguous()
 
-    # Everything else is dense: norms, and the head only when it is not tied.
+    # Preserve checkpoint-owned dense parameters and persistent buffers.
+    # Packed owners already supplied their complete storage above.
     quantized = set(bits_per_layer)
-    for name, param in model.named_parameters():
+    for name, tensor in model.state_dict().items():
         if name.endswith("lm_head.weight") and tied:
             continue
         if name in tensors:
@@ -2115,7 +2117,7 @@ def save_blockfloat_model(
         # float16 saved 0.13 MiB on a 1B model and silently rounded a norm by one
         # ulp, which broke the "reload is bit-exact" invariant for a cost nobody
         # would notice either way.
-        tensors[name] = param.detach().contiguous()
+        tensors[name] = tensor.detach().contiguous()
 
     if not bits_per_layer:
         # Writing here would produce a dense checkpoint that still declares
