@@ -151,3 +151,29 @@ def test_batched_rotary_forward_matches_the_shared_phase():
     )
     torch.testing.assert_close(cos[0], expected_cos)
     torch.testing.assert_close(sin[0], expected_sin)
+
+
+def test_dynamic_rope_steady_state_reads_sequence_length_once():
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+
+    class ScalarReads(torch.utils._python_dispatch.TorchDispatchMode):
+        count = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func is torch.ops.aten._local_scalar_dense.default:
+                self.count += 1
+            return func(*args, **(kwargs or {}))
+
+    rope = LlamaRotaryEmbedding(LlamaConfig(
+        head_dim=8, max_position_embeddings=128,
+        rope_parameters={"rope_type": "dynamic", "rope_theta": 10000.0, "factor": 2.0},
+    ))
+    positions = torch.arange(8).unsqueeze(0)
+    x = torch.zeros(1, 8, 8)
+    reads = ScalarReads()
+    with reads:
+        actual_cos, actual_sin = rope(x, positions)
+    assert reads.count == 1
+    expected_cos, expected_sin = _reference(positions, rope.original_inv_freq, x.dtype, 1.0, interleaved=False)
+    torch.testing.assert_close(actual_cos, expected_cos, rtol=0, atol=0)
+    torch.testing.assert_close(actual_sin, expected_sin, rtol=0, atol=0)
