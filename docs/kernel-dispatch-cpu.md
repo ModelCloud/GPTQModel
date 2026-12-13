@@ -578,14 +578,17 @@ flowchart LR
 The GPTQ and AWQ AVX512 int4 kernel normally scales FP32 sums after
 reducing BF16 activations against integer residuals. An unscaled sum can
 overflow even when the final output is finite. The shared `gemm_int4()`
-checks the native result for non-finite output and retries the exceptional
-call with scale-before-multiply FP64 arithmetic. The retry decodes at most
+checks BF16 inputs for subnormals before native dispatch, and checks the
+native output for non-finites. Both cases use scale-before-multiply FP64
+arithmetic. The retry decodes at most
 128 weight columns at a time and adds the canonical bias before converting
 to BF16.
 
 ```mermaid
 flowchart LR
-    A["gemm_int4"] --> B["AVX512 BF16 native reduction"]
+    A["gemm_int4"] --> S{"BF16 subnormal input?"}
+    S -- no --> B["AVX512 BF16 native reduction"]
+    S -- yes --> E
     B --> C{"Output finite?"}
     C -- yes --> D["Return native output"]
     C -- no --> E["Decode a 128-column tile in FP64"]
