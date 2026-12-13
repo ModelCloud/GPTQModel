@@ -148,6 +148,28 @@ flowchart TD
 | Cached words | Existing word cache | Existing word cache |
 | Word splitting, normalization, and ID mapping | Existing provider | Existing provider |
 
+BlenderBot Small also uses TokeNicer to reconstruct sufficiently long ordinary
+ID rows. The decoder builds its native spelling table when an eligible row
+reaches 32 IDs and reuses that table from eight IDs onward. The provider keeps
+its continuation-marker removal and optional text cleanup. Exposing the
+decoder vocabulary, overriding token conversion, or adding entries that
+differ from the native table activates the reference formatter. Unknown IDs
+still resolve through the provider’s unknown-token rules.
+
+```mermaid
+flowchart TD
+    A["BlenderBot Small decode"] --> B{"Eligible row and standard token rules?"}
+    B -->|Yes| C["TokeNicer joined token spellings"]
+    B -->|No| D["PythonBackend conversion and formatting"]
+    C -->|Missing token ID| D
+    C -->|Complete| E["Original continuation removal and cleanup"]
+```
+
+| Decode case | Earlier provider | Native reconstruction |
+| --- | --- | --- |
+| Ordinary long ID row | Python lookup and join | TokeNicer join with original continuation handling |
+| Short cold row, mutable decoder, or custom token rules | Reference formatter | Reference formatter |
+
 ## Upstream provenance
 
 Tokenicer 0.0.21 added
