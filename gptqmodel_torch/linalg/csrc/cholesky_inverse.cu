@@ -17,7 +17,7 @@ constexpr int thread_tile = 4;
 constexpr int threads_per_axis = product_tile / thread_tile;
 constexpr int product_threads = threads_per_axis * threads_per_axis;
 
-template <bool write_product>
+template <bool write_product, bool compact_status = false>
 __global__ void invert_diagonal_tiles(
     const float* factor, float* output, int* info, int n, int row_stride, int col_stride) {
     __shared__ float lower[diagonal_tile][diagonal_tile + 1];
@@ -33,22 +33,24 @@ __global__ void invert_diagonal_tiles(
         }
     }
     __syncthreads();
-    if constexpr (write_product) {
+    if constexpr (write_product || compact_status) {
         if (lane == 0) {
             int pivot = 0;
             for (int row = 0; row < width && pivot == 0; ++row) {
                 if (lower[row][row] == 0.0f) {
-                    pivot = row + 1;
+                    pivot = base + row + 1;
                 }
             }
-            *info = pivot;
+            info[write_product ? 0 : blockIdx.x + 1] = pivot;
         }
     }
     if (lane < width) {
-        if (!write_product && lower[lane][lane] == 0.0f) {
-            const int pivot = base + lane + 1;
-            if (atomicCAS(info, 0, pivot) != 0) {
-                atomicMin(info, pivot);
+        if constexpr (!write_product && !compact_status) {
+            if (lower[lane][lane] == 0.0f) {
+                const int pivot = base + lane + 1;
+                if (atomicCAS(info, 0, pivot) != 0) {
+                    atomicMin(info, pivot);
+                }
             }
         }
         // Each lane owns a column and reads only its own preceding results.
@@ -82,9 +84,60 @@ __global__ void invert_diagonal_tiles(
     }
 }
 
+// Merge two 32-wide diagonal inverse tiles in one launch. Each block
+// computes eight columns of -C^-1 B A^-1, staging the intermediate in shared memory.
+__global__ void merge_diagonal_pair(
+    const float* factor, float* inverse, int n, int row_stride, int col_stride) {
+    constexpr int tile = diagonal_tile;
+    constexpr int columns = 8;
+    constexpr int threads = 128;
+    __shared__ float a[tile][columns];
+    __shared__ float b[tile][tile + 1];
+    __shared__ float c[tile][tile + 1];
+    __shared__ float right[tile][columns];
+    const int lane = threadIdx.x;
+    const int top = blockIdx.y * (2 * tile);
+    const int bottom = top + tile;
+    const int column_start = blockIdx.x * columns;
+    for (int index = lane; index < tile * tile; index += threads) {
+        const int row = index / tile;
+        const int col = index % tile;
+        b[row][col] = factor[(bottom + row) * row_stride + (top + col) * col_stride];
+        c[row][col] = col <= row ? inverse[(bottom + row) * n + bottom + col] : 0.0f;
+    }
+    for (int index = lane; index < tile * columns; index += threads) {
+        const int row = index / columns;
+        const int col = index % columns;
+        const int source_col = column_start + col;
+        a[row][col] = source_col <= row ? inverse[(top + row) * n + top + source_col] : 0.0f;
+    }
+    __syncthreads();
+    for (int index = lane; index < tile * columns; index += threads) {
+        const int row = index / columns;
+        const int col = index % columns;
+        float value = 0.0f;
+        #pragma unroll
+        for (int k = 0; k < tile; ++k) {
+            value = fmaf(b[row][k], a[k][col], value);
+        }
+        right[row][col] = value;
+    }
+    __syncthreads();
+    for (int index = lane; index < tile * columns; index += threads) {
+        const int row = index / columns;
+        const int col = index % columns;
+        float value = 0.0f;
+        #pragma unroll
+        for (int k = 0; k < tile; ++k) {
+            value = fmaf(c[row][k], right[k][col], value);
+        }
+        inverse[(bottom + row) * n + top + column_start + col] = -value;
+    }
+}
+
 enum class Product { right, left, gram };
 
-template <Product kind>
+template <Product kind, bool compact_status = false>
 __global__ void multiply_tiles(
     const float* factor,
     const float* inverse,
@@ -93,7 +146,8 @@ __global__ void multiply_tiles(
     int n,
     int half,
     int row_stride,
-    int col_stride) {
+    int col_stride,
+    int* info) {
     __shared__ float a_tile[depth_tile][product_tile + 1];
     __shared__ float b_tile[depth_tile][product_tile];
     const int lane = threadIdx.x;
@@ -218,6 +272,16 @@ __global__ void multiply_tiles(
             }
         }
     }
+    if constexpr (kind == Product::gram && compact_status) {
+        if (lane == 0 && blockIdx.x == 0 && blockIdx.y == 0) {
+            const int tile_count = (n + diagonal_tile - 1) / diagonal_tile;
+            int pivot = 0;
+            for (int tile = 1; tile <= tile_count && pivot == 0; ++tile) {
+                pivot = info[tile];
+            }
+            info[0] = pivot;
+        }
+    }
 }
 
 std::tuple<at::Tensor, at::Tensor> cholesky_inverse(
@@ -252,32 +316,48 @@ std::tuple<at::Tensor, at::Tensor> cholesky_inverse(
         return {product, info};
     }
 
-    auto info = at::zeros({}, options.dtype(at::kInt));
+    const int tile_count = (n + diagonal_tile - 1) / diagonal_tile;
+    bool compact = n >= 256 && n <= 1024 && n % (2 * diagonal_tile) == 0;
+#ifndef USE_ROCM
+    // These intermediate widths did better with separate launches on Ada.
+    compact = compact && n != 320 && n != 384;
+#endif
+    auto info = compact ? at::empty({tile_count + 1}, options.dtype(at::kInt)) :
+        at::zeros({}, options.dtype(at::kInt));
     auto inverse = at::empty({n, n}, options);
     auto* inverse_data = inverse.data_ptr<float>();
-    invert_diagonal_tiles<false><<<(n + diagonal_tile - 1) / diagonal_tile, 128, 0, stream>>>(
+    const auto invert = compact ? invert_diagonal_tiles<false, true> : invert_diagonal_tiles<false>;
+    invert<<<tile_count, 128, 0, stream>>>(
         source, inverse_data, info.data_ptr<int>(), n, row_stride, col_stride);
-    {
+    int first_half = diagonal_tile;
+    if (compact) {
+        const dim3 merge_grid(diagonal_tile / 8, n / (2 * diagonal_tile));
+        merge_diagonal_pair<<<merge_grid, 128, 0, stream>>>(
+            source, inverse_data, n, row_stride, col_stride);
+        first_half *= 2;
+    }
+    if (first_half < n) {
         auto temporary = at::empty({n, n}, options);
         auto* scratch = temporary.data_ptr<float>();
         // [A 0; B C]^-1 = [A^-1 0; -C^-1 B A^-1 C^-1]. Each level
         // combines disjoint pairs of diagonal blocks with two tiled products.
-        for (int half = diagonal_tile; half < n; half *= 2) {
+        for (int half = first_half; half < n; half *= 2) {
             const int tiles = (std::min(half, n - half) + product_tile - 1) / product_tile;
             const int column_tiles = (half + product_tile - 1) / product_tile;
             const int pairs = (n + half - 1) / (2 * half);
             const dim3 grid(column_tiles, tiles, pairs);
             multiply_tiles<Product::right><<<grid, product_threads, 0, stream>>>(
-                source, inverse_data, nullptr, scratch, n, half, row_stride, col_stride);
+                source, inverse_data, nullptr, scratch, n, half, row_stride, col_stride, nullptr);
             multiply_tiles<Product::left><<<grid, product_threads, 0, stream>>>(
-                nullptr, inverse_data, scratch, inverse_data, n, half, 0, 0);
+                nullptr, inverse_data, scratch, inverse_data, n, half, 0, 0, nullptr);
         }
     }
     const int tiles = (n + product_tile - 1) / product_tile;
-    multiply_tiles<Product::gram><<<dim3(tiles, tiles), product_threads, 0, stream>>>(
-        nullptr, inverse_data, nullptr, product_data, n, 0, 0, 0);
+    const auto gram = compact ? multiply_tiles<Product::gram, true> : multiply_tiles<Product::gram>;
+    gram<<<dim3(tiles, tiles), product_threads, 0, stream>>>(
+        nullptr, inverse_data, nullptr, product_data, n, 0, 0, 0, info.data_ptr<int>());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
-    return {product, info};
+    return {product, compact ? info.select(0, 0) : info};
 }
 
 }  // namespace
