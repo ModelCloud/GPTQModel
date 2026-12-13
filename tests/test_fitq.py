@@ -548,6 +548,28 @@ def test_tiled_forward_matches_full_decode_across_tiles():
     torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_fitq_solve_retains_packed_streams_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(8683)
+    module = torch.nn.Linear(64, 32, bias=False, device=device)
+    module.weight.data.copy_(torch.randn(32, 64, generator=generator) * 0.12)
+    samples = torch.randn(129, 64, generator=generator)
+    samples[:, :16] += 1.1 * samples[:, 20:36]
+    config = FITQConfig(bits=3, keep=16, offload_to_disk=False, refit_scales=True)
+
+    def solve(enabled):
+        task = FITQ(module, config)
+        task.add_batch(samples.to(device))
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            return task.quantize()[0]
+
+    actual, expected = solve(True), solve(False)
+    for name in ("streams", "s_row", "quantized_weight"):
+        torch.testing.assert_close(getattr(actual, name), getattr(expected, name), rtol=0, atol=0)
+
+
 def _constant_linear(value, size=32):
     lin = torch.nn.Linear(size, size, bias=False)
     with torch.no_grad():
