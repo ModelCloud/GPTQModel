@@ -553,14 +553,20 @@ def schur_replay_group(
 
     # Fixed-code proposal: J iterations from the incoming scale.
     scale = old_scale.clone()
+    # Scale each row before its numerator reduction, then restore its units
+    # after division. A finite proposed scale can have an FP32-overflowing
+    # numerator even when the curvature is already normalized.
+    # Keep the divisor an exact power of two even when the next power exceeds FP32.
+    proposal_divisor = _pow2_divisor(w0.abs().amax(dim=1)).clamp_max_(2.0**127)
+    proposal_target = w0 / proposal_divisor[:, None]
     # Autocast can narrow the FP32 matmul that sets the candidate window.
     with torch.autocast(device.type, enabled=False):
         for _ in range(max(1, int(iterations))):
             codes = round_fn(w0 / scale[:, None])
             weighted = codes @ normalized_curvature
-            numerator = (weighted * w0).sum(-1)
+            numerator = (weighted * proposal_target).sum(-1)
             denominator = (weighted * codes).sum(-1)
-            updated = numerator / denominator.clamp_min(_SCORE_FLOOR)
+            updated = (numerator / denominator.clamp_min(_SCORE_FLOOR)) * proposal_divisor
             usable = (
                 (denominator > 1e-12)
                 & torch.isfinite(updated)
