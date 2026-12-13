@@ -264,6 +264,12 @@ def nvfp4_global_scale(amax: torch.Tensor | float, *, grid_dtype: torch.dtype | 
     value = torch.as_tensor(amax, dtype=torch.float32)
     if not bool(torch.isfinite(value).all()) or bool((value < 0).any()):
         raise ValueError("NVFP4 activation maximum must be finite and nonnegative.")
+    return _nvfp4_global_scale_from_amax(value, grid_dtype=grid_dtype, recipe=recipe)
+
+
+def _nvfp4_global_scale_from_amax(value: torch.Tensor, *, grid_dtype: torch.dtype | None,
+                                 recipe: str) -> torch.Tensor:
+    """Compute the scale from a nonnegative FP32 activation maximum."""
     local_recipe = nvfp4_kernel_recipe(recipe)
     # NVIDIA's reference uses the complete E2M1 range. The optimized recipes
     # reserve E4M3 headroom for their additional M=4 candidate.
