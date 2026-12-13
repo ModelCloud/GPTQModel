@@ -524,7 +524,7 @@ def _normalize_template_input_payload(value: Any, *, key: str) -> Any:
     return normalized
 
 
-def _normalize_chat_messages(value: Any) -> Any:
+def _normalize_chat_messages(value: Any, *, strip_argument_nulls: bool = True) -> Any:
     """Return a conversation a chat template renders like the plain Python rows.
 
     The `messages` column of the same function-calling rows #4934 normalized
@@ -553,10 +553,9 @@ def _normalize_chat_messages(value: Any) -> Any:
       string rather than being decoded into a mapping.
 
     A ``None`` element inside a list is a legitimate JSON value and is kept as
-    well. An explicit ``None`` argument value is indistinguishable from Arrow's
-    padding for the same key, so it is dropped too -- the same rule #4934
-    applies to a ``tools`` schema's ``properties``. The walk copies every
-    container, so the caller's rows are never mutated.
+    well. The render path only strips argument nulls when it identifies
+    Arrow-style struct padding. The walk copies the contents without
+    mutating the caller's rows.
     """
 
     # An object-dtype ndarray (`dataset.with_format("numpy")[:]`) holds one
@@ -564,12 +563,15 @@ def _normalize_chat_messages(value: Any) -> Any:
     value = _unwrap_object_array(value)
     if isinstance(value, Mapping):
         return {
-            key: _normalize_chat_messages(item)
+            key: (
+                _to_python_containers(item) if key == "arguments" and not strip_argument_nulls
+                else _normalize_chat_messages(item, strip_argument_nulls=strip_argument_nulls)
+            )
             for key, item in value.items()
             if item is not None or key == "content"
         }
     if isinstance(value, (list, tuple)):
-        return [_normalize_chat_messages(item) for item in value]
+        return [_normalize_chat_messages(item, strip_argument_nulls=strip_argument_nulls) for item in value]
     return value
 
 
@@ -898,7 +900,17 @@ def _render_chat_row(apply_fn, template_name, messages_value, row=None):
     the tokenization path agree (#5568).
     """
 
-    messages_value = _normalize_chat_messages(messages_value)
+    # Arrow's unified message structs insert the tool-call slot on
+    # non-assistant turns too. Keep an explicit null inside a plain tool
+    # argument map when the conversation carries no such padding.
+    strip_argument_nulls = isinstance(messages_value, (list, tuple)) and any(
+        isinstance(message, Mapping)
+        and message.get("role") != "assistant"
+        and "tool_calls" in message
+        and message["tool_calls"] is None
+        for message in messages_value
+    )
+    messages_value = _normalize_chat_messages(messages_value, strip_argument_nulls=strip_argument_nulls)
     template_inputs = {}
     if isinstance(row, Mapping):
         for key in _TEMPLATE_INPUT_COLUMNS:

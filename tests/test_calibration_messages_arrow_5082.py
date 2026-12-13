@@ -495,3 +495,28 @@ def test_normalize_chat_messages_keeps_content_none_and_does_not_mutate():
             ],
         }
     ]
+
+
+def test_plain_conversation_keeps_explicit_null_tool_argument():
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
+    backend = Tokenizer(WordLevel({"[UNK]": 0, "present": 1, "missing": 2}, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    template = (
+        "{% if 'city' in messages[0].tool_calls[0].function.arguments %}"
+        "present{% else %}missing{% endif %}"
+    )
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend, pad_token="[UNK]", unk_token="[UNK]", chat_template=template,
+    )
+    messages = [{"role": "assistant", "content": None, "tool_calls": [
+        {"type": "function", "function": {"name": "find", "arguments": {"city": None}}},
+    ]}]
+    reference = tokenizer.apply_chat_template(messages, tokenize=False)
+    batch, = _prepare(tokenizer, [{"messages": messages}])
+
+    assert reference == "present"
+    assert batch["input_ids"].tolist() == [[1]]
