@@ -4,7 +4,10 @@
 
 import json
 import shutil
+from array import array
+from copy import deepcopy
 from functools import lru_cache
+from itertools import chain
 from pathlib import Path
 
 import pcre
@@ -12,6 +15,7 @@ from transformers.tokenization_python import PythonBackend
 
 
 _WORDS = pcre.compile(r"\S+\n?")
+_WORD_CACHE_SIZE = 16384
 _BEFORE_PUNCT = str.maketrans(
     {char: " " + char for char in ".,!?()"} | {"'": " ' ", "\n": " __newln__ "}
 )
@@ -30,81 +34,11 @@ class EndOfWordBPE:
                     if len(pair) >= 2
                 }
         self.ranks = ranks
-        self.split = lru_cache(maxsize=16384)(self._split)
-        self._native_merge = None
-        self._native_checked = False
-        self._byte_ranks = None
-        self._byte_pieces = None
-
-    def _native_kernel(self):
-        """The already-loaded JIT pair engine, or ``None``.
-
-        The engine is only used when another tokenizer has already built and
-        loaded it. Building it here would add a multi-second Cython compile to
-        the first word merge, which costs more than these vocabularies save.
-        """
-
-        if not self._native_checked:
-            self._native_checked = True
-            try:
-                from tokenicer.engines import _jit
-
-                backend = getattr(_jit, "_backend", None)
-                merge = getattr(backend, "_byte_pair_merge_small", None)
-                if merge is not None and merge.__module__ != "tokenicer.engines._kernels":
-                    self._native_merge = merge
-            except Exception:  # pragma: no cover - optional accelerator
-                self._native_merge = None
-        return self._native_merge
-
-    def _prepare_bytes(self):
-        if self._byte_ranks is not None:
-            return
-        ranks = {}
-        for (left, right), rank in self.ranks.items():
-            merged = left + right
-            if merged.endswith("</w>"):
-                # ``</w>`` becomes a sentinel byte that UTF-8 never produces.
-                key = merged[:-4].encode() + b"\xff"
-            else:
-                key = merged.encode()
-            ranks[key] = rank
-        for byte in range(255):
-            # The last character starts merged with its word marker, exactly as
-            # the Python splitter builds ``last + "</w>"`` before any merge.
-            ranks.setdefault(bytes((byte, 0xFF)), -1)
-        pieces = {bytes((byte,)): bytes((byte,)) for byte in range(256)}
-        pieces.update({key: key for key in ranks})
-        self._byte_ranks, self._byte_pieces = ranks, pieces
-
-    def _native_split(self, word):
-        kernel = self._native_merge
-        if kernel is None:
-            if not self._native_checked:
-                kernel = self._native_kernel()
-            if kernel is None or not word.isascii():
-                return None
-        elif not word.isascii():
-            return None
-        if self._byte_ranks is None:
-            self._prepare_bytes()
-        try:
-            pieces = kernel(
-                word.encode() + b"\xff", self._byte_ranks, None, 1, self._byte_pieces
-            )
-        except (KeyError, ValueError):
-            return None
-        # The sentinel can only trail the final piece.
-        if pieces[-1].endswith(b"\xff"):
-            pieces[-1] = pieces[-1][:-1]
-        return tuple(piece.decode() for piece in pieces)
+        self.split = lru_cache(maxsize=_WORD_CACHE_SIZE)(self._split)
 
     def _split(self, word):
         if not word:
             return ()
-        native = self._native_split(word)
-        if native is not None:
-            return native
         pieces = [*word[:-1], word[-1] + "</w>"]
         while len(pieces) > 1:
             candidates = (
@@ -125,6 +59,82 @@ class EndOfWordBPE:
             pieces = merged
         pieces[-1] = pieces[-1].removesuffix("</w>")
         return tuple(pieces)
+
+
+def _native_word_pieces(ranks, vocab):
+    try:
+        from tokenicer import EngineConfig
+        from tokenicer.engines._jit import native
+    except ImportError:
+        return None
+    backend = native(EngineConfig())
+    pair_bpe = getattr(backend, "PairBPE", None)
+    if pair_bpe is None:
+        return None
+
+    # IDs identify BPE spellings independently of the checkpoint vocabulary.
+    # This keeps the raw token API and mutable token-to-ID map authoritative.
+    symbols = {}
+    merges = array("I")
+    for left, right in sorted(ranks, key=ranks.__getitem__):
+        merges.extend(
+            symbols.setdefault(symbol, len(symbols) + 1)
+            for symbol in (left, right, left + right)
+        )
+    suffix = "</w>"
+    scalars = {
+        char
+        for spelling in chain(symbols, vocab)
+        if len(char := spelling.removesuffix(suffix)) == 1
+        and not 0xD800 <= ord(char) <= 0xDFFF
+    }
+    characters = array("I")
+    for char in sorted(scalars):
+        interior = symbols.setdefault(char, len(symbols) + 1)
+        final = symbols.setdefault(char + suffix, len(symbols) + 1)
+        characters.extend((ord(char), interior, final))
+
+    outputs = array("I", [0, 0])
+    spellings = [None]
+    for symbol in symbols:
+        outputs.extend((len(spellings), len(spellings) + 1))
+        spellings.extend((symbol, symbol.removesuffix(suffix)))
+    try:
+        engine = pair_bpe(merges, r"(?s).+", characters, outputs)
+    except ValueError:
+        return None
+    return engine, tuple(spellings)
+
+
+class _NativeWordBPE(EndOfWordBPE):
+    def __init__(self, merges_file, vocab):
+        super().__init__(merges_file)
+        self._native = _native_word_pieces(self.ranks, vocab)
+
+    def __deepcopy__(self, memo):
+        restored = type(self).__new__(type(self))
+        memo[id(self)] = restored
+        state = {key: value for key, value in self.__dict__.items() if key not in ("split", "_native")}
+        restored.__dict__.update(deepcopy(state, memo))
+        # The native engine and its spelling table are immutable. The cache
+        # must bind to the copied segmenter and its independent merge ranks.
+        restored._native = self._native
+        restored.split = lru_cache(maxsize=_WORD_CACHE_SIZE)(restored._split)
+        return restored
+
+    def _split(self, word):
+        native = self._native
+        if native is not None and word:
+            engine, spellings = native
+            try:
+                pieces = engine.encode(word)
+            except UnicodeEncodeError:
+                pass
+            else:
+                # Preserve the raw spelling for words with unseen scalars.
+                if 0 not in pieces:
+                    return tuple(spellings[piece] for piece in pieces)
+        return super()._split(word)
 
 
 def copy_assets(assets, directory, prefix=None):
@@ -179,7 +189,11 @@ class CTRLTokenizer(PythonBackend):
         if self._tokenicer_backend is None:
             self._encoder = json.loads(Path(vocab_file).read_text(encoding="utf-8"))
             self._decoder = {index: token for token, index in self._encoder.items()}
-            self._legacy_bpe = EndOfWordBPE(merges_file)
+            self._legacy_bpe = (
+                _NativeWordBPE(merges_file, self._encoder)
+                if type(self) is BlenderbotSmallTokenizer
+                else EndOfWordBPE(merges_file)
+            )
         else:
             engine = self._tokenicer_backend._backend
             self._encoder = engine._vocab
@@ -212,6 +226,9 @@ class CTRLTokenizer(PythonBackend):
     @property
     def bpe(self):
         self._tokenicer_backend = None
+        if isinstance(self._legacy_bpe, _NativeWordBPE):
+            # The exposed merge ranks are mutable.
+            self._legacy_bpe._native = None
         return self._legacy_bpe
 
     @bpe.setter
