@@ -235,6 +235,26 @@ flowchart LR
 A checkpoint whose architecture cannot be resolved fails at save time instead
 of writing an entry point that only loads Llama.
 
+### Source replay and exact grid validation
+
+A projection's block-float solve can produce a value that is finite on the
+packed grid but rounds to infinity when written back to an FP16 source.
+Quantization now validates the source-dtype result before writing the
+projection. A rejected projection stays dense and is omitted from the
+quantization report. The report computes error on the values used for replay.
+
+The grid predicate and checkpoint encoder use the same exact exponent
+recovery. Previously the approximate grid check could report a tiny off-grid
+matrix as packable even when the writer kept it dense.
+
+```mermaid
+flowchart LR
+    A[Wide solved weight] --> B[Cast to source dtype]
+    B --> C{Finite and exactly on grid}
+    C -->|Yes| D[Write replay weight and compute error]
+    C -->|No| E[Skip projection with a warning]
+```
+
 ## Native block-float checkpoint payload (`save_blockfloat_checkpoint`)
 
 `save_blockfloat_checkpoint()` writes the decoder blocks of a model into a
