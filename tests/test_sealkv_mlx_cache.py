@@ -420,13 +420,13 @@ def test_value_contrast_hybrid_preserves_recurrent_caches():
     from mlx_lm.models.cache import ArraysCache
     from mlx_lm.models.qwen3_5_moe import Model, ModelArgs
 
-    model = Model(ModelArgs("qwen3_5_moe", dict(
-        hidden_size=32, head_dim=16, num_attention_heads=2, num_key_value_heads=1,
-        num_hidden_layers=12, vocab_size=64, intermediate_size=64, num_experts=2,
-        num_experts_per_tok=1, moe_intermediate_size=32, shared_expert_intermediate_size=32,
-        linear_num_key_heads=1, linear_num_value_heads=2, linear_key_head_dim=16,
-        linear_value_head_dim=16,
-    )))
+    model = Model(ModelArgs("qwen3_5_moe", {
+        "hidden_size": 32, "head_dim": 16, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 12, "vocab_size": 64, "intermediate_size": 64, "num_experts": 2,
+        "num_experts_per_tok": 1, "moe_intermediate_size": 32, "shared_expert_intermediate_size": 32,
+        "linear_num_key_heads": 1, "linear_num_value_heads": 2, "linear_key_head_dim": 16,
+        "linear_value_head_dim": 16,
+    }))
     caches = make_sealkv_mlx_cache(model, SealKVConfig.value_contrast_rate2(), mx.float32)
     assert len(caches) == 12
     for i, cache in enumerate(caches):
@@ -435,3 +435,9 @@ def test_value_contrast_hybrid_preserves_recurrent_caches():
             assert cache.config.fit_value_contrast == (i in (3, 7))
         else:
             assert isinstance(cache, ArraysCache)
+    tokens = mx.zeros((1, 400), dtype=mx.int32)
+    prompt_logits = model(tokens, cache=caches)
+    mx.eval(prompt_logits)
+    logits = model(tokens[:, :1], cache=caches)
+    assert logits.shape == (1, 1, 64)
+    assert mx.all(mx.isfinite(logits)).item()
