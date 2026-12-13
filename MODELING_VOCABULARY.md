@@ -134,6 +134,16 @@ attribute fallback.
 Modeling consumes resolved config and uses direct field access. An explicit
 disabled value in a normalized config represents a valid feature state.
 
+## Framework runtime imports
+
+Modeling code imports framework primitives from
+`gptqmodel/models/ports/runtime`: attention backends, gradient checkpointing,
+flash-attention kwargs, output dataclasses, and the generic task heads. It
+never imports `transformers.modeling_*` directly. `runtime/base.py` is the
+single bridge to the framework model base (`PreTrainedModel`,
+`PreTrainedAudioTokenizerBase`) and to legacy pickle shard reads; it is the
+next migration target, so a new modeling file must not add a second one.
+
 ## Registered modules and parameters
 
 The canonical module leaf is also the exported runtime tensor segment. A

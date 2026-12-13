@@ -36,7 +36,6 @@ from transformers.masking_utils import (
     create_sliding_window_causal_mask,
     find_first_full_attention_index,
 )
-from transformers.modeling_utils import PreTrainedModel
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.inkling2_layers import (
@@ -61,6 +60,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     ModelOutput,
     MoeModelOutputWithPast,
+    PreTrainedModel,
     slice_logits_to_keep,
 )
 from .configuration import Inkling2LoopConfig, Inkling2LoopTextConfig

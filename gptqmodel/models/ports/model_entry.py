@@ -5,9 +5,9 @@
 from functools import wraps
 
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.modeling_utils import PreTrainedModel
 
 from .configuration import ModelingConfig
+from .runtime import PreTrainedModel
 
 
 class TypedPreTrainedModel(PreTrainedModel):

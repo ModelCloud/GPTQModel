@@ -2097,9 +2097,8 @@ def _definition_model_class(definition, config: PretrainedConfig):
     checkpoint data and would import an arbitrary Transformers model module).
     """
 
-    from transformers.modeling_utils import PreTrainedModel
-
     from .local import LocalModelLoader, _local_class
+    from .ports.runtime import PreTrainedModel
 
     loader = getattr(definition, "loader", None)
     if not isinstance(loader, LocalModelLoader):

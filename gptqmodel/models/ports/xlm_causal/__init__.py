@@ -7,12 +7,11 @@ from torch import nn
 from transformers.cache_utils import DynamicCache
 from transformers.core_model_loading import WeightRenaming
 from transformers.generation import GenerationMixin
-from transformers.modeling_utils import PreTrainedModel
 from transformers.utils.generic import can_return_tuple
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativePreTrainedModel
-from ..runtime import CausalLMOutputWithPast, GradientCheckpointingLayer
+from ..runtime import CausalLMOutputWithPast, GradientCheckpointingLayer, PreTrainedModel
 
 
 class XLMConfig(ModelingConfig):

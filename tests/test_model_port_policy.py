@@ -484,3 +484,55 @@ def test_model_ports_use_canonical_layer_and_vocabulary_fields():
             if name in {"config", "cfg", "c"} or name.endswith("_config"):
                 violations.append(f"{path.relative_to(PORTS)}:{node.lineno} {node.attr}")
     assert not violations, "\n".join(violations)
+
+
+FRAMEWORK_MODELING_MODULES = (
+    "transformers.modeling_utils",
+    "transformers.modeling_outputs",
+    "transformers.modeling_layers",
+    "transformers.modeling_rope_utils",
+    "transformers.modeling_flash_attention_utils",
+)
+
+# The runtime bridge is the single modeling-facing import. The Accelerate
+# isolation shim deliberately imports the framework module it rebinds and is
+# not modeling code.
+FRAMEWORK_MODELING_BRIDGES = frozenset({
+    "models/ports/runtime/base.py",
+    "_accelerate_isolation.py",
+})
+
+
+def _framework_modeling_imports(path):
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            if any(
+                node.module == module or node.module.startswith(module + ".")
+                for module in FRAMEWORK_MODELING_MODULES
+            ):
+                yield node.module
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if any(
+                    alias.name == module or alias.name.startswith(module + ".")
+                    for module in FRAMEWORK_MODELING_MODULES
+                ):
+                    yield alias.name
+
+
+def test_framework_modeling_imports_are_limited_to_the_runtime_bridge():
+    offenders = {}
+    for path in PACKAGE.rglob("*.py"):
+        if "__pycache__" in path.parts:
+            continue
+        relative = path.relative_to(PACKAGE).as_posix()
+        if relative in FRAMEWORK_MODELING_BRIDGES:
+            continue
+        imports = sorted(set(_framework_modeling_imports(path)))
+        if imports:
+            offenders[relative] = imports
+    assert not offenders, (
+        "import framework modeling helpers through gptqmodel.models.ports.runtime, "
+        f"not transformers.modeling_*: {offenders}"
+    )
