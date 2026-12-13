@@ -78,17 +78,26 @@ class LoadReport:
 def checkpoint_files(checkpoint: Union[str, os.PathLike]) -> List[str]:
     """Shard files of a checkpoint file, index file or directory (validated as safe)."""
 
+    files, _ = _checkpoint_selection(checkpoint)
+    return files
+
+
+def _checkpoint_selection(
+    checkpoint: Union[str, os.PathLike],
+) -> Tuple[List[str], Optional[Dict[str, str]]]:
+    """Resolve physical files and, for an index, each declared tensor owner."""
+
     checkpoint = os.fspath(checkpoint)
     index_file = None
     if os.path.isfile(checkpoint):
         if checkpoint.endswith(".json"):
             index_file = checkpoint
         else:
-            return _safe([checkpoint])
+            return _safe([checkpoint]), None
     elif os.path.isdir(checkpoint):
         entries = os.listdir(checkpoint)
         if SAFE_WEIGHTS_NAME in entries:
-            return _safe([os.path.join(checkpoint, SAFE_WEIGHTS_NAME)])
+            return _safe([os.path.join(checkpoint, SAFE_WEIGHTS_NAME)]), None
         indexes = [entry for entry in entries if entry.endswith(".safetensors.index.json")]
         if not indexes:
             if WEIGHTS_NAME in entries or any(entry.endswith(".bin.index.json") for entry in entries):
@@ -108,7 +117,29 @@ def checkpoint_files(checkpoint: Union[str, os.PathLike]) -> List[str]:
         index = json.load(handle)
     weight_map = index.get("weight_map", index)
     folder = os.path.dirname(index_file)
-    return _safe([os.path.join(folder, name) for name in sorted(set(weight_map.values()))])
+    owners = {name: os.path.join(folder, shard) for name, shard in weight_map.items()}
+    return _safe(sorted(set(owners.values()))), owners
+
+
+def _selected_checkpoint_index(checkpoint: Union[str, os.PathLike]) -> CheckpointIndex:
+    files, owners = _checkpoint_selection(checkpoint)
+    if owners is None:
+        return CheckpointIndex(files)
+
+    # Index each file independently. A shared shard can physically contain
+    # tensors that the selected manifest does not own.
+    by_file: Dict[str, List[str]] = {}
+    for name, path in owners.items():
+        by_file.setdefault(path, []).append(name)
+    index = CheckpointIndex([])
+    index.files = files
+    for path in files:
+        shard = CheckpointIndex([path])
+        for name in by_file[path]:
+            if name not in shard:
+                raise ValueError(f"Tensor {name!r} declared in {checkpoint!s} is missing from {path!s}.")
+            index.refs[name] = shard[name]
+    return index
 
 
 def _safe(files: List[str]) -> List[str]:
@@ -141,7 +172,7 @@ def read_checkpoint(
     released when they are freed; everything else is an owning copy.
     """
 
-    index = CheckpointIndex(checkpoint_files(checkpoint))
+    index = _selected_checkpoint_index(checkpoint)
     wanted = list(index.keys()) if names is None else list(names)
     missing = [name for name in wanted if name not in index]
     if missing:
@@ -234,8 +265,7 @@ class WeightLoader:
     ) -> LoadReport:
         """Load ``checkpoint`` into ``model``; with ``modules`` only tensors under those paths."""
 
-        shards = checkpoint_files(checkpoint)  # validated before the model is touched
-        index = CheckpointIndex(shards)
+        index = _selected_checkpoint_index(checkpoint)  # validate owners before touching the model
         placement = self._bind(model, dtype=self.dtype)
         report = LoadReport()
         tied = find_tied_parameters(model)
@@ -553,8 +583,13 @@ def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter
     tied = find_tied_parameters(model)
     state = model.state_dict()
     skip = frozenset(skip)
-    for shard in checkpoint_files(checkpoint):
-        for source, value in load_state_dict(shard).items():
+    index = _selected_checkpoint_index(checkpoint)
+    by_file: Dict[str, List[str]] = {}
+    for name, ref in index.refs.items():
+        by_file.setdefault(ref.path, []).append(name)
+    for names in by_file.values():
+        for ref, value in index.load(names):
+            source = ref.name
             runtime = key_converter(source) if key_converter is not None else source
             if runtime is None or runtime in skip:
                 continue
