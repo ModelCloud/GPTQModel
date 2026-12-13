@@ -156,6 +156,14 @@ def split_expert_state(model):
     return state
 
 
+def runtime_state(model, state):
+    """Project a checkpoint-layout state dict onto the port's canonical runtime names."""
+    from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
+
+    mapping = native_checkpoint_key_mapping(set(model.state_dict()), set(state))
+    return {mapping.get(name, name): tensor for name, tensor in state.items()}
+
+
 def released_state(model):
     """Independently encode released names, QKV fusion and complex-RoPE order."""
     result = {}
@@ -521,7 +529,7 @@ def test_native_ragged_video_pooling_matches_independent_clip_forwards(tail_fram
     config = tiny_config().vision_config
     reference = NativeVision(config).eval()
     model = PackagedVision(config).eval()
-    model.load_state_dict(reference.state_dict(), strict=True)
+    model.load_state_dict(runtime_state(model, reference.state_dict()), strict=True)
     pixels = torch.randn((4 + tail_frames) * 4, 3, 2, 2)
     grid = torch.tensor([[4, 2, 2], [tail_frames, 2, 2]])
     with torch.inference_mode():
@@ -637,8 +645,9 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, released, 
     )
     model.eval()
     assert not info["missing_keys"] and not info["unexpected_keys"]
-    assert model.state_dict().keys() == reference.state_dict().keys()
-    for name, tensor in reference.state_dict().items():
+    expected_state = runtime_state(model, reference.state_dict())
+    assert model.state_dict().keys() == expected_state.keys()
+    for name, tensor in expected_state.items():
         torch.testing.assert_close(model.state_dict()[name], tensor, rtol=0, atol=0, msg=name)
     ids = torch.tensor([[1, 4, 9, 3, 8], [1, 8, 5, 6, 4]])
     with torch.inference_mode():
@@ -655,7 +664,7 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, released, 
         assert torch.equal(cached, uncached)
         assert _convert_model_with_defuser(KimiK25QModel, model, cleanup_original=True)
         torch.testing.assert_close(model(ids).logits, expected, rtol=1e-5, atol=1e-6)
-    assert model.state_dict().keys() == split_expert_state(reference).keys()
+    assert model.state_dict().keys() == runtime_state(model, split_expert_state(reference)).keys()
     for step in range(2):
         output = tmp_path / f"saved{step}"
         model.save_pretrained(output, safe_serialization=True)
