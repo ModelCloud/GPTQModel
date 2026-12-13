@@ -68,6 +68,29 @@ flowchart TD
 The tile shape only decides which B blocks share an A broadcast; it never
 changes the `k` order, so every branch above is bitwise equal.
 
+## Dense checkpoint state during export
+
+TT export stores the native model's persistent dense tensors alongside the
+packed owners. A temporary FP32 grid check does not change the dtype of a
+weight that stays dense.
+
+| Exported value | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Persistent native buffer | Omitted from dense enumeration | Write the exact checkpoint-owned buffer |
+| Off-grid BF16 or FP16 weight | Store the FP32 grid-check tensor | Write the original dense tensor |
+| Nonpersistent rotary buffer | Omit | Omit |
+
+```mermaid
+flowchart TD
+    M["Inspect checkpoint owners"] --> P["Retain packed owners"]
+    M --> D["Enumerate persistent dense state"]
+    D --> G{"Weight on the block-float grid?"}
+    G -->|Yes| P
+    G -->|No| K["Retain native dtype and bytes"]
+    P --> W["Write the safetensors checkpoint"]
+    K --> W
+```
+
 ## Layouts
 
 | Layout | Exponent index | Datum index | Use |
