@@ -80,9 +80,9 @@ class MptModel(MptPreTrainedModel):
         offset = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
             position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
+        mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
         if self.wpe is not None:
             hidden = hidden + self.wpe(position_ids)
-        mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
         bias = None
         if self.config.attn_config.alibi:
             key_length = mask.size(-1) if mask is not None else hidden.size(1) + offset
