@@ -108,9 +108,9 @@ def _vision_oracle(model, pixels, grids):
         full = [int(i) for i in full.split("|")]
     for i in range(c.num_hidden_layers):
         p = f"encoder.layers.{i}."
-        y = norm(x, p + "layer_norm1")
+        y = norm(x, p + "input_layernorm")
         q, k, v = [linear(y, p + "self_attn." + key).reshape(-1, c.num_attention_heads, d)
-                   for key in ("q_proj", "k_proj", "v_proj")]
+                   for key in ("q", "k", "v")]
         if c.use_rope:
             def rope(z):
                 z = z.float()
@@ -121,14 +121,26 @@ def _vision_oracle(model, pixels, grids):
         allowed = torch.tensor([[a == b for b in labels] for a in labels])
         probs = scores.masked_fill(~allowed, -torch.inf).softmax(-1)
         y = torch.einsum("hij,jhd->ihd", probs, v).reshape_as(x)
-        x = x + linear(y, p + "self_attn.out_proj")
-        y = norm(x, p + "layer_norm2")
+        x = x + linear(y, p + "self_attn.out")
+        y = norm(x, p + "post_attention_layernorm")
         x = x + linear(F.gelu(linear(y, p + "mlp.up"), approximate="tanh"), p + "mlp.down")
     # Source consumes the last intermediate encoder state, BEFORE post_layernorm.
     x = x.reshape(-1, c.hidden_size * c.hidden_stride ** 2)
     logits = F.linear(x, weights["head.0.weight"])
     logits = F.layer_norm(logits, (logits.shape[-1],), weights["head.1.weight"], weights["head.1.bias"], 1e-5)
     return F.pad(logits.softmax(-1), (0, 4)) @ model.vte.weight.double()
+
+
+def _released_llm_state(model):
+    """Project the canonical port weights onto the Transformers oracle's names."""
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+    llm = model.llm
+    return {
+        default_checkpoint_leaf(default_checkpoint_attention_key(name), llm): tensor
+        for name, tensor in llm.state_dict().items()
+    }
 
 
 @pytest.mark.parametrize("linear,pe,rope,full", [(False, True, True, None), (False, True, True, "1"),
@@ -170,7 +182,7 @@ def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dty
                    vision={"attn_implementation": attention, "hidden_size": 128}).to(dtype)
     inputs = _inputs(dtype=dtype, video=True)
     reference = Qwen3ForCausalLM(copy.deepcopy(model.config.llm_config)).to(dtype).eval()
-    reference.load_state_dict(model.llm.state_dict())
+    reference.load_state_dict(_released_llm_state(model))
     with torch.no_grad():
         embeds = model.get_wte()(inputs["input_ids"].clamp_min(0))
         embeds[inputs["input_ids"] == -300] = _vision_oracle(model, inputs["pixel_values"], inputs["grid_thws"]).to(dtype)
@@ -358,7 +370,7 @@ def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path
     inputs = _inputs() if media else {"input_ids": torch.tensor([[1, 5, 6]])}
     for cycle in range(3):
         reference = Qwen3ForCausalLM(copy.deepcopy(model.config.llm_config)).eval()
-        reference.load_state_dict(model.llm.state_dict())
+        reference.load_state_dict(_released_llm_state(model))
         with torch.no_grad():
             ids = inputs["input_ids"]
             embeddings = reference.get_input_embeddings()(ids.clamp_min(0))
@@ -401,8 +413,8 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
     model.save_pretrained(tmp_path)
     _assets(tmp_path)
     quantized_weights = {f"llm.model.layers.{i}.{name}.weight" for i in range(2) for name in (
-        "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-        "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")}
+        "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+        "mlp.gate", "mlp.up", "mlp.down")}
     dense = {k: v.clone() for k, v in model.state_dict().items() if k not in quantized_weights}
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(
         device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
@@ -443,12 +455,12 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
         torch.testing.assert_close(actual, expected_capture, atol=.002, rtol=.002)
     assert sum(isinstance(m, AwqTorchLinear) for m in wrapper.model.modules()) == 14
     groups = [
-        ("input_layernorm", ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")),
-        ("post_attention_layernorm", ("mlp.gate_proj", "mlp.up_proj")),
-        ("mlp.up_proj", ("mlp.down_proj",)),
+        ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
+        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("mlp.up", ("mlp.down",)),
     ]
     if kv == 4:
-        groups.insert(1, ("self_attn.v_proj", ("self_attn.o_proj",)))
+        groups.insert(1, ("self_attn.v", ("self_attn.out",)))
     # Every decoder layer searched and folded its scale groups.
     assert applied == 2 * groups
     # Folding divides the two decoder norm gains; every other dense tensor
