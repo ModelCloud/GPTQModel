@@ -196,6 +196,9 @@ def move_module_to_device(
     return module
 
 
+LAYER_TYPE_REPLAY_KWARGS_KEY = "_gptqmodel_layer_type_replay_kwargs"
+
+
 def move_nested_to_device(value, device: torch.device | str):
     """Move a nested input structure, using runtime peer copies when possible."""
 
@@ -203,6 +206,13 @@ def move_nested_to_device(value, device: torch.device | str):
     if moved is not P2P_NOT_APPLICABLE:
         return moved
     return nested_move_to(value, device=device)
+
+
+def move_replay_kwarg_to_device(key: str, value, device: torch.device):
+    # The model selects the current attention type before transferring its payload.
+    if key == LAYER_TYPE_REPLAY_KWARGS_KEY:
+        return value
+    return move_nested_to_device(value, device=device)
 
 
 def find_last_quantized_layer_index(
@@ -875,7 +885,7 @@ def forward_batch_worker(
         additional_inputs["position_ids"] = move_nested_to_device(position_ids, device=module_device)
 
     for key, value in layer_input_kwargs.items():
-        additional_inputs[key] = move_nested_to_device(value, device=module_device)
+        additional_inputs[key] = move_replay_kwarg_to_device(key, value, module_device)
 
     keep_mask = replay_keep_mask(captured_keep_mask, attn_tensor, inputs, module_device)
 

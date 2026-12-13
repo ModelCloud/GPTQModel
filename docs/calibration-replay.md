@@ -390,6 +390,22 @@ flowchart TD
   Capture --> Worker --> Rewrite
 ```
 
+## Moving replay metadata for one layer type
+
+Mixed-attention models capture a bank of masks and position metadata keyed by
+layer type. Previously both replay executors moved the full bank to each
+worker before the model selected one entry. Both executors now hand the
+bank to the model on its capture device. The model selects the current
+layer type, then transfers the tensors for that entry to the worker.
+
+```mermaid
+flowchart LR
+    Old["Before: captured bank"] --> CopyAll["Transfer every entry"]
+    CopyAll --> PickOld["Select current layer type"]
+    New["After: captured bank"] --> Pick["Select current layer type"]
+    Pick --> Copy["Transfer the selected entry"]
+```
+
 ## Reusing captured token validity
 
 A decoder may receive a full square attention mask even when calibration
