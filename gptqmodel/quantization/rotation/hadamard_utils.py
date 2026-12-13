@@ -310,7 +310,9 @@ def matmul_hadU_cuda(X, hadK, K):
     input = _hadamard_with_grad(
         input.contiguous(), 1.0 / torch.tensor(n).sqrt()
     )
-    input = hadK.to(input.device).to(input.dtype) @ input
+    # The mixed-width factor must preserve the carrier's forward dtype.
+    with torch.autocast(input.device.type, enabled=False):
+        input = hadK.to(input) @ input
     return input.reshape(X.shape)
 
 
