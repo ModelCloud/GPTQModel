@@ -181,6 +181,27 @@ An unkeyed caller takes the earliest tagged capture if one exists. Consuming
 a capture removes its tensor reference. The solver's existing adoption and
 fallback paths discard all outstanding entries.
 
+## FOEM raw-weight feedback
+
+FOEM uses the unmodified weight only for its beta term. A positive beta
+keeps the raw snapshot through the solve and moves it during a CPU retry.
+With beta zero, the solve uses its ordinary Hessian and optional alpha
+correction without capturing the unmodified weight.
+
+| FOEM beta | Before | After |
+| --- | --- | --- |
+| Zero | Copy the raw layer and each raw block, then apply zero-valued updates | Allocate neither raw copy and omit those updates |
+| Positive | Retain the raw reference during block feedback | Retain the same reference and feedback |
+
+```mermaid
+flowchart TD
+  A["FOEM.quantize: prepare working weights"] --> B{"Beta nonzero?"}
+  B -- Yes --> C["Copy raw weights for beta feedback and any CPU retry"]
+  B -- No --> D["Keep ordinary and alpha feedback"]
+  C --> E["Block pass and pack"]
+  D --> E
+```
+
 ## Shared-input dedup for calibrated quantizers
 
 `SharedInputPlan` already groups sibling projections that read the same
