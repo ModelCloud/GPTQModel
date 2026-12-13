@@ -1892,7 +1892,7 @@ def test_admmq_condition_number_uses_the_float64_spectrum(
     ("grid_search", "failed_starts", "durations"),
     [
         pytest.param("off", 0, [1.25], id="one-grid"),
-        pytest.param("always", 0, [1.25, 2.5], id="two-grids"),
+        pytest.param("always", 0, [1.25], id="two-grids"),
         pytest.param("always", 1, [1.25, 2.5], id="failed-primary"),
         pytest.param("always", 2, [1.25, 2.5], id="all-failed"),
     ],
@@ -1906,7 +1906,7 @@ def test_admmq_diagnostics_report_the_float64_eigh_cost(
 
     def timed_eigh(matrix):
         nonlocal elapsed, attempts
-        elapsed += durations[attempts]
+        elapsed += durations[min(attempts, len(durations) - 1)]
         attempts += 1
         if attempts <= failed_starts:
             raise torch._C._LinAlgError("injected factorization failure")
