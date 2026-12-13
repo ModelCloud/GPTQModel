@@ -119,6 +119,22 @@ loop, as does CUDA, which has its own fused kernel.
 Set `GPTQMODEL_DISABLE_MLX_GPTQ_BLOCK=1` to force the eager loop. The switch is
 checked per layer, so a run can mix both paths without changing results.
 
+Reaching it at all needs `device="mps"` to survive the device thread pool. The
+pool keyed devices by their raw spelling, and `torch.device("mps")` and
+`torch.device("mps", 0)` are not equal, so a pool discovered as `mps` rejected
+every `mps:0` submit from the forward executor ("Device not in pool: mps:0").
+That made MPS quantization fail before the first module and left this kernel
+unreachable, so Apple silicon fell back to the CPU column loop. CPU and MPS are
+single-device families now: their ordinals collapse in the pool key and the
+indexless spelling canonicalises to `:0`, the same rule CUDA already used.
+
+On the q3-MoE fixture (hidden 2048, `moe_intermediate_size` 768, 4 experts,
+3 interleaved runs on M5 Ultra) model-level GPTQ quantization measures 4.190 s
+on CPU against 0.960 s on MPS, 4.36x, with the block kernel taking all 16
+modules. The checkpoint is bit-identical to the eager MPS loop (88/88 tensors),
+and the dequantized-weight error is the same on both devices to five decimals
+(mean relative error 0.27876 CPU, 0.27875 MPS).
+
 ## GPTAQ
 
 GPTAQ adds one term to the same loop: the update becomes
