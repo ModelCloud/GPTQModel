@@ -650,3 +650,22 @@ tagging every definition would allow the map to be deleted.
 | `tests/module_tree/test_flash_model_tree_consumption.py` | real Flash-family meta models: quantizable specs, every checkpoint weight owner, roles, MoE hooks, looper helpers, Ripple custom code |
 | `tests/module_tree/test_nemotron_h_model_tree.py` | Nemotron-H and Omni share one decoder declaration; the Omni inventory resolves on the remote `language_model.backbone` decoder and keeps the fold-preservation invariant |
 | `tests/module_tree/test_qwen_vl_text_definitions.py` | `qwen2_vl_text` / `qwen2_5_vl_text` select their text definitions and keep the former tree, base modules, hooks and capture-reuse answer |
+
+## Input capture placement for concurrent branches
+
+A concurrent-branch forward executes all layers needed to reach the first
+layer of each branch. Capture preserves the execution placement of
+already-resident layers and honors dispatch-hook placement. A single-stack
+capture can stop before executing the first layer's weights.
+
+With balanced calibration storage, each source batch assigns all of its
+branch captures to the same GPU. The next source batch advances the
+round-robin assignment. Previously, each hook advanced the assignment,
+so the branch index could determine the device for every batch.
+
+```mermaid
+flowchart LR
+    A["Source batch"] --> B["Run on resident or dispatched modules"]
+    B --> C["Capture the first input of every branch"]
+    D["Select one balanced storage device for this batch"] --> C
+```
