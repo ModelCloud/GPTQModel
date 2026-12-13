@@ -461,6 +461,7 @@ def create_masks_by_layer_type(
 
 @auto_docstring
 class Lfm3PreTrainedModel(TypedPreTrainedModel):
+    config_class = Lfm3Config
     config: Lfm3Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
