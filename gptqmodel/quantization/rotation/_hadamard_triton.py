@@ -10,6 +10,12 @@ from ...utils.triton_jit import jit
 
 
 @jit
+def _nonfinite_fp32(value):
+    # An all-ones FP32 exponent identifies both infinity and NaN.
+    return (value.to(tl.uint32, bitcast=True) & 0x7F800000) == 0x7F800000
+
+
+@jit
 def _repair_mixed_output(
     original, factor, output, elements,
     width: tl.constexpr, inner: tl.constexpr,
@@ -19,13 +25,13 @@ def _repair_mixed_output(
     start = tl.program_id(0) * output_tile
     positions = start + tl.arange(0, output_tile)
     current = tl.load(output + positions, positions < elements, other=0).to(tl.float32)
-    invalid = (current != current) | (tl.abs(current) == float("inf"))
+    invalid = _nonfinite_fp32(current)
     if tl.sum(invalid.to(tl.int32), axis=0):
         lanes = tl.arange(0, input_tile)
         for offset in range(output_tile):
             index = start + offset
             value = tl.load(output + index, index < elements, other=0).to(tl.float32)
-            if (value != value) | (tl.abs(value) == float("inf")):
+            if _nonfinite_fp32(value):
                 row = index // width
                 factor_row = (index % width) // inner
                 walsh_row = index % inner
