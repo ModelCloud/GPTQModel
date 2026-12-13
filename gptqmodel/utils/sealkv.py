@@ -259,13 +259,13 @@ class SealKVLayer(TurboQuantLayer):
             mean = rotated.mean(-2, keepdim=True)
             cuda_block = self.cuda_backend and rows.numel() and rows.shape[-2] == self.block_size
             if cuda_block:
-                residual, packed_mean, step = self.cuda_backend.center_for_sealing(rotated, mean)
+                residual, packed_mean, step, rho = self.cuda_backend.center_for_sealing(rotated, mean)
             else:
                 step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
                 levels = (mean / step.float().clamp_min(1e-30)).round().clamp(-8, 7).long()
                 residual = rotated - levels * step.float()
                 packed_mean = _pack_codes(levels + 8, 4)
-            rho = residual.std(-1, correction=0, keepdim=True)
+                rho = residual.std(-1, correction=0, keepdim=True)
             if self.cuda_backend and residual.numel():
                 normalized, scale = self.cuda_backend.normalize_residual(residual, rho)
                 encoder = self.cuda_backend.encode
