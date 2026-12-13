@@ -26,11 +26,6 @@ from ._numerics import fp32_epilogue_context
 
 
 def pack_intweight(unpacked_qweight, interleave, kstride):
-    # unpacked_qweight: [N, K] int32 codes.  Every permutation runs on the
-    # input device, so packing no longer round-trips through host numpy.
-    # Confine each code to its nibble before shifting, including narrow input
-    # dtypes and negative values supplied directly to the layout helper.
-    unpacked_qweight = unpacked_qweight.to(torch.int32) & 15
     N = unpacked_qweight.shape[0]
     K = unpacked_qweight.shape[1]
     if N % interleave:
@@ -41,6 +36,24 @@ def pack_intweight(unpacked_qweight, interleave, kstride):
         raise ValueError(
             f"GEMV-fast in_features must be divisible by {kstride}: actual={K}"
         )
+
+    if interleave == 4 and kstride % 4 == 0:
+        # Apply the two within-row permutations to column indices. Pack four
+        # nibbles before interleaving the output rows, so the largest code
+        # scratch only holds one nibble lane.
+        columns = torch.arange(K, device=unpacked_qweight.device).reshape(-1, 4, 4, 2)
+        columns = columns.permute(0, 2, 1, 3).reshape(-1, 4, 4, 2)
+        columns = columns.permute(0, 1, 3, 2).reshape(-1, 4)
+        words = torch.zeros((N, K // 4), dtype=torch.int32, device=unpacked_qweight.device)
+        for lane in range(4):
+            nibble = unpacked_qweight.index_select(1, columns[:, lane]).to(torch.int32)
+            nibble.bitwise_and_(15).bitwise_left_shift_(4 * lane)
+            words.bitwise_or_(nibble)
+        packed_rows = words.to(torch.int16).reshape(N // 4, 4, K // kstride, kstride // 4)
+        return packed_rows.transpose(1, 2).reshape(N // 4, K)
+
+    # Preserve the legacy path for other caller-supplied layouts.
+    unpacked_qweight = unpacked_qweight.to(torch.int32) & 15
 
     # np.arange(32).reshape(4, 4, 2).transpose(1, 0, 2) => [0, 1, 8, 9, 16, 17, 24, 25, ...]
     Packed_Kernel = unpacked_qweight.reshape(N, K // 32, 4, 4, 2).permute(0, 1, 3, 2, 4)
