@@ -35,6 +35,39 @@ def _quantized(rows: int = 32, columns: int = 64, seed: int = 0, selector: str =
     return weight, result
 
 
+def test_gptq_quantize_promotes_a_bf16_weight_once_and_matches_fp32():
+    """The live BF16 source hands over the same packed payload as FP32 (#8384)."""
+
+    generator = torch.Generator().manual_seed(31)
+    weight = torch.randn(64, NVFP4_BLOCK * 2, generator=generator).to(torch.bfloat16)
+    hessian = torch.eye(weight.shape[1]) * 1.3
+
+    def run(source):
+        return gptq_nvfp4_quantize(
+            source.clone(), hessian, selector="schur_replay", iterations=1
+        )
+
+    live = run(weight)
+    promoted = run(weight.float())
+    for field in ("packed", "scale_codes", "global_scale", "weight"):
+        assert torch.equal(getattr(live, field), getattr(promoted, field)), field
+    assert live.stats == promoted.stats
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+def test_nvfp4_task_hands_over_the_live_layer_dtype(dtype):
+    """``_layer_weight`` must not materialize a second FP32 projection (#8384)."""
+
+    from gptqmodel.quantization.config import NVFP4Config
+    from gptqmodel.quantization.nvfp4 import NVFP4Task
+
+    layer = torch.nn.Linear(NVFP4_BLOCK * 2, 16, bias=False, dtype=dtype)
+    task = NVFP4Task(layer, NVFP4Config(scale_selector="max", offload_to_disk=False))
+    source = task._layer_weight()
+    assert source.dtype == dtype
+    assert source.data_ptr() == layer.weight.data.data_ptr()
+
+
 def _oracle(result, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
     """Independent dense oracle: decode, multiply in FP32, add bias, cast once."""
 
