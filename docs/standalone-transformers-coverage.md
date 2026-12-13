@@ -2596,6 +2596,8 @@ Read ChatGLM3's `tokenizer.model` with `load_tokenizer(path, asset_format="sente
 
 The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
 
+The standard GPT-QModel Qwen4 loader can use TokeNicer for compact ByteLevel decode from the released `tokenizer-compat` provider. TokeNicer builds the tables on the first eligible row for each `skip_special_tokens` setting. The Rust provider supplies encoding metadata, saves the tokenizer, and handles decoding after the live Rust backend or tokenizer state is exposed or added tokens change.
+
 | Checkpoint model type | Previous standalone route | Current standalone route |
 | --- | --- | --- |
 | `qwen4`, `qwen4_dense`, `qwen4dense` | Unsupported | Dense vision and text |
