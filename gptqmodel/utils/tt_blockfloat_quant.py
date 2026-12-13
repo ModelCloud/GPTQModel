@@ -620,25 +620,22 @@ def gptq_solve_blockfloat(
     # The hardware fixes one exponent per 16-wide block of a row, so derive those
     # exponents from the *original* weights before the solve starts. Recomputing
     # them per column would let them drift and would make the result un-storable.
-    fixed_exponents = _block_exponents(w, block) if use_blockfloat else None
+    fixed_scales = torch.pow(2.0, _block_exponents(w, block)) if use_blockfloat else None
+    levels = float((1 << stored_mantissa_bits(bits)) if use_blockfloat else (1 << (bits - 1)) - 1)
 
     q = torch.zeros_like(w)
     with fp32_epilogue_context(w.device.type):
         for i in range(in_features):
             col = w[:, i]
             if use_blockfloat:
-                # Exponent is fixed per row-block from the current (error-feedback)
-                # weights, and the element is snapped onto that grid.
+                # Snap the adjusted column onto the original row-block grid.
                 block_idx = i // block
-                exp = fixed_exponents[:, block_idx:block_idx + 1]
-                levels = float(1 << stored_mantissa_bits(bits))
-                scale = torch.pow(2.0, exp)
+                scale = fixed_scales[:, block_idx:block_idx + 1]
                 unit = torch.round(col.unsqueeze(-1) / scale * levels) / levels
                 unit = unit.clamp(min=-(2.0 - 1.0 / levels), max=(2.0 - 1.0 / levels))
                 quant = (unit * scale).squeeze(-1)
             else:
                 # Symmetric uniform grid with a per-column scale: GPTQ's usual choice.
-                levels = float((1 << (bits - 1)) - 1)
                 scale = col.abs().max().clamp_min(torch.finfo(torch.float32).tiny) / levels
                 quant = torch.round(col / scale).clamp(-levels - 1, levels) * scale
             q[:, i] = quant
