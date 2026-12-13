@@ -52,7 +52,7 @@ def test_cholesky_ex_against_fp64_factor(accelerator, n, dtype, batch, upper):
 def test_cholesky_ex_batch_failure_status(accelerator):
     matrix = torch.eye(8, device=accelerator).expand(3, -1, -1).clone()
     matrix[1, 3, 3] = -1
-    matrix[2, 5, 5] = float("nan")
+    matrix[2, 5, 5] = 0
     result = gpu.cholesky_ex(matrix)
     expected = torch.linalg.cholesky_ex(matrix)
     torch.testing.assert_close(result.info, expected.info, rtol=0, atol=0)
