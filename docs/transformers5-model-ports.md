@@ -348,6 +348,15 @@ flowchart LR
     M --> A["Apply the composed attention mask"]
 ```
 
+## MPT feed-forward width
+
+The native MPT attention blocks previously constructed every feed-forward
+projection at four times the model width, even when the checkpoint declared
+a different expansion ratio. The shared MLP now derives its tensor dimensions
+from that configuration, so the pre-quantization shell, checkpoint and
+calibration agree. Standalone MPT retains its existing fourfold admission
+requirement.
+
 ## Integrated definitions
 
 | Definition / model type | Implementation | Limits |
