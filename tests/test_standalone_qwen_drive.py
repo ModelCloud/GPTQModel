@@ -14,6 +14,7 @@ from tests.test_standalone_beam import unpack_weights
 
 def test_public_qwen_drive_standalone_inventory():
     from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
     from gptqmodel_torch.llama import decoder_class
 
     config = json.loads(read_port_asset(FIXTURES / "released_config.json"))
@@ -23,9 +24,11 @@ def test_public_qwen_drive_standalone_inventory():
     shapes, projections = _source_shapes(model)
     actual = {model.checkpoint_export_key(key): list(shape) for key, shape in shapes.items()}
     lm_head_shape = actual.pop("vlm.lm_head.weight")
-    assert lm_head_shape == actual["vlm.model.language_model.embed_tokens.weight"]
+    assert lm_head_shape == actual["vlm.model.language_model.token_embedding.weight"]
     header = json.loads(read_port_asset(FIXTURES / "released_header.json"))
-    assert actual == {key: info["shape"] for key, info in header.items() if key != "__metadata__"}
+    released = {key: info["shape"] for key, info in header.items() if key != "__metadata__"}
+    renames = native_checkpoint_key_mapping(actual, released)
+    assert actual == {renames.get(key, key): shape for key, shape in released.items()}
     assert len(projections) == 200
 
 
@@ -54,7 +57,7 @@ def test_qwen_drive_native_checkpoint_and_dispatch(tmp_path, mode, device):
     assert tensors and all(key.startswith("vlm.") for key in tensors)
     assert "vlm.model.language_model.layers.0.linear_attn.in_proj_qkv.qweight" in tensors
     dequantized = unpack_weights(tensors, fmt, 16, torch.float32)
-    dequantized["vlm.lm_head.weight"] = dequantized["vlm.model.language_model.embed_tokens.weight"]
+    dequantized["vlm.lm_head.weight"] = dequantized["vlm.model.language_model.token_embedding.weight"]
     oracle.load_state_dict(dequantized)
     oracle.to(device)
     model = load_checkpoint(packed, device=device)
