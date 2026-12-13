@@ -198,13 +198,20 @@ __global__ void jacobi_svd_kernel(
             }
         }
         __syncthreads();
+        for (int col = pair; col < cols; col += blockDim.x / Lanes) {
+            const double weight = norm[col];
+            for (int row = lane; row < rows; row += Lanes) {
+                work[col * work_pitch + row] *= weight;
+            }
+        }
+        __syncthreads();
         float* inverse = u + static_cast<int64_t>(system) * left_size;
         for (int i = tid; i < left_size; i += blockDim.x) {
             const int row = transposed ? i / cols : i % rows;
             const int col = transposed ? i % cols : i / rows;
             double value = 0.0;
             for (int j = 0; j < cols; ++j) {
-                value = fma(v[j * v_pitch + col], work[j * work_pitch + row] * norm[j], value);
+                value = fma(v[j * v_pitch + col], work[j * work_pitch + row], value);
             }
             inverse[i] = static_cast<float>(value);
         }
