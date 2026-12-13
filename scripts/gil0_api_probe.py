@@ -1016,20 +1016,21 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         with torch.cuda.stream(norm_thread.stream):
             x = torch.full((4096, 4096), norm_thread.value, device="cuda", dtype=torch.float32)
             global_norm = try_gpu("vector_norm", x)
-            row_norm = try_gpu("vector_norm", x, ord=float("inf"), dim=-1)
+            rows = torch.full((128, 6144), norm_thread.value, device="cuda", dtype=torch.float32)
+            row_norm = try_gpu("vector_norm", rows, ord=float("inf"), dim=-1)
             if global_norm is None or row_norm is None:
                 raise AssertionError("native vector norm did not dispatch")
             actual_global = global_norm.cpu()
             actual_row = row_norm.cpu()
-            padded = torch.full((1024, 521), norm_thread.value, device="cuda", dtype=torch.float32)
+            padded = torch.full((16384, 137), norm_thread.value, device="cuda", dtype=torch.float32)
             operand = padded[:, 3:-3].mT
             operand[0].zero_()
             operand[0, 0] = 2.0**70
             actual_transposed = range_safe_vector_norm_rows(operand).cpu()
         norm_thread.stream.synchronize()
         torch.testing.assert_close(actual_global, torch.tensor(norm_thread.value * 4096.0), rtol=0, atol=0)
-        torch.testing.assert_close(actual_row, torch.full((4096,), float(norm_thread.value)), rtol=0, atol=0)
-        expected = torch.full((515,), 32.0 * norm_thread.value, dtype=torch.float64)
+        torch.testing.assert_close(actual_row, torch.full((128,), float(norm_thread.value)), rtol=0, atol=0)
+        expected = torch.full((131,), 128.0 * norm_thread.value, dtype=torch.float64)
         expected[0] = 2.0**70
         torch.testing.assert_close(actual_transposed, expected, rtol=0, atol=0)
 
@@ -1791,12 +1792,6 @@ def run_child(name: str) -> int:
         if not all(supported_device(torch.empty(0, device=f"cuda:{index}")) for index in (0, 1)):
             print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or Radeon AI PRO R9700 GPUs"}))
             return 0
-    if name == "GPT-QModel native vector norm":
-        from gptqmodel_torch.linalg._gpu_bridge import supported_device
-
-        if not all(supported_device(torch.empty(0, device=f"cuda:{device}")) for device in range(2)):
-            print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or Radeon AI PRO R9700 GPUs"}))
-            return 0
     if name in {
         "ADMM-Q eigensolve and rank update",
         "Native GPU eigh",
@@ -1827,6 +1822,15 @@ def run_child(name: str) -> int:
                 return 0
             for device in devices:
                 load_kernel("eigh", device)
+        if name == "GPT-QModel native vector norm":
+            from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device
+
+            devices = [torch.device("cuda", index) for index in range(2)]
+            if not all(supported_device(torch.empty(0, device=device), kernel="vector_norm") for device in devices):
+                print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090, RTX 5090, or R9700 GPUs"}))
+                return 0
+            for device in devices:
+                load_kernel("vector_norm", device)
         if name in SINGLE_SHOT:
             fn()
         else:

@@ -82,9 +82,9 @@ def measure(fn, iterations, repeats):
 def sweep_transposed(iterations, repeats):
     print("dtype rows width column_stride torch_wall_us native_wall_us wall_speedup")
     for dtype in (torch.float32, torch.bfloat16):
-        for width in (384, 767, 1024, 1536, *WIDTHS, 16384):
+        for width in (383, 384, 767, 1024, 1536, *WIDTHS, 16383, 16384):
             chunk_rows = ((1 << 20) // width, (2 << 20) // width)
-            for rows in sorted(set(ROW_COUNTS).union(chunk_rows)):
+            for rows in sorted(set((16, 31, 513, 1025, *ROW_COUNTS)).union(chunk_rows)):
                 for padding in (0, 5):
                     x = torch.randn((width, rows + 2 * padding), dtype=dtype, device="cuda")
                     operand = x[:, padding:padding + rows].mT
