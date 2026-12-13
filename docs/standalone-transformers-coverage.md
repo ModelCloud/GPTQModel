@@ -784,6 +784,8 @@ The runtime accepts `image_pixel_values`, `image_sizes`, and `image_attention_ma
 
 The published `phi4mm` layout covers 2,047 tensors with a canonical name and shape SHA-256 digest of `bfb6eef2cf1ba2091699da5ccb02b76a612a3126a4647325eda8f08be4135f75`. The integrated legacy audio path also applies the checkpoint's mean and inverse standard deviation once, matching the standalone path and the published reference.
 
+The legacy `phi4mm` tokenizer loader and processor can use TokeNicer C for eligible long ByteLevel decode rows. Both use the released serialized tokenizer for text, image, and audio inputs. A processor given a tokenizer keeps that instance.
+
 ## Decode a Whisper segment
 
 Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-length log-Mel segment per request. The processor for that checkpoint determines the number of mel bins and frames. Supply the decoder prefix IDs, including the desired language, task and timestamp-control tokens. Continuous dispatch performs greedy decoding and accepts caller-provided EOS IDs.

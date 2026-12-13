@@ -15,7 +15,7 @@ class Phi4MMGPTQ(BaseQModel):
         config_class="gptqmodel.models.ports.phi4.configuration_phi4.Phi4MMConfig",
         model_class="gptqmodel.models.ports.phi4.modeling_phi4.Phi4MMForCausalLM",
         processor_class="gptqmodel.models.ports.phi4.processing_phi4.Phi4MMProcessor",
-        tokenizer_class="gptqmodel.models.ports.phi4.tokenization_phi4.Phi4MMTokenizer",
+        tokenizer_class="gptqmodel.models.ports.phi4.tokenization_phi4.Phi4MMTokenizerLoader",
     )
     # The package-owned port replaces Microsoft's remote code: the legacy
     # `speech_conformer_encoder` imported `backoff` and the remote sample code
