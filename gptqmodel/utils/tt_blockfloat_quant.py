@@ -2014,9 +2014,9 @@ def save_blockfloat_model(
     sidecar manifest; the index is the manifest.
 
     Quantized tensors are named after the buffers their module owns
-    (``<prefix>.codes`` / ``.exponents`` / ``.code_shape``), so ``load_state_dict``
-    needs no translation table. The embedding is stored the same way, at
-    ``embed_bits``.
+    (``<prefix>.codes`` / ``.exponents`` / ``.code_shape``). The embedding is
+    stored the same way, at ``embed_bits``. Native reload resolves source
+    module prefixes against its canonical runtime model.
 
     ``block_axis`` is the exponent-block axis of the dense weights being
     written (``"in"`` or ``"out"``, see :func:`gptq_solve_blockfloat`). Already
@@ -2129,7 +2129,7 @@ def save_blockfloat_model(
     if default_bits not in widths:
         default_bits = Counter(bits_per_layer.values()).most_common(1)[0][0]
     embed_prefix = next(
-        (prefix for prefix in bits_per_layer if prefix.endswith("embed_tokens")), None
+        (prefix for prefix in bits_per_layer if hasattr(model.get_submodule(prefix), "num_embeddings")), None
     )
     stored_embed_bits = bits_per_layer[embed_prefix] if embed_prefix else embed_bits
 
@@ -2335,6 +2335,34 @@ def _validate_restored_geometry(
                 )
 
 
+def _translate_blockfloat_checkpoint(model, definition, state, widths):
+    """Resolve released dense and packed names against the same live shell."""
+
+    from ..models.loader import _checkpoint_key_converter
+
+    convert = _checkpoint_key_converter(definition, model, to_runtime=True)
+    prefixes = {
+        prefix: convert(f"{prefix}.weight").rsplit(".", 1)[0]
+        for prefix in widths
+    }
+    runtime_state = {}
+    sources = {}
+    for name, tensor in state.items():
+        prefix, _, leaf = name.rpartition(".")
+        if prefix in prefixes and leaf in {"codes", "code_shape", "exponents", "bias"}:
+            runtime_name = f"{prefixes[prefix]}.{leaf}"
+        else:
+            runtime_name = convert(name)
+        if runtime_name in runtime_state:
+            raise ValueError(
+                f"Block-float checkpoint keys {sources[runtime_name]!r} and "
+                f"{name!r} both resolve to {runtime_name!r}"
+            )
+        runtime_state[runtime_name] = tensor
+        sources[runtime_name] = name
+    return runtime_state, {prefixes[name]: width for name, width in widths.items()}
+
+
 def build_blockfloat_model(
     checkpoint_dir: str, *, dtype=None
 ) -> "tuple":
@@ -2347,6 +2375,7 @@ def build_blockfloat_model(
     ``from_pretrained``; pass ``torch.float32`` to force upcasting.
     """
 
+    from ..models.auto import MODEL_MAP
     from ..models.ports.native.auto import MODEL_FOR_CAUSAL_LM_MAPPING, NativeConfig
     from ..nn_modules.qlinear.tt_blockfloat import swap_blockfloat_modules
 
@@ -2386,6 +2415,7 @@ def build_blockfloat_model(
         model = model_class._from_config(config)
     _cast_model_dtype(model, dtype)
     _sync_config_dtype(model.config, dtype)
+    state, widths = _translate_blockfloat_checkpoint(model, MODEL_MAP.get(config.model_type), state, widths)
 
     block_axis = str(quantization_config.get("block_axis", "in"))
     if block_axis not in ("in", "out"):

@@ -4239,7 +4239,7 @@ def test_gptqmodel_load_consumes_a_blockfloat_checkpoint(tmp_path):
     assert loaded.quantized is True
     assert loaded.quantize_config.method == METHOD.TT_BLOCKFLOAT
 
-    q_proj = loaded.model.model.layers[0].self_attn.q_proj
+    q_proj = loaded.model.model.layers[0].self_attn.q
     assert isinstance(q_proj, TTBlockfloatLinear)
     # The module keeps codes, not a dense weight: 4-bit codes plus one int8
     # exponent per 16 values is 0.5625 bytes per weight.
