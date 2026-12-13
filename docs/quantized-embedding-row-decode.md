@@ -27,19 +27,19 @@ flowchart TD
     C -->|"ids on a different device than qweight"| F
     C -->|"yes"| D["_dequantize_embedding_rows(input_ids)"]
     D --> D1["_embedding_row_codes: qweight.index_select on packed words"]
-    D1 --> D2["metadata.index_select for shift and group"]
+    D1 --> D2["Derive CPU shifts or gather accelerator shifts, then select groups"]
     D2 --> D3["scales * (codes - zeros) for the requested rows only"]
     D3 --> E["Cast to output dtype and reshape"]
 ```
 
-`_embedding_row_decode_state()` builds, once per packed-tensor version, three
-indexing tensors — the packed word row per token, the intra-word shift, and the
-group per token — plus the decoded zero-point table. They are metadata, not
-weights: a `vocab`-length `int32` vector per index, and the small
-`groups x hidden` zero-point table that whole-table decode also decodes. Cache
-keys come from `tensor_cache_key` on `qweight`/`qzeros`/`g_idx`, so a replaced
-or mutated checkpoint rebuilds them; `clear_weight_cache()`, `_apply()`
-(device/dtype moves), and state-dict loads also drop them.
+`_embedding_row_decode_state()` records the group per token and the decoded
+zero-point table. Accelerator continuous layouts also keep packed word and
+shift tables. CPU continuous layouts derive those offsets from each queried
+token and the packing width. This removes two vocabulary-sized int32 arrays
+from CPU state for continuous 2-, 4-, and 8-bit embeddings. Cache keys come
+from `tensor_cache_key` on `qweight`, `qzeros`, and `g_idx`.
+`clear_weight_cache()`, device or dtype moves, and state-dict loads drop the
+metadata.
 
 Supported packed layouts:
 
@@ -128,7 +128,7 @@ flowchart LR
 Row decode retains only indexing metadata. It never writes an unpacked weight
 tensor, so `qweight` stays in its packed 2/3/4/5/6/7/8-bit representation
 across forwards, and no dense table is cached between calls. The decoded
-zero-point table and the three index vectors are metadata that AGENTS.md
+zero-point table and the retained index vectors are metadata that AGENTS.md
 explicitly permits.
 
 `tests/test_quantized_embeddings.py` pins this: it counts `dequantize_weight`
