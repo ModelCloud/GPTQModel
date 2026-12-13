@@ -1379,7 +1379,22 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             inverse=self.weight_scale_semantics != "multiplier",
             dtype=x_flat.dtype,
         )
-        return matmul_fp32_reduce(x_flat, codes.t(), bias=bias)
+        out = matmul_fp32_reduce(x_flat, codes.t(), bias=bias)
+        if x_flat.dtype == torch.bfloat16 and not out.requires_grad:
+            # A finite BF16 operand can still overflow an FP32 dot product.
+            # Revisit only the nonfinite outputs on-device, without retaining
+            # the decoded weight or synchronizing the CPU with the result.
+            del codes
+            return fp8_block_gemv(
+                x_flat,
+                weight,
+                scale,
+                block_size=(int(block_rows), int(block_cols)),
+                inverse=self.weight_scale_semantics != "multiplier",
+                bias=bias,
+                recompute_nonfinite_out=out,
+            )
+        return out
 
     def _forward_block_gemv(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
