@@ -504,6 +504,30 @@ flowchart LR
     B -->|Eager| E["Expand K/V for explicit attention probabilities"]
 ```
 
+## LFM2-VL unresized inputs
+
+LFM2-VL previously resized every input shape group even when image resizing
+was disabled. The processor now preserves aligned input dimensions and
+treats each unresized image as one crop. Placeholder planning uses the same
+dimensions as patch extraction. Requests that enable resize use the existing
+resize and tiling path.
+
+| Resize request | Before | After |
+| --- | --- | --- |
+| Enabled | Resize and tile as configured | Resize and tile as configured |
+| Disabled | Resize anyway | Validate alignment and patchify the original dimensions |
+
+```mermaid
+flowchart LR
+    I["Lfm2VlImageProcessor._preprocess"] --> R{"do_resize"}
+    R -->|Yes| S["resize_and_split"]
+    R -->|No| A{"validate_unresized_size"}
+    A -->|Aligned| O["One crop at input dimensions"]
+    A -->|Unaligned| E["Raise ValueError"]
+    O --> P["Patchify and report spatial shape"]
+    S --> P
+```
+
 ## FalconMamba cached continuation
 
 FalconMamba stores the depthwise convolution tail and the selective scan's
