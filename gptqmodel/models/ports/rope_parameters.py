@@ -276,9 +276,13 @@ def _dynamic_frequency_update(module, position_ids, device, layer_type):
         prefix = f"{layer_type}_"
 
     if seq_len > max_seq_len_cached:
-        inv_freq, module.attention_scaling = ROPE_INIT_FUNCTIONS[rope_type](
+        inv_freq, scale = ROPE_INIT_FUNCTIONS[rope_type](
             module.config, device, seq_len=seq_len, layer_type=layer_type
         )
+        if layer_type is None:
+            module.attention_scaling = scale
+        else:
+            module.attention_scaling[layer_type] = scale
         module.register_buffer(f"{prefix}inv_freq", inv_freq, persistent=False)
         setattr(module, f"{prefix}max_seq_len_cached", seq_len)
 
