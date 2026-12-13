@@ -272,3 +272,17 @@ def test_replay_cache_releases_masks_that_go_out_of_scope():
     del mask
     gc.collect()
     assert key not in attn_mask._KEEP_MASK_CACHE
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_normalize_inference_mask_tracks_mutated_payload_without_version_counter(device):
+    with torch.inference_mode():
+        mask = torch.tensor([[1, 0]], device=device, dtype=torch.long)
+        assert normalize_seq_mask(mask, seq_len=2).tolist() == [[True, False]]
+
+        mask[0, 0] = 0
+        mask[0, 1] = 1
+        assert normalize_seq_mask(mask, seq_len=2).tolist() == [[False, True]]

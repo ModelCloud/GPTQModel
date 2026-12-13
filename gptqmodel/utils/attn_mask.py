@@ -108,7 +108,9 @@ def normalize_seq_mask(
         leaf = mask.get("compression")
         if leaf is None:
             leaf = mask.get("sliding_attention")
-    if leaf is not None:
+    # Inference tensors have no mutation version. A shared cache entry
+    # cannot distinguish a later in-place update to the same tensor.
+    if leaf is not None and not leaf.is_inference():
         return _cached_normalize_seq_mask(mask, leaf, seq_len)
 
     return _normalize_seq_mask(mask, seq_len=seq_len)
