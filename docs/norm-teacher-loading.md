@@ -221,6 +221,28 @@ flowchart TD
     D --> E["Zero masked logit gradients and restore the logit dtype"]
 ```
 
+## Norm gain probe measurements
+
+`_probe_gain_offset` evaluates two candidate gains on a private norm copy.
+Both forwards contribute finite flags and maximum errors for the plain and
+offset hypotheses. These measurements stay on the device until both
+forwards finish, then one transfer supplies the existing host tolerance test.
+
+| Measurement | Previous host reads | Current host reads |
+| --- | ---: | ---: |
+| Finite flags and hypothesis errors from the two forwards | 8 | 1 |
+| Weight validity and regularization scale outside those measurements | 2 | 2 |
+
+```mermaid
+flowchart LR
+    A["_probe_gain_offset evaluates two private norm gains"] --> B["Collect flags and maximum errors on device"]
+    B --> C["Read the measurements together"]
+    C --> D{"Is exactly one hypothesis finite and within tolerance?"}
+    D -->|Yes| E["Return its gain offset"]
+    D -->|No| F["Reject the unsupported probe result"]
+    style F fill:#fee2e2,stroke:#dc2626
+```
+
 ## Gradient validation during norm tuning
 
 The optimizer proceeds only when every selected parameter has a gradient and
