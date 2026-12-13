@@ -52,11 +52,12 @@ def try_gpu(name: str, *args, **kwargs):
 
     if torch.compiler.is_compiling() or not supported_device(args[0]):
         return None
-    if torch.autograd.forward_ad._current_level >= 0:
+    if torch.autograd.forward_ad._current_level >= 0 or torch._C._are_functorch_transforms_active():
         return None
     for arg in (*args, *kwargs.values()):
-        if isinstance(arg, torch.Tensor) and (type(arg) is not torch.Tensor or arg.requires_grad):
-            return None
+        if isinstance(arg, torch.Tensor):
+            if type(arg) is not torch.Tensor or arg.requires_grad or arg.is_neg() or arg.is_conj():
+                return None
     implementation = _implementation(name)
     if implementation is None:
         return None
