@@ -22,7 +22,6 @@ from transformers import GenerationMixin
 from transformers.cache_utils import Cache, CacheLayerMixin, DummyLayer, DynamicLayer
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils import can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -37,6 +36,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
+from ..rope_scaling import ROPE_INIT_FUNCTIONS
 from .configuration_decilm import DeciLMConfig
 
 

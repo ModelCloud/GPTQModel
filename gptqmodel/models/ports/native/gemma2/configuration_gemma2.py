@@ -15,10 +15,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
+
+from ...rope_scaling import RopeParameters
 
 
 @auto_docstring(checkpoint="google/gemma2-7b")

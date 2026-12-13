@@ -4,23 +4,20 @@
 
 import torch
 from torch import nn
-from transformers.modeling_rope_utils import dynamic_rope_update
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.output_capturing import OutputRecorder
 
 from gptqmodel_torch.nn import rotary_cos_sin
-from gptqmodel_torch.phimoe_ops import PhimoeMultiplier, longrope_tables, sparsemixer
+from gptqmodel_torch.phimoe_ops import longrope_tables, sparsemixer
 
+from ...rope_scaling import dynamic_rope_update
 from ..llama.modeling_llama import (
     LlamaAttention,
     LlamaRotaryEmbedding,
-    apply_rotary_pos_emb,
-    eager_attention_forward,
-    repeat_kv,
-    rotate_half,
 )
 from ..mixtral import modeling_mixtral as mixtral
 from .configuration_phimoe import PhimoeConfig
+
 
 load_balancing_loss_func = mixtral.load_balancing_loss_func
 

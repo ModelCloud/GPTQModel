@@ -15,7 +15,6 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 from transformers.utils.type_validators import interval
 
@@ -23,6 +22,7 @@ from gptqmodel_torch.deltanet_config import OlmoDeltaNetConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
+from ...rope_scaling import RopeParameters
 from ..decoder_geometry import InferredHeadDim
 
 

@@ -29,7 +29,6 @@ from transformers.masking_utils import (
 )
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import BaseModelOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, auto_docstring, torch_compilable_check
@@ -45,6 +44,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ..model_entry import TypedPreTrainedModel
+from ..rope_scaling import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from ..rotary import PatternRotaryEmbedding
 from .configuration_lfm3 import Lfm3Config
 

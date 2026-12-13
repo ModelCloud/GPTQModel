@@ -17,14 +17,13 @@
 import math
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.mla_config import LatentProjectionConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
+from ...rope_scaling import RopeParameters
 
 
 @auto_docstring(checkpoint="openbmb/MiniCPM3-4B")
