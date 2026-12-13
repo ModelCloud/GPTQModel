@@ -129,54 +129,54 @@ def test_qwen4_exp_module_tree_quantizes_selected_attention_and_mlp_linears():
     assert Qwen4ExpQModel.hf_conversion_model_type_alias == "qwen4_exp_text"
 
     assert modules[:7] == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
         ["linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z"],
         ["linear_attn.out_proj"],
-        ["mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj"],
-        ["mlp.shared_expert.down_proj"],
+        ["mlp.shared_expert.gate", "mlp.shared_expert.up"],
+        ["mlp.shared_expert.down"],
     ]
     assert len(modules) == 9
     assert flat == {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
         "linear_attn.in_proj_qkv",
         "linear_attn.in_proj_z",
         "linear_attn.out_proj",
-        "mlp.shared_expert.gate_proj",
-        "mlp.shared_expert.up_proj",
-        "mlp.shared_expert.down_proj",
-        "mlp.experts.0.gate_proj",
-        "mlp.experts.0.up_proj",
-        "mlp.experts.0.down_proj",
-        "mlp.experts.1.gate_proj",
-        "mlp.experts.1.up_proj",
-        "mlp.experts.1.down_proj",
-        "mlp.experts.2.gate_proj",
-        "mlp.experts.2.up_proj",
-        "mlp.experts.2.down_proj",
+        "mlp.shared_expert.gate",
+        "mlp.shared_expert.up",
+        "mlp.shared_expert.down",
+        "mlp.experts.0.gate",
+        "mlp.experts.0.up",
+        "mlp.experts.0.down",
+        "mlp.experts.1.gate",
+        "mlp.experts.1.up",
+        "mlp.experts.1.down",
+        "mlp.experts.2.gate",
+        "mlp.experts.2.up",
+        "mlp.experts.2.down",
     }
 
     for name in (
         "self_attn.indexer.index_qk_proj:!",
-        "self_attn.indexer.q_layernorm:!",
+        "self_attn.indexer.q_norm:!",
         "linear_attn.conv1d:!",
         "linear_attn.in_proj_b:!",
         "linear_attn.in_proj_a:!",
         "linear_attn.norm:!",
-        "mlp.gate:!",
+        "mlp.router:!",
         "mlp.shared_expert_gate:!",
     ):
         assert name in captured
 
     shared = [name for block in modules for name in block if name.startswith("mlp.shared_expert.")]
     assert shared == [
-        "mlp.shared_expert.gate_proj",
-        "mlp.shared_expert.up_proj",
-        "mlp.shared_expert.down_proj",
+        "mlp.shared_expert.gate",
+        "mlp.shared_expert.up",
+        "mlp.shared_expert.down",
     ]
 
 
@@ -192,8 +192,8 @@ def test_qwen4_exp_text_uses_causal_lm_paths_and_same_decoder_tree():
     assert Qwen4ExpTextQModel.extract_layers_node() == ["model.layers"]
     assert Qwen4ExpTextQModel.pre_lm_head_norm_module == "model.hyper_connection_mixer"
     assert Qwen4ExpTextQModel.rotary_embedding == "model.rotary_emb"
-    assert modules[0] == ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
-    assert modules[-1][-1] == "mlp.experts.2.down_proj"
+    assert modules[0] == ["self_attn.q", "self_attn.k", "self_attn.v"]
+    assert modules[-1][-1] == "mlp.experts.2.down"
 
 
 def _tiny_qwen4_exp_text_model():
@@ -374,9 +374,9 @@ def test_qwen4_exp_defuser_preserves_model_type_and_forward():
 
     assert model.config.model_type == original_model_type
     assert not hasattr(experts, "gate_up_proj")
-    assert isinstance(experts[0].gate_proj, torch.nn.Linear)
-    assert isinstance(experts[0].up_proj, torch.nn.Linear)
-    assert isinstance(experts[0].down_proj, torch.nn.Linear)
+    assert isinstance(experts[0].gate, torch.nn.Linear)
+    assert isinstance(experts[0].up, torch.nn.Linear)
+    assert isinstance(experts[0].down, torch.nn.Linear)
 
     with torch.inference_mode():
         actual = model(input_ids=input_ids, use_cache=False).logits
