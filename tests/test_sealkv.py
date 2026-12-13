@@ -251,9 +251,9 @@ def test_cuda_sealing_scale_matches_fp64_residual_variance(exponent):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize("bits", [2, 4])
+@pytest.mark.parametrize("bits", [2, 3, 4])
 @torch.inference_mode()
-def test_fused_centering_preserves_exact_sealed_payload(bits):
+def test_fused_center_encode_preserves_exact_sealed_payload(bits):
     from gptqmodel.utils import sealkv_cuda
 
     torch.manual_seed(100 + bits)
