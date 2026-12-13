@@ -422,6 +422,18 @@ def absolute_search_table(table, indices, spec, native, units):
     return decoded
 
 
+def _exact_cell_sum_range(samples, source_dtype):
+    # A power-of-two search scale preserves the source significand width.
+    # If even the worst partial sum fits in 53 bits at the smallest sample's
+    # precision, indexed FP64 additions give the same result in every order.
+    significand_bits = {torch.bfloat16: 8, torch.float16: 11}.get(source_dtype, 24)
+    max_span = 53 - significand_bits - (samples.numel() - 1).bit_length()
+    _, exponents = torch.frexp(samples)
+    highest = exponents.amax()
+    lowest = torch.where(samples != 0, exponents, highest).amin()
+    return bool(highest - lowest <= max_span)
+
+
 def fit_projection_codebook(weight, spec, *, device, native, tile_rows=1, seed=0, loading=0.9):
     """Fit absolute BF16 levels by alternating trellis assignment and Lloyd updates."""
     indices = _indices(spec, device)
@@ -438,8 +450,10 @@ def fit_projection_codebook(weight, spec, *, device, native, tile_rows=1, seed=0
     samples = (samples * units).clamp(-2048, 2048)
     train = samples[:count]
     validation = samples[count:] if count < samples.shape[0] else train
-    entries = torch.arange(spec.table_size, device=device)
     accumulator_dtype = torch.float64 if device.type in ("cpu", "cuda") else torch.float32
+    use_cell_sums = accumulator_dtype == torch.float64 and _exact_cell_sum_range(train, weight.dtype)
+    if not use_cell_sums:
+        entries = torch.arange(spec.table_size, device=device)
     best = table
     best_loss = torch.full((), math.inf, device=device)
     for step in range(7):
@@ -456,9 +470,15 @@ def fit_projection_codebook(weight, spec, *, device, native, tile_rows=1, seed=0
         mirrored = cells >= spec.table_size
         cells = torch.where(mirrored, 2 * (spec.table_size - 1) - cells, cells)
         targets = torch.where(mirrored, -train.flatten(), train.flatten())
-        assigned = cells[:, None] == entries
-        counts = assigned.sum(0)
-        sums = (targets[:, None] * assigned).sum(0, dtype=accumulator_dtype)
+        if use_cell_sums:
+            counts = torch.zeros(spec.table_size, dtype=torch.int32, device=device)
+            sums = torch.zeros(spec.table_size, dtype=torch.float64, device=device)
+            counts.scatter_add_(0, cells, torch.ones_like(cells, dtype=torch.int32))
+            sums.scatter_add_(0, cells, targets.double())
+        else:
+            assigned = cells[:, None] == entries
+            counts = assigned.sum(0)
+            sums = (targets[:, None] * assigned).sum(0, dtype=accumulator_dtype)
         means = ((sums / counts.clamp_min(1)).float() / units).clamp(-limit, limit)
         means = torch.where(counts > 0, means, table.float())
         if spec.trellis_depth > 6:
