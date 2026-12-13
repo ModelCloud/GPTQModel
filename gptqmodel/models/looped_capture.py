@@ -22,7 +22,7 @@ import torch
 
 from ..looper.input_cache import InputCache
 from ..utils.inspect import bound_forward_argument
-from ..utils.looper_helpers import normalize_device_like
+from ..utils.looper_helpers import copy_capture_example, normalize_device_like
 from ..utils.model import get_module, move_to, nested_move_to
 from ..utils.torch import CPU
 
@@ -175,7 +175,7 @@ class LoopedLayerCaptureMixin:
             )
         try:
             for batch_index, example in enumerate(calibration_data):
-                example = self.move_input_capture_example(example, device)
+                example = self.move_input_capture_example(copy_capture_example(example), device)
                 self._looped_capture_batch_index = batch_index
                 try:
                     self.model(**example, use_cache=False)
