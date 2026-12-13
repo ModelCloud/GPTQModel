@@ -304,7 +304,8 @@ class NfxDeviceLinear(NativeLinear):
         x = x.reshape(-1, self.in_features)
         bias = self.bias
         needs_grad = torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad))
-        if needs_grad:
+        # Raw native writes cannot carry canonical forward-mode tangents.
+        if needs_grad or (self.packed is not None and torch.autograd.forward_ad._current_level >= 0):
             packed, escapes = self.packed, self.escapes
             if packed is None:
                 packed, escapes, _ = self._planes().canonical()
