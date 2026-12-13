@@ -86,3 +86,12 @@ def test_solve_ex_current_stream_and_graph(device):
     torch.cuda.current_stream(device).wait_event(ready)
     torch.testing.assert_close(answer.result, rhs)
     torch.testing.assert_close(answer.info, torch.zeros_like(answer.info))
+
+
+def test_solve_matches_oracle_and_checks_singularity(device):
+    matrix = _system(128, 16, torch.float32, device)
+    rhs = torch.rand(128, 16, 1, device=device)
+    _assert_relative(native.solve(matrix, rhs), torch.linalg.solve(matrix.double(), rhs.double()))
+    matrix[0, 4].zero_()
+    with pytest.raises(torch.linalg.LinAlgError):
+        native.solve(matrix, rhs)
