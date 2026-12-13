@@ -24,18 +24,18 @@ budget the row survives as pure padding with an all-zero attention mask. Such a
 row passes the minimum-length check (which measures width on the batched path)
 and contributes nothing but zeros to the Hessian.
 
-The trimmed length is measured on the retained tokens instead. The diagram below
+The budget applies to the span between the first and last attended positions. Interior masked positions remain in that span. The diagram below
 is the per-row path, taken when `concat_size` is not set:
 
 ```mermaid
 flowchart TD
     A["row_ids, row_mask from _pack_ids"] --> B{"padded width > max_positions"}
     B -- "no" --> I
-    B -- "yes" --> D["real_positions = positions where row_mask is truthy"]
-    D --> E["real_ids = row_ids[real_positions]<br/>real_mask = row_mask[real_positions]"]
+    B -- "yes" --> D["Find first_real and last_real"]
+    D --> E["Slice row_ids and row_mask to the attended span"]
     E --> F{"truncation_side"}
-    F -- "right (HF default)" --> G["real_ids[:max_positions]"]
-    F -- "left" --> H["real_ids[-max_positions:]"]
+    F -- "right (HF default)" --> G["Slice IDs and mask from the start"]
+    F -- "left" --> H["Slice IDs and mask from the end"]
     G --> I{"row has at least one real token"}
     H --> I
     I -- "no" --> J["drop row, count in dropped_padded_row_count"]
@@ -58,7 +58,7 @@ which end of an over-long row is kept.
 
 | Mechanism | Before (`utils/calibration.py:472-490`) | After |
 | --- | --- | --- |
-| Budget measured on | Padded width, `row_ids[:max_positions]` / `row_ids[-max_positions:]` | Real tokens only, after stripping positions where the mask is falsy |
+| Budget measured on | Padded width, `row_ids[:max_positions]` / `row_ids[-max_positions:]` | Attended span after stripping contiguous edge padding |
 | Left-padded over-long row | Leading pads consumed the budget, tail tokens dropped | Pads stripped first, then real tokens truncated by `truncation_side` |
 | Row whose padding fills the budget | Emitted as all-pad with an all-zero mask | No real token remains: the row is dropped and counted |
 | Row that is all padding below the budget | Emitted as all-pad with an all-zero mask | Dropped as well: the rule is "no all-pad row", not "no all-pad row after trimming" |
@@ -73,7 +73,7 @@ which end of an over-long row is kept.
 | Item where only some rows are all padding | n/a | Remaining rows are kept in order; the dropped row never reaches the Hessian |
 | Item already ragged before trimming | Row lists of unequal width would fail the non-batched stack | Only rows that were actually trimmed are re-laid-out; untrimmed items are untouched |
 | `max_positions` unresolved | No trimming at all | No budget is applied; pre-padded rows are still stripped (see below) |
-| User row that keeps interior padding | Untouched below the budget | Unchanged below the budget; over-long rows now keep every truthy position, so an interior pad is removed rather than surviving as a hole |
+| User row that keeps interior padding | Untouched below the budget | Unchanged below the budget; overlong rows preserve interior mask zeros inside the truncated span |
 
 ## `concat_size` reverses the order: pack, then filter
 
@@ -190,7 +190,7 @@ Padding is stripped for every row, trimmed or not:
 ```mermaid
 flowchart TD
     A["row_ids, row_mask"] --> B{"padded width > max_positions"}
-    B -- "yes" --> C["strip truthy positions, then truncate by truncation_side"]
+    B -- "yes" --> C["Trim edge padding, then truncate IDs and mask by truncation_side"]
     B -- "no" --> D{"row_mask has exactly one<br/>contiguous run of truthy positions"}
     D -- "no, interior zeros" --> E["keep the row as given"]
     D -- "yes" --> F["row_ids[first_real : last_real + 1]<br/>row_mask[first_real : last_real + 1]"]
@@ -206,7 +206,7 @@ flowchart TD
 whose truthy positions form one contiguous run has its edge pads removed; the
 sort and `collate_data` then see real lengths and re-pad per batch. A row with
 interior mask zeros (a caller-built mask, not tokenizer padding) is left
-untouched, so its mask keeps its original holes.
+untouched below the budget and keeps its original holes within the retained span when truncated.
 
 The strip is unconditional: it runs for a row below the budget whether or not
 `concat_size` is set. With `concat_size` the packer stripped these pads anyway,
