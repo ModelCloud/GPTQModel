@@ -2918,11 +2918,12 @@ def ModelWriter(cls):
                 for attr in ("attn_implementation", "_attn_implementation"):
                     if hasattr(target, attr):
                         removed[attr] = getattr(target, attr)
-                        # Avoid AttributeError: property '_attn_implementation' of 'Qwen2Config' object has no deleter
                         try:
                             delattr(target, attr)
-                        except Exception:
-                            pass
+                        except AttributeError:
+                            # Some config properties, including Qwen2's
+                            # attention implementation, have no deleter.
+                            continue
                 return removed
 
             generation_config = getattr(model_for_save, "generation_config", None)
