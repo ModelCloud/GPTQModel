@@ -208,3 +208,23 @@ def test_optimize_compiles_a_tiny_paro_model_without_breaks():
         out = harness.model(x)
     assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])
     torch.testing.assert_close(out, reference, atol=2e-2, rtol=1e-2)
+
+
+def test_paro_triton_flattens_a_batched_suffix_once():
+    module, _ = _build_nonidentity_layer()
+    k = module.in_features
+    x = torch.randn(8, 5, k, dtype=torch.float16, device="cuda")[:, -2:, :]
+    assert not x.is_contiguous()
+    with torch.inference_mode():
+        expected = module(x.reshape(-1, k)).reshape(*x.shape[:-1], module.out_features)
+        module(x)
+        with torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True
+        ) as profile:
+            actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    clones = sum(
+        event.count for event in profile.key_averages(group_by_input_shape=True)
+        if event.key == "aten::clone" and event.input_shapes[0] == list(x.shape)
+    )
+    assert clones == 1

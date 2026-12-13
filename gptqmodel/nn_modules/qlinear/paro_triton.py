@@ -296,7 +296,7 @@ class ParoTritonLinear(ParoLinear):
         # ``generate()`` decode feeds ``hidden_states[:, -1:, :]``, which is a
         # strided view. The fused rotation op rejects non-contiguous inputs
         # (#4072), so pack the flat activation before rotating it.
-        x_flat = x.reshape(-1, x.shape[-1]).contiguous()
+        x_flat = adapter_input.contiguous()
         rotated = self._rotate_inputs(x_flat)
 
         plan = self._select_plan(self._classify_forward_kind(x, x_flat), rotated)
