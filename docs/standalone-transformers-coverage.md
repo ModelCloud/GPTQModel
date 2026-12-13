@@ -2602,6 +2602,8 @@ The released Qwen2-VL, dense Qwen3-VL, and Qwen2-Audio providers can use the sam
 
 Qwen2.5-VL, Qwen3-VL MoE, Qwen2.5-Omni, and Qwen3-Omni MoE use the same decoder under the same provider condition. Qwen2.5-VL retains the serialized graph when that graph is authoritative for the checkpoint.
 
+The InternVL Chat factory can use the same decoder after qualifying the released Qwen2 or Qwen3 text architecture. The standard InternVL and Ovis2.5/Ovis2.6 loaders also use it when they retain the vendored Qwen2 tokenizer. Ovis keeps the checkpoint's authoritative serialized graph when selected, and the media processor retains the selected tokenizer.
+
 | Checkpoint model type | Previous standalone route | Current standalone route |
 | --- | --- | --- |
 | `qwen4`, `qwen4_dense`, `qwen4dense` | Unsupported | Dense vision and text |
