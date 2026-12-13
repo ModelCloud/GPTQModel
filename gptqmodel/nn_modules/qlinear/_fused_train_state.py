@@ -606,8 +606,7 @@ def _discriminating_operands(module: nn.Module):
 
     These, and only these, can tell a checkpoint-shaped state dict apart from
     the model's own runtime ``state_dict()``. The CPU int4pack transform keeps
-    ``scales`` at its checkpoint shape and the AVX512 transform keeps ``bias``
-    at its checkpoint shape (only the dtype widens), so neither is decisive.
+    ``scales`` at its checkpoint shape, so its shape is not decisive.
     """
 
     snapshot = getattr(module, "_fused_train_state", None) or {}

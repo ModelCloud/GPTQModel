@@ -28,7 +28,7 @@ from ._fused_train_state import (
 )
 from ._numerics import matmul_fp32_reduce
 from .torch_aten_kernel import TorchAtenLinear
-from .torch_cpu_avx512 import _fake_gemm_int4_qzero_group_scaled, unpack_hf_int4
+from .torch_cpu_avx512 import _avx512_launch_bias, _fake_gemm_int4_qzero_group_scaled, unpack_hf_int4
 
 
 log = setup_logger()
@@ -41,9 +41,8 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
     SUPPORTS_METHODS = [METHOD.AWQ]
     SUPPORTS_FORMATS = {FORMAT.GEMM: 120}
 
-    # ``transform_cpu`` widens scales *and* bias to FP32 in place, so both must
-    # be restored before a checkpoint load or save.
-    _FUSED_TRAIN_STATE_NAMES = ("qweight", "qzeros", "scales", "bias")
+    # Only transformed checkpoint operands need a snapshot for reload or save.
+    _FUSED_TRAIN_STATE_NAMES = ("qweight", "qzeros", "scales")
     # ``pack_awq_int4`` is a pure nibble permutation whose inverse is
     # ``rebuild_avx512_awq_qweight`` (pure Torch), so the checkpoint ``qweight``
     # is rebuilt on save instead of kept resident (#5013).
@@ -212,11 +211,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         if scales.data_ptr() == self.scales.data_ptr():
             scales = detach_cpu_operand(scales)
         self.scales = scales.contiguous()
-        if self.bias is not None:
-            bias = self.bias.to(torch.float32)
-            if bias.data_ptr() == self.bias.data_ptr():
-                bias = detach_cpu_operand(bias)
-            self.bias = bias.contiguous()
+        self.bias = detach_cpu_operand(self.bias)
         self.qweight, self.qzeros = self.pack_awq_int4_kernel(
             self.qweight,
             self.qzeros,
@@ -236,7 +231,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         """Re-finalize the checkpoint layout after a device move.
 
         ``transform_cpu`` packs the weight for this device and keeps
-        ``scales``/``bias`` in FP32 for the AVX512 kernel. A device move
+        ``scales`` in FP32 for the AVX512 kernel. A device move
         (including ``meta``) invalidates the packed layout, so the checkpoint
         snapshot is restored and the next forward re-transforms. Weight dtypes
         are frozen after the first forward (contracts/kernel/forward-dtype.md),
@@ -255,7 +250,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         """Restore the FP32 kernel ABI after a load or explicit cache clear.
 
         ``_apply`` above preserves the operands exactly, but a checkpoint load
-        or an external caller may still install a narrower ``scales``/``bias``.
+        may still install narrower ``scales``.
         The packed codes are already in the kernel layout, so only the affine
         dtype needs re-establishing. The checkpoint snapshot is not restored
         here; only an explicit checkpoint load, export, or training resume does
@@ -267,8 +262,6 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
             return
         if self.scales.dtype != torch.float32:
             self.scales = self.scales.to(torch.float32).contiguous()
-        if self.bias is not None and self.bias.dtype != torch.float32:
-            self.bias = self.bias.to(torch.float32).contiguous()
 
     def transform(self, device):
         if device == "cpu":
@@ -354,7 +347,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
             zeros,
             scales,
             self.group_size,
-            self.bias,
+            _avx512_launch_bias(self.bias),
         )
         return out
 

@@ -551,3 +551,23 @@ flowchart TD
 | `tests/kernels/test_linear_fp32_reduce.py::test_compiled_bias_path_uses_a_lowerable_gemm` | the compiled graph contains no `addmm` |
 | `tests/kernels/test_w4afp8_gb10.py::test_w4afp8_linear_runs_under_torch_compile` | W4A runs inside `torch.compile` |
 | `tests/test_train_mode_atomicity.py` | a failed `.train()` leaves no module in training mode |
+
+### AVX512 bias storage and launch precision
+
+The AVX512 FP32 epilogue reads an FP32 bias operand. GPTQ and AWQ keep the
+registered checkpoint bias in its original FP16, BF16, or FP32 dtype. The
+shared launch helper widens and compacts it for the call. A contiguous FP32
+bias already satisfies the ABI and needs no copy.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Packed layout installation | Widen the registered bias and keep a checkpoint snapshot | Detach its checkpoint mapping in the original dtype |
+| AVX512 launch | Read the widened registered buffer | Read the operand from `_avx512_launch_bias` |
+| Checkpoint save | Restore the saved bias view from the snapshot | Emit the registered bias |
+
+```mermaid
+flowchart LR
+    A["Registered checkpoint bias"] --> B["_avx512_launch_bias"]
+    B --> C["FP32 epilogue"]
+    A --> D["state_dict"]
+```

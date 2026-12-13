@@ -149,6 +149,11 @@ def avx512_checkpoint_bytes(
     return checkpoint.reshape(out_features, half_in)
 
 
+def _avx512_launch_bias(bias: torch.Tensor | None) -> torch.Tensor | None:
+    """Widen checkpoint bias values for the shared native epilogue."""
+    return None if bias is None else bias.to(torch.float32).contiguous()
+
+
 class TorchCpuAvx512Linear(TorchAtenLinear):
     # The AVX512 kernel consumes the ragged final group; unlike ATen's
     # int4pack op it does not require in_features % group_size == 0.
@@ -200,9 +205,8 @@ class TorchCpuAvx512Linear(TorchAtenLinear):
 
     QUANT_TYPE = "torch_cpu_avx512"
 
-    # ``transform_cpu`` widens scales *and* bias to FP32 in place, so both must
-    # be restored before a checkpoint load or save.
-    _FUSED_TRAIN_STATE_NAMES = ("qweight", "qzeros", "scales", "bias")
+    # Only transformed checkpoint operands need a snapshot for reload or save.
+    _FUSED_TRAIN_STATE_NAMES = ("qweight", "qzeros", "scales")
     # ``unpack_hf_int4`` is the verified inverse of ``pack_hf_int4``, so the
     # checkpoint ``qweight`` is rebuilt on save instead of kept resident. The
     # remaining snapshot entries are per-column metadata, not the packed weight.
@@ -304,11 +308,7 @@ class TorchCpuAvx512Linear(TorchAtenLinear):
         if scales.data_ptr() == self.scales.data_ptr():
             scales = detach_cpu_operand(scales)
         self.scales = scales.contiguous()
-        if self.bias is not None:
-            bias = self.bias.to(torch.float32)
-            if bias.data_ptr() == self.bias.data_ptr():
-                bias = detach_cpu_operand(bias)
-            self.bias = bias.contiguous()
+        self.bias = detach_cpu_operand(self.bias)
 
         if self.pack_gptq_int4_kernel is None:
             ok, err = type(self).cached_validate_once()
@@ -401,7 +401,7 @@ class TorchCpuAvx512Linear(TorchAtenLinear):
             zeros,
             scales,
             self.group_size,
-            self.bias,
+            _avx512_launch_bias(self.bias),
         )
         return out
 
