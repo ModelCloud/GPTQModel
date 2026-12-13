@@ -2,6 +2,7 @@
 """Native Gemma3 replay only transfers metadata for the active layer type."""
 
 from collections import Counter
+from threading import Lock, local
 
 import pytest
 import torch
@@ -26,7 +27,18 @@ def _tensor_leaves(value):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires native CUDA transfers")
-def test_unused_native_layer_type_metadata_does_not_cross_devices(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "parallel",
+    (
+        pytest.param(False, id="serial"),
+        pytest.param(
+            True,
+            id="parallel",
+            marks=pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two CUDA devices"),
+        ),
+    ),
+)
+def test_unused_native_layer_type_metadata_does_not_cross_devices(tmp_path, monkeypatch, parallel):
     config = Gemma3TextConfig(
         vocab_size=128, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
         num_attention_heads=2, num_key_value_heads=1, head_dim=16,
@@ -38,7 +50,7 @@ def test_unused_native_layer_type_metadata_does_not_cross_devices(tmp_path, monk
     Gemma3ForCausalLM(config).eval().save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=128)
     cfg = QuantizeConfig(bits=4, group_size=32, device="cuda:0", offload_to_disk=False,
-                         calibration_data_device="cpu", auto_forward_data_parallel=False)
+                         calibration_data_device="cpu", auto_forward_data_parallel=parallel)
     generator = torch.Generator().manual_seed(1234)
     rows = [
         {"input_ids": torch.randint(3, 128, (64,), generator=generator),
@@ -46,34 +58,52 @@ def test_unused_native_layer_type_metadata_does_not_cross_devices(tmp_path, monk
         for _ in range(6)
     ]
     counts = {False: Counter(), True: Counter()}
-    current_type = None
+    active_layer = local()
+    lock = Lock()
+    devices_seen = {False: set(), True: set()}
     eager = True
-    run = forward_executor.ForwardExecutor.run_single
+    serial_run = forward_executor.ForwardExecutor.run_single
+    parallel_run = forward_executor.ForwardExecutor.run_parallel
     transfer = looper_helpers.move_replay_kwarg_to_device
 
-    def observe(executor, **kwargs):
-        nonlocal current_type
-        current_type = model._resolve_layer_replay_type(kwargs["module"], config.layer_types)
+    def observe_layer(layer, run, *args, **kwargs):
+        active_layer.layer_type = model._resolve_layer_replay_type(layer, config.layer_types)
         try:
-            return run(executor, **kwargs)
+            return run(*args, **kwargs)
         finally:
-            current_type = None
+            active_layer.layer_type = None
+
+    def observe_serial(executor, **kwargs):
+        return observe_layer(kwargs["module"], serial_run, executor, **kwargs)
+
+    def observe_worker(module, *args, **kwargs):
+        return observe_layer(module, looper_helpers.forward_batch_worker, module, *args, **kwargs)
+
+    def observe_parallel(executor, **kwargs):
+        return parallel_run(executor, forward_batch_worker_fn=observe_worker, **kwargs)
 
     def observe_transfer(key, value, device):
         moved = (
             looper_helpers.move_nested_to_device(value, device=device)
             if eager else transfer(key, value, device)
         )
+        current_type = getattr(active_layer, "layer_type", None)
         if isinstance(value, dict) and "by_type" in value and current_type:
+            batch_counts = Counter()
             for layer_type, source in value["by_type"].items():
                 target = moved["by_type"][layer_type]
                 for before, after in zip(_tensor_leaves(source), _tensor_leaves(target), strict=True):
                     if before.device != after.device:
-                        counts[eager]["used" if layer_type == current_type else "unused"] += before.nbytes
+                        batch_counts["used" if layer_type == current_type else "unused"] += before.nbytes
+            with lock:
+                counts[eager].update(batch_counts)
+                devices_seen[eager].add(device)
         return moved
 
-    monkeypatch.setattr(forward_executor.ForwardExecutor, "run_single", observe)
+    monkeypatch.setattr(forward_executor.ForwardExecutor, "run_single", observe_serial)
+    monkeypatch.setattr(forward_executor.ForwardExecutor, "run_parallel", observe_parallel)
     monkeypatch.setattr(forward_executor, "move_replay_kwarg_to_device", observe_transfer)
+    monkeypatch.setattr(looper_helpers, "move_replay_kwarg_to_device", observe_transfer)
     packed = {}
     for eager in (True, False):
         model = GPTQModel.load(str(tmp_path), cfg, backend=BACKEND.TORCH)
@@ -85,6 +115,8 @@ def test_unused_native_layer_type_metadata_does_not_cross_devices(tmp_path, monk
             if key.rsplit(".", 1)[-1] in {"qweight", "qzeros", "scales", "g_idx"}
         }
 
+    if parallel:
+        assert devices_seen[True] == devices_seen[False] == {torch.device("cuda:0"), torch.device("cuda:1")}
     assert counts[True]["unused"] > 0
     assert counts[False]["unused"] == 0
     assert len(packed[True]) == 56
