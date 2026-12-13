@@ -4,6 +4,9 @@ import subprocess
 import sys
 from textwrap import dedent
 
+import pytest
+import torch
+
 
 def test_awq_checkpoint_inference_without_transformers(tmp_path):
     subprocess.run([sys.executable, "-c", dedent("""
@@ -131,3 +134,33 @@ def test_standalone_awq_cuda_rounds_once_after_reduction():
                 expected = torch.addmm(offset, values, weight, out_dtype=torch.float32)
             actual = awq_linear(values, packed_weight, packed_zero, scales, bits=4, group_size=group, bias=offset)
             torch.testing.assert_close(actual, expected.to(values.dtype), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("bits", [2, 3, 5, 6, 7, 8])
+@pytest.mark.parametrize("width", [1, 17, 33, 79])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_generic_awq_packer_matches_scalar_little_endian_words(device, bits, width):
+    from gptqmodel_torch.awq import pack_awq
+
+    mask = (1 << bits) - 1
+    weights = torch.arange(width * 4, dtype=torch.int32, device=device).reshape(width, 4).T - 9
+    zeros = weights[1::2]
+
+    def oracle(values):
+        result = []
+        for row in values.tolist():
+            stream = sum((value & mask) << (index * bits) for index, value in enumerate(row))
+            words = [(stream >> offset) & 0xffffffff for offset in range(0, width * bits, 32)]
+            result.append([word if word < 2**31 else word - 2**32 for word in words])
+        return torch.tensor(result, dtype=torch.int32, device=device)
+
+    reference_weight = oracle(weights)
+    reference_zeros = oracle(zeros)
+    original = weights.clone()
+    qweight, qzeros = pack_awq(weights, zeros, bits)
+    assert qweight.is_contiguous() and qzeros.is_contiguous()
+    torch.testing.assert_close(weights, original, rtol=0, atol=0)
+    torch.testing.assert_close(qweight, reference_weight, rtol=0, atol=0)
+    torch.testing.assert_close(qzeros, reference_zeros, rtol=0, atol=0)
