@@ -357,6 +357,11 @@ def tune_norm_params(
             scales = [entry.scale for entry in train_entries]
             master = [b.clone().requires_grad_(True) for b in base]
             optimizer = torch.optim.Adam(master, lr=config.lr)
+            regularized = config.reg != 0
+            if not regularized:
+                # Adam clears these buffers in place between steps.
+                for m in master:
+                    m.grad = torch.zeros_like(m)
 
             model.eval()
             teacher.eval()
@@ -420,11 +425,15 @@ def tune_norm_params(
                 kl.backward()
                 del target, student, token_kl
 
-                penalty = sum(
-                    (((m - b) / s).square().mean()).to(kl.device)
-                    for m, b, s in zip(master, base, scales)
-                )
-                (config.reg * penalty).backward()
+                report_step = step == 1 or step % log_every == 0 or step == config.steps
+                if regularized or report_step:
+                    with torch.set_grad_enabled(regularized):
+                        penalty = sum(
+                            (((m - b) / s).square().mean()).to(kl.device)
+                            for m, b, s in zip(master, base, scales)
+                        )
+                    if regularized:
+                        (config.reg * penalty).backward()
 
                 if step == 1:
                     missing = [entry.label for entry, param in zip(train_entries, params) if param.grad is None]
@@ -458,7 +467,7 @@ def tune_norm_params(
                     skipped += 1
                 optimizer.zero_grad(set_to_none=False)
 
-                if step == 1 or step % log_every == 0 or step == config.steps:
+                if report_step:
                     entry = {"step": step, "kl": float(kl.detach()), "penalty": float(penalty.detach())}
                     history.append(entry)
                     log.info(
