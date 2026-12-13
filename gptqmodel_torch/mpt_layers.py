@@ -30,8 +30,9 @@ class MptAttention(nn.Module):
         self.softmax_scale = config.attn_config.softmax_scale or self.head_dim**-0.5
         self.clip_qkv = config.attn_config.clip_qkv
         self.attn_dropout_p = config.attn_config.attn_pdrop
-        self.fused_qkv = linear(config.d_model, config.d_model * 3, bias=False)
-        self.out = linear(config.d_model, config.d_model, bias=False)
+        use_bias = not getattr(config, "no_bias", True)
+        self.fused_qkv = linear(config.d_model, config.d_model * 3, bias=use_bias)
+        self.out = linear(config.d_model, config.d_model, bias=use_bias)
 
     def forward(self, hidden_states, position_bias, cache=None, attention_mask=None, **kwargs):
         packed = self.fused_qkv(hidden_states)
@@ -53,9 +54,10 @@ class MptAttention(nn.Module):
 class MptMLP(nn.Module):
     def __init__(self, config, *, linear=nn.Linear):
         super().__init__()
-        self.up = linear(config.d_model, config.d_model * 4, bias=False)
+        use_bias = not getattr(config, "no_bias", True)
+        self.up = linear(config.d_model, config.d_model * 4, bias=use_bias)
         self.act = nn.GELU()
-        self.down = linear(config.d_model * 4, config.d_model, bias=False)
+        self.down = linear(config.d_model * 4, config.d_model, bias=use_bias)
         self.dropout = config.attn_config.attn_pdrop
 
     def forward(self, hidden_states, residual):
