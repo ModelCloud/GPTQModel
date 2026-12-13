@@ -16,6 +16,7 @@ def _awq_affine_qparams(
     scaled_zero_offset: bool = False,
     minimum: Optional[torch.Tensor] = None,
     maximum: Optional[torch.Tensor] = None,
+    range_is_safe: bool = False,
 ):
     """Choose affine metadata whose used codes can be decoded in the input dtype."""
 
@@ -42,8 +43,8 @@ def _awq_affine_qparams(
     # maximum code can also decode outside the dtype even when the scale itself
     # is finite (for example 15 * 4368 > FP16_MAX).
     scale_limit = limits.max / max_code
-    repair_mask = ~torch.isfinite(scales) | (scales.float() > scale_limit)
-    repair = bool(repair_mask.any())
+    repair_mask = None if range_is_safe else ~torch.isfinite(scales) | (scales.float() > scale_limit)
+    repair = repair_mask is not None and bool(repair_mask.any())
     if repair:
         wide_scales = (maximum.float() / max_code - minimum.float() / max_code).clamp(min=1e-5 / max_code)
         scales = torch.where(~torch.isfinite(scales), wide_scales.to(w.dtype), scales)

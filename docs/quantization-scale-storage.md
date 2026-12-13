@@ -582,3 +582,20 @@ packing to decoding: `65504`, `-65504`, `65472` and `60000` in GEMM and GEMV
 layouts, exact `qweight`/`qzeros` words, the in-place candidate-search parity,
 the offset layouts' rejection, an FP32 source narrowed to FP16 storage, a
 subnormal-scale control, and a bit-identical ordinary-range control.
+
+## AWQ affine clip range validation
+
+The affine clip search validates the source magnitude once. Every candidate
+clamps those weights, so the same conservative bound applies to every
+candidate chunk. If the bound is too wide to prove a finite code grid, each
+candidate uses the existing affine range repair. The prior scorer always read
+the candidate repair verdict back to the host, even with a safely bounded weight.
+
+```mermaid
+flowchart TD
+    A["AWQProcessor._compute_best_clip"] --> B{"Asymmetric weights within the safe bound?"}
+    B -- yes --> F["_awq_affine_qparams<br/>use the proven finite grid"]
+    B -- no --> R["_awq_affine_qparams<br/>check and repair if required"]
+    F --> C["Score candidate reconstructions"]
+    R --> C
+```
