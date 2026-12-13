@@ -738,7 +738,9 @@ def gptq_nvfp4_quantize(
         units[:, start:stop] = torch.stack(group_units, dim=1)
 
     codes = e2m1_codes(units)
-    quantized = units * scales.repeat_interleave(NVFP4_BLOCK, dim=1)
+    # The code bytes own the normalized values now. Reuse the replay buffer
+    # and broadcast each block's scale over its sixteen columns.
+    quantized = units.view(rows, groups, NVFP4_BLOCK).mul_(scales.unsqueeze(-1)).view_as(units)
 
     stats = None
     if selector == "schur_replay":

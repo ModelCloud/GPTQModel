@@ -68,6 +68,22 @@ factor when device and damping match. Low-sample fallback rounds each block
 independently and computes its loss directly from squared residuals and source
 weights. The factor cache is released when the cohort's tasks finish.
 
+### Reconstructing GPTQ replay weights
+
+Previously, finalizing replay repeated each block scale over sixteen input
+columns, then allocated a second full matrix for the product.
+
+```mermaid
+flowchart LR
+    A[Normalized E2M1 values] --> B[Derive independent code bytes]
+    A --> C[View replay buffer as sixteen-column blocks]
+    D[Compact block scales] --> C
+    C --> E[Scale replay blocks in place]
+```
+
+The packed code bytes own the normalized values before the replay buffer is
+scaled, so the buffer can become the reconstructed weight.
+
 ## Load and save lifecycle
 
 ```mermaid

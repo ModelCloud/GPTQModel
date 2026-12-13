@@ -59,6 +59,33 @@ def _objective(quantized: torch.Tensor, weight: torch.Tensor, hessian: torch.Ten
     return (torch.trace(delta @ hessian @ delta.T) / weight.shape[0]).item()
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("selector", ["max", "schur_replay"])
+def test_nvfp4_hessian_replay_broadcasts_compact_scales(device, selector):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+
+    generator = torch.Generator().manual_seed(8554)
+    weight = torch.randn(12, 64, generator=generator).bfloat16().to(device)
+    hessian = _spd_hessian(64, seed=8554).to(device)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        result = gptq_nvfp4_quantize(weight, hessian, selector=selector)
+
+    levels = torch.tensor(
+        [0, 0.5, 1, 1.5, 2, 3, 4, 6, -0.0, -0.5, -1, -1.5, -2, -3, -4, -6],
+        device=device, dtype=torch.float64,
+    )
+    codes = torch.stack((result.packed & 15, result.packed >> 4), dim=-1).flatten(-2).long()
+    exponent = (result.scale_codes >> 3).double()
+    mantissa = (result.scale_codes & 7).double()
+    local = torch.where(exponent == 0, mantissa * 2.0**-9, (1 + mantissa / 8) * torch.exp2(exponent - 7))
+    scale = (local * result.global_scale.double()).float()
+    expected = (levels[codes].reshape(12, 4, 16) * scale.unsqueeze(-1)).float().reshape_as(weight)
+
+    torch.testing.assert_close(result.weight, expected, rtol=0, atol=0)
+    assert "aten::repeat_interleave" not in {item.key for item in profile.key_averages()}
+
+
 def test_e4m3_grid_is_the_126_positive_finite_values():
     grid = e4m3_positive_values()
     assert grid.numel() == 126
