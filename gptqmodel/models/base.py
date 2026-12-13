@@ -1780,6 +1780,17 @@ def _direct_scale(checkpoint_tensors):
     return scale if isinstance(scale, torch.Tensor) else checkpoint_tensors.get("scale")
 
 
+def _load_norm_teacher(path, *, dtype: torch.dtype, trust_remote_code: bool) -> nn.Module:
+    """Load the teacher on CPU. Its caller owns device placement."""
+    teacher_trust = resolve_trust_remote_code(path, trust_remote_code=trust_remote_code)
+    config = load_model_config(path, trust_remote_code=teacher_trust)
+    loader = local_model_loader_for_config(config.to_dict()) or AutoModelForCausalLM
+    # GPT-QModel-owned construction shares the load lock with model loading.
+    # Weight I/O remains outside the process-wide framework construction window.
+    with model_load_lock():
+        return loader.from_pretrained(path, config=config, dtype=dtype, trust_remote_code=teacher_trust)
+
+
 class BaseQModel(nn.Module):
     # Class-method APIs remain available to model definitions.  Calls through
     # an instance are wrapped in ``__getattribute__`` below so they resolve
@@ -4028,32 +4039,41 @@ class BaseQModel(nn.Module):
             )
 
         norm_names = None
+        prepared_teacher = None
         if norm is not None:
-            # The whole norm pre-flight: every rejection has to land before the
-            # embeddings are replaced, or the in-session model keeps a quantized
-            # embedding that no later requantize() accepts (#5118).
             norm_names = self._validate_requantize_norm(
                 calibration=calibration, norm=norm, tokenizer=tokenizer
             )
+            if embed_quant_config is not None and not isinstance(norm.teacher, nn.Module):
+                # A valid config does not guarantee that teacher weights can load.
+                prepared_teacher = _load_norm_teacher(
+                    norm.teacher, dtype=self.model.dtype, trust_remote_code=getattr(self, "trust_remote_code", False)
+                )
 
-        result = {}
-        if embed_quant_config is not None:
-            result = self._requantize_embeddings(
-                calibration=calibration,
-                embed_quant_config=embed_quant_config,
-                tokenizer=tokenizer,
-                backend=backend,
-                adapter=adapter,
-            )
-        if norm is not None:
-            result = dict(result or {})
-            result["norm"] = self._requantize_norm(
-                calibration=calibration,
-                norm=norm,
-                tokenizer=tokenizer,
-                names=norm_names,
-            )
-        return result
+        try:
+            result = {}
+            if embed_quant_config is not None:
+                result = self._requantize_embeddings(
+                    calibration=calibration,
+                    embed_quant_config=embed_quant_config,
+                    tokenizer=tokenizer,
+                    backend=backend,
+                    adapter=adapter,
+                )
+            if norm is not None:
+                result = dict(result or {})
+                result["norm"] = self._requantize_norm(
+                    calibration=calibration,
+                    norm=norm,
+                    tokenizer=tokenizer,
+                    names=norm_names,
+                    prepared_teacher=prepared_teacher,
+                )
+            return result
+        finally:
+            if prepared_teacher is not None:
+                del prepared_teacher
+                torch_empty_cache()
 
     def _validate_requantize_norm(
         self,
@@ -4062,16 +4082,7 @@ class BaseQModel(nn.Module):
         norm: NormConfig,
         tokenizer: Optional[PreTrainedTokenizerBase],
     ) -> List[str]:
-        """Reject every invalid norm request before the model is mutated (#5118).
-
-        ``requantize(embed_quant_mode=..., norm=...)`` packs the embeddings
-        first. A rejected norm half (calibration flags, no matching norm
-        modules, a bad tokenizer, a mistyped teacher id) used to arrive after
-        that, leaving the input embedding replaced by a quantized module that
-        no later ``requantize()`` accepts. Resolve the teacher here too: a
-        path/id typo must fail before the embedding is touched.
-        """
-
+        """Validate the student and requested norm policy before embedding packing."""
         from ..quantization.norm_tuning import validate_tuning_model
 
         validate_tuning_model(self.model)
@@ -4097,19 +4108,6 @@ class BaseQModel(nn.Module):
                 f"Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, actual = `{type(tokenizer)}`."
             )
 
-        teacher = norm.teacher
-        if not isinstance(teacher, nn.Module):
-            # Resolve the config only: the weights are loaded by
-            # `_requantize_norm` after the embeddings, but a bad path/id has to
-            # fail here.
-            # Same resolution `_requantize_norm` uses: vendored config for a
-            # supported model_type, AutoConfig only for unsupported ones.
-            load_model_config(
-                teacher,
-                trust_remote_code=resolve_trust_remote_code(
-                    teacher, trust_remote_code=getattr(self, "trust_remote_code", False)
-                ),
-            )
         return names
 
     def _requantize_norm(
@@ -4119,6 +4117,7 @@ class BaseQModel(nn.Module):
         norm: NormConfig,
         tokenizer: Optional[PreTrainedTokenizerBase],
         names: Optional[List[str]] = None,
+        prepared_teacher: Optional[nn.Module] = None,
     ) -> Dict[str, Any]:
         """Tune tagged norm parameters against an unquantized teacher; packed tensors stay untouched."""
         from ..quantization.norm_tuning import tune_norm_params
@@ -4147,30 +4146,17 @@ class BaseQModel(nn.Module):
         teacher = norm.teacher
         owns_teacher = not isinstance(teacher, nn.Module)
         if owns_teacher:
-            device = get_device(self.get_input_embeddings())
-            # The teacher is a GPT-QModel-owned transformers construction, so it
-            # takes the same load lock as every other build: another thread
-            # must not be inside its own ``post_init`` while this one
-            # constructs, or the class-wide no-tie patch leaves the shell
-            # untied (#5421). The construction window still holds the
-            # global-state writer by itself (#5304), so the teacher's weight
-            # I/O stays concurrent with optimized forwards.
-            teacher_trust = resolve_trust_remote_code(teacher, trust_remote_code=self.trust_remote_code)
-            teacher_config = load_model_config(teacher, trust_remote_code=teacher_trust)
-            teacher_loader = local_model_loader_for_config(teacher_config.to_dict()) or AutoModelForCausalLM
-            with model_load_lock():
-                # Loaded on CPU then moved: a ``device_map`` would make
-                # transformers require Accelerate.
-                teacher = teacher_loader.from_pretrained(
-                    teacher,
-                    config=teacher_config,
-                    dtype=self.model.dtype,
-                    trust_remote_code=teacher_trust,
-                ).to(device)
+            teacher = prepared_teacher
+            if teacher is None:
+                teacher = _load_norm_teacher(
+                    norm.teacher, dtype=self.model.dtype, trust_remote_code=getattr(self, "trust_remote_code", False)
+                )
         try:
+            if owns_teacher:
+                teacher = teacher.to(get_device(self.get_input_embeddings()))
             stats = tune_norm_params(self.model, teacher, batches, names, norm)
         finally:
-            if owns_teacher:
+            if owns_teacher and prepared_teacher is None:
                 del teacher
                 torch_empty_cache()
 
