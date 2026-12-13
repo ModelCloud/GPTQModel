@@ -2375,6 +2375,9 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             elif capture_only_flags.get(name, False):
                 subset[name].state["capture_only"] = True
 
+            if plan is not None and not is_lm_head_module:
+                subset[name].state["projection_roles"] = plan.roles(name)
+
             if plan is not None and plan.is_expert(name):
                 subset[name].state["is_routed_expert"] = True
                 expert_index = plan.expert_index(name)

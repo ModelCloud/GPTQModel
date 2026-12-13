@@ -157,6 +157,27 @@ match the same dequantized reference as with a positive scale.
 
 ## Flow
 
+The module looper passes the compiled projection roles to the JointQ task.
+For paper regularization, a single declared role selects its table entry.
+Fused projections with several roles and projections without a role remain
+untuned. Standalone tasks without a model plan can use the legacy or
+canonical leaf name.
+
+| Setting | Before | After |
+| --- | --- | --- |
+| Paper regularization on a bundled projection | Look up its raw leaf in a table of historical names | Use the role declared by the model plan |
+| Explicit numeric regularization | Use the configured number | Use the configured number |
+
+```mermaid
+flowchart TD
+    A["ModuleLooper obtains ModulePlan.roles for the leaf"] --> B["JointQ._resolve_regularization"]
+    B --> C{"Paper setting?"}
+    C -- No --> D["Use configured scalar"]
+    C -- Yes --> E{"One role, or legacy standalone name?"}
+    E -- Yes --> F["Read role value from paper_regularization"]
+    E -- No --> G["Use zero for untuned role"]
+```
+
 The processor selects JointQ after GPTAQ, G²PTQ, FOEM and ADMM-Q, and before plain GPTQ:
 
 ```mermaid

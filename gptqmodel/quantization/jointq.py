@@ -46,49 +46,49 @@ log = setup_logger()
 #: ``None`` as the second key component means per-channel quantization.
 _PAPER_REGULARIZATION = {
     (4, 128): {
-        "q_proj": 0.0,
-        "k_proj": 0.0,
-        "v_proj": 0.01,
-        "o_proj": 0.0,
-        "gate_proj": 0.01,
-        "up_proj": 0.01,
-        "down_proj": 0.0,
+        "q": 0.0,
+        "k": 0.0,
+        "v": 0.01,
+        "o": 0.0,
+        "gate": 0.01,
+        "up": 0.01,
+        "down": 0.0,
     },
     (4, None): {
-        "q_proj": 0.0,
-        "k_proj": 0.0,
-        "v_proj": 0.15,
-        "o_proj": 0.0,
-        "gate_proj": 0.15,
-        "up_proj": 0.15,
-        "down_proj": 0.01,
+        "q": 0.0,
+        "k": 0.0,
+        "v": 0.15,
+        "o": 0.0,
+        "gate": 0.15,
+        "up": 0.15,
+        "down": 0.01,
     },
     (3, 128): {
-        "q_proj": 0.01,
-        "k_proj": 0.01,
-        "v_proj": 0.01,
-        "o_proj": 0.0,
-        "gate_proj": 0.01,
-        "up_proj": 0.01,
-        "down_proj": 0.0,
+        "q": 0.01,
+        "k": 0.01,
+        "v": 0.01,
+        "o": 0.0,
+        "gate": 0.01,
+        "up": 0.01,
+        "down": 0.0,
     },
     (3, None): {
-        "q_proj": 0.15,
-        "k_proj": 0.15,
-        "v_proj": 0.15,
-        "o_proj": 0.15,
-        "gate_proj": 0.15,
-        "up_proj": 0.15,
-        "down_proj": 0.01,
+        "q": 0.15,
+        "k": 0.15,
+        "v": 0.15,
+        "o": 0.15,
+        "gate": 0.15,
+        "up": 0.15,
+        "down": 0.01,
     },
     (2, 32): {
-        "q_proj": 0.1,
-        "k_proj": 0.1,
-        "v_proj": 0.1,
-        "o_proj": 0.0,
-        "gate_proj": 0.0,
-        "up_proj": 0.0,
-        "down_proj": 0.0,
+        "q": 0.1,
+        "k": 0.1,
+        "v": 0.1,
+        "o": 0.0,
+        "gate": 0.0,
+        "up": 0.0,
+        "down": 0.0,
     },
 }
 
@@ -104,6 +104,8 @@ def paper_regularization(
     group_size: int,
     columns: int,
     layer_name: str,
+    *,
+    roles: Optional[Tuple[str, ...]] = None,
 ) -> float:
     """Return the paper's layer-type strength, or ``0`` when untuned."""
 
@@ -112,7 +114,17 @@ def paper_regularization(
     table = _PAPER_REGULARIZATION.get(key)
     if table is None:
         return 0.0
-    return table.get(layer_name.rsplit(".", 1)[-1], 0.0)
+    if roles is None:
+        # Direct solver users and legacy calls may lack a compiled model plan.
+        role = layer_name.rsplit(".", 1)[-1].removesuffix("_proj")
+        if role == "out":
+            role = "o"
+    elif len(roles) == 1:
+        role = roles[0]
+    else:
+        # A multi-role fused projection has no single table row.
+        return 0.0
+    return table.get(role, 0.0)
 
 
 @dataclass(frozen=True)
@@ -619,7 +631,8 @@ class JointQ(GPTQ):
         if not isinstance(setting, str):
             return float(setting)
         bits, group_size, _ = self._paper_setting()
-        return paper_regularization(bits, group_size, self.columns, self.name)
+        roles = self._named_module.state.get("projection_roles") if self._named_module is not None else None
+        return paper_regularization(bits, group_size, self.columns, self.name, roles=roles)
 
     def _retry_enabled(self, regularization: float) -> bool:
         config = self.qcfg.jointq
