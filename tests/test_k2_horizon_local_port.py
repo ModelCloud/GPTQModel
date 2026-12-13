@@ -166,7 +166,7 @@ def test_output_capture_and_cache_failure_retry():
     model = K2HorizonForCausalLM(config).eval()
     ids = torch.tensor([[1, 4, 8]])
     with pytest.raises(ValueError, match="exactly one"):
-        model(ids, inputs_embeds=model.model.embed_tokens(ids))
+        model(ids, inputs_embeds=model.model.token_embedding(ids))
     with torch.no_grad():
         out = model(ids, output_attentions=True, output_hidden_states=True, output_router_logits=True, labels=ids)
         assert len(out.hidden_states) == 3
@@ -221,7 +221,7 @@ def _reference_logits(model, ids, position_ids):
         return torch.stack(rows).reshape(*x.shape[:-1], -1)
 
     def mlp(x, path):
-        return linear(F.silu(linear(x, path + ".gate_proj")) * linear(x, path + ".up_proj"), path + ".down_proj")
+        return linear(F.silu(linear(x, path + ".gate")) * linear(x, path + ".up"), path + ".down")
 
     def rotate(x):
         # Upstream stores split real/imaginary halves; partial RoPE rotates
@@ -245,7 +245,7 @@ def _reference_logits(model, ids, position_ids):
         pairs = torch.cat([pairs[..., :dim // 2] * phase, pairs[..., dim // 2:]], dim=-1)
         return torch.cat([pairs.real, pairs.imag], dim=-1).to(x.dtype)
 
-    hidden = F.embedding(ids, weights["model.embed_tokens.weight"])
+    hidden = F.embedding(ids, weights["model.token_embedding.weight"])
     length = ids.shape[1]
     allowed = torch.ones(length, length, dtype=torch.bool).tril()
     for index in range(c.num_hidden_layers):
@@ -253,12 +253,12 @@ def _reference_logits(model, ids, position_ids):
         x = norm(hidden, root + ".input_layernorm", c.layernorm_num_groups)
         path = root + ".self_attn"
         sparse = index not in c.mlp_only_layers and c.num_experts > 0 and (index + 1) % c.decoder_sparse_step == 0
-        q = linear(x, path + ".q_proj")
-        k = linear(x, path + ".k_proj")
+        q = linear(x, path + ".q")
+        k = linear(x, path + ".k")
         if c.query_key_norm:
             q = norm(q, path + ".q_norm", c.num_attention_heads)
             k = norm(k, path + ".k_norm", c.num_key_value_heads)
-        v = routed(x, path, c.mova_num_experts, c.mova_num_experts_per_tok, mova=True) if sparse and c.mova_num_experts else linear(x, path + ".v_proj")
+        v = routed(x, path, c.mova_num_experts, c.mova_num_experts_per_tok, mova=True) if sparse and c.mova_num_experts else linear(x, path + ".v")
         q = rotate(q.view(*x.shape[:-1], c.num_attention_heads, c.head_dim).transpose(1, 2))
         k = rotate(k.view(*x.shape[:-1], c.num_key_value_heads, c.head_dim).transpose(1, 2))
         v = v.view(*x.shape[:-1], c.num_key_value_heads, c.head_dim).transpose(1, 2)
@@ -268,10 +268,10 @@ def _reference_logits(model, ids, position_ids):
         score = score.masked_fill(~allowed, torch.finfo(score.dtype).min)
         attention = (score.float().softmax(-1).to(x.dtype) @ v).transpose(1, 2)
         if c.attention_gate_func:
-            gate = linear(x, path + ".gate_proj").view_as(attention)
+            gate = linear(x, path + ".gate").view_as(attention)
             gate = F.silu(gate) if c.attention_gate_func == "silu" else F.softplus(gate, beta=math.log(2))
             attention = attention * gate
-        hidden = hidden + linear(attention.reshape(*x.shape[:-1], -1), path + ".o_proj")
+        hidden = hidden + linear(attention.reshape(*x.shape[:-1], -1), path + ".out")
         x = norm(hidden, root + ".post_attention_layernorm", c.layernorm_num_groups)
         if sparse:
             output = routed(x, root + ".mlp", c.num_experts, c.num_experts_per_tok)
@@ -410,7 +410,7 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
     )
     if variant == "mova":
         assert "model.layers.1.self_attn.v_experts.3" in quantized_names
-        assert "model.layers.1.mlp.experts.2.down_proj" in quantized_names
+        assert "model.layers.1.mlp.experts.2.down" in quantized_names
         assert isinstance(wrapper.model.model.layers[1].mlp.router, torch.nn.Linear)
     with torch.inference_mode():
         expected = wrapper.model(**calibration[0], use_cache=False).logits
