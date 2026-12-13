@@ -252,3 +252,17 @@ flowchart TD
     C --> E["auto_batch_size estimates calibration memory"]
     D --> E
 ```
+
+## Reducing explicit attention grids
+
+A four-dimensional mask has batch, head, query and key axes. Calibration
+keeps a key position if any query in any head can attend to it. Previously,
+rectangular and multi-head layouts used only the first query or head, so
+otherwise attended tokens could be removed during row trimming.
+
+```mermaid
+flowchart LR
+    A["Additive or boolean attention grid"] --> B["Convert to a boolean keep grid"]
+    B --> C["Reduce over query and head axes"]
+    C --> D["Trim token IDs with the per-key mask"]
+```

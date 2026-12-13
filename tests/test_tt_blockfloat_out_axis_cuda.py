@@ -49,7 +49,7 @@ def _reject_materialization(*_args, **_kwargs):
 
 @pytest.mark.parametrize("bits", [4, 8])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
-@pytest.mark.parametrize("m,k", [(1, 272), (3, 272), (7, 784), (36, 272)])
+@pytest.mark.parametrize("m,k", [(1, 49), (7, 49), (1, 272), (3, 272), (7, 784), (36, 272)])
 def test_out_axis_linear_uses_packed_storage(device, monkeypatch, bits, dtype, m, k):
     n = 48
     generator = torch.Generator().manual_seed(43)

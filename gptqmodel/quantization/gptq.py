@@ -72,6 +72,17 @@ from .quantizer import (
 log = setup_logger()
 
 
+@contextlib.contextmanager
+def native_correction_precision(device: torch.device):
+    """Keep native correction math in FP32, including a CPU allocation retry."""
+    device_types = (device.type,) if device.type == "cpu" else (device.type, "cpu")
+    with contextlib.ExitStack() as contexts:
+        for device_type in device_types:
+            if torch.amp.is_autocast_available(device_type) and torch.is_autocast_enabled(device_type):
+                contexts.enter_context(torch.autocast(device_type=device_type, enabled=False))
+        yield
+
+
 # Accelerator solver/allocator status codes that mean "allocation failed" even
 # though the message does not contain the legacy "out of memory" phrase.
 _MEMORY_ALLOCATION_ERROR_MARKERS = (
@@ -2321,7 +2332,12 @@ class GPTQ:
                     out.addmm_(mat32.T, mat32)
                     xtx = out
                 else:
-                    xtx = torch.matmul(mat32.T, mat32)
+                    # A first capture has no destination yet. Like the
+                    # in-place accumulation, its product must bypass autocast.
+                    xtx = torch.empty(
+                        (self.columns, self.columns), dtype=torch.float32, device=mat32.device,
+                    )
+                    torch.mm(mat32.T, mat32, out=xtx)
             del mat32
             return xtx
 

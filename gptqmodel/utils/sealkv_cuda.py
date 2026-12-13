@@ -162,26 +162,36 @@ if tl is not None:
 
 
     @jit
+    def _select_replay_fields(select, left, right):
+        return (
+            tl.where(select, left[0], right[0]),
+            tl.where(select, left[1], right[1]),
+            tl.where(select, left[2], right[2]),
+            tl.where(select, left[3], right[3]),
+        )
+
+
+    @jit
     def _replay_pair_kernel(
         K, V, BOOK, SIGNS, OUT_K, OUT_V, D: tl.constexpr, KB: tl.constexpr, VB: tl.constexpr,
         TOKENS: tl.constexpr, LOG_D: tl.constexpr, HEADS_PER_BLOCK: tl.constexpr,
-        out_tokens, token_offset,
+        GROUP_TOKENS: tl.constexpr, out_tokens, token_offset,
     ):
         row = tl.program_id(0)
         col = tl.arange(0, D)
         key = tl.program_id(1) == 0
-        if KB == VB:
-            codes = tl.where(key, K[0], V[0])
-            mean = tl.where(key, K[1], V[1])
-            scale = tl.where(key, K[2], V[2])
-            step = tl.where(key, K[3], V[3])
+        group = tl.program_id(2)
+        fields = _select_replay_fields(key, K[0], V[0])
+        for i in tl.static_range(1, len(K)):
+            candidate = _select_replay_fields(key, K[i], V[i])
+            fields = _select_replay_fields(group == i, candidate, fields)
+        codes, mean, scale, step = fields
+        if KB == VB or key:
             value = _replay_values(codes, mean, scale, step, BOOK, SIGNS, row, col, True, D, KB, TOKENS, LOG_D)
-        elif key:
-            value = _replay_values(K[0], K[1], K[2], K[3], BOOK, SIGNS, row, col, True, D, KB, TOKENS, LOG_D)
         else:
-            value = _replay_values(V[0], V[1], V[2], V[3], BOOK, SIGNS, row, col, True, D, VB, TOKENS, LOG_D)
+            value = _replay_values(codes, mean, scale, step, BOOK, SIGNS, row, col, True, D, VB, TOKENS, LOG_D)
         out = tl.where(key, OUT_K, OUT_V)
-        output_row = _replay_output_row(row, out_tokens, token_offset, TOKENS, HEADS_PER_BLOCK)
+        output_row = _replay_output_row(row, out_tokens, token_offset + group * GROUP_TOKENS, TOKENS, HEADS_PER_BLOCK)
         tl.store(out + output_row * D + col, value)
 
 
@@ -271,24 +281,28 @@ def _check_replay_destination(out, codes, width, dtype, token_offset):
         raise ValueError("Invalid SealKV CUDA grouped replay destination")
 
 
-def replay_pair(chunk, key_bits, value_bits, book, signs, dtype, *, out, token_offset=0):
-    """Replay one packed group into separate dense key and value tensors."""
+def replay_pairs(groups, key_bits, value_bits, book, signs, dtype, *, out, token_offset=0):
+    """Replay equally sized packed groups into separate dense key and value tensors."""
     width = _check_replay_tables(book, signs, dtype)
-    key = _replay_fields(chunk, "k", key_bits, width, signs.device, True)
-    value = _replay_fields(chunk, "v", value_bits, width, signs.device, True)
+    keys = tuple(_replay_fields(group, "k", key_bits, width, signs.device, True) for group in groups)
+    values = tuple(_replay_fields(group, "v", value_bits, width, signs.device, True) for group in groups)
     out_key, out_value = out
-    if key[0].shape[:-1] != value[0].shape[:-1] or out_key.shape != out_value.shape:
+    codes = keys[0][0]
+    shape = codes.shape[:-1]
+    if out_key.shape != out_value.shape or any(fields[0].shape[:-1] != shape for fields in (*keys, *values)):
         raise ValueError("Mismatched SealKV CUDA key and value replay shapes")
-    _check_replay_destination(out_key, key[0], width, dtype, token_offset)
-    _check_replay_destination(out_value, value[0], width, dtype, token_offset)
-    if not key[0].numel():
+    group_tokens = shape[0] * shape[-1]
+    _check_replay_destination(out_key, codes, width, dtype, token_offset)
+    last_offset = token_offset + (len(groups) - 1) * group_tokens
+    _check_replay_destination(out_value, codes, width, dtype, last_offset)
+    if not codes.numel():
         return out
-    batch, heads, tokens = key[0].shape[-4:-1]
-    nrows = key[0].numel() // key[0].shape[-1]
+    batch, heads, tokens = shape[-3:]
+    nrows = codes.numel() // codes.shape[-1]
     with torch.cuda.device(signs.device):
-        _replay_pair_kernel[(nrows, 2)](
-            key, value, book, signs, out_key, out_value, width, key_bits, value_bits, tokens,
-            width.bit_length() - 1, batch * heads, out_key.shape[-2], token_offset, enable_fp_fusion=False,
+        _replay_pair_kernel[(nrows, 2, len(groups))](
+            keys, values, book, signs, out_key, out_value, width, key_bits, value_bits, tokens,
+            width.bit_length() - 1, batch * heads, group_tokens, out_key.shape[-2], token_offset, enable_fp_fusion=False,
         )
     return out
 

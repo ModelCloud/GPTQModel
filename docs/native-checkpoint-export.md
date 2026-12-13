@@ -26,6 +26,30 @@ flowchart TD
 | API absent in the previous stack layer (path/symbol checked) | `gptqmodel/models/writer.py::_build_exllamav3_checkpoint_passthrough_state_dict`: `_build_exllamav3_checkpoint_passthrough_state_dict` |
 | Previous stack layer: `gptqmodel/models/writer.py:799` | `gptqmodel/models/writer.py::ModelWriter`: `ModelWriter` |
 
+## Indexed auxiliary tensor selection
+
+The quantized writer preserves definition-selected auxiliary tensors such as
+MTP weights. When a model index describes the source, the writers select keys
+from its weight map before opening their owning shards. A declared selected
+weight that cannot be read still aborts the export. When no index is
+available, the readers scan the provided or discovered safetensors files.
+
+| Source | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Indexed source | Scan every shard header and reread the index to check missing selections | Read the index once and open only matching shards |
+| Explicit files or no index | Scan available headers | Scan available headers |
+
+```mermaid
+flowchart TD
+    S["_load_tensors_by_selectors"] --> I{"Source has an applicable weight map?"}
+    I -->|Yes| M["Group selected keys by owning shard"]
+    I -->|No| F["Scan explicit or discovered file headers"]
+    M --> R["Read selected auxiliary payloads"]
+    F --> R
+    R -->|Complete| E["Merge selected tensors into exported state"]
+    R -->|Missing indexed keys| X["Raise before checkpoint publication"]
+```
+
 ## Passthrough ownership scope
 
 The source index describes the whole on-disk checkpoint, not the loaded model. A
@@ -73,4 +97,24 @@ flowchart TD
     W -->|Write fails| F["Report write failure"]
     P --> C["Retire superseded checkpoint paths within destination"]
     C --> R["reshard finds current model payloads"]
+```
+
+### Live and exported model configuration
+
+`save_quantized` passes its detached publication config to
+`_save_model_configs_without_weights`. The live model and its decoder continue
+to share their original config. The exported artifact carries the save-time
+quantization metadata and generation settings from that save.
+
+| Operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Save a newly quantized model | Replace the live outer config with the export copy | Serialize the copy directly |
+| Update public cache policy after save | The decoder can follow a different config | The decoder follows the shared live config |
+
+```mermaid
+flowchart TD
+    Q["save_quantized"] --> C["Build detached export config"]
+    C --> S["_save_model_configs_without_weights writes export metadata"]
+    Q --> L["Live model and decoder retain shared config"]
+    L --> F["Next forward observes updated public settings"]
 ```

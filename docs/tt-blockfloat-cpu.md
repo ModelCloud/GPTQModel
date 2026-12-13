@@ -115,6 +115,21 @@ bound, no better), `vpsignb` decode (slower), exponent-add scaling (helps only
 FTZ branch (free).  Cache blocking over `k` would reach the floor but changes
 the accumulation association.
 
+## Portable Torch reconstruction
+
+The portable linear and embedding row decoder use `recompose_blockfloat`.
+They keep one FP32 scale per exponent block and broadcast it across the
+decoded codes. The prior reconstruction expanded each scale into every
+lane before multiplication. Both forms produce the same grid weights, and
+the decoded tensor remains local to the forward.
+
+```mermaid
+flowchart LR
+    A[Packed codes and block exponents] --> B[Unpack codes for this operation]
+    B --> C[Broadcast one scale per block]
+    C --> D[Consume reconstructed grid]
+```
+
 ## Build and test
 
 ```bash
@@ -147,4 +162,26 @@ flowchart TD
     D -- "no" --> F{"More input"}
     F -- "yes" --> B
     F -- "no" --> G["Return available text or report an empty corpus"]
+```
+
+## Block-float calibration Gram matrices
+
+One-pass collection and sequential replay use the same Gram helper. It
+identifies an activation view by its storage address, shape, strides, dtype
+and device, and retains the source while the window is open. Identical QKV
+and gate/up views share a matrix. Views that enumerate the same storage in
+a different order accumulate separate matrices.
+
+The older collectors omitted view layout from their cache keys and could
+let ambient autocast narrow the Gram product. The helper computes the product
+from FP32 activations with autocast disabled for that operation.
+
+```mermaid
+flowchart LR
+    A[Calibration linear input] --> B{Exact view already seen in window}
+    B -->|Yes| C[Reuse existing FP32 Gram]
+    B -->|No| D[Compute FP32 Gram with autocast disabled]
+    D --> E[Store Gram and owning view]
+    C --> F[Accumulate layer Hessian]
+    E --> F
 ```

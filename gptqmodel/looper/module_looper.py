@@ -1804,7 +1804,16 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             # Exposed for diagnostics and tests: the run, not the exception
             # handler, owns the exit sequence (#5060).
             self._run_exit_recovery = recovery
-            return recovery.run(lambda: self._loop_impl(fallback=fallback, **kwargs))
+            config = self.gptq_model.model.config
+            unset = object()
+            use_cache = getattr(config, "use_cache", unset)
+            try:
+                return recovery.run(lambda: self._loop_impl(fallback=fallback, **kwargs))
+            finally:
+                if use_cache is not unset:
+                    config.use_cache = use_cache
+                elif hasattr(config, "use_cache"):
+                    del config.use_cache
 
     def _model_initial_capture_is_generic(self) -> bool:
         """Whether the model keeps every initial-capture hook at its base form.
@@ -1934,7 +1943,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 elif self.gptq_model.quantize_config.dynamic_get(self.gptq_model.lm_head, default=None) is None:
                     self.gptq_model.quantize_config.dynamic[lm_head_pattern] = lm_head_quant_config
 
-        forward_pass_use_cache = self.gptq_model.model.config.use_cache if hasattr(self.gptq_model.model.config, "use_cache") else False
         self.gptq_model.model.config.use_cache = False
         layers, layer_names = get_layers_with_prefixes(
             self.gptq_model.model,
@@ -2177,8 +2185,6 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
 
         if region_timer is not None:
             region_timer.flush()
-
-        self.gptq_model.model.config.use_cache = forward_pass_use_cache
 
         # Publish one row per module from the primary quantizer. Auxiliary
         # processors (EoRA) opt out via ``owns_quant_log``, so an adapter pass

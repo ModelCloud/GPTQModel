@@ -56,6 +56,34 @@ flowchart TD
 
 The installation includes tokenizer support for original decoder vocabularies and the Emu3 visual token set. The in-tree readers handle binary SentencePiece model files and tiktoken-format rank files. Install `gptqmodel[moses]` for the Moses processing used by original XLM and BioGPT vocabularies, or `gptqmodel[roformer]` for RoFormer segmentation.
 
+## Salesforce CTRL
+
+The original Salesforce CTRL checkpoint still uses GPT-QModel's `CTRLTokenizer`
+provider. With a TokeNicer version that includes native CTRL, the provider uses
+TokeNicer for ordinary string-to-ID encoding and ID-to-string decoding.
+GPT-QModel still owns its batch formatting, padding, truncation, and saved
+vocabulary files. String-level `tokenize()` keeps the original BPE piece
+spellings, including when a piece has no assigned ID. The existing provider
+also handles custom token rules, live vocabulary edits, and installations
+without native CTRL support.
+
+```mermaid
+flowchart TD
+    A["load_hf_tokenizer"] --> B["CTRLTokenizer"]
+    B --> C{"Native CTRL and standard token rules?"}
+    C -->|Yes| D["TokeNicer encode or decode"]
+    C -->|No| E["CTRLTokenizer reference BPE"]
+    B -->|tokenize| E
+    D --> F["Existing token IDs, text and batch formatting"]
+    E --> F
+```
+
+| Operation | Earlier provider | With native CTRL |
+| --- | --- | --- |
+| Standard string encode and ID decode | Reference CTRL BPE and vocabulary | TokeNicer native engine through `CTRLTokenizer` |
+| Special-token overrides and mutable vocabulary | Existing CTRL provider rules | Existing CTRL provider rules |
+| Raw token strings and checkpoint saving | Existing CTRL provider rules | Existing CTRL provider rules |
+
 ## Upstream provenance
 
 Tokenicer 0.0.21 added

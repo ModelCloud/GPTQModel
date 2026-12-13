@@ -3,6 +3,7 @@
 """Exercise the public load, calibration, packing and reload paths on decoder checkpoints."""
 import pytest
 import torch
+from safetensors.torch import load_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
@@ -53,6 +54,15 @@ def test_released_layout_quantizes_and_reloads(model_type, tmp_path):
     wrapper = GPTQModel.load(str(source), quantize_config=config, dtype=torch.float16,
                              backend=BACKEND.TORCH, attn_implementation="eager")
     assert type(wrapper) is MODEL_MAP[model_type]
+    if model_type == "beam":
+        checkpoint = load_file(source / "model.safetensors")
+        experts = wrapper.model.model.layers[1].mlp.experts
+        for expert in range(2):
+            for projection in ("gate", "up", "down"):
+                released_name = f"model.layers.1.mlp.experts.{expert}.{projection}_proj.weight"
+                live = experts.get_submodule(f"{expert}.{projection}").weight
+                torch.testing.assert_close(live, checkpoint[released_name], rtol=0, atol=0)
+        assert wrapper.model.model.layers[1].mlp.router.weight.dtype is torch.float32
     ids = torch.tensor([[3, 7, 8, 11, 5, 13, 9, 2]])
     with torch.inference_mode():
         torch.testing.assert_close(wrapper.model(ids, use_cache=False).logits, model(ids, use_cache=False).logits,

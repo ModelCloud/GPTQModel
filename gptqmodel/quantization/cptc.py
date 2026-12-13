@@ -323,7 +323,7 @@ def fit_gaussian_table(
     native = encoder_ops(device, bits=spec.bits, trellis_depth=spec.trellis_depth)
     rng = torch.Generator(device=device).manual_seed(seed)
     validation = torch.randn((512, spec.block_size), generator=rng, device=device) * _TABLE_STORAGE_SCALE
-    best_loss = math.inf
+    best_loss = torch.full((), math.inf, device=device)
     # Scope the grid to this fit so its initialization and all candidate
     # rounding stay ordered on the calling stream.
     grid = _e2m5_grid(table.device)
@@ -333,9 +333,12 @@ def fit_gaussian_table(
             candidate = _snap_e2m5(table, grid)
             decoded = _lookup(indices, decode_e2m5(candidate))
             states = viterbi_encode(validation, decoded, spec, native=native)
-            loss = (decoded[states.long()] - validation).square().mean().item()
-            if loss < best_loss:
-                best_loss, best = loss, candidate
+            loss = (decoded[states.long()] - validation).square().mean()
+            # Compare and select on the device; draining the scalar to the host
+            # costs a synchronization per candidate and changes nothing (#8669).
+            improved = loss < best_loss
+            best = torch.where(improved, candidate, best)
+            best_loss = torch.where(improved, loss, best_loss)
         if step == rounds:
             break
         samples = torch.randn((sample_blocks, spec.block_size), generator=rng, device=device) * _TABLE_STORAGE_SCALE
@@ -433,13 +436,15 @@ def fit_projection_codebook(weight, spec, *, device, native, tile_rows=1, seed=0
     validation = samples[count:] if count < samples.shape[0] else train
     entries = torch.arange(spec.table_size, device=device)
     accumulator_dtype = torch.float64 if device.type in ("cpu", "cuda") else torch.float32
-    best, best_loss = table, math.inf
+    best = table
+    best_loss = torch.full((), math.inf, device=device)
     for step in range(7):
         decoded = absolute_search_table(table, indices, spec, native, units)
         paths = viterbi_encode(validation, decoded, spec, native=native)
-        loss = (validation - decoded[paths.long()].float()).square().mean().item()
-        if loss < best_loss:
-            best, best_loss = table, loss
+        loss = (validation - decoded[paths.long()].float()).square().mean()
+        improved = loss < best_loss
+        best = torch.where(improved, table, best)
+        best_loss = torch.where(improved, loss, best_loss)
         if step == 6:
             break
         paths = viterbi_encode(train, decoded, spec, native=native)
@@ -517,7 +522,7 @@ def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
     # the last wave (#8574).
     peak = decoded_values.abs().amax()
     overflow = finite & ~torch.isfinite(peak)
-    return scale, paths, finite, overflow, peak
+    return scale, paths, finite, overflow, peak, decoded_values
 
 
 def _resolve_storage_device(weight_device, device, storage_device):
@@ -630,9 +635,10 @@ def quantize_weight(
             )
             invalid |= ~finite
         else:
-            scale, path, finite, block_overflow, block_peak = _encode_block_batch(
+            scale, path, finite, block_overflow, block_peak, decoded_values = _encode_block_batch(
                 blocks, counts_all[block_start:block_end], _TABLE_STORAGE_SCALE, limits, decoded, spec, native,
             )
+            del decoded_values
             invalid |= ~finite
             overflow |= block_overflow
             overflow_peak = torch.maximum(

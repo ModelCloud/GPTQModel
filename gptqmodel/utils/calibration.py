@@ -1016,6 +1016,26 @@ def calibration_masked_input_width(ids, mask):
     return max((stop - start for start, stop in map(_calibration_attention_span, keep.tolist())), default=0)
 
 
+def calibration_position_budget(model_config: Any) -> tuple[int | None, str | None]:
+    """Find the first valid model context limit used by token-row preparation."""
+    def read_config(config):
+        for name in ("max_position_embeddings", "max_sequence_length", "max_seq_len", "n_positions", "seq_length"):
+            try:
+                limit = int(getattr(config, name, None))
+            except Exception:
+                continue
+            if limit > 0:
+                return limit, name
+        return None, None
+
+    limit, name = read_config(model_config)
+    if limit is None:
+        get_text_config = getattr(model_config, "get_text_config", None)
+        if callable(get_text_config):
+            return read_config(get_text_config())
+    return limit, name
+
+
 def prepare_calibration_dataset(
     qmodel,
     calibration_dataset: CalibrationInputType,
@@ -1356,37 +1376,10 @@ def prepare_calibration_dataset(
     new_calibration_dataset = []
     too_short_calibration_data_count = 0
 
-    max_positions = None
-    max_positions_source = None
+    model_config = getattr(getattr(qmodel, "model", None), "config", None)
+    max_positions, max_positions_source = calibration_position_budget(model_config)
     trimmed_row_count = 0
     longest_trimmed_row = 0
-
-    def _maybe_resolve_length(value, source_name):
-        nonlocal max_positions, max_positions_source
-        try:
-            if value is None:
-                return False
-            limit = int(value)
-        except Exception:
-            return False
-        if limit <= 0:
-            return False
-        if max_positions is None or limit < max_positions:
-            max_positions = limit
-            max_positions_source = source_name
-        return True
-
-    def _read_position_budget(config):
-        for name in ("max_position_embeddings", "max_sequence_length", "max_seq_len", "n_positions", "seq_length"):
-            if _maybe_resolve_length(getattr(config, name, None), name):
-                return
-
-    model_config = getattr(getattr(qmodel, "model", None), "config", None)
-    _read_position_budget(model_config)
-    if max_positions is None:
-        get_text_config = getattr(model_config, "get_text_config", None)
-        if callable(get_text_config):
-            _read_position_budget(get_text_config())
 
     padding_side = getattr(tokenizer, "padding_side", "right") if tokenizer is not None else "right"
     if padding_side not in ("left", "right"):

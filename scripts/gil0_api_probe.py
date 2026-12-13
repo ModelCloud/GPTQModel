@@ -837,7 +837,15 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             unchecked_inverse = _gpu_lu.inv_ex(matrix)
             checked_inverse = _gpu_lu.inv(matrix)
             expected_inverse = identity / lu_thread.scale
+            short_matrix = torch.eye(8, device=lu_thread.device, dtype=torch.float64).expand(257, -1, -1)
+            short_rhs = torch.ones((257, 8, 1), device=lu_thread.device, dtype=torch.float64)
+            short_result, short_info = _gpu_lu.solve_ex(short_matrix, short_rhs)
+            wide_matrix = torch.eye(44, device=lu_thread.device).expand(64, -1, -1)
+            wide_rhs = torch.ones((64, 44, 1), device=lu_thread.device)
+            wide_result = _gpu_lu.solve(wide_matrix, wide_rhs)
         lu_thread.stream.synchronize()
+        assert torch.equal(short_result, short_rhs) and not short_info.any().item()
+        assert torch.equal(wide_result, wide_rhs)
 
         assert torch.equal(unchecked.result, expected)
         assert torch.equal(checked, expected)

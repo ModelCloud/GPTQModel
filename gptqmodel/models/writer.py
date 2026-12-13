@@ -19,6 +19,8 @@ from transformers import PreTrainedTokenizerFast, ProcessorMixin
 from transformers.decision.configuration_utils import DecisionConfig
 from transformers.dynamic_module_utils import custom_object_save
 
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
 from .._quant_methods import (
     REFUSED_HF_QUANT_METHODS,
     SINQ_EXPORT_QUANT_METHOD,
@@ -284,6 +286,13 @@ def _merge_missing_config_fields(saved: Dict[str, Any], source: Dict[str, Any]) 
 
 _PER_EXPERT_MODULE_PATTERN = pcre.compile(r"(?:^|\.)experts\.\d+\.")
 
+_FUSED_GATE_UP = "gate_up_proj"
+_RELEASED_GATE_UP_LEAVES = FUSED_PROJECTION_UNITS[_FUSED_GATE_UP]
+_CANONICAL_GATE_UP_LEAVES = tuple(
+    canonicalize_checkpoint_leaf(f"mlp.{leaf}").rsplit(".", 1)[-1]
+    for leaf in _RELEASED_GATE_UP_LEAVES
+)
+
 
 def _defuser_split_gate_up_class_names() -> frozenset:
     """Return Defuser's dense fused gate/up module classes.
@@ -299,30 +308,27 @@ def _defuser_split_gate_up_class_names() -> frozenset:
     return frozenset(path.rsplit(".", 1)[-1] for path in _STANDARD_SPLIT_GATE_UP_CLASSES)
 
 
-def _defused_dense_gate_up_modules(model: Optional[torch.nn.Module]) -> List[str]:
-    """Return parents whose fused dense MLP Defuser split into gate/up.
-
-    ``patch_split_gate_up_mlp()`` marks the parent module after replacing its
-    fused ``gate_up_proj`` with ``gate_proj`` + ``up_proj``. The class-name
-    fallback covers a source checkpoint that was already defused before the
-    loader saw it, where no split happened and therefore no marker was set.
-    """
+def _defused_dense_gate_up_modules(
+    model: Optional[torch.nn.Module],
+) -> List[tuple[str, tuple[str, ...]]]:
+    """Return defused dense MLP parents and their live split projection names."""
 
     if model is None:
         return []
     split_classes = _defuser_split_gate_up_class_names()
-    parents: List[str] = []
+    parents = []
     for name, module in model.named_modules():
-        if not hasattr(module, "gate_proj") or not hasattr(module, "up_proj"):
-            continue
-        if getattr(module, "gate_up_proj", None) is not None:
+        if getattr(module, _FUSED_GATE_UP, None) is not None:
             continue
         if not (
             getattr(module, "_defuser_split_gate_up_runtime", False)
             or type(module).__name__ in split_classes
         ):
             continue
-        parents.append(name)
+        for leaves in (_CANONICAL_GATE_UP_LEAVES, _RELEASED_GATE_UP_LEAVES):
+            if all(leaf in module._modules and module._modules[leaf] is not None for leaf in leaves):
+                parents.append((name, leaves))
+                break
     return parents
 
 
@@ -424,22 +430,14 @@ def hf_compat_warnings(
         )
     defused_gate_up = _defused_dense_gate_up_modules(model)
     if defused_gate_up:
-        fused_suffix, shard_suffixes = next(
-            (
-                (fused, shards)
-                for fused, shards in FUSED_PROJECTION_UNITS.items()
-                if set(shards) == {"gate_proj", "up_proj"}
-            ),
-            ("gate_up_proj", ("gate_proj", "up_proj")),
-        )
-        example = defused_gate_up[0]
+        example, shard_suffixes = defused_gate_up[0]
         split_names = ", ".join(
             f"`{example}.{suffix}.*`" for suffix in shard_suffixes
         )
         warnings.append(
             f"This checkpoint stores {len(defused_gate_up)} defused dense MLP "
             f"projection(s) ({split_names}) instead of the single "
-            f"`{example}.{fused_suffix}` module the Transformers model declares. "
+            f"`{example}.{_FUSED_GATE_UP}` module the Transformers model declares. "
             "`AutoModelForCausalLM.from_pretrained` reports the split tensors as "
             "UNEXPECTED and the fused projection as MISSING, so it "
             "random-initializes the projection and returns garbage (or fails on "
@@ -781,6 +779,8 @@ def _save_model_configs_without_weights(
         save_dir: str,
         source_model_dir: Optional[str] = None,
         trust_remote_code: bool = False,
+        *,
+        export_config=None,
 ) -> bool:
     """Serialize HF model metadata without invoking weight-file cleanup.
 
@@ -792,7 +792,7 @@ def _save_model_configs_without_weights(
     """
 
     os.makedirs(save_dir, exist_ok=True)
-    config = model.config
+    config = model.config if export_config is None else export_config
 
     dtype = getattr(model, "dtype", None)
     if dtype is not None:
@@ -1449,24 +1449,6 @@ def _read_safetensors_weight_map(model_local_path: str) -> Optional[Dict[str, st
     }
 
 
-def _resolve_out_of_model_source_files(
-    model_local_path: str,
-    source_files: Optional[List[str]] = None,
-) -> List[str]:
-    if source_files:
-        return sorted(dict.fromkeys(source_files))
-
-    weight_map = _read_safetensors_weight_map(model_local_path)
-    if weight_map is not None:
-        return sorted(set(weight_map.values()))
-
-    return sorted(
-        filename
-        for filename in os.listdir(model_local_path)
-        if filename.endswith(".safetensors") and isfile(join(model_local_path, filename))
-    )
-
-
 def _load_native_w4a_for_save(model: torch.nn.Module, checkpoint: str, *, activation_mode: str) -> None:
     """Load native checkpoint tensors exactly into a CPU serialization shell.
 
@@ -1531,7 +1513,6 @@ def _load_tensors_by_selectors(
     tensors: Dict[str, torch.Tensor] = {}
     suffixes = suffixes or []
     tensor_name_set = set(tensor_names or [])
-    source_file_names = _resolve_out_of_model_source_files(model_local_path, source_files)
 
     def selected(name: str) -> bool:
         return (
@@ -1540,16 +1521,35 @@ def _load_tensors_by_selectors(
             or any(name.endswith(suffix) for suffix in suffixes)
         )
 
+    weight_map = None if source_files else _read_safetensors_weight_map(model_local_path)
+    indexed_names: Dict[str, List[str]] = {}
+    if weight_map is not None:
+        for name, shard in weight_map.items():
+            if selected(name):
+                indexed_names.setdefault(shard, []).append(name)
+        source_file_names = sorted(indexed_names)
+    elif source_files:
+        source_file_names = sorted(set(source_files))
+    else:
+        source_file_names = sorted(
+            name for name in os.listdir(model_local_path)
+            if name.endswith(".safetensors") and isfile(join(model_local_path, name))
+        )
+
     for source_file_name in source_file_names:
         source_tensor_path = os.path.join(model_local_path, source_file_name)
         if not os.path.exists(source_tensor_path):
             continue
         try:
             with safe_open(source_tensor_path, framework="pt", device="cpu") as f:
-                for tensor_name in f.keys():
-                    if selected(tensor_name):
-                        if tensor_name not in tensors:
-                            tensors[tensor_name] = f.get_tensor(tensor_name)
+                names = (
+                    indexed_names[source_file_name]
+                    if weight_map is not None
+                    else (name for name in f.keys() if selected(name))
+                )
+                for name in names:
+                    if name not in tensors:
+                        tensors[name] = f.get_tensor(name)
         except Exception as exc:
             log.warn(
                 f"Model: Failed to read tensors from {source_file_name} while scanning "
@@ -1557,12 +1557,7 @@ def _load_tensors_by_selectors(
             )
     # Prefixes absent from the index stay optional, but tensors the index declares
     # must not be silently dropped when their shard is missing or unreadable.
-    weight_map = None if source_files else _read_safetensors_weight_map(model_local_path)
-    missing = sorted(
-        name
-        for name in weight_map or {}
-        if selected(name) and name not in tensors
-    )
+    missing = sorted(name for names in indexed_names.values() for name in names if name not in tensors)
     if missing:
         shards = sorted({weight_map[name] for name in missing})
         raise ValueError(
@@ -2659,8 +2654,6 @@ def ModelWriter(cls):
             config.quantization_config["modules_in_block_to_quantize"] = (
                 explicit_quantized_modules
             )
-        model_for_save.config = config
-
         def strip_attention_impl_fields(target: Any) -> Dict[str, Any]:
             removed: Dict[str, Any] = {}
             for attr in ("attn_implementation", "_attn_implementation"):
@@ -2679,7 +2672,7 @@ def ModelWriter(cls):
         preserve_remote_code = False
 
         try:
-            removed_config_attention_attrs = strip_attention_impl_fields(model_for_save.config)
+            removed_config_attention_attrs = strip_attention_impl_fields(config)
             if generation_config is not None:
                 removed_generation_attention_attrs = strip_attention_impl_fields(generation_config)
 
@@ -2692,10 +2685,11 @@ def ModelWriter(cls):
                 save_dir,
                 self.model_local_path,
                 trust_remote_code=bool(getattr(self, "trust_remote_code", False)),
+                export_config=config,
             )
         finally:
             for attr, value in removed_config_attention_attrs.items():
-                setattr(model_for_save.config, attr, value)
+                setattr(config, attr, value)
             if generation_config is not None:
                 for attr, value in removed_generation_attention_attrs.items():
                     setattr(generation_config, attr, value)

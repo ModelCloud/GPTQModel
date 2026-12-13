@@ -1204,13 +1204,18 @@ class G2PTQProcessor(GPTQProcessor):
             )
         saliency = saliency.to(device=activations.device, dtype=torch.float32)
         activations = activations.to(dtype=torch.float32)
+        product = None
         for group in range(groups):
             start = group * channels
             weights = saliency[:, start:start + channels].mean(dim=1)
             if not torch.any(weights):
                 continue
             weighted = activations * weights.unsqueeze(1)
-            hessian[group] += weighted.transpose(0, 1) @ activations
+            if product is None:
+                product = torch.empty_like(hessian[group])
+            # The explicit output keeps FP32 products out of ambient autocast.
+            torch.mm(weighted.mT, activations, out=product)
+            hessian[group].add_(product)
         return hessian
 
     @staticmethod

@@ -18,7 +18,7 @@ from gptqmodel.quantization.config import METHOD, ADMMQConfig
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 DTYPE = torch.bfloat16
-FALLBACK_MODULE = "model.layers.0.self_attn.q_proj"
+FALLBACK_MODULE = "model.layers.0.self_attn.q"
 
 
 def _tokenizer():

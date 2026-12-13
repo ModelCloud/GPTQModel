@@ -100,3 +100,39 @@ def test_cholesky_checks_status_and_returns_factor(accelerator):
     matrix[-1, -1] = -1
     with pytest.raises(torch.linalg.LinAlgError, match="linalg.cholesky.+order 2"):
         gpu.cholesky(matrix, upper=True)
+
+
+@pytest.mark.parametrize("n,checked", [(17, True), (22, True), (25, False), (32, False)])
+def test_extended_small_fp32_dispatch(accelerator, n, checked):
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+    matrix = torch.eye(n, device=accelerator).expand(7, -1, -1).clone() * 4
+    op = "cholesky" if checked else "cholesky_ex"
+    actual = try_gpu(op, matrix, upper=True)
+    assert actual is not None
+    factor = actual if checked else actual.L
+    torch.testing.assert_close(factor, matrix * 0.5, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("failed", [1, 33, 449])
+def test_blocked_status_survives_until_the_last_tile(accelerator, failed):
+    # The native entry accepts a partial final tile even when Python gates it.
+    matrix = torch.eye(449, device=accelerator, dtype=torch.float64)
+    matrix[failed - 1, failed - 1] = 0
+    _, status = load_kernel("cholesky").factor(matrix, False)
+    assert status.item() == failed
+
+
+def test_blocked_cholesky_ex_graph_replays_on_the_current_stream(accelerator):
+    n = 448 if torch.version.hip else 512
+    matrix = torch.eye(n, device=accelerator, dtype=torch.float64)
+    assert gpu.cholesky_ex_supported(matrix)
+    stream = torch.cuda.Stream(device=accelerator)
+    stream.wait_stream(torch.cuda.current_stream(device=accelerator))
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        result = gpu.cholesky_ex(matrix)
+    matrix.mul_(4)
+    graph.replay()
+    assert result.info.item() == 0
+    torch.testing.assert_close(result.L, matrix * 0.5, rtol=0, atol=0)

@@ -323,7 +323,7 @@ class UnlimitedOcrTextModel(DeepseekOcr2TextModel, UnlimitedOcrTextPreTrainedMod
     layer_class = UnlimitedOcrTextDecoderLayer
 
     @staticmethod
-    def prepare_attention_mask(config, inputs_embeds, attention_mask, cache, position_ids):
+    def prepare_attention_mask(config, inputs_embeds, attention_mask, cache, position_ids, *, cu_seq_lens_q=None):
         if isinstance(attention_mask, dict):
             return attention_mask
         masks = {}

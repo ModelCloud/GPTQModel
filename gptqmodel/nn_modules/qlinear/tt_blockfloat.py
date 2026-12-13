@@ -35,10 +35,9 @@ from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
-from ...utils.torch import dynamo_is_compiling
 from . import BaseQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import fp32_epilogue_context
+from ._numerics import fp32_epilogue_context, recover_nonfinite_cpu_linear
 
 
 #: Values per shared exponent. The hardware format fixes this; a checkpoint
@@ -274,25 +273,7 @@ class _BlockfloatStorage(nn.Module):
             out = F.linear(operand, weight, compute_bias)
             if x.device.type != "cpu" or x.dtype not in (torch.bfloat16, torch.float32):
                 return out
-            # BF16 and FP32 can overflow an FP32 product before cancellation.
-            # Retry only an exceptional result. Both branches preserve the
-            # complete reduction and bias through the selected compute dtype.
-            finite = torch.isfinite(out).all()
-
-            def retry(out, x, weight, bias):
-                bias = None if bias is None else bias.double()
-                return F.linear(x.double(), weight.double(), bias).to(out.dtype)
-
-            if dynamo_is_compiling():
-                return torch.cond(
-                    finite,
-                    lambda out, x, weight, bias: out.clone(),
-                    retry,
-                    (out, operand, weight, compute_bias),
-                )
-            if not bool(finite):
-                return retry(out, operand, weight, compute_bias)
-        return out
+            return recover_nonfinite_cpu_linear(out, operand, weight, compute_bias)
 
     def _kernel_linear(self, x: torch.Tensor, bias: Optional[torch.Tensor] = None):
         """Run the block-float GEMM on this device, or return ``None``.
@@ -414,7 +395,11 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
             name=name,
             register_buffers=False,
             dtype=dtype,
-            validate_kwargs={"pack_dtype": pack_dtype},
+            validate_kwargs={
+                "pack_dtype": pack_dtype,
+                # The storage check below validates N for output-axis blocks.
+                "in_features": in_features if block_axis == "in" else None,
+            },
             **kwargs,
         )
         self.block = block

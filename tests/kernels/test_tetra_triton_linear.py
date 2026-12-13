@@ -321,3 +321,33 @@ def test_fused_tetra_reads_a_strided_bias_loaded_by_assignment():
 
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     assert layer.bias is bias
+
+
+@requires_gpu
+@pytest.mark.skipif(torch.version.hip is not None, reason="tests NVIDIA prefill tiling")
+def test_cuda_prefill_reuses_packed_decode_across_rows(monkeypatch):
+    from gptqmodel.quantization import tetra_triton_kernel
+
+    linear = nn.Linear(1024, 129, bias=True)
+    reference, fused = _build_pair(linear, _synthetic_result(1024, 129), torch.bfloat16)
+    reference, fused = reference.cuda(), fused.cuda()
+    x = torch.randn(17, 1024, device="cuda", dtype=torch.bfloat16) * 0.125
+    launched = []
+    kernel = tetra_triton_kernel.tetra_forward_kernel
+
+    class ObserveLaunch:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                launched.append((grid, kwargs["BLOCK_M"]))
+                return kernel[grid](*args, **kwargs)
+            return launch
+
+    monkeypatch.setattr(tetra_triton_kernel, "tetra_forward_kernel", ObserveLaunch())
+    with torch.inference_mode():
+        for rows in (1, 17):
+            expected = reference(x[:rows])
+            actual = fused(x[:rows])
+            assert actual.dtype == x.dtype
+            torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    # There are three output blocks. Prefill visits the partial fifth row tile.
+    assert launched == [((3,), 1), ((15,), 4)]

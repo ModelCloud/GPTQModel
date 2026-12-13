@@ -6,6 +6,8 @@
 import torch
 from torch import nn
 
+from gptqmodel_torch.awq import awq_affine_codes
+
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear
@@ -26,11 +28,6 @@ from ._numerics import fp32_epilogue_context
 
 
 def pack_intweight(unpacked_qweight, interleave, kstride):
-    # unpacked_qweight: [N, K] int32 codes.  Every permutation runs on the
-    # input device, so packing no longer round-trips through host numpy.
-    # Confine each code to its nibble before shifting, including narrow input
-    # dtypes and negative values supplied directly to the layout helper.
-    unpacked_qweight = unpacked_qweight.to(torch.int32) & 15
     N = unpacked_qweight.shape[0]
     K = unpacked_qweight.shape[1]
     if N % interleave:
@@ -41,6 +38,24 @@ def pack_intweight(unpacked_qweight, interleave, kstride):
         raise ValueError(
             f"GEMV-fast in_features must be divisible by {kstride}: actual={K}"
         )
+
+    if interleave == 4 and kstride % 4 == 0:
+        # Apply the two within-row permutations to column indices. Pack four
+        # nibbles before interleaving the output rows, so the largest code
+        # scratch only holds one nibble lane.
+        columns = torch.arange(K, device=unpacked_qweight.device).reshape(-1, 4, 4, 2)
+        columns = columns.permute(0, 2, 1, 3).reshape(-1, 4, 4, 2)
+        columns = columns.permute(0, 1, 3, 2).reshape(-1, 4)
+        words = torch.zeros((N, K // 4), dtype=torch.int32, device=unpacked_qweight.device)
+        for lane in range(4):
+            nibble = unpacked_qweight.index_select(1, columns[:, lane]).to(torch.int32)
+            nibble.bitwise_and_(15).bitwise_left_shift_(4 * lane)
+            words.bitwise_or_(nibble)
+        packed_rows = words.to(torch.int16).reshape(N // 4, 4, K // kstride, kstride // 4)
+        return packed_rows.transpose(1, 2).reshape(N // 4, K)
+
+    # Preserve the legacy path for other caller-supplied layouts.
+    unpacked_qweight = unpacked_qweight.to(torch.int32) & 15
 
     # np.arange(32).reshape(4, 4, 2).transpose(1, 0, 2) => [0, 1, 8, 9, 16, 17, 24, 25, ...]
     Packed_Kernel = unpacked_qweight.reshape(N, K // 32, 4, 4, 2).permute(0, 1, 3, 2, 4)
@@ -288,10 +303,6 @@ class AwqGEMVFastLinear(AWQuantLinear):
         # Reject an unrepresentable FP16 scale before replacing module state.
         qscales[:, : scales.shape[1]] = scale_to_storage_dtype(scales, qscales.dtype)
         stored_scales = qscales[:, : scales.shape[1]]
-        # The checkpoint decodes with the stored FP16 scale, so build the
-        # affine offset from that same grid. Mixing the FP32 source scale into
-        # the offset shifts the zero point whenever the cast rounds (#5605).
-        scale_zeros = zeros.float() * stored_scales.float()
         # GEMV_FAST/LLM_AWQ store FP16 offsets in the checkpoint. Reject an
         # unrepresentable offset before replacing any packed module state.
         offsets = scaled_zero_offset(qscales[:, : scales.shape[1]], zeros)
@@ -309,10 +320,9 @@ class AwqGEMVFastLinear(AWQuantLinear):
         # of launching one tiny kernel per input column.
         weight = source_weight_out_in(linear)
         group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
-        intweight = torch.round(
-            (weight.float() + scale_zeros.index_select(1, group_index))
-            / stored_scales.index_select(1, group_index).float()
-        ).clamp_(0, (1 << self.bits) - 1).to(torch.int32)
+        intweight = awq_affine_codes(
+            weight, stored_scales, zeros, group_index, (1 << self.bits) - 1,
+        ).to(torch.int32)
         self.register_buffer("qweight", pack_intweight(
             intweight.contiguous(), interleave=4, kstride=64
         ))

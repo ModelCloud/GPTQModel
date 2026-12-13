@@ -23,6 +23,7 @@ from ..utils.inspect import bound_forward_argument
 from ..utils.linalg_warmup import await_torch_linear_prewarm
 from ..utils.logger import setup_logger
 from ..utils.looper_helpers import (
+    copy_capture_example,
     device_ctx,
     normalize_device_like,
     normalize_replay_keep_mask,
@@ -597,7 +598,9 @@ class StageInputsCapture:
                     embedding_device = get_device(input_embeddings)
                     if embedding_device != META:
                         forward_device = embedding_device
-                example = self.gptq_model.move_input_capture_example(example, forward_device)
+                example = self.gptq_model.move_input_capture_example(
+                    copy_capture_example(example), forward_device,
+                )
                 if (
                     embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
                     and "input_ids" in example

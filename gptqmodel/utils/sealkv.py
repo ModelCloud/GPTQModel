@@ -3,6 +3,7 @@
 """SealKV reference cache for arXiv:2612.02036."""
 
 from dataclasses import dataclass
+from itertools import groupby
 
 import torch
 
@@ -108,7 +109,7 @@ class _PackedBlock(dict):
         self.group = None
 
 
-def _replay_group(group, fields):
+def _packed_group_view(group, fields):
     first = group[0]
     if isinstance(first, _PackedBlock) and first.group is not None and all(
         isinstance(block, _PackedBlock)
@@ -120,7 +121,7 @@ def _replay_group(group, fields):
         if first.index == 0 and end == first.group[fields[0]].shape[0]:
             return first.group
         return {key: first.group[key][first.index:end] for key in fields}
-    return {key: torch.stack([chunk[key] for chunk in group]) for key in fields}
+    return None
 
 
 class _SealKVState(_TurboQuantState):
@@ -242,12 +243,30 @@ class SealKVLayer(TurboQuantLayer):
         output = tuple(output)
         if cached < len(middle):
             fields = tuple(name + suffix for name in ("k", "v") for suffix in suffixes)
-            for i in range(cached, len(middle), group_size):
-                packed = _replay_group(middle[i:i + group_size], fields)
-                self.cuda_backend.replay_pair(
-                    packed, *widths, self.book, self.signs, self.dtype,
+            i = cached
+            while i < len(middle):
+                records = middle[i:i + group_size]
+                packed = _packed_group_view(records, fields)
+                if packed is None:
+                    packed = {key: torch.stack([block[key] for block in records]) for key in fields}
+                    groups = (packed,)
+                else:
+                    groups = (packed,)
+                    # Combine complete encoder groups when all packed storage can be reused.
+                    if i + 4 * group_size <= len(middle):
+                        views = [packed]
+                        for offset in range(i + group_size, i + 4 * group_size, group_size):
+                            view = _packed_group_view(middle[offset:offset + group_size], fields)
+                            if view is None:
+                                break
+                            views.append(view)
+                        if len(views) == 4:
+                            groups = tuple(views)
+                self.cuda_backend.replay_pairs(
+                    groups, *widths, self.book, self.signs, self.dtype,
                     out=output, token_offset=start + i * self.block_size,
                 )
+                i += len(groups) * group_size
         return output
 
     def _materialize(self, chunks):
@@ -355,13 +374,36 @@ class SealKVLayer(TurboQuantLayer):
         else:
             start = used
         new_chunks = chunks[1 + used : 1 + count]
-        for n, t in arena.items():
-            if count == used + 1:
-                t[used].copy_(new_chunks[0][n])
-            else:
-                torch.stack([c[n] for c in new_chunks], out=t[used:count])
-        for i in range(start, count):
-            chunks[1 + i] = {n: t[i] for n, t in arena.items()}
+        if count == used + 1:
+            for name, tensor in arena.items():
+                tensor[used].copy_(new_chunks[0][name])
+        else:
+            fields = tuple(arena)
+            spans = []
+            for _, blocks in groupby(new_chunks, key=lambda block: id(getattr(block, "group", None))):
+                records = list(blocks)
+                packed = _packed_group_view(records, fields)
+                spans.append((packed, records))
+            direct = any(packed is not None for packed, _ in spans)
+            for name, tensor in arena.items():
+                destination = tensor[used:count]
+                if direct:
+                    sources = []
+                    for packed, records in spans:
+                        if packed is None:
+                            sources.extend(record[name].unsqueeze(0) for record in records)
+                        else:
+                            sources.append(packed[name])
+                    torch.cat(sources, out=destination)
+                else:
+                    torch.stack([block[name] for block in new_chunks], out=destination)
+        # Unbind each arena field once and publish a view per sealed block.
+        if count == start + 1:
+            chunks[1 + start] = {name: tensor[start] for name, tensor in arena.items()}
+        else:
+            fields = tuple(arena)
+            views = zip(*(tensor[start:count].unbind(0) for tensor in arena.values()))
+            chunks[1 + start:1 + count] = [dict(zip(fields, block)) for block in views]
         return arena
 
     def reset(self):

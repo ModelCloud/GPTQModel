@@ -11,6 +11,10 @@ import torch
 from ._gpu_bridge import load_kernel, supported_device
 
 
+_RECTANGULAR_ROWS = (48, 49, 56, 64, 72, 80, 96, 112, 128)
+_ADA_RECTANGULAR_BATCH_FLOORS = {16: 1, 24: 2, 32: 4}
+
+
 def svd_supported(matrix: torch.Tensor, *, full_matrices: bool = True) -> bool:
     """Whether the native solver covers this shape, dtype and device."""
     if not (
@@ -35,6 +39,9 @@ def svd_supported(matrix: torch.Tensor, *, full_matrices: bool = True) -> bool:
     # larger matrices, one independent CTA per matrix covers head batches.
     if rows <= 32:
         return False
+    if rows in _RECTANGULAR_ROWS and cols in _ADA_RECTANGULAR_BATCH_FLOORS:
+        floor = 1 if torch.version.hip else _ADA_RECTANGULAR_BATCH_FLOORS[cols]
+        return count >= floor
     if cols <= 64:
         return count >= 8
     return count >= (16 if cols <= 96 else 32)
@@ -44,6 +51,10 @@ def svd(matrix: torch.Tensor, *, full_matrices: bool = True) -> tuple[torch.Tens
     """Return the orthogonal factors and descending singular values."""
     if not svd_supported(matrix, full_matrices=full_matrices):
         raise ValueError("Unsupported CUDA/HIP SVD matrix or options")
+    return _unchecked_svd(matrix, full_matrices=full_matrices)
+
+
+def _unchecked_svd(matrix: torch.Tensor, *, full_matrices: bool = True):
     return torch.return_types.linalg_svd(load_kernel("svd").svd(matrix))
 
 
@@ -67,6 +78,12 @@ def pinv(
     """Return the pseudoinverse using a fused Jacobi decomposition and product."""
     if not pinv_supported(matrix, rtol=rtol, atol=atol, hermitian=hermitian):
         raise ValueError("Unsupported CUDA/HIP pseudoinverse matrix or options")
+    return _unchecked_pinv(matrix, rtol=rtol, atol=atol, hermitian=hermitian)
+
+
+def _unchecked_pinv(
+    matrix: torch.Tensor, *, rtol: float | None = None, atol: float | None = None, hermitian: bool = False,
+) -> torch.Tensor:
     absolute = 0.0 if atol is None else float(atol)
     if rtol is None:
         relative = 0.0 if absolute > 0 else max(matrix.shape[-2:]) * torch.finfo(torch.float32).eps

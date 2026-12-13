@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, Optional, Type
+from typing import Any, Callable, Dict, Iterable, Optional, Type
 
 import torch
 import torch.nn as nn
@@ -82,25 +82,44 @@ def replace_exllamav3_placeholders(
     tensor_storage: Optional[Dict[str, Dict[str, Any]]] = None,
     module_cls: Type[nn.Module] = ExllamaV3Linear,
     kernel: Optional[KernelConfig] = None,
+    key_converter: Optional[Callable[[str], str]] = None,
 ) -> None:
     module_lookup = dict(model.named_modules())
     storage_map = tensor_storage or {}
     kernel_kwargs = {"kernel": kernel} if kernel is not None and issubclass(module_cls, ExllamaV3Linear) else {}
 
-    for module_name in module_names:
+    replacements = {}
+    for source_name in module_names:
+        module_name = source_name
+        if module_name not in module_lookup and key_converter is not None:
+            # The shell still owns a dense weight when deciding which module
+            # must receive the packed EXL3 buffers.
+            module_name = key_converter(f"{source_name}.weight").removesuffix(".weight")
         submodule = module_lookup.get(module_name)
-        if submodule is None:
-            continue
-
         if not isinstance(submodule, (nn.Linear, transformers.Conv1D, _ConvNd)):
             continue
+        if module_name in replacements:
+            raise ValueError(f"Multiple EXL3 tensor_storage entries resolve to `{module_name}`.")
 
+        metadata = storage_map.get(source_name)
+        if metadata is not None and module_name != source_name:
+            prefix = f"{source_name}."
+            metadata = {
+                **metadata,
+                "stored_tensors": {
+                    f"{module_name}.{key.removeprefix(prefix)}" if key.startswith(prefix) else key: value
+                    for key, value in metadata.get("stored_tensors", {}).items()
+                },
+            }
+        replacements[module_name] = (submodule, metadata)
+
+    for module_name, (submodule, metadata) in replacements.items():
         in_features, out_features = _resolve_linear_shape(submodule)
         new_module = module_cls(
             in_features=in_features,
             out_features=out_features,
             name=module_name,
-            tensor_storage=storage_map.get(module_name),
+            tensor_storage=metadata,
             **kernel_kwargs,
         )
         set_module(model, module_name, new_module)

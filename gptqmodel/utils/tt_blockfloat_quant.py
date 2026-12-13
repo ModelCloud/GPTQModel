@@ -792,6 +792,21 @@ def _decoder_blocks(model) -> list:
     )
 
 
+def _calibration_gram(x: torch.Tensor, cache: dict) -> tuple[torch.Tensor, int]:
+    """Reuse identical activation views and accumulate their Gram in FP32."""
+    key = (x.device, x.dtype, x.data_ptr(), tuple(x.shape), x.stride())
+    cached = cache.get(key)
+    if cached is None:
+        xf = x.detach().to(torch.float32).reshape(-1, x.shape[-1])
+        with fp32_epilogue_context(x.device.type):
+            gram = xf.T @ xf
+        # Retain the source while the window is live so its allocation cannot
+        # be reused by a different view with the same metadata.
+        cached = (x, gram, xf.shape[0])
+        cache[key] = cached
+    return cached[1], cached[2]
+
+
 def collect_layer_hessians(
     model,
     tokenizer,
@@ -831,25 +846,7 @@ def collect_layer_hessians(
 
     def make_hook(name):
         def hook(_module, inputs, _output):
-            x = inputs[0]
-            key = (x.data_ptr(), tuple(x.shape))
-            cached = window_cache.get(key)
-            if cached is None:
-                # float32 is required here, not a default worth tuning.
-                # Accumulating this in a narrow dtype was measured and rejected:
-                # bf16 makes the square GEMM 3.4x faster (0.09 s against 0.31 s
-                # for one 8192-wide X^T X over 2048 tokens) and its Hessian is
-                # only 0.27 % from float32, which looks harmless -- but on
-                # OPT-125M the quantized model came out with NaN weights and NaN
-                # perplexity. fp16 is worse on both counts: 25.9 s for the same
-                # GEMM (84x slower, no usable CPU kernels) and it overflows on
-                # activation outliers. Never use bf16 or fp16 for the Hessian.
-                xf = x.detach().to(torch.float32)
-                if xf.dim() > 2:
-                    xf = xf.reshape(-1, xf.shape[-1])
-                cached = (x, xf.T @ xf, int(xf.shape[0]))
-                window_cache[key] = cached
-            h, rows = cached[1], cached[2]
+            h, rows = _calibration_gram(inputs[0], window_cache)
             hessians[name] = h if hessians[name] is None else hessians[name] + h
             counts[name] += rows
         return hook
@@ -972,20 +969,12 @@ def quantize_model_blockfloat(
                     weight, h, bits=layer_bits, damp=damp, grid="blockfloat",
                     block_axis=block_axis, act_order=act_order,
                 )
-            except Exception as exc:  # pragma: no cover - per-layer guard
+                report[key] = _write_blockfloat_replay_weight(module, weight, quantized, layer_bits, block_axis)
+            except Exception as exc:
                 log.warning(f"TTBlockFloat: skipping {key}: {exc}")
                 continue
-            with torch.no_grad():
-                module.weight.copy_(quantized.to(module.weight.dtype))
-            norm_l1 = relative_error(weight, quantized)
-            on_grid = is_on_blockfloat_grid(quantized, layer_bits, block_axis=block_axis)
-            report[key] = {
-                "norm_l1": norm_l1,
-                "on_grid": bool(on_grid),
-                "bits": layer_bits,
-            }
             if verbose:
-                log.info(f"TTBlockFloat: {key} norm_l1={norm_l1:.4f} on_grid={on_grid}")
+                log.info(f"TTBlockFloat: {key} norm_l1={report[key]['norm_l1']:.4f} on_grid=True")
 
     if embed_bits is not None:
         report.update(
@@ -1000,19 +989,24 @@ class _StopForward(Exception):
     """Raised by the capture hook once the last decoder block's inputs are seen."""
 
 
+def _write_blockfloat_replay_weight(module, source, quantized, bits, block_axis):
+    """Validate the values that replay and checkpoint packing will consume."""
+    dtype = module.weight.dtype
+    stored = quantized.to(dtype)
+    if not bool(torch.isfinite(stored).all()) or not is_on_blockfloat_grid(stored, bits, block_axis=block_axis):
+        raise ValueError(f"block-float result cannot be stored on its finite grid in {dtype}")
+    with torch.no_grad():
+        module.weight.copy_(stored)
+    return {"norm_l1": relative_error(source, stored), "on_grid": True, "bits": bits}
+
+
 def _solve_module_onto_grid(module, hessian, *, bits, damp, block_axis, act_order):
     weight = module.weight.detach().clone()
     quantized = gptq_solve_blockfloat(
         weight, hessian, bits=bits, damp=damp, grid="blockfloat",
         block_axis=block_axis, act_order=act_order,
     )
-    with torch.no_grad():
-        module.weight.copy_(quantized.to(module.weight.dtype))
-    return {
-        "norm_l1": relative_error(weight, quantized),
-        "on_grid": is_on_blockfloat_grid(quantized, bits, block_axis=block_axis),
-        "bits": bits,
-    }
+    return _write_blockfloat_replay_weight(module, weight, quantized, bits, block_axis)
 
 
 def _quantize_sequential(
@@ -1111,16 +1105,9 @@ def _quantize_sequential(
 
         def _hook(name):
             def hook(_module, inputs, _output):
-                x = inputs[0]
-                key = (x.data_ptr(), tuple(x.shape))
-                cached = shared.get(key)
-                if cached is None:
-                    # float32 for the same reason as collect_layer_hessians.
-                    xf = x.detach().to(torch.float32).reshape(-1, x.shape[-1])
-                    cached = (x, xf.T @ xf, int(xf.shape[0]))
-                    shared[key] = cached
-                sums[name] = cached[1] if sums[name] is None else sums[name] + cached[1]
-                rows[name] += cached[2]
+                gram, count = _calibration_gram(inputs[0], shared)
+                sums[name] = gram if sums[name] is None else sums[name] + gram
+                rows[name] += count
             return hook
 
         handles = [m.register_forward_hook(_hook(n)) for n, m in targets.items()]
@@ -1170,7 +1157,10 @@ def is_on_blockfloat_grid(
         w = w.T.contiguous()
     elif block_axis != "in":
         raise ValueError(f"block_axis must be 'in' or 'out', got {block_axis!r}")
-    return bool(torch.allclose(w, quantize_blockfloat(w, bits, block=block)[0], atol=1e-6))
+    if w.shape[-1] % block:
+        return False
+    blocked = w.reshape(*w.shape[:-1], w.shape[-1] // block, block)
+    return _exact_blockfloat_exponents(blocked, 1 << stored_mantissa_bits(bits)) is not None
 
 
 def _input_embedding_path(model) -> str | None:
@@ -1209,13 +1199,10 @@ def _quantize_embedding_on_grid(
         quantized = quantize_blockfloat(weight.T.contiguous(), bits)[0].T.contiguous()
     else:
         quantized = quantize_blockfloat(weight, bits)[0]
-    with torch.no_grad():
-        module.weight.copy_(quantized.to(module.weight.dtype))
-    norm_l1 = relative_error(weight, quantized)
-    on_grid = is_on_blockfloat_grid(quantized, bits, block_axis=block_axis)
+    report = _write_blockfloat_replay_weight(module, weight, quantized, bits, block_axis)
     if verbose:
-        log.info(f"TTBlockFloat: {name} norm_l1={norm_l1:.4f} on_grid={on_grid}")
-    return {name: {"norm_l1": norm_l1, "on_grid": bool(on_grid), "bits": bits}}
+        log.info(f"TTBlockFloat: {name} norm_l1={report['norm_l1']:.4f} on_grid=True")
+    return {name: report}
 
 
 # --- packed checkpoint format ----------------------------------------------
@@ -1246,24 +1233,7 @@ BLOCKFLOAT_PAYLOAD = "blockfloat.safetensors"
 BLOCKFLOAT_PAYLOAD_LEGACY = "blockfloat.pt"
 
 
-def decompose_blockfloat(
-    weight: torch.Tensor, bits: int = 4, block: int = BLOCKFLOAT_BLOCK
-) -> "tuple[torch.Tensor, torch.Tensor]":
-    """Split a grid-quantized weight into integer codes and per-block exponents.
-
-    Raises if ``weight`` is not exactly on the grid, so a checkpoint can never
-    silently claim to be native when it is not.
-    """
-
-    w = weight.to(torch.float32)
-    rows, cols = w.shape
-    if cols % block:
-        raise ValueError(f"in_features={cols} must be a multiple of {block}")
-    levels = 1 << stored_mantissa_bits(bits)
-    # Grid codes span [-(2*levels-1), +(2*levels-1)]: one implicit mantissa bit
-    # lets a block hold values up to just under 2x its shared scale. That is
-    # 2**(bits-1) levels per sign for 4-bit, so the code fits a nibble exactly.
-    offset = 2 * levels - 1
+def _exact_blockfloat_exponents(blocked: torch.Tensor, levels: int) -> torch.Tensor | None:
     # Recover each block's exponent. floor(log2(max)) is right only when the block
     # max sits in the lower half of its binade, so search the neighbours and keep
     # the candidate that reproduces the block exactly. The search is per block:
@@ -1274,8 +1244,8 @@ def decompose_blockfloat(
     # ``-1`` is in the list because the quantizer can pick one step below
     # ``floor(log2(max))``; ``+2`` keeps the historical fallback for a block
     # clamped up to ``float32.tiny``.
-    base = _block_exponents(w, block)
-    blocked = w.reshape(*w.shape[:-1], -1, block)
+    base = _block_base_exponent(blocked).squeeze(-1)
+    offset = 2 * levels - 1
     chosen = torch.zeros_like(base)
     matched = torch.zeros_like(base, dtype=torch.bool)
     for shift in (0, 1, -1, 2):
@@ -1294,8 +1264,31 @@ def decompose_blockfloat(
         chosen = torch.where(take, candidate, chosen)
         matched = matched | take
         if bool(matched.all()):
-            break
-    if not bool(matched.all()):
+            return chosen
+    return None
+
+
+def decompose_blockfloat(
+    weight: torch.Tensor, bits: int = 4, block: int = BLOCKFLOAT_BLOCK
+) -> "tuple[torch.Tensor, torch.Tensor]":
+    """Split a grid-quantized weight into integer codes and per-block exponents.
+
+    Raises if ``weight`` is not exactly on the grid, so a checkpoint can never
+    silently claim to be native when it is not.
+    """
+
+    w = weight.to(torch.float32)
+    rows, cols = w.shape
+    if cols % block:
+        raise ValueError(f"in_features={cols} must be a multiple of {block}")
+    levels = 1 << stored_mantissa_bits(bits)
+    # Grid codes span [-(2*levels-1), +(2*levels-1)]: one implicit mantissa bit
+    # lets a block hold values up to just under 2x its shared scale. That is
+    # 2**(bits-1) levels per sign for 4-bit, so the code fits a nibble exactly.
+    offset = 2 * levels - 1
+    blocked = w.reshape(rows, cols // block, block)
+    chosen = _exact_blockfloat_exponents(blocked, levels)
+    if chosen is None:
         raise ValueError("weight is not exactly on the block-float grid")
     scale = torch.pow(2.0, chosen).unsqueeze(-1)
     blocked_codes = torch.round(blocked / scale * levels)
@@ -1310,8 +1303,9 @@ def recompose_blockfloat(
 
     levels = 1 << stored_mantissa_bits(bits)
     offset = 2 * levels - 1
-    scale = torch.pow(2.0, exponents.to(torch.float32)).repeat_interleave(block, dim=1)
-    return ((codes.to(torch.float32) - offset) / levels * scale).contiguous()
+    scale = torch.pow(2.0, exponents.to(torch.float32)).unsqueeze(-1)
+    blocked = codes.reshape(*exponents.shape, block).to(torch.float32)
+    return ((blocked - offset) / levels * scale).reshape_as(codes).contiguous()
 
 
 def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:

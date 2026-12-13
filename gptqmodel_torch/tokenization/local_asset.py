@@ -72,6 +72,16 @@ class _NativeSerializedTokenizer:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 
 
+def _has_simple_added_tokens(entries):
+    return all(
+        isinstance(entry, dict)
+        and isinstance(entry.get("content"), str)
+        and entry["content"].isascii()
+        and not any(entry.get(key) for key in ("normalized", "lstrip", "rstrip", "single_word"))
+        for entry in entries
+    )
+
+
 def _has_qualified_qwen_graph(graph):
     """Restrict native routing to the published Qwen2, Qwen3 and Qwen4 graph stages."""
     pre = graph.get("pre_tokenizer") or {}
@@ -109,13 +119,7 @@ def _has_qualified_qwen_graph(graph):
         and bytelevel.get("type") == "ByteLevel"
         and bytelevel.get("add_prefix_space") is False
         and bytelevel.get("use_regex") is False
-        and all(
-            isinstance(entry, dict)
-            and isinstance(entry.get("content"), str)
-            and entry["content"].isascii()
-            and not any(entry.get(key) for key in ("normalized", "lstrip", "rstrip", "single_word"))
-            for entry in entries
-        )
+        and _has_simple_added_tokens(entries)
     )
 
 
@@ -161,12 +165,10 @@ def _named_special_tokens(config):
 
 def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
     """Load explicit Qwen2-compatible BPE assets used by the original Dream releases."""
-    from tokenizers import AddedToken, Regex, Tokenizer, decoders, normalizers, pre_tokenizers
-    from tokenizers.models import BPE
-
     vocab = _local_file(vocab_file)
     merges = _local_file(merges_file)
-    config = json.loads(_local_file(tokenizer_config_file).read_bytes())
+    config_file = _local_file(tokenizer_config_file)
+    config = json.loads(config_file.read_bytes())
     if (
         not isinstance(config, dict)
         or config.get("tokenizer_class") not in ("DreamTokenizer", "Qwen2Tokenizer", "Qwen2TokenizerFast")
@@ -185,6 +187,31 @@ def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
         or type(prefix) is not bool or (dream and prefix)
     ):
         raise ValueError("Tokenicer: unsupported Qwen2-compatible BPE tokenizer settings")
+
+    added_tokens = config["added_tokens_decoder"].values()
+    if (
+        dream
+        and _has_simple_added_tokens(added_tokens)
+        and all(entry.get("normalized") is False for entry in added_tokens)
+    ):
+        from tokenicer.local_asset import load_qwen_bpe as load_tokenicer_bpe
+
+        if "require_native_bpe" in signature(load_tokenicer_bpe).parameters:
+            try:
+                backend = load_tokenicer_bpe(
+                    vocab,
+                    merges_file=merges,
+                    tokenizer_config_file=config_file,
+                    require_native_bpe=True,
+                )
+                return _NativeSerializedTokenizer(backend)
+            except (NotImplementedError, ValueError):
+                # Keep the established explicit asset loader when TokeNicer
+                # cannot run this vocabulary through its native BPE paths.
+                pass
+
+    from tokenizers import AddedToken, Regex, Tokenizer, decoders, normalizers, pre_tokenizers
+    from tokenizers.models import BPE
 
     backend = Tokenizer(BPE.from_file(str(vocab), str(merges)))
     backend.normalizer = normalizers.NFC()

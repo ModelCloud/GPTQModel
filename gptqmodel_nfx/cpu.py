@@ -339,18 +339,26 @@ class NfxCpuLinear(NativeLinear):
         x = x.reshape(-1, self.in_features).contiguous()
         full_precision = self.dtype == torch.float64 or torch.get_float32_matmul_precision() == "highest"
         rows = x.shape[0]
-        # On 4096/8192-wide projections, 16 rows already amortize the VBMI panel decode.
-        wide_prefill = rows >= 16 and self.in_features in (4096, 8192) and self.out_features in (4096, 8192)
-        prefill = False
         bias = self.bias
-        if full_precision and not self.force_scalar and (rows >= 64 or wide_prefill):
-            needs_grad = torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad))
-            prefill = not needs_grad and mod.has_vbmi()
-            if rows >= 64 and not prefill:
-                with torch.autocast("cpu", enabled=False):
-                    return torch.nn.functional.linear(x, self.decode(), bias).reshape(shape)
-            if prefill and bias is not None:
-                bias = bias.contiguous()
+        needs_grad = torch.is_grad_enabled() and (x.requires_grad or (bias is not None and bias.requires_grad))
+        prefill_shape = rows >= 64
+        if 16 <= rows < 64:
+            # Short NF28 prefill also amortizes panel decoding on rectangular
+            # projections. Keep the previous NF57 admission rule.
+            if self.dtype == torch.float32:
+                prefill_shape = (
+                    min(self.in_features, self.out_features) >= 1024
+                    and self.in_features * self.out_features >= 2048 ** 2
+                )
+            else:
+                prefill_shape = self.in_features in (4096, 8192) and self.out_features in (4096, 8192)
+        prefill_eligible = full_precision and not self.force_scalar and prefill_shape
+        prefill = prefill_eligible and not needs_grad and mod.has_vbmi()
+        if needs_grad or (prefill_eligible and rows >= 64 and not prefill):
+            with torch.autocast("cpu", enabled=False):
+                return torch.nn.functional.linear(x, self.decode(), bias).reshape(shape)
+        if bias is not None:
+            bias = bias.contiguous()
         kernel = mod.linear28 if self.dtype == torch.float32 else mod.linear57
         result = kernel(x, self.packed, self.escapes, self.exp_base, bias, self.mtile, self.force_scalar, prefill)
         return result.reshape(shape)

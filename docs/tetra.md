@@ -133,6 +133,22 @@ synthetic packed codes; absolute values vary with host load.
 
 ### Fused Triton decoder
 
+`tetra_triton_forward` previously launched one program row per activation
+row. CUDA prefills with at least 16 activation rows and a rotation padded to
+at most 4096 values now use four-row tiles. Each tile rotates its rows and
+shares one decode of the packed weight tile before storing the output. CUDA
+decode, larger rotations, and ROCm keep single-row tiles.
+
+```mermaid
+flowchart TD
+    A["tetra_triton_forward"] --> B{"CUDA prefill with rows ≥ 16 and KP ≤ 4096"}
+    B -->|yes| C["tetra_forward_kernel uses BLOCK_M=4"]
+    B -->|no| D["tetra_forward_kernel uses BLOCK_M=1"]
+    C --> E["Rotate rows and decode each packed tile once"]
+    D --> E
+    E --> F["Store output rows under the existing shape masks"]
+```
+
 ```mermaid
 flowchart LR
     A[x in activation dtype] --> B[Fused Triton launch]

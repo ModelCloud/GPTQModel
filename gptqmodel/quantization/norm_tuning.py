@@ -20,7 +20,9 @@ from __future__ import annotations
 import copy
 import random
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any, Dict, List, Optional, Sequence
 
 import torch
@@ -325,7 +327,15 @@ def tune_norm_params(
     # stay in eval mode, autograd still flows through the dequantized matmuls.
     params: List[nn.Parameter] = []
     try:
-        with torch.inference_mode(False), torch.enable_grad():
+        with torch.inference_mode(False), torch.enable_grad(), ExitStack() as autocast_context:
+            # The probe and live forwards use their established model dtypes.
+            # Autocasting either side would change the distillation target.
+            device_types = {tensor.device.type for tensor in chain(
+                trainable, model.buffers(), teacher.parameters(), teacher.buffers(),
+            )}
+            for device_type in device_types:
+                if torch.amp.is_autocast_available(device_type) and torch.is_autocast_enabled(device_type):
+                    autocast_context.enter_context(torch.autocast(device_type, enabled=False))
             entries = resolve_norm_params(model, module_names, config.skip, config.types)
             names = []
             for entry in entries:
@@ -347,6 +357,11 @@ def tune_norm_params(
             scales = [entry.scale for entry in train_entries]
             master = [b.clone().requires_grad_(True) for b in base]
             optimizer = torch.optim.Adam(master, lr=config.lr)
+            regularized = config.reg != 0
+            if not regularized:
+                # Adam clears these buffers in place between steps.
+                for m in master:
+                    m.grad = torch.zeros_like(m)
 
             model.eval()
             teacher.eval()
@@ -355,17 +370,19 @@ def tune_norm_params(
             for param in params:
                 param.requires_grad_(True)
 
-            # Calibration tensors may have been created under an outer inference scope.
-            safe_batches = [
-                {
+            rng = random.Random(config.seed)
+            batch_schedule = [rng.randrange(len(batches)) for _ in range(config.steps)]
+            # Snapshot every selected tensor before the first forward. Cloning
+            # also clears inference-tensor status inherited from the caller.
+            safe_batches = {
+                index: {
                     key: value.detach().clone() if isinstance(value, torch.Tensor) else value
-                    for key, value in batch.items()
+                    for key, value in batches[index].items()
                 }
-                for batch in batches
-            ]
+                for index in dict.fromkeys(batch_schedule)
+            }
             student_device = _module_device(model.get_input_embeddings())
             teacher_device = _module_device(teacher.get_input_embeddings())
-            rng = random.Random(config.seed)
             log_every = max(1, config.steps // 10)
             history = []
             skipped = 0
@@ -375,8 +392,7 @@ def tune_norm_params(
             reuse_target = isinstance(teacher, NativePreTrainedModel) and teacher is not model
             previous_batch = None
             cached_target = None
-            for step in range(1, config.steps + 1):
-                batch_index = rng.randrange(len(safe_batches))
+            for step, batch_index in enumerate(batch_schedule, 1):
                 batch = safe_batches[batch_index]
                 input_ids = batch["input_ids"]
                 attention_mask = batch.get("attention_mask")
@@ -404,16 +420,20 @@ def tune_norm_params(
                     )
                 student = F.log_softmax(student_logits.float(), dim=-1)
                 del student_logits
-                token_kl = (target.exp() * (target - student)).sum(-1)
+                token_kl = (target - student).mul_(target.exp()).sum(-1)
                 kl = (token_kl * mask).sum() / mask.sum().clamp_min(1.0)
                 kl.backward()
                 del target, student, token_kl
 
-                penalty = sum(
-                    (((m - b) / s).square().mean()).to(kl.device)
-                    for m, b, s in zip(master, base, scales)
-                )
-                (config.reg * penalty).backward()
+                report_step = step == 1 or step % log_every == 0 or step == config.steps
+                if regularized or report_step:
+                    with torch.set_grad_enabled(regularized):
+                        penalty = sum(
+                            (((m - b) / s).square().mean()).to(kl.device)
+                            for m, b, s in zip(master, base, scales)
+                        )
+                    if regularized:
+                        (config.reg * penalty).backward()
 
                 if step == 1:
                     missing = [entry.label for entry, param in zip(train_entries, params) if param.grad is None]
@@ -447,7 +467,7 @@ def tune_norm_params(
                     skipped += 1
                 optimizer.zero_grad(set_to_none=False)
 
-                if step == 1 or step % log_every == 0 or step == config.steps:
+                if report_step:
                     entry = {"step": step, "kl": float(kl.detach()), "penalty": float(penalty.detach())}
                     history.append(entry)
                     log.info(

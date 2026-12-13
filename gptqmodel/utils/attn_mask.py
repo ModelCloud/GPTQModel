@@ -31,7 +31,7 @@ def is_compression_count_mask(mask: object, seq_len: int | None) -> bool:
 # full-size wide reduction every time (1.2 ms and 192 MiB of scratch at
 # ``[4, 1, 4096, 4096]``) even though its token-validity vector never changes.
 # Memoize the small ``[B, S]`` result keyed by tensor identity, mutation
-# version and sequence length. Entries hold the mask weakly, so releasing the
+# version, sequence length and CUDA stream. Entries hold the mask weakly, so releasing the
 # capture releases the cached vector too (#8379).
 _KEEP_MASK_CACHE_MAX = 64
 _KEEP_MASK_CACHE: "OrderedDict[tuple, tuple[weakref.ReferenceType, torch.Tensor]]" = OrderedDict()
@@ -39,6 +39,9 @@ _KEEP_MASK_CACHE_LOCK = threading.Lock()
 
 
 def _keep_mask_cache_key(mask: torch.Tensor, seq_len: int | None) -> tuple:
+    # The private cached clone is produced asynchronously. A distinct stream
+    # cannot read it until that stream has produced its own entry.
+    stream = torch.cuda.current_stream(mask.device).cuda_stream if mask.is_cuda else None
     return (
         id(mask),
         int(mask._version),
@@ -47,6 +50,7 @@ def _keep_mask_cache_key(mask: torch.Tensor, seq_len: int | None) -> tuple:
         mask.dtype,
         mask.device,
         seq_len,
+        stream,
     )
 
 
@@ -99,8 +103,8 @@ def normalize_seq_mask(
       - [B, S] with 1/0
       - [B, 1, 1, S] 'extended' masks with {0 or positive} keep and {negative large} masked
       - [B, 1, S] (rare)
-      - [B, T, T] and [B, 1, T, T] causal masks; the query axis is collapsed
-        with `any` so a token is kept when at least one query may attend to it.
+      - [B, T, T] causal masks and [B, H, Q, S] attention grids; a token is
+        kept when at least one query in any head may attend to it.
     """
     leaf: torch.Tensor | None = mask if torch.is_tensor(mask) else None
     if isinstance(mask, dict):
@@ -156,17 +160,12 @@ def _normalize_seq_mask(
             m = m > 0
 
     # Squeeze broadcast dims to reach [B, S]
-    if m.dim() == 4 and m.size(1) == 1:
-        if m.size(2) == 1:
-            # Common HF format: [B, 1, 1, S]
-            m = m[:, 0, 0, :]
-        elif m.size(2) == m.size(3):
-            # Causal mask expanded to [B, 1, S, S]; collapse query axis so any
-            # attended position is marked for retention.
-            m = m[:, 0].any(dim=1)
+    if m.dim() == 4:
+        if m.size(1) == 1:
+            m = m[:, 0]
+            m = m[:, 0, :] if m.size(1) == 1 else m.any(dim=1)
         else:
-            # Fallback: collapse singleton dim, leave seq axis for later handling
-            m = m[:, 0, 0, :]
+            m = m.any(dim=(1, 2))
     elif m.dim() == 3:
         if m.size(1) == 1:
             m = m[:, 0, :]  # [B, S]

@@ -253,7 +253,7 @@ For FP16 input with KOTMS enabled, the two activation rotations use FP32.
 CPU carries those values through the decoded FP32 matmul and rounds the
 visible output to FP16. On a fused device, the native path retains its usual
 FP16 tensor-core reduction for ordinary rows. A device-side mask selects
-rows whose rotated values overflow that temporary FP16 representation and
+rows whose rotated values overflow or round a nonzero coefficient to zero in FP16 and
 recomputes only those rows from the original FP32 rotation. Both paths add
 the checkpoint bias before output rounding.
 
@@ -262,8 +262,8 @@ flowchart TD
   A["TwlaTorchLinear.forward: FP16 input with KOTMS"] --> B["apply_kronecker in FP32"]
   B --> C{"_can_use_fused?"}
   C -- No --> D["_forward_torch in FP32"]
-  C -- Yes --> E["twla_gemm: FP16 tensor-core pass and overflow mask"]
-  E --> F{"Any overflowing row in the tile?"}
+  C -- Yes --> E["twla_gemm: FP16 tensor-core pass and range mask"]
+  E --> F{"Does a row have a coefficient outside the usable FP16 range?"}
   F -- No --> G["Keep ordinary result"]
   F -- Yes --> H["Recompute and replace flagged rows from wide activations"]
   D --> I["Visible FP16 result"]

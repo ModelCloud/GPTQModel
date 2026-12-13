@@ -313,6 +313,7 @@ class MiniCPMV4_6ForConditionalGeneration(ImageTokenGeneration, MiniCPMV4_6PreTr
         use_cache=None,
         downsample_mode=None,
         mm_encoder_outputs=None,
+        logits_to_keep=0,
         **kwargs,
     ):
         out = self.model(
@@ -331,7 +332,7 @@ class MiniCPMV4_6ForConditionalGeneration(ImageTokenGeneration, MiniCPMV4_6PreTr
             return_dict=True,
             **kwargs,
         )
-        logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, kwargs.get("logits_to_keep", 0)))
+        logits = self.lm_head(slice_logits_to_keep(out.last_hidden_state, logits_to_keep))
         loss = (
             self.loss_function(logits=logits, labels=labels, vocab_size=logits.size(-1), **kwargs)
             if labels is not None

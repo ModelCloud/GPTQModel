@@ -122,3 +122,31 @@ def test_pinv_unsupported_and_empty_batch(device):
             _gpu_svd.pinv(matrix, **options)
     empty = torch.empty((0, 8, 4), device=device)
     torch.testing.assert_close(_gpu_svd.pinv(empty), torch.linalg.pinv(empty))
+
+
+@pytest.mark.parametrize("shape", [(48, 16), (3, 24, 56), (4, 32, 96), (7, 128, 32)])
+def test_small_batch_rectangular_dispatch_matches_wide_oracles(device, shape):
+    from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
+
+    generator = torch.Generator().manual_seed(625)
+    matrix = torch.randn(shape, generator=generator)
+    # Duplicating a row or column makes the smaller dimension rank deficient.
+    if shape[-1] < shape[-2]:
+        matrix[..., :, -1] = 2 * matrix[..., :, 0]
+    else:
+        matrix[..., -1, :] = 2 * matrix[..., 0, :]
+    source = matrix.to(device)
+    factors = try_gpu("svd", source, full_matrices=False)
+    assert factors is not None
+    _check_factors(matrix, factors)
+    inverse = try_gpu("pinv", source)
+    assert inverse is not None
+    expected = torch.linalg.pinv(matrix.double(), rtol=max(shape[-2:]) * torch.finfo(matrix.dtype).eps)
+    torch.testing.assert_close(inverse.cpu().double(), expected, rtol=1e-6, atol=1e-7)
+
+
+def test_small_batch_rectangular_floor_and_full_matrix_fallback(device):
+    matrix = torch.zeros((2, 128, 32), device=device)
+    assert _gpu_svd.svd_supported(matrix, full_matrices=False) is bool(torch.version.hip)
+    assert not _gpu_svd.svd_supported(matrix, full_matrices=True)
+    assert not _gpu_svd.pinv_supported(matrix, hermitian=True)
