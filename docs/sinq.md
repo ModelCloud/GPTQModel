@@ -471,6 +471,12 @@ runs one calibration pre-pass before the weight-only looper mutates any layer:
    including the calibration-free plain-SINQ result as a baseline.
 5. Fold that scale into the weight and store its inverse in `sinq_scale`.
 
+`_candidate_step_error` reduces the squared activation-to-scale ratio within
+each input group, then multiplies the group total by each output row's squared
+step. Previously the proxy expanded each step back to every input column.
+The grouped reduction keeps the original per-element normalization and uses
+the actual width of a partial final group.
+
 The scale is folded before the affine fit:
 
 ```text
