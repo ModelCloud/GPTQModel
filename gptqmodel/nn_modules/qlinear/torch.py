@@ -1939,17 +1939,27 @@ class TorchQuantEmbeddings(TorchLinear):
             if self.qweight.device.type == "cpu"
             else 0
         )
+        decode_chunk = self._dequantize_embedding_row_chunk
+        if chunk > 0 and rows.numel() >= 1024 and not dynamo_is_compiling():
+            # Repeated prefill tokens can reference the same packed row
+            # hundreds of times. Keep the dynamic unique shape out of traces.
+            decode_chunk = self._dequantize_cpu_embedding_row_chunk
         if chunk <= 0 or rows.numel() <= chunk:
-            return self._dequantize_embedding_row_chunk(rows, state, decode_dtype)
+            return decode_chunk(rows, state, decode_dtype)
         result = torch.empty(
             rows.numel(), self.out_features, dtype=decode_dtype, device=rows.device
         )
         for start in range(0, rows.numel(), chunk):
             stop = min(start + chunk, rows.numel())
-            result[start:stop] = self._dequantize_embedding_row_chunk(
-                rows[start:stop], state, decode_dtype
-            )
+            result[start:stop] = decode_chunk(rows[start:stop], state, decode_dtype)
         return result
+
+    def _dequantize_cpu_embedding_row_chunk(self, rows, state, decode_dtype):
+        unique, inverse = torch.unique(rows, return_inverse=True)
+        if unique.numel() * 4 > rows.numel() * 3:
+            return self._dequantize_embedding_row_chunk(rows, state, decode_dtype)
+        decoded = self._dequantize_embedding_row_chunk(unique, state, decode_dtype)
+        return decoded.index_select(0, inverse)
 
     def _dequantize_embedding_row_chunk(self, rows, state, decode_dtype):
         """Decode one bounded batch of packed embedding rows."""
