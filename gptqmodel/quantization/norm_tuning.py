@@ -283,6 +283,24 @@ def _restore_runtime_after_tuning(states) -> None:
         module.enable_streaming(streaming_enabled, tile_cols=tile_cols)
 
 
+def _training_mode_snapshot(*roots: nn.Module) -> list[tuple[nn.Module, bool]]:
+    """Order each parent before its children, including shared descendants."""
+    modes = []
+    seen = set()
+
+    def visit(module: nn.Module) -> None:
+        if module in seen:
+            return
+        seen.add(module)
+        for child in module.children():
+            visit(child)
+        modes.append((module, module.training))
+
+    for root in roots:
+        visit(root)
+    return modes[::-1]
+
+
 def tune_norm_params(
     model: nn.Module,
     teacher: nn.Module,
@@ -302,7 +320,7 @@ def tune_norm_params(
     validate_tuning_model(model)
     runtime_states = _prepare_runtime_for_tuning(model)
     trainable = {param: param.requires_grad for param in model.parameters()}
-    model_training, teacher_training = model.training, teacher.training
+    training_modes = _training_mode_snapshot(model, teacher)
     # Kernels such as TorchQuantLinear switch packed layouts in train mode;
     # stay in eval mode, autograd still flows through the dequantized matmuls.
     params: List[nn.Parameter] = []
@@ -430,8 +448,12 @@ def tune_norm_params(
             param.grad = None
         for param, flag in trainable.items():
             param.requires_grad_(flag)
-        model.train(model_training)
-        teacher.train(teacher_training)
+        for module, training in training_modes:
+            if type(module).train is nn.Module.train:
+                module.training = training
+            elif module.training != training:
+                # Preserve custom transitions such as quantized kernel layout switches.
+                module.train(training)
         _restore_runtime_after_tuning(runtime_states)
 
     if skipped:
