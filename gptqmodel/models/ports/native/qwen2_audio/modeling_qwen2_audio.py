@@ -163,7 +163,9 @@ class Qwen2AudioForConditionalGeneration(Qwen2AudioPreTrainedModel, GenerationMi
             if result.attention_mask is not None:
                 valid = result.attention_mask[:, 1:].bool()
                 prediction, target = prediction[valid], target[valid]
-            loss = F.cross_entropy(prediction.reshape(-1, logits.size(-1)), target.flatten())
+            loss = F.cross_entropy(
+                prediction.reshape(-1, logits.size(-1)), target.flatten(), ignore_index=self.config.ignore_index,
+            )
         return Qwen2AudioCausalLMOutputWithPast(loss=loss, logits=logits, cache=result.cache, hidden_states=result.hidden_states,
                                                attentions=result.attentions, attention_mask=result.attention_mask)
 

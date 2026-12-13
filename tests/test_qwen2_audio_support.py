@@ -420,3 +420,29 @@ def test_tiny_qwen2_audio_gptq_quantization_smoke(tmp_path):
     assert "input_features" in audio_inputs
     generated = quantized.generate(**audio_inputs, max_new_tokens=4, do_sample=False)
     assert generated.shape[1] > audio_inputs["input_ids"].shape[1]
+
+
+@pytest.mark.parametrize("override", [None, -42])
+def test_single_audio_placeholder_ignores_expanded_audio_labels(override):
+    from gptqmodel.models.ports.native.qwen2_audio.configuration_qwen2_audio import Qwen2AudioConfig as NativeConfig
+
+    raw = {**_tiny_qwen2_audio_config().to_dict(), "pad_token_id": 0}
+    if override is not None:
+        raw["ignore_index"] = override
+    ignore = -100 if override is None else override
+    model = NativeQwen2AudioForConditionalGeneration(NativeConfig.from_dict(raw)).eval()
+    small = torch.tensor([[5, AUDIO_TOKEN_ID, 6, 7, 8]])
+    large = torch.tensor([[5, *([AUDIO_TOKEN_ID] * 10), 6, 7, 8]])
+    features = torch.randn(1, 8, 200, generator=torch.Generator().manual_seed(42))
+    feature_mask = (torch.arange(200)[None] < 40).long()
+    inputs = {"input_features": features, "feature_attention_mask": feature_mask, "use_cache": False}
+    labels = large.masked_fill(large.eq(AUDIO_TOKEN_ID), ignore)
+    with torch.inference_mode():
+        reference = model(large, attention_mask=torch.ones_like(large), **inputs).logits
+        result = model(small, attention_mask=torch.ones_like(small), labels=small, **inputs)
+        expanded = model(large, attention_mask=torch.ones_like(large), labels=labels, **inputs)
+    expected = torch.nn.functional.cross_entropy(reference[:, :-1].flatten(0, 1),
+                                                labels[:, 1:].flatten(), ignore_index=ignore)
+    torch.testing.assert_close(result.logits, reference)
+    torch.testing.assert_close(result.loss, expected)
+    torch.testing.assert_close(expanded.loss, expected)
