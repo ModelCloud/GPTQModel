@@ -481,3 +481,39 @@ def test_native_awq_packers_use_centered_even_ties(kernel_type):
     x = torch.eye(128, device="cuda", dtype=torch.float16)[2:6].contiguous()
     expected = torch.tensor([0.0, 0.0, -1.0, 1.0], device="cuda", dtype=torch.float16).view(-1, 1)
     torch.testing.assert_close(kernel(x), expected.expand(-1, 128), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_fp32_awq_rounds_non_ties_on_the_exact_stored_grid(device, sign):
+    from gptqmodel_torch.awq_quantize import quantize_awq_weight
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    midpoint_neighbor = torch.tensor(5.38023567199707, dtype=torch.float32)
+    below = torch.nextafter(midpoint_neighbor, torch.tensor(-torch.inf))
+    above = torch.nextafter(midpoint_neighbor, torch.tensor(torch.inf))
+    row = torch.tensor([0.0, 17.934118270874023, below, midpoint_neighbor, above] + [0.0] * 27)
+    weight = (row * sign).to(device).repeat(8, 1)
+    packed = quantize_awq_weight(weight, bits=4, group_size=32)
+    scale = packed["scales"][0, 0].item()
+    assert scale == 1.1956079006195068
+    zero = 0 if sign > 0 else 15
+    expected = (weight.double().div(scale).round() + zero).clamp(0, 15).int()
+    assert torch.equal(packed["qweight"].cpu(), _pack_awq_oracle(expected.T.cpu()))
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU"))],
+)
+def test_fp32_quotient_tiles_preserve_midpoint_codes(device):
+    from gptqmodel_torch.awq_quantize import _awq_round_quotient
+
+    numerator = torch.full((1025, 1024), 5.38023567199707, device=device, dtype=torch.float32)
+    divisor = torch.full((1025, 1), 1.1956079006195068, device=device, dtype=torch.float32)
+
+    quotient = _awq_round_quotient(numerator, divisor)
+
+    torch.testing.assert_close(quotient, torch.full_like(numerator, 5), rtol=0, atol=0)

@@ -10,10 +10,29 @@ from .awq import pack_awq
 
 
 def _awq_round_quotient(numerator: torch.Tensor, divisor: torch.Tensor) -> torch.Tensor:
-    """Round a quotient without first rounding it to a half-precision grid."""
+    """Round codes before narrowing can create a false half-step."""
     dtype = torch.promote_types(torch.promote_types(numerator.dtype, divisor.dtype), torch.float32)
-    quotient = numerator.to(dtype=dtype, copy=True)
-    return quotient.div_(divisor).round_()
+    if dtype != torch.float32 or torch.float32 not in (numerator.dtype, divisor.dtype):
+        quotient = numerator.to(dtype=dtype, copy=True)
+        return quotient.div_(divisor).round_()
+
+    # FP32 operands can lie sufficiently close to a midpoint that even FP32
+    # division lands on the tie. Keep the wider scratch bounded for full weights.
+    device = numerator.device
+    wide_device = device if device.type in ("cpu", "cuda") else "cpu"
+    tile_elements = 1 << 20
+    if numerator.numel() <= tile_elements:
+        quotient = numerator.to(device=wide_device, dtype=torch.float64)
+        return quotient.div_(divisor.to(wide_device)).round_().to(device=device, dtype=dtype)
+
+    result = torch.empty_like(numerator, dtype=dtype)
+    divisors = divisor.broadcast_to(numerator.shape)
+    tile_rows = max(1, tile_elements // numerator[0].numel())
+    for start in range(0, numerator.shape[0], tile_rows):
+        rows = slice(start, start + tile_rows)
+        quotient = numerator[rows].to(device=wide_device, dtype=torch.float64)
+        result[rows].copy_(quotient.div_(divisors[rows].to(wide_device)).round_())
+    return result
 
 
 def _awq_affine_qparams(
@@ -38,8 +57,13 @@ def _awq_affine_qparams(
     limits = torch.finfo(w.dtype)
     # Fit the range and divide before rounding the scale to checkpoint precision.
     wide = torch.promote_types(torch.promote_types(minimum.dtype, maximum.dtype), torch.float32)
-    span = maximum.to(wide) - minimum.to(wide)
-    scales = span.clamp_(min=1e-5).div_(max_code).to(w.dtype)
+    range_device = w.device
+    if w.dtype == torch.float32:
+        wide = torch.float64
+        if range_device.type not in ("cpu", "cuda"):
+            range_device = torch.device("cpu")
+    span = maximum.to(range_device).to(wide) - minimum.to(range_device).to(wide)
+    scales = span.clamp_(min=1e-5).div_(max_code).to(device=w.device, dtype=w.dtype)
 
     # A finite input range can overflow its low-precision subtraction. The
     # maximum code can also decode outside the dtype even when the scale itself
