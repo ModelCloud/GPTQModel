@@ -5,6 +5,7 @@ from typing import Optional
 
 from ..base import BaseQModel
 from ..local import LocalModelLoader
+from ._routed_experts import CANONICAL_TO_W1W3W2, W1W3W2_TO_CANONICAL, routed_expert_key
 
 
 _ROUTED_MODULES = {
@@ -48,15 +49,6 @@ _ROUTED_MODULES = {
 }
 
 
-def _routed_expert_key(name: str, mapping: tuple[tuple[str, str], ...]) -> str:
-    """Rename routed-expert leaves only; dense and shared MLPs keep canonical names."""
-    if ".block_sparse_moe.experts." not in name:
-        return name
-    for source, target in mapping:
-        name = name.replace(source, target)
-    return name
-
-
 class KimiLinearQModel(BaseQModel):
     """Describe native routed-expert leaves without silently dropping AttnRes state.
 
@@ -78,17 +70,11 @@ class KimiLinearQModel(BaseQModel):
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
         """Map the released routed-expert ``w1/w3/w2`` leaves to canonical roles."""
-        return _routed_expert_key(
-            name,
-            ((".w1.", ".gate."), (".w3.", ".up."), (".w2.", ".down.")),
-        )
+        return routed_expert_key(name, W1W3W2_TO_CANONICAL)
 
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
-        return _routed_expert_key(
-            name,
-            ((".gate.", ".w1."), (".up.", ".w3."), (".down.", ".w2.")),
-        )
+        return routed_expert_key(name, CANONICAL_TO_W1W3W2)
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         raise NotImplementedError(

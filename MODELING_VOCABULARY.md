@@ -291,7 +291,6 @@ entry here, and do not copy their `*_name` indirection into new code.
 | `gptqmodel/models/ports/inkling2_loop/experts.py::Inkling2LoopExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel/models/ports/lfm3_omni/modeling_lfm3.py::Lfm3MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel/models/ports/lfm3_omni/modeling_lfm3_vl.py::Lfm3VlMLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
-| `gptqmodel/models/ports/grinmoe/modeling_grinmoe.py::GRINMoEBlockSparseTop2MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel/models/ports/dbrx_converted/modeling_dbrx.py::DbrxMLP` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
 
 `GatedMLP` and `TwoProjectionMLP` expose `gate_name` / `up_name` /

@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed PhiMoE and GRIN-MoE causal decoders with sequential SparseMixer routing."""
 
+import pcre
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 from .attention import eager_gqa
+from .checkpoint import rename_checkpoint_keys
 from .llama import _W1W3W2MLP, _Attention, _Layer, _StandaloneDecoder
 from .mixtral import SparseExpertMLP, normalize_expert_index
 from .phi_config import grinmoe_config, phimoe_config
@@ -93,9 +95,23 @@ class StandalonePhimoe(_StandaloneDecoder):
         )
 
 
+class _GrinMoeMLP(_W1W3W2MLP):
+    gate_name = "gate"
+    up_name = "up"
+    down_name = "down"
+
+
+def _grinmoe_checkpoint_name(name):
+    return pcre.sub(
+        r"(\.block_sparse_moe\.experts\.\d+)\.w([123])\.",
+        lambda match: f"{match[1]}.{('gate', 'down', 'up')[int(match[2]) - 1]}.",
+        name,
+    )
+
+
 class _GrinMoeExperts(_SparseMixerExperts):
     router_name = "gate"
-    expert_class = _W1W3W2MLP
+    expert_class = _GrinMoeMLP
 
 
 class _GrinMoeLayer(_SparseMixerLayer):
@@ -117,3 +133,6 @@ class StandaloneGrinMoe(_StandaloneDecoder):
 
     def project_logits(self, hidden):
         return super().project_logits(hidden).float()
+
+    def normalize_checkpoint_index(self, index):
+        return rename_checkpoint_keys(index, _grinmoe_checkpoint_name, "GRIN-MoE")

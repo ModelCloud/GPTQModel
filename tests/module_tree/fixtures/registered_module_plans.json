@@ -3486,8 +3486,8 @@
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["block_sparse_moe.router:!"],
-        ["block_sparse_moe.experts.{expert_index}.w1", "block_sparse_moe.experts.{expert_index}.w3"],
-        ["block_sparse_moe.experts.{expert_index}.w2"]
+        ["block_sparse_moe.experts.{expert_index}.gate", "block_sparse_moe.experts.{expert_index}.up"],
+        ["block_sparse_moe.experts.{expert_index}.down"]
       ]
     },
     "MLlamaQModel/gptq": {
