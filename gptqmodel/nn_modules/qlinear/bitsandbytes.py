@@ -28,7 +28,7 @@ from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import linear_wide_bias, needs_wide_bias_epilogue, tensor_device_context
+from ._numerics import fp32_epilogue_context, linear_wide_bias, needs_wide_bias_epilogue, tensor_device_context
 from .gguf import _apply_optional_smoother
 
 
@@ -948,16 +948,17 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             device=x_flat.device,
         )
 
-        for start in range(0, self.in_features, _CPU_INT8_DENSE_TILE_FEATURES):
-            end = min(start + _CPU_INT8_DENSE_TILE_FEATURES, self.in_features)
-            weight = _dequantize_int8_weight(
-                self.weight[:, start:end],
-                self.weight_scb,
-            )
-            output = output + torch.matmul(
-                x_flat[:, start:end].to(torch.float32),
-                weight.t(),
-            )
+        with fp32_epilogue_context(x.device.type):
+            for start in range(0, self.in_features, _CPU_INT8_DENSE_TILE_FEATURES):
+                end = min(start + _CPU_INT8_DENSE_TILE_FEATURES, self.in_features)
+                weight = _dequantize_int8_weight(
+                    self.weight[:, start:end],
+                    self.weight_scb,
+                )
+                output = output + torch.matmul(
+                    x_flat[:, start:end].to(torch.float32),
+                    weight.t(),
+                )
 
         if bias is not None:
             output = output + bias.to(torch.float32)
