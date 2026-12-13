@@ -30,7 +30,7 @@ __device__ __forceinline__ double second(double x, double y, Rotation j) {
 // One CTA diagonalizes one matrix with a round-robin Jacobi schedule. Each
 // pair of disjoint rotations owns a 2x2 tile and updates it with J_i^T A J_j.
 // Mirroring the tile preserves exact working symmetry between rounds.
-template <typename T, int Capacity>
+template <typename T, int Capacity, bool Compact>
 __global__ void symmetric_eigh(
     const T* __restrict__ input,
     int64_t batch_stride,
@@ -58,16 +58,19 @@ __global__ void symmetric_eigh(
   const int rounds = padded - 1;
   constexpr int threads = Capacity * 4;
   constexpr int max_pairs = Capacity / 2;
-  constexpr int tiles_per_lane = (max_pairs * (max_pairs - 1) / 2 + threads - 1) / threads;
-  const int tiles = pairs * (pairs - 1) / 2;
+  constexpr int max_tiles = Compact ? max_pairs * (max_pairs - 1) / 2 : max_pairs * max_pairs;
+  constexpr int tiles_per_lane = (max_tiles + threads - 1) / threads;
+  const int tiles = Compact ? pairs * (pairs - 1) / 2 : pairs * pairs;
   int left_pair[tiles_per_lane];
   int right_pair[tiles_per_lane];
-  #pragma unroll
-  for (int slot = 0; slot < tiles_per_lane; ++slot) {
-    const int entry = lane + slot * threads;
-    const int right = static_cast<int>((1.0f + sqrtf(1.0f + 8.0f * entry)) * 0.5f);
-    left_pair[slot] = entry - right * (right - 1) / 2;
-    right_pair[slot] = right;
+  if constexpr (Compact) {
+    #pragma unroll
+    for (int slot = 0; slot < tiles_per_lane; ++slot) {
+      const int entry = lane + slot * threads;
+      const int right = static_cast<int>((1.0f + sqrtf(1.0f + 8.0f * entry)) * 0.5f);
+      left_pair[slot] = entry - right * (right - 1) / 2;
+      right_pair[slot] = right;
+    }
   }
 
   bool invalid = false;
@@ -138,18 +141,28 @@ __global__ void symmetric_eigh(
         rotations[lane] = j;
       }
       rotated |= active;
-      if (!__syncthreads_or(active)) {
-        continue;
+      if constexpr (Compact) {
+        if (!__syncthreads_or(active)) {
+          continue;
+        }
+      } else {
+        __syncthreads();
       }
 
       // Each distinct pair of rotations owns one upper 2x2 tile.
       #pragma unroll
       for (int slot = 0; slot < tiles_per_lane; ++slot) {
-        if (lane + slot * threads >= tiles) {
+        const int entry = lane + slot * threads;
+        if (entry >= tiles) {
           continue;
         }
-        const Rotation i = rotations[left_pair[slot]];
-        const Rotation j = rotations[right_pair[slot]];
+        const int left = Compact ? left_pair[slot] : entry / pairs;
+        const int right = Compact ? right_pair[slot] : entry % pairs;
+        if (!Compact && left >= right) {
+          continue;
+        }
+        const Rotation i = rotations[left];
+        const Rotation j = rotations[right];
         if (i.sine == 0.0 && j.sine == 0.0) {
           continue;
         }
@@ -220,12 +233,12 @@ __global__ void symmetric_eigh(
   }
 }
 
-template <typename T, int Capacity>
+template <typename T, int Capacity, bool Compact = true>
 void launch(const at::Tensor& matrix, bool lower, at::Tensor& values, at::Tensor& vectors, at::Tensor& status) {
   constexpr int threads = Capacity * 4;
   const bool batched = matrix.dim() == 3;
   const int batch = batched ? matrix.size(0) : 1;
-  symmetric_eigh<T, Capacity><<<batch, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
+  symmetric_eigh<T, Capacity, Compact><<<batch, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
       matrix.const_data_ptr<T>(), batched ? matrix.stride(0) : 0, matrix.stride(-2), matrix.stride(-1),
       lower, static_cast<int>(matrix.size(-1)), values.mutable_data_ptr<T>(),
       vectors.mutable_data_ptr<T>(), status.mutable_data_ptr<int>());
@@ -253,6 +266,16 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> eigh(const at::Tensor& matrix, bo
       at::empty({}, matrix.options().dtype(at::kInt));
 
   AT_DISPATCH_FLOATING_TYPES(matrix.scalar_type(), "symmetric_eigh", [&] {
+#if defined(__HIP_PLATFORM_AMD__)
+    if (rows >= 9 && rows <= 20) {
+      if (rows <= 16) {
+        launch<scalar_t, 16, false>(matrix, lower, values, vectors, status);
+      } else {
+        launch<scalar_t, 32, false>(matrix, lower, values, vectors, status);
+      }
+      return;
+    }
+#endif
     if (rows <= 8) {
       launch<scalar_t, 8>(matrix, lower, values, vectors, status);
     } else if (rows <= 16) {

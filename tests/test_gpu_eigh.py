@@ -191,8 +191,9 @@ def test_eigh_keeps_small_eigenvalue_of_unbalanced_pair(gpu, dtype, diagonal, mo
 
 
 @pytest.mark.parametrize("uplo", ["L", "U"])
-def test_eigh_skips_inactive_rounds_in_a_mixed_batch(gpu, uplo):
-    rows = _shape_limit(torch.float64) - 1
+@pytest.mark.parametrize("order", [9, 20, None])
+def test_eigh_reconstructs_a_mixed_batch_with_inactive_rounds(gpu, uplo, order):
+    rows = order if order is not None else _shape_limit(torch.float64) - 1
     diagonal = torch.linspace(-3.0, 2.0, rows, dtype=torch.float64)
     expected = torch.diag_embed(diagonal.expand(3, -1)).clone()
     expected[1, 0, -1] = expected[1, -1, 0] = 1.25
