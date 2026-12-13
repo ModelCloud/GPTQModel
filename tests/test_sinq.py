@@ -3711,3 +3711,69 @@ def test_sinq_awq_calibrates_the_dynamic_weight_grid():
         return float((rows @ (effective - weight).T).square().mean())
 
     assert mse(selected) < mse(None)
+
+
+def _sinq_pack_fixture(codebook: str, *, in_features: int = 64, out_features: int = 32,
+                       group_size: int = 32, bias: bool = False):
+    bits = 3 if codebook == "nf3" else 4
+    module = SinqLinear(
+        bits=bits,
+        group_size=group_size,
+        desc_act=False,
+        sym=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=bias,
+        register_buffers=False,
+        compile=False,
+        codebook=codebook,
+    )
+    source = torch.nn.Linear(in_features, out_features, bias=bias)
+    scale = torch.ones(out_features, in_features // group_size)
+    zeros = torch.zeros_like(scale)
+    g_idx = torch.arange(in_features, dtype=torch.int32) // group_size
+    levels = 1 << (3 if codebook == "nf3" else 4)
+    codes = torch.randint(
+        0, levels, (out_features, in_features), generator=torch.Generator().manual_seed(8460),
+        dtype=torch.uint8,
+    )
+    return module, source, scale, zeros, g_idx, codes
+
+
+@pytest.mark.parametrize("codebook", ["nf4", "nf3"])
+def test_pack_does_not_advance_the_cpu_rng(codebook):
+    module, source, scale, zeros, g_idx, codes = _sinq_pack_fixture(codebook)
+
+    before = torch.get_rng_state().clone()
+    module.pack(source, scale, zeros, g_idx, s_extra=torch.ones(codes.shape[1]), codes=codes)
+    after = torch.get_rng_state()
+
+    assert torch.equal(before, after)
+
+
+@pytest.mark.parametrize("codebook", ["nf4", "nf3"])
+def test_packed_words_do_not_depend_on_the_global_rng(codebook):
+    first = _sinq_pack_fixture(codebook)
+    module, source, scale, zeros, g_idx, codes = first
+    torch.manual_seed(1)
+    module.pack(source, scale, zeros, g_idx, s_extra=torch.ones(codes.shape[1]), codes=codes)
+    expected = {key: value.clone() for key, value in module.state_dict().items()}
+
+    module, source, scale, zeros, g_idx, codes = _sinq_pack_fixture(codebook)
+    torch.manual_seed(2)
+    module.pack(source, scale, zeros, g_idx, s_extra=torch.ones(codes.shape[1]), codes=codes)
+
+    for key, value in module.state_dict().items():
+        assert torch.equal(value, expected[key]), key
+
+
+def test_pack_carrier_keeps_the_wide_bias():
+    module, source, scale, zeros, g_idx, codes = _sinq_pack_fixture("nf4", bias=True)
+    bias_before = source.bias.detach().clone()
+
+    module.pack(source, scale, zeros, g_idx, s_extra=torch.ones(codes.shape[1]), codes=codes)
+
+    assert module.bias is not None
+    assert module.bias.dtype is torch.float32
+    assert torch.equal(module.bias, bias_before)
+    assert torch.isfinite(module.bias).all()

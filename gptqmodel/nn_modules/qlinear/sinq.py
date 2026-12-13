@@ -420,12 +420,19 @@ class SinqLinear(TorchLinear):
             codes = codes.detach().to(device="cpu")
             if torch.any(codes >= 1 << self.bits):
                 raise ValueError(f"SinqLinear.pack codes exceed the {self.bits}-bit codebook range.")
-        packed_source = torch.nn.Linear(
+        # The carrier is immediately overwritten with the fitted codes, so its
+        # random initializer is pure waste: it costs a full dense draw and
+        # advances the caller's global RNG even when explicit codes are
+        # supplied. Build it on the meta device (no storage, no RNG) and
+        # materialize the storage without initializing it (#8460).
+        packed_source = torch.nn.utils.skip_init(
+            torch.nn.Linear,
             self.in_features,
             self.out_features,
             bias=False,
             dtype=torch.float32,
-        )
+            device="meta",
+        ).to_empty(device="cpu")
         with torch.no_grad():
             packed_source.weight.copy_(codes.to(torch.float32))
         if getattr(linear, "bias", None) is not None:
