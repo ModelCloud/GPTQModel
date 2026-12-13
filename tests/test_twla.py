@@ -12,6 +12,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.twla_processor import apply_ila_amp
@@ -685,16 +686,23 @@ def test_activation_saturation_uses_owned_buffers(dtype, device):
     x[1, 0] = torch.nan
     original = x.clone()
 
-    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+    limit = torch.finfo(dtype).max
+    saturation_allocations = []
+
+    class RecordSaturation(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func is torch.ops.aten.clamp.default and args[1:] == (-limit, limit):
+                saturation_allocations.append(args[0].shape)
+            return func(*args, **(kwargs or {}))
+
+    with RecordSaturation():
         actual = quantize_activation(x, 4, group_size=16)
 
     assert torch.isfinite(actual[0]).all()
     assert torch.isnan(actual[1]).all()
     torch.testing.assert_close(x, original, rtol=0, atol=0, equal_nan=True)
-    # The grid still uses its own clamp. FP32 callers also need the initial
-    # out-of-place clamp because their dtype conversion is an alias.
-    clamps = sum(event.count for event in profile.key_averages() if event.key == "aten::clamp")
-    assert clamps == (2 if dtype == torch.float32 else 1)
+    # FP32 conversion aliases the input, so its initial clamp must allocate.
+    assert saturation_allocations == ([x.shape] if dtype == torch.float32 else [])
 
 
 # ---------------------------------------------------------------------------
