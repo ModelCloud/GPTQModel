@@ -160,13 +160,13 @@ _GGUF_SCALAR_TO_NP: dict[GGUFValueType, type[np.generic]] = {
     GGUFValueType.BOOL: np.bool_,
 }
 
-_QWEN3_DIRECT_NAME_MAP = {
+_DENSE_DECODER_DIRECT_NAME_MAP = {
     "model.token_embedding": "token_embd",
     "model.final_layernorm": "output_norm",
     "model.norm": "output_norm",
     "lm_head": "output",
 }
-_QWEN3_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
+_DENSE_DECODER_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
     (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.q$"), "blk.{bid}.attn_q"),
     (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.k$"), "blk.{bid}.attn_k"),
     (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.v$"), "blk.{bid}.attn_v"),
@@ -433,14 +433,14 @@ class _MinimalTensorNameMap:
         self.n_blocks = n_blocks
 
     def get_name(self, hf_name: str):
-        if self.arch != MODEL_ARCH_QWEN3:
+        if self.arch not in ("llama", "qwen2", MODEL_ARCH_QWEN3):
             return None
 
-        direct = _QWEN3_DIRECT_NAME_MAP.get(hf_name)
+        direct = _DENSE_DECODER_DIRECT_NAME_MAP.get(hf_name)
         if direct is not None:
             return direct
 
-        for pattern, template in _QWEN3_BLOCK_PATTERNS:
+        for pattern, template in _DENSE_DECODER_BLOCK_PATTERNS:
             match = pattern.fullmatch(hf_name)
             if match is None:
                 continue

@@ -230,6 +230,35 @@ def _tensors(path):
     return {tensor.name: tensor for tensor in gguf.GGUFReader(str(path)).tensors}
 
 
+@pytest.mark.parametrize("model_type", ("llama", "qwen2"))
+def test_package_canonical_dense_decoder_keys(tmp_path, model_type):
+    from safetensors.torch import save_file
+
+    _, source = _build_checkpoint(tmp_path, model_type=model_type)
+    released = _tensors(_run_package(tmp_path, tmp_path, out_name="released.gguf"))
+    names = {
+        "embed_tokens": "token_embedding",
+        "q_proj": "q",
+        "k_proj": "k",
+        "v_proj": "v",
+        "o_proj": "out",
+        "gate_proj": "gate",
+        "up_proj": "up",
+        "down_proj": "down",
+    }
+    canonical = {
+        ".".join(names.get(part, part) for part in key.split(".")): value
+        for key, value in source.items()
+    }
+    save_file(canonical, tmp_path / "model.safetensors")
+    written = _tensors(_run_package(tmp_path, tmp_path, out_name="canonical.gguf"))
+
+    assert written.keys() == released.keys()
+    for key, tensor in written.items():
+        assert tensor.tensor_type == released[key].tensor_type
+        np.testing.assert_array_equal(tensor.data, released[key].data)
+
+
 def _name_map(model_type):
     return gguf.get_tensor_name_map(ARCH_ENUM[model_type], LAYERS)
 
