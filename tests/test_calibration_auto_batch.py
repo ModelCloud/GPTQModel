@@ -388,3 +388,46 @@ def test_auto_batch_width_ignores_only_edge_padding_that_preparation_strips():
 
     rows[0]["attention_mask"][5] = 0  # A caller's interior position still occupies width.
     assert _calibration_tokens_per_row(types.SimpleNamespace(), config) == 12
+
+
+def test_auto_batch_cap_allows_decoder_windows_from_one_document(monkeypatch):
+    from gptqmodel.utils.calibration import prepare_calibration_dataset
+
+    free = 46 * 1024**3
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (free, free))
+    stub = _stub_qmodel(device=torch.device("cuda"), hidden=4096, layers=32)
+    stub.tokenizer = types.SimpleNamespace(pad_token_id=0, padding_side="right")
+    document = [1 + index % 127 for index in range(16 * 512)]
+    rows = [{"input_ids": document}]
+    config = CalibrationConfig(dataset=rows, batch_size="auto", concat_size=512)
+    batch_size = BaseQModel._auto_calibration_batch_size(stub, config)
+    batches = prepare_calibration_dataset(
+        stub, rows, batch_size=batch_size, calibration_dataset_concat_size=512,
+    )
+
+    assert batch_size == 16
+    assert len(batches) == 1
+    assert batches[0]["input_ids"].flatten().tolist() == document
+    assert bool(batches[0]["attention_mask"].all())
+
+
+@pytest.mark.parametrize("nested_text_config", [False, True])
+def test_auto_batch_width_respects_model_position_budget(monkeypatch, nested_text_config):
+    from gptqmodel.utils.calibration import prepare_calibration_dataset
+
+    free = 2 * 1024**3
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (free, free))
+    stub = _stub_qmodel(device=torch.device("cuda"), hidden=4096, layers=32)
+    stub.model.config.max_position_embeddings = 128
+    if nested_text_config:
+        stub.model.config = _CompositeConfig(stub.model.config)
+    document = [1 + index % 127 for index in range(8192)]
+    rows = [{"input_ids": document} for _ in range(16)]
+    config = CalibrationConfig(dataset=rows, batch_size="auto")
+    batch_size = BaseQModel._auto_calibration_batch_size(stub, config)
+    batches = prepare_calibration_dataset(stub, rows, batch_size=batch_size)
+
+    assert batch_size == 4
+    assert len(batches) == 4
+    assert torch.cat([batch["input_ids"] for batch in batches]).tolist() == [document[:128]] * 16
+    assert all(bool(batch["attention_mask"].all()) for batch in batches)
