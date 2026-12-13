@@ -609,7 +609,7 @@ def test_fused_availability_aliases_reject_cpu():
 
 
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
-def test_portable_nvfp4_adds_bias_before_overflow_rounding(device):
+def test_portable_nvfp4_adds_bias_before_overflow_rounding(device, monkeypatch):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA")
     linear = nvfp4_module.NVFP4Linear(
@@ -629,6 +629,15 @@ def test_portable_nvfp4_adds_bias_before_overflow_rounding(device):
     x[:, :2] = torch.tensor([[2.0**127, 2.0**-20], [1.0, 2.0]], device=device)
     expected = (x[:, :2].double() * 2 + bias.double()).float()
 
+    launches = []
+    native = nvfp4_module.nvfp4_repair_portable_range
+
+    def record(*args):
+        launches.append(args[0].device.type)
+        native(*args)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_repair_portable_range", record)
     with torch.inference_mode():
         assert not linear._fused_forward_available(x)
         torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
+    assert launches == (["cuda"] if device == "cuda" and nvfp4_w4a16_available(x.device) else [])

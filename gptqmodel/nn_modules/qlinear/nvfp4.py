@@ -27,7 +27,7 @@ from ...quantization.nvfp4 import (
     dequantize_nvfp4,
 )
 from ...utils.backend import BACKEND
-from ...utils.nvfp4_triton import nvfp4_w4a16_available, nvfp4_w4a16_linear
+from ...utils.nvfp4_triton import nvfp4_repair_portable_range, nvfp4_w4a16_available, nvfp4_w4a16_linear
 from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import nvfp4_tensor_rules
@@ -306,8 +306,18 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             output = self._tiled_product(x, bias, compute_dtype)
             # A product above FP32 range may return to range after the bias.
             # Re-decode in FP64 too: a block scale can itself overflow FP32.
-            if compute_dtype == torch.float32 and not bool(torch.isfinite(output).all()):
-                output = self._tiled_product(x, bias, torch.float64)
+            if compute_dtype == torch.float32:
+                if (
+                    x.device.type == "cuda" and nvfp4_w4a16_available(x.device)
+                    and self.weight.is_contiguous() and self.weight_scale.is_contiguous()
+                    and (bias is None or (bias.device == x.device and bias.is_contiguous()))
+                    and not (torch.is_grad_enabled() and x.requires_grad)
+                ):
+                    nvfp4_repair_portable_range(
+                        x, self.weight, self.weight_scale, self.weight_scale_2, bias, output,
+                    )
+                elif not bool(torch.isfinite(output).all()):
+                    output = self._tiled_product(x, bias, torch.float64)
         return output.to(x.dtype)
 
     def _fused_forward_available(self, x: torch.Tensor) -> bool:

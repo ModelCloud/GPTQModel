@@ -205,6 +205,27 @@ if TRITON_AVAILABLE:
         tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
 
     @triton_jit
+    def _nvfp4_repair_portable_tile(
+        a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, gs_ptr, N, K,
+        stride_am, stride_bn, stride_bsn, stride_cm,
+        HAS_BIAS: tl.constexpr, BLOCK_N: tl.constexpr,
+    ):
+        offs_m = tl.program_id(0).to(tl.int64) + tl.arange(0, 1)
+        offs_n = tl.program_id(1).to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
+        n_mask = offs_n < N
+        c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
+        current = tl.load(c_ptrs, mask=n_mask[None, :], other=0.0)
+        invalid = (tl.abs(current) > 3.4028234663852886e38) | (current != current)
+        if tl.sum(tl.sum(invalid.to(tl.int32), 1), 0) > 0:
+            result = _nvfp4_wide_tile(
+                a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
+                offs_m, offs_n, offs_m >= 0, n_mask, stride_am, stride_bn, stride_bsn,
+                HAS_BIAS, True, 1, BLOCK_N,
+            )
+            tl.store(c_ptrs, result, mask=invalid & n_mask[None, :])
+
+
+    @triton_jit
     def _mxfp8_w8a16_kernel(
         a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, M, N, K,
         stride_am, stride_bn, stride_bsn, stride_cm,
@@ -429,6 +450,23 @@ def nvfp4_w4a16_linear(
             num_warps=num_warps, num_stages=num_stages,
         )
     return out.reshape(*lead, n)
+
+
+def nvfp4_repair_portable_range(
+    x: torch.Tensor, w_packed: torch.Tensor, w_scales: torch.Tensor,
+    global_scale: torch.Tensor, bias: Optional[torch.Tensor], output: torch.Tensor,
+) -> None:
+    """Recompute nonfinite FP32 outputs in place without a host readback."""
+    n, k = w_packed.shape[0], x.shape[-1]
+    x2 = x.reshape(-1, k).contiguous()
+    output2 = output.reshape(-1, n)
+    block_n = 64
+    with _launch_device(x.device):
+        _nvfp4_repair_portable_tile[(x2.shape[0], triton.cdiv(n, block_n))](
+            x2, w_packed, w_scales, output2, bias if bias is not None else output2, global_scale,
+            n, k, x2.stride(0), w_packed.stride(0), w_scales.stride(0), output2.stride(0),
+            HAS_BIAS=bias is not None, BLOCK_N=block_n, num_warps=2,
+        )
 
 
 def mxfp8_w8a16_linear(
