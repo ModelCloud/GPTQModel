@@ -12,6 +12,8 @@ from .base_qwen2_vl import BaseQwen2VLGPTQ
 
 
 class Qwen2VLQModel(BaseQwen2VLGPTQ):
+    vision_checkpoint_mlp_leaves = {"up": "fc1", "down": "fc2"}
+
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.qwen2_vl.Qwen2VLConfigLoader",
         model_class="gptqmodel.models.ports.qwen2_vl.Qwen2VLModelLoader",
