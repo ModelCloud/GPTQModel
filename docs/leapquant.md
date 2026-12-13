@@ -142,6 +142,20 @@ checkpoint and window buffer. It commits that copy once all outputs are ready.
 If a later token fails, the caller can correct the prompt and retry it against
 the original state. The model ports use their own prefill kernels.
 
+An unindexed accelerator request is resolved when `LeapQuantState.reset`
+allocates the packed codes or `LeapQuantState.to` moves them. Window
+storage and subsequent decode calls use the ordinal on the resulting codes.
+Previously those calls could resolve the current accelerator again, so a
+later device-context change redirected the decode or reset.
+
+```mermaid
+flowchart LR
+    A["LeapQuantState.reset or LeapQuantState.to"] --> B["Allocate or move codes"]
+    B --> C["Bind self.device to codes.device"]
+    C --> D["Place scales, factors and window"]
+    D --> E["Step and reset on the bound device"]
+```
+
 ## Storage
 
 The persistent representation is:
