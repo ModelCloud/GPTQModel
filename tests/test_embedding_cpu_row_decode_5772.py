@@ -140,3 +140,22 @@ def test_cpu_invalid_ids_raise_on_both_policies():
     ids = torch.cat([torch.randint(0, VOCAB, (VOCAB,)), torch.tensor([VOCAB])])
     with pytest.raises(IndexError):
         module(ids)
+
+
+@pytest.mark.parametrize("count,distinct", [(16, 4), (2048, 32), (2048, 2048)])
+def test_cpu_prefill_decodes_only_needed_rows_when_tokens_repeat(monkeypatch, count, distinct):
+    module = _module()
+    reference = module.dequantize_weight()
+    ids = (torch.arange(count) % distinct * 17 % VOCAB).reshape(1, count)
+    decode = module._dequantize_embedding_row_chunk
+    decoded_sizes = []
+
+    def track(rows, state, dtype):
+        decoded_sizes.append(rows.numel())
+        return decode(rows, state, dtype)
+
+    monkeypatch.setattr(module, "_dequantize_embedding_row_chunk", track)
+    with torch.inference_mode():
+        actual = module(ids)
+    torch.testing.assert_close(actual, reference[ids], rtol=0, atol=0)
+    assert decoded_sizes == [distinct if count == 2048 else count]

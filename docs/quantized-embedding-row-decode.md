@@ -84,6 +84,30 @@ Row decode and whole-table decode are exactly equal numerically: both apply
 `scales[g_idx] * (codes - zeros[g_idx])` with the same `int16` codes, zero
 points, and scale dtype, so the comparison tolerance is zero.
 
+## Repeated CPU prefill tokens
+
+Eager CPU row decode considers deduplication for queries of at least 1,024
+tokens, within the existing chunk bound. If the unique rows are at most
+three quarters of the chunk, the decoder gathers those packed rows once and
+uses the inverse indices to produce the dense output in the original order.
+Short inputs and CPU compiled graphs keep the direct path.
+
+| Workload | Previous mechanism | Current mechanism |
+| --- | --- | --- |
+| Large CPU prefill with repeated IDs | Decode every token position | Decode each unique row within its chunk and gather |
+| Short CPU decode or mostly unique rows | Decode every position | Decode every position |
+
+```mermaid
+flowchart LR
+    A["_dequantize_embedding_rows"] --> B{"Eager CPU query with at least 1,024 IDs?"}
+    B -- no --> F["_dequantize_embedding_row_chunk"]
+    B -- yes --> C["_dequantize_cpu_embedding_row_chunk"]
+    C --> D{"Unique count at most 75%?"}
+    D -- no --> F
+    D -- yes --> E["Decode unique packed rows"]
+    E --> G["Gather with inverse indices"]
+```
+
 ## Failure and ambiguity contract
 
 | Situation | Before | After |
