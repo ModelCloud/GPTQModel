@@ -28,3 +28,17 @@ def test_repeated_online_hadamard_does_not_recompute_its_scalar(device):
     assert "aten::sqrt" not in operations
     if device == "cuda":
         assert "aten::_local_scalar_dense" not in operations
+
+
+def test_cpu_hadamard_never_probes_accelerator_extensions(monkeypatch):
+    from gptqmodel.quantization.rotation import hadamard_utils
+
+    calls = []
+    monkeypatch.setattr(hadamard_utils, "import_fast_hadamard_transform", lambda: calls.append(True))
+    x = torch.tensor([[2., 3., 5., 7.]])
+    expected = torch.tensor([[8.5, -1.5, -3.5, 0.5]])
+
+    actual = apply_online_hadamard(x, True, False, None, 1)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert calls == []
