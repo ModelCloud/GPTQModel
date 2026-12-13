@@ -423,3 +423,45 @@ def test_resolve_dense_export_key_fn_uses_family_hooks():
     modernbert_fn = _resolve_dense_export_key_fn({"model_type": "modernbert-decoder"})
     assert modernbert_fn("model.layers.0.mlp.fused_gate_up.weight") == "model.layers.0.mlp.Wi.weight"
     assert modernbert_fn("model.layers.0.mlp.down.weight") == "model.layers.0.mlp.Wo.weight"
+
+
+def test_resolve_dense_export_key_fn_publishes_moe_routers_as_gate():
+    """A canonical ``mlp.router`` is published under the released ``mlp.gate`` name."""
+    for model_type in ("qwen3_moe", "mixtral", "k2_horizon", "llama"):
+        export_key = _resolve_dense_export_key_fn({"model_type": model_type})
+        assert export_key("model.layers.0.mlp.router.weight") == "model.layers.0.mlp.gate.weight"
+        assert (
+            export_key("model.layers.0.mlp.router.e_score_correction_bias")
+            == "model.layers.0.mlp.gate.e_score_correction_bias"
+        )
+        # A nested router MLP keeps its own released leaves.
+        assert (
+            export_key("model.layers.0.mlp.router.router_mlp.fc1.weight")
+            == "model.layers.0.mlp.gate.router_mlp.fc1.weight"
+        )
+        # A dense FFN gate is still the projection leaf.
+        assert export_key("model.layers.0.mlp.gate.weight") == "model.layers.0.mlp.gate_proj.weight"
+
+
+def test_resume_rebuilds_when_the_export_key_vocabulary_changes(tmp_path):
+    """Shards written with canonical names must not be reused for a published export."""
+    from gptqmodel.utils.model_dequant import (
+        _reusable_resume_shards,
+        _write_resume_manifest,
+    )
+
+    identity = {
+        "version": 1,
+        "source": {"path": "/tmp/source", "shards": [["model.safetensors", 1, 1]]},
+        "layout": ["model.safetensors"],
+        "target_dtype": "float16",
+        "export_key_vocabulary": "published",
+    }
+    out = tmp_path / "dense"
+    out.mkdir()
+    _write_resume_manifest(out, identity, ["model.safetensors"])
+    assert _reusable_resume_shards(out, identity) == {"model.safetensors"}
+
+    legacy = {key: value for key, value in identity.items() if key != "export_key_vocabulary"}
+    _write_resume_manifest(out, legacy, ["model.safetensors"])
+    assert _reusable_resume_shards(out, identity) == set()

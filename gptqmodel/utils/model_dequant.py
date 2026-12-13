@@ -212,6 +212,16 @@ def _reusable_resume_shards(output_path: Path, identity: dict) -> set:
             identity["target_dtype"],
         )
         return set()
+    if payload.get("export_key_vocabulary") != identity.get("export_key_vocabulary"):
+        # Shards written before the published-key vocabulary existed carry
+        # canonical runtime names. Reusing them would mix two spellings in one
+        # export, so rebuild instead.
+        LOG.warning(
+            "Resume manifest at `%s` was written with a different checkpoint key "
+            "vocabulary; rebuilding the export.",
+            output_path / _RESUME_MANIFEST_NAME,
+        )
+        return set()
     if payload.get("source") != identity["source"]:
         LOG.warning(
             "Resume manifest at `%s` was written for a different source "
@@ -2830,7 +2840,7 @@ def _reject_overlapping_directories(model_path: Path, output_path: Path) -> None
 def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]:
     """Map canonical runtime checkpoint names to published HF spellings for dense export."""
     from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
-    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf, moe_router_checkpoint_candidates
     from gptqmodel_torch.llama import decoder_class
 
     hook: Optional[Callable[[str], str]] = None
@@ -2859,29 +2869,40 @@ def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]
         return default_checkpoint_leaf(default_checkpoint_attention_key(name))
 
     if hook is None:
-        return _default_key
+        base: Callable[[str], str] = _default_key
+    else:
+        # Hooks like Qwen2.5-Omni already apply default leaf/attention rewrites on
+        # their text tower while preserving vision-specific leaves (e.g. `attn.qkv`).
+        probe = "model.layers.0.self_attn.q.weight"
+        hook_handles_defaults = hook(probe) != probe
 
-    # Hooks like Qwen2.5-Omni already apply default leaf/attention rewrites on
-    # their text tower while preserving vision-specific leaves (e.g. `attn.qkv`).
-    probe = "model.layers.0.self_attn.q.weight"
-    hook_handles_defaults = hook(probe) != probe
-
-    def _family_key(name: str) -> str:
-        mapped = hook(name)
-        if mapped != name:
-            # Guard prefix-only hooks (e.g. `"vlm." + key`) against double-prefixing
-            # keys that already carry the exported prefix.
-            if hook(mapped) != mapped and mapped.endswith(name):
-                prefix = mapped[: len(mapped) - len(name)]
-                if prefix and name.startswith(prefix):
-                    mapped = name
+        def _family_key(name: str) -> str:
+            mapped = hook(name)
             if mapped != name:
+                # Guard prefix-only hooks (e.g. `"vlm." + key`) against double-prefixing
+                # keys that already carry the exported prefix.
+                if hook(mapped) != mapped and mapped.endswith(name):
+                    prefix = mapped[: len(mapped) - len(name)]
+                    if prefix and name.startswith(prefix):
+                        mapped = name
+                if mapped != name:
+                    return mapped
+            if hook_handles_defaults:
                 return mapped
-        if hook_handles_defaults:
-            return mapped
-        return _default_key(mapped)
+            return _default_key(mapped)
 
-    return _family_key
+        base = _family_key
+
+    def _export_key(name: str) -> str:
+        exported = base(name)
+        # A MoE router is published under the released ``gate`` spelling
+        # (``mlp.router.weight`` -> ``mlp.gate.weight``). ``default_checkpoint_leaf``
+        # deliberately leaves ``router`` alone, so map it once here. Families whose
+        # hook already rewrote the name have no ``router`` segment left.
+        candidates = moe_router_checkpoint_candidates(exported)
+        return candidates[0] if candidates else exported
+
+    return _export_key
 
 
 def _remap_export_tensors(
