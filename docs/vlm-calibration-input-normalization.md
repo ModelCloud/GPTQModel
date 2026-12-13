@@ -211,3 +211,21 @@ processor loader:
 A new VLM definition cannot skip the contract: adding an override or a
 `conversation_calibration` declaration puts it in the parametrization
 automatically.
+
+### Optional tool arguments
+
+Calibration chat rendering keeps explicitly null arguments in ordinary tool
+calls. An Arrow-unified conversation carries a `tool_calls: null` slot even on
+turns that cannot call a tool. That representation still uses the struct
+padding cleanup. A list converted from Arrow loses schema provenance, so the
+same structural cue is used for those inputs. JSON-string arguments are passed
+through verbatim and can represent a null value in either input format.
+
+```mermaid
+flowchart TD
+    A["_render_chat_row sees conversation"] --> B{"Null tool-call slot on a non-assistant turn"}
+    B -- "yes" --> C["_normalize_chat_messages drops injected null argument keys"]
+    B -- "no" --> D["_normalize_chat_messages preserves nulls inside tool arguments"]
+    C --> E["Shared chat template rendering"]
+    D --> E
+```
