@@ -161,6 +161,23 @@ propagated through calibration replay, `HookedLinear` Hessian capture, runtime
 carriers, and fused packing so a saved checkpoint cannot silently switch
 scale selection.
 
+## FP8 carrier output and empty input
+
+Both W4A linears share `_forward_fp8_operand` for encoded FP8 inputs. The
+Gluon kernel adds the bias in its FP32 accumulator and stores directly in the
+carrier's model dtype. Earlier it stored a temporary FP32 projection and
+then cast that projection separately. Empty carrier and tensor inputs
+validate their layout and return before staging an E4M3 weight operand.
+
+```mermaid
+flowchart TD
+    A["W4A FP8 forward"] --> B{"Validated input with zero rows?"}
+    B -->|Yes| C["Return model-dtype empty output"]
+    B -->|No| D["fp8_weight_operand"]
+    D --> E["fp8_linear_prepacked"]
+    E --> F["FP32 reduction and bias, then model-dtype store"]
+```
+
 ## Platform support
 
 Both policies are CUDA-only. The FP8 GEMM is a Triton Gluon `mma_v2` kernel
