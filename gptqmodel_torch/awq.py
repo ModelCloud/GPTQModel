@@ -89,7 +89,7 @@ def awq_affine_codes(
     weight: torch.Tensor,
     scales: torch.Tensor,
     zeros: torch.Tensor,
-    group_index: torch.Tensor,
+    group_index: torch.Tensor | int,
     max_code: int,
     *,
     weight_dtype: torch.dtype = torch.float32,
@@ -97,10 +97,20 @@ def awq_affine_codes(
     """Round zero-centered integers on the stored AWQ scale grid.
 
     Weight is [out_features, in_features]. Scales and zeros are [out_features,
-    groups], with group_index mapping input columns to groups.
+    groups]. A group-index tensor maps input columns to groups. An integer
+    specifies the number of consecutive columns in each regular group.
     """
     dtype = torch.promote_types(torch.promote_types(weight_dtype, scales.dtype), torch.float32)
     codes = weight.to(dtype=dtype, copy=True)
+    if isinstance(group_index, int):
+        groups, tail = divmod(weight.shape[1], group_index)
+        if not tail and groups <= min(scales.shape[1], zeros.shape[1]):
+            grouped = codes.view(weight.shape[0], groups, group_index)
+            grouped.div_(scales[:, :groups].to(dtype).unsqueeze(-1)).round_()
+            grouped.add_(zeros[:, :groups].to(dtype).unsqueeze(-1)).clamp_(0, max_code)
+            return codes
+        group_index = torch.arange(weight.shape[1], device=weight.device) // group_index
+
     codes.div_(scales.to(dtype).index_select(1, group_index)).round_()
     return codes.add_(zeros.to(dtype).index_select(1, group_index)).clamp_(0, max_code)
 

@@ -43,3 +43,19 @@ decode uses a half FMA. Boundary repair therefore chooses an exactly
 representable offset, so a packed zero weight remains zero. Unit tests check
 complete packed words and both decode formulas against a separate scalar
 reference at extrema and half-step neighbors.
+
+## Group metadata during pack
+
+`awq_affine_codes` broadcasts scale and zero values for regular groups with
+a known size. Previously every pack request gathered both metadata tensors
+at weight-matrix shape. Explicit column-to-group maps and partial groups
+still use indexed selection.
+
+```mermaid
+flowchart LR
+    A["awq_affine_codes"] --> B{"Complete consecutive groups?"}
+    B -- "Yes" --> C["View code rows as groups and broadcast metadata"]
+    B -- "No" --> D["Select metadata using the input column map"]
+    C --> E["Round and clamp packed codes"]
+    D --> E
+```

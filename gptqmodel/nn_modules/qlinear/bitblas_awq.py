@@ -138,10 +138,9 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
 
         stored_scales = scale_to_storage_dtype(scales, self.compute_dtype, label="AWQ BitBLAS scales")
         weight = source_weight_out_in(linear).contiguous()
-        group_idx = torch.arange(self.in_features, device=weight.device, dtype=torch.int64) // self.group_size
         maxq = (1 << self.bits) - 1
 
-        intweight = awq_affine_codes(weight, stored_scales, zeros, group_idx, maxq).to(torch.int8)
+        intweight = awq_affine_codes(weight, stored_scales, zeros, self.group_size, maxq).to(torch.int8)
 
         self._load_bitblas_quant_state(
             intweight_out_in=intweight,
