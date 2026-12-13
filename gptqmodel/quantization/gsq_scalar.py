@@ -684,11 +684,11 @@ def _fit_group_scales(codes, zero, group, teacher, metric, decode, scale_dtype, 
         basis = delta_codes @ metric[columns]
         numerator = -(basis * residual).sum(dim=1)
         denominator = basis.square().sum(dim=1)
-        scale = torch.where(
-            denominator > torch.finfo(torch.float32).eps,
-            numerator / denominator.clamp_min(torch.finfo(torch.float32).eps),
-            fallback[:, group_id],
-        )
+        # A small positive basis energy still determines the least-squares
+        # ratio. Only absent or nonfinite curvature leaves the scale alone.
+        valid = (denominator > 0) & torch.isfinite(denominator) & torch.isfinite(numerator)
+        divisor = torch.where(valid, denominator, 1.0)
+        scale = torch.where(valid, numerator / divisor, fallback[:, group_id])
         stored[:, group_id] = scale
     refined = stored.to(scale_dtype).float()
     usable = torch.isfinite(refined).all(dim=1) & (refined > 0).all(dim=1)
