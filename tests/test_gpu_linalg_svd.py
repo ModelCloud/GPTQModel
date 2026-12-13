@@ -107,7 +107,11 @@ def test_pinv_positive_atol_disables_default_rtol(device):
     assert _gpu_svd.pinv_supported(matrix, atol=1e-10)
     with pytest.raises(torch.linalg.LinAlgError):
         _gpu_svd.pinv(matrix, atol=1e-10)
-    assert torch.linalg.pinv(matrix, atol=1e-10)[1, 1] > 0
+    from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+
+    expected = torch.linalg.pinv(matrix, atol=1e-10)
+    assert expected[1, 1] > 0
+    torch.testing.assert_close(gpu_or_torch("pinv", matrix, atol=1e-10), expected)
 
 
 def test_pinv_unsupported_and_empty_batch(device):
