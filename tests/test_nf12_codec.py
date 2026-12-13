@@ -1031,3 +1031,28 @@ def test_compiled_decode_matches_eager_with_escapes():
     )
     got = compiled(result.packed, result.escapes)
     assert torch.equal(got, eager)
+
+
+@pytest.mark.parametrize("assign", [False, True])
+def test_nf12_load_state_dict_resizes_only_the_variable_escape_table(assign):
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    weight = torch.ones((16, 64), dtype=torch.bfloat16)
+    empty = NF12Linear(bits=12, in_features=64, out_features=16)
+    empty.load_quant_result(quantize_nf12_weight(weight, exp_base=60))
+    assert empty.nf12_escapes.shape == (0, 8)
+
+    escaped_weight = weight.clone()
+    escaped_weight[0, :8] = 2.0**-60
+    escaped_weight[1, :8] = 2.0**60
+    escaped = NF12Linear(bits=12, in_features=64, out_features=16)
+    escaped.load_quant_result(quantize_nf12_weight(escaped_weight, exp_base=54))
+    assert escaped.nf12_escapes.shape[0] > 0
+
+    target = NF12Linear(bits=12, in_features=64, out_features=16)
+    for original, expected in [(empty, weight), (escaped, escaped_weight), (empty, weight)]:
+        target.load_state_dict(original.state_dict(), assign=assign)
+        target.post_init()
+        assert target.nf12_escapes.shape == original.nf12_escapes.shape
+        torch.testing.assert_close(target.dequantize_weight(), expected, rtol=0, atol=0)
