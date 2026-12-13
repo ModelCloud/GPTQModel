@@ -1676,7 +1676,9 @@ class LoopProcessor:
     def load_continuation_state_dict(self, state):
         """Restore completed work; unfinished tasks are created by normal replay."""
         with self.lock:
-            self.receive_input_cache(state["cache"])
+            cache = state["cache"]
+            cache.reuse_captured_keep_masks(self.inputs_cache.unwrap())
+            self.receive_input_cache(cache)
             self.log = state["log"]
             self.num_batches = state["num_batches"]
             self.total_calibration_tokens = state["total_calibration_tokens"]

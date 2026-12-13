@@ -366,3 +366,23 @@ flowchart TD
     E --> G["prepare_layer_replay_keep_mask and processor.calibration_keep_mask"]
     F --> G
 ```
+
+## Resuming with a freshly captured keep mask
+
+The capture at the start of a resumed run computes a compact token keep mask
+from each eligible full attention mask. The continuation provides the raw mask
+needed by the layer. Before this change, adopting the continuation cache also
+discarded the fresh compact masks, and each subsequent replay asked the
+normalizer to recover them from the raw masks.
+
+```mermaid
+flowchart TD
+    A["Restore raw masks from continuation"] --> B{"Fresh mask matches shape, dtype, device and values?"}
+    B -- "yes" --> C["Pair restored raw mask with fresh compact keep mask"]
+    B -- "no" --> D["Keep the restored raw mask for normal replay fallback"]
+    C --> E["Replay reads the compact keep mask"]
+    D --> F["Replay normalizes the raw mask"]
+```
+
+Matching is per batch and follows any captured first-layer branch caches.
+The continuation still stores the raw attention masks.

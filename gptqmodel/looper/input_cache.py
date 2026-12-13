@@ -78,6 +78,29 @@ class InputCache:
         result["attention_masks"] = self.attention_masks
         return result
 
+    def reuse_captured_keep_masks(self, fresh: "InputCache") -> None:
+        """Attach compact masks from the fresh capture to matching restored masks."""
+        captured = fresh.attention_masks
+        if isinstance(captured, CapturedAttentionMasks) and len(captured) == len(self.attention_masks):
+            restored = CapturedAttentionMasks()
+            for index, mask in enumerate(self.attention_masks):
+                keep = CapturedAttentionMasks.keep_for_batch(captured, index)
+                fresh_mask = captured[index]
+                if (
+                    keep is not None and torch.is_tensor(mask) and torch.is_tensor(fresh_mask)
+                    and mask.device == fresh_mask.device and mask.dtype == fresh_mask.dtype
+                    and torch.equal(mask, fresh_mask)
+                ):
+                    restored.capture(mask, keep)
+                else:
+                    restored.capture(mask, None)
+            self.attention_masks = restored
+
+        fresh_branches = fresh.branch_first_layer_inputs or {}
+        for index, decoded in (self.branch_first_layer_inputs or {}).items():
+            if index in fresh_branches:
+                decoded.reuse_captured_keep_masks(fresh_branches[index])
+
     def cleanup(self):
         """Release captured tensors so a per-layer caller can reclaim them.
 
