@@ -364,7 +364,14 @@ def nvfp4_pack_and_swizzle(x: torch.Tensor, global_scale: torch.Tensor, *, recip
     x = x.contiguous()
     padded_rows = triton.cdiv(rows, 128) * 128
     packed = torch.empty((rows, width // 2), device=x.device, dtype=torch.uint8)
-    scales = torch.empty((width // 128, padded_rows * 8), device=x.device, dtype=torch.float8_e4m3fn)
+    scale_shape = (width // 128, padded_rows * 8)
+    least_squares = recipe in {"least_squares", "least_squares_headroom", "least_squares_grid"}
+    # Short decode batches can spend most of the pack on padding. A separate
+    # fill wins at these widths, with a lower crossover for the LS search.
+    fill_padding = rows <= 16 and width >= (1024 if least_squares else 4096)
+    allocate_scales = torch.zeros if fill_padding else torch.empty
+    scales = allocate_scales(scale_shape, device=x.device, dtype=torch.float8_e4m3fn)
+    grid = (rows if fill_padding else padded_rows, width // 128)
     kernel = {
         "nvidia": _quantize_nvfp4_input_nvidia,
         "nvidia_headroom": _quantize_nvfp4_input_nvidia,
@@ -374,13 +381,13 @@ def nvfp4_pack_and_swizzle(x: torch.Tensor, global_scale: torch.Tensor, *, recip
         "least_squares_grid": _quantize_nvfp4_input,
     }[recipe]
     with _launch_device(x.device):
-        if recipe in {"least_squares", "least_squares_headroom", "least_squares_grid"}:
-            kernel[(padded_rows, width // 128)](
+        if least_squares:
+            kernel[grid](
                 x, global_scale, packed, scales, rows, width, padded_rows,
                 GRID_SEARCH=recipe == "least_squares_grid", num_warps=4,
             )
         else:
-            kernel[(padded_rows, width // 128)](
+            kernel[grid](
                 x, global_scale, packed, scales, rows, width, padded_rows,
                 num_warps=4,
             )
