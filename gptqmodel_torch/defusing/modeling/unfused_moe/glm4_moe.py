@@ -7,10 +7,10 @@
 import torch
 import torch.nn as nn
 
-from .common import DefusedGatedMLP, DefusedSigmoidRouter, router_logits_from_output
+from .common import DefusedGatedMLP, DefusedGroupedSigmoidRouting, DefusedSigmoidRouter
 
 
-class LinearGlm4MoeMoE(nn.Module):
+class LinearGlm4MoeMoE(DefusedGroupedSigmoidRouting, nn.Module):
     """
     A mixed expert module containing shared experts.
     """
@@ -36,11 +36,6 @@ class LinearGlm4MoeMoE(nn.Module):
         self.norm_topk_prob = config.norm_topk_prob
         self.routed_scaling_factor = config.routed_scaling_factor
         self.top_k = config.num_experts_per_tok
-
-    def route_tokens_to_experts(self, router_logits):
-        """Keep the released Defuser grouped selection mask for the routed block."""
-        weights, indices = self.gate.select(router_logits_from_output(router_logits), inactive_score=0)
-        return indices, weights
 
     def moe(self, hidden_states: torch.Tensor, topk_indices: torch.Tensor, topk_weights: torch.Tensor):
         """Run the routed experts one by one and accumulate their weighted outputs."""
