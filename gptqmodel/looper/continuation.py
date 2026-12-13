@@ -16,7 +16,7 @@ from datashoal import SafeTensors as st
 from ..utils.device_telemetry import emit_device_telemetry
 from ..utils.host import to_cpu
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
-from .input_cache import DiskBackedLayerOutputSequence, InputCache
+from .input_cache import CapturedAttentionMasks, DiskBackedLayerOutputSequence, InputCache
 
 
 def _tensor_version(tensor):
@@ -127,7 +127,12 @@ class ContinuationCodec:
             active.add(id(value))
             try:
                 if type(value) is InputCache:
-                    return ["input_cache", encode(vars(value))]
+                    fields = vars(value)
+                    if isinstance(value.attention_masks, CapturedAttentionMasks):
+                        # Keep the existing wire layout and identity. Compact
+                        # replay masks are derived from these decoder masks.
+                        fields = {**fields, "attention_masks": list(value.attention_masks)}
+                    return ["input_cache", encode(fields)]
                 if type(value) is dict:
                     if any(type(key) not in (str, int, bool) for key in value):
                         raise TypeError(

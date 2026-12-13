@@ -346,7 +346,9 @@ A decoder may receive a full square attention mask even when calibration
 statistics only need a row of valid token positions for each sample.
 `StageInputsCapture` derives these compact rows once from each captured layer
 mask. `CapturedAttentionMasks` stores them alongside the original attention
-masks, without adding arguments to model forwards.
+masks, without adding arguments to model forwards. Continuation stores only
+the original masks, preserving the existing checkpoint layout and calibration
+identity. A resumed cache can derive the compact mask from its original masks.
 
 | Step | Previous behavior | Current behavior |
 | --- | --- | --- |
