@@ -40,7 +40,9 @@ from test_awq_scaling_groups import (
     MODEL_MAP,
     _features,
     _foldable_groups,
+    _observed_features,
     _tiny_config,
+    _tiny_model,
     _vocab_size,
     _worst_relative_change,
 )
@@ -158,6 +160,11 @@ def _feature_config(family, overrides):
     """Build ``family``'s tiny config with ``overrides`` applied to its decoder."""
 
     config = _tiny_config(family)
+    if family == "deepseek_v2":
+        from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
+
+        # The local config uses None for an absent shared expert.
+        config = DeepseekV2Config.from_framework_config(config)
     if family == "gemma3n":
         _shrink_gemma3n(config)
     decoder = _decoder_config(config, family)
@@ -167,7 +174,7 @@ def _feature_config(family, overrides):
         pass
     for key, value in overrides.items():
         setattr(decoder, key, value)
-    if "layer_types" in overrides and hasattr(decoder, "per_layer_config"):
+    if family.startswith("gemma4") and "layer_types" in overrides:
         # Gemma 4 derives per-layer full-attention head dimensions at config
         # construction time. Rebuild the map so a changed ``layer_types`` or
         # ``global_head_dim`` reaches the modules instead of leaving the
@@ -234,15 +241,15 @@ def _tiny_model_from_config(family, config):
 def _assert_feature_is_neutral(family, overrides, *, expect_plain=False):
     if family == "gemma3n":
         pytest.importorskip("timm", reason="Gemma 3n's vision tower needs timm")
-    hf_model, qmodel, layers, tree = _tiny_model_from_config(
-        family, _feature_config(family, overrides)
+    hf_model, qmodel, layers, tree = _tiny_model(
+        family, _feature_config(family, overrides), local=True,
     )
     plan = ModulePlan.from_tree(tree)
     ids = torch.randint(0, _vocab_size(hf_model.config), (1, 8))
     worst = 0.0
     saw_group = False
     for layer in layers:
-        features = _features(layer, plan)
+        features = _observed_features(hf_model, layer, plan, ids)
         nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
         groups = _foldable_groups(layer, nodes)
         if not groups:
@@ -346,11 +353,8 @@ FEATURE_CASES = [
     ("lfm3", "full-attention", {"layer_types": ["full_attention", "full_attention"]}, False),
     ("lfm3", "all-conv", {"layer_types": ["conv", "conv"], "use_cache": False}, False),
     ("lfm3", "no-sandwich-norm", {"use_sandwich_norm": False}, False),
-    ("olmo_hybrid", "full-attention", {"layer_types": ["full_attention", "full_attention"]}, False),
-    ("olmo_hybrid", "all-linear-attention", {
-        "layer_types": ["linear_attention", "linear_attention"],
-        "use_cache": False,
-    }, False),
+    ("olmo_hybrid", "full-attention-first", {"layer_types": ["full_attention", "linear_attention"]}, False),
+    ("olmo_hybrid", "linear-attention-first", {"layer_types": ["linear_attention", "full_attention"]}, False),
     ("agnes", "global-attention", {"layer_types": ["agnes_global_attention", "agnes_global_attention"]}, False),
     ("gpt_neo", "local-attention", {"attention_types": [[["global", "local"], 1]]}, False),
     # --- residual / norm order ---
@@ -369,7 +373,7 @@ FEATURE_CASES = [
     # modules stay on plain quantization (GPT-2 is a plain-quantization family).
     ("gpt2", "cross-attention", {"add_cross_attention": True}, True),
     # --- MoE routing / expert counts ---
-    ("deepseek_v2", "no-shared-expert", {"n_shared_experts": 0}, False),
+    ("deepseek_v2", "no-shared-expert", {"n_shared_experts": None}, False),
     ("deepseek_v2", "all-moe", {"first_k_dense_replace": 0}, False),
     ("deepseek_v2", "all-dense", {"first_k_dense_replace": 2}, False),
     ("qwen2_moe", "dense-second-layer", {"decoder_sparse_step": 2}, False),

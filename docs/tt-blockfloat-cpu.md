@@ -115,6 +115,21 @@ bound, no better), `vpsignb` decode (slower), exponent-add scaling (helps only
 FTZ branch (free).  Cache blocking over `k` would reach the floor but changes
 the accumulation association.
 
+## Portable Torch reconstruction
+
+The portable linear and embedding row decoder use `recompose_blockfloat`.
+They keep one FP32 scale per exponent block and broadcast it across the
+decoded codes. The prior reconstruction expanded each scale into every
+lane before multiplication. Both forms produce the same grid weights, and
+the decoded tensor remains local to the forward.
+
+```mermaid
+flowchart LR
+    A[Packed codes and block exponents] --> B[Unpack codes for this operation]
+    B --> C[Broadcast one scale per block]
+    C --> D[Consume reconstructed grid]
+```
+
 ## Build and test
 
 ```bash

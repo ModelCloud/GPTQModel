@@ -12,7 +12,7 @@ from torch.nn import functional as F
 
 from .attention import repeat_kv, split_heads
 from .attention_keys import SPLIT_PROJECTION_ALIASES
-from .awq import awq_linear
+from .awq import awq_decode_dtype, awq_linear
 from .dimensions import StandaloneConfigBoundary, embedding_rows
 from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
 from .llama_layers import GatedMLP, LlamaRMSNorm
@@ -60,11 +60,27 @@ class _AWQLinear(nn.Module):
         self.register_buffer("qzeros", torch.empty(in_features // group, out_features // 8, dtype=torch.int32))
         self.register_buffer("scales", torch.empty(in_features // group, out_features))
         self.bias = nn.Parameter(torch.zeros(out_features)) if bias else None
+        self._decode_dtype = None
+
+    def set_scales(self, scales, *, device):
+        self._decode_dtype = awq_decode_dtype(scales, 4)
+        self.scales = scales.to(device=device)
+
+    def _apply(self, fn, recurse=True):
+        dtype = self.scales.dtype
+        result = super()._apply(fn, recurse=recurse)
+        if self.scales.dtype != dtype:
+            self._decode_dtype = None
+        return result
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._decode_dtype = None
+        return super()._load_from_state_dict(*args, **kwargs)
 
     def forward(self, x):
         return awq_linear(
             x, self.qweight, self.qzeros, self.scales, bits=4, group_size=self.group_size, bias=self.bias,
-            row_tile_size=self.row_tile_size,
+            row_tile_size=self.row_tile_size, decode_dtype=self._decode_dtype,
         )
 
 

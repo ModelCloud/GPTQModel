@@ -170,3 +170,20 @@ def test_allspark_module_forward_captures(dtype):
     torch.cuda.synchronize()
     _assert_matches_reference(output, x, dense)
     assert output.shape == (2, 4, n)
+
+
+def test_allspark_wide_coefficients_graph_replay_reads_new_activation():
+    from gptqmodel.utils.allspark import allspark_gemm, allspark_repack
+
+    x, _, _, _ = _prepare(torch.float16, 1, k=128, n=80)
+    code = torch.full((128, 80), 130, dtype=torch.uint8, device=x.device)
+    scale = torch.full((80,), 32768.0, dtype=x.dtype, device=x.device)
+    packed, packed_scale, _ = allspark_repack(code, scale, 80, 128)
+    x.zero_()
+    x[0, 1] = 0.25
+    graph, output = _capture(lambda: allspark_gemm(x, packed, packed_scale, 80))
+    for value in (0.25, -0.125):
+        x[0, 1] = value
+        graph.replay()
+        expected = torch.full_like(output, value * (130 - 128) * 32768.0)
+        torch.testing.assert_close(output, expected, rtol=0, atol=0)

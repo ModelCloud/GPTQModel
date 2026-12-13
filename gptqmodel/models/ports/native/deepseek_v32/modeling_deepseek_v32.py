@@ -45,20 +45,30 @@ class DeepseekV32Indexer(nn.Module):
         qr, kr = self.rotate(qr, kr, *position_embeddings)
         q = torch.cat((qr, q0), -1)
         k = torch.cat((kr, k0), -1).squeeze(1)
+        packed = attention_mask.ndim == 1
+        attention_mask = torch.atleast_2d(attention_mask)
         counts = attention_mask[:, -(length + 1) :]
-        valid = counts.diff(dim=1) > 0
-        order = (~valid).long().argsort(dim=1, stable=True)
-        k = k.masked_fill(~valid.unsqueeze(-1), 0).gather(1, order.unsqueeze(-1).expand_as(k))
-        if cache is not None:
-            k = cache.update_compressed_states(k, self.layer_idx, attention_mask, length)
+        increments = counts.diff(dim=1)
+        valid = increments > 0
+        if not packed:
+            order = (~valid).long().argsort(dim=1, stable=True)
+            k = k.masked_fill(~valid.unsqueeze(-1), 0).gather(1, order.unsqueeze(-1).expand_as(k))
+            if cache is not None:
+                k = cache.update_compressed_states(k, self.layer_idx, attention_mask, length)
         dot = q.float() @ k.float().transpose(1, 2).unsqueeze(1)
         weights = self.weights_proj(hidden_states.to(self.weights_proj.weight.dtype))
         scores = self.combine_scores(dot, weights)
-        ranks = attention_mask[:, 1:] - 1
-        physical = torch.arange(ranks.shape[1], device=k.device)
-        live = attention_mask.diff(dim=1) > 0
-        scores = scores.gather(-1, ranks.clamp(0, k.shape[1] - 1)[:, None, :].expand(-1, length, -1))
-        allowed = live[:, None, :] & valid.unsqueeze(-1) & (physical <= physical[-length:, None])
+        if packed:
+            # Non-unit count jumps mark document boundaries; scores are already in physical token order.
+            physical = torch.arange(length, device=k.device)
+            starts = torch.where(increments > 1, physical, 0).cummax(dim=1).values
+            allowed = (physical >= starts.unsqueeze(-1)) & (physical <= physical[:, None])
+        else:
+            ranks = attention_mask[:, 1:] - 1
+            physical = torch.arange(ranks.shape[1], device=k.device)
+            live = attention_mask.diff(dim=1) > 0
+            scores = scores.gather(-1, ranks.clamp(0, k.shape[1] - 1)[:, None, :].expand(-1, length, -1))
+            allowed = live[:, None, :] & valid.unsqueeze(-1) & (physical <= physical[-length:, None])
         scores = scores.masked_fill(~allowed, float("-inf"))
         values, index = scores.topk(min(self.index_topk, scores.shape[-1]), dim=-1)
         index = index.masked_fill(values.isneginf(), -1)
@@ -88,7 +98,8 @@ class DeepseekV32Attention(mla.DeepseekV3Attention):
 
     def indexed_mask(self, states, latent, rotary, mask, cache):
         indices = self.indexer(states, latent, rotary, mask, cache=cache)
-        return indexed_attention_mask(states, indices, mask.shape[-1] - 1, self.config._attn_implementation)
+        capacity = states.size(1) if mask.ndim == 1 else mask.shape[-1] - 1
+        return indexed_attention_mask(states, indices, capacity, self.config._attn_implementation)
 
 
 class DeepseekV32TopkRouter(mla.DeepseekV3TopkRouter):
@@ -130,8 +141,10 @@ class DeepseekV32PreTrainedModel(mla.DeepseekV3PreTrainedModel):
 
 class DeepseekV32Model(DeepseekV32PreTrainedModel, mla.DeepseekV3Model):
     @staticmethod
-    def prepare_attention_mask(config, states, mask, cache, position_ids):
-        return create_compression_mask(config, states, mask, cache)
+    def prepare_attention_mask(config, states, mask, cache, position_ids, *, cu_seq_lens_q=None):
+        if cu_seq_lens_q is not None and cache is not None:
+            raise ValueError("Packed token-level indexed attention requires use_cache=False.")
+        return create_compression_mask(config, states, mask, cache, cu_seq_lens_q=cu_seq_lens_q)
 
     layer_class = DeepseekV32DecoderLayer
     rotary_class = DeepseekV32RotaryEmbedding

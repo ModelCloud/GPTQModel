@@ -375,7 +375,8 @@ def _build_tiny_bailing(model_dir: Path, *, num_experts: int = 4, starved: int =
 
 
 @pytest.mark.slow
-def test_bailing_moe_shared_expert_keeps_awq_for_its_group(tmp_path: Path, caplog):
+@pytest.mark.parametrize("offload_to_disk", [False, True], ids=["eager", "offloaded"])
+def test_bailing_moe_shared_expert_keeps_awq_for_its_group(tmp_path: Path, caplog, offload_to_disk):
     model_dir = tmp_path / "native"
     config, tokenizer = _build_tiny_bailing(model_dir)
     calibration = [
@@ -393,19 +394,26 @@ def test_bailing_moe_shared_expert_keeps_awq_for_its_group(tmp_path: Path, caplo
         device="cpu",
         method=METHOD.AWQ,
         format=FORMAT.GEMM,
+        offload_to_disk=offload_to_disk,
     )
-    model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(
+        str(model_dir), quantize_config=quantize_config, dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,
+    )
     starved = 3
 
     with caplog.at_level(logging.WARNING):
         model.quantize(
             CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
-            backend=BACKEND.TORCH,
+            backend=BACKEND.AWQ_TORCH,
         )
+
+    router = model.model.model.layers[0].mlp.router
+    assert router.weight.dtype == torch.float32
+    assert router.e_score_correction_bias.dtype == torch.float32
 
     rows = {str(row["module"]): row for row in model.quant_log}
     for expert_index in range(config.num_local_experts):
-        for suffix in ("gate_proj", "up_proj"):
+        for suffix in ("gate", "up"):
             name = f"mlp.experts.{expert_index}.{suffix}"
             assert name in rows, name
             if expert_index == starved:
@@ -414,7 +422,7 @@ def test_bailing_moe_shared_expert_keeps_awq_for_its_group(tmp_path: Path, caplo
             else:
                 assert rows[name]["loss"] != "not applicable", name
     # The shared expert always executes; it must keep AWQ too.
-    for suffix in ("gate_proj", "up_proj"):
+    for suffix in ("gate", "up"):
         name = f"mlp.shared_experts.{suffix}"
         assert name in rows, name
         assert rows[name]["loss"] != "not applicable", name

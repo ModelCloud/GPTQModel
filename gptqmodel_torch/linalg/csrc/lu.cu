@@ -17,33 +17,34 @@ constexpr int kMaxRows = 64;
 constexpr int kMaxRhs = 8;
 constexpr int kMaxBatch = 1024;
 
-template <typename T>
-__device__ T shuffle(T value, int lane) {
+template <int Width = 32, typename T>
+__device__ T shuffle(T value, int lane, unsigned mask = 0xffffffffu) {
 #if defined(__HIP_PLATFORM_AMD__)
-    return __shfl(value, lane, 32);
+    return __shfl(value, lane, Width);
 #else
-    return __shfl_sync(0xffffffff, value, lane, 32);
+    return __shfl_sync(mask, value, lane, Width);
 #endif
 }
 
-template <typename T>
-__device__ T shuffle_down(T value, int offset) {
+template <int Width = 32, typename T>
+__device__ T shuffle_down(T value, int offset, unsigned mask = 0xffffffffu) {
 #if defined(__HIP_PLATFORM_AMD__)
-    return __shfl_down(value, offset, 32);
+    return __shfl_down(value, offset, Width);
 #else
-    return __shfl_down_sync(0xffffffff, value, offset, 32);
+    return __shfl_down_sync(mask, value, offset, Width);
 #endif
 }
 
 // A subgroup solves one system with one RHS. Each lane keeps a matrix row in
 // registers. Logical row swaps update the pivot order without moving the row.
-template <typename scalar_t, int Rows>
+template <typename scalar_t, int Rows, int Group = 32>
 __global__ void lu_vector_kernel(
     const scalar_t* matrix, const scalar_t* rhs, scalar_t* solution, int* info,
     int n, int batch, int64_t matrix_batch_stride, int64_t matrix_row_stride,
     int64_t matrix_col_stride) {
-    const int lane = threadIdx.x % 32;
-    const int system = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    const int lane = threadIdx.x % Group;
+    const int system = blockIdx.x * (blockDim.x / Group) + threadIdx.x / Group;
+    const unsigned mask = (0xffffffffu >> (32 - Group)) << (threadIdx.x % 32 / Group * Group);
     if (system >= batch) return;
     matrix += system * matrix_batch_stride;
     rhs += static_cast<int64_t>(system) * n;
@@ -65,33 +66,33 @@ __global__ void lu_vector_kernel(
         if (k >= n) break;
         // Pack the logical order and physical lane into the reduction key.
         // The lower logical row wins a tie, matching serial partial pivoting.
-        int key = order * 32 + lane;
+        int key = order * Group + lane;
         const scalar_t magnitude = isnan(row[k]) ? scalar_t(INFINITY) : abs(row[k]);
         scalar_t best = order >= k && lane < n ? magnitude : scalar_t(-1);
 #pragma unroll
         for (int delta = Rows / 2; delta > 0; delta /= 2) {
-            const scalar_t candidate = shuffle_down(best, delta);
-            const int candidate_key = shuffle_down(key, delta);
+            const scalar_t candidate = shuffle_down<Group>(best, delta, mask);
+            const int candidate_key = shuffle_down<Group>(key, delta, mask);
             if (candidate > best || (candidate == best && candidate_key < key)) {
                 best = candidate;
                 key = candidate_key;
             }
         }
-        key = shuffle(key, 0);
-        const int pivot_lane = key % 32;
+        key = shuffle<Group>(key, 0, mask);
+        const int pivot_lane = key % Group;
         if (lane == k) pivot_lane_at_order = pivot_lane;
-        if (order == k) order = key / 32;
+        if (order == k) order = key / Group;
         if (lane == pivot_lane) order = k;
 
-        const scalar_t pivot = shuffle(row[k], pivot_lane);
+        const scalar_t pivot = shuffle<Group>(row[k], pivot_lane, mask);
         if (pivot == 0 && first_singular == 0) first_singular = k + 1;
-        const scalar_t pivot_rhs = shuffle(value, pivot_lane);
+        const scalar_t pivot_rhs = shuffle<Group>(value, pivot_lane, mask);
         const bool eliminate = order > k && lane < n && pivot != 0;
         const scalar_t factor = eliminate ? row[k] / pivot : scalar_t(0);
         if (eliminate) value = fma(-factor, pivot_rhs, value);
 #pragma unroll
         for (int col = k + 1; col < Rows; ++col) {
-            const scalar_t pivot_value = shuffle(row[col], pivot_lane);
+            const scalar_t pivot_value = shuffle<Group>(row[col], pivot_lane, mask);
             if (eliminate) row[col] = fma(-factor, pivot_value, row[col]);
         }
     }
@@ -100,12 +101,22 @@ __global__ void lu_vector_kernel(
     for (int k = Rows - 1; k >= 0; --k) {
         if (k >= n) continue;
         if (order == k) value /= row[k];
-        const int pivot_lane = shuffle(pivot_lane_at_order, k);
-        const scalar_t solved = shuffle(value, pivot_lane);
+        const int pivot_lane = shuffle<Group>(pivot_lane_at_order, k, mask);
+        const scalar_t solved = shuffle<Group>(value, pivot_lane, mask);
         if (order < k) value = fma(-row[k], solved, value);
     }
     if (lane < n && order < n) solution[order] = value;
     if (lane == 0) info[system] = first_singular;
+}
+
+template <typename scalar_t, int Rows, int Group = 32>
+void launch_vector(const scalar_t* matrix, const scalar_t* rhs, scalar_t* solution, int* info,
+                   int n, int batch, int64_t batch_stride, int64_t row_stride,
+                   int64_t col_stride, cudaStream_t stream) {
+    constexpr int systems = kThreads / Group;
+    const int blocks = (batch + systems - 1) / systems;
+    lu_vector_kernel<scalar_t, Rows, Group><<<blocks, kThreads, 0, stream>>>(
+        matrix, rhs, solution, info, n, batch, batch_stride, row_stride, col_stride);
 }
 
 // One block per larger single-RHS system. Eliminate a four-row tile across
@@ -324,16 +335,27 @@ void launch_lu(const at::Tensor& matrix, const at::Tensor& rhs, at::Tensor& outp
             return;
         }
         if (columns == 1 && n <= 32) {
-            const int grid = (batch + (kThreads / 32) - 1) / (kThreads / 32);
             if (n <= 8) {
-                lu_vector_kernel<scalar_t, 8><<<grid, kThreads, 0, stream>>>(
-                    input, right, solution, status, n, batch, batch_stride, row_stride, col_stride);
+#if defined(__HIP_PLATFORM_AMD__)
+                if (sizeof(scalar_t) == sizeof(double) && n >= 6 && batch >= 256) {
+                    launch_vector<scalar_t, 8, 8>(
+                        input, right, solution, status, n, batch, batch_stride, row_stride, col_stride, stream);
+                    return;
+                }
+#endif
+                launch_vector<scalar_t, 8>(
+                    input, right, solution, status, n, batch, batch_stride, row_stride, col_stride, stream);
             } else if (n <= 16) {
-                lu_vector_kernel<scalar_t, 16><<<grid, kThreads, 0, stream>>>(
-                    input, right, solution, status, n, batch, batch_stride, row_stride, col_stride);
+#if defined(__HIP_PLATFORM_AMD__)
+                constexpr int group = 16;
+#else
+                constexpr int group = 32;
+#endif
+                launch_vector<scalar_t, 16, group>(
+                    input, right, solution, status, n, batch, batch_stride, row_stride, col_stride, stream);
             } else {
-                lu_vector_kernel<scalar_t, 32><<<grid, kThreads, 0, stream>>>(
-                    input, right, solution, status, n, batch, batch_stride, row_stride, col_stride);
+                launch_vector<scalar_t, 32>(
+                    input, right, solution, status, n, batch, batch_stride, row_stride, col_stride, stream);
             }
             return;
         }

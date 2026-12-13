@@ -8,8 +8,9 @@
 def load_llama_checkpoint(directory, *, device="cpu", dtype=None):
     """Load a local 4-bit AWQ GEMM Llama checkpoint for token-ID inference.
 
-    Floating-point tensors default to the checkpoint embedding dtype. Packed
-    words remain int32. Accepts single-file and indexed safetensors checkpoints.
+    Packed words and scales retain their checkpoint dtypes. Other floating-point
+    tensors default to the embedding dtype. Supports single-file and indexed
+    safetensors checkpoints.
     """
     from .llama_loader import load_checkpoint
 

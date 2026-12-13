@@ -401,3 +401,41 @@ def test_auto_sizing_and_preparation_share_one_reiterable_snapshot(monkeypatch):
     assert source.scans == 1
     assert size == 4
     assert batches[0]["input_ids"].tolist() == [[i] * 16 for i in range(1, 5)]
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_failed_calibration_restores_default_model_cache(tiny_llama_dir, device):
+    from gptqmodel import BACKEND
+
+    model = GPTQModel.load(
+        tiny_llama_dir, QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
+        device=device, backend=BACKEND.TORCH,
+    )
+    model.model.config.use_cache = True
+
+    def forward_cache():
+        embedding_device = model.model.get_input_embeddings().weight.device
+        with torch.inference_mode():
+            return model.model(input_ids=torch.tensor([[4, 5, 6, 7]], device=embedding_device)).past_key_values
+
+    assert forward_cache() is not None
+
+    def interrupt(module, args):
+        raise RuntimeError("abort native calibration input capture")
+
+    calibration = CalibrationConfig(dataset=_texts(4), batch_size=1)
+    handle = model.model.register_forward_pre_hook(interrupt)
+    try:
+        with pytest.raises(RuntimeError, match="abort native calibration input capture"):
+            model.quantize(calibration, backend=BACKEND.TORCH)
+    finally:
+        handle.remove()
+
+    assert model.model.config.use_cache is True
+    assert forward_cache() is not None
+    model.quantize(calibration, backend=BACKEND.TORCH)
+    assert model.quantized
+    assert model.model.config.use_cache is True

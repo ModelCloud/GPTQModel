@@ -100,3 +100,33 @@ warmups (milliseconds per parent forward):
 | GPTQ ExLlamaV2 | 257 | 0.118 | 0.088 |
 | AWQ ExLlamaV2 | 8 | 0.113 | 0.075 |
 | AWQ ExLlamaV2 | 257 | 0.109 | 0.085 |
+
+## CUDA prefill coefficient range
+
+The previous dense reconstruction used FP16 for every GPTQ-style coefficient
+in both the GPTQ and AWQ extensions. The subsequent cuBLAS or FP32 matmul
+could therefore read infinity for a finite packed coefficient. For example,
+code 10, zero 8 and scale 32768 decode to 65536. With activation 0.25 the
+result is exactly 16384.
+
+```mermaid
+flowchart TD
+    A["gemm_half_q_half with a GPTQ or AWQ descriptor"] --> B{"FP16 activation"}
+    B -->|no| C["QMatrix::reconstruct_gptq into transient FP32 weights"]
+    C --> D["FP32 matmul"]
+    B -->|yes| E{"Native packed GEMM selected"}
+    E -->|yes| F["gemm_half_q_half_cuda"]
+    E -->|no| G["Existing FP16 reconstruction and cuBLAS product"]
+    G --> H["QMatrix::repair_gptq_prefill checks nonfinite results"]
+    H -->|wide packed coefficient| I["Recompute output from packed codes in FP64"]
+    H -->|ordinary output| J["Keep cuBLAS result"]
+    D --> K["Python linear epilogue adds optional bias before narrowing"]
+    F --> K
+    I --> K
+    J --> K
+```
+
+`GptqDecodeView` shares the shuffled-nibble, zero and act-order indexing
+between the two extensions. Reconstruction and repair use the current CUDA
+stream. Any dense reconstruction belongs to the active operation. FP16
+packed GEMM continues using the existing native path.

@@ -299,3 +299,24 @@ flowchart TD
     G --> H
     H --> I["post_init() applies kernel ABI conversion"]
 ```
+
+## GEMV_FAST word layout
+
+In the four-row GEMV_FAST layout, each INT16 word represents four input
+columns in one output row. The packer derives the nibble permutation from
+column indices and writes the words before moving the output rows into the
+checkpoint's block order.
+
+| Packing stage | Old layout path | Four-row layout path |
+|---|---|---|
+| Column order | Permute the dense INT32 code matrix | Gather and mask one nibble lane into the word matrix at a time |
+| Output row order | Interleave the dense INT32 matrix | Interleave packed INT16 words |
+| Checkpoint | Original GEMV_FAST halfword order | Original GEMV_FAST halfword order |
+
+```mermaid
+flowchart LR
+    A["pack_intweight"] --> B["Permute column indices"]
+    B --> C["Gather, mask and shift nibble lanes"]
+    C --> D["Convert packed rows to INT16"]
+    D --> E["Interleave packed rows by block"]
+```

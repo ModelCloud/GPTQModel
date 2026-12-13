@@ -3,8 +3,8 @@
 
 """AWQ scaling groups must be output-preserving for every registered family.
 
-Each case builds a tiny Hugging Face model, asks the definition for its scaling
-groups, folds a random scale with the library's own ``apply_scale``, and checks
+Each case builds a tiny model through its local loader, captures actual decoder
+inputs and asks the definition for its scaling groups, folds a random scale with the library's own ``apply_scale``, and checks
 that the full-model logits are unchanged. A group that crosses a residual add,
 a parallel branch, a non-homogeneous activation, or a second consumer of the
 same norm shows up here as a large relative change even though the folded group
@@ -13,6 +13,8 @@ still reproduces its own consumer.
 
 import dataclasses
 import importlib
+from contextlib import ExitStack
+from tempfile import TemporaryDirectory
 
 import pytest
 import torch
@@ -274,6 +276,13 @@ def _tiny_composite_config(model_type):
         if hasattr(text, key):
             setattr(text, key, value)
     text.vocab_size = _BASE_CONFIG["vocab_size"]
+    if text.layer_types:
+        text.layer_types = [*text.layer_types[: text.num_hidden_layers - 1], "full_attention"]
+        text.per_layer_config = {
+            index: {"head_dim": 8}
+            for index, kind in enumerate(text.layer_types)
+            if kind == "full_attention"
+        }
     for key, value in (
         ("vocab_size_per_layer_input", _BASE_CONFIG["vocab_size"]),
         ("hidden_size_per_layer_input", _BASE_CONFIG["hidden_size"]),
@@ -343,15 +352,41 @@ def _features(layer, plan):
     return features
 
 
-def _tiny_model(model_type):
+def _observed_features(hf_model, layer, plan, ids):
+    """Collect the real projection and MoE-root inputs used by AWQ planning."""
+    features = {}
+    roots = {spec.template for spec in plan.moe_roots()}
+
+    def record(name):
+        def capture(_module, args, kwargs):
+            value = args[0] if args else kwargs.get("hidden_states")
+            if torch.is_tensor(value):
+                features[name] = value.detach()
+        return capture
+
+    with ExitStack() as hooks:
+        for name, module in layer.named_modules():
+            spec = plan.find(name)
+            if name in roots or (spec is not None and spec.quantize):
+                hooks.callback(module.register_forward_pre_hook(record(name), with_kwargs=True).remove)
+        with torch.no_grad():
+            hf_model(input_ids=ids, use_cache=False)
+    return features
+
+
+def _tiny_model(model_type, config=None, *, local=False):
     qmodel_cls = MODEL_MAP[model_type]
+    config = _tiny_config(model_type) if config is None else config
     torch.manual_seed(0)
-    if model_type in {"agnes", "exaone", "gpt_pangu", "grinmoe", "hymba", "instella", "internlm2", "internvl_chat", "k2_horizon"}:
-        hf_model = qmodel_cls.loader.from_config(_tiny_config(model_type)).eval()
+    if local:
+        with TemporaryDirectory() as directory:
+            config.save_pretrained(directory)
+            config = qmodel_cls.loader.load_config(directory)
+        hf_model = qmodel_cls.loader.from_config(config).eval()
+    elif model_type in {"agnes", "exaone", "gpt_pangu", "grinmoe", "hymba", "instella", "internlm2", "internvl_chat", "k2_horizon"}:
+        hf_model = qmodel_cls.loader.from_config(config).eval()
     else:
-        hf_model = AutoModelForCausalLM.from_config(
-            _tiny_config(model_type), trust_remote_code=True
-        ).eval()
+        hf_model = AutoModelForCausalLM.from_config(config, trust_remote_code=True).eval()
     try:
         from gptqmodel.models.loader import _convert_model_with_defuser
 
@@ -407,10 +442,10 @@ def _worst_relative_change(hf_model, ids, layer, groups):
         consumers = node.get("_scale_consumers") or []
         consumer_map = {prev_name: consumers} if consumers else None
         with torch.no_grad():
-            before = hf_model(input_ids=ids).logits.clone()
+            before = hf_model(input_ids=ids, use_cache=False).logits.clone()
         apply_scale(layer, [(prev_name, layer_names, scales, None)], consumer_map=consumer_map)
         with torch.no_grad():
-            after = hf_model(input_ids=ids).logits
+            after = hf_model(input_ids=ids, use_cache=False).logits
         worst = max(worst, float((after - before).norm() / before.norm()))
         apply_scale(layer, [(prev_name, layer_names, 1.0 / scales, None)], consumer_map=consumer_map)
     return worst
@@ -483,13 +518,13 @@ def test_parallel_norm_group_cannot_score_only_attention(family):
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_scaling_groups_preserve_decoder_layer_output(family):
-    hf_model, qmodel, layers, tree = _tiny_model(family)
+    hf_model, qmodel, layers, tree = _tiny_model(family, local=True)
     plan = ModulePlan.from_tree(tree)
     ids = torch.randint(0, _vocab_size(hf_model.config), (1, 8))
     worst = 0.0
     saw_group = False
     for layer in layers:
-        features = _features(layer, plan)
+        features = _observed_features(hf_model, layer, plan, ids)
         nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
         groups = _foldable_groups(layer, nodes)
         if not groups:

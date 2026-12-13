@@ -199,8 +199,11 @@ flowchart TD
 The native forward computes in the activation dtype. GEMV always accumulates
 in fp32. For 9 tokens and above, fp16 and bf16 activations use fp16 and bf16
 tensor cores respectively, while fp32 activations use an fp32 vendor GEMM and
-are never rounded to bf16. The fp16/bf16 outputs are compared with the fp32
-Torch path at the same output dtype; bf16 is bounded by its output rounding.
+are never rounded to bf16. NVIDIA prefill asks the vendor GEMM to produce
+FP32 partials from the 16-bit operands. Previously the product was stored
+in the activation dtype before conversion to FP32, allowing a value in the
+rotated basis to overflow before the inverse output rotation or bias.
+The final epilogue rounds to the activation dtype.
 
 ### Torch path weight lifetime
 
@@ -398,6 +401,11 @@ loader dtype cast can round them:
 The buffers carry every field a `.fitq` `packed` record needs; a `.fitq`
 container writer is not part of this change.
 
+Positive row scales include FP16 subnormals down to `2^-24`. Scale-grid
+candidates and row refits use that storage range. The reconstruction-error
+guard still rejects a layer when its packed values cannot match the source
+weight closely enough.
+
 ## Measured results
 
 <!-- results:begin -->
@@ -484,3 +492,23 @@ solver.
   unquantized.
 * The A8 activation route (`FORMAT.md` §9.2) is not implemented; inference is
   A16 (fp16/bf16/fp32 activations).
+
+### Activation range before the native output rotation
+
+Fused MMA and vendor GEMM read the FP32 input rotation through FP16
+operands when the activation dtype is FP16. Before the repair a rotated
+coefficient that exceeded the half range could turn the whole row into NaN,
+even when the final weighted output fit FP16.
+
+```mermaid
+flowchart TD
+    A["fitq_forward rotates FP16 activations in FP32"] --> B["Packed GEMV, fused MMA, or vendor GEMM"]
+    B --> C["fitq_finish_impl reduces native partials"]
+    C --> D{"Prefill used FP16 rotation and the intermediate is nonfinite"}
+    D -->|yes| E["recover_rotated_product reads FP32 x~ and packed tile codes"]
+    D -->|no| F["Existing inverse output rotation, bias and cast"]
+    E --> F
+```
+
+Only a nonfinite intermediate reaches the direct packed recovery loop.
+The ordinary native GEMMs keep their existing launch and temporary storage.

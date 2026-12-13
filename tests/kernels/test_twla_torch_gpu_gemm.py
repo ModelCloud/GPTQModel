@@ -358,3 +358,44 @@ def test_launcher_returns_empty_output(triton_gemm_module, monkeypatch, rows, co
     assert actual.shape == (rows, columns)
     assert actual.device == x.device
     assert actual.dtype == x.dtype
+
+
+def test_fused_fp16_repairs_rotated_activation_that_rounds_to_zero():
+    _require_fused_family()
+    k, n = 128, 2
+    module = _build(k, n, -1, torch.float16)
+    device = module.qweight.device
+    left = torch.eye(module.dim_l, device=device)
+    right = torch.eye(module.dim_r, device=device)
+    right[0, 1], right[1, 0] = -2.0**-12, 2.0**-12
+    # The diagonal of this small rotation rounds to 1 in checkpoint storage.
+    chosen = torch.arange(module.dim_l, device=device) * module.dim_r + 1
+    trits = torch.zeros((n, k), device=device, dtype=torch.int8)
+    trits[0, chosen], trits[1, chosen] = 1, -1
+    with torch.no_grad():
+        module.qweight.copy_(pack_trits(trits))
+        module.scales.fill_(65504)
+        module.shifts.zero_()
+        module.twla_l.copy_(left)
+        module.twla_r.copy_(right)
+        module.twla_enabled.fill_(1)
+        module.post_init()
+    x = torch.zeros((2, k), device=device, dtype=torch.float16)
+    x[0, chosen - 1] = 2.0**-14
+    x[1, chosen - 1] = 2.0**-10
+    rotation = torch.kron(module.twla_l.double().T.contiguous(), module.twla_r.double())
+    coefficients = x.double() @ rotation
+    assert coefficients[0, chosen[0]].item() == -2.0**-26
+    expected = (coefficients @ (trits.double() * 65504.0).T).to(x.dtype)
+    assert module._can_use_fused(x.float())
+    with torch.inference_mode():
+        actual = module(x)
+        assert actual.dtype == x.dtype
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        if torch.version.hip is None:
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                actual = module(x)
+            x.copy_(x.flip(0))
+            graph.replay()
+            torch.testing.assert_close(actual, expected.flip(0), rtol=0, atol=0)

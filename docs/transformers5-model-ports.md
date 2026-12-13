@@ -130,6 +130,20 @@ The existing generated bundle retains its upstream notices and licenses.
 
 The modeling modules for all 142 native families are maintained in GPT-QModel. They retain their existing native module paths so checkpoint class lookup and downstream imports continue to work. The port generator lists these families in `INDEPENDENT_FAMILIES` and excludes their modeling files from both refresh and patch recording. The [native notice](../gptqmodel/models/ports/native/NOTICE) identifies the behavioral reference. Configuration and processor provenance is tracked separately from the modeling implementation.
 
+## CohereCompass multimodal position metadata
+
+The prefill used to read CUDA scalars for each text, image or video run.
+The model now moves its small integer metadata to the host once, computes
+each run's position offsets there, and sends the resulting positions and
+deltas back to the input device.
+
+```mermaid
+flowchart LR
+    M["Modality IDs, grid sizes, and padding mask"] --> H["Transfer integer metadata to CPU"]
+    H --> R["Group modality runs and derive positions"]
+    R --> P["Return position IDs and rotary deltas to the input device"]
+```
+
 ## Vendored Transformers families
 
 The generated files in `gptqmodel/models/ports/native/<family>` come from the Transformers
@@ -186,6 +200,14 @@ SGLang 0.5.10.post1 pins `timm==1.0.16`; an environment that also installs
 SGLang cannot satisfy the media floor until SGLang relaxes that pin, so use a
 separate environment for these vision ports.
 
+## MiniCPM-V 4.6 generation logits
+
+Generation gates last-token projection on the model's declared forward
+parameters. Previously MiniCPM-V 4.6 accepted `logits_to_keep` through
+keyword arguments, so generation projected every prompt token. The explicit
+parameter lets generation request one row, while a full forward retains
+all rows by default.
+
 ## Defused models in Python
 
 `gptqmodel_torch.defusing` identifies vendored classes by their original Transformers class paths
@@ -212,6 +234,20 @@ Safetensors checkpoints store tensor keys and reload across the move to in-tree
 defusing. Whole-model Python pickles created with external Defuser can contain
 its original module paths. Load such pickles in their original environment and
 save a GPT-QModel safetensors checkpoint for use in the new environment.
+
+## Packed documents in token-level DSA
+
+DeepSeek V3.2 and GLM MoE DSA used to apply one causal indexer mask across
+an entire packed row. The indexer now gets the document boundaries from
+the packed mask and excludes earlier documents before top-k selection.
+
+```mermaid
+flowchart LR
+    P["Packed query boundaries"] --> C["Build cumulative compression counts"]
+    C --> D["Find document starts from count jumps"]
+    D --> S["Select keys within the query document"]
+    S --> A["Build the attention mask in physical token order"]
+```
 
 ## GLM5-Next indexed attention with packed samples
 
@@ -306,6 +342,9 @@ When a sequence mask is supplied, the mixer applies its rightmost active
 positions before the input projection and after the convolution. The mixer
 previously ran every scan sequentially. With associative scan enabled, long
 CUDA queries compose the same state transitions in bounded windows.
+The native Jamba and Zamba mixers now select the same windowed scan using
+their `use_associative_scan` configuration. They previously always used
+the sequential recurrence, including when the option was enabled.
 
 | Input | Previous behavior | Current behavior |
 | --- | --- | --- |
@@ -330,6 +369,22 @@ flowchart TD
     Eligible -->|No| Sequential["Apply the sequential recurrence"]
     Parallel --> State["Carry the last state between windows and write the final state to the cache"]
     Sequential --> State
+```
+
+## CohereCompass generation from an image prefix
+
+A text continuation of an existing multimodal cache previously used text
+positions for all rotary axes. Generation now applies the prefix's
+multimodal delta to the three spatial axes and preserves the separate text
+positions used to build the causal mask. A new text-only prompt resets the
+previous rotary delta.
+
+```mermaid
+flowchart LR
+    C["Cached image prefix"] --> D["Read its rotary delta for continuation"]
+    T["Current text positions"] --> M["Keep text positions for the causal mask"]
+    D --> S["Offset the three spatial axes"]
+    T --> S
 ```
 
 ## DBRX router query scope

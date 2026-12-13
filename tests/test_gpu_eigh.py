@@ -119,3 +119,22 @@ def test_eigh_scales_the_rotation_without_rescaling_the_spectrum(gpu, scale, mon
     vectors = vectors.cpu()
     torch.testing.assert_close(scaled_values, expected, rtol=1e-14, atol=0)
     torch.testing.assert_close((vectors * scaled_values) @ vectors.T, source, rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("diagonal", [256.0, 1024.0, 2048.0])
+def test_eigh_keeps_small_eigenvalue_of_unbalanced_pair(gpu, dtype, diagonal, monkeypatch):
+    source = torch.tensor([[2.0**120, 2.0**65], [2.0**65, diagonal]], dtype=torch.float64)
+    # det(A) / lambda_max rounds to diagonal - 1024 in FP64.
+    expected = torch.linalg.eigvalsh(source)
+    assert expected[0].item() == diagonal - 1024.0
+
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("the ill-scaled finite input must stay on the native path")
+
+    monkeypatch.setattr(torch.linalg, "eigh", unexpected_fallback)
+    values, vectors = eigh(source.to(device=gpu, dtype=dtype))
+    torch.testing.assert_close(values.cpu().double(), expected, rtol=0, atol=0)
+    # The diagonal-dominant matrix makes the valid rotation tiny but exact;
+    # even a small sine is significant for the off-diagonal residual.
+    assert vectors[0, 0].abs().item() == 2.0**-55
