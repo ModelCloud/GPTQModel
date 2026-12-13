@@ -31,7 +31,6 @@ from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation.utils import GenerationMixin
 from transformers.modeling_layers import GradientCheckpointingLayer
 from transformers.modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
-from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
@@ -48,6 +47,7 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.decoder_rotary import BatchedRotaryForward
+from ..rotary import RotaryEmbedding
 from .configuration_llada2_moe import LLaDA2MoeConfig
 
 
@@ -55,21 +55,7 @@ class LLaDA2MoeRMSNorm(LlamaRMSNorm):
     pass
 
 
-class LLaDA2MoeRotaryEmbedding(nn.Module):
-    inv_freq: torch.Tensor
-
-    def __init__(self, config: LLaDA2MoeConfig, device=None):
-        super().__init__()
-        self.max_seq_len_cached = config.max_position_embeddings
-        self.original_max_seq_len = config.max_position_embeddings
-        self.config = config
-        self.rope_type = self.config.rope_parameters["rope_type"]
-        rope_init_fn: Callable = self.compute_default_rope_parameters
-        if self.rope_type != "default":
-            rope_init_fn = ROPE_INIT_FUNCTIONS[self.rope_type]
-        inv_freq, self.attention_scaling = rope_init_fn(self.config, device)
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
-        self.register_buffer("original_inv_freq", inv_freq.clone(), persistent=False)
+class LLaDA2MoeRotaryEmbedding(RotaryEmbedding):
 
     @staticmethod
     def compute_default_rope_parameters(config: LLaDA2MoeConfig = None, device=None, seq_len: int = None):
