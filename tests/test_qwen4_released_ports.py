@@ -182,9 +182,12 @@ def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata
     assert encoded.sequence_ids() == reference.sequence_ids()
 
     ids = encoded.input_ids
+    long_ids = ids * 128
+    assert owned.decode(long_ids) == baseline.decode(long_ids)
+    assert tokenizer.decode(long_ids, skip_special_tokens=True) == baseline.decode(long_ids, skip_special_tokens=True)
     assert owned.decode(ids) == baseline.decode(ids) == "a b<extra>"
     assert tokenizer.decode(ids, skip_special_tokens=True) == baseline.decode(ids, skip_special_tokens=True) == "a b"
-    assert calls == [tuple(ids), tuple(ids)]
+    assert calls == [tuple(long_ids), tuple(long_ids), tuple(ids), tuple(ids)]
 
     restored = pickle.loads(pickle.dumps(owned))
     assert restored.decode(ids) == baseline.decode(ids)
@@ -192,7 +195,7 @@ def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata
     saved = TokenizersBackend.from_pretrained(tmp_path / "saved")
     assert saved("a b<extra>", **encode_options).data == reference.data
     assert saved.decode(ids) == baseline.decode(ids)
-    assert calls == [tuple(ids), tuple(ids)]
+    assert calls == [tuple(long_ids), tuple(long_ids), tuple(ids), tuple(ids)]
 
     for export_backend in (
         lambda provider: provider.backend_tokenizer,
@@ -200,22 +203,23 @@ def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata
         lambda provider: provider.__getstate__()["_tokenizer"],
     ):
         tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
-        assert tokenizer.decode(ids) == baseline.decode(ids)
+        assert tokenizer.decode(long_ids) == baseline.decode(long_ids)
         alias = export_backend(tokenizer)
         alias.decoder = decoders.WordPiece()
         assert tokenizer.decode(ids) == alias.decode(ids, skip_special_tokens=False)
         assert tokenizer.decode(ids) != baseline.decode(ids)
-    assert calls == [tuple(ids)] * 5
+    expected_calls = [tuple(long_ids), tuple(long_ids), tuple(ids), tuple(ids), *([tuple(long_ids)] * 3)]
+    assert calls == expected_calls
 
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
     tokenizer.add_special_tokens({"additional_special_tokens": ["<more>"]})
     assert tokenizer.decode(tokenizer.encode("<more>a"), skip_special_tokens=True) == "a"
-    assert calls == [tuple(ids)] * 5
+    assert calls == expected_calls
 
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
     assert isinstance(tokenizer.decoder, decoders.ByteLevel)
     assert tokenizer.decode(ids) == baseline.decode(ids)
-    assert calls == [tuple(ids)] * 5
+    assert calls == expected_calls
 
     supplied = load_hf_tokenizer(tmp_path, model_config=config, tokenizer_object=backend)
     assert type(supplied) is TokenizersBackend
@@ -226,8 +230,9 @@ def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, added_tokens_decoder=override)
     assert tokenizer.added_tokens_decoder[extra_id].special is False
     assert tokenizer._tokenizer.decode(ids, skip_special_tokens=True) == "a b"
+    assert tokenizer.decode(long_ids, skip_special_tokens=True) == "a b" * 128
     assert tokenizer.decode(ids, skip_special_tokens=True) == "a b"
-    assert calls == [tuple(ids)] * 6
+    assert calls == [*expected_calls, tuple(long_ids), tuple(ids)]
 
 
 def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
