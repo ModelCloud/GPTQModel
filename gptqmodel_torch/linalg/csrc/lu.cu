@@ -13,7 +13,7 @@
 namespace {
 
 constexpr int kThreads = 128;
-constexpr int kMaxRows = 32;
+constexpr int kMaxRows = 64;
 constexpr int kMaxRhs = 8;
 constexpr int kMaxBatch = 1024;
 
@@ -106,6 +106,107 @@ __global__ void lu_vector_kernel(
     }
     if (lane < n && order < n) solution[order] = value;
     if (lane == 0) info[system] = first_singular;
+}
+
+// One block per larger single-RHS system. Eliminate a four-row tile across
+// full subgroups and update the RHS during elimination. The back substitution
+// also updates all remaining rows in parallel.
+template <typename scalar_t>
+__global__ void lu_vector_large_kernel(
+    const scalar_t* matrix, const scalar_t* rhs, scalar_t* solution, int* info,
+    int n, int64_t matrix_batch_stride, int64_t matrix_row_stride,
+    int64_t matrix_col_stride) {
+    constexpr int Capacity = 64;
+    __shared__ scalar_t lu[Capacity][Capacity + 1];
+    __shared__ scalar_t work[Capacity];
+    __shared__ scalar_t magnitudes[2];
+    __shared__ int indices[2];
+    const int thread = threadIdx.x;
+    const int lane = thread % 32;
+    const int subgroup = thread / 32;
+    matrix += blockIdx.x * matrix_batch_stride;
+    rhs += static_cast<int64_t>(blockIdx.x) * n;
+    solution += static_cast<int64_t>(blockIdx.x) * n;
+
+    for (int row = subgroup; row < n; row += 4) {
+        for (int col = lane; col < n; col += 32) {
+            lu[row][col] = matrix[row * matrix_row_stride + col * matrix_col_stride];
+        }
+    }
+    if (thread < n) work[thread] = rhs[thread];
+    __syncthreads();
+
+    int first_singular = 0;
+    for (int k = 0; k < n; ++k) {
+        if (subgroup < 2) {
+            scalar_t best = -1;
+            if (thread >= k && thread < n) {
+                const scalar_t value = lu[thread][k];
+                best = isnan(value) ? scalar_t(INFINITY) : abs(value);
+            }
+            int index = thread;
+#pragma unroll
+            for (int delta = 16; delta > 0; delta /= 2) {
+                const scalar_t candidate = shuffle_down(best, delta);
+                const int candidate_index = shuffle_down(index, delta);
+                if (candidate > best || (candidate == best && candidate_index < index)) {
+                    best = candidate;
+                    index = candidate_index;
+                }
+            }
+            if (lane == 0) {
+                magnitudes[subgroup] = best;
+                indices[subgroup] = index;
+            }
+        }
+        __syncthreads();
+
+        const int pivot_row = magnitudes[1] > magnitudes[0] ? indices[1] : indices[0];
+        if (thread == 0 && pivot_row != k) {
+            const scalar_t old_rhs = work[k];
+            work[k] = work[pivot_row];
+            work[pivot_row] = old_rhs;
+        }
+        if (thread < n && pivot_row != k) {
+            const scalar_t old = lu[k][thread];
+            lu[k][thread] = lu[pivot_row][thread];
+            lu[pivot_row][thread] = old;
+        }
+        __syncthreads();
+
+        const scalar_t pivot = lu[k][k];
+        if (pivot != 0) {
+            if (thread > k && thread < n) {
+                const scalar_t factor = lu[thread][k] / pivot;
+                lu[thread][k] = factor;
+                work[thread] = fma(-factor, work[k], work[thread]);
+            }
+            __syncthreads();
+
+            for (int row = k + 1 + subgroup; row < n; row += 4) {
+                const scalar_t factor = lu[row][k];
+                for (int col = lane; col < n; col += 32) {
+                    if (col > k) {
+                        lu[row][col] = fma(-factor, lu[k][col], lu[row][col]);
+                    }
+                }
+            }
+        } else if (first_singular == 0) {
+            first_singular = k + 1;
+        }
+        __syncthreads();
+    }
+
+    if (thread == 0) info[blockIdx.x] = first_singular;
+    for (int k = n - 1; k >= 0; --k) {
+        if (thread == k) {
+            work[k] /= lu[k][k];
+            solution[k] = work[k];
+        }
+        __syncthreads();
+        if (thread < k) work[thread] = fma(-lu[thread][k], work[k], work[thread]);
+        __syncthreads();
+    }
 }
 
 template <typename scalar_t, int Capacity, bool Inverse>
@@ -217,6 +318,11 @@ void launch_lu(const at::Tensor& matrix, const at::Tensor& rhs, at::Tensor& outp
     const int64_t row_stride = matrix.stride(-2);
     const int64_t col_stride = matrix.stride(-1);
     if constexpr (!Inverse) {
+        if (n > 32) {
+            lu_vector_large_kernel<scalar_t><<<batch, kThreads, 0, stream>>>(
+                input, right, solution, status, n, batch_stride, row_stride, col_stride);
+            return;
+        }
         if (columns == 1 && n <= 32) {
             const int grid = (batch + (kThreads / 32) - 1) / (kThreads / 32);
             if (n <= 8) {
@@ -268,6 +374,8 @@ std::tuple<at::Tensor, at::Tensor> lu_solve(const at::Tensor& matrix, const at::
         TORCH_CHECK(rhs.size(-1) <= kMaxRhs, "native LU right-hand side exceeds ", kMaxRhs);
         columns = static_cast<int>(rhs.size(-1));
     }
+    TORCH_CHECK(n <= 32 || (!Inverse && columns == 1),
+                "native LU above 32 rows requires a single RHS column");
 
     const c10::cuda::CUDAGuard guard(matrix.device());
     const auto batch_shape = matrix.sizes().slice(0, matrix.dim() - 2);
