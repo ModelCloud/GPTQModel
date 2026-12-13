@@ -116,7 +116,9 @@ fit uses the rotated projection before the two-sided feedback pass.
 The legacy E2M5 path uses 0.9 loading and applies a range bound per tile.
 Calibration holds the complete teacher and its FP32 sketch pairs on the
 quantization device. Both projection dimensions need a supported Hadamard
-width and must be divisible by their tile dimensions.
+width and must be divisible by their tile dimensions. The [CUDA/HIP
+triangular solver](gpu-triangular-solve.md) reads the Cholesky views
+directly for the measured FP64 block-feedback shapes.
 
 For a short token sequence, `HessianSketch.add` usually contracts the
 token Gram matrices in FP32. It checks the retained gradient energy for

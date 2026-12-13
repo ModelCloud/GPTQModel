@@ -1314,6 +1314,40 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             raise AssertionError("native eigh reenabled the GIL")
         return True
 
+    triangular_lock = threading.Lock()
+    triangular_thread = threading.local()
+    triangular_next_worker = 0
+
+    def gpu_triangular_solve() -> None:
+        from gptqmodel_torch.linalg._gpu_solve_triangular import solve_triangular
+
+        nonlocal triangular_next_worker
+        if not hasattr(triangular_thread, "index"):
+            with triangular_lock:
+                triangular_thread.index = triangular_next_worker
+                triangular_next_worker += 1
+            triangular_thread.device = torch.device("cuda", triangular_thread.index % 2)
+            torch.cuda.set_device(triangular_thread.device)
+            triangular_thread.stream = torch.cuda.Stream(device=triangular_thread.device)
+
+        device = triangular_thread.device
+        stream = triangular_thread.stream
+        rows, width = 8, 512
+        batch = width // rows
+        scale = triangular_thread.index + 1
+        with torch.cuda.stream(stream):
+            factor = torch.full((rows, rows), 0.125, dtype=torch.float64, device=device).triu(1)
+            factor.diagonal().fill_(2)
+            factor = factor.expand(batch, -1, -1)
+            rhs_rows = (2 + torch.arange(rows - 1, -1, -1, dtype=torch.float64, device=device) / 8) * scale
+            if device.index == 0:
+                rhs = rhs_rows.expand(width, batch, rows).contiguous().permute(1, 2, 0)
+            else:
+                rhs = rhs_rows.reshape(1, rows, 1).expand(batch, rows, width).contiguous()
+            output = solve_triangular(factor, rhs, upper=True)
+            if not bool(torch.all(output == scale)):
+                raise AssertionError("CUDA/HIP FP64 triangular solve changed the exact dyadic result")
+
     probes: Dict[str, Callable[[], Any]] = {
         "torch.cuda.is_available": torch.cuda.is_available,
         "torch.cuda.device_count": torch.cuda.device_count,
@@ -1326,6 +1360,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "gptqmodel_nfx.nf12.ops": nf12_ops,
         "CPTC native ops": cptc_ops,
         "CPTC private CPU pack storage": cptc_private_pack_storage,
+        "CUDA/HIP FP64 triangular solve": gpu_triangular_solve,
         "gptqmodel_nf12_hip.embedding": nf12_hip_embedding,
         "MACaQ Triton W4A4": macaq_triton_w4a4,
         "MACaQ compiled flips ROCm": macaq_compiled_flips_rocm,
@@ -1460,6 +1495,7 @@ def _requires_two_gpus(name: str) -> bool:
             or name in (
                 "gptqmodel_nf12_hip.embedding",
                 "CPTC native ops",
+                "CUDA/HIP FP64 triangular solve",
                 "MACaQ Triton W4A4",
                 "MACaQ compiled flips ROCm",
                 "ADMM-Q eigensolve and rank update",
@@ -1494,7 +1530,12 @@ def run_child(name: str) -> int:
     if name == "MACaQ compiled flips ROCm" and torch.version.hip is None:
         print(json.dumps({"status": "SKIP", "detail": "ROCm compiled flip probe is AMD-only"}))
         return 0
-    if name in {"ADMM-Q eigensolve and rank update", "Native GPU eigh", "VPTQ deterministic segment sum"} and getattr(
+    if name in {
+        "ADMM-Q eigensolve and rank update",
+        "Native GPU eigh",
+        "VPTQ deterministic segment sum",
+        "CUDA/HIP FP64 triangular solve",
+    } and getattr(
         sys, "_is_gil_enabled", lambda: True
     )():
         print(json.dumps({"status": "SKIP", "detail": "needs PYTHON_GIL=0"}))
