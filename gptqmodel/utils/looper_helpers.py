@@ -754,6 +754,21 @@ def clone_module_for_devices(
     return clones
 
 
+def normalize_replay_keep_mask(attention_mask, layer_input):
+    if attention_mask is None:
+        return None
+    seq_len = layer_input[0].shape[1] if layer_input and layer_input[0].ndim >= 2 else None
+    return normalize_seq_mask(attention_mask, seq_len=seq_len)
+
+
+def replay_keep_mask(keep_mask, attention_mask, layer_input, device):
+    """Reuse the compact capture mask when replay retains its token grid."""
+
+    if torch.is_tensor(keep_mask) and layer_input and keep_mask.shape == layer_input[0].shape[:2]:
+        return move_nested_to_device(keep_mask, device=device)
+    return normalize_replay_keep_mask(attention_mask, layer_input)
+
+
 def bind_processor_masks(processor, mask, padding_mask=None):
     """Publish the active calibration/padding masks and their derived flags.
 
@@ -807,6 +822,7 @@ def forward_batch_worker(
     reuse_kv: bool,
     prev_kv,
     write_shared_kv_cache: bool = False,
+    captured_keep_mask: Optional[torch.Tensor] = None,
 ):
     processor._set_current_batch_index(batch_index)
     module_device = getattr(module, "_gptqmodule_device_hint", None) or get_device(module)
@@ -846,10 +862,7 @@ def forward_batch_worker(
     for key, value in layer_input_kwargs.items():
         additional_inputs[key] = move_nested_to_device(value, device=module_device)
 
-    keep_mask = None
-    if attn_tensor is not None:
-        seq_len = inputs[0].shape[1] if (len(inputs) > 0 and inputs[0].dim() >= 2) else None
-        keep_mask = normalize_seq_mask(attn_tensor, seq_len=seq_len)
+    keep_mask = replay_keep_mask(captured_keep_mask, attn_tensor, inputs, module_device)
 
     if reuse_kv and prev_kv is not None:
         additional_inputs["kv_last_layer"] = move_nested_to_device(prev_kv, device=module_device)

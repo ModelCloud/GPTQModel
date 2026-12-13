@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence
 import torch
 
 from .. import DEVICE_THREAD_POOL
-from ..looper.input_cache import InputCache, spill_writer
+from ..looper.input_cache import CapturedAttentionMasks, InputCache, spill_writer
 from ..nn_modules.hooked_linear import StopForward
 from ..quantization.config import QuantizeEmbed
 from ..utils.ctx import ctx
@@ -22,7 +22,12 @@ from ..utils.device import get_device
 from ..utils.inspect import bound_forward_argument
 from ..utils.linalg_warmup import await_torch_linear_prewarm
 from ..utils.logger import setup_logger
-from ..utils.looper_helpers import device_ctx, normalize_device_like, select_forward_devices
+from ..utils.looper_helpers import (
+    device_ctx,
+    normalize_device_like,
+    normalize_replay_keep_mask,
+    select_forward_devices,
+)
 from ..utils.model import get_module, get_module_by_name_prefix, move_to, nested_move_to
 from ..utils.tied_weights import retie_tied_weights
 from ..utils.torch import CPU, META
@@ -238,7 +243,7 @@ class StageInputsCapture:
 
         src_inputs: List[List[torch.Tensor]] = []
         layer_inputs: List[List[torch.Tensor]] = []
-        attention_masks: List[torch.Tensor | None] = []
+        attention_masks = CapturedAttentionMasks()
         position_ids: List[Optional[torch.Tensor]] = []
         layer_input_kwargs: List[Dict[str, Any]] = []
         branch_first_indices = _branch_first_layer_indices(layer_names)
@@ -454,7 +459,7 @@ class StageInputsCapture:
                 module, args, kwargs, _batch_device(),
             )
             layer_inputs.append(layer_input)
-            attention_masks.append(attention_mask)
+            attention_masks.capture(attention_mask, normalize_replay_keep_mask(attention_mask, layer_input))
             # Keep every per-batch capture list parallel to `layer_inputs`.
             # A batch whose first decoder layer received no `position_ids`
             # (a text-only row in a multimodal calibration set, or a vision
@@ -509,7 +514,7 @@ class StageInputsCapture:
                     "layer_inputs": [],
                     "layer_input_kwargs": [],
                     "position_ids": [],
-                    "attention_masks": [],
+                    "attention_masks": CapturedAttentionMasks(),
                 }
 
             def _make_branch_hook(branch_index: int):
@@ -525,7 +530,9 @@ class StageInputsCapture:
                         module, args, kwargs, _batch_device(),
                     )
                     capture["layer_inputs"].append(layer_input)
-                    capture["attention_masks"].append(attention_mask)
+                    capture["attention_masks"].capture(
+                        attention_mask, normalize_replay_keep_mask(attention_mask, layer_input)
+                    )
                     # Same parallel-list invariant as `store_input_hook`.
                     capture["position_ids"].append(pos_ids)
                     capture["layer_input_kwargs"].append(one_kwargs)

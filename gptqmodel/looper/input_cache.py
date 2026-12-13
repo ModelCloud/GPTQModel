@@ -20,6 +20,24 @@ from ..utils.safe import safetensors_save_file as save_safetensors_file
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
 
+class CapturedAttentionMasks(list):
+    """Decoder masks with compact per-batch keep masks from the same capture."""
+
+    def __init__(self):
+        super().__init__()
+        self.keep_masks = []
+
+    def capture(self, attention_mask, keep_mask):
+        self.append(attention_mask)
+        self.keep_masks.append(keep_mask)
+
+    @staticmethod
+    def keep_for_batch(masks, batch_index):
+        if isinstance(masks, CapturedAttentionMasks):
+            return masks.keep_masks[batch_index]
+        return None
+
+
 @dataclass
 class InputCache:
     """Stores captured layer inputs and per-batch kwargs for replayed forwards."""
