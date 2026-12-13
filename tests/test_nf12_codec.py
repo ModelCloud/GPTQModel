@@ -83,6 +83,18 @@ def test_forced_exponent_base_roundtrips():
         assert torch.equal(decoded.view(torch.int16), weight.view(torch.int16))
 
 
+def test_automatic_base_matches_the_standalone_helper():
+    weight = _adversarial_bits(32, 128, seed=5)
+    packed, escapes, chosen = nf12_codec.encode(weight)
+
+    # Selection still matches the public helper, and the shared preparation
+    # packs the same bytes as the explicit-base path.
+    assert chosen == nf12_codec.choose_exp_base(weight)
+    explicit = nf12_codec.encode(weight, exp_base=chosen)
+    assert torch.equal(packed, explicit[0])
+    assert torch.equal(escapes, explicit[1])
+
+
 def test_bf16t_twin_roundtrips():
     weight = torch.randn(32, 128, dtype=torch.bfloat16)
     twin = nf12_codec.pack_bf16t(weight)
