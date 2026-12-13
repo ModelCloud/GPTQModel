@@ -5591,6 +5591,21 @@ class AWQProcessor(LoopProcessor):
             if w_all.dtype in (torch.float16, torch.bfloat16)
             else w_all.dtype
         )
+        if score_dtype == torch.float32:
+            # Keep the product, residual and token reduction below FP32's
+            # range on the ordinary lane. BF16/FP32 operands can individually
+            # be finite while their products or squared errors overflow.
+            product_limit = math.sqrt(torch.finfo(score_dtype).max / n_tokens) / (4 * group_w)
+            dtype_product = float(torch.finfo(w_all.dtype).max) * float(torch.finfo(input_feat.dtype).max)
+            if dtype_product > product_limit:
+                peak_weight = w_all.detach().abs().amax().float()
+                peak_input = input_feat.detach().abs().amax().to(device=device, dtype=torch.float32)
+                if bool(peak_weight * peak_input > product_limit):
+                    score_dtype = torch.float64
+                    if device.type == "mps":
+                        # MPS cannot allocate FP64 scoring scratch.
+                        w_all = w_all.to("cpu")
+                        device = w_all.device
         input_feat = input_feat.to(device=device, dtype=score_dtype)
 
         # Batch the shrink candidates so each grid step no longer launches its

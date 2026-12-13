@@ -524,3 +524,23 @@ The first three `test_awq_gpt_neo_packed_replay_5085.py` nodes fail on `main`
 before the #5085 fix; its geometry-error node asserts the fallback contract
 introduced with it. The `test_awq_capture_perf_5284.py` policy and short-circuit
 nodes fail before #5284, and its equivalence node pins the kept rows.
+
+### Clip-score range
+
+`AWQProcessor._compute_best_clip` uses an FP32 clipping objective when
+input and weight magnitudes bound the intermediate products, residual squares,
+and their token reduction. The source and checkpoint-grid dtypes still own
+the clamped and quantized candidate weights. A BF16 or FP32 input outside the
+safe bound uses FP64 scratch for scoring, on the host if MPS cannot provide it.
+Previously an overflowing score could discard the entire candidate grid and
+keep the pristine bound for an otherwise valid finite input.
+
+```mermaid
+flowchart TD
+    A["AWQProcessor._compute_best_clip"] --> B{"FP32 score range proven?"}
+    B -- yes --> F["Use FP32 score scratch"]
+    B -- no --> W["Use FP64 score scratch"]
+    F --> G["Score the existing clip grid"]
+    W --> G
+    G --> S["Select the first minimum"]
+```
