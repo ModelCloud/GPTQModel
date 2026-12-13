@@ -280,6 +280,86 @@ flowchart TD
 | Accelerator weight, different encoder device | Payload returned on the weight's accelerator after implicit copies | `ValueError` unless `storage_device` is explicit |
 | `CPTCLinear.pack_original` (direct) | Payload allocated on `weight.device`, then moved to the layer target | Allocates regular tensors on the resolved layer target for direct registration, including when called inside inference mode |
 
+## Finalize packing pipeline
+
+Weight-only finalization encodes each projection once. That encode is Python
+plus the native encoder, and both hold the GIL, so a serial finalize loop
+leaves every core but one idle while it packs. The encode now runs in the
+CPU packing process pool that the GGUF and BnB packers already use; buffer
+registration and module installation stay in the quantizing process.
+
+Before, `WeightOnlyProcessor.submodule_finalize` built the kernel, encoded it,
+and registered the payload in one call per module:
+
+```mermaid
+flowchart TD
+    A["WeightOnlyLooper._finalize_subset_modules"] --> B["for each module in subset"]
+    B --> C["_finalize_quantized_module"]
+    C --> D["build_quant_module"]
+    D --> E["CPTCLinear.pack_original"]
+    E --> F["quantize_weight or quantize_calibrated_weight"]
+    F --> G["register buffers and publish"]
+    G --> B
+```
+
+After, the loop asks the processor to encode the batch first
+(`WeightOnlyProcessor.parallel_prepack`), then installs the returned payloads
+in the same order the serial loop used. The serial path is the same three
+steps in-process, so a host without the pool is unaffected.
+
+```mermaid
+flowchart TD
+    A["WeightOnlyLooper._finalize_subset_modules"] --> P["_prepack_finalize_tasks"]
+    P --> Q{"processor.parallel_prepack returns modules prepared?"}
+    Q -->|"more than 0"| R["CpuProcessPool.map of encode_cptc_pack"]
+    R --> S["named.state stores packed payload and elapsed time"]
+    Q -->|"0: not CPTC, GPU weight, or pool disabled"| T["serial pack path"]
+    S --> B["for each module in subset"]
+    T --> B
+    B --> C["_finalize_quantized_module"]
+    C --> U{"named.state has a prepacked payload?"}
+    U -->|"yes"| V["install_pack_tensors"]
+    U -->|"no"| E["CPTCLinear.pack_original"]
+    E --> G["register buffers and publish"]
+    V --> G
+    classDef fallback fill:#fff1d6,color:#431,stroke:#b70
+    class T,E fallback
+```
+
+`CPTCLinear` splits the old `pack_original` into a picklable `pack_job`, a
+module-level `encode_cptc_pack` worker entry point, and `install_pack_tensors`.
+`CPTCLinear.pack_original` is now those three steps back to back.
+
+The workers are started before calibration (`prewarm_cpu_process_pool` in
+`BaseQModel.quantize_weight_only`), which loads the CPTC CPU extension once in
+the parent so the workers reuse the cached binary instead of racing to build
+it. The pool is terminated when the run ends.
+
+| Situation | Before | After |
+| --- | --- | --- |
+| CPTC, CPU weights, pool enabled | One encode at a time on the calling thread | Batch encoded in worker processes, installed serially |
+| CPTC, weight on a GPU | Encode on the module's device | Unchanged: `parallel_prepack` returns `0` before encoding |
+| Any non-CPTC direct packer | `pack_module` / `pack_original` | Unchanged: `parallel_prepack` returns `0` |
+| Pool disabled (`GPTQMODEL_CPU_PACK_WORKERS<=1`) or free-threaded build | Serial encode | Unchanged: `cpu_pack_workers()` gate returns `0` |
+| Single-module subset | Serial encode | Unchanged: a batch under two modules is not dispatched |
+| Worker failure | n/a | The batch falls back to the serial path with a warning |
+
+On the q3-MoE YAQA fixture (hidden 2048, `moe_intermediate_size` 768, 4
+experts, CPU), three interleaved runs of `scripts/`-style timing:
+
+| Run | Serial | Worker encode |
+| --- | ---: | ---: |
+| 1 | 9.473 s | 8.424 s |
+| 2 | 9.455 s | 8.397 s |
+| 3 | 9.452 s | 8.400 s |
+| Mean | 9.460 s | 8.407 s |
+
+Packing alone falls from 7.54 s to 4.64 s. The saved checkpoint is
+bit-identical to the serial path: 88 of 88 state-dict tensors compare equal
+with `torch.equal`, and identical again to the pre-change checkpoint.
+`tests/test_cptc_parallel_pack.py` pins the worker/serial payload equality and
+the fallback decisions.
+
 ## Encoder dispatch
 
 For a CPU trellis with carry bits, the quantizer can load the

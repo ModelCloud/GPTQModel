@@ -4795,6 +4795,13 @@ class BaseQModel(nn.Module):
         if run_plan.processors != (ProcessorStep.WEIGHT_ONLY,):
             raise ValueError("weight-only quantization requires a weight-only run plan")
 
+        if self.quantize_config.method == METHOD.CPTC:
+            # CPTC packs in worker processes; start them now so their package
+            # re-import overlaps Hessian calibration instead of the finalize loop.
+            from ..utils.threadx import prewarm_cpu_process_pool
+
+            prewarm_cpu_process_pool(warm_cptc_encoder=True)
+
         sketches = None
         if self.quantize_config.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset():
             from ..quantization.cptc_hessian import collect_model_hessian_sketches
@@ -4844,6 +4851,14 @@ class BaseQModel(nn.Module):
                     module_looper.layer_module_coverage.report(type(self).__name__)
                     if checkpoint:
                         DEVICE_THREAD_POOL.wait()
+                    # Packing workers are only useful while a run is live; stop
+                    # them here so an idle pool does not hold one interpreter
+                    # per worker for the rest of the process. Terminating is
+                    # enough: joining costs ~0.6 s here and the pool reaps its
+                    # own children.
+                    from ..utils.threadx import shutdown_cpu_process_pool
+
+                    shutdown_cpu_process_pool(wait=False)
         except BaseException:
             # The weight-only processor also owns Device-SMI sampler threads;
             # a failure before ``loop()`` never reaches ``finalize()`` (#4862).

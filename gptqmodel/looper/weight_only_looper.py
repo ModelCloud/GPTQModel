@@ -654,6 +654,7 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
 
         try:
             if not use_parallel_finalize:
+                self._prepack_finalize_tasks(finalize_tasks, finalize_pb)
                 for named, active_qcfg, _target_device in finalize_tasks:
                     module_label = self._finalize_quantized_module(named, active_qcfg)
                     _advance_finalize_progress(named, module_label)
@@ -685,6 +686,30 @@ class WeightOnlyLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAss
                 raise worker_error
         finally:
             finalize_pb.close()
+
+    def _prepack_finalize_tasks(self, finalize_tasks, finalize_pb) -> int:
+        """Let the processor encode pack payloads in worker processes first.
+
+        Only the encode moves out of process; buffer registration and module
+        installation stay in the serial loop below, so the published checkpoint
+        is identical to the fully serial path.
+        """
+
+        prepack = getattr(self.processor, "parallel_prepack", None)
+        if prepack is None:
+            return 0
+        finalize_pb.subtitle("Packing in worker processes...").draw()
+        try:
+            prepared = int(prepack(finalize_tasks, self.gptq_model) or 0)
+        except Exception as error:  # pragma: no cover - defensive: serial fallback
+            log.warn.once("Parallel pack skipped (%s); using the serial pack path", error)
+            return 0
+        emit_device_telemetry(
+            "weight_only_finalize_prepack",
+            module_count=len(finalize_tasks),
+            prepared=prepared,
+        )
+        return prepared
 
     def _quantize_subset_modules(
         self,
