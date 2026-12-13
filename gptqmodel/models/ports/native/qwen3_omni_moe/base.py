@@ -2,9 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Public base classes for the Qwen3OmniMoe models."""
 
+from copy import copy
 from dataclasses import replace
+from re import escape
 
-from transformers.core_model_loading import WeightConverter
+from transformers.core_model_loading import WeightConverter, WeightRenaming, apply_renamings
+
+from gptqmodel.weight_loader import safe_open
+from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 
 from .._qwen_omni_thinker import OmniRotaryPositions
 from ..qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoePreTrainedModel
@@ -28,6 +33,20 @@ class Qwen3OmniMoePreTrainedModel(Qwen3VLMoePreTrainedModel):
             else conversion
             for conversion in load_config.weight_mapping or ()
         ]
+        # The conditional head's stock checkpoint flattens its towers. Resolve
+        # canonical leaves after structural renames add the runtime prefixes.
+        if state_dict is not None:
+            source_keys = list(state_dict)
+        else:
+            source_keys = []
+            for path in checkpoint_files or ():
+                if str(path).endswith(".safetensors"):
+                    with safe_open(path, framework="pt") as checkpoint:
+                        source_keys.extend(checkpoint.keys())
+        renamings = [copy(conversion) for conversion in conversions if isinstance(conversion, WeightRenaming)]
+        structural_keys = (apply_renamings(key, renamings) for key in source_keys)
+        canonical_keys = native_checkpoint_key_mapping(model.state_dict(), structural_keys)
+        conversions.extend(WeightRenaming(f"^{escape(source)}$", target) for source, target in canonical_keys.items())
         return Qwen3VLMoePreTrainedModel._load_pretrained_model(
             model, state_dict, checkpoint_files, replace(load_config, weight_mapping=conversions), expected_keys
         )

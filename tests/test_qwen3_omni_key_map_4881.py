@@ -162,27 +162,30 @@ def tiny_qwen3_omni_checkpoint(tmp_path, monkeypatch):
     return native
 
 
-def test_qwen3_omni_native_thinker_load_reassembles_expert_down_weights(tmp_path):
-    from transformers import Qwen3OmniMoeThinkerModel
+@pytest.mark.parametrize("with_head", [False, True], ids=["bare", "conditional_head"])
+def test_qwen3_omni_native_thinker_load_reassembles_expert_down_weights(tmp_path, with_head):
+    from transformers import Qwen3OmniMoeThinkerForConditionalGeneration, Qwen3OmniMoeThinkerModel
 
     from gptqmodel.models.local import LocalModelLoader
     from gptqmodel.weight_loader import safe_open
 
     torch.manual_seed(4881)
-    source = Qwen3OmniMoeThinkerModel(_tiny_config().thinker_config).eval()
+    model_class = Qwen3OmniMoeThinkerForConditionalGeneration if with_head else Qwen3OmniMoeThinkerModel
+    source = model_class(_tiny_config().thinker_config).eval()
     source.save_pretrained(tmp_path)
-    checkpoint_key = "language_model.layers.0.mlp.experts.0.down_proj.weight"
+    checkpoint_key = "mlp.experts.0.down_proj.weight"
     with safe_open(tmp_path / "model.safetensors", framework="pt", device="cpu") as checkpoint:
-        assert checkpoint_key in checkpoint.keys()
+        assert any(name.endswith(checkpoint_key) for name in checkpoint.keys())
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.qwen3_omni_moe.configuration_qwen3_omni_moe.Qwen3OmniMoeThinkerConfig",
-        model_class="gptqmodel.models.ports.native.qwen3_omni_moe.thinker.Qwen3OmniMoeThinkerModel",
+        model_class=f"gptqmodel.models.ports.native.qwen3_omni_moe.thinker.{model_class.__name__}",
     )
     restored, info = loader.from_pretrained(tmp_path, output_loading_info=True)
     assert not info["missing_keys"]
     assert not info["unexpected_keys"]
-    expected = source.language_model.layers[0].mlp.experts.down_proj
-    actual = restored.language_model.layers[0].mlp.experts.down
+    prefix = "model." if with_head else ""
+    expected = source.get_parameter(f"{prefix}language_model.layers.0.mlp.experts.down_proj")
+    actual = restored.get_parameter(f"{prefix}language_model.layers.0.mlp.experts.down")
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
