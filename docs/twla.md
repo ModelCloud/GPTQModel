@@ -170,7 +170,7 @@ Per quantized linear, stored in safetensors:
 | `qweight` | `[in_features // 16, out_features]` | int32 | 16 two-bit ternary lanes per word |
 | `scales` | `[num_groups, out_features]` | float16 | per-group scale `alpha` |
 | `shifts` | `[num_groups, out_features]` | float16 | per-group shift `mu` |
-| `g_idx` | `[in_features]` | int32 | group index per input channel |
+| `g_idx` | `[in_features]` | int32 | contiguous group index, `column // group_size` (all zero for `group_size=-1`) |
 | `twla_l` | `[dim_l, dim_l]` | float32 | left Kronecker factor |
 | `twla_r` | `[dim_r, dim_r]` | float32 | right Kronecker factor |
 | `twla_enabled` | scalar | int32 | `1` when the rotation is not identity |
@@ -180,6 +180,11 @@ Per quantized linear, stored in safetensors:
 The effective weight rate is `log2(3) ~= 1.58` bits plus the group metadata
 (`2 * 16` bits per `group_size` weights) and the rotation overhead
 (`dim_l^2 + dim_r^2` FP32 values per layer).
+
+Both packing and checkpoint initialization validate the canonical
+`g_idx` map. The last group may be shorter than `group_size`. This check
+keeps the saved map consistent with the positional grouping in both
+portable and native forward paths.
 
 ## Configuration
 
