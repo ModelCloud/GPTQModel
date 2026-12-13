@@ -84,6 +84,37 @@ def _codec_tables(width, seed, codebook):
     return signs, book.bfloat16().float()
 
 
+class _PackedBlock(dict):
+    """A block view with a reference to the contiguous batch that owns it."""
+
+    __slots__ = ("group", "index")
+
+    def __init__(self, fields, group, index):
+        super().__init__(fields)
+        self.group = group
+        self.index = index
+
+    def __setitem__(self, key, value):
+        # Beam reorder and batch repeat replace the block's original views.
+        super().__setitem__(key, value)
+        self.group = None
+
+
+def _replay_group(group, fields):
+    first = group[0]
+    if isinstance(first, _PackedBlock) and first.group is not None and all(
+        isinstance(block, _PackedBlock)
+        and block.group is first.group
+        and block.index == first.index + i
+        for i, block in enumerate(group)
+    ):
+        end = first.index + len(group)
+        if first.index == 0 and end == first.group[fields[0]].shape[0]:
+            return first.group
+        return {key: first.group[key][first.index:end] for key in fields}
+    return {key: torch.stack([chunk[key] for chunk in group]) for key in fields}
+
+
 class SealKVLayer(TurboQuantLayer):
     sink_size = 128
     window = 256
@@ -182,7 +213,7 @@ class SealKVLayer(TurboQuantLayer):
                 )
             for i in range(cached, len(middle), group_size):
                 group = middle[i:i + group_size]
-                packed = {key: torch.stack([chunk[key] for chunk in group]) for key in fields}
+                packed = _replay_group(group, fields)
                 self.cuda_backend.replay(
                     packed, name, bits, self.book, self.signs, self.dtype,
                     out=dense, token_offset=start + i * self.block_size,
@@ -245,7 +276,10 @@ class SealKVLayer(TurboQuantLayer):
                     for name, value in tensors.items()
                 }
                 packed = self._seal(grouped)
-                chunks.extend(dict(zip(packed, fields)) for fields in zip(*(x.unbind(0) for x in packed.values())))
+                chunks.extend(
+                    _PackedBlock(zip(packed, fields), packed, index)
+                    for index, fields in enumerate(zip(*(x.unbind(0) for x in packed.values())))
+                )
         if length > sealed:
             chunks.append(
                 {n: x[..., sealed:, :].clone(memory_format=torch.contiguous_format) for n, x in incoming.items()}
