@@ -1074,3 +1074,62 @@ def test_cptc_checkpoint_load_rejects_non_finite_scale():
     restored.load_state_dict(state)
     with pytest.raises(ValueError, match="buffer `cptc_scale_bits`"):
         restored.post_init()
+
+
+def test_cptc_legacy_dynamic_rules_survive_canonical_reload_and_resave(tmp_path, monkeypatch):
+    monkeypatch.setattr("gptqmodel.utils.threadx.cpu_pack_workers", lambda: 1)
+    dense, quantized, resaved = (tmp_path / name for name in ("dense", "quantized", "resaved"))
+    config = LlamaConfig(
+        vocab_size=32, hidden_size=128, intermediate_size=128, num_hidden_layers=1,
+        num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=32,
+    )
+    torch.manual_seed(50)
+    LlamaForCausalLM(config).save_pretrained(dense)
+    tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
+    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(dense)
+
+    def dynamic(q, k):
+        return {f"-:.*\\.{k}$": {}, f"+:.*\\.{q}$": {"bits": 3}, "+:.*": {"bits": 4}}
+
+    options = {"placement": "cpu", "dtype": torch.float32, "local_files_only": True}
+    qcfg = CPTCConfig(bits=4, trellis_depth=8, offload_to_disk=False, device="cpu", dynamic=dynamic("q", "k"))
+    source = GPTQModel.load(str(dense), quantize_config=qcfg, dtype=torch.float32, local_files_only=True)
+    source.quantize()
+    source.save(str(quantized))
+    expected = GPTQModel.load(str(quantized), **options)
+
+    archive = quantized / "model.safetensors"
+    canonical = load_file(archive)
+    with safe_open(archive, framework="pt") as handle:
+        metadata = handle.metadata()
+    legacy = {
+        name.replace(".self_attn.q.", ".self_attn.q_proj.").replace(".self_attn.k.", ".self_attn.k_proj."): tensor
+        for name, tensor in canonical.items()
+    }
+    save_file(legacy, archive, metadata=metadata)
+    config_path = quantized / "config.json"
+    payload = json.loads(config_path.read_text())
+    legacy_dynamic = dynamic("q_proj", "k_proj")
+    payload["quantization_config"]["dynamic"] = legacy_dynamic
+    config_path.write_text(json.dumps(payload))
+    sidecar = quantized / "quantize_config.json"
+    payload = json.loads(sidecar.read_text())
+    payload["dynamic"] = legacy_dynamic
+    sidecar.write_text(json.dumps(payload))
+
+    restored = GPTQModel.load(str(quantized), **options)
+    restored.save(str(resaved))
+    final = GPTQModel.load(str(resaved), **options)
+    ids = torch.tensor([[1, 3, 5]])
+    with torch.inference_mode():
+        expected_logits = expected.model(ids, use_cache=False).logits
+        assert expected_logits.isfinite().all()
+        for loaded in (restored, final):
+            attention = loaded.model.model.layers[0].self_attn
+            assert attention.q.bits == 3
+            assert isinstance(attention.k, torch.nn.Linear)
+            assert attention.v.bits == 4
+            state = loaded.model.state_dict()
+            for name, tensor in canonical.items():
+                assert torch.equal(state[name], tensor), name
+            assert torch.equal(loaded.model(ids, use_cache=False).logits, expected_logits)
