@@ -578,7 +578,6 @@ class Tetra:
         search = self.search_options.get(qcfg._search_preset, self.search_options["balanced"])
         working = weight_rot.clone()
         words = torch.zeros((rows, nblocks), dtype=torch.int64, device=device)
-        row_scales_flat = row_scales.unsqueeze(1).expand(rows, nblocks).reshape(-1)
 
         for block_index in range(nblocks):
             start = block_index * DIM
@@ -605,14 +604,11 @@ class Tetra:
                 ).t()
                 working[:, end:] -= scaled @ factor[start:end, end:]
 
-        decoded_blocks, _ = self.decode_words(
-            words.reshape(-1), row_scales_flat, centroids, tables
-        )
-        weight_rot_recon = torch.cat(
-            (decoded_blocks.reshape(rows, nblocks * DIM), working[:, nblocks * DIM :]),
-            dim=1,
-        )
-        quantized = rotation.unrotate_rows(weight_rot_recon)
+            # Feedback has consumed the current block. Keep its decoded values
+            # in place so final replay can also use the compensated tail.
+            block.copy_(decoded)
+
+        quantized = rotation.unrotate_rows(working)
 
         energy = torch.zeros((), dtype=torch.float64, device=weight.device)
         error = torch.zeros_like(energy)
