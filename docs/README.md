@@ -27,6 +27,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [OSTQuant weight quantization](ostquant.md)
 - [TWLA ternary weights with low-bit activations](twla.md)
 - [AWQ affine range and packed decode](awq-affine-range.md)
+- [AWQ on MPS: host float64 fallback in scale search](awq-mps-float64-host-fallback.md)
 - [Weight-grid fit limits](quantization-grid-bounds.md)
 - [AWQ calibration aggregation](awq-calibration-aggregation.md)
 - [AWQ GEMM dequantization tiling](awq-dequantize-tiling.md)

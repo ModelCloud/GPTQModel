@@ -13,6 +13,7 @@ from gptqmodel.quantization.awq.search import (
     candidate_scales,
     search,
     weight_mean,
+    wide_float64,
 )
 
 
@@ -345,3 +346,15 @@ for device in ['cpu'] + (['cuda'] if torch.cuda.is_available() else []):
     assert replay_mse([], device=device, denominator_floor=0).isnan()
 """
     subprocess.run([sys.executable, "-c", program], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+def test_wide_float64_is_a_plain_cast_on_host_devices():
+    """The MPS host fallback must not change CPU or CUDA arithmetic."""
+
+    value = torch.randn(16, dtype=torch.float32)
+
+    wide = wide_float64(value)
+
+    assert wide.dtype == torch.float64
+    assert wide.device == value.device
+    assert torch.equal(wide, value.to(torch.float64))
