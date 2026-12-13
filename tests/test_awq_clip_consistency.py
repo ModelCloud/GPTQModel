@@ -49,7 +49,9 @@ def _sequential_clip_grid(qcfg, w, input_feat, n_grid=20, max_shrink=0.5):
             maxq = 2 ** qcfg.bits - 1
             scale = (high - low).clamp(min=1e-5) / maxq
             zero = (-torch.round(low / scale)).clamp(0, maxq)
-            quantized = (torch.clamp(torch.round(clipped / scale) + zero, 0, maxq) - zero) * scale
+            wide = torch.float64 if w.dtype in (torch.float16, torch.bfloat16) else w.dtype
+            codes = (torch.round(clipped.to(wide) / scale.to(wide)) + zero).clamp(0, maxq)
+            quantized = (codes.to(w.dtype) - zero) * scale
         output = (x_score * quantized).sum(-1)
         error = (output - original_output).pow(2).mean(1).reshape_as(best_error)
         better = error < best_error
