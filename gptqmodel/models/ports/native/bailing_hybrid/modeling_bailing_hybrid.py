@@ -221,6 +221,7 @@ class BailingHybridModel(BailingHybridPreTrainedModel, mla.DeepseekV3Model):
     # Full-attention and linear-attention layers both track cached tokens;
     # the shared Granite hybrid forward reads this flag from ``self``.
     has_cache_layers = True
+    embedding_multiplier = 1.0
     forward = GraniteMoeHybridModel.forward
 
 
