@@ -286,7 +286,7 @@ def _dynamic_frequency_update(module, position_ids, device, layer_type):
         module.register_buffer(f"{prefix}inv_freq", inv_freq, persistent=False)
         setattr(module, f"{prefix}max_seq_len_cached", seq_len)
 
-    if seq_len < module.original_max_seq_len and max_seq_len_cached > module.original_max_seq_len:
+    if seq_len <= module.original_max_seq_len and max_seq_len_cached > module.original_max_seq_len:
         original_inv_freq = original_inv_freq.to(device)
         module.register_buffer(f"{prefix}inv_freq", original_inv_freq, persistent=False)
         setattr(module, f"{prefix}original_inv_freq", original_inv_freq)
