@@ -3773,10 +3773,14 @@ class BaseQModel(nn.Module):
             )
             if rotation_device is not None and rotation_device.type == "mps":
                 rotation_device = CPU
-            self.model, _ = rotate_model(model=self.model, rotate_mode=rotation,
-                                            device=rotation_device, plan=self.module_plan(),
-                                            embedding_name=self.get_input_embeddings_name(),
-                                            **module_name_args)
+            self.model = rotate_model(
+                model=self.model,
+                rotate_mode=rotation,
+                device=rotation_device,
+                plan=self.module_plan(),
+                embedding_name=self.get_input_embeddings_name(),
+                **module_name_args,
+            )[0]
 
         # OSTQuant learns its equivalent transformations and fuses them before
         # the GPTQ loop. The fusion mutates the model in place, so validate
