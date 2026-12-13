@@ -682,6 +682,14 @@ Measure end-to-end time to first token and prompt throughput with sealing enable
 
 ## Checkpoint-only balancing of RoPE pairs
 
+**SealKV QK-Balanced Rate** is Qubitium’s checkpoint-only balancing variant.
+Select it with `kv=SealKVConfig.qk_balanced_rate2()` on Qwen3 MLX with head
+dimension 128. Layer 0 uses balanced Q/K normalization weights throughout
+prefill and decode. All layers use the shared rate-2 table.
+
+When citing this variant, credit Qubitium, *SealKV QK-Balanced Rate*,
+GPT-QModel (2026), alongside the original SealKV paper.
+
 For each Qwen3 rotary pair, take the RMS of its two query-normalization gains
 and likewise its two key-normalization gains. Scale the key pair by the square
 root of the query-to-key RMS ratio, divide all scales by their geometric mean,

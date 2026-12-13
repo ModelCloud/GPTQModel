@@ -52,15 +52,32 @@ def with_sealkv_attention(model, config):
         return model
     from mlx_lm.models.qwen3 import Model
 
+    if config.balance_first_layer and (type(model) is not Model or model.args.head_dim != 128):
+        raise ValueError("qk_balanced_rate2 requires an MLX Qwen3 model with head dimension 128")
     if type(model) is not Model or model.args.head_dim != 128:
         return model
     group = model.args.num_attention_heads // model.args.num_key_value_heads
-    if group not in (1, 2, 4):
+    if group not in (1, 2, 4) and not config.balance_first_layer:
         return model
     layers = []
     for source in model.layers:
         layer = copy(source)
-        layer.self_attn = _SealKVAttention(source.self_attn)
+        attention = source.self_attn
+        if config.balance_first_layer and not layers:
+            attention = copy(attention)
+            attention.q_norm = copy(attention.q_norm)
+            attention.k_norm = copy(attention.k_norm)
+
+            def pair_gain(weight):
+                pair = weight.astype(mx.float32).reshape(2, -1)
+                return mx.maximum(mx.sqrt(mx.mean(mx.square(pair), axis=0)), 1e-6)
+
+            q, k = attention.q_norm.weight, attention.k_norm.weight
+            scale = mx.sqrt(pair_gain(q) / pair_gain(k))
+            scale = mx.tile(mx.clip(scale / mx.exp(mx.mean(mx.log(scale))), 0.5, 2), 2)
+            attention.q_norm.weight = (q / scale).astype(q.dtype)
+            attention.k_norm.weight = (k * scale).astype(k.dtype)
+        layer.self_attn = _SealKVAttention(attention)
         layers.append(layer)
     decoder = copy(model.model)
     decoder.layers = layers

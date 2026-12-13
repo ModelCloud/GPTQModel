@@ -37,7 +37,16 @@ class SealKVConfig:
     seed: int = 0
     codebook: str = "cptc"
 
+    balance_first_layer: bool = False
+
+    @classmethod
+    def qk_balanced_rate2(cls, *, seed=0):
+        """Qubitium's experimental Qwen3 MLX preset for layer-0 RoPE-pair balancing."""
+        return cls(key_bits=2, value_bits=2, seed=seed, codebook="cptc-rate2", balance_first_layer=True)
+
     def __post_init__(self):
+        if self.balance_first_layer and (self.key_bits, self.value_bits, self.codebook) != (2, 2, "cptc-rate2"):
+            raise ValueError("First-layer balancing requires shared cptc-rate2 K2V2")
         for bits in (self.key_bits, self.value_bits):
             if type(bits) is not int or bits not in (2, 3, 4):
                 raise ValueError("SealKV key_bits and value_bits must be integers from 2 through 4")
@@ -185,6 +194,8 @@ class _SealKVState(_TurboQuantState):
     """Immutable codec tensors and attention workspace owned by one cache."""
 
     def __init__(self, config):
+        if config.balance_first_layer:
+            raise ValueError("qk_balanced_rate2 requires Qwen3 MLX generation")
         super().__init__(config)
         self._tables: dict[tuple[int, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
         self.attention_workspace = []

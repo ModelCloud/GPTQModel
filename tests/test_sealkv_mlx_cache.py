@@ -327,7 +327,8 @@ def test_mlx_sealkv_cache_runs_through_llama_attention():
     assert np.isfinite(np.array(logits)).all()
 
 
-def test_mlx_qwen3_generate_uses_packed_sealkv(monkeypatch):
+@pytest.mark.parametrize("balanced", [False, True])
+def test_mlx_qwen3_generate_uses_packed_sealkv(monkeypatch, balanced):
     from mlx_lm.models.qwen3 import Model, ModelArgs
 
     from gptqmodel.utils import mlx as mlx_utils
@@ -342,6 +343,8 @@ def test_mlx_qwen3_generate_uses_packed_sealkv(monkeypatch):
     original = Model(args)
     original.set_dtype(mx.bfloat16)
     source_attention = original.layers[0].self_attn
+    source_attention.k_norm.weight = mx.linspace(0.5, 2, 128).astype(mx.bfloat16)
+    original_gain = source_attention.k_norm.weight
     packed_calls = []
     attend_packed = SealKVMlxCache.attend_packed
 
@@ -354,7 +357,17 @@ def test_mlx_qwen3_generate_uses_packed_sealkv(monkeypatch):
         mx.eval(model(prompt, cache=prompt_cache))
         reference = [copy(cache) for cache in prompt_cache]
         token = mx.array([[4]])
-        expected = original(token, cache=reference)
+        if balanced:
+            attention = model.layers[0].self_attn
+            assert mx.any(attention.k_norm.weight != original_gain).item()
+            dense = copy(original)
+            dense.model = copy(original.model)
+            layer = copy(original.layers[0])
+            layer.self_attn = attention._upstream
+            dense.model.layers = [layer]
+        else:
+            dense = original
+        expected = dense(token, cache=reference)
         actual = model(token, cache=prompt_cache)
         expected, actual = (np.array(x.astype(mx.float32)) for x in (expected, actual))
         np.testing.assert_array_equal(actual.argmax(axis=-1), expected.argmax(axis=-1))
@@ -363,7 +376,8 @@ def test_mlx_qwen3_generate_uses_packed_sealkv(monkeypatch):
 
     monkeypatch.setattr(SealKVMlxCache, "attend_packed", record_packed_call)
     monkeypatch.setattr(mlx_utils, "generate", generate)
-    config = SealKVConfig(2, 2, codebook="cptc-rate2")
+    config = SealKVConfig.qk_balanced_rate2() if balanced else SealKVConfig(2, 2, codebook="cptc-rate2")
     assert mlx_utils.mlx_generate(original, None, prompt=[1], kv=config, max_new_tokens=1) == "ok"
     assert packed_calls == [4096]
     assert original.layers[0].self_attn is source_attention
+    assert source_attention.k_norm.weight is original_gain
