@@ -183,13 +183,19 @@ class WeightOnlyProcessor(LoopProcessor):
                 },
             )
             del q_scales, q_zeros, q_g_idx
+            pack_codes = None
             if isinstance(qcfg_clone, SINQConfig):
+                pack_codes = task.pack_codes
                 sinq_scale = getattr(task, "sinq_scale", None)
                 if sinq_scale is None:
                     raise RuntimeError(
                         f"SINQ quantizer produced no `sinq_scale` for `{module.full_name}`."
                     )
-                module.stream_state_payload_to_cpu({"sinq_scale": sinq_scale})
+                payload = {"sinq_scale": sinq_scale}
+                if pack_codes is not None:
+                    payload["sinq_codes"] = pack_codes
+                module.stream_state_payload_to_cpu(payload)
+                del payload
                 del sinq_scale
 
         self.record_stat_row(
@@ -211,10 +217,10 @@ class WeightOnlyProcessor(LoopProcessor):
             # replay copy is too narrow to hold them (8-bit asymmetric BF16),
             # keep the exact FP32 reconstruction for packing (#5721).
             pack_wq = getattr(task, "pack_weight", None)
-            if pack_wq is not None:
+            if pack_wq is not None and pack_codes is None:
                 del task.pack_weight
                 module.stream_state_payload_to_cpu({"pack_wq": pack_wq})
-                del pack_wq
+            del pack_wq
             module.weight.data = wq
         return qcfg_clone
 
@@ -397,6 +403,7 @@ class WeightOnlyProcessor(LoopProcessor):
                 q_zeros = module.state.pop("q_zeros").clone()
                 q_scales = module.state.pop("q_scales").clone()
                 q_g_idx = module.state.pop("q_g_idx").clone()
+                sinq_codes = module.state.pop("sinq_codes", None)
                 sinq_scale = (
                     module.state.pop("sinq_scale", None)
                     if isinstance(active_qcfg, SINQConfig)
@@ -526,6 +533,7 @@ class WeightOnlyProcessor(LoopProcessor):
                     quantize_config=active_qcfg,
                     device=module.state.get("quant_device"),
                     q_scales_extra=sinq_scale,
+                    q_codes=sinq_codes,
                 )
         if timer is not None and pack_start is not None:
             timer.record(

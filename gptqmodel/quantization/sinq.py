@@ -356,6 +356,7 @@ class SINQ(RTN):
         iters: int,
         weight_dtype: torch.dtype,
         awq_scale: torch.Tensor | None = None,
+        codes_out: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Fit one batch of equal-width tiles.
 
@@ -387,11 +388,11 @@ class SINQ(RTN):
                 )
             if bool(mask.all()):
                 return self._fit_tiles(
-                    blocks, apply=True, iters=iters, weight_dtype=weight_dtype
+                    blocks, apply=True, iters=iters, weight_dtype=weight_dtype, codes_out=codes_out
                 )
             if not bool(mask.any()):
                 return self._fit_tiles(
-                    blocks, apply=False, iters=iters, weight_dtype=weight_dtype
+                    blocks, apply=False, iters=iters, weight_dtype=weight_dtype, codes_out=codes_out
                 )
             tiles, rows, width = blocks.shape
             dequant = torch.empty(
@@ -409,12 +410,17 @@ class SINQ(RTN):
             for flag, selected in ((True, mask), (False, ~mask)):
                 if not bool(selected.any()):
                     continue
+                part_blocks = blocks[selected]
+                part_codes = torch.empty_like(part_blocks, dtype=torch.uint8) if codes_out is not None else None
                 part_dequant, part_scale, part_zero, part_col = self._fit_tiles(
-                    blocks[selected],
+                    part_blocks,
                     apply=flag,
                     iters=iters,
                     weight_dtype=weight_dtype,
+                    codes_out=part_codes,
                 )
+                if part_codes is not None:
+                    codes_out[selected] = part_codes
                 dequant[selected] = part_dequant.to(torch.float32)
                 stored_scale[selected] = part_scale.to(torch.float32)
                 zero[selected] = part_zero.to(torch.float32)
@@ -433,6 +439,7 @@ class SINQ(RTN):
                 normalized,
                 row_scale,
                 self.qcfg.codebook,
+                codes_out=codes_out,
             )
             if scale_view is not None:
                 col_scale = col_scale / scale_view
@@ -457,6 +464,8 @@ class SINQ(RTN):
         normalized: torch.Tensor,
         row_scale: torch.Tensor,
         codebook: str,
+        *,
+        codes_out: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Fit the NF4/NF3 grid on a Sinkhorn-normalized tile.
 
@@ -519,6 +528,8 @@ class SINQ(RTN):
             torch.argmin(distances, dim=-1, out=codes[start:stop])
             del distances
         codes = codes.view_as(centered)
+        if codes_out is not None:
+            codes_out.copy_(codes)
         dequant = (levels[codes] - zero) * step * unit * row_scale
         stored_scale = step * unit * row_scale
         if not bool(
@@ -558,6 +569,7 @@ class SINQ(RTN):
         gate_scope: str,
         weight_dtype: torch.dtype,
         awq_scale: torch.Tensor | None = None,
+        codes_out: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, bool | torch.Tensor]:
         """Fit one batch of 2D tiles and return its per-tile Sinkhorn mask."""
 
@@ -578,6 +590,7 @@ class SINQ(RTN):
             iters=self.qcfg.sinkhorn_iters,
             weight_dtype=weight_dtype,
             awq_scale=awq_scale,
+            codes_out=codes_out,
         )
         return dequant, stored_scale, zero, col_scale, gate
 
@@ -590,6 +603,7 @@ class SINQ(RTN):
         threshold: float | None,
         gate_scope: str,
         awq_scale: torch.Tensor | None = None,
+        codes_out: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int, int, int]:
         """Fit one full-width tile per input group (the original layout)."""
 
@@ -620,6 +634,7 @@ class SINQ(RTN):
                 .permute(1, 0, 2)
                 .contiguous()
             )
+            block_codes = torch.empty_like(blocks, dtype=torch.uint8) if codes_out is not None else None
             # The module gate is the first decision. Only a layer that fails
             # it is refined per tile, so low-kurtosis layers keep the original
             # all-tile Sinkhorn behavior.
@@ -643,7 +658,12 @@ class SINQ(RTN):
                 iters=self.qcfg.sinkhorn_iters,
                 weight_dtype=self.module.weight.dtype,
                 awq_scale=block_awq_scale,
+                codes_out=block_codes,
             )
+            if block_codes is not None:
+                codes_out[:, col_start:col_stop].view(out_features, tiles, group_size).copy_(
+                    block_codes.transpose(0, 1)
+                )
             total_tiles += blocks.shape[0]
             applied_tiles += self._applied_tiles(gate, blocks.shape[0])
             quantized[:, col_start:col_stop] = (
@@ -675,6 +695,7 @@ class SINQ(RTN):
                 iters=self.qcfg.sinkhorn_iters,
                 weight_dtype=self.module.weight.dtype,
                 awq_scale=block_awq_scale,
+                codes_out=codes_out[:, col_start:].unsqueeze(0) if codes_out is not None else None,
             )
             total_tiles += 1
             applied_tiles += self._applied_tiles(gate, 1)
@@ -697,6 +718,7 @@ class SINQ(RTN):
         threshold: float | None,
         gate_scope: str,
         awq_scale: torch.Tensor | None = None,
+        codes_out: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int, int, int]:
         """Fit square ``group_size`` tiles along both matrix axes.
 
@@ -727,6 +749,7 @@ class SINQ(RTN):
         def fit(
             blocks: torch.Tensor,
             block_awq_scale: torch.Tensor | None = None,
+            block_codes: torch.Tensor | None = None,
         ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
             nonlocal applied_tiles, total_tiles
             dequant, stored_scale, zeros, col_scale, gate = self._fit_tile_batch(
@@ -736,6 +759,7 @@ class SINQ(RTN):
                 gate_scope=gate_scope,
                 weight_dtype=weight_dtype,
                 awq_scale=block_awq_scale,
+                codes_out=block_codes,
             )
             total_tiles += blocks.shape[0]
             applied_tiles += self._applied_tiles(gate, blocks.shape[0])
@@ -775,6 +799,7 @@ class SINQ(RTN):
                     .reshape(n_row * n_col, tile, tile)
                     .contiguous()
                 )
+                block_codes = torch.empty_like(blocks, dtype=torch.uint8) if codes_out is not None else None
                 dequant, stored_scale, zeros, col_scale = fit(
                     blocks,
                     (
@@ -784,7 +809,12 @@ class SINQ(RTN):
                         if awq_scale is not None
                         else None
                     ),
+                    block_codes,
                 )
+                if block_codes is not None:
+                    codes_out[row_start:row_stop, col_start:col_stop].view(n_row, tile, n_col, tile).copy_(
+                        block_codes.view(n_row, n_col, tile, tile).transpose(1, 2)
+                    )
                 quantized[row_start:row_stop, col_start:col_stop].view(
                     n_row, tile, n_col, tile
                 ).copy_(dequant.view(n_row, n_col, tile, tile).transpose(1, 2))
@@ -798,7 +828,7 @@ class SINQ(RTN):
                     col_scale.reshape(n_row, n_col * tile)
                 )
                 # Drop the fitted scratch before materializing the next batch.
-                del blocks, dequant, stored_scale, zeros, col_scale
+                del blocks, block_codes, dequant, stored_scale, zeros, col_scale
 
         row_remainder = out_features - full_rows
         col_remainder = valid_cols - full_cols
@@ -817,19 +847,25 @@ class SINQ(RTN):
                     .transpose(0, 1)
                     .contiguous()
                 )
+                block_codes = torch.empty_like(blocks, dtype=torch.uint8) if codes_out is not None else None
                 dequant, stored_scale, zeros, col_scale = fit(
                     blocks,
                     awq_scale[col_start:col_stop].reshape(n_col, 1, tile)
                     if awq_scale is not None
                     else None,
+                    block_codes,
                 )
+                if block_codes is not None:
+                    codes_out[full_rows:, col_start:col_stop].view(row_remainder, n_col, tile).copy_(
+                        block_codes.transpose(0, 1)
+                    )
                 quantized[full_rows:, col_start:col_stop].view(
                     row_remainder, n_col, tile
                 ).copy_(dequant.transpose(0, 1))
                 scale[col_start_tile:col_stop_tile, full_rows:] = stored_scale.squeeze(-1)
                 zero[col_start_tile:col_stop_tile, full_rows:] = zeros.squeeze(-1)
                 sinq_scale[full_row_tiles, col_start:col_stop] = col_scale.reshape(-1)
-                del blocks, dequant, stored_scale, zeros, col_scale
+                del blocks, block_codes, dequant, stored_scale, zeros, col_scale
 
         # Partial input-column block against the full output rows.
         if col_remainder and full_row_tiles:
@@ -842,20 +878,26 @@ class SINQ(RTN):
                 blocks = weights[row_start:row_stop, full_cols:].reshape(
                     row_stop_tile - row_start_tile, tile, col_remainder
                 )
-                dequant, stored_scale, zeros, col_scale = fit(blocks, edge_awq_scale)
+                block_codes = torch.empty_like(blocks, dtype=torch.uint8) if codes_out is not None else None
+                dequant, stored_scale, zeros, col_scale = fit(blocks, edge_awq_scale, block_codes)
+                if block_codes is not None:
+                    codes_out[row_start:row_stop, full_cols:].copy_(
+                        block_codes.reshape(row_stop - row_start, col_remainder)
+                    )
                 quantized[row_start:row_stop, full_cols:] = dequant.reshape(
                     row_stop - row_start, col_remainder
                 )
                 scale[full_col_tiles, row_start:row_stop] = stored_scale.reshape(-1)
                 zero[full_col_tiles, row_start:row_stop] = zeros.reshape(-1)
                 sinq_scale[row_start_tile:row_stop_tile, full_cols:] = col_scale.squeeze(1)
-                del blocks, dequant, stored_scale, zeros, col_scale
+                del blocks, block_codes, dequant, stored_scale, zeros, col_scale
 
         # Bottom-right partial corner.
         if row_remainder and col_remainder:
             dequant, stored_scale, zeros, col_scale = fit(
                 weights[full_rows:, full_cols:].unsqueeze(0),
                 awq_scale[full_cols:] if awq_scale is not None else None,
+                codes_out[full_rows:, full_cols:].unsqueeze(0) if codes_out is not None else None,
             )
             quantized[full_rows:, full_cols:] = dequant.squeeze(0)
             scale[full_col_tiles, full_rows:] = stored_scale.squeeze(0).squeeze(-1)
@@ -880,6 +922,7 @@ class SINQ(RTN):
         weight_dtype: torch.dtype,
         *,
         awq_scale: torch.Tensor | None = None,
+        codes_out: torch.Tensor | None = None,
         kurtosis: float | None = None,
         apply_sinkhorn: bool | None = None,
         group_size: int | None = None,
@@ -935,6 +978,7 @@ class SINQ(RTN):
                 threshold=threshold,
                 gate_scope=gate_scope,
                 awq_scale=awq_scale,
+                codes_out=codes_out,
             )
         else:
             (
@@ -952,6 +996,7 @@ class SINQ(RTN):
                 threshold=threshold,
                 gate_scope=gate_scope,
                 awq_scale=awq_scale,
+                codes_out=codes_out,
             )
 
         g_idx = (
@@ -988,10 +1033,16 @@ class SINQ(RTN):
         if awq_scale is not None:
             awq_scale = awq_scale.to(device=weights.device, dtype=torch.float32)
 
+        self.pack_codes = (
+            torch.empty_like(weights, dtype=torch.uint8)
+            if self.qcfg.codebook != "uniform"
+            else None
+        )
         tiles = self._quantize_tensor(
             weights,
             self.module.weight.dtype,
             awq_scale=awq_scale,
+            codes_out=self.pack_codes,
         )
         quantized = tiles.replay
         scale = tiles.scale
