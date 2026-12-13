@@ -809,6 +809,43 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             raise AssertionError("concurrent MACaQ W4A4 inference changed output")
         return True
 
+    lu_thread = threading.local()
+    lu_worker_lock = threading.Lock()
+    lu_worker_count = 0
+
+    def native_linalg_lu() -> None:
+        """Check all native LU entry points concurrently on two devices."""
+        from gptqmodel_torch.linalg import _gpu_lu
+
+        nonlocal lu_worker_count
+        if not hasattr(lu_thread, "device"):
+            with lu_worker_lock:
+                worker = lu_worker_count
+                lu_worker_count += 1
+            lu_thread.device = torch.device("cuda", worker % 2)
+            lu_thread.stream = torch.cuda.Stream(device=lu_thread.device)
+            lu_thread.scale = float(2 ** (worker % 4))
+
+        torch.cuda.set_device(lu_thread.device)
+        with torch.cuda.stream(lu_thread.stream):
+            identity = torch.eye(16, device=lu_thread.device).expand(128, -1, -1).clone()
+            matrix = identity * lu_thread.scale
+            expected = torch.ones((128, 16, 1), device=lu_thread.device)
+            rhs = expected * lu_thread.scale
+            unchecked = _gpu_lu.solve_ex(matrix, rhs)
+            checked = _gpu_lu.solve(matrix, rhs)
+            unchecked_inverse = _gpu_lu.inv_ex(matrix)
+            checked_inverse = _gpu_lu.inv(matrix)
+            expected_inverse = identity / lu_thread.scale
+        lu_thread.stream.synchronize()
+
+        assert torch.equal(unchecked.result, expected)
+        assert torch.equal(checked, expected)
+        assert torch.equal(unchecked_inverse.inverse, expected_inverse)
+        assert torch.equal(checked_inverse, expected_inverse)
+        assert not unchecked.info.any().item()
+        assert not unchecked_inverse.info.any().item()
+
     admm_thread = threading.local()
     admm_device_lock = threading.Lock()
     admm_worker_count = 0
@@ -1403,6 +1440,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "Tensor.index_select row gather": embedding_row_gather,
         "ADMM-Q eigensolve and rank update": admm_eigensolve_and_rank_update,
         "Native GPU eigh": native_gpu_eigh,
+        "Native CUDA/HIP LU": native_linalg_lu,
         "AWQ FP32 dequantize_gemm": awq_fp32_dequantize,
         "AWQ tiled dequantize_gemm": awq_tiled_dequantize,
         "GPTQ native GPU Cholesky": gpu_cholesky,
@@ -1534,6 +1572,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "MACaQ compiled flips ROCm",
                 "ADMM-Q eigensolve and rank update",
                 "Native GPU eigh",
+                "Native CUDA/HIP LU",
                 "AWQ FP32 dequantize_gemm",
                 "AWQ tiled dequantize_gemm",
                 "GPTQ native GPU Cholesky",
@@ -1573,11 +1612,23 @@ def run_child(name: str) -> int:
         "CUDA/HIP Cholesky inverse out",
         "VPTQ deterministic segment sum",
         "CUDA/HIP FP64 triangular solve",
+
+        'ADMM-Q eigensolve and rank update',
+        'Native GPU eigh',
+        'VPTQ deterministic segment sum',
+        'CUDA/HIP FP64 triangular solve',
+        'Native CUDA/HIP LU',
     } and getattr(
         sys, "_is_gil_enabled", lambda: True
     )():
         print(json.dumps({"status": "SKIP", "detail": "needs PYTHON_GIL=0"}))
         return 0
+    if name == "Native CUDA/HIP LU":
+        from gptqmodel_torch.linalg._gpu_bridge import supported_device
+
+        if not all(supported_device(torch.empty(0, device=f"cuda:{i}")) for i in range(2)):
+            print(json.dumps({"status": "SKIP", "detail": "needs two RTX 4090 or two Radeon AI PRO R9700 GPUs"}))
+            return 0
     try:
         if name == "Native GPU eigh":
             from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device

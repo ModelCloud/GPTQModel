@@ -122,3 +122,23 @@ def inv_ex(matrix: torch.Tensor, *, check_errors: bool = False):
     if not inv_ex_supported(matrix):
         raise ValueError("native inv_ex requires supported FP32 GPU matrices")
     return _unchecked_inv_ex(matrix, check_errors=check_errors)
+
+
+def inv_supported(matrix: torch.Tensor, *, out=None) -> bool:
+    """Return whether the native inverse covers the supplied matrix."""
+
+    return inv_ex_supported(matrix, out=out)
+
+
+def _unchecked_inv(matrix, *, out=None):
+    inverse, info = load_kernel("lu").inv_ex(matrix)
+    torch._linalg_check_errors(info, "linalg.inv", is_matrix=matrix.ndim == 2)
+    return inverse
+
+
+def inv(matrix: torch.Tensor) -> torch.Tensor:
+    """Invert matrices, checking for singularity."""
+
+    if not inv_supported(matrix):
+        raise ValueError("native inv requires supported FP32 GPU matrices")
+    return _unchecked_inv(matrix)

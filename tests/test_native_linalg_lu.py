@@ -126,3 +126,12 @@ def test_inv_ex_singular_pivot_info(device):
     torch.testing.assert_close(native.inv_ex(matrix).info, expected)
     with pytest.raises(torch.linalg.LinAlgError):
         native.inv_ex(matrix, check_errors=True)
+
+
+def test_inv_matches_oracle_and_checks_singularity(device):
+    matrix = _system(128, 16, torch.float32, device)
+    blocks = _exl3_diagonal_blocks(matrix)
+    _assert_relative(native.inv(blocks), torch.linalg.inv(matrix.double()))
+    blocks[0, 4].zero_()
+    with pytest.raises(torch.linalg.LinAlgError):
+        native.inv(blocks)
