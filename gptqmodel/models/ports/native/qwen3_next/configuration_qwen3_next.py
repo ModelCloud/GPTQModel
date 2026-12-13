@@ -16,12 +16,12 @@
 """Qwen3-Next model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.deltanet_config import DeltaNetConfig
 
 from ...configuration_group import GroupedConfigMixin
+from ...rope_scaling import RopeParameters
 from ..classification_config import DefaultClassifierDropoutConfig
 
 

@@ -15,7 +15,6 @@
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.deltanet_config import DeltaNetConfig
@@ -24,6 +23,7 @@ from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
+from ...rope_scaling import RopeParameters
 from ..configuration_vision_geometry import AxialVisionConfig
 
 

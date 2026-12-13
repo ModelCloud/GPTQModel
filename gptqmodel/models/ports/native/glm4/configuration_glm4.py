@@ -17,10 +17,11 @@
 
 
 from huggingface_hub.dataclasses import strict
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
+
+from ...rope_scaling import RopeParameters
 
 
 @auto_docstring(checkpoint="zai-org/GLM-OCR")

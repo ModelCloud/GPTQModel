@@ -16,10 +16,11 @@
 """Ministral model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring, logging
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
+
+from ...rope_scaling import RopeParameters
 
 
 logger = logging.get_logger(__name__)

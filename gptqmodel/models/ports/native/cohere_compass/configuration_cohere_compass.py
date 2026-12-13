@@ -15,10 +15,10 @@
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from ...configuration import ModelingConfig
+from ...rope_scaling import RopeParameters
 
 
 @auto_docstring(checkpoint="CohereLabs/North-Micro-Vision-Instruct")

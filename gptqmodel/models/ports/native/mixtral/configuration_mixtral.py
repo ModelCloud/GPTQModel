@@ -16,10 +16,11 @@
 """Mixtral model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
+
+from ...rope_scaling import RopeParameters
 
 
 @auto_docstring(checkpoint="mistralai/Mixtral-8x7B-v0.1")

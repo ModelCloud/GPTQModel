@@ -21,12 +21,13 @@
 """LLaMA model configuration"""
 
 from huggingface_hub.dataclasses import strict
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 from transformers.utils.type_validators import interval
 
 from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 from gptqmodel.models.ports.native.decoder_geometry import InferredHeadDim
+
+from ...rope_scaling import RopeParameters
 
 
 @auto_docstring(checkpoint="meta-llama/Llama-2-7b-hf")

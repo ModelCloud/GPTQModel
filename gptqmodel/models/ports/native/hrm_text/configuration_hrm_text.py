@@ -15,14 +15,13 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-
 from transformers.configuration_utils import PreTrainedConfig
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 from transformers.utils.generic import is_flash_attention_requested
 from transformers.utils.type_validators import interval
 
 from ...configuration import ModelingConfig
+from ...rope_scaling import RopeParameters
 
 
 @auto_docstring(checkpoint="sapientinc/HRM-Text-1B")

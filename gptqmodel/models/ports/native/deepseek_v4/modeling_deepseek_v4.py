@@ -17,7 +17,6 @@ from transformers.modeling_outputs import (
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
 )
-from transformers.modeling_rope_utils import dynamic_rope_update
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, slice_logits_to_keep
 from transformers.utils.deprecation import deprecate_kwarg
 from transformers.utils.generic import can_return_tuple, merge_with_config_defaults
@@ -57,6 +56,7 @@ from gptqmodel_torch.deepseek_v4_ops import (
 )
 from gptqmodel_torch.nn import rotary_cos_sin
 
+from ...rope_scaling import dynamic_rope_update
 from ...rotary import PatternRotaryEmbedding
 from ..auto import NativePreTrainedModel
 from ..mixtral.modeling_mixtral import load_balancing_loss_func

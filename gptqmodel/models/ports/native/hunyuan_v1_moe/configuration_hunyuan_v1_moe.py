@@ -16,13 +16,12 @@
 """HunYuanMoEV1 model configuration"""
 
 from huggingface_hub.dataclasses import strict
-
-from transformers.modeling_rope_utils import RopeParameters
 from transformers.utils import auto_docstring
 
 from gptqmodel_torch.hunyuan_layers import hunyuan_rope_parameters
 
 from ...configuration import ModelingConfig
+from ...rope_scaling import RopeParameters
 
 
 @auto_docstring(checkpoint="tencent/Hunyuan-A13B-Instruct")

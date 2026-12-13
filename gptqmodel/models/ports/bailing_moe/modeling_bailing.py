@@ -80,7 +80,7 @@ class RotaryEmbedding(nn.Module):
         if self.rope_type == "linear":
             inv_freq /= factor
         elif self.rope_type == "yarn":
-            from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+            from ..rope_scaling import ROPE_INIT_FUNCTIONS
 
             # `dim` already includes the partial rotary factor (or is the MLA
             # rope dim), so the generic helper must not apply it again.
