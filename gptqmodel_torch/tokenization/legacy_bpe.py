@@ -5,6 +5,7 @@
 import json
 import shutil
 from array import array
+from copy import deepcopy
 from functools import lru_cache
 from itertools import chain
 from pathlib import Path
@@ -14,6 +15,7 @@ from transformers.tokenization_python import PythonBackend
 
 
 _WORDS = pcre.compile(r"\S+\n?")
+_WORD_CACHE_SIZE = 16384
 _BEFORE_PUNCT = str.maketrans(
     {char: " " + char for char in ".,!?()"} | {"'": " ' ", "\n": " __newln__ "}
 )
@@ -32,7 +34,7 @@ class EndOfWordBPE:
                     if len(pair) >= 2
                 }
         self.ranks = ranks
-        self.split = lru_cache(maxsize=16384)(self._split)
+        self.split = lru_cache(maxsize=_WORD_CACHE_SIZE)(self._split)
 
     def _split(self, word):
         if not word:
@@ -108,6 +110,17 @@ class _NativeWordBPE(EndOfWordBPE):
     def __init__(self, merges_file, vocab):
         super().__init__(merges_file)
         self._native = _native_word_pieces(self.ranks, vocab)
+
+    def __deepcopy__(self, memo):
+        restored = type(self).__new__(type(self))
+        memo[id(self)] = restored
+        state = {key: value for key, value in self.__dict__.items() if key not in ("split", "_native")}
+        restored.__dict__.update(deepcopy(state, memo))
+        # The native engine and its spelling table are immutable. The cache
+        # must bind to the copied segmenter and its independent merge ranks.
+        restored._native = self._native
+        restored.split = lru_cache(maxsize=_WORD_CACHE_SIZE)(restored._split)
+        return restored
 
     def _split(self, word):
         native = self._native

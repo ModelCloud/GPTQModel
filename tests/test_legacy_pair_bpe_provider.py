@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from copy import deepcopy
 
 import pytest
 
@@ -62,6 +63,16 @@ def test_blenderbot_merge_ranks_remain_mutable(tmp_path):
     provider.bpe.ranks.clear()
 
     assert provider("AB!", add_special_tokens=False).input_ids == [5, 6, 7]
+
+
+def test_blenderbot_deepcopy_preserves_independent_merge_ranks(tmp_path):
+    _checkpoint(tmp_path)
+    provider = _load(tmp_path).tokenizer
+    cloned = deepcopy(provider)
+    cloned.bpe.ranks.clear()
+
+    assert cloned("AB!", add_special_tokens=False).input_ids == [5, 6, 7]
+    assert provider("AB!", add_special_tokens=False).input_ids == [4, 7]
 
 
 def test_blenderbot_unavailable_pair_engine_uses_original_word_merges(tmp_path, monkeypatch):
