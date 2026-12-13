@@ -31,6 +31,8 @@ import sys
 
 import torch
 
+from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+
 
 #: Whether this host carries the Accelerate ``uplo='U'`` heap-corruption bug.
 _ACCELERATE_UPPER_CHOLESKY_BUG = sys.platform == "darwin"
@@ -70,7 +72,7 @@ def cholesky_upper(matrix: torch.Tensor, *, out: torch.Tensor | None = None) -> 
         return out.transpose_(-2, -1)
 
     if out is None:
-        return torch.linalg.cholesky(matrix, upper=True)
+        return gpu_or_torch("cholesky", matrix, upper=True)
     return torch.linalg.cholesky(matrix, upper=True, out=out)
 
 

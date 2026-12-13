@@ -10,6 +10,8 @@ import zlib
 
 import torch
 
+from gptqmodel_torch.linalg._gpu_dispatch import gpu_or_torch
+
 from ..utils.cptc import encoder_ops
 from ..utils.hadamard import hadamard_available, hadamard_transform
 from ..utils.torch import as_torch_device, tf32_high_precision_guard
@@ -146,24 +148,24 @@ def rotate_matrix(matrix, input_signs, output_signs, *, inverse=False):
 
 
 def _cholesky(matrix):
-    """Lower Cholesky factor, through MLX's CPU stream when that is faster.
+    """Lower Cholesky factor through the native dispatchers.
 
     The trailing update in a factorization cancels against the damping floor,
     so reduced precision is not an option here; the win comes from shaping the
-    exact FP64 factorization around MLX's faster LAPACK. Host FP64 only: a
-    CUDA/ROCm/NPU matrix keeps torch's own FP64 solver.
+    exact FP64 factorization around MLX's faster LAPACK. The GPU dispatcher also covers measured FP64
+    shapes on CUDA and ROCm.
     """
 
     try:
         from gptqmodel_torch.linalg import fp64_cholesky, fp64_cholesky_supported
     except ImportError:  # pragma: no cover - standalone runtime without gptqmodel_torch
-        return torch.linalg.cholesky(matrix)
+        return gpu_or_torch("cholesky", matrix)
     if fp64_cholesky_supported(matrix):
         try:
             return fp64_cholesky(matrix)
         except (RuntimeError, ValueError):
             pass
-    return torch.linalg.cholesky(matrix)
+    return gpu_or_torch("cholesky", matrix)
 
 
 def block_feedback(sketch, signs, tile, damping):
