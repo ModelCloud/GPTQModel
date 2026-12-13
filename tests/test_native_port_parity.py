@@ -6,9 +6,9 @@ Each fixture under tests/fixtures/ports/native_parity was dumped from
 Transformers' own model tester by scripts/generate_native_port_parity_fixtures.py.
 For every model class, the native class (the oracle; tests may import
 ``transformers.models``) and the vendored class are built from the same config,
-must have identical state_dict keys/shapes, and with identical weights must
-produce bit-identical outputs: the default forward (SDPA) plus, with eager
-attention, every call variant (hidden states, attentions, return_dict=False,
+must have the same state_dict inventory after checkpoint name translation. With
+identical weights they must produce bit-identical outputs on the default forward
+(SDPA) and across eager call variants (hidden states, attentions, return_dict=False,
 cached decoding, loss, greedy generate). bart, opt and llama4 have hand-written
 tiny configs.
 """
@@ -40,6 +40,7 @@ def _pin_eager_torch_ssm_kernels():
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ports" / "native_parity"
 CASES = sorted(path.stem for path in FIXTURES.glob("*.json"))
+CHECKPOINT_TRANSLATION_FAMILIES = frozenset({"gptj", "gpt_neo", "gpt_neox"})
 
 
 def _classes(family, module, name):
@@ -107,13 +108,7 @@ def test_vendored_family_matches_transformers(family, tmp_path):
         torch.manual_seed(0)
         vendored = vendored_class(vendored_config).eval()
 
-        native_state = native.state_dict()
-        vendored_state = vendored.state_dict()
-        assert list(vendored_state) == list(native_state), f"{name}: state_dict keys differ"
-        assert all(vendored_state[k].shape == native_state[k].shape for k in native_state), f"{name}: shapes differ"
-        vendored.load_state_dict(native_state, strict=True)
-        for key, buffer in native.named_buffers():
-            vendored.get_buffer(key).copy_(buffer)
+        _copy_oracle_state(native, vendored, check_key_order=True)
 
         with torch.no_grad():
             expected = _flatten(native(**inputs))
@@ -130,7 +125,16 @@ def test_vendored_family_matches_transformers(family, tmp_path):
         checkpoint = tmp_path / name
         native.save_pretrained(checkpoint)
         native_loaded = native_class.from_pretrained(checkpoint).eval()
-        loaded = vendored_class.from_pretrained(checkpoint, config=vendored_config_class.from_pretrained(checkpoint)).eval()
+        if family in CHECKPOINT_TRANSLATION_FAMILIES:
+            from gptqmodel.models.local import LocalModelLoader
+
+            loader = LocalModelLoader(
+                config_class=f"{vendored_config_class.__module__}.{vendored_config_class.__name__}",
+                model_class=f"{vendored_class.__module__}.{vendored_class.__name__}",
+            )
+            loaded = loader.from_pretrained(checkpoint).eval()
+        else:
+            loaded = vendored_class.from_pretrained(checkpoint, config=vendored_config_class.from_pretrained(checkpoint)).eval()
         assert type(loaded) is vendored_class
         with torch.no_grad():
             expected_reload = _flatten(native_loaded(**inputs))
@@ -398,14 +402,36 @@ def _cache_key(output):
     return None
 
 
+def _copy_oracle_state(native, vendored, *, check_key_order=False):
+    """Strictly assign the independently constructed stock weights and buffers."""
+    native_state = native.state_dict()
+    vendored_state = vendored.state_dict()
+    native_buffers = dict(native.named_buffers())
+    if native.config.model_type in CHECKPOINT_TRANSLATION_FAMILIES:
+        from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
+
+        mapping = native_checkpoint_key_mapping(vendored_state, native_state)
+        renamed = {mapping.get(key, key): tensor for key, tensor in native_state.items()}
+        assert len(renamed) == len(native_state), "checkpoint aliases must not collapse distinct weights"
+        assert renamed.keys() == vendored_state.keys(), "translated checkpoint inventory differs"
+        native_state = renamed
+
+        buffers = dict(vendored.named_buffers())
+        mapping = native_checkpoint_key_mapping(buffers, native_buffers)
+        native_buffers = {mapping.get(key, key): tensor for key, tensor in native_buffers.items()}
+    elif check_key_order:
+        assert list(vendored_state) == list(native_state), "state_dict keys differ"
+    vendored.load_state_dict(native_state, strict=True)
+    for key, buffer in native_buffers.items():
+        vendored.get_buffer(key).copy_(buffer)
+
+
 def _build_pair(native_class, vendored_class, native_config, vendored_config, attn_implementation=None):
     torch.manual_seed(0)
     native = native_class(native_config).eval()
     torch.manual_seed(0)
     vendored = vendored_class(vendored_config).eval()
-    vendored.load_state_dict(native.state_dict(), strict=True)
-    for key, buffer in native.named_buffers():
-        vendored.get_buffer(key).copy_(buffer)
+    _copy_oracle_state(native, vendored)
     if attn_implementation is not None:
         for model in (native, vendored):
             try:
