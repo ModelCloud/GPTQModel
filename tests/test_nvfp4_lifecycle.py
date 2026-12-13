@@ -154,7 +154,7 @@ def test_nvfp4_rejects_desc_act():
     [
         ("cpu", {}, 8),
         ("cpu", {r".*\.self_attn\.q$": {"damp_percent": 0.03}}, 10),
-        ("cpu", {r".*\.self_attn\.q$": {"fallback": {"threshold": 1000}}}, 10),
+        ("cpu", {r".*\.self_attn\.q$": {"fallback": {"threshold": 1000}}}, 8),
         pytest.param("cuda", {}, 8, marks=pytest.mark.skipif(
             not torch.cuda.is_available(), reason="requires an accelerator runtime"
         )),
@@ -203,7 +203,9 @@ def test_nvfp4_shared_input_reuses_factor_and_preserves_packed_bytes(
             NVFP4Processor, "_shared_input_task_adopt", SharedInputCaptureMixin._shared_input_task_adopt,
         )
         reference = quantize()
-    assert len(calls) == len(reference) == 14
+    assert len(reference) == 14
+    has_rtn_fallback = any("fallback" in rule for rule in dynamic.values())
+    assert len(calls) == (12 if has_rtn_fallback else 14)
     assert set(calls) == {target}
 
     calls.clear()

@@ -34,7 +34,10 @@ flowchart TD
     D --> E["NVFP4Processor captures X^T X per device"]
     E --> S["NVFP4Processor hands one captured Hessian to each shared-input group member"]
     S --> F["NVFP4Task.quantize"]
-    F --> T{"Shared capture and no fallback?"}
+    F --> R{"Below configured fallback threshold?"}
+    R -->|Yes| RTN["_quantize_rtn rounds each block; no Hessian solve"]
+    RTN --> K
+    R -->|No| T{"Shared capture?"}
     T -->|Yes| U["SharedHessianFactorCache looks up U by device and damping"]
     U -->|Miss| G["_damped_inverse_factor gives U = chol of inverse H"]
     U -->|Hit| H
@@ -57,9 +60,9 @@ conditional curvature calculation.
 
 Previously each projection factored its own copy of a captured Hessian.
 Projections in one shared-input capture cohort now reuse the read-only
-factor when device and damping match. A fallback solve computes its own
-factor from the fallback Hessian. The factor cache is released when the
-cohort's tasks finish.
+factor when device and damping match. Low-sample fallback rounds each block
+independently and computes its loss directly from squared residuals and source
+weights. The factor cache is released when the cohort's tasks finish.
 
 ## Load and save lifecycle
 
