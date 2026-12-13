@@ -524,3 +524,54 @@ def test_save_warning_names_gptqmodel_for_tetra():
 
     assert len(refused) == 1
     assert "`GPTQModel.load`" in refused[0]
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("width", [32, 48])
+def test_tetra_quantize_keeps_fp32_rotation_and_codes_under_autocast(device, width, monkeypatch):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 support")
+    generator = torch.Generator().manual_seed(28)
+    weight = torch.empty(16, width).uniform_(-0.14, 0.14, generator=generator)
+    inputs = torch.randn(128, width, generator=generator)
+    inputs[:, :9] += 1.2 * inputs[:, 9:18]
+    layer = nn.Linear(width, 16, bias=False, device=device)
+    layer.weight.data.copy_(weight)
+    inputs = inputs.to(device)
+    config = TetraConfig(search_effort="fast", rotation_seed=5, offload_to_disk=False)
+    records = []
+    original = TetraRotation.rotate_hessian
+
+    def validate_rotated_hessian(rotation, hessian):
+        result = original(rotation, hessian)
+        walsh = torch.tensor(
+            [[(-1) ** ((i & j).bit_count()) for j in range(rotation.m)] for i in range(rotation.m)],
+            dtype=torch.float64,
+        )
+        basis = torch.kron(
+            rotation.small.cpu().double().contiguous(),
+            walsh / math.sqrt(rotation.m),
+        ) * rotation.signs.cpu().double()
+        expected = basis @ hessian.cpu().double() @ basis.T
+        error = (result.cpu().double() - expected).norm() / expected.norm()
+        records.append((result.dtype, float(error)))
+        return result
+
+    monkeypatch.setattr(TetraRotation, "rotate_hessian", validate_rotated_hessian)
+
+    def run(autocast):
+        solver = Tetra(layer, config)
+        solver.add_batch(inputs)
+        with torch.autocast(device, enabled=autocast, dtype=torch.bfloat16):
+            result, *_ = solver.quantize()
+        return result
+
+    expected = run(False)
+    actual = run(True)
+
+    assert len(records) == 2
+    for dtype, error in records:
+        assert dtype == torch.float32
+        assert error <= 1e-6
+    for attr in ("codes", "row_scales", "gain_centroids", "tail", "quantized_weight"):
+        torch.testing.assert_close(getattr(actual, attr), getattr(expected, attr), rtol=0, atol=0)

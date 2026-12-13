@@ -445,6 +445,19 @@ class Tetra:
     ) -> Tuple[TetraQuantResult, float]:
         """Quantize ``weight`` ``[out, in]`` with ``hessian`` ``[in, in]``."""
 
+        # The lattice search and error feedback use a fixed FP32 working
+        # representation regardless of the model's ambient autocast policy.
+        with torch.autocast(device_type=weight.device.type, enabled=False):
+            return self._quantize_weight(weight, hessian, target_dtype, owns_hessian=owns_hessian)
+
+    def _quantize_weight(
+        self,
+        weight: torch.Tensor,
+        hessian: torch.Tensor,
+        target_dtype: Optional[torch.dtype],
+        *,
+        owns_hessian: bool,
+    ) -> Tuple[TetraQuantResult, float]:
         target_dtype = self._target_dtype() if target_dtype is None else target_dtype
         qcfg = self.qcfg
         device = weight.device
