@@ -216,3 +216,25 @@ def test_returned_bounds_stay_in_the_checkpoint_dtype(sym):
     assert got.dtype is torch.float16
     # Every returned bound must still be a grid value, not an FP32 score.
     assert torch.equal(got, got.to(torch.float16))
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("sym", [False, True])
+def test_bfloat16_clipping_keeps_small_scores_in_a_mixed_magnitude_layer(device, sym):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    processor = _processor(sym)
+    weight, activations = _cancellation_fixture(torch.bfloat16)
+    weight = weight.repeat(1, 2)
+    activations = torch.cat((activations * 2.0**-80, activations), dim=1)
+    bounds = _bounds(weight).to(device)
+    weight = weight.to(device)
+    activations = activations.to(device)
+
+    expected, errors = _oracle_steps(processor, weight, activations, bounds, sym)
+    assert errors[:, 0, 0].max() < torch.finfo(torch.float32).tiny
+    assert (expected > 0).all()
+    assert torch.equal(expected[:, 0], expected[:, 1])
+    actual = _selected_steps(processor._compute_best_clip(weight, activations), bounds)
+    assert torch.equal(actual, expected)

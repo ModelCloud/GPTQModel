@@ -5600,12 +5600,21 @@ class AWQProcessor(LoopProcessor):
             # Keep the product, residual and token reduction below FP32's
             # range on the ordinary lane. BF16/FP32 operands can individually
             # be finite while their products or squared errors overflow.
-            product_limit = math.sqrt(torch.finfo(score_dtype).max / n_tokens) / (4 * group_w)
+            score_limits = torch.finfo(score_dtype)
+            product_limit = math.sqrt(score_limits.max / n_tokens) / (4 * group_w)
             dtype_product = float(torch.finfo(w_all.dtype).max) * float(torch.finfo(input_feat.dtype).max)
             if dtype_product > product_limit:
-                peak_weight = w_all.detach().abs().amax().float()
-                peak_input = input_feat.detach().abs().amax().to(device=device, dtype=torch.float32)
-                if bool(peak_weight * peak_input > product_limit):
+                # Each group ranks its candidates independently. A large
+                # activation in one group cannot protect small scores elsewhere.
+                peak_weight = w_all.detach().abs().amax(dim=-1).float()
+                peak_input = input_feat.detach().abs().amax(dim=(0, 1, 3)).to(device=device, dtype=torch.float32)
+                peak_product = peak_weight * peak_input
+                # Keep headroom for a residual substantially smaller than its
+                # dot product before squaring it. Exactly zero groups have no
+                # ranking to preserve.
+                product_floor = math.sqrt(score_limits.tiny) / score_limits.eps
+                small = (peak_weight > 0) & (peak_input > 0) & (peak_product < product_floor)
+                if bool((small | (peak_product > product_limit)).any()):
                     score_dtype = torch.float64
                     if device.type == "mps":
                         # MPS cannot allocate FP64 scoring scratch.
