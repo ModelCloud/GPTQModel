@@ -4,7 +4,7 @@
 
 from torch import nn
 from transformers.generation import GenerationMixin
-from transformers.modeling_layers import GenericForSequenceClassification
+from ...runtime import GenericForSequenceClassification
 from transformers.utils.deprecation import deprecate_kwarg
 
 from gptqmodel_torch.hunyuan_layers import hunyuan_position_qk

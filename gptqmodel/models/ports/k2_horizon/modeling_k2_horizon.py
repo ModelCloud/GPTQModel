@@ -22,11 +22,6 @@ from torch import nn
 from transformers.cache_utils import Cache, DynamicCache
 from transformers.generation import GenerationMixin
 from transformers.masking_utils import create_causal_mask, create_sliding_window_causal_mask
-from transformers.modeling_layers import (
-    GenericForQuestionAnswering,
-    GenericForSequenceClassification,
-    GenericForTokenClassification,
-)
 from transformers.processing_utils import Unpack
 from transformers.utils import TransformersKwargs, can_return_tuple
 from transformers.utils.deprecation import deprecate_kwarg
@@ -45,6 +40,9 @@ from ..rotary import RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     FlashAttentionKwargs,
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
@@ -918,15 +916,16 @@ class K2HorizonForCausalLM(K2HorizonPreTrainedModel, GenerationMixin):
 
 
 class K2HorizonForSequenceClassification(GenericForSequenceClassification, K2HorizonPreTrainedModel):
-    pass
+    base_model_class = K2HorizonModel
 
 
 class K2HorizonForTokenClassification(GenericForTokenClassification, K2HorizonPreTrainedModel):
-    pass
+    base_model_class = K2HorizonModel
 
 
 class K2HorizonForQuestionAnswering(GenericForQuestionAnswering, K2HorizonPreTrainedModel):
     base_model_prefix = "transformer"  # For BC, where `transformer` was used instead of `model`
+    base_model_class = K2HorizonModel
 
 
 __all__ = [

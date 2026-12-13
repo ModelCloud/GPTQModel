@@ -12,7 +12,12 @@ from transformers.utils import ModelOutput
 
 from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
 from .kwargs import FlashAttentionKwargs
-from .layers import GradientCheckpointingLayer
+from .layers import (
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
 from .outputs import (
     BaseModelOutput,
     BaseModelOutputWithNoAttention,
@@ -50,6 +55,9 @@ __all__ = [
     "slice_logits_to_keep",
     "FlashAttentionKwargs",
     "GradientCheckpointingLayer",
+    "GenericForQuestionAnswering",
+    "GenericForSequenceClassification",
+    "GenericForTokenClassification",
     "BaseModelOutput",
     "BaseModelOutputWithPooling",
     "BaseModelOutputWithPast",
