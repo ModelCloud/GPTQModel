@@ -419,9 +419,7 @@ def e2m_atq(
         # keeps the Gram determinant away from machine precision.
         if ridge > 0.0:
             diagonal_mass = s.diagonal().mean()
-            s = s + (float(ridge) * diagonal_mass) * torch.eye(
-                cols, dtype=s.dtype, device=s.device
-            )
+            s.diagonal().add_(float(ridge) * diagonal_mass)
         t64 = trits.to(torch.float64)
         w64 = w.to(torch.float64)
         s_t = s @ t64.t()  # [cols, rows]

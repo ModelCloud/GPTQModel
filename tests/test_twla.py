@@ -320,6 +320,31 @@ def test_e2m_stage_two_matches_fp64_normal_equations():
         )
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_e2m_stage_two_ridge_keeps_only_the_owned_metric(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(9164)
+    weight = torch.randn(5, 32, generator=generator).to(device)
+    samples = torch.randn(13, 32, generator=generator).double().to(device)
+    moment = samples.mT @ samples
+    original = moment.clone()
+    ridge = 0.05
+    expected_metric = moment + ridge * torch.diag(moment).mean() * torch.eye(32, device=device, dtype=torch.float64)
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        trits, alpha, mu, replay = e2m_atq(weight, moment, ridge=ridge, iters=3)
+
+    for t, w, a, m, reconstructed in zip(trits, weight, alpha, mu, replay, strict=True):
+        design = torch.stack((t.double(), torch.ones_like(t, dtype=torch.float64)), dim=1)
+        normal = design.mT @ expected_metric
+        expected = torch.linalg.solve(normal @ design, normal @ w.double())
+        torch.testing.assert_close(torch.stack((a, m)).double(), expected, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(reconstructed.double(), design @ expected, rtol=1e-5, atol=1e-6)
+    assert torch.equal(moment, original)
+    assert not any(event.key == "aten::eye" for event in profile.key_averages())
+
+
 def test_e2m_handles_zero_weight():
     weight = torch.zeros(2, 16)
     trits, alpha, mu, recon = e2m_atq(weight, None, iters=3)
