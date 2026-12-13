@@ -97,6 +97,27 @@ def _reset_dynamo() -> None:
     torch._dynamo.reset()
 
 
+def test_paro_triton_tunes_short_and_long_prefill_separately(monkeypatch):
+    module, _ = _build_nonidentity_layer()
+    if not module.paro_triton_autotune_enabled:
+        pytest.skip("requires the enabled native Paro autotune policy")
+    benchmark = module._benchmark_plan
+    measured_rows = []
+
+    def observe(candidate, rotated):
+        measured_rows.append(rotated.shape[0])
+        return benchmark(candidate, rotated)
+
+    monkeypatch.setattr(module, "_benchmark_plan", observe)
+    with torch.inference_mode():
+        for rows in (32, 128, 16, 256):
+            x = torch.randn(rows, module.in_features, device="cuda", dtype=torch.float16) * 0.125
+            oracle = module._forward_triton_dense(module._rotate_inputs(x))
+            torch.testing.assert_close(module(x), oracle, rtol=2e-3, atol=2e-3)
+    assert set(measured_rows) == {32, 128}
+    assert len(module._plan_cache) == 2
+
+
 def test_nonidentity_layer_traces_with_zero_graph_breaks():
     """A warmed eager forward must make the whole traced forward one graph."""
     module, x = _build_nonidentity_layer()
