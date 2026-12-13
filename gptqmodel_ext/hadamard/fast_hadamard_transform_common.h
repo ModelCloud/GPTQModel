@@ -6,6 +6,7 @@
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
+#include <type_traits>
 
 // HIP resolves `std::min` to a `__device__` overload, which cannot be used in a
 // constant expression at namespace scope (and makes the kernel traits look like
@@ -152,14 +153,60 @@ inline __device__ void load_input(input_t *x, float x_vals[kNChunks][kNElts], in
 }
 
 
-template <int kNChunks, int kNElts, typename output_t>
-inline __device__ void store_output(output_t *out, float out_vals[kNChunks][kNElts], int dim, float scale=1.f) {
+// Evaluate one Walsh coefficient in butterfly order. The logarithmic
+// workspace belongs only to the rare non-finite FP32 coefficient.
+template <typename input_t>
+__device__ __noinline__ double wide_walsh_coefficient(const input_t *x, int dim, int log_width, int output_col) {
+    double partial[16];  // The native entry point supports at most 32768 channels.
+    const int width = 1 << log_width;
+    for (int col = 0; col < width; ++col) {
+        double value = col < dim ? static_cast<double>(static_cast<float>(x[col])) : 0.0;
+        if (__popc(static_cast<unsigned>(col & output_col)) & 1) { value = -value; }
+        int level = 0;
+        for (int prefix = col; (prefix & 1) != 0; prefix >>= 1, ++level) {
+            value = partial[level] + value;
+        }
+        partial[level] = value;
+    }
+    return partial[log_width];
+}
+
+template <int kNChunks, int kNElts, int kWidth, typename output_t>
+inline __device__ void store_output(
+    output_t *out, const output_t *x, float out_vals[kNChunks][kNElts], int dim, float scale
+) {
     using vec_t = typename BytesToType<sizeof(output_t) * kNElts>::Type;
     output_t out_vals_store[kNChunks][kNElts];
-    #pragma unroll
-    for (int c = 0; c < kNChunks; ++c) {
+    // Standard Walsh kernels have a power-of-two width. FP16 sums
+    // fit FP32 even at the largest supported dimension.
+    bool needs_wide = false;
+    if constexpr ((kWidth & (kWidth - 1)) == 0 && !std::is_same_v<output_t, c10::Half>) {
         #pragma unroll
-        for (int i = 0; i < kNElts; ++i) { out_vals_store[c][i] = out_vals[c][i] * scale; }
+        for (int c = 0; c < kNChunks; ++c) {
+            #pragma unroll
+            for (int i = 0; i < kNElts; ++i) { needs_wide |= !isfinite(out_vals[c][i]); }
+        }
+    }
+    if (needs_wide) {
+        #pragma unroll
+        for (int c = 0; c < kNChunks; ++c) {
+            #pragma unroll
+            for (int i = 0; i < kNElts; ++i) {
+                const float coefficient = out_vals[c][i];
+                const int col = (c * blockDim.x + threadIdx.x) * kNElts + i;
+                float value = coefficient * scale;
+                if (!isfinite(coefficient) && col < dim) {
+                    value = static_cast<float>(wide_walsh_coefficient(x, dim, cilog2(kWidth), col) * scale);
+                }
+                out_vals_store[c][i] = value;
+            }
+        }
+    } else {
+        #pragma unroll
+        for (int c = 0; c < kNChunks; ++c) {
+            #pragma unroll
+            for (int i = 0; i < kNElts; ++i) { out_vals_store[c][i] = out_vals[c][i] * scale; }
+        }
     }
     #pragma unroll
     for (int c = 0; c < kNChunks; ++c) {

@@ -154,6 +154,17 @@ class _TorchHadamardTransform:
         # in FP32, then cast back once, so the intermediate range is not
         # limited by the input dtype.
         compute_dtype = torch.float32 if original_dtype in (torch.float16, torch.bfloat16) else original_dtype
+        if x.device.type == "cpu" and original_dtype in (torch.bfloat16, torch.float32):
+            # BF16 and FP32 share their exponent range. Even FP32 can
+            # overflow before normalization, so bound the unscaled sums.
+            # Tracing takes the wide path without a tensor-to-Python branch.
+            if torch.compiler.is_compiling():
+                compute_dtype = torch.float64
+            else:
+                min_value, max_value = torch.aminmax(x)
+                bound = torch.finfo(torch.float32).max / n
+                if not (-bound <= min_value.item() and max_value.item() <= bound):
+                    compute_dtype = torch.float64
         result = x.to(compute_dtype).contiguous()
         stride = 1
         while stride < n:
