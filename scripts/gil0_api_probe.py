@@ -981,13 +981,8 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             qr_thread.stream = torch.cuda.Stream(device=qr_thread.index)
 
         torch.cuda.set_device(qr_thread.index)
-        matrix = torch.randn((3, 64, 64), generator=qr_thread.generator, dtype=torch.float64)
-        with torch.cuda.stream(qr_thread.stream):
-            q, r = qr(matrix.to(qr_thread.index))
-            q, r = q.cpu(), r.cpu()
-        torch.testing.assert_close(q @ r, matrix, rtol=1e-12, atol=1e-12)
-        if torch.version.hip is not None:
-            matrix = torch.randn((512, 512), generator=qr_thread.generator, dtype=torch.float64)
+        for shape in ((3, 64, 64), (3, 384, 37), (432, 16), (512, 512)):
+            matrix = torch.randn(shape, generator=qr_thread.generator, dtype=torch.float64)
             with torch.cuda.stream(qr_thread.stream):
                 q, r = qr(matrix.to(qr_thread.index))
                 q, r = q.cpu(), r.cpu()

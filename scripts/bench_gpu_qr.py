@@ -41,7 +41,13 @@ TALL_SHAPES = tuple(
     if columns < rows
     for batch in (1, 2, 4, 8, 32)
 )
-BLOCKED_SHAPES = tuple((size, size) for size in range(256, 2049, 64))
+LONG_TALL_SHAPES = tuple(
+    (rows, columns) if batch == 0 else (batch, rows, columns)
+    for rows in (257, 288, 336, 384, 448, 479, 512)
+    for columns in (3, 8, 12, 16, 24, 32, 48, 64)
+    for batch in (0, 1, 2, 3, 8, 17, 32)
+)
+BLOCKED_SHAPES = tuple((size, size) for size in range(192, 2561, 32))
 
 
 def _sample(call, iterations):
@@ -65,6 +71,7 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--blocked", action="store_true", help="Only benchmark blocked FP64 QR")
     group.add_argument("--sweep-tall", action="store_true", help="Include tall matrices through 256 rows")
+    group.add_argument("--sweep-long-tall", action="store_true", help="Sweep tall matrices from 257 through 512 rows")
     args = parser.parse_args()
     if min(args.iterations, args.samples) <= 0:
         parser.error("iterations and samples must be positive")
@@ -77,6 +84,8 @@ def main():
         shapes = BLOCKED_SHAPES
     elif args.sweep_tall:
         shapes = tuple(dict.fromkeys(SHAPES + TALL_SHAPES))
+    elif args.sweep_long_tall:
+        shapes = LONG_TALL_SHAPES
     for dtype in (torch.float32, torch.float64):
         for shape in shapes:
             matrix = torch.randn(shape, dtype=dtype, device="cuda")

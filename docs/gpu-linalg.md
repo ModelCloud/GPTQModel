@@ -154,11 +154,10 @@ PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --padded-rhs-sweep
 
 ## Tall and blocked QR
 
-Reduced QR uses the compact Householder kernel for measured tall matrix
-families through 256 rows and 96 columns. The dispatcher checks dtype,
-row and column bounds, and batch count for each GPU. On R9700, unbatched
-FP64 square matrices use blocked QR at all 64-aligned orders from 256
-through 2048.
+The first tall QR qualification used the compact Householder kernel
+through 256 rows and 96 columns. It checked dtype, row and column
+bounds, and batch count for each GPU. The first blocked FP64 range on
+R9700 included 64-aligned square orders from 256 through 2048.
 
 | Stage | Previous | Current |
 | --- | --- | --- |
@@ -199,6 +198,64 @@ respectively, stayed below `4.8e-7` for FP32 and `1.8e-15` for FP64.
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-tall
 PYTHONPATH=. python scripts/bench_gpu_qr.py --blocked
+```
+
+### Taller reduced QR and wider FP64 panels
+
+The compact solver now covers measured inputs from 257 through 512 rows
+with up to 64 columns. The Q formation kernel reserves extra per-lane
+workspace only for the taller inputs. The blocked solver uses 16-column
+panels on RTX 4090 and through order 512 on R9700. Larger R9700 matrices
+use eight-column panels. A projection grid can span multiple column
+tiles when building or applying the wider panels.
+
+| Case | Before | Current |
+| --- | --- | --- |
+| Thin or tall reduced QR at 257–512 rows | PyTorch | Compact native QR with measured batch and column limits |
+| Unbatched FP64 square QR on RTX 4090 | PyTorch | Blocked QR at 32-aligned orders 192–1280 |
+| Unbatched FP64 square QR on R9700 | Eight-column panels at 64-aligned orders 256–2048 | Two panel widths and qualified orders from 192 through 2560 |
+
+```mermaid
+flowchart TD
+    D[linalg_dispatch] --> G{qr_supported}
+    G -- Outside measured range --> T[torch.linalg.qr]
+    G -- Compact shape --> F[factor_kernel]
+    F -- Tall shape --> Q[form_q_kernel with tall workspace]
+    F -- Fused small shape --> R[Return reduced Q and R]
+    Q --> R
+    G -- Blocked FP64 square --> P[qr_blocked chooses panel width]
+    P --> W[panel_kernel, projection and WY update]
+    W --> R
+```
+
+The tall sweep used 12 row orders, short dimensions 1–64, and unbatched
+inputs plus batches from 1 through 32. The square sweep tested every
+newly qualified alignment, including 35 orders on RTX 4090 and 14 new
+orders on R9700.
+
+| New native cases | GPU | Timed cases | Median vs PyTorch | Minimum vs PyTorch |
+| --- | --- | ---: | ---: | ---: |
+| Tall FP32 | RTX 4090 | 1,152 | 6.08× | 1.09× |
+| Tall FP64 | RTX 4090 | 1,440 | 7.36× | 1.18× |
+| Tall FP32 | Radeon AI PRO R9700 | 1,584 | 10.24× | 1.92× |
+| Tall FP64 | Radeon AI PRO R9700 | 1,584 | 7.61× | 1.24× |
+| Blocked FP64 square | RTX 4090 | 35 | 1.33× | 1.08× |
+| Additional FP64 square orders | Radeon AI PRO R9700 | 14 | 1.21× | 1.09× |
+
+On five already selected R9700 square shapes through order 512, QR
+ran 1.08× faster at the median than the preceding native path. The
+QR and sign normalization used for an orthogonal rotation ran 1.41×
+on RTX 4090 and 1.18× on R9700 at the median versus the preceding
+dispatch on newly selected square orders in the rotation sweep.
+
+Relative reconstruction and orthogonality errors were below `3.2e-7`
+for FP32 and `2.0e-15` for FP64. Sign-normalized FP64 rotation factors
+differed from the preceding implementation by at most `1.2e-14`
+relative to the factor norm.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-long-tall --iterations 3 --samples 5
+PYTHONPATH=. python scripts/bench_gpu_qr.py --blocked --iterations 1 --samples 5
 ```
 
 ## Vector norm row coverage

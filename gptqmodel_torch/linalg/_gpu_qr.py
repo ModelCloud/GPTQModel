@@ -10,14 +10,14 @@ from ._gpu_bridge import load_kernel, supported_device
 
 
 def _blocked_supported(matrix: torch.Tensor) -> bool:
-    return (
-        torch.version.hip is not None
-        and matrix.ndim == 2
-        and matrix.dtype == torch.float64
-        and matrix.shape[0] == matrix.shape[1]
-        and 256 <= matrix.shape[0] <= 2048
-        and matrix.shape[0] % 64 == 0
-    )
+    if matrix.ndim != 2 or matrix.dtype != torch.float64:
+        return False
+    rows, columns = matrix.shape
+    if rows != columns or rows < 192:
+        return False
+    if torch.version.hip is None:
+        return rows <= 1280 and rows % 32 == 0
+    return (rows <= 512 and rows % 32 == 0) or (rows <= 2560 and rows % 64 == 0)
 
 
 def qr_supported(matrix: torch.Tensor, *, mode: str = "reduced") -> bool:
@@ -45,6 +45,12 @@ def qr_supported(matrix: torch.Tensor, *, mode: str = "reduced") -> bool:
             return columns <= 96 and (rows <= 128 or batch >= 2)
         return ((rows <= 128 and columns <= 96 and batch >= 2)
                 or (columns <= 64 and batch >= 4))
+    if 256 < rows <= 512 and columns <= 64 and 0 < batch <= 32:
+        if torch.version.hip is not None:
+            return columns <= 32 or batch >= 2
+        if matrix.dtype == torch.float64:
+            return columns <= 16 or (batch >= 2 and columns <= 40) or batch >= 3
+        return columns <= 8 or (batch >= 3 and columns <= 48) or batch >= 8
     if rows == columns == 128:
         return 8 <= batch <= 32 or (torch.version.hip is not None and batch == 1)
     return (rows == columns == 256 and batch == 8) or _blocked_supported(matrix)

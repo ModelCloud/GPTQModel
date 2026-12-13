@@ -19,8 +19,8 @@ namespace {
 constexpr int kLanes = 32;
 constexpr int kColumnsPerBlock = 8;
 constexpr int kThreads = kLanes * kColumnsPerBlock;
-constexpr int kMaxRows = 256;
-constexpr int kRowsPerLane = kMaxRows / kLanes;
+constexpr int kMaxRows = 512;
+constexpr int kCompactRowsPerLane = 256 / kLanes;
 
 // RDNA4 uses wave32 by default. The explicit subgroup width also keeps
 // the two logical warps independent if the HIP toolchain uses wave64.
@@ -101,10 +101,10 @@ __device__ void reflector(T* vector, T* tau, int pivot, int rows, int lane) {
   }
 }
 
-template <typename T>
+template <typename T, int RowsPerLane = kCompactRowsPerLane>
 __device__ void form_q(const T* packed, const T* tau, T* q, int rows,
                        int columns, int column, int lane) {
-  T values[kRowsPerLane];
+  T values[RowsPerLane];
   for (int row = lane; row < rows; row += kLanes) {
     values[row / kLanes] = row == column ? T(1) : T(0);
   }
@@ -215,7 +215,7 @@ __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
   }
 }
 
-template <typename T>
+template <typename T, int RowsPerLane>
 __global__ void form_q_kernel(const T* workspace, const T* coefficients, T* q,
                               int rows, int columns) {
   const int column = blockIdx.y * kColumnsPerBlock + threadIdx.x / kLanes;
@@ -224,7 +224,7 @@ __global__ void form_q_kernel(const T* workspace, const T* coefficients, T* q,
   }
   const int64_t matrix_offset = static_cast<int64_t>(blockIdx.x) * rows * columns;
   const int64_t coefficient_offset = static_cast<int64_t>(blockIdx.x) * columns;
-  form_q(workspace + matrix_offset, coefficients + coefficient_offset,
+  form_q<T, RowsPerLane>(workspace + matrix_offset, coefficients + coefficient_offset,
          q + matrix_offset, rows, columns, column, threadIdx.x % kLanes);
 }
 
@@ -282,26 +282,32 @@ std::tuple<at::Tensor, at::Tensor> qr(const at::Tensor& matrix) {
             input, packed, tau, nullptr, r_output, rows, columns);
       }
       const dim3 grid(batch, (columns + kColumnsPerBlock - 1) / kColumnsPerBlock);
-      form_q_kernel<scalar_t><<<grid, kThreads, 0, stream>>>(
-          packed, tau, q_output, rows, columns);
+      if (rows <= 256) {
+        form_q_kernel<scalar_t, kCompactRowsPerLane><<<grid, kThreads, 0, stream>>>(
+            packed, tau, q_output, rows, columns);
+      } else {
+        form_q_kernel<scalar_t, kMaxRows / kLanes><<<grid, kThreads, 0, stream>>>(
+            packed, tau, q_output, rows, columns);
+      }
     }
   });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return {q, r};
 }
 
+// Blocked FP64 QR uses compact WY panels of Householder reflectors.
+constexpr int kWidePanelColumns = 16;
+constexpr int kMaxBlockedRows = 2560;
 #if defined(__HIP_PLATFORM_AMD__)
-
-// Blocked FP64 QR wins on the larger R9700 rotation shapes. Use compact WY
-// panels of Householder reflectors; a panel fits into LDS up to 1024 rows.
-constexpr int kPanelColumns = 8;
-constexpr int kMaxBlockedRows = 2048;
 constexpr size_t kPanelSharedBytes = 64 * 1024;
+#else
+constexpr size_t kPanelSharedBytes = 48 * 1024;
+#endif
 
 __global__ void project_kernel(const double* matrix, const double* vectors,
                                double* projection, int leading, int span, int width) {
   const int row = blockIdx.x;
-  const int column = threadIdx.x / kLanes;
+  const int column = blockIdx.y * kColumnsPerBlock + threadIdx.x / kLanes;
   const int lane = threadIdx.x % kLanes;
   if (column >= width) {
     return;
@@ -325,7 +331,8 @@ at::Tensor project(const at::Tensor& matrix, const at::Tensor& vectors,
   const int width = vectors.size(0);
   const int leading = matrix.stride(0);
   auto result = at::empty({rows, width}, matrix.options());
-  project_kernel<<<rows, kThreads, 0, stream>>>(
+  const dim3 grid(rows, (width + kColumnsPerBlock - 1) / kColumnsPerBlock);
+  project_kernel<<<grid, kThreads, 0, stream>>>(
       matrix.const_data_ptr<double>(), vectors.const_data_ptr<double>(),
       result.mutable_data_ptr<double>(), leading, span, width);
   return result;
@@ -392,7 +399,7 @@ __global__ void panel_kernel(double* work, double* vectors, double* tau,
 // strip of V. The panel no longer needs a global T or a separate GEMM.
 __global__ void wy_kernel(const double* gram, const double* tau, const double* vectors,
                           double* w, int width, int span) {
-  __shared__ double triangular[kPanelColumns * kPanelColumns];
+  extern __shared__ double triangular[];
   const int row = threadIdx.x;
   for (int column = 0; column < width; ++column) {
     if (row < width) {
@@ -426,7 +433,12 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
               matrix.dim() == 2 && matrix.scalar_type() == at::kDouble &&
               matrix.size(0) == matrix.size(1), "Blocked QR requires a square contiguous FP64 GPU input");
   const int n = matrix.size(0);
-  TORCH_CHECK(n >= kPanelColumns && n <= kMaxBlockedRows, "Unsupported QR matrix size");
+  TORCH_CHECK(n >= 8 && n <= kMaxBlockedRows, "Unsupported QR matrix size");
+#if defined(__HIP_PLATFORM_AMD__)
+  const int panel_columns = n <= 512 ? kWidePanelColumns : kColumnsPerBlock;
+#else
+  constexpr int panel_columns = kWidePanelColumns;
+#endif
 
   const c10::cuda::CUDAGuard guard(matrix.device());
   auto stream = at::cuda::getCurrentCUDAStream();
@@ -434,9 +446,9 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
   // (column-major) storage throughout both passes.
   auto work = matrix.transpose(0, 1).contiguous();
   std::vector<std::pair<at::Tensor, at::Tensor>> panels;
-  panels.reserve((n + kPanelColumns - 1) / kPanelColumns);
-  for (int offset = 0; offset < n; offset += kPanelColumns) {
-    const auto width = std::min(n - offset, kPanelColumns);
+  panels.reserve((n + panel_columns - 1) / panel_columns);
+  for (int offset = 0; offset < n; offset += panel_columns) {
+    const auto width = std::min(n - offset, panel_columns);
     auto v = at::empty({width, n - offset}, matrix.options());
     auto tau = at::empty({width}, matrix.options());
     const size_t panel_bytes = (n - offset) * width * sizeof(double);
@@ -449,7 +461,7 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
     auto w = at::empty_like(v);
     constexpr int threads = 128;
     const int span = n - offset;
-    wy_kernel<<<(span + threads - 1) / threads, threads, 0, stream>>>(
+    wy_kernel<<<(span + threads - 1) / threads, threads, width * width * sizeof(double), stream>>>(
         gram.const_data_ptr<double>(), tau.const_data_ptr<double>(), v.const_data_ptr<double>(),
         w.mutable_data_ptr<double>(), width, span);
     if (n - offset > width) {
@@ -465,7 +477,7 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
   auto q_transpose = at::eye(n, matrix.options());
   for (int i = static_cast<int>(panels.size()) - 1; i >= 0; --i) {
     const auto& [v, w] = panels[i];
-    int offset = i * kPanelColumns;
+    int offset = i * panel_columns;
     auto q_tile = q_transpose.slice(0, offset).slice(1, offset);
     auto projection = project(q_tile, w, stream);
     q_tile.addmm_(projection, v, 1.0, -1.0);
@@ -474,13 +486,9 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
   return {q_transpose.transpose(0, 1), work.transpose(0, 1).triu()};
 }
 
-#endif
-
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m, pybind11::mod_gil_not_used()) {
   m.def("qr", &qr, "Reduced Householder QR");
-#if defined(__HIP_PLATFORM_AMD__)
   m.def("qr_blocked", &qr_blocked, "Reduced blocked FP64 Householder QR");
-#endif
 }
