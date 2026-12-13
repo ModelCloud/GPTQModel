@@ -248,3 +248,11 @@ def test_nullable_chat_source_falls_back_to_text_in_columnar_data():
     batches = prepare_calibration_dataset(qmodel, rows, calibration_data_min_length=0)
 
     assert [batch["input_ids"].tolist() for batch in batches] == [[[1]], [[1, 2]]]
+
+
+@pytest.mark.parametrize("mask", [[1, 1, 1, 0], [0, 1, 1, 2]])
+def test_user_attention_mask_cannot_use_internal_prefix_count_width(mask):
+    row = {"input_ids": [10, 11, 12], "attention_mask": mask}
+
+    with pytest.raises(ValueError, match="attention_mask shape .* does not match input_ids shape"):
+        _prepare([row])
