@@ -99,9 +99,11 @@ def test_dynamic_rule_quantizes_with_native_capture(tmp_path, method, alpha, bat
     ("config", "expected"),
     [
         (QuantizeConfig(bits=4, gptaq=GPTAQConfig()), True),
+        (QuantizeConfig(bits=4, gptaq=GPTAQConfig(alpha=0.0)), False),
         (QuantizeConfig(bits=4, foem=FOEMConfig(alpha=0.25)), True),
         (QuantizeConfig(bits=4, foem=FOEMConfig(alpha=0.0)), False),
-        (QuantizeConfig(bits=4, dynamic={r".*q_proj$": {"gptaq": {"alpha": 0.0}}}), True),
+        (QuantizeConfig(bits=4, dynamic={r".*q_proj$": {"gptaq": {"alpha": 0.0}}}), False),
+        (QuantizeConfig(bits=4, dynamic={r".*q_proj$": {"gptaq": {"alpha": 0.25}}}), True),
         (QuantizeConfig(bits=4, dynamic={r".*q_proj$": {"foem": {"alpha": 0.25}}}), True),
         (QuantizeConfig(bits=4, dynamic={r".*q_proj$": {"foem": {"beta": 0.2}}}), False),
         (QuantizeConfig(bits=4, dynamic={r".*q_proj$": {"bits": 8}}), False),
@@ -128,6 +130,7 @@ def _plan(config):
     ("dynamic", "expected"),
     [
         ({r"+:model\\.layers\\.0\\.self_attn\\.q_proj$": {"gptaq": {"alpha": 0.25}}}, True),
+        ({r"+:model\\.layers\\.0\\.self_attn\\.q_proj$": {"gptaq": {"alpha": 0.0}}}, False),
         ({r"+:model\\.layers\\.0\\.self_attn\\.q_proj$": {"foem": {"alpha": 0.25}}}, True),
         ({r"+:model\\.layers\\.0\\.self_attn\\.q_proj$": {"foem": {"alpha": 0.0}}}, False),
         ({r"+:model\\.layers\\.0\\.self_attn\\.q_proj$": {"bits": 8}}, False),

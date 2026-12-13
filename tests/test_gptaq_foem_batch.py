@@ -17,7 +17,13 @@ import torch.nn as nn
 
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY, NativeProcessor
-from gptqmodel.quantization.config import CalibrationConfig, FOEMConfig, GPTAQConfig, QuantizeConfig
+from gptqmodel.quantization.config import (
+    CalibrationConfig,
+    FOEMConfig,
+    GPTAQConfig,
+    QuantizeConfig,
+    native_correction_requested,
+)
 from gptqmodel.quantization.foem import FOEM
 from gptqmodel.quantization.gptaq import GPTAQ
 from gptqmodel.quantization.gptq import GPTQ
@@ -386,3 +392,33 @@ def test_native_correction_capture_matches_fp64_oracle(kind, device, autocast):
         assert actual.dtype == torch.float32
         error = (actual.cpu().double() - expected).norm() / expected.norm()
         assert error <= 1e-6
+
+
+def test_zero_alpha_gptaq_skips_native_capture_and_correction():
+    """``alpha == 0`` makes the native correction a no-op (#8286).
+
+    The planner must not request the capture pass and the solver must not
+    allocate or accumulate ``dXXT``. Replaying two different native inputs must
+    still produce bit-identical packets.
+    """
+
+    torch.manual_seed(19)
+    layer = nn.Linear(128, 32, bias=False)
+    qcfg = QuantizeConfig(bits=4, group_size=128, gptaq=GPTAQConfig(alpha=0.0))
+    assert native_correction_requested(qcfg) is False
+    x = torch.randn(1, 257, 128)
+
+    def run(native):
+        named = NamedModule(layer, name="proj", full_name="model.layers.0.proj", layer_index=0)
+        named.state[NATIVE_INPUTS_STATE_KEY] = [native]
+        solver = GPTAQ(named, qcfg)
+        solver.quantizer.configure(perchannel=True)
+        solver.add_batch(x, None)
+        assert solver.dXXT is None
+        assert solver.native_inps == []
+        return solver.quantize()[:4]
+
+    baseline = run(x.clone())
+    changed = run(x + 0.08 * torch.randn_like(x))
+    for left, right in zip(baseline, changed):
+        assert torch.equal(left, right)

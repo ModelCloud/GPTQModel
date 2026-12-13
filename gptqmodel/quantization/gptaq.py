@@ -66,13 +66,24 @@ class GPTAQ(GPTQ):
         self._gptaq_active_device = None
         self._gptaq_active_count = 0
 
-        self.native_inps = module.state.pop(NATIVE_INPUTS_STATE_KEY)
+        # ``alpha == 0`` zeroes the whole correction term, so the native pass
+        # and its ``dXXT`` product cannot change a weight. Keep the plain GPTQ
+        # recurrence and packet path, but skip the capture pairing and the
+        # matrix accumulation (#8286). A config without a ``gptaq`` section
+        # keeps the historical behaviour for direct callers.
+        gptaq_config = getattr(self.qcfg, "gptaq", None)
+        alpha_active = gptaq_config is None or float(gptaq_config.alpha) > 0.0
         # Routed experts receive a different token subset on the quantized path
         # than they did on the full-precision pass, so `native_inps` cannot be
         # paired by call order. Fall back to dXXT = 0 (plain GPTQ) for them;
         # the structural mark comes from the model's module plan.
-        self._use_native_delta = not bool(module.state.get("is_routed_expert", False))
-        if not self._use_native_delta:
+        self._use_native_delta = alpha_active and not bool(
+            module.state.get("is_routed_expert", False)
+        )
+        if self._use_native_delta:
+            self.native_inps = module.state.pop(NATIVE_INPUTS_STATE_KEY)
+        else:
+            module.state.pop(NATIVE_INPUTS_STATE_KEY, None)
             self.native_inps = []
 
     def add_batch(
