@@ -78,3 +78,23 @@ def solve_ex(matrix: torch.Tensor, rhs: torch.Tensor, *, left: bool = True, chec
     if not solve_ex_supported(matrix, rhs, left=left):
         raise ValueError("native solve_ex requires supported FP32 or FP64 GPU matrix operands")
     return _unchecked_solve_ex(matrix, rhs, left=left, check_errors=check_errors)
+
+
+def solve_supported(matrix: torch.Tensor, rhs: torch.Tensor, *, left: bool = True, out=None) -> bool:
+    """Return whether the native solver covers the supplied operands."""
+
+    return solve_ex_supported(matrix, rhs, left=left, out=out)
+
+
+def _unchecked_solve(matrix, rhs, *, left=True, out=None):
+    result, info = load_kernel("lu").solve_ex(matrix, rhs)
+    torch._linalg_check_errors(info, "torch.linalg.solve", is_matrix=matrix.ndim == 2)
+    return result
+
+
+def solve(matrix: torch.Tensor, rhs: torch.Tensor, *, left: bool = True) -> torch.Tensor:
+    """Solve matching left-hand matrix systems, checking for singularity."""
+
+    if not solve_supported(matrix, rhs, left=left):
+        raise ValueError("native solve requires supported FP32 or FP64 GPU matrix operands")
+    return _unchecked_solve(matrix, rhs, left=left)
