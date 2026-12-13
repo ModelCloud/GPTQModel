@@ -244,30 +244,28 @@ def _sinkhorn_scales(
     log_mu_row = torch.zeros((tiles, rows, 1), dtype=dtype, device=device)
 
     for _ in range(max(int(iters), 0)):
+        # Propose a new pair of multipliers from the current tile.
+        running = 1.0 - gate
+        std_row = row_std.clamp(clip_min, clip_max)
+        std_col = col_std.clamp(clip_min, clip_max)
+        sal_col = (std_col / target.unsqueeze(1)).clamp(0.7, 2.0).log()
+        sal_row = (std_row.unsqueeze(2) / target.unsqueeze(1).unsqueeze(2)).clamp(0.7, 2.0).log()
+        log_mu_col = (log_mu_col + sal_col * running.unsqueeze(1)).clamp(-0.3, 10.0)
+        log_mu_row = (log_mu_row + sal_row * running.unsqueeze(1).unsqueeze(2)).clamp(-0.3, 10.0)
+
+        # Score this update, including the last one in the iteration budget.
         mu_col = log_mu_col.exp()
         mu_row = log_mu_row.exp()
         current = m / mu_col.unsqueeze(1) / mu_row
-
-        cur_row_std = _std_or_zero(current, dim=2)
-        cur_col_std = _std_or_zero(current, dim=1)
-        imbalance = _imbalance(cur_row_std, cur_col_std)
+        row_std = _std_or_zero(current, dim=2)
+        col_std = _std_or_zero(current, dim=1)
+        imbalance = _imbalance(row_std, col_std)
         better = imbalance <= best
 
         best = torch.minimum(best, imbalance)
         best_mu_col = torch.where(better.unsqueeze(1), mu_col, best_mu_col)
         best_mu_row = torch.where(better.unsqueeze(1).unsqueeze(2), mu_row, best_mu_row)
-
-        # A tile stops updating once its imbalance exceeds the best seen.
         gate = torch.clamp(gate + (~better).to(dtype), max=1.0)
-        running = 1.0 - gate
-
-        std_row = cur_row_std.clamp(clip_min, clip_max)
-        std_col = cur_col_std.clamp(clip_min, clip_max)
-        sal_col = (std_col / target.unsqueeze(1)).clamp(0.7, 2.0).log()
-        sal_row = (std_row.unsqueeze(2) / target.unsqueeze(1).unsqueeze(2)).clamp(0.7, 2.0).log()
-
-        log_mu_col = (log_mu_col + sal_col * running.unsqueeze(1)).clamp(-0.3, 10.0)
-        log_mu_row = (log_mu_row + sal_row * running.unsqueeze(1).unsqueeze(2)).clamp(-0.3, 10.0)
 
     normalized = m / best_mu_col.unsqueeze(1) / best_mu_row
     return normalized, best_mu_row, best_mu_col.unsqueeze(1)
