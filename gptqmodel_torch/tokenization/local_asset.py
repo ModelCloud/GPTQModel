@@ -189,12 +189,16 @@ def load_serialized(tokenizer_file):
     graph = json.loads(content)
     if not isinstance(graph, dict):
         raise ValueError("Tokenicer: serialized tokenizer must be an object")
-    if _has_qualified_qwen_graph(graph) or _has_qualified_classic_bytelevel_graph(graph):
+    classic_bytelevel = _has_qualified_classic_bytelevel_graph(graph)
+    if classic_bytelevel or _has_qualified_qwen_graph(graph):
         from tokenicer.local_asset import load_serialized as load_tokenicer_graph
 
-        if "require_native_bpe" in signature(load_tokenicer_graph).parameters:
+        requirements = {"require_native_bpe": True}
+        if classic_bytelevel:
+            requirements["require_native_pretokenization"] = True
+        if requirements.keys() <= signature(load_tokenicer_graph).parameters.keys():
             try:
-                return _NativeSerializedTokenizer(load_tokenicer_graph(path, require_native_bpe=True))
+                return _NativeSerializedTokenizer(load_tokenicer_graph(path, **requirements))
             except (NotImplementedError, ValueError):
                 # The Rust provider retains its error reporting for supported
                 # profiles that this TokeNicer build cannot represent.

@@ -103,7 +103,7 @@ def test_serialized_tokenizer_keeps_unqualified_bytelevel_in_rust(tmp_path, monk
     from tokenicer import local_asset
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 
-    def native_loader(filename, *, require_native_bpe=False):
+    def native_loader(filename, *, require_native_bpe=False, require_native_pretokenization=False):
         pytest.fail("unqualified profiles must use the Rust graph")
 
     monkeypatch.setattr(local_asset, "load_serialized", native_loader)
@@ -166,7 +166,10 @@ def test_explicit_dream_bpe_prefers_qualified_native_loader(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("roberta", (False, True))
-def test_classic_bytelevel_explicit_graph_matches_reference(tmp_path, roberta):
+@pytest.mark.parametrize("has_native_pretokenization", (False, True))
+def test_classic_bytelevel_explicit_graph_matches_reference(
+    tmp_path, monkeypatch, roberta, has_native_pretokenization
+):
     from inspect import signature
 
     import tokenicer.local_asset
@@ -177,10 +180,16 @@ def test_classic_bytelevel_explicit_graph_matches_reference(tmp_path, roberta):
 
     from gptqmodel_torch.tokenization.local_asset import _NativeSerializedTokenizer, load_serialized
 
-    if "require_native_bpe" not in signature(tokenicer.local_asset.load_serialized).parameters:
-        pytest.skip("requires native saved BPE eligibility API")
-    if native(EngineConfig()) is None:
-        pytest.skip("requires the native tokenizer engine")
+    if has_native_pretokenization:
+        if "require_native_pretokenization" not in signature(tokenicer.local_asset.load_serialized).parameters:
+            pytest.skip("requires native saved pre-tokenization")
+        if native(EngineConfig()) is None:
+            pytest.skip("requires the native tokenizer engine")
+    else:
+        def older_loader(filename, *, require_native_bpe=False):
+            pytest.fail("per-piece native BPE does not qualify for classic ByteLevel routing")
+
+        monkeypatch.setattr(tokenicer.local_asset, "load_serialized", older_loader)
 
     vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
     vocab.update({"ab": 256, "<s>": 257, "</s>": 258, "<mask>": 259})
@@ -200,7 +209,7 @@ def test_classic_bytelevel_explicit_graph_matches_reference(tmp_path, roberta):
     reference.save(str(path))
 
     actual = load_serialized(path)
-    assert isinstance(actual, _NativeSerializedTokenizer)
+    assert isinstance(actual, _NativeSerializedTokenizer) is has_native_pretokenization
     for text in ("ab12", "a  <mask> b", "中文🌞", "<mask>", "ab\n <mask>12", ""):
         for specials in (False, True):
             ids = reference.encode(text, add_special_tokens=specials).ids
