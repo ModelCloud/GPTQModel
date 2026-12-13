@@ -872,9 +872,11 @@ class NVFP4Task:
     def materialize_hessian(self, target_device: Optional[torch.device] = None) -> torch.Tensor:
         """Merge per-device partials into the summed Hessian on ``target_device``."""
 
-        if target_device is None:
-            target_device = self.dev
-        target_device = torch.device(target_device)
+        with self.lock:
+            return self._materialize_hessian_locked(target_device)
+
+    def _materialize_hessian_locked(self, target_device: Optional[torch.device]) -> torch.Tensor:
+        target_device = torch.device(self.dev if target_device is None else target_device)
         if self._captured_hessian is not None:
             source, copies = self._captured_hessian
             (snapshot,) = copies.get_or_compute((target_device,), lambda: (source.to(target_device),))
@@ -887,9 +889,13 @@ class NVFP4Task:
             )
             return self.hessian
 
-        merged = torch.zeros(
-            (self.columns, self.columns), dtype=torch.float32, device=target_device
-        )
+        if self.hessian is None:
+            merged = torch.zeros(
+                (self.columns, self.columns), dtype=torch.float32, device=target_device
+            )
+        else:
+            # Earlier callers or cohort followers can still own this snapshot.
+            merged = self.hessian.to(target_device, dtype=torch.float32, copy=True)
         while self._device_partials:
             device, partial = self._device_partials.popitem()
             merged.add_(partial.to(target_device) if partial.device != target_device else partial)
@@ -912,7 +918,7 @@ class NVFP4Task:
         with leader.lock:
             captured = leader._captured_hessian
             if captured is None:
-                source = leader.materialize_hessian(leader.dev)
+                source = leader._materialize_hessian_locked(leader.dev)
                 captured = source, SharedHessianFactorCache(0, leader.name)
                 leader._captured_hessian = captured
             nsamples = leader.nsamples
@@ -921,7 +927,7 @@ class NVFP4Task:
             self._shared_hessian_cache = None
             self._captured_hessian = captured
             self._device_partials.clear()
-            self.hessian = self.materialize_hessian(self.dev)
+            self.hessian = self._materialize_hessian_locked(self.dev)
             self.nsamples = nsamples
             self.fwd_counter = fwd_counter
             self._device_counts.clear()
