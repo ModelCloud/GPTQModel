@@ -335,7 +335,7 @@ def test_public_missing_post_ln_corrupt_payload_repair_retry(definition, config_
     checkpoint(tmp_path, definition, config_class)
     file = tmp_path / "model.safetensors"
     original = load_file(file)
-    state = {key: tensor for key, tensor in original.items() if ".post_layernorm." not in key}
+    state = {key: tensor for key, tensor in original.items() if ".final_layernorm." not in key}
     save_file(state, file, metadata={"format": "pt"})
     payload = file.read_bytes()
     file.write_bytes(b"invalid-safetensors")
@@ -361,7 +361,7 @@ def test_public_missing_post_ln_corrupt_payload_repair_retry(definition, config_
     with torch.inference_mode():
         output = loaded.model(**media_inputs()).logits
         assert output.isfinite().all()
-    norm = loaded.model.visual_tokenizer.vit.vision_model.post_layernorm
+    norm = loaded.model.visual_tokenizer.vit.vision_model.final_layernorm
     torch.testing.assert_close(norm.weight, torch.ones_like(norm.weight), atol=0, rtol=0)
     torch.testing.assert_close(norm.bias, torch.zeros_like(norm.bias), atol=0, rtol=0)
 
@@ -737,8 +737,8 @@ def test_independent_float64_navit_soft_vocabulary_and_image_merge(implementatio
     merged = model.merge_multimodal(ids, patches, grids)
     torch.testing.assert_close(merged, expected, atol=3e-8, rtol=3e-7)
     # Checkpoint-optional post-LN is intentionally not the visual head's input.
-    model.visual_tokenizer.vit.vision_model.post_layernorm.weight.fill_(9)
-    model.visual_tokenizer.vit.vision_model.post_layernorm.bias.fill_(17)
+    model.visual_tokenizer.vit.vision_model.final_layernorm.weight.fill_(9)
+    model.visual_tokenizer.vit.vision_model.final_layernorm.bias.fill_(17)
     torch.testing.assert_close(model.merge_multimodal(ids, patches, grids), merged, atol=0, rtol=0)
 
 

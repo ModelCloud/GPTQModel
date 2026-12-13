@@ -280,14 +280,9 @@ A vision or audio tower's post-encoder norm is a final norm: register it as
 end of the tower, not a block's attention/MLP boundary, so it must not be
 mapped to `post_attention_layernorm`.
 
-Pending migration: `gptqmodel/models/ports/minicpmv/vision.py` and
-`gptqmodel/models/ports/ovis2_5/vision_ovis2_5.py` still register
-`post_attention_layernorm` on the tower, and
-`gptqmodel_torch/checkpoint_keys.py` maps `post_layernorm` to it
-unconditionally. Migrating them means renaming those tower attributes to
-`final_layernorm`, making the `post_layernorm` alias positional (block
-boundary versus tower final), and re-verifying the Ovis2.6 released-archive
-non-finite allowance in `gptqmodel_torch/checkpoint.py`.
+`gptqmodel_torch/checkpoint_keys.py` maps the released `post_layernorm` to
+`final_layernorm`. Block-level norms keep their own released spellings
+(`norm2`, `layer_norm2`, `ln_2`), which map to `post_attention_layernorm`.
 
 ## Module identity
 

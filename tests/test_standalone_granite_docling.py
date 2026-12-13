@@ -113,10 +113,10 @@ def test_docling_release_tensor_inventory(small):
         del shapes["lm_head.weight"]
     assert (len(shapes), len(projections)) == ((504, 196) if small else (682, 168))
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    # Both digests describe the released physical keys and shapes outside the auxiliary MTP heads.
+    # Both digests describe the canonical runtime keys and shapes outside the auxiliary MTP heads.
     assert digest == (
-        "f7b97731419becad375064049f4bc85054c29f329d7ecfc1c955e75e96491b2c" if small
-        else "fbe2c0de52ace95fc9c4b369eb3e62e4c764a784a999ba934165203a71c32b00"
+        "2365db5e73ae2f04a842055bfa7c690bcc8bdc19ef8400a98ab03082f87774f2" if small
+        else "4fa13fb92f0509562659a2839d2034bfacc3f3c8d7a7396120eb83b5e6781d21"
     )
 
 

@@ -118,7 +118,7 @@ class _NaViT(nn.Module):
         # Preserve the checkpoint-owned norm. The visual vocabulary reads the
         # unnormalized trunk features, including when the norm is stored.
         if post_norm:
-            self.post_attention_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+            self.final_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
 
     def forward(self, pixels, grid):
         embedding = self.embeddings
@@ -231,8 +231,9 @@ class StandaloneOvisNaViT(_ImageTokenDecoder):
     def from_dense_index(cls, config, index):
         keys = index.keys()
         post_norm = any(
-            prefix + "post_attention_layernorm." + field in keys
+            prefix + name + "." + field in keys
             for prefix in (_VISION_PREFIX, "model.vision_tower.") for field in ("weight", "bias")
+            for name in ("post_layernorm", "final_layernorm", "post_attention_layernorm")
         )
         # Only the 2.6 MoE release has an optional final vision norm.
         return cls(config, post_norm=post_norm or config["model_type"] != "ovis2_6_moe")

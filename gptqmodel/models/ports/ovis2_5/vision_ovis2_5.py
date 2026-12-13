@@ -384,7 +384,7 @@ class Siglip2VisionTransformer(nn.Module):
 
         self.embeddings = Siglip2VisionEmbeddings(config)
         self.encoder = Siglip2Encoder(config)
-        self.post_attention_layernorm = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
 
     def forward(
         self,
@@ -392,10 +392,10 @@ class Siglip2VisionTransformer(nn.Module):
         grid_thws: torch.LongTensor,
     ) -> BaseModelOutputWithNoAttention:
         # ``hidden_states`` holds only the final, window-unpermuted encoder state before
-        # ``post_attention_layernorm``; that is the feature the Ovis2.5 visual head consumes.
+        # ``final_layernorm``; that is the feature the Ovis2.5 visual head consumes.
         encoder_state = self.encoder(self.embeddings(pixel_values, grid_thws), grid_thws)
         return BaseModelOutputWithNoAttention(
-            last_hidden_state=self.post_attention_layernorm(encoder_state),
+            last_hidden_state=self.final_layernorm(encoder_state),
             hidden_states=(encoder_state,),
         )
 

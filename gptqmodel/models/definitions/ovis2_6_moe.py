@@ -68,16 +68,16 @@ class Ovis2_6_MoeQModel(Ovis2_5QModel):
             )
 
     def _materialize_missing_vision_post_layernorm(self, device: torch.device) -> None:
-        post_attention_layernorm = getattr(
+        final_layernorm = getattr(
             getattr(getattr(self.model.visual_tokenizer, "vit", None), "vision_model", None),
-            "post_attention_layernorm",
+            "final_layernorm",
             None,
         )
-        if isinstance(post_attention_layernorm, nn.LayerNorm):
-            self._materialize_layernorm_defaults(post_attention_layernorm, device)
+        if isinstance(final_layernorm, nn.LayerNorm):
+            self._materialize_layernorm_defaults(final_layernorm, device)
 
     def pre_quantize_generate_hook_start(self):
-        # Ovis 2.6 checkpoints omit SigLIP2 post_attention_layernorm tensors even though
+        # Ovis 2.6 checkpoints omit SigLIP2 final_layernorm tensors even though
         # the remote code constructs the LayerNorm. Keep its default init instead of
         # resolving nonexistent checkpoint keys.
         self._materialize_missing_vision_post_layernorm(as_torch_device(self.quantize_config.device))

@@ -45,10 +45,10 @@ RELEASES = {
     "2B": ({"hidden_size": 2048, "intermediate_size": 6144, "num_hidden_layers": 28, "num_attention_heads": 16,
             "tie_word_embeddings": True},
            "63d2ee343d491840509737266c591998f9fdd1c7b49252b87d90dc9aff9b9c96",
-           "34ea199f107dd0d01a57bdad99210e3bfdea7df0f0371f7d0da85f798053ab2b", 752),
+           "7b418d07f1625b214557731dad71a301ca142c6a7eb1676a998d021b4c3e4ba0", 752),
     "9B": ({"hidden_size": 4096, "intermediate_size": 12288, "num_hidden_layers": 36, "num_attention_heads": 32},
            "ff1b33b35e51a37d75cb05e05994fee2cb4b9e91014d22b42e525a7afb3098f6",
-           "9fc12fe8fe55180aa061609cb6bcf8ec53047419b85a8ee0f91a917717300b6a", 840),
+           "70d7d7a8d64a571f3c5ef95565ecb70baae0819e16afdf320747fd51f5f968b3", 840),
 }
 
 
@@ -61,8 +61,8 @@ def _released_key(name):
         name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
         name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
         name = name.replace(".mlp.up_proj.", ".mlp.fc1.").replace(".mlp.down_proj.", ".mlp.fc2.")
-    if name.startswith("visual_tokenizer.vit.vision_model.post_attention_layernorm."):
-        name = name.replace("post_attention_layernorm.", "post_layernorm.")
+    if name.startswith("visual_tokenizer.vit.vision_model.final_layernorm."):
+        name = name.replace("final_layernorm.", "post_layernorm.")
     return name
 
 

@@ -17,12 +17,12 @@ _ROOT = Path(__file__).resolve().parents[1]
 _GROUP = 16
 
 
-# Sorted physical source names and shapes from the pinned safetensors headers.
+# Sorted canonical runtime names and shapes for each pinned release inventory.
 _RELEASES = {
-    "2B": (751, 196, "1b04554550458a6000ed15d26c7723c8a5cac2c9e9acf405c1c9207725f67d16"),
-    "9B": (840, 252, "9b53b3db9ef7dd2691406420c2c181d5a1fcac72bb2413f3e3df713199f70a64"),
-    "30B": (19308, 18624, "8236dd5e8bf53c9f06dfc91d7597e5650f070e211150c4dc50ab2b2d933fbe6c"),
-    "80B": (74832, 73992, "a5ffc55fe0bde1aef05c979a89367c9ab576e8f09af8e66566ee4c3bd34068fd"),
+    "2B": (751, 196, "001546be6244d59d9f2e8832f1db308ebd65322599114bb082741238c4a5131a"),
+    "9B": (840, 252, "8adf2cead5589a097b2cadfae1a6ddc063ab8aa995bfd3812b55e6d0324b1a2c"),
+    "30B": (19308, 18624, "26e89d90092d4f6c9943aca9b1e7b1aa932048c50425588ff277b2c15da0df46"),
+    "80B": (74832, 73992, "1824dcbe4810aa83f74e4125d0d2b86a3cdf6ea54c619502bf18d981fde7d18f"),
 }
 
 
@@ -87,7 +87,7 @@ def test_nonfinite_unused_norm_is_preserved_and_active_vision_weights_are_reject
     prefix = "visual_tokenizer.vit.vision_model"
     # #7759 renamed the preserved-but-unused norm to the canonical spelling.
     # The released archive keeps ``post_layernorm``; both must be allowed.
-    archive = f"{prefix}.post_attention_layernorm.bias"
+    archive = f"{prefix}.final_layernorm.bias"
     released_archive = f"{prefix}.post_layernorm.bias"
     active = f"{prefix}.embeddings.patch_embedding.bias"
     tensors[archive][0] = float("nan")
@@ -202,7 +202,7 @@ def _oracle_tensors(unpacked, expected, variant):
                     (".o_proj.", ".out."), (".out_proj.", ".out."),
                 ):
                     key = key.replace(released, canonical)
-                key = key.replace(".post_layernorm.", ".post_attention_layernorm.")
+                key = key.replace(".post_layernorm.", ".final_layernorm.")
         if key == "llm.model.embed_tokens.weight":
             key = "llm.model.token_embedding.weight"
         if variant == "community" and key.startswith("llm.model.layers."):
@@ -300,7 +300,7 @@ def test_pack_reload_and_dispatch(tmp_path, variant, fmt, device):
     tensors = {name: value.contiguous() for name, value in reference.state_dict().items()}
     if variant == "moe":
         # The released integrated reader also accepts an export with no final vision norm.
-        tensors = {name: value for name, value in tensors.items() if ".vision_model.post_layernorm." not in name}
+        tensors = {name: value for name, value in tensors.items() if ".vision_model.final_layernorm." not in name}
     SafeTensors.save(source / "model.safetensors", tensors)
     packed, output = tmp_path / "packed", tmp_path / "output.safetensors"
     subprocess.run(
@@ -317,7 +317,7 @@ def test_pack_reload_and_dispatch(tmp_path, variant, fmt, device):
         assert not group_map.equal(torch.arange(len(group_map), dtype=group_map.dtype) // _GROUP)
     unpacked = unpack_weights(saved, "gptq_v2" if fmt == "calibrated" else fmt, _GROUP, torch.float32)
     for name, value in reference.state_dict().items():
-        if variant == "moe" and ".vision_model.post_layernorm." in name:
+        if variant == "moe" and ".vision_model.final_layernorm." in name:
             unpacked[name] = value
     reference.load_state_dict(_oracle_tensors(unpacked, reference.state_dict(), variant), strict=True)
     reference.to(device)

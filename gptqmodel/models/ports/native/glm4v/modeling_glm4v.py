@@ -70,7 +70,7 @@ class Glm4vVisionModel(Glm4vPreTrainedModel):
         self.merger = Glm5NextVisionPatchMerger(config, config.intermediate_size)
         self.post_conv_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
         self.downsample = nn.Conv2d(width, config.out_hidden_size, merge, stride=merge)
-        self.post_attention_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
+        self.final_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
         self.spatial_merge_size = merge
         self.post_init()
 
@@ -85,7 +85,7 @@ class Glm4vVisionModel(Glm4vPreTrainedModel):
         cu, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
         for block in self.blocks:
             x = block(x, cu_seqlens=cu, position_embeddings=rope, max_seqlen=maximum)
-        x = self.post_attention_layernorm(x)
+        x = self.final_layernorm(x)
         x = self.downsample(x.reshape(-1, merge, merge, x.size(-1)).permute(0, 3, 1, 2)).flatten(1)
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=self.merger(x))
 

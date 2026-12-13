@@ -178,13 +178,13 @@ class Siglip2VisionTransformer(nn.Module):
 
         self.embeddings = Siglip2VisionEmbeddings(config)
         self.encoder = Siglip2Encoder(config)
-        self.post_attention_layernorm = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
+        self.final_layernorm = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
 
     def forward(self, pixel_values, grid_thws, output_hidden_states=True) -> BaseModelOutputWithNoAttention:
         hidden_states = self.embeddings(pixel_values, grid_thws)
 
         last_hidden_state, hidden_states = self.encoder(hidden_states, grid_thws, output_hidden_states)
-        last_hidden_state = self.post_attention_layernorm(last_hidden_state)
+        last_hidden_state = self.final_layernorm(last_hidden_state)
         return BaseModelOutputWithNoAttention(last_hidden_state=last_hidden_state, hidden_states=hidden_states)
 
 

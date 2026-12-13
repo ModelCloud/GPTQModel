@@ -33,9 +33,9 @@ def _released_key(name, granite):
                 .replace(".self_attn.k.", ".self_attn.k_proj.")
                 .replace(".self_attn.v.", ".self_attn.v_proj.")
             )
-        if name.startswith("model.vision_model.post_attention_layernorm."):
+        if name.startswith("model.vision_model.final_layernorm."):
             return name.replace(
-                "model.vision_model.post_attention_layernorm.",
+                "model.vision_model.final_layernorm.",
                 "model.vision_model.post_layernorm.",
             )
         return default_checkpoint_leaf(default_checkpoint_attention_key(name)).replace(
