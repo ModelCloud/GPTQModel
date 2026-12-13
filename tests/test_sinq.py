@@ -3138,6 +3138,44 @@ def test_sinq_awq_search_reduces_reconstruction_error():
     assert torch.all(scale > 0)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_asinq_nf4_candidates_are_scored_as_packed(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(188)
+    linear = nn.Linear(32, 8, bias=False)
+    activations = torch.randn(13, 32) * torch.logspace(-0.2, 0.7, 32)
+    linear = linear.to(device)
+    activations = activations.to(device)
+    source = linear.weight.detach()
+    config = SINQConfig(
+        bits=4, group_size=32, codebook="nf4", awq=True,
+        kurtosis_threshold=None, offload_to_disk=False,
+    )
+    reference = activations.cpu().double() @ source.cpu().T.double()
+    candidates = [None, *awq_scale_candidates(
+        activations.abs().mean(dim=0), _awq_weight_mean(source, 32), n_grid=7,
+    )]
+    errors = []
+    for factor in candidates:
+        task = SINQ(linear, config, awq_scale=factor)
+        _, scales, zeros, g_idx, *_ = task.quantize()
+        packed = SinqLinear(
+            bits=4, group_size=32, desc_act=False, sym=False, in_features=32, out_features=8,
+            bias=False, register_buffers=False, dtype=torch.bfloat16, compile=False, codebook="nf4",
+        )
+        packed.pack(linear, scales, zeros, g_idx, codes=task.pack_codes, s_extra=task.sinq_scale)
+        packed.post_init()
+        prediction = activations.cpu().double() @ packed.effective_weight(dtype=torch.float64)
+        errors.append((prediction - reference).square().mean().item())
+
+    winner = min(range(len(errors)), key=errors.__getitem__)
+    assert winner != 0
+    selected, score = compute_sinq_awq_scale(linear, activations, config, grid=7, search="full")
+    torch.testing.assert_close(selected, candidates[winner].cpu(), rtol=0, atol=0)
+    assert score == pytest.approx(errors[winner], rel=5e-6)
+
+
 @pytest.mark.parametrize("out_features", [64, 80])
 def test_sinq_awq_search_folds_2d_scale_per_output_row_tile(out_features):
     """2D tiling stores one column scale per output tile, not per output row.

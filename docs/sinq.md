@@ -106,6 +106,14 @@ matmuls. Its shared AWQ weight statistic normalizes each group, including a
 short final group, by its own magnitude. Plain SINQ remains the baseline
 candidate on the resolved grid.
 
+For NF4/NF3, the scorer uses the fitted codebook indices and the FP16 row
+scales that the checkpoint stores. Previously the score used the unrounded
+working reconstruction, which could reverse the ordering of nearby
+candidates. SINQ produces the candidate replay from the stored step
+during the fit. `compute_sinq_awq_scale` folds the stored column multiplier
+into that replay and measures the output error. A candidate whose row scale cannot be stored receives infinite
+loss.
+
 ## Precision expectations
 
 4-bit is the recommended default. 3-bit remains behind calibrated GPTQ, and

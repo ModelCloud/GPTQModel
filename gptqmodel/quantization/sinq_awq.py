@@ -216,7 +216,8 @@ def compute_sinq_awq_scale(
     with torch.autocast(device_type=weight.device.type, enabled=False):
         reference = score_inputs @ score_weight.t()
 
-    task = SINQ(linear, qcfg)
+    codebook = qcfg.codebook != "uniform"
+    task = SINQ(linear, qcfg, replay_stored_codebook_scale=codebook)
     group_size = in_features if qcfg.group_size == -1 else qcfg.group_size
     kurtosis = _kurtosis(weight)
 
@@ -228,13 +229,15 @@ def compute_sinq_awq_scale(
             kurtosis=kurtosis,
             group_size=group_size,
         )
-        effective = apply_sinq_scale(
-            tiles.replay, tiles.sinq_scale, tiles.group_size
-        )
+        effective = apply_sinq_scale(tiles.replay, tiles.sinq_scale, tiles.group_size)
         with torch.autocast(device_type=weight.device.type, enabled=False):
             if normalize:
                 effective.div_(weight_unit)
             error = (score_inputs @ effective.t() - reference).square().mean()
+        if codebook:
+            stored = tiles.scale.to(torch.float16)
+            valid = (torch.isfinite(stored) & (stored > 0)).all()
+            error = torch.where(valid, error, float("inf"))
         del tiles, effective
         return float(error.item())
 
