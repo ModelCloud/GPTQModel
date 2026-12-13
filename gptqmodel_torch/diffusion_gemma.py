@@ -167,6 +167,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         decoder.self_conditioning = _SelfConditioning(packed, conditioning_group, intermediate)
         self.lm_head = nn.Linear(width, settings["vocab"], bias=False)
         vision = config.get("vision_config")
+        self.has_vision_tower = vision is not None
         if vision is not None:
             tower = self.model.encoder.vision_tower = _VisionTower(vision)
             self.model.encoder.embed_vision = _Projection(tower.config.hidden_size, width, tower.config.rms_norm_eps)
@@ -186,7 +187,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         return StandaloneGemma4.allows_nonfinite_dense(self, name, value)
 
     def initialize_runtime_buffers(self, device):
-        if hasattr(self.model.encoder, "vision_tower"):
+        if self.has_vision_tower:
             self.model.encoder.vision_tower.initialize_runtime_buffers(device)
 
     def load_generation_settings(self, directory):
@@ -197,10 +198,10 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         })
 
     def get_image_features(self, pixel_values, image_position_ids):
-        encoder = self.model.encoder
-        tower = getattr(encoder, "vision_tower", None)
-        if tower is None:
+        if not self.has_vision_tower:
             raise ValueError("Image inputs require a configured DiffusionGemma vision tower")
+        encoder = self.model.encoder
+        tower = encoder.vision_tower
         return encoder.embed_vision(tower.features(pixel_values, image_position_ids))
 
     def rotary_embeddings(self, position, dtype):
