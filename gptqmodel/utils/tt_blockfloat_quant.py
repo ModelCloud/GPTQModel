@@ -1170,6 +1170,15 @@ def is_on_blockfloat_grid(
     return bool(torch.allclose(w, quantize_blockfloat(w, bits, block=block)[0], atol=1e-6))
 
 
+def _input_embedding_path(model) -> str | None:
+    """Find the registered path of the token embedding used by the model."""
+    get_embedding = getattr(model, "get_input_embeddings", None)
+    if not callable(get_embedding):
+        return None
+    embedding = get_embedding()
+    return next((name for name, module in model.named_modules() if module is embedding), None)
+
+
 def _quantize_embedding_on_grid(
     model, bits: int, *, verbose: bool = False, block_axis: str = "in"
 ) -> dict:
@@ -1186,23 +1195,24 @@ def _quantize_embedding_on_grid(
     from .logger import setup_logger
 
     log = setup_logger()
-    report = {}
-    for name, module in model.named_modules():
-        if not isinstance(module, nn.Embedding) or not name.endswith("embed_tokens"):
-            continue
-        weight = module.weight.detach().clone()
-        if block_axis == "out":
-            quantized = quantize_blockfloat(weight.T.contiguous(), bits)[0].T.contiguous()
-        else:
-            quantized = quantize_blockfloat(weight, bits)[0]
-        with torch.no_grad():
-            module.weight.copy_(quantized.to(module.weight.dtype))
-        norm_l1 = relative_error(weight, quantized)
-        on_grid = is_on_blockfloat_grid(quantized, bits, block_axis=block_axis)
-        report[name] = {"norm_l1": norm_l1, "on_grid": bool(on_grid), "bits": bits}
-        if verbose:
-            log.info(f"TTBlockFloat: {name} norm_l1={norm_l1:.4f} on_grid={on_grid}")
-    return report
+    name = _input_embedding_path(model)
+    if not name:
+        return {}
+    module = model.get_submodule(name)
+    if not isinstance(module, nn.Embedding):
+        return {}
+    weight = module.weight.detach().clone()
+    if block_axis == "out":
+        quantized = quantize_blockfloat(weight.T.contiguous(), bits)[0].T.contiguous()
+    else:
+        quantized = quantize_blockfloat(weight, bits)[0]
+    with torch.no_grad():
+        module.weight.copy_(quantized.to(module.weight.dtype))
+    norm_l1 = relative_error(weight, quantized)
+    on_grid = is_on_blockfloat_grid(quantized, bits, block_axis=block_axis)
+    if verbose:
+        log.info(f"TTBlockFloat: {name} norm_l1={norm_l1:.4f} on_grid={on_grid}")
+    return {name: {"norm_l1": norm_l1, "on_grid": bool(on_grid), "bits": bits}}
 
 
 # --- packed checkpoint format ----------------------------------------------
@@ -1852,7 +1862,7 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
     return state
 
 
-def _quantized_prefixes(model) -> list:
+def _quantized_prefixes(model, embedding_path: str | None) -> list:
     """Module paths this checkpoint stores as block-float codes.
 
     Decoder linears plus the input embedding. The embedding is included because
@@ -1874,7 +1884,7 @@ def _quantized_prefixes(model) -> list:
             continue
         if isinstance(getattr(module, "codes", None), torch.Tensor):
             prefixes.append(name)
-        elif isinstance(module, nn.Embedding) and name.endswith("embed_tokens"):
+        elif name == embedding_path and isinstance(module, nn.Embedding):
             prefixes.append(name)
         elif isinstance(module, nn.Linear) and ".layers." in name:
             prefixes.append(name)
@@ -2034,7 +2044,8 @@ def save_blockfloat_model(
     default_bits = _default_bits(bits)
     tied = bool(getattr(model.config, "tie_word_embeddings", False))
 
-    prefixes = _quantized_prefixes(model)
+    embedding_path = _input_embedding_path(model)
+    prefixes = _quantized_prefixes(model, embedding_path)
     packed_axes = {
         getattr(model.get_submodule(prefix), "block_axis", "in")
         for prefix in prefixes
@@ -2056,10 +2067,7 @@ def save_blockfloat_model(
 
     for prefix in prefixes:
         module = model.get_submodule(prefix)
-        # A table exposes ``num_embeddings``; a projection does not. Using the
-        # presence of ``in_features`` instead would misclassify a block-float
-        # embedding, which sets it so the storage helpers can share code.
-        is_embedding = hasattr(module, "num_embeddings")
+        is_embedding = prefix == embedding_path
         packed = _packed_state(module)
         if packed is not None:
             codes, exponents, code_shape, layer_width = packed
@@ -2094,8 +2102,6 @@ def save_blockfloat_model(
     # Everything else is dense: norms, and the head only when it is not tied.
     quantized = set(bits_per_layer)
     for name, param in model.named_parameters():
-        if name.endswith("embed_tokens.weight"):
-            continue
         if name.endswith("lm_head.weight") and tied:
             continue
         if name in tensors:
@@ -2128,10 +2134,7 @@ def save_blockfloat_model(
     widths = sorted(set(bits_per_layer.values()))
     if default_bits not in widths:
         default_bits = Counter(bits_per_layer.values()).most_common(1)[0][0]
-    embed_prefix = next(
-        (prefix for prefix in bits_per_layer if hasattr(model.get_submodule(prefix), "num_embeddings")), None
-    )
-    stored_embed_bits = bits_per_layer[embed_prefix] if embed_prefix else embed_bits
+    stored_embed_bits = bits_per_layer.get(embedding_path, embed_bits)
 
     written = _write_shards(tensors, output_dir, max_shard_bytes, safetensors_metadata)
 

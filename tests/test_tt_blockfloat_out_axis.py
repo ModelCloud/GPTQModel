@@ -311,3 +311,36 @@ def test_sequential_beats_one_pass_on_calibration_loss():
         with torch.no_grad():
             errs[sequential] = float((m(ids).logits - ref).pow(2).mean())
     assert errs[True] <= errs[False] * 1.05, errs
+
+
+def test_native_llama_embed_bits_rounds_packs_and_reloads_input_embedding(tmp_path):
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(55)
+    model = LlamaForCausalLM(LlamaConfig(
+        vocab_size=256, hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+        num_attention_heads=4, num_key_value_heads=2, tie_word_embeddings=True,
+    )).eval()
+    path = "model.token_embedding"
+    original = model.get_input_embeddings().weight.detach().clone()
+    expected = bq.quantize_blockfloat(original, 8)[0]
+    assert not torch.equal(expected, original)
+    report = bq.quantize_model_blockfloat(
+        model, _Tok(), bits=4, nsamples=2, seqlen=32,
+        text=["through the passage " * 10] * 4, embed_bits=8,
+    )
+    assert report[path]["on_grid"]
+    torch.testing.assert_close(model.get_input_embeddings().weight, expected, rtol=0, atol=0)
+
+    bq.save_blockfloat_model(model, str(tmp_path), bits=4, embed_bits=8)
+    state = bq.load_hf_state_dict(str(tmp_path))
+    assert f"{path}.weight" not in state
+    assert state[f"{path}.codes"].numel() == original.numel()
+    loaded, _, info = bq.build_blockfloat_model(str(tmp_path), dtype=torch.float32)
+    assert info["quantization_config"]["bits_per_layer"][path] == 8
+    table = loaded.get_input_embeddings()
+    assert table is loaded.lm_head.embedding
+    ids = torch.tensor([[0, 31, 128, 255]])
+    torch.testing.assert_close(table(ids), expected[ids], rtol=0, atol=0)
+    with torch.no_grad():
+        torch.testing.assert_close(loaded(ids).logits, model(ids).logits, rtol=0, atol=0)
