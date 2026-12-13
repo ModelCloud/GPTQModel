@@ -1773,6 +1773,13 @@ class TorchQuantEmbeddings(TorchLinear):
     #: above do not apply there (#5772).
     EMBEDDING_CPU_ROW_DECODE_CHUNK = 8192
 
+    #: Repeated CPU lookups decode each distinct packed row once and scatter
+    #: the result (#8382). The decision is sampled: below ``MIN_ROWS`` the
+    #: gather never amortizes, and a query whose sample is mostly distinct
+    #: skips the dedup because its extra scatter pass only adds traffic.
+    EMBEDDING_CPU_ROW_DEDUP_MIN_ROWS = 512
+    EMBEDDING_CPU_ROW_DEDUP_SAMPLE = 128
+
     #: Dtype the forward returns. A quantized embedding's stored ``scales`` keep
     #: the checkpoint dtype (FP16 for GPTQ), which is not the model's compute
     #: dtype; returning it promoted a BF16 residual stream to FP32 and made a
@@ -1928,7 +1935,9 @@ class TorchQuantEmbeddings(TorchLinear):
         The result is transient scratch for this forward: only the packed
         `qweight`/`qzeros`/`scales`/`g_idx` metadata persists afterwards.
         CPU queries are decoded in bounded chunks so the intermediate code and
-        scale tensors stay proportional to the chunk, not the whole query.
+        scale tensors stay proportional to the chunk, not the whole query, and
+        a sufficiently large query that repeats rows decodes each distinct
+        packed row once (#8382).
         """
         self._init_wf_unsqueeze_buffers()
         state = self._embedding_row_decode_state()
@@ -1939,6 +1948,22 @@ class TorchQuantEmbeddings(TorchLinear):
             if self.qweight.device.type == "cpu"
             else 0
         )
+        if chunk <= 0:
+            return self._decode_embedding_rows_chunked(
+                rows, state, decode_dtype, chunk
+            )
+        dedup = self._embedding_dedup_rows(rows)
+        if dedup is not None:
+            distinct, inverse = dedup
+            decoded = self._decode_embedding_rows_chunked(
+                distinct, state, decode_dtype, chunk
+            )
+            return decoded.index_select(0, inverse)
+        return self._decode_embedding_rows_chunked(rows, state, decode_dtype, chunk)
+
+    def _decode_embedding_rows_chunked(self, rows, state, decode_dtype, chunk):
+        """Decode ``rows`` in bounded chunks, or directly when they fit."""
+
         if chunk <= 0 or rows.numel() <= chunk:
             return self._dequantize_embedding_row_chunk(rows, state, decode_dtype)
         result = torch.empty(
@@ -1950,6 +1975,20 @@ class TorchQuantEmbeddings(TorchLinear):
                 rows[start:stop], state, decode_dtype
             )
         return result
+
+    def _embedding_dedup_rows(self, rows):
+        """Return ``(distinct_rows, inverse)`` when a repeated query pays off."""
+
+        if rows.numel() < self.EMBEDDING_CPU_ROW_DEDUP_MIN_ROWS:
+            return None
+        stride = max(1, rows.numel() // self.EMBEDDING_CPU_ROW_DEDUP_SAMPLE)
+        sample = rows[::stride]
+        if torch.unique(sample).numel() * 2 > sample.numel():
+            return None
+        distinct, inverse = torch.unique(rows, return_inverse=True)
+        if distinct.numel() * 2 > rows.numel():
+            return None
+        return distinct, inverse
 
     def _dequantize_embedding_row_chunk(self, rows, state, decode_dtype):
         """Decode one bounded batch of packed embedding rows."""

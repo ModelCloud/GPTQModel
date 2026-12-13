@@ -140,3 +140,56 @@ def test_cpu_invalid_ids_raise_on_both_policies():
     ids = torch.cat([torch.randint(0, VOCAB, (VOCAB,)), torch.tensor([VOCAB])])
     with pytest.raises(IndexError):
         module(ids)
+
+
+def _count_decoded_rows(module):
+    """Record how many packed rows each decode call reconstructs."""
+
+    calls = []
+    original = module._dequantize_embedding_row_chunk
+
+    def tracked(rows, state, decode_dtype):
+        calls.append(rows.numel())
+        return original(rows, state, decode_dtype)
+
+    module._dequantize_embedding_row_chunk = tracked
+    return calls
+
+
+def test_cpu_repeated_lookup_decodes_distinct_rows_once():
+    """Repeated IDs decode each packed row once and scatter the outputs (#8382)."""
+
+    module = _module()
+    reference = module.dequantize_weight()
+    indices = ((torch.arange(4096) % 64) * 19).view(16, 256)
+    calls = _count_decoded_rows(module)
+
+    result = module(indices)
+
+    torch.testing.assert_close(result, reference[indices], rtol=0, atol=0)
+    assert sum(calls) == 64, calls
+
+
+def test_cpu_short_query_keeps_the_direct_decode_path():
+    """Queries below the dedup floor decode every requested row (#8382)."""
+
+    module = _module()
+    reference = module.dequantize_weight()
+    indices = (torch.arange(128) % 8).view(4, 32)
+    calls = _count_decoded_rows(module)
+
+    result = module(indices)
+
+    torch.testing.assert_close(result, reference[indices], rtol=0, atol=0)
+    assert sum(calls) == 128, calls
+
+
+def test_cpu_near_unique_query_matches_the_dense_gather():
+    """A large distinct query takes the direct path and stays bit-exact (#8382)."""
+
+    module = _module()
+    indices = ((torch.arange(2048) * 19) % VOCAB).view(8, 256)
+
+    result = module(indices)
+
+    torch.testing.assert_close(result, module.dequantize_weight()[indices], rtol=0, atol=0)
