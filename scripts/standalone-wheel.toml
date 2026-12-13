@@ -22,10 +22,10 @@ dependencies = [
     "torch>=2.15.0",
     "datashoal==0.1.5",
     "packaging>=26.3",
-    "pypcre>=0.6.6",
+    "pypcre>=0.9.2",
     "logbar>=0.4.16",
     "tqdm>=4.60",
-    "tokenicer>=0.0.31",
+    "tokenicer>=0.1.5",
     "tokenizers>=0.23.1,<0.24",
 ]
 
