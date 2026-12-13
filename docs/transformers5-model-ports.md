@@ -405,6 +405,22 @@ treats each unresized image as one crop. Placeholder planning uses the same
 dimensions as patch extraction. Requests that enable resize use the existing
 resize and tiling path.
 
+| Resize request | Before | After |
+| --- | --- | --- |
+| Enabled | Resize and tile as configured | Resize and tile as configured |
+| Disabled | Resize anyway | Validate alignment and patchify the original dimensions |
+
+```mermaid
+flowchart LR
+    I["Lfm2VlImageProcessor._preprocess"] --> R{"do_resize"}
+    R -->|Yes| S["resize_and_split"]
+    R -->|No| A{"validate_unresized_size"}
+    A -->|Aligned| O["One crop at input dimensions"]
+    A -->|Unaligned| E["Raise ValueError"]
+    O --> P["Patchify and report spatial shape"]
+    S --> P
+```
+
 ## FalconMamba cached continuation
 
 FalconMamba stores the depthwise convolution tail and the selective scan's
