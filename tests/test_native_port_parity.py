@@ -330,6 +330,52 @@ def _accepts(model_class, name):
     return name in inspect.signature(model_class.forward).parameters
 
 
+def test_native_falcon_sdpa_decodes_from_compact_kv_heads():
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("requires NVIDIA CUDA grouped SDPA")
+    from transformers import DynamicCache
+
+    from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
+    from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconAttention
+
+    torch.manual_seed(32)
+    raw = {
+        "hidden_size": 256, "num_attention_heads": 8, "num_kv_heads": 2,
+        "num_hidden_layers": 1, "new_decoder_architecture": True,
+    }
+    sdpa = FalconAttention(FalconConfig(**raw, attn_implementation="sdpa"), 0).cuda().half().eval()
+    eager = FalconAttention(FalconConfig(**raw, attn_implementation="eager"), 0).cuda().half().eval()
+    eager.load_state_dict(sdpa.state_dict(), strict=True)
+    old = tuple(torch.randn(1, 2, 128, 32, device="cuda", dtype=torch.float16) for _ in range(2))
+    hidden = torch.randn(1, 1, 256, device="cuda", dtype=torch.float16)
+
+    def cache(config):
+        cache = DynamicCache(config=config)
+        cache.update(*old, 0)
+        return cache
+
+    with torch.inference_mode():
+        expected, weights = eager(hidden, layer_past=cache(eager.config), output_attentions=True)
+        active_cache = cache(sdpa.config)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            actual, _ = sdpa(hidden, layer_past=active_cache)
+        torch.testing.assert_close(actual, expected, atol=2e-3, rtol=3e-3)
+        assert active_cache.layers[0].keys.shape == (1, 2, 129, 32)
+        assert weights.shape == (1, 8, 1, 129)
+        assert not any(event.key == "aten::repeat_interleave" for event in profile.key_averages())
+
+        prompt = torch.randn(1, 8, 256, device="cuda", dtype=torch.float16)
+        valid = torch.arange(8, device="cuda") > 0
+        allowed = torch.ones(1, 1, 8, 8, device="cuda", dtype=torch.bool).tril() & valid
+        additive = torch.zeros_like(allowed, dtype=prompt.dtype).masked_fill(~allowed, torch.finfo(prompt.dtype).min)
+        reference, ref_weights = eager(prompt, attention_mask=additive, output_attentions=True)
+        prefetched, _ = sdpa(prompt, attention_mask=allowed)
+        eager_fallback, out_weights = sdpa(prompt, attention_mask=additive, output_attentions=True)
+        torch.testing.assert_close(prefetched[:, 1:], reference[:, 1:], atol=2e-3, rtol=3e-3)
+        torch.testing.assert_close(eager_fallback, reference, atol=0, rtol=0)
+        torch.testing.assert_close(out_weights, ref_weights, atol=0, rtol=0)
+
+
 def _label_kwargs(name, model_class, config, inputs):
     """Label arguments shaped for the head, or ``None`` when the class computes no loss."""
 

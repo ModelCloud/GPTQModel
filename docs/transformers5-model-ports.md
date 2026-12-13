@@ -297,6 +297,20 @@ flowchart LR
 Only the definitions listed here are qualified. Rows do not qualify other
 architectures, kernels or trained checkpoints by analogy.
 
+## Falcon grouped-query attention
+
+Falcon's grouped-query decoder previously expanded cached keys and values
+before selecting an attention backend. SDPA now receives the compact cache
+and handles grouping using its available implementation. The eager path
+still expands heads when needed to compute attention probabilities.
+
+```mermaid
+flowchart LR
+    K["Compact K/V cache"] --> B{"Attention backend"}
+    B -->|SDPA| G["Dispatch grouped attention"]
+    B -->|Eager| E["Expand K/V for explicit attention probabilities"]
+```
+
 ## FalconMamba cached continuation
 
 FalconMamba stores the depthwise convolution tail and the selective scan's
