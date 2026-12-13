@@ -25,7 +25,7 @@ from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 ROW_COUNT = 13
 EQUAL_LENGTH = 128
-LAYER0_Q_PROJ = "model.layers.0.self_attn.q_proj"
+LAYER0_Q_PROJ = "model.layers.0.self_attn.q"
 
 
 def _tiny_model(model_dir):
