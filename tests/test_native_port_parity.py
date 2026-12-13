@@ -640,6 +640,38 @@ BART_CONFIG = {
 }
 
 
+def test_compass_multimodal_rotary_metadata_uses_bounded_scalar_reads():
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("requires NVIDIA CUDA for profiling rotary metadata")
+    family = "cohere_compass"
+    spec = json.loads((FIXTURES / f"{family}.json").read_text())
+    oracle_config, port_config = _classes(family, spec["config_module"], spec["config_class"])
+    oracle_class, port_class = _classes(family, "modeling_cohere_compass", "CohereCompassModel")
+    oracle = oracle_class(oracle_config.from_dict(spec["config"]))
+    port = port_class(port_config.from_dict(spec["config"])).cuda()
+    # Two frames of the same video, separated by text, and one image per row.
+    types = torch.tensor([[0, 1, 1, 1, 1, 0, 2, 2, 2, 2, 0, 2, 2, 2, 2, 0]] * 2)
+    ids = torch.where(types == 0, 13, torch.where(types == 1, 5, 8))
+    mask = torch.ones_like(ids)
+    mask[:, 0] = 0
+    options = {
+        "image_grid_thw": torch.tensor([[1, 4, 4]] * 2),
+        "video_grid_thw": torch.tensor([[2, 4, 4]] * 2),
+        "attention_mask": mask,
+    }
+    expected = oracle.get_rope_index(ids, types, **options)
+    cuda_options = {name: value.cuda() for name, value in options.items()}
+    cuda_ids, cuda_types = ids.cuda(), types.cuda()
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        actual = port.get_rope_index(cuda_ids, cuda_types, **cuda_options)
+
+    for got, want in zip(actual, expected, strict=True):
+        assert got.device == cuda_ids.device
+        torch.testing.assert_close(got.cpu(), want, atol=0, rtol=0)
+    scalar_reads = sum(event.count for event in profile.key_averages() if event.key == "aten::item")
+    assert scalar_reads <= 2
+
+
 def _bart_inputs(model_name):
     # BartForSequenceClassification pools the final <eos>; every row must contain the same number.
     input_ids, attention_mask = _text_inputs(eos=BART_CONFIG["eos_token_id"])
