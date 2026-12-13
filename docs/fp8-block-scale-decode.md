@@ -186,3 +186,24 @@ flowchart TD
     F -->|Yes| H["Recompute affected results in FP64 from packed weights"]
     H --> I["Add bias and round once to BF16"]
 ```
+
+### MiMo-V2 source keys during calibration replay
+
+The checkpoint loader handles released MiMo-V2 projection keys. Once the
+layer is materialized for calibration, the module-local source decoder also
+receives canonical runtime keys. Both spellings identify the same packed
+storage. Routed `gate`, `up`, and `down` projections decode their MXFP4
+companion scales. A `fused_qkv` projection uses its TP rank geometry and
+reassembles the query, key, and value rows before Hessian capture. Previously
+that runtime name used the generic FP8 scale grid and rejected valid per-rank
+scale rows.
+
+```mermaid
+flowchart TD
+    C["Checkpoint source key or canonical replay key"] --> P["decode_mimo_weight"]
+    P --> E{"Routed expert with MXFP4 storage?"}
+    E -- "yes" --> X["Decode the expert's packed scale companion"]
+    E -- "no" --> A{"Fused QKV owner?"}
+    A -- "yes" --> Q["Decode scale grids per TP rank and assemble Q, K, V"]
+    A -- "no" --> F["Decode ordinary FP8 block scales"]
+```

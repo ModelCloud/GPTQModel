@@ -408,8 +408,12 @@ def test_batch_feature_capture_source_rebuilds_every_layer_type_mask(padded):
     torch.testing.assert_close(replayed_hidden, last_native, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
 def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, device
 ):
     """End-to-end #6138: a padded processor batch must not crash SDPA.
 
@@ -509,12 +513,6 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
     monkeypatch.setattr(
         LocalModelLoader, "load_processor", lambda *args, **kwargs: _PaddingProcessor()
     )
-    model = GPTQModel.load(
-        str(tmp_path),
-        QuantizeConfig(device="cpu", bits=4, group_size=32, fallback=None),
-        backend=BACKEND.TORCH,
-        dtype=torch.float32,
-    )
     conversations = [
         [{"role": "user", "content": "GPTQModel quantizes large language models."}],
         [{"role": "user", "content": "Short one."}],
@@ -522,18 +520,38 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
         [{"role": "user", "content": "Tiny text here."}],
     ]
 
-    prepared = model.prepare_dataset(conversations, batch_size=2)
-    assert all(isinstance(batch, BatchFeature) for batch in prepared)
-    assert [batch["input_ids"].shape[0] for batch in prepared] == [2, 2]
-    assert model.model.config.text_config.layer_types == [
-        "linear_attention",
-        "full_attention",
-    ]
+    def quantize(offload_to_disk):
+        model = GPTQModel.load(
+            str(tmp_path),
+            QuantizeConfig(
+                device=device, bits=4, group_size=32, fallback=None, offload_to_disk=offload_to_disk,
+            ),
+            backend=BACKEND.TORCH,
+            dtype=torch.float32,
+        )
+        assert (model.checkpoint_source is not None) == offload_to_disk
+        prepared = model.prepare_dataset(conversations, batch_size=2)
+        assert all(isinstance(batch, BatchFeature) for batch in prepared)
+        assert [batch["input_ids"].shape[0] for batch in prepared] == [2, 2]
+        assert model.model.config.text_config.layer_types == [
+            "linear_attention",
+            "full_attention",
+        ]
+        model.quantize(
+            CalibrationConfig(dataset=conversations, batch_size=2, min_length=1),
+            backend=BACKEND.TORCH,
+        )
+        return {
+            name: tensor.cpu().clone()
+            for name, tensor in model.model.state_dict().items()
+            if name.endswith(("qweight", "qzeros", "scales", "g_idx"))
+        }
 
-    model.quantize(
-        CalibrationConfig(dataset=conversations, batch_size=2, min_length=1),
-        backend=BACKEND.TORCH,
-    )
+    resident = quantize(False)
+    lazy = quantize(True)
+    assert sum(name.endswith(".qweight") for name in resident) == 37
+    assert sum(".experts." in name and name.endswith(".down.qweight") for name in resident) == 8
+    torch.testing.assert_close(lazy, resident, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("padded", [False, True], ids=["dense", "padded"])

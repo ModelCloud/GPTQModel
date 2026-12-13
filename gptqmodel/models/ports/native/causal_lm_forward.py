@@ -53,6 +53,9 @@ class RoutedCausalLMForward:
 
 
 class TransformerCausalLMForward:
+    def _project_logits(self, hidden_states):
+        return self.lm_head(hidden_states)
+
     @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @can_return_tuple
     def forward(
@@ -76,7 +79,7 @@ class TransformerCausalLMForward:
             use_cache=use_cache,
             **kwargs,
         )
-        logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
+        logits = self._project_logits(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)

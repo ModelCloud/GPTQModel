@@ -9,8 +9,8 @@ existed and the previous tile's buffers were still reachable through the
 ``prod``/``clamp``/``quant``/``cur_out`` views, so every tile after the first
 ran with two live workspace sets and every AWQ run paid +52-62% peak memory.
 
-The scratch is now allocated once for a full tile and only the partial final
-tile gets its own exact-size set.  These tests pin that allocation shape and
+The scratch is allocated once at the full-tile size. The final partial tile
+uses contiguous views of that same storage. These tests pin the allocation and
 check that sharing the buffers does not leak state between tiles: the bounds
 must still equal the independent sequential oracle.
 """
@@ -67,7 +67,7 @@ def test_full_tiles_share_one_scratch_set(monkeypatch):
     assert _clip_shapes(monkeypatch, processor, weight, input_feat) == [64]
 
 
-def test_partial_tile_adds_exactly_one_exact_size_set(monkeypatch):
+def test_partial_tile_reuses_the_full_scratch_set(monkeypatch):
     """96 rows at the 64-row tile is one full tile plus one 32-row tile."""
 
     generator = torch.Generator().manual_seed(4682)
@@ -77,7 +77,7 @@ def test_partial_tile_adds_exactly_one_exact_size_set(monkeypatch):
         QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=32)
     )
 
-    assert _clip_shapes(monkeypatch, processor, weight, input_feat) == [64, 32]
+    assert _clip_shapes(monkeypatch, processor, weight, input_feat) == [64]
 
 
 @pytest.mark.parametrize("out_features", [128, 192], ids=["two-tiles", "three-tiles"])

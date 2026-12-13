@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
 
 class BaseQwen2VLGPTQ(BaseQModel):
+    vision_checkpoint_mlp_leaves = {"gate": "gate_proj", "up": "up_proj", "down": "down_proj"}
     lazy_checkpoint_aliases = (
         (r"\.visual\.blocks\.(\d+)\.self_attn\.", r".visual.blocks.\1.attn."),
     )
@@ -79,7 +80,26 @@ class BaseQwen2VLGPTQ(BaseQModel):
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
         """Write checkpoint keys in the source HF layout (issue #6360)."""
-        return CheckpointTranslator.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
+        from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+        from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+        released = CheckpointTranslator.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
+        if name.startswith("model.language_model."):
+            return default_checkpoint_leaf(default_checkpoint_attention_key(released))
+        if released.startswith("visual.blocks."):
+            parts = released.split(".")
+            if len(parts) > 4:
+                child = parts[3]
+                if child == "self_attn":
+                    parts[3] = "attn"
+                    if parts[4] == "fused_qkv":
+                        parts[4] = "qkv"
+                elif child == "mlp":
+                    parts[4] = cls.vision_checkpoint_mlp_leaves.get(parts[4], parts[4])
+                else:
+                    parts[3] = {"input_layernorm": "norm1", "post_attention_layernorm": "norm2"}.get(child, child)
+            return ".".join(parts)
+        return released
 
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:

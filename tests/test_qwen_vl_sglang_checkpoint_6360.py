@@ -200,6 +200,15 @@ def test_checkpoint_key_mapping_matches_transformers_source_layout(definition):
         assert save(runtime_key) == checkpoint_key
         assert load(checkpoint_key) == runtime_key
 
+    canonical = {
+        "model.language_model.layers.0.self_attn.q.qweight": "model.layers.0.self_attn.q_proj.qweight",
+        "model.language_model.layers.0.mlp.gate.scales": "model.layers.0.mlp.gate_proj.scales",
+        "model.language_model.token_embedding.weight": "model.embed_tokens.weight",
+        "model.visual.blocks.0.self_attn.fused_qkv.weight": "visual.blocks.0.attn.qkv.weight",
+    }
+    for runtime_key, source_key in canonical.items():
+        assert save(runtime_key) == source_key
+
     # Source-layout keys are final; saving must not apply the rename twice.
     assert save("model.layers.0.self_attn.q_proj.weight") == "model.layers.0.self_attn.q_proj.weight"
     assert save("visual.blocks.0.mlp.gate_proj.weight") == "visual.blocks.0.mlp.gate_proj.weight"
@@ -234,7 +243,7 @@ def test_saved_checkpoint_uses_source_layout_and_excludes_dense_vision_tower(
     assert "visual.blocks.0.attn.qkv.weight" in keys
     assert not [key for key in keys if key.startswith("visual.") and key.endswith(".qweight")]
 
-    # Transformers 5.23's own save_pretrained is the independent layout oracle.
+    # Transformers' own save_pretrained is the independent layout oracle.
     from transformers import Qwen2_5_VLConfig as HfQwen2_5_VLConfig
     from transformers import Qwen2_5_VLForConditionalGeneration as HfQwen2_5_VLForConditionalGeneration
     from transformers import Qwen2VLConfig as HfQwen2VLConfig
@@ -247,7 +256,11 @@ def test_saved_checkpoint_uses_source_layout_and_excludes_dense_vision_tower(
     hf_config_class, hf_model_class = oracle_classes[definition]
     hf_directory = tmp_path / "transformers-oracle"
     hf_model_class(hf_config_class.from_dict(config.to_dict())).save_pretrained(str(hf_directory))
-    assert _prefixes(keys) == _prefixes(_saved_keys(hf_directory))
+    source_keys = _saved_keys(hf_directory)
+    assert _prefixes(keys) == _prefixes(source_keys)
+    assert {key for key in keys if key.startswith("visual.")} == {
+        key for key in source_keys if key.startswith("visual.")
+    }
 
     # (b) Both metadata files declare the dense vision tower for the GPTQ
     # loaders that read `-:` rules.

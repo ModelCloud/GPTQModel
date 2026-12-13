@@ -82,6 +82,16 @@ flowchart LR
     T --> D["Build the owned decoder and output head"]
 ```
 
+## BLOOM tensor-parallel partial sums
+
+The BLOOM legacy exact mode reads dense weight slices and accumulates its
+output and FFN down projections in shard order. Those projections do not
+execute their module-level calibration hook. The effective quantization plan
+now explicitly keeps both dense in this configuration. QKV and the FFN up
+projection continue through the normal quantization path. AWQ quantizes
+those eligible projections without scale folding in this variant because
+its usual fold assumes the dense targets execute their module forwards.
+
 ## Porting policy
 
 - **Every supported model is ported.** Each `MODEL_MAP` definition selects its
@@ -157,6 +167,13 @@ flowchart LR
 
 The modeling modules for all 142 native families are maintained in GPT-QModel. They retain their existing native module paths so checkpoint class lookup and downstream imports continue to work. The port generator lists these families in `INDEPENDENT_FAMILIES` and excludes their modeling files from both refresh and patch recording. The [native notice](../gptqmodel/models/ports/native/NOTICE) identifies the behavioral reference. Configuration and processor provenance is tracked separately from the modeling implementation.
 
+## MPT input embedding gradients
+
+MPT previously ignored the checkpoint's input embedding gradient fraction.
+During training, the token embedding lookup now preserves its forward values
+and scales the gradient of that lookup. Inference and explicitly supplied
+embedding tensors continue through the existing path.
+
 ## CohereCompass multimodal position metadata
 
 The prefill used to read CUDA scalars for each text, image or video run.
@@ -170,6 +187,13 @@ flowchart LR
     H --> R["Group modality runs and derive positions"]
     R --> P["Return position IDs and rotary deltas to the input device"]
 ```
+
+## BLOOM key validity in static generation
+
+BLOOM previously computed ALiBi directly from the input padding tensor,
+which mismatched the full allocated static key axis and could misread an
+already-prepared attention mask. BLOOM and Falcon now use the same
+key-validity normalization before constructing their own ALiBi biases.
 
 ## Vendored Transformers families
 
@@ -189,6 +213,13 @@ equal native Transformers bit-exactly for the default forward,
 decode step, the loss and greedy `generate`. A rewrite that cannot reproduce
 native tuple semantics stays verbatim, with an exact
 `STALE_PATTERN_EXCEPTIONS` entry in `tests/test_model_port_policy.py`.
+
+## MPT output logit scaling
+
+The shared causal head previously returned the raw MPT projection even when
+the checkpoint supplied `logit_scale`. MPT now resolves the numeric scale
+at construction, including `inv_sqrt_d_model`, and applies it to the projected
+logits before computing loss or returning scores to generation.
 
 ## Qwen2-Audio placeholder expansion
 
@@ -242,6 +273,15 @@ keyword arguments, so generation projected every prompt token. The explicit
 parameter lets generation request one row, while a full forward retains
 all rows by default.
 
+## GPTBigCode encoder attention cache
+
+Cross-attention previously received a plain self-attention cache from the
+default decoder path, so it projected the complete encoder sequence again
+for every decoder token. The cross-attention variant now allocates a split
+cache when the model owns cache construction. The first cross-attention call
+stores its encoder keys and values. Subsequent decoder calls reuse those
+values while appending decoder tokens to the self-attention cache.
+
 ## Defused models in Python
 
 `gptqmodel_torch.defusing` identifies vendored classes by their original Transformers class paths
@@ -269,6 +309,15 @@ defusing. Whole-model Python pickles created with external Defuser can contain
 its original module paths. Load such pickles in their original environment and
 save a GPT-QModel safetensors checkpoint for use in the new environment.
 
+## MPT prefix attention
+
+MPT previously constructed a causal mask even when its config marked the
+model as prefix-LM. The native decoder now passes prefix membership into the
+mask builder as one bidirectional block per row. The normal causal mask
+still applies to the suffix, and padding and unwritten cache slots remain
+masked. A prepared four-dimensional attention mask can supply the complete
+visibility pattern directly.
+
 ## Packed documents in token-level DSA
 
 DeepSeek V3.2 and GLM MoE DSA used to apply one causal indexer mask across
@@ -282,6 +331,15 @@ flowchart LR
     D --> S["Select keys within the query document"]
     S --> A["Build the attention mask in physical token order"]
 ```
+
+## GPTNeo local attention over a static cache
+
+GPTNeo previously selected local attention windows from the last rows of a
+context-sized triangle. An allocated static cache placed those rows at its
+capacity rather than the current query position. Eager attention now builds
+the local window from logical queries and the key tensor's cache offset,
+combines that visibility with the supplied mask, and fills blocked scores
+once. The reusable context-sized triangle is gone.
 
 ## GLM5-Next indexed attention with packed samples
 
@@ -313,6 +371,15 @@ flowchart LR
     E --> M["Combine the sequence and causal masks"]
     M --> A["Apply the composed attention mask"]
 ```
+
+## MPT feed-forward width
+
+The native MPT attention blocks previously constructed every feed-forward
+projection at four times the model width, even when the checkpoint declared
+a different expansion ratio. The shared MLP now derives its tensor dimensions
+from that configuration, so the pre-quantization shell, checkpoint and
+calibration agree. Standalone MPT retains its existing fourfold admission
+requirement.
 
 ## Integrated definitions
 
@@ -435,6 +502,14 @@ flowchart TD
     Sequential --> State
 ```
 
+## MPT training dropout
+
+MPT's attention probability dropout now accepts a fractional checkpoint
+value. The decoder applies the separate embedding dropout after input
+embedding lookup and the residual probability to both projected residual
+branches. Attention probability dropout stays inside the attention
+reduction. All three modules use the normal training/evaluation state.
+
 ## CohereCompass generation from an image prefix
 
 A text continuation of an existing multimodal cache previously used text
@@ -450,6 +525,14 @@ flowchart LR
     D --> S["Offset the three spatial axes"]
     T --> S
 ```
+
+## GPTBigCode cross-attention weight ownership
+
+GPTBigCode's optional cross-attention modules previously had no module-plan
+owners. The plan now declares its normalization and all three projections as
+dense. Decoder text calibration supplies no independent encoder activations,
+so this branch stays dense for GPTQ and AWQ while its weights remain part of
+the checkpoint inventory.
 
 ## DBRX router query scope
 
@@ -467,6 +550,14 @@ flowchart LR
 
 Static cache masks can include capacity past the current queries. Using the
 pre-forward cache offset keeps those slots out of the auxiliary loss.
+
+## GPTBigCode mask allocation
+
+GPTBigCode previously built and initialized a persistent-in-memory causal
+triangle from its configured context limit. The decoder already builds the
+forward mask from the current query and cache. It now relies on that mask
+alone, so there is no context-squared buffer at construction or checkpoint
+load.
 
 ## Ernie 4.5 VL MoE router scope
 
@@ -504,6 +595,15 @@ flowchart LR
     K --> B["Compute ALiBi from live key ranks"]
     B --> C["Combine the bias and causal mask"]
 ```
+
+## MPT native attention layout
+
+MPT previously allocated a multihead fused projection for every model
+variant. The native multi-query layout now uses separate query and key/value
+widths, including a single cached key/value head. Attention broadcasts that
+head across queries. The shared attention uses the default score scale only
+when the config leaves it unset, so an explicit zero applies ALiBi without
+query-key scores. Standalone retains its existing multihead admission.
 
 ## Geometry overrides and decoder schedules
 

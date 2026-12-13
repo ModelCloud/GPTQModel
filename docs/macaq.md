@@ -49,6 +49,11 @@ block-Hadamard. The W4A4 Triton GEMM reads packed tiles directly. The Torch
 fallback and W4A16 path reconstruct a temporary dense weight for the current
 forward and release it afterward; no dense weight cache is retained.
 
+The W4A16 Triton decoder writes that temporary weight directly in the
+consuming dtype. Ordinary FP16 calls store FP16; the range-protected reduction
+stores FP32. Both paths retain the wide reduction and canonical bias and
+release the decoded weight after use.
+
 The W4A4 Triton path also ports Huawei's fused activation transform, native
 `tl.dot_scaled` GEMM, decode-aware launch tiles, and fused bias/output cast.
 It uses separately measured launch tiles on the Radeon AI PRO R9700 (RDNA4
@@ -218,6 +223,24 @@ are present, so the MLX difference does not cost activation accuracy.
   to the base `-:pattern` rule before shared normalization, so it no longer
   crashes `MacaqConfig`.
 
+### Ridge mean has a wide recovery
+
+`macaq_quantize_weight` first computes the original FP32 ridge damping from
+the Hessian diagonal. If the FP32 result is nonfinite, it uses a wide mean on
+CPU and CUDA or a normalized mean on other accelerators. The selection stays
+on the operand device. The previous FP32 reduction could overflow on a finite
+diagonal even when the mean, damping and final diagonal all fit in FP32.
+
+```mermaid
+flowchart LR
+    A["macaq_quantize_weight diagonal"] --> B["FP32 ridge damping"]
+    A --> C["Wide or normalized ridge damping"]
+    B --> D{"FP32 damping finite?"}
+    C --> D
+    D -->|yes| E["Add FP32 damping"]
+    D -->|no| F["Add recovered damping"]
+```
+
 ### Exponent screen is scored per block in a normalized domain
 
 `screen_block_exponents` compares candidate E8M0 exponents per `(row, block)`
@@ -293,6 +316,28 @@ outside the configured `exp_offsets`, and it does not change `flip_refine_levels
 which still runs on the frozen exponent. Kernel inference from the
 re-quantized packed payload was checked separately on accelerator hardware;
 the weight bytes are produced by the same packer.
+
+### D1 variance recovery
+
+`balance_pre_scale_from_diag` uses the original FP32 weight standard deviation
+when it is finite. If that reduction overflows, it recomputes the affected
+columns in FP64 on CPU or CUDA and uses a normalized reduction on other
+accelerators. The gain is clamped before casting back to FP32. Previously, a
+finite BF16 projection could abort quantization before applying its valid
+bounded gain.
+
+```mermaid
+flowchart LR
+    A["balance_pre_scale_from_diag"] --> B["FP32 column standard deviations"]
+    B --> C{"All finite?"}
+    C -->|yes| D["Compute and clamp D1 gain"]
+    C -->|no| E["Recompute affected columns"]
+    E --> F{"Recovered deviations finite?"}
+    F -->|yes| D
+    F -->|no| G["Reject nonfinite statistics"]
+    classDef error fill:#fdd,stroke:#c00,color:#000;
+    class G error;
+```
 
 ### Transformers interop
 

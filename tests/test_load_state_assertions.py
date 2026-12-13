@@ -348,7 +348,7 @@ def _clear_keep_in_fp32_declarations(model):
 
 
 def test_ernie4_5_moe_loads_with_declared_keep_in_fp32_strict_modules(tmp_path):
-    """Issue #4170: Ernie4.5-MoE pins ``gate.weight`` and ``moe_statics``."""
+    """Issue #4170: Ernie4.5-MoE pins ``router.weight`` and ``moe_statics``."""
 
     from gptqmodel import GPTQModel
     from gptqmodel.quantization.config import QuantizeConfig
@@ -356,8 +356,8 @@ def test_ernie4_5_moe_loads_with_declared_keep_in_fp32_strict_modules(tmp_path):
     source = tmp_path / "ernie"
     _write_tiny_ernie4_5_moe(source)
     expected_fp32 = {
-        "model.layers.1.mlp.gate.weight",
-        "model.layers.1.mlp.gate.moe_statics.e_score_correction_bias",
+        "model.layers.1.mlp.router.weight",
+        "model.layers.1.mlp.router.moe_statics.e_score_correction_bias",
     }
 
     native = GPTQModel.load(str(source), device="cpu")
@@ -410,8 +410,8 @@ def test_ernie4_5_moe_negative_controls_still_raise(tmp_path):
     model = loaded.model
 
     # 1. Cast a non-exempt decoder projection to fp32: undeclared mixed dtypes.
-    exempt = "model.layers.1.self_attn.q_proj.weight"
-    parameter = dict(model.named_parameters())[exempt]
+    undeclared = "model.layers.1.self_attn.q.weight"
+    parameter = dict(model.named_parameters())[undeclared]
     original = parameter.data
     parameter.data = original.float()
     with pytest.raises(RuntimeError, match="not all torch.bfloat16"):

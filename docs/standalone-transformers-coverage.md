@@ -38,6 +38,26 @@ with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
 
+## Standalone AWQ projection loading
+
+Standalone AWQ projections determine a range-safe decode dtype from their scales
+when the file loader installs them or when PyTorch materializes a scale buffer
+through `load_state_dict`. A copy load uses the destination buffer's dtype.
+An assignment load uses the assigned tensor's dtype. The projection carries one
+runtime dtype value and keeps the packed checkpoint tensors as its saved state.
+
+```mermaid
+flowchart TD
+    A["load_state_dict"] --> B["_AWQLinear._load_from_state_dict"]
+    B --> C{"Scale buffer materialized without errors?"}
+    C -- Yes --> D["awq_decode_dtype checks the loaded scale range once"]
+    D --> E["_AWQLinear.forward passes the prepared dtype to awq_linear"]
+    C -- "Load error" --> F["PyTorch reports the load error"]
+    C -- "Meta buffer" --> G["Defer until scale materialization"]
+    classDef failure fill:#fdd,stroke:#c00,color:#000
+    class F failure
+```
+
 ## Recurrent radix cache memory
 
 Continuous dispatch retains up to 1 GiB of recurrent and compression state in the radix prefix index by default. The existing page-count limit also applies. Standalone causal, recurrent, Mamba, DeepSeek V4, and DeepSeek V4.1 decoders can change this limit with `model.continuous_dispatch(max_prefix_state_bytes=...)`. Set it to zero to reuse only prefixes with no saved state. This limit applies to snapshots held for future prefix reuse. Active requests keep their own state and KV pages for the duration of decoding.
@@ -161,6 +181,8 @@ Sequential GPTQ v2 also accepts prepared image samples in `calibration_data`. Ea
 The `dream` route recognizes the published `Dream` checkpoint type and `DreamModel` architecture. Convert the Instruct or Base 7B BF16 checkpoint to INT4 AWQ GEMM or GPTQ v2. Sequential GPTQ also takes unpadded token-ID rows, which can include the model's mask token to calibrate denoising activations. Both release indexes contain 339 tensors and 196 packable projections. Their canonical name and shape SHA-256 is `0dc452da980466275cacb3cbd86f64cc6bf2dd61fda70fa8a42ab50f678b7928`. [Instruct checkpoint](https://huggingface.co/Dream-org/Dream-v0-Instruct-7B/tree/05334cb9faaf763692dcf9d8737c642be2b2a6ae) · [Base checkpoint](https://huggingface.co/Dream-org/Dream-v0-Base-7B/tree/6572adb5535263e4d1a337b56942ba48b6dee2a9)
 
 Pass a rank-two token-ID tensor to `model.diffusion_generate(input_ids, max_new_tokens=32, steps=16, alg="entropy")`. The result includes the original prompt followed by the completed canvas. The converter copies the checkpoint's generation settings and tokenizer assets. Prepare token IDs with a tokenizer that understands the publisher's `vocab.json` and `merges.txt` assets.
+
+The standard `GPTQModel.load` tokenizer uses TokeNicer's native BPE for the original Dream-v0 assets when the installed TokeNicer build can represent their vocabulary and merges. The Dream tokenizer owns pre-tokenization, added tokens, padding, and attention masks. Older builds and tokenizers whose legacy tables have been exposed for mutation use the Python BPE path.
 
 ```mermaid
 flowchart LR

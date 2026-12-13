@@ -4174,3 +4174,41 @@ def test_vptq_aligned_unpack_reads_each_word_without_index_gathers(index_bits, r
         assert got_residual is None
     gathers = sum(evt.count for evt in profile.key_averages() if evt.key == "aten::index")
     assert gathers == (0 if 32 % total_bits == 0 else 2)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_vptq_row_normalized_assignments_minimize_stored_codebook_error(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(8019)
+    gains = torch.tensor([0.01, 4.0, 0.02, 8.0, 0.03, 12.0, 0.04, 16.0])
+    weight = (torch.randn(8, 32, generator=generator) * gains[:, None]).to(device=device, dtype=dtype)
+    layer = torch.nn.Linear(32, 8, bias=False, dtype=dtype, device=device)
+    layer.weight.data.copy_(weight)
+    config = VPTQConfig(
+        enable_norm=True, norm_dim=1, enable_perm=False, vector_lens=[-1, 2],
+        num_centroids=[-1, 4], num_res_centroids=[-1, -1],
+        kmeans_mode="hessian", kmeans_iters=12, group_size=32, block_size=32,
+    )
+    solver = VPTQ(layer, config)
+    solver.add_batch(torch.eye(32, device=device))
+    result, _, _ = solver.quantize()
+    assert result.stats["fallback"] is False
+
+    packed = build_module(config, 32, 8, dtype=dtype)
+    packed.pack(linear=layer, vptq_result=result)
+    torch.testing.assert_close(packed.dequantize().to(device), result.quantized_weight, rtol=0, atol=0)
+
+    scale = result.weight_scale.to(dtype).double().reshape(4, 2)
+    bias = result.weight_bias.to(dtype).double().reshape(4, 2)
+    candidates = result.centroids[1].double().unsqueeze(0) * scale.unsqueeze(1) + bias.unsqueeze(1)
+    indices = result.indices[1].long()
+    replay = candidates.gather(1, indices.unsqueeze(-1).expand(-1, -1, 2))
+    replay = replay.transpose(1, 2).reshape_as(weight).to(dtype)
+    torch.testing.assert_close(replay, result.quantized_weight, rtol=1e-6, atol=2e-6)
+
+    target_vectors = weight.double().reshape(4, 2, 32).transpose(1, 2)
+    distances = (target_vectors.unsqueeze(2) - candidates.unsqueeze(1)).square().sum(-1)
+    chosen = distances.gather(-1, indices.unsqueeze(-1)).squeeze(-1)
+    torch.testing.assert_close(chosen, distances.amin(dim=-1), rtol=1e-12, atol=0)

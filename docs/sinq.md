@@ -314,6 +314,20 @@ flowchart LR
     E --> F["Route all, none, or two nonempty partitions"]
 ```
 
+The 1D and 2D layouts share `_fit_tile_batch`. The helper reads the
+selected tile count once when a chunk uses a tensor gate. `_fit_tiles` uses
+that count for the all-on, all-off or mixed path, and the outer layout uses
+the same value for telemetry. Previously the telemetry summed the CUDA
+mask again after fitting each chunk.
+
+```mermaid
+flowchart LR
+    A["1D or 2D tile batch"] --> B["_fit_tile_batch determines gate and count"]
+    B --> C["_fit_tiles reuses count to choose fit"]
+    B --> D["Layout aggregates selected tile totals"]
+    C --> E["Replay and stored parameters"]
+```
+
 ### 5. Inference dispatch
 
 `SinqLinear.forward` routes the 1D uniform affine path through the shared
@@ -637,6 +651,16 @@ path emits that warning and names `GPTQModel.load` as the supported reader.
 The official HF `W_q` / `meta` layout is not exported in this version.
 
 ## Flow
+
+RTN and SINQ share the private FP32 source workspace. Flattening,
+transposition, and padding run after a single owned conversion.
+
+```mermaid
+flowchart LR
+    A["Before: narrow source"] --> B["Copy in the source dtype"]
+    B --> C["Widen the copy"]
+    D["Now: narrow source"] --> E["Convert directly into owned FP32 storage"]
+```
 
 ### Before
 

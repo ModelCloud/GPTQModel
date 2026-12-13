@@ -4,6 +4,7 @@
 """Tetra quantizer, rotation and configuration coverage."""
 
 import math
+import sys
 
 import pytest
 import torch
@@ -50,6 +51,34 @@ def test_rotation_is_orthogonal(width):
     rotated = rotation.rotate_hessian(hessian)
     torch.testing.assert_close(rotated, rotated.t(), rtol=1e-5, atol=1e-5)
     assert math.isclose(float(rotated.trace()), float(hessian.trace()), rel_tol=1e-5)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_tetra_butterfly_preserves_finite_normalized_coefficients(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    config = TetraConfig()
+    rotation = TetraRotation(64, config.rotation_seed).to(torch.device(device))
+    weight = rotation.signs.expand(2, 64).clone() * 2.0**123
+    expected = torch.zeros_like(weight)
+    expected[:, 0] = 2.0**126
+    task = Tetra(nn.Linear(64, 2, bias=False, device=device), config)
+    task.nsamples = 64
+    calibration = torch.eye(64, device=device)
+    ordinary, _ = task.quantize_weight(weight / 2.0**123, calibration, target_dtype=torch.float32)
+
+    actual, loss = task.quantize_weight(weight, calibration, target_dtype=torch.float32)
+    torch.testing.assert_close(rotation.apply_rows(weight), expected, rtol=0, atol=0)
+    torch.testing.assert_close(rotation.unrotate_rows(expected), weight, rtol=0, atol=0)
+    torch.testing.assert_close(actual.codes, ordinary.codes, rtol=0, atol=0)
+    assert torch.isfinite(actual.row_scales).all()
+    assert loss < 1e-12
+    ordinary_rows = torch.randn((2, 64), generator=torch.Generator().manual_seed(9062)).to(device)
+    mixed = rotation.apply_rows(torch.cat((weight, ordinary_rows)))
+    torch.testing.assert_close(mixed[:2], expected, rtol=0, atol=0)
+    torch.testing.assert_close(mixed[2:], rotation.apply_rows(ordinary_rows), rtol=0, atol=0)
+    hessian = calibration * 2.0**127
+    torch.testing.assert_close(rotation.rotate_hessian(hessian), hessian, rtol=0, atol=0)
 
 
 def test_rotation_shape_and_power_of_two_split():
@@ -189,6 +218,25 @@ def test_gain_centroids_match_the_whole_layer_fp64_fit(shape):
     assert torch.equal(actual, expected)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_gain_centroids_only_resolve_each_cluster_length_once(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    weights = torch.ones((2, 48), device=device)
+    weights[1].mul_(3)
+    row_scales = torch.ones(2, device=device)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        centroids = fit_gain_centroids(weights, row_scales, iters=3)
+
+    root = math.sqrt(24)
+    expected = torch.tensor([root, 3 * root], device=device)
+    torch.testing.assert_close(centroids, expected, rtol=0, atol=0)
+    torch.testing.assert_close(
+        fit_gain_centroids(weights[:1], row_scales[:1], iters=3), expected[0].expand(2), rtol=0, atol=0
+    )
+    assert all(event.key != "aten::_local_scalar_dense" for event in profile.key_averages())
+
+
 def test_gain_centroid_fit_preserves_fp64_weights():
     weight = torch.linspace(-2.0, 3.0, 147, dtype=torch.float64).reshape(49, 3).t()
     original = weight.clone()
@@ -264,6 +312,28 @@ def test_gain_centroid_fit_bounds_float64_scratch_for_wide_rows(monkeypatch):
     assert torch.equal(actual, expected)
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_tetra_packs_little_endian_words_without_wide_shift_passes(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    words = torch.tensor(
+        [[0xFEDCBA987654, -1, 0], [0x123456789ABC, 0x8000FFFF0001, -0x800000000000]],
+        device=device, dtype=torch.int64,
+    )
+    for layout in (words, words.T, words[:1, :1]):
+        expected = torch.tensor([
+            [list((int(word) & ((1 << 48) - 1)).to_bytes(6, "little")) for word in row]
+            for row in layout.tolist()
+        ], device=device, dtype=torch.uint8)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            packed = _pack_codes(layout)
+        torch.testing.assert_close(packed, expected, rtol=0, atol=0)
+        assert packed.is_contiguous()
+        assert packed.data_ptr() != layout.data_ptr()
+        if sys.byteorder == "little":
+            assert not any("right_shift" in event.key or "rshift" in event.key for event in profile.key_averages())
+
+
 def test_quantize_weight_shapes_and_tail():
     width, height = 120, 32
     layer = nn.Linear(width, height, bias=False)
@@ -317,6 +387,33 @@ def test_quantize_returns_compact_cpu_tail(width):
     assert storage_bytes == result.tail.numel() * result.tail.element_size()
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_tetra_row_scale_squares_the_owned_normalization_buffer(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(9062)
+    weight = torch.randn((19, 64), generator=rng).to(device)
+    weight[0].zero_()
+    weight[1].mul_(1e-20)
+    config = TetraConfig()
+    layer = nn.Linear(64, 19, bias=False, device=device)
+    task = Tetra(layer, config)
+    task.nsamples = 64
+    hessian = torch.eye(64, device=device)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        result, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+
+    rotation = TetraRotation(64, config.rotation_seed).to(torch.device(device))
+    packed_input = rotation.apply_rows(weight.double())[:, :48]
+    expected = (packed_input.square().sum(dim=1) / 2).sqrt().float()
+    expected[0] = 1e-12
+    torch.testing.assert_close(result.row_scales, expected.cpu(), rtol=2e-6, atol=0)
+    assert all(
+        event.key != "aten::square" or event.input_shapes[0] != [19, 48]
+        for event in profile.key_averages(group_by_input_shape=True)
+    )
+
+
 def test_quantize_large_finite_weights_retain_their_scale():
     width = 24
     layer = nn.Linear(width, 2, bias=False)
@@ -363,6 +460,30 @@ def test_tetra_packed_quiet_row_uses_its_actual_scale(device):
 
     assert output[0].abs() > 0.5
     torch.testing.assert_close(output[1], output[0], atol=0, rtol=1e-6)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float64))
+def test_tetra_reconstruction_loss_scores_original_dead_column_weights(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(9062)
+    weight = torch.randn((8, 64), generator=rng).to(device=device, dtype=dtype) * 0.1
+    weight[:, 7] += 8
+    source = weight.clone()
+    hessian = torch.eye(64, device=device)
+    hessian[7, 7] = 0
+    task = Tetra(nn.Linear(64, 8, bias=False, device=device), TetraConfig())
+    task.nsamples = 64
+    result, loss = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+    torch.testing.assert_close(weight, source, rtol=0, atol=0)
+    expected = (result.quantized_weight.double() - weight.double()).square().sum() / weight.double().square().sum()
+    assert expected > 0.9
+    assert loss == pytest.approx(expected.item(), rel=1e-14)
+    masked = weight.clone()
+    masked[:, 7] = 0
+    reference, _ = task.quantize_weight(masked, hessian, target_dtype=torch.float32)
+    torch.testing.assert_close(result.codes, reference.codes, rtol=0, atol=0)
 
 
 def test_dead_hessian_falls_back_to_identity():
@@ -606,3 +727,23 @@ def test_tetra_quantize_keeps_fp32_rotation_and_codes_under_autocast(device, wid
         assert error <= 1e-6
     for attr in ("codes", "row_scales", "gain_centroids", "tail", "quantized_weight"):
         torch.testing.assert_close(getattr(actual, attr), getattr(expected, attr), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_tetra_reconstruction_loss_widens_only_bounded_panels(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(9098)
+    weight = torch.randn((329, 64), generator=rng).to(device)
+    samples = torch.randn((73, 64), generator=rng).to(device)
+    hessian = samples.T @ samples
+    task = Tetra(nn.Linear(64, 329, bias=False, device=device), TetraConfig())
+    task.nsamples = len(samples)
+    counter = _LargestFloat64Allocation()
+    with counter:
+        result, loss = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+
+    source = weight.double()
+    expected = (result.quantized_weight.double() - source).square().sum() / source.square().sum()
+    assert loss == pytest.approx(expected.item(), rel=1e-14)
+    assert counter.largest < weight.numel()

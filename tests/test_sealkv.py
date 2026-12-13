@@ -376,8 +376,30 @@ def test_batched_prefill_preserves_individual_seal_records():
     for name, bits, dense in zip(("k", "v"), (4, 2), actual):
         expected = torch.cat([layer._read(chunk, name, bits) for chunk in layer._chunks], dim=-2)
         torch.testing.assert_close(dense, expected, rtol=0, atol=0)
-    layer.reorder_cache(torch.tensor([1, 0, 1], device=keys.device))
-    check_materialize()
+    # Grow the arena while retaining packed records for the existing prefix.
+    actual = layer.update(keys[..., :224, :], values[..., :224, :])
+    old_arena = layer._arena
+    layer._arena = layer._stage_arena(layer._chunks)
+    layer._arena_used = len(layer._chunks) - 2
+    assert layer._arena is not old_arena
+    for observed, expected in zip(layer.materialize(), actual):
+        torch.testing.assert_close(observed, expected, rtol=0, atol=0)
+    allocated = sum(t.numel() * t.element_size() for t in layer._arena.values())
+    dense = sum(t.numel() * t.element_size() for block in (layer._chunks[0], layer._chunks[-1]) for t in block.values())
+    assert layer.storage_bytes() == allocated + dense
+
+    indices = torch.tensor([1, 0, 1], device=keys.device)
+    layer.reorder_cache(indices)
+    assert layer._arena is None
+    for observed, expected in zip(layer.materialize(), actual):
+        torch.testing.assert_close(observed, expected.index_select(0, indices), rtol=0, atol=0)
+
+    layer._arena = layer._stage_arena(layer._chunks)
+    layer._arena_used = len(layer._chunks) - 2
+    layer.batch_repeat_interleave(2)
+    assert layer._arena is None
+    for observed, expected in zip(layer.materialize(), actual):
+        torch.testing.assert_close(observed, expected.index_select(0, indices).repeat_interleave(2, dim=0), rtol=0, atol=0)
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize(

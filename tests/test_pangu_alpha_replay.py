@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""PanGu-alpha's last decoder layer must replay with ``ln_f`` + ``custom_query``.
+"""PanGu-alpha's last decoder layer must replay with ``final_layernorm`` + ``custom_query``.
 
-Issue #4093 item 5: ``GPTPanguModel.forward`` applies ``ln_f`` before the last
+Issue #4093 item 5: ``GPTPanguModel.forward`` applies ``final_layernorm`` before the last
 block and passes it ``custom_query = wqe(position_ids)``, so that block's
-``q_proj`` reads query embeddings. Without a replay hook GPTQModel replayed
+``q`` reads query embeddings. Without a replay hook GPTQModel replayed
 layer 0's kwargs (``custom_query=None``) and calibrated the last layer on the
 wrong input (arg0 relative difference 0.953; GPTQ worse than RTN).
 """
@@ -44,7 +44,7 @@ class _PanguTransformer(nn.Module):
         self.h = nn.ModuleList(
             [nn.Module() for _ in range(layers)]
         )
-        self.ln_f = nn.LayerNorm(dim)
+        self.final_layernorm = nn.LayerNorm(dim)
         self.wqe = nn.Embedding(vocab, dim)
 
 
@@ -81,7 +81,7 @@ def test_last_layer_replay_applies_final_norm_and_custom_query():
     assert returned is additional_inputs
     # HF normalizes before the top-query block; replay must match.
     torch.testing.assert_close(
-        layer_input[0], model.transformer.ln_f(hidden), rtol=0.0, atol=0.0
+        layer_input[0], model.transformer.final_layernorm(hidden), rtol=0.0, atol=0.0
     )
     assert layer_input[0].device == torch.device("cpu")
     assert torch.is_tensor(returned["custom_query"])
@@ -95,7 +95,7 @@ def test_last_layer_replay_applies_final_norm_and_custom_query():
 
 
 def test_last_layer_replay_uses_disk_offloaded_modules(tmp_path):
-    """The replay hook must run ``ln_f``/``wqe`` after they were disk-offloaded.
+    """The replay hook must run ``final_layernorm``/``wqe`` after they were disk-offloaded.
 
     Regression for #5135: with the default ``offload_to_disk=True`` the looper
     offloads the non-layer base modules after input capture. As meta
@@ -110,7 +110,7 @@ def test_last_layer_replay_uses_disk_offloaded_modules(tmp_path):
     model = _PanguModel(layers=2, dim=32, vocab=64)
     norm_state = {
         name: tensor.clone()
-        for name, tensor in model.transformer.ln_f.state_dict().items()
+        for name, tensor in model.transformer.final_layernorm.state_dict().items()
     }
     wqe_state = {
         name: tensor.clone()
@@ -125,13 +125,13 @@ def test_last_layer_replay_uses_disk_offloaded_modules(tmp_path):
     reference_wqe.load_state_dict(wqe_state)
 
     offload_to_disk(
-        module=["transformer.ln_f", "transformer.wqe"],
+        module=["transformer.final_layernorm", "transformer.wqe"],
         model=model,
         disk_path=str(tmp_path / "offload"),
         force=True,
     )
     # Trigger: both really went through the offload.
-    assert is_file_backed(model.transformer.ln_f)
+    assert is_file_backed(model.transformer.final_layernorm)
     assert is_file_backed(model.transformer.wqe)
 
     layer_input = [hidden.clone()]
@@ -143,7 +143,7 @@ def test_last_layer_replay_uses_disk_offloaded_modules(tmp_path):
         target_device=torch.device("cpu"),
     )
 
-    assert not is_meta_module(model.transformer.ln_f)
+    assert not is_meta_module(model.transformer.final_layernorm)
     assert not is_meta_module(model.transformer.wqe)
     torch.testing.assert_close(
         layer_input[0], reference_norm(hidden), rtol=0.0, atol=0.0
@@ -255,7 +255,7 @@ def test_awq_top_query_replay_rebuilds_packed_custom_query(captured):
         module_kwargs["custom_query"] = torch.zeros(1, 9, hidden)
 
     out_x, out_kwargs = definition.awq_module_replay_inputs(
-        model.transformer.h[-1].attn, x, module_kwargs
+        model.transformer.h[-1].self_attn, x, module_kwargs
     )
 
     assert out_x is x
@@ -281,7 +281,7 @@ def test_awq_ordinary_block_replay_leaves_custom_query_alone():
         "custom_query": None,
     }
     out_x, out_kwargs = definition.awq_module_replay_inputs(
-        model.transformer.h[0].attn, x, module_kwargs
+        model.transformer.h[0].self_attn, x, module_kwargs
     )
 
     assert out_x is x
@@ -316,7 +316,7 @@ def test_pangu_last_layer_gptq_beats_rtn(tmp_path):
     position_ids = torch.arange(32).unsqueeze(0).expand(4, -1)
     custom_query = hf.transformer.wqe(position_ids)
     with torch.no_grad():
-        reference = hf.transformer.h[-1].attn.q_proj(custom_query).clone()
+        reference = hf.transformer.h[-1].self_attn.q(custom_query).clone()
 
     errors = {}
     for label, config in (
@@ -331,13 +331,13 @@ def test_pangu_last_layer_gptq_beats_rtn(tmp_path):
 
         reloaded = GPTQModel.load(str(save_path), device="cpu", dtype=torch.float32)
         with torch.no_grad():
-            quantized = reloaded.model.transformer.h[-1].attn.q_proj(custom_query)
+            quantized = reloaded.model.transformer.h[-1].self_attn.q(custom_query)
         errors[label] = float((quantized - reference).norm() / reference.norm())
         del reloaded
 
     print(f"[pangu-quality] {errors}")
     assert errors["GPTQ"] < errors["RTN"], (
-        f"GPTQ last-layer q_proj error {errors['GPTQ']:.4f} must beat RTN "
+        f"GPTQ last-layer q error {errors['GPTQ']:.4f} must beat RTN "
         f"{errors['RTN']:.4f}; the top-query layer is calibrated on the wrong input"
     )
 
@@ -397,7 +397,7 @@ def test_pangu_unpadded_calibration_reaches_every_gptq_module(tmp_path, monkeypa
     empty = {name: count for name, count in sample_counts.items() if count <= 0}
     assert not empty, f"modules with an empty Hessian: {empty}"
     assert any(
-        "h.3" in name and "q_proj" in name for name in sample_counts
+        name == "transformer.h.3.self_attn.q" for name in sample_counts
     ), sample_counts
 
 
@@ -419,11 +419,11 @@ def tiny_pangu_2l(tmp_path_factory):
 
 
 def test_last_layer_replay_materializes_lazy_shell(tiny_pangu_2l):
-    """The hook must materialize a meta ``ln_f``/``wqe`` from the lazy turtle.
+    """The hook must materialize a meta ``final_layernorm``/``wqe`` from the lazy turtle.
 
     Regression for #5135: ``GPTQModel.load`` builds the shell on meta and only
     materializes the first decoder layer for input capture. Before the fix
-    ``move_to(ln_f)`` raised ``NotImplementedError`` because a lazy shell has no
+    ``move_to(final_layernorm)`` raised ``NotImplementedError`` because a lazy shell has no
     Accelerate offload hook to restore from.
     """
 
@@ -439,7 +439,7 @@ def test_last_layer_replay_materializes_lazy_shell(tiny_pangu_2l):
         dtype=torch.float32,
     )
     transformer = model.model.transformer
-    assert is_meta_module(transformer.ln_f)
+    assert is_meta_module(transformer.final_layernorm)
     assert is_meta_module(transformer.wqe)
 
     hidden = torch.randn(1, 8, 1024)
@@ -449,7 +449,7 @@ def test_last_layer_replay_materializes_lazy_shell(tiny_pangu_2l):
 
     reference = GPTPanguForCausalLM.from_pretrained(str(tiny_pangu_2l)).eval()
     with torch.no_grad():
-        reference_norm = reference.transformer.ln_f(hidden)
+        reference_norm = reference.transformer.final_layernorm(hidden)
         reference_custom_query = reference.transformer.wqe(position_ids)
 
     layer_input = [hidden.clone()]
@@ -460,7 +460,7 @@ def test_last_layer_replay_materializes_lazy_shell(tiny_pangu_2l):
         target_device=torch.device("cpu"),
     )
 
-    assert not is_meta_module(transformer.ln_f)
+    assert not is_meta_module(transformer.final_layernorm)
     assert not is_meta_module(transformer.wqe)
     torch.testing.assert_close(
         layer_input[0], reference_norm, rtol=0.0, atol=0.0

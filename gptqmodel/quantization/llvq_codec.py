@@ -33,11 +33,19 @@ def llvq_column_scales(weight: torch.Tensor) -> torch.Tensor:
     """
     magnitude = weight.abs()
     tiny = torch.finfo(weight.dtype).tiny
-    row_peak = magnitude.amax(dim=1, keepdim=True).clamp_min(tiny)
-    normalized = magnitude / row_peak
+    row_peak = magnitude.amax(dim=1, keepdim=True)
+    live_rows = row_peak[:, 0] != 0
+    normalized = magnitude / row_peak.clamp_min(tiny)
     normalized.div_(normalized.square().mean(dim=1, keepdim=True).sqrt().clamp_min(tiny))
+    if not bool(live_rows.all()):
+        normalized = normalized[live_rows]
+        if normalized.shape[0] == 0:
+            return weight.new_ones((weight.shape[1],))
     typical = normalized.median(dim=0).values
-    reference = typical.median()
+    positive_typical = typical[typical > 0]
+    if positive_typical.numel() == 0:
+        return torch.ones_like(typical)
+    reference = positive_typical.median()
     scale = (reference / typical.clamp_min(tiny)).clamp(1, MAX_COLUMN_SCALE)
     # Leave ordinary columns alone. Limit amplification to five binary orders
     # and keep finite source values representable in coding coordinates.

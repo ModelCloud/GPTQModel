@@ -236,14 +236,22 @@ def test_cuda_native_error_stays_within_the_documented_bound(qtype, rows):
 
 
 @pytest.mark.parametrize("qtype", ["Q4_0", "Q4_K", "Q6_K"])
-def test_biased_cuda_layer_is_recomputed_exactly(qtype):
-    """A biased CUDA layer never returns the lossy native product (#3789)."""
+def test_biased_cuda_layer_goes_directly_to_the_exact_product(qtype, monkeypatch):
+    """A cold biased layer computes only the product returned to the caller."""
 
     if not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     bridge = _bridge()
     linear, reference, _, gpu = _kernels(qtype, bias=True, cuda=True)
     weight = _ggml_dequantized_weight(bridge, reference)
+    native = bridge.quantized_matmul_cuda
+    native_calls = []
+
+    def observe_native(*args, **kwargs):
+        native_calls.append(True)
+        return native(*args, **kwargs)
+
+    monkeypatch.setattr(bridge, "quantized_matmul_cuda", observe_native)
     torch.manual_seed(11)
     x = torch.randn(4, IN_FEATURES)
 
@@ -252,6 +260,8 @@ def test_biased_cuda_layer_is_recomputed_exactly(qtype):
 
     expected = _oracle(weight, x, linear.bias)
     assert _relative(actual, expected) <= 1e-6
+    assert not native_calls
+    assert not gpu._ggml_cuda_plans
 
 
 def test_exact_epilogue_rule_is_a_static_function_of_bias_presence():
@@ -332,3 +342,30 @@ def test_zero_bias_does_not_change_the_cpu_matmul_path(monkeypatch):
             cpp.bias.fill_(1.0)
             cpp(x.clone())
     assert calls["native"] == 2
+
+
+@pytest.mark.cuda
+def test_unbiased_native_cuda_plan_does_not_repeat_graph_wait(monkeypatch):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    bridge = _bridge()
+    _, reference, _, gpu = _kernels("Q4_0", cuda=True)
+    weight = _ggml_dequantized_weight(bridge, reference)
+    x = torch.randn(4, IN_FEATURES)
+    stream = torch.cuda.Stream()
+    synchronize = bridge._ggml_base.ggml_backend_synchronize
+    explicit_waits = []
+
+    def observe(backend):
+        explicit_waits.append(True)
+        return synchronize(backend)
+
+    with torch.inference_mode(), torch.cuda.stream(stream):
+        device_input = x.to("cuda", non_blocking=True)
+        gpu(device_input)
+        monkeypatch.setattr(bridge._ggml_base, "ggml_backend_synchronize", observe)
+        actual = gpu(device_input)
+    stream.synchronize()
+    expected = _oracle(weight, x)
+    assert _relative(actual.float().cpu(), expected) <= _CUDA_BOUND
+    assert not explicit_waits

@@ -73,9 +73,20 @@ class _AWQLinear(nn.Module):
             self._decode_dtype = None
         return result
 
-    def _load_from_state_dict(self, *args, **kwargs):
-        self._decode_dtype = None
-        return super()._load_from_state_dict(*args, **kwargs)
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
+    ):
+        has_scales = prefix + "scales" in state_dict
+        if has_scales:
+            self._decode_dtype = None
+        previous_errors = len(error_msgs)
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
+        )
+        if has_scales and len(error_msgs) == previous_errors and not self.scales.is_meta:
+            # Copy loads preserve the destination dtype. Derive the metadata
+            # from the actual registered buffer after the load finishes.
+            self._decode_dtype = awq_decode_dtype(self.scales, 4)
 
     def forward(self, x):
         return awq_linear(

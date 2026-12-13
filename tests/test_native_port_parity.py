@@ -568,6 +568,9 @@ def _copy_oracle_state(native, vendored, *, check_key_order=False):
     buffers = dict(vendored.named_buffers())
     native_buffers = _translate_oracle_tensors(dict(native.named_buffers()), buffers)
     for key, buffer in native_buffers.items():
+        if vendored.config.model_type == "gpt_bigcode" and key in {"bias", "transformer.bias"}:
+            # The stock model owns a non-persistent context triangle; GPTBigCode builds live masks.
+            continue
         runtime_buffer = vendored.get_buffer(key)
         assert runtime_buffer.shape == buffer.shape, f"{key}: translated buffer shape differs"
         runtime_buffer.copy_(buffer)

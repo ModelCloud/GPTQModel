@@ -2233,6 +2233,8 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
+        ["ln_cross_attn:!"],
+        ["crossattention.q:!", "crossattention.fused_qkv:!", "crossattention.out:!"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -3450,8 +3452,8 @@
         ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
         ["self_attn.attention.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.c_fc_0", "mlp.c_fc_1"],
-        ["mlp.c_proj"]
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "Exaone4QModel/gptq": {

@@ -32,7 +32,8 @@ def _cpu():
 
 
 def _qwen3_vl():
-    from transformers import Qwen3VLConfig, Qwen3VLForConditionalGeneration
+    from gptqmodel.models.ports.native.qwen3_vl.configuration_qwen3_vl import Qwen3VLConfig
+    from gptqmodel.models.ports.native.qwen3_vl.modeling_qwen3_vl import Qwen3VLForConditionalGeneration
 
     torch.manual_seed(0)
     config = Qwen3VLConfig(
@@ -43,6 +44,7 @@ def _qwen3_vl():
             "num_attention_heads": 4,
             "num_key_value_heads": 2,
             "head_dim": 8,
+            "rope_parameters": {"rope_type": "default", "mrope_section": [2, 1, 1]},
             "vocab_size": 128,
             "max_position_embeddings": 128,
             "pad_token_id": 0,

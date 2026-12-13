@@ -246,11 +246,10 @@ class AllSparkAwqLinear(AWQuantLinear):
         # Reject an unrepresentable storage cast before replacing module state.
         stored_scales = scale_to_storage_dtype(scales, scale_dtype)
         weight = source_weight_out_in(linear)
-        group_index = torch.arange(self.in_features, device=weight.device) // self.group_size
         # Use the stored scale grid (#5605) and keep the source weight's
         # historical promotion with the FP32 affine offset.
         intweight = awq_affine_codes(
-            weight, stored_scales, zeros, group_index, self.maxq, weight_dtype=weight.dtype,
+            weight, stored_scales, zeros, self.group_size, self.maxq, weight_dtype=weight.dtype,
         ).t().to(torch.int32).contiguous()
         qweight, qzeros = pack_awq(intweight, zeros.t().contiguous().to(torch.int32), self.bits)
 

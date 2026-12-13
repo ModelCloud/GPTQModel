@@ -143,7 +143,18 @@ def make_source(
     ).eval()
     torch.manual_seed(123)
     weights, scales, dense = {}, {}, {}
+    released_names = {
+        "token_embedding": "embed_tokens",
+        "fused_qkv": "qkv_proj",
+        "out": "o_proj",
+        "gate": "gate_proj",
+        "up": "up_proj",
+        "down": "down_proj",
+    }
     for name, parameter in model.state_dict().items():
+        prefix, _, tensor_name = name.rpartition(".")
+        owner, separator, leaf = prefix.rpartition(".")
+        source_name = f"{owner}{separator}{released_names.get(leaf, leaf)}.{tensor_name}"
         value = torch.randn(parameter.shape).mul_(0.02).bfloat16()
         if "norm.weight" in name:
             value.fill_(1)
@@ -152,8 +163,8 @@ def make_source(
             packed = torch.randint(
                 0, 256, (value.shape[0], value.shape[1] // 2), dtype=torch.uint8
             )
-            weights[name] = packed
-            scales[name + "_scale"] = torch.full(
+            weights[source_name] = packed
+            scales[source_name + "_scale"] = torch.full(
                 (value.shape[0], value.shape[1] // 32), 120, dtype=torch.uint8
             )
             table = torch.tensor(
@@ -178,7 +189,7 @@ def make_source(
             )
             codes = torch.stack((packed & 15, packed >> 4), dim=-1).flatten(1)
             dense[name] = (table[codes.long()] / 128).bfloat16()
-        elif name.endswith("qkv_proj.weight"):
+        elif name.endswith("fused_qkv.weight"):
             layer = model.model.layers[int(name.split(".")[2])]
             attention = layer.self_attn
             sizes = (
@@ -187,9 +198,9 @@ def make_source(
                 attention.v_size // tp,
             )
             raw = torch.randint(-4, 5, value.shape).to(torch.float8_e4m3fn)
-            weights[name] = raw
+            weights[source_name] = raw
             local_scale_rows = (sum(sizes) + 127) // 128
-            scales[name + "_scale_inv"] = torch.cat(
+            scales[source_name + "_scale_inv"] = torch.cat(
                 [
                     torch.full((local_scale_rows, 1), (rank + 1) / 256)
                     for rank in range(tp)
@@ -202,11 +213,11 @@ def make_source(
             dense[name] = torch.cat([p[i] for i in range(3) for p in parts]).bfloat16()
         elif name.startswith("model.layers.0.mlp.") and name.endswith(".weight"):
             raw = torch.randint(-4, 5, value.shape).to(torch.float8_e4m3fn)
-            weights[name] = raw
-            scales[name + "_scale_inv"] = torch.full((1, 1), 1 / 128)
+            weights[source_name] = raw
+            scales[source_name + "_scale_inv"] = torch.full((1, 1), 1 / 128)
             dense[name] = (raw.float() / 128).bfloat16()
         else:
-            weights[name] = value
+            weights[source_name] = value
     auxiliary = {
         "model.mtp.layers.0.proj.weight": torch.ones(8, 8).to(torch.float8_e4m3fn),
         "model.mtp.layers.0.proj.weight_scale_inv": torch.full((1, 1), 0.25),
@@ -224,7 +235,7 @@ def make_source(
     model.load_state_dict(dense)
     return model, {
         **auxiliary,
-        "model.layers.0.mlp.up_proj.weight": dense["model.layers.0.mlp.up_proj.weight"],
+        "model.layers.0.mlp.up.weight": dense["model.layers.0.mlp.up.weight"],
     }
 
 
@@ -276,7 +287,7 @@ def test_mimo_cpu_gptq_roundtrip(
             if explicit_decoder
             else []
         ),
-        dynamic={r"-:^model\.layers\.0\.mlp\.up_proj$": {}},
+        dynamic={r"-:^model\.layers\.0\.mlp\.up$": {}},
         fallback=None,
         moe=MoEConfig(routing=ExpertsRoutingOverride(num_experts_per_tok="all")),
     )
@@ -315,7 +326,7 @@ def test_mimo_cpu_gptq_roundtrip(
         dtype=dtype,
         attn_implementation="eager",
     )
-    assert model.model.model.layers[0].self_attn.qkv_proj.weight.is_meta
+    assert model.model.model.layers[0].self_attn.fused_qkv.weight.is_meta
     captured_batches = []
     cache_inputs = StageInputsCapture.cache_inputs
 
@@ -323,9 +334,9 @@ def test_mimo_cpu_gptq_roundtrip(
         stage: StageInputsCapture, *args: object, **kwargs: object
     ) -> InputCache:
         first_layer = stage.gptq_model.model.model.layers[0]
-        assert first_layer.self_attn.qkv_proj.weight.is_meta
+        assert first_layer.self_attn.fused_qkv.weight.is_meta
         result = cache_inputs(stage, *args, **kwargs)
-        assert first_layer.self_attn.qkv_proj.weight.is_meta
+        assert first_layer.self_attn.fused_qkv.weight.is_meta
         assert all(torch.isfinite(batch[0]).all() for batch in result.layer_inputs)
         assert all(batch[0].dtype == execution_dtype for batch in result.layer_inputs)
         captured_batches.append(len(result.layer_inputs))
@@ -382,16 +393,16 @@ def test_mimo_cpu_gptq_roundtrip(
         {
             f"model.layers.{layer}.self_attn.{projection}.qweight"
             for layer in range(2)
-            for projection in ("qkv_proj", "o_proj")
+            for projection in ("fused_qkv", "out")
         }
         | {
             f"model.layers.0.mlp.{projection}.qweight"
-            for projection in ("gate_proj", "down_proj")
+            for projection in ("gate", "down")
         }
         | {
             f"model.layers.1.mlp.experts.{expert}.{projection}.qweight"
             for expert in range(4)
-            for projection in ("gate_proj", "up_proj", "down_proj")
+            for projection in ("gate", "up", "down")
         }
     )
     assert len(quantized_modules) == len(expected_quantized) == 18

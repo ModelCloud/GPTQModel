@@ -187,7 +187,7 @@ class RTN:
         if device is None:
             device = self.module.weight.data.device
 
-        clone = self.module.weight.data.to(copy=True, device=device)
+        clone = self.module.weight.data.to(device=device, dtype=torch.float32, copy=True)
         if isinstance(self.module, _ConvNd):
             clone = clone.flatten(1)
         if is_transformers_conv1d(self.module):
@@ -199,7 +199,7 @@ class RTN:
                 device=clone.device,
             )
             clone = torch.cat((clone, pad), dim=1)
-        return clone.float()
+        return clone
 
     @staticmethod
     def truncate_last_dim(tensor: torch.Tensor, length: int) -> torch.Tensor:
