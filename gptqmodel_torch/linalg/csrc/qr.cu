@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -166,7 +167,11 @@ __global__ void factor_kernel(const T* input, T* workspace, T* coefficients,
   for (int pivot = 0; pivot < columns; ++pivot) {
     T* vector = packed + pivot * rows;
     if (column_group == 0) {
-      reflector(vector, tau, pivot, rows, lane);
+#if defined(__HIP_PLATFORM_AMD__)
+      reflector<T, true>(vector, tau, pivot, rows, lane);
+#else
+      reflector<T, std::is_same_v<T, double>>(vector, tau, pivot, rows, lane);
+#endif
     }
     __syncthreads();
 
@@ -244,7 +249,9 @@ std::tuple<at::Tensor, at::Tensor> qr(const at::Tensor& matrix) {
   if (batch == 0) {
     return {q, r};
   }
-  const bool fused = rows <= 32;
+  // Narrow factors can form Q in the factorization block. For wider
+  // matrices the extra Q blocks better parallelize the reflector application.
+  const bool fused = rows <= 32 || (rows <= 64 && columns <= 16);
   const size_t packed_bytes = rows * columns * matrix.element_size();
   auto workspace = fused ? at::Tensor() : at::empty(matrix.sizes(), matrix.options());
   auto coefficients = fused ? at::Tensor() : at::empty({batch, columns}, matrix.options());
@@ -381,20 +388,36 @@ __global__ void panel_kernel(double* work, double* vectors, double* tau,
   }
 }
 
-__global__ void wy_kernel(const double* gram, const double* tau,
-                          double* triangular, int width) {
+// Build each small T redundantly per block, then apply it to a coalesced
+// strip of V. The panel no longer needs a global T or a separate GEMM.
+__global__ void wy_kernel(const double* gram, const double* tau, const double* vectors,
+                          double* w, int width, int span) {
+  __shared__ double triangular[kPanelColumns * kPanelColumns];
   const int row = threadIdx.x;
   for (int column = 0; column < width; ++column) {
-    if (row < column) {
-      double dot = 0;
-      for (int k = row; k < column; ++k) {
-        dot = fma(triangular[row * width + k], gram[k * width + column], dot);
+    if (row < width) {
+      if (row < column) {
+        double dot = 0;
+        for (int k = row; k < column; ++k) {
+          dot = fma(triangular[row * width + k], gram[k * width + column], dot);
+        }
+        triangular[row * width + column] = -tau[column] * dot;
+      } else if (row == column) {
+        triangular[row * width + column] = tau[column];
       }
-      triangular[row * width + column] = -tau[column] * dot;
-    } else {
-      triangular[row * width + column] = row == column ? tau[column] : 0;
     }
     __syncthreads();
+  }
+
+  const int coordinate = blockIdx.x * blockDim.x + threadIdx.x;
+  if (coordinate < span) {
+    for (int column = 0; column < width; ++column) {
+      double value = 0;
+      for (int k = column; k < width; ++k) {
+        value = fma(triangular[column * width + k], vectors[k * span + coordinate], value);
+      }
+      w[column * span + coordinate] = value;
+    }
   }
 }
 
@@ -421,12 +444,14 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
     panel_kernel<<<1, kThreads, shared_bytes, stream>>>(
         work.mutable_data_ptr<double>(), v.mutable_data_ptr<double>(),
         tau.mutable_data_ptr<double>(), n, offset, width);
-    auto triangular = at::empty({width, width}, matrix.options());
     // Build the WY factor H0 ... Hk = I - V T V^T with W = V T^T.
     auto gram = project(v, v, stream);
-    wy_kernel<<<1, width, 0, stream>>>(gram.const_data_ptr<double>(),
-        tau.const_data_ptr<double>(), triangular.mutable_data_ptr<double>(), width);
-    auto w = at::mm(triangular, v);
+    auto w = at::empty_like(v);
+    constexpr int threads = 128;
+    const int span = n - offset;
+    wy_kernel<<<(span + threads - 1) / threads, threads, 0, stream>>>(
+        gram.const_data_ptr<double>(), tau.const_data_ptr<double>(), v.const_data_ptr<double>(),
+        w.mutable_data_ptr<double>(), width, span);
     if (n - offset > width) {
       auto trailing = work.slice(0, offset + width).slice(1, offset);
       // Apply the current panel's reflectors to the trailing columns.
