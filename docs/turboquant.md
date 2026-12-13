@@ -380,8 +380,13 @@ use the existing attention implementation.
 Run the attention-only comparison against PyTorch BF16 SDPA with
 `python scripts/benchmark_sealkv_attention.py --batch 1 8 --context 16384 65536`.
 The benchmark uses the Qwen3-8B attention geometry and identical cached values
-for both paths. Model layers and the cost of appending and sealing tokens are
-outside its timing window.
+for both paths and includes K4V2 when both 2 and 4 are selected. Pass
+`--all-pairs` to benchmark every combination of selected widths,
+`--strip 1 2 4 8` to compare split sizes at each batch and context, or
+`--cuda-graph` to measure replay latency.
+Model layers and cache updates are outside this attention timing. Run
+`python scripts/benchmark_sealkv_attention.py --seal-latency --batch 1 8 --bits 2 4`
+to time cache append and arena staging on steps with and without sealing.
 
 The default CPTC codebook uses the published 10-bit-window coefficients and
 Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
@@ -447,8 +452,8 @@ These are live cache-tensor sizes for **one Qwen3-8B-shaped attention layer and
 one sequence** (8 KV heads, head width 128). Each measurement follows a prefill
 and one decode step. Counts include the dense sink and recent window, packed
 keys and values, means, scales, codebook, rotation signs and reserved packed
-capacity. Model weights, temporary attention buffers and CUDA allocator overhead
-are outside this metric.
+capacity. Model weights, the shared attention workspace and CUDA allocator
+overhead are outside this metric.
 
 | Cache | 4,096 tokens | 16,384 tokens | 65,536 tokens | Reduction at 65,536 | Compression at 65,536 |
 | --- | ---: | ---: | ---: | ---: | ---: |

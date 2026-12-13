@@ -68,6 +68,9 @@ def test_cuda_codec_matches_torch(bits, width, dtype):
         block = layer._seal({"k": x, "v": -x})
         output = layer._read(block, "k", bits)
         layer.cuda_backend = None
+        reference = layer._seal({"k": x, "v": -x})
+        for name, data in block.items():
+            torch.testing.assert_close(data, reference[name], atol=0, rtol=0)
         expected = layer._read(block, "k", bits)
         torch.testing.assert_close(output, expected, atol=0, rtol=0)
 
@@ -77,9 +80,14 @@ def test_cuda_codec_matches_torch(bits, width, dtype):
     "kb,vb,dtype,mask_kind",
     [
         (2, 2, torch.bfloat16, None),
+        (2, 3, torch.bfloat16, "bool"),
+        (2, 4, torch.bfloat16, "additive"),
+        (3, 2, torch.bfloat16, "additive"),
+        (3, 3, torch.bfloat16, None),
         (3, 4, torch.float16, "bool"),
-        (4, 3, torch.float32, "additive"),
         (4, 2, torch.bfloat16, "additive"),
+        (4, 3, torch.float32, "additive"),
+        (4, 4, torch.bfloat16, None),
     ],
 )
 @torch.inference_mode()
@@ -89,9 +97,9 @@ def test_fused_attention_matches_packed_cache(kb, vb, dtype, mask_kind):
     from gptqmodel.utils import sealkv_cuda
 
     torch.manual_seed(18)
-    dim = 64
+    dim = 128 if dtype == torch.bfloat16 else 64
     config = LlamaConfig(
-        hidden_size=384, head_dim=dim, num_attention_heads=6, num_key_value_heads=2, num_hidden_layers=1
+        hidden_size=6 * dim, head_dim=dim, num_attention_heads=6, num_key_value_heads=2, num_hidden_layers=1
     )
     cache = make_kv_quant_cache(config, SealKVConfig(kb, vb))
     layer = cache.layers[0]
@@ -170,10 +178,10 @@ def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch):
     from gptqmodel.utils import sealkv_cuda
 
     cfg = Qwen3Config(
-        num_hidden_layers=1,
+        num_hidden_layers=2,
         vocab_size=64,
-        hidden_size=128,
-        head_dim=32,
+        hidden_size=512,
+        head_dim=128,
         num_attention_heads=4,
         num_key_value_heads=2,
         intermediate_size=256,
@@ -187,9 +195,12 @@ def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch):
     for cache in (fused, reference):
         model(ids[:, :-1], cache=cache, use_cache=True)
     monkeypatch.setattr(reference, "sealkv_decode", None)
-    monkeypatch.setattr(fused.layers[0], "_materialize", lambda *_: pytest.fail("unexpected dense K/V replay"))
+    for layer in fused.layers:
+        monkeypatch.setattr(layer, "_materialize", lambda *_: pytest.fail("unexpected dense K/V replay"))
     actual = model(ids[:, -1:], cache=fused, use_cache=True).logits
     expected = model(ids[:, -1:], cache=reference, use_cache=True).logits
     assert fused.get_seq_length() == 401
-    assert fused.layers[0]._arena_used == 2
+    assert all(layer._arena_used == 2 for layer in fused.layers)
+    assert fused.layers[0]._attention_workspace is fused.layers[1]._attention_workspace
+    assert fused.layers[0]._attention_workspace
     torch.testing.assert_close(actual, expected, atol=0.005, rtol=0.01)

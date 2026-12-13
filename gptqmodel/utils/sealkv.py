@@ -93,6 +93,7 @@ class SealKVLayer(TurboQuantLayer):
         super().__init__(state)
         self._arena = None
         self._arena_used = 0
+        self._attention_workspace = state._sealkv_attention_workspace
         self.mlx_backend = None
 
     def _prepare(self):
@@ -114,7 +115,11 @@ class SealKVLayer(TurboQuantLayer):
     def _seal(self, block):
         record = {}
         for name, bits in (("k", self.state.config.key_bits), ("v", self.state.config.value_bits)):
-            rotated = _unrotate(block[name].float(), self.signs)
+            rows = block[name]
+            if self.cuda_backend and rows.numel():
+                rotated = self.cuda_backend.rotate_for_sealing(rows, self.signs)
+            else:
+                rotated = _unrotate(rows.float(), self.signs)
             mean = rotated.mean(-2, keepdim=True)
             step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
             levels = (mean / step.float().clamp_min(1e-30)).round().clamp(-8, 7).long()
@@ -222,8 +227,12 @@ class SealKVLayer(TurboQuantLayer):
             start = 0
         else:
             start = used
+        new_chunks = chunks[1 + used : 1 + count]
         for n, t in arena.items():
-            torch.stack([c[n] for c in chunks[1 + used : 1 + count]], out=t[used:count])
+            if count == used + 1:
+                t[used].copy_(new_chunks[0][n])
+            else:
+                torch.stack([c[n] for c in new_chunks], out=t[used:count])
         for i in range(start, count):
             chunks[1 + i] = {n: t[i] for n, t in arena.items()}
         return arena
@@ -231,6 +240,7 @@ class SealKVLayer(TurboQuantLayer):
     def reset(self):
         self._arena = None
         self._arena_used = 0
+        self._attention_workspace.clear()
         super().reset()
 
     def reorder_cache(self, beam_idx):
@@ -265,6 +275,7 @@ class SealKVLayer(TurboQuantLayer):
             self.state.config.value_bits,
             mask,
             scale,
+            workspace=self._attention_workspace,
         )
         self._arena = arena
         self._arena_used = len(chunks) - 2
