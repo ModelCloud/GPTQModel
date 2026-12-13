@@ -221,6 +221,28 @@ def test_codebook_fits_keep_candidate_selection_on_the_device():
     ) == 0
 
 
+def test_fit_gaussian_table_respects_deterministic_cuda_mode():
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    spec = CPTCSpec(bits=4, trellis_depth=4)
+    options = {"device": "cuda", "sample_blocks": 96, "rounds": 5, "seed": 8785}
+    enabled = torch.are_deterministic_algorithms_enabled()
+    warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+    try:
+        torch.use_deterministic_algorithms(False)
+        expected = fit_gaussian_table(spec, **options)
+        torch.use_deterministic_algorithms(True)
+        first = fit_gaussian_table(spec, **options)
+        second = fit_gaussian_table(spec, **options)
+    finally:
+        torch.use_deterministic_algorithms(enabled, warn_only=warn_only)
+
+    assert first.dtype == torch.uint8
+    assert torch.unique(expected).numel() > 10
+    assert torch.equal(first, expected)
+    assert torch.equal(second, first)
+
+
 @pytest.mark.parametrize("bits", range(1, 7))
 @pytest.mark.parametrize("block_size", (128, 256))
 def test_packing_and_decoder_match_independent_oracle(bits, block_size):

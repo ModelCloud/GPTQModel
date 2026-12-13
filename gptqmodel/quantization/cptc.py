@@ -348,7 +348,11 @@ def fit_gaussian_table(
         cells = torch.where(mirrored, 2 * (spec.table_size - 1) - cells, cells)
         targets = torch.where(mirrored, -samples.flatten(), samples.flatten())
         counts = torch.bincount(cells, minlength=spec.table_size)
-        sums = torch.bincount(cells, weights=targets, minlength=spec.table_size)
+        if targets.is_cuda and torch.are_deterministic_algorithms_enabled():
+            # Weighted CUDA bincount has no deterministic implementation.
+            sums = targets.new_zeros(spec.table_size).scatter_add_(0, cells, targets)
+        else:
+            sums = torch.bincount(cells, weights=targets, minlength=spec.table_size)
         means = torch.where(counts > 0, sums / counts.clamp_min(1), table)
         if spec.trellis_depth > 6:
             means[-1] = 0
