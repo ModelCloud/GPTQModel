@@ -167,24 +167,25 @@ def _dense_task(device, dead_columns=DEAD_COLUMNS, **qcfg_overrides):
 
 
 def _fail_nth_block_update(monkeypatch, fail_at):
-    """Raise OOM from the ``fail_at``-th CUDA ``Err1.matmul`` block update."""
+    """Inject an OOM into the requested CUDA trailing-weight update."""
 
-    real_matmul = torch.Tensor.matmul
+    real_addmm = torch.addmm
     state = {"calls": 0, "failed": False}
 
-    def flaky(self, other):
+    def flaky(input, mat1, mat2, **kwargs):
         if (
-            self.device.type == "cuda"
-            and self.dim() == 2
-            and tuple(self.shape) == (DENSE_ROWS, DENSE_BLOCK)
+            input.device.type == "cuda"
+            and tuple(mat1.shape) == (DENSE_ROWS, DENSE_BLOCK)
+            and kwargs.get("out") is input
+            and kwargs.get("alpha") == -1.0
         ):
             state["calls"] += 1
             if state["calls"] == fail_at:
                 state["failed"] = True
                 raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 20.00 MiB")
-        return real_matmul(self, other)
+        return real_addmm(input, mat1, mat2, **kwargs)
 
-    monkeypatch.setattr(torch.Tensor, "matmul", flaky)
+    monkeypatch.setattr(torch, "addmm", flaky)
     return state
 
 
