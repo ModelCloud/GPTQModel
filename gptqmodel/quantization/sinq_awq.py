@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 import torch
 import torch.nn as nn
@@ -272,7 +272,8 @@ def _target_linears(
     return targets
 
 
-@torch.inference_mode()
+@torch.inference_mode(False)
+@torch.no_grad()
 def capture_linear_inputs(
     model: nn.Module,
     batches: Iterable[Dict[str, torch.Tensor]],
@@ -281,31 +282,48 @@ def capture_linear_inputs(
     device: torch.device,
     max_samples: int,
     forward_module: Optional[nn.Module] = None,
+    is_routed: Optional[Callable[[str], bool]] = None,
 ) -> tuple[Dict[str, torch.Tensor], int, int]:
-    """Capture the native input of every target linear.
-
-    One calibration batch is staged on the accelerator and then moved to the
-    host, so the device holds a single batch of activations instead of the
-    whole capture and pays one synchronization per batch rather than one per
-    module. The host copy is in the model's compute dtype and keeps at most
-    ``max_samples`` activation rows per target.
-    """
+    """Capture native rows from at most `max_samples` calibration batches."""
 
     captured: Dict[str, List[torch.Tensor]] = {name: [] for name in targets}
-    staged: Dict[str, List[torch.Tensor]] = {}
+    snapshots: Dict[tuple[int, int, bool], tuple[torch.Tensor, torch.Tensor]] = {}
+    keep_mask = None
+    keep_shape = None
     handles = []
     compute_dtype = next(model.parameters()).dtype
 
     def make_hook(name):
-        def hook(module, args, _output):
-            if not args or not torch.is_tensor(args[0]):
+        routed = is_routed is not None and is_routed(name)
+
+        def hook(_module, args, _output):
+            if not args or not torch.is_tensor(args[0]) or args[0].ndim < 2:
                 return
-            feature = args[0].detach()
-            if feature.ndim < 2:
+            feature = args[0]
+            keep = None
+            if keep_mask is not None and not routed:
+                if (
+                    feature.shape[:-1] == keep_shape
+                    or (feature.ndim == 2 and feature.shape[0] == keep_mask.numel())
+                ):
+                    keep = keep_mask
+            # The same tensor can be rewritten between sibling calls. A
+            # distinct version needs its own snapshot, and an inference input
+            # from outside this forward has no trustworthy version.
+            key = None if torch.is_inference(feature) else (id(feature), feature._version, keep is not None)
+            if key in snapshots:
+                captured[name].append(snapshots[key][1])
                 return
-            staged.setdefault(name, []).append(
-                feature.reshape(-1, feature.shape[-1])
-            )
+            rows = feature.detach().reshape(-1, feature.shape[-1])
+            if keep is not None:
+                rows = rows[keep.to(rows.device)]
+            if not rows.shape[0]:
+                return
+            host = rows.to(device="cpu", dtype=compute_dtype, copy=True)
+            if key is not None:
+                snapshots[key] = (feature, host)
+            captured[name].append(host)
+
         return hook
 
     try:
@@ -321,24 +339,33 @@ def capture_linear_inputs(
                 key: value.to(device) if torch.is_tensor(value) else value
                 for key, value in batch.items()
             }
+            keep_mask = None
+            input_ids = batch.get("input_ids")
+            mask = batch.get("attention_mask")
+            if torch.is_tensor(input_ids):
+                if torch.is_tensor(mask) and mask.ndim == 2 and mask.shape == input_ids.shape:
+                    real_tokens = int(mask.count_nonzero())
+                    if real_tokens != input_ids.numel():
+                        keep_shape = mask.shape
+                        keep_mask = inputs["attention_mask"].ne(0).reshape(-1)
+                    tokens += real_tokens
+                else:
+                    tokens += input_ids.numel()
             (forward_module or model)(**inputs)
             samples += 1
-            input_ids = inputs.get("input_ids")
-            if torch.is_tensor(input_ids):
-                tokens += int(input_ids.numel())
-            for name, rows in staged.items():
-                captured[name].extend(row.to(device="cpu") for row in rows)
-            staged.clear()
+            snapshots.clear()
     finally:
         for handle in handles:
             handle.remove()
 
     features = {}
+    combined = {}
     for name, chunks in captured.items():
         if chunks:
-            features[name] = torch.cat(chunks, dim=0).to(
-                device="cpu", dtype=compute_dtype
-            )
+            key = tuple(id(chunk) for chunk in chunks)
+            if key not in combined:
+                combined[key] = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
+            features[name] = combined[key]
     return features, samples, tokens
 
 
@@ -351,6 +378,7 @@ def compute_sinq_awq_scales(
     max_samples: int,
     grid: int = AWQ_SCALE_GRID,
     logger=None,
+    is_routed: Optional[Callable[[str], bool]] = None,
 ) -> SinqAwqCalibration:
     """Run the A-SINQ calibration pass and return per-module scales."""
 
@@ -373,7 +401,11 @@ def compute_sinq_awq_scales(
         torch.cuda.reset_peak_memory_stats(device)
 
     decoder = model.get_decoder() if hasattr(model, "get_decoder") else None
-    forward_module = decoder if isinstance(decoder, nn.Module) else None
+    forward_module = None
+    if isinstance(decoder, nn.Module):
+        decoder_modules = {id(module) for module in decoder.modules()}
+        if all(id(module) in decoder_modules for module in targets.values()):
+            forward_module = decoder
 
     capture_started = time.perf_counter()
     features, samples, tokens = capture_linear_inputs(
@@ -383,6 +415,7 @@ def compute_sinq_awq_scales(
         device=device,
         max_samples=max_samples,
         forward_module=forward_module,
+        is_routed=is_routed,
     )
     result.capture_seconds = time.perf_counter() - capture_started
     result.samples = samples

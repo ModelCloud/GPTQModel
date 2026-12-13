@@ -29,6 +29,38 @@ layout are unchanged.
 This implementation is clean-room from the published algorithm. The reference
 repository was read only to compare behavior; no reference code was copied.
 
+## A-SINQ capture
+
+Capture runs only the decoder when it owns every requested projection. A
+selected head or other outer projection requires the full model forward.
+Previously, any available decoder was selected even when a target was outside it.
+
+Sequence-aligned dense projections now exclude padding on their own captured
+inputs. Routed projections and shapes without an unambiguous tokenizer-row
+mapping keep their observed rows. The token count describes real input tokens
+when a matching two-dimensional attention mask is available.
+
+```mermaid
+flowchart TD
+    T["compute_sinq_awq_scales"] --> B{"Decoder owns all targets?"}
+    B -- yes --> D["Run the decoder"]
+    B -- no --> M["Run the full model"]
+    D --> C["capture_linear_inputs"]
+    M --> C
+    C --> A{"Dense rows align with padding mask?"}
+    A -- yes --> F["Select real rows"]
+    A -- no --> U["Retain observed rows"]
+    F --> H["Snapshot input on CPU"]
+    U --> H
+    H --> S["Share snapshots and complete matching capture sequences"]
+```
+
+Device-to-host copies used to be repeated for every module and every batch.
+Projections that receive the same version of a tensor and the same row policy
+now share a CPU snapshot. Mutations or distinct views retain independent
+snapshots. Concatenated CPU storage is shared only when the complete ordered
+snapshot sequence is identical. Every projection still searches its own weight.
+
 ## What ships
 
 - `SINQConfig` and `METHOD.SINQ` / `FORMAT.SINQ`.

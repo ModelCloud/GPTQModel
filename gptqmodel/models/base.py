@@ -4748,6 +4748,17 @@ class BaseQModel(nn.Module):
                 self.model.to(target_device)
             self.model.eval()
             self.model.config.use_cache = False
+            module_plan = self.module_plan()
+            layer_prefixes = tuple(f"{path}." for path in self.extract_layers_node())
+
+            def is_routed(name):
+                for prefix in layer_prefixes:
+                    if name.startswith(prefix):
+                        layer_index, _, module_path = name[len(prefix):].partition(".")
+                        if layer_index.isdigit() and module_plan.is_expert(module_path):
+                            return True
+                return False
+
             stats = compute_sinq_awq_scales(
                 self.model,
                 prepared,
@@ -4756,6 +4767,7 @@ class BaseQModel(nn.Module):
                 max_samples=qcfg.awq_samples,
                 grid=qcfg.awq_grid,
                 logger=log,
+                is_routed=is_routed,
             )
         finally:
             if use_cache is not None:
