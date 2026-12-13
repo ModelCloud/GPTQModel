@@ -687,8 +687,8 @@ def test_defused_dense_gate_up_checkpoint_warns_and_keeps_split_keys(tmp_path):
     for filename in os.listdir(save_dir):
         if filename.endswith(".safetensors"):
             state.update(load_file(os.path.join(save_dir, filename)))
-    assert "model.layers.0.mlp.gate_proj.qweight" in state
-    assert "model.layers.0.mlp.up_proj.qweight" in state
+    assert "model.layers.0.mlp.gate.qweight" in state
+    assert "model.layers.0.mlp.up.qweight" in state
     assert not any("gate_up_proj" in name for name in state)
 
     warnings = hf_compat_warnings(
@@ -699,8 +699,8 @@ def test_defused_dense_gate_up_checkpoint_warns_and_keeps_split_keys(tmp_path):
     assert len(warnings) == 1
     warning = warnings[0]
     assert "model.layers.0.mlp.gate_up_proj" in warning
-    assert "model.layers.0.mlp.gate_proj.*" in warning
-    assert "model.layers.0.mlp.up_proj.*" in warning
+    assert "model.layers.0.mlp.gate.*" in warning
+    assert "model.layers.0.mlp.up.*" in warning
     assert "GPTQModel.load" in warning
 
     # A loaded quantized checkpoint is re-defused, so a re-save must warn too.

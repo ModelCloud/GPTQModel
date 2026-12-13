@@ -249,3 +249,25 @@ flowchart TD
 
 Introduced in [PR #4034](https://github.com/ModelCloud/GPTQModel/pull/4034) for
 [issue #4013](https://github.com/ModelCloud/GPTQModel/issues/4013).
+
+### Defused dense projections
+
+`hf_compat_warnings` checks the live module's Defuser marker or known class
+before looking for the split gate and up pair. It reports the pair actually
+present in the checkpoint. This covers canonical `gate` and `up` output from
+Phi-3 as well as older split spellings. Dense MLPs that have always owned split
+projections do not need that compatibility warning.
+
+| Weight owner | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Marked canonical defused MLP | Omit compatibility warning | Report canonical split keys and the expected fused key |
+| Released split spelling | Report legacy split keys | Report actual split keys |
+| Native split MLP | No warning | No warning |
+
+```mermaid
+flowchart TD
+    S["hf_compat_warnings"] --> D["_defused_dense_gate_up_modules inspects live owner"]
+    D --> G{"Defused with both split children?"}
+    G -->|Yes| W["Report split payload keys and Transformers fused owner"]
+    G -->|No| E["No defused-projection warning"]
+```
