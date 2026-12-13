@@ -90,6 +90,29 @@ flowchart TD
 | Ordinary IDs | Convert each ID to a spelling and join | Decode the SentencePiece IDs in TokeNicer |
 | Retained special, added, or nonordinary pieces | Existing provider formatter | Existing provider formatter |
 
+## Bounded Llama ByteFallback decode
+
+Once GPT-QModel has loaded and normalized a checkpoint's vendored Llama
+tokenizer, a bounded ByteFallback graph can use TokeNicer for eligible ID rows.
+This includes the released InternVL2-4B tokenizer. GPT-QModel keeps the
+checkpoint's selected whitespace and special-token behavior. The framework
+decoder handles larger vocabularies, explicitly supplied tokenizers, mutable
+decoder access, and malformed byte runs that require the original replacement
+rules.
+
+```mermaid
+flowchart TD
+    A["Normalized vendored Llama provider"] --> B{"Bounded ByteFallback decoder available?"}
+    B -->|Yes| C["TokeNicer decode for eligible rows"]
+    B -->|No| D["Framework decode"]
+    C -->|Unsupported row| D
+```
+
+| Decode case | Earlier provider | Updated provider |
+| --- | --- | --- |
+| Bounded ByteFallback graph and qualified IDs | Framework decode | TokeNicer reconstruction |
+| Larger graph, explicit backend, or malformed byte run | Framework decode | Framework decode |
+
 ## Salesforce CTRL
 
 The original Salesforce CTRL checkpoint still uses GPT-QModel's `CTRLTokenizer`
