@@ -128,6 +128,7 @@ def _twla_ternary_gemm_kernel(
     shifts_ptr,
     bias_ptr,
     out_ptr,
+    wide_rows_ptr,
     M,
     N,
     K,
@@ -144,6 +145,7 @@ def _twla_ternary_gemm_kernel(
     stride_om,
     stride_on,
     HAS_BIAS: tl.constexpr,
+    REPAIR_FP16_ROTATION: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
@@ -157,13 +159,18 @@ def _twla_ternary_gemm_kernel(
     lane_bits = tl.arange(0, 16) * 2
 
     IS_FP16: tl.constexpr = x_ptr.dtype.element_ty == tl.float16
-    ACC_DTYPE: tl.constexpr = tl.float32 if IS_FP16 else tl.float64
+    ACC_DTYPE: tl.constexpr = tl.float32 if IS_FP16 or REPAIR_FP16_ROTATION else tl.float64
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=ACC_DTYPE)
-    for k0 in range(0, tl.cdiv(K, BLOCK_K) * BLOCK_K, BLOCK_K):
+    k_end = tl.cdiv(K, BLOCK_K) * BLOCK_K
+    row_mask = offs_m < M
+    if REPAIR_FP16_ROTATION:
+        row_mask = row_mask & tl.load(wide_rows_ptr + offs_m, mask=row_mask, other=False)
+        k_end = tl.where(tl.sum(row_mask.to(tl.int32), 0) > 0, k_end, 0)
+    for k0 in range(0, k_end, BLOCK_K):
         group = k0 // group_size
         x = tl.load(
             x_ptr + offs_m[:, None] * stride_xm + (k0 + offs_k)[None, :] * stride_xk,
-            mask=(offs_m[:, None] < M) & ((k0 + offs_k)[None, :] < K),
+            mask=row_mask[:, None] & ((k0 + offs_k)[None, :] < K),
             other=0.0,
         )
         words = tl.load(
@@ -185,7 +192,7 @@ def _twla_ternary_gemm_kernel(
         ).to(tl.float32)
         # Finite FP16 scales and shifts give |weight| < 2**18, so this
         # bound leaves every term and the whole FP32 tile sum finite.
-        if not IS_FP16 and tl.max(tl.abs(x.to(tl.float32))) >= 2.0**110 / BLOCK_K:
+        if not IS_FP16 and not REPAIR_FP16_ROTATION and tl.max(tl.abs(x.to(tl.float32))) >= 2.0**110 / BLOCK_K:
             acc += _wide_tile_product(
                 x_ptr, qweight_ptr, offs_m, offs_n, k0, M, N, K,
                 stride_xm, stride_xk, stride_qwk, stride_qwn, scale, shift,
@@ -212,6 +219,8 @@ def _twla_ternary_gemm_kernel(
                 product = tl.dot(x, hi)
                 product = tl.dot(x, mid, product)
                 acc += tl.dot(x, lo, product).to(tl.float64)
+            elif REPAIR_FP16_ROTATION:
+                acc += tl.dot(x, weight, input_precision="ieee")
             else:
                 acc += tl.dot(x, weight, input_precision="ieee").to(tl.float64)
 
@@ -225,7 +234,7 @@ def _twla_ternary_gemm_kernel(
     tl.store(
         out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
         out,
-        mask=(offs_m[:, None] < M) & (offs_n[None, :] < N),
+        mask=row_mask[:, None] & (offs_n[None, :] < N),
     )
 
 
@@ -237,6 +246,7 @@ def _validate(
     group_size: int,
     bias: Optional[torch.Tensor],
     out: Optional[torch.Tensor],
+    output_dtype: torch.dtype,
 ) -> tuple[int, int, int]:
     if x.ndim != 2:
         raise ValueError("TWLA GEMM expects a two-dimensional activation.")
@@ -270,10 +280,10 @@ def _validate(
     if qweight.device != x.device:
         raise ValueError("TWLA GEMM packed weight must share the activation device.")
     if out is not None:
-        if out.dtype is not x.dtype or tuple(out.shape) != (rows, out_features):
+        if out.dtype is not output_dtype or tuple(out.shape) != (rows, out_features):
             raise ValueError(
                 f"TWLA GEMM output has dtype/shape {out.dtype}/{tuple(out.shape)}, "
-                f"expected {x.dtype}/{(rows, out_features)}."
+                f"expected {output_dtype}/{(rows, out_features)}."
             )
         if out.device != x.device:
             raise ValueError("TWLA GEMM output must share the activation device.")
@@ -295,15 +305,36 @@ def twla_gemm(
     group_size: int,
     bias: Optional[torch.Tensor] = None,
     out: Optional[torch.Tensor] = None,
+    *,
+    fp16_rotation: bool = False,
 ) -> torch.Tensor:
     """Launch the fused TWLA ternary GEMM and return the output tensor."""
 
-    rows, in_features, out_features = _validate(x, qweight, scales, shifts, group_size, bias, out)
+    if fp16_rotation and x.dtype != torch.float32:
+        raise ValueError("TWLA GEMM expects FP32 values for a widened FP16 rotation.")
+    output_dtype = torch.float16 if fp16_rotation else x.dtype
+    rows, in_features, out_features = _validate(x, qweight, scales, shifts, group_size, bias, out, output_dtype)
     if out is None:
-        out = torch.empty((rows, out_features), dtype=x.dtype, device=x.device)
+        out = torch.empty((rows, out_features), dtype=output_dtype, device=x.device)
     if rows == 0 or out_features == 0:
         return out
 
+    if fp16_rotation:
+        # Keep the FP16 tensor-core path for ordinary rows. The second launch
+        # skips their work on device and overwrites only rows whose rotated
+        # values cannot be sent through a half input.
+        narrowed = x.to(torch.float16)
+        wide_rows = torch.isinf(narrowed).any(dim=1)
+        _launch_twla_gemm(narrowed, qweight, scales, shifts, group_size, bias, out)
+        _launch_twla_gemm(x, qweight, scales, shifts, group_size, bias, out, wide_rows=wide_rows)
+    else:
+        _launch_twla_gemm(x, qweight, scales, shifts, group_size, bias, out)
+    return out
+
+
+def _launch_twla_gemm(x, qweight, scales, shifts, group_size, bias, out, *, wide_rows=None):
+    rows, in_features = x.shape
+    out_features = qweight.shape[1]
     block_m, block_n, num_warps, num_stages = twla_gemm_tile(
         rows, tuning_family(x.device), x.dtype
     )
@@ -321,6 +352,7 @@ def twla_gemm(
             shifts,
             bias if bias is not None else qweight,
             out,
+            wide_rows if wide_rows is not None else qweight,
             rows,
             out_features,
             in_features,
@@ -337,6 +369,7 @@ def twla_gemm(
             out.stride(0),
             out.stride(1),
             HAS_BIAS=bias is not None,
+            REPAIR_FP16_ROTATION=wide_rows is not None,
             BLOCK_M=block_m,
             BLOCK_N=block_n,
             BLOCK_K=block_k,
@@ -344,7 +377,6 @@ def twla_gemm(
             num_stages=num_stages,
             enable_fp_fusion=False,
         )
-    return out
 
 
 __all__ = [

@@ -234,6 +234,33 @@ flowchart TD
 
 ## Forward dispatch
 
+For FP16 input with KOTMS enabled, the two activation rotations use FP32.
+CPU carries those values through the decoded FP32 matmul and rounds the
+visible output to FP16. On a fused device, the native path retains its usual
+FP16 tensor-core reduction for ordinary rows. A device-side mask selects
+rows whose rotated values overflow that temporary FP16 representation and
+recomputes only those rows from the original FP32 rotation. Both paths add
+the checkpoint bias before output rounding.
+
+```mermaid
+flowchart TD
+  A["TwlaTorchLinear.forward: FP16 input with KOTMS"] --> B["apply_kronecker in FP32"]
+  B --> C{"_can_use_fused?"}
+  C -- No --> D["_forward_torch in FP32"]
+  C -- Yes --> E["twla_gemm: FP16 tensor-core pass and overflow mask"]
+  E --> F{"Any overflowing row in the tile?"}
+  F -- No --> G["Keep ordinary result"]
+  F -- Yes --> H["Recompute and replace flagged rows from wide activations"]
+  D --> I["Visible FP16 result"]
+  G --> I
+  H --> I
+```
+
+| Stage | Before | After |
+| --- | --- | --- |
+| FP16 KOTMS activation | Each rotation product rounded to FP16 | Rotation is FP32 through activation processing |
+| Fused FP16 reduction | Read all rotated values as FP16 | Preserve the usual FP16 result for ordinary rows and replace range-risk rows before their visible output |
+
 The fused kernel decodes the packed words, applies the per-group scale and
 shift, and runs the contraction in one launch. The portable loop stays as the
 control path and as the fallback for targets whose launch has not been
