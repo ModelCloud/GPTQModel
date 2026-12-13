@@ -73,13 +73,13 @@ def _calibration(tokenizer):
     return calibration
 
 
-def _quantize(model_dir: Path, output_dir: Path, jointq, calibration, *, dynamic=None):
+def _quantize(model_dir: Path, output_dir: Path, jointq, calibration, *, dynamic=None, group_size=32):
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.quantization.config import QuantizeConfig
 
     quantize_config = QuantizeConfig(
         bits=4,
-        group_size=32,
+        group_size=group_size,
         desc_act=False,
         jointq=jointq,
         dynamic=dynamic,
@@ -105,6 +105,41 @@ def _packed_tensors(path: Path):
     return load_file(str(path / "model.safetensors"))
 
 
+def test_jointq_paper_regularization_follows_real_llama_roles(tmp_path, monkeypatch):
+    from gptqmodel.quantization import JointQConfig
+    from gptqmodel.quantization.jointq import JointQ
+
+    source = tmp_path / "source"
+    source.mkdir()
+    tokenizer = _build_tiny_llama_fixture(source)
+    observed = {}
+    resolve = JointQ._resolve_regularization
+
+    def record(task):
+        value = resolve(task)
+        observed[task._named_module.full_name] = (value, task._retry_enabled(value))
+        return value
+
+    monkeypatch.setattr(JointQ, "_resolve_regularization", record)
+    _quantize(
+        source, tmp_path / "quantized", JointQConfig(regularization="paper"),
+        _calibration(tokenizer), group_size=-1,
+    )
+    assert observed["model.layers.0.self_attn.v"] == (0.15, False)
+    assert observed["model.layers.0.mlp.gate"] == (0.15, False)
+    assert observed["model.layers.0.mlp.up"] == (0.15, False)
+    assert observed["model.layers.0.mlp.down"] == (0.01, False)
+    assert observed["model.layers.0.self_attn.q"] == (0.0, True)
+
+
+def test_jointq_paper_regularization_keeps_untyped_and_fused_modules_untuned():
+    from gptqmodel.quantization.jointq import paper_regularization
+
+    assert paper_regularization(4, -1, 64, "self_attn.v_proj") == 0.15
+    assert paper_regularization(4, -1, 64, "self_attn.v", roles=()) == 0.0
+    assert paper_regularization(4, -1, 64, "mlp.fused", roles=("gate", "up")) == 0.0
+
+
 @pytest.mark.slow
 def test_jointq_model_quantize_save_reload_inference(tmp_path: Path):
     from gptqmodel import BACKEND, GPTQModel
@@ -122,7 +157,7 @@ def test_jointq_model_quantize_save_reload_inference(tmp_path: Path):
     _quantize(model_dir, gptq_dir, None, calibration)
 
     jointq_config = JointQConfig()
-    gptq_projection = "model.layers.0.self_attn.q_proj"
+    gptq_projection = "model.layers.0.self_attn.q"
     dynamic = {gptq_projection: {"jointq": None}}
     model = _quantize(model_dir, jointq_dir, jointq_config, calibration, dynamic=dynamic)
 
