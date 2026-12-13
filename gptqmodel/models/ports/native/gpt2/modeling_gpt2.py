@@ -153,7 +153,8 @@ class GPT2PreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, (GPT2Attention, GPT2MLP)):
-            nn.init.normal_(module.down.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
+            residual = module.out if isinstance(module, GPT2Attention) else module.down
+            nn.init.normal_(residual.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
 
 
 class GPT2Model(GPT2PreTrainedModel):
