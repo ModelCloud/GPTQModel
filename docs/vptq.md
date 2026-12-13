@@ -380,7 +380,7 @@ selectable.
 | --- | --- | --- |
 | AUTO rank for `FORMAT.VPTQ` | [`vptq_cuda.py:33`](https://github.com/ModelCloud/GPTQModel/blob/50a5b9fe0/gptqmodel/nn_modules/qlinear/vptq_cuda.py#L33) and [`vptq_torch.py:49`](https://github.com/ModelCloud/GPTQModel/blob/50a5b9fe0/gptqmodel/nn_modules/qlinear/vptq_torch.py#L49) both declared `100`, so the selector's stable sort kept registry order and `VPTQ_TORCH` won. | `VPTQCudaLinear` declares `110`; the tie is gone and the native kernel is tried first. |
 | Availability check | `validate_once` only rejected ROCm and a missing CUDA device, so a raised rank would have selected a kernel whose JIT extension never built | `validate_once` also probes `vptq_cuda_runtime_available()` and returns that build error, so AUTO falls back to `VPTQLinear`. |
-| Benchmark script bias | `scripts/benchmark_vptq_cuda.py` passed the stored FP32 `module.bias` straight to the native op, which `RuntimeError`s on the dtype mismatch | The script narrows an exactly representable bias the way `VPTQCudaLinear.forward` does. |
+| Benchmark script bias | `scripts/benchmark_vptq_cuda.py` passed the stored FP32 `module.bias` straight to the native op, which `RuntimeError`s on the dtype mismatch | The script and `VPTQCudaLinear.forward` pass canonical FP32 bias directly to the native kernel. |
 
 CUDA linear inference preserves finite FP16 codebook sums even when they
 cannot be represented by one FP16 coefficient. The ordinary kernel still
@@ -485,13 +485,25 @@ checkpoint bias keeps its range; through `VPTQLinear.forward`,
 `VPTQCudaLinear.forward`, and the shared `linear_fp32_reduce` helper, a bias
 wider than the activation is added after a wide reduction and the result is
 rounded once to the activation dtype. A narrower bias is widened losslessly
-inside the epilogue. The native fused kernel only accepts a bias whose dtype
-matches its low-precision output, so it is skipped when the stored bias has a
-value that FP16/BF16 cannot represent. An FP32 buffer whose values are all
-representable is narrowed losslessly for the kernel: it adds the bias after its
-own FP32 (FP64 for BF16) accumulation, so only the storage dtype changes. See
+inside the epilogue. The fused CUDA kernel reads the stored FP32 bias or an
+activation-typed bias and adds it after the packed reduction, before rounding
+the output. Previously, the host checked whether all FP32 bias values would
+survive narrowing, and capture and nonrepresentable values took the dense
+path. The packed path now reads the same FP32 storage in eager execution and
+graph replay. See
 [low-precision bias epilogues](low-precision-bias-epilogue.md) for the full
 flow, including FP4 and FP8.
+
+```mermaid
+flowchart TD
+    A["VPTQCudaLinear.forward"] --> B{"Packed geometry and bias dtype eligible?"}
+    B -->|Yes| C["vptq_cuda_linear"]
+    C --> D["Packed reduction then add stored bias"]
+    B -->|No| E["_dequantize_cuda"]
+    E --> F["Dense wide reduction then add stored bias"]
+    D --> G["Round to activation dtype"]
+    F --> G
+```
 
 VPTQ checkpoints are not understood by Transformers, vLLM, or SGLang, and the
 checkpoint/resume feature is not available for VPTQ quantizations.
