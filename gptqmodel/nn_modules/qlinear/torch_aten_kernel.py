@@ -35,6 +35,7 @@ from ._fused_train_state import (
     restore_fused_train_state,
 )
 from ._numerics import (
+    cpu_matmul_preserve_dtype,
     linear_wide_bias,
     matmul_fp32_reduce,
     needs_wide_bias_epilogue,
@@ -553,7 +554,7 @@ class TorchAtenLinear(PackableQuantLinear):
         if dense_weight.dtype == x.dtype:
             if bias is not None:
                 return matmul_fp32_reduce(x, dense_weight, bias)
-            return torch.matmul(x, dense_weight)
+            return cpu_matmul_preserve_dtype(x, dense_weight)
         # Wide decode: promote the activation for this call, accumulate in
         # FP32, add the stored bias there, and round once at output. The
         # reconstructed weight stays call-local.
