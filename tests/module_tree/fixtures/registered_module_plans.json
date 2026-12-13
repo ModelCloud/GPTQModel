@@ -2072,7 +2072,7 @@
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
-        ["mlp.up"],
+        ["mlp.fused_gate_up"],
         ["mlp.down"]
       ]
     },

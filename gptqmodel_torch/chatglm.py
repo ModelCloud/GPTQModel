@@ -52,9 +52,6 @@ class _ChatGLMAttention(_InterleavedRotaryAttention):
 
 
 class _ChatGLMMLP(FusedSwiGLU):
-    up_name = "up"
-    down_name = "down"
-
     def __init__(self, config, group):
         super().__init__(
             config["hidden_size"], config["ffn_hidden_size"], bias=config.get("add_bias_linear", False),
@@ -186,6 +183,14 @@ class StandaloneChatGLM(_StandaloneDecoder):
         )
 
     def normalize_checkpoint_index(self, index):
+        from .checkpoint import rename_checkpoint_keys
+
+        index = rename_checkpoint_keys(
+            index,
+            lambda name: name.replace(".mlp.dense_h_to_4h.", ".mlp.fused_gate_up.")
+            .replace(".mlp.up.", ".mlp.fused_gate_up."),
+            "ChatGLM",
+        )
         # The original forward derives frequencies from config. Preserve the
         # serialized buffer for consumers of older checkpoint schemas.
         ref = index.refs.get(self.auxiliary_tensor_keys[0])
@@ -194,3 +199,8 @@ class StandaloneChatGLM(_StandaloneDecoder):
         )):
             raise ValueError("Invalid ChatGLM rotary frequency buffer")
         return index
+
+    @staticmethod
+    def checkpoint_export_key(name):
+        """Publish the released fused SwiGLU input as ``dense_h_to_4h``."""
+        return name.replace(".mlp.fused_gate_up.", ".mlp.dense_h_to_4h.")

@@ -286,7 +286,7 @@
     "default": {
       "layers": {
         "transformer.encoder.layers": [
-        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
+        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.fused_gate_up"], "boundary": "mlp", "feature": "mlp.fused_gate_up", "status": "ok"}]}
         ]
       }
     },
@@ -294,7 +294,7 @@
       "spec": {"fixture": "fixtures/ports/chatglm/checkpoint_contracts.json", "key": ["THUDM/chatglm2-6b", "config"]},
       "layers": {
         "transformer.encoder.layers": [
-        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
+        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.fused_gate_up"], "boundary": "mlp", "feature": "mlp.fused_gate_up", "status": "ok"}]}
         ]
       }
     },
@@ -302,7 +302,7 @@
       "spec": {"fixture": "fixtures/ports/chatglm/checkpoint_contracts.json", "key": ["THUDM/chatglm3-6b", "config"]},
       "layers": {
         "transformer.encoder.layers": [
-        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
+        {"layers": "0-27", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.fused_gate_up"], "boundary": "mlp", "feature": "mlp.fused_gate_up", "status": "ok"}]}
         ]
       }
     },
@@ -310,7 +310,7 @@
       "spec": {"fixture": "fixtures/ports/chatglm/checkpoint_contracts.json", "key": ["THUDM/glm-4-9b-chat", "config"]},
       "layers": {
         "transformer.encoder.layers": [
-        {"layers": "0-39", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
+        {"layers": "0-39", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": null, "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.fused_gate_up"], "boundary": "mlp", "feature": "mlp.fused_gate_up", "status": "ok"}]}
         ]
       }
     },

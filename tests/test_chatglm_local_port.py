@@ -373,7 +373,7 @@ def _oracle(weights, config, ids, positions, padding):
         residual = normalized if config.apply_residual_connection_post_layernorm else hidden
         hidden = attention + (residual.float() if config.fp32_residual_connection else residual)
         normalized = norm(hidden, prefix + "post_attention_layernorm")
-        gate, up = linear(normalized, prefix + "mlp.up").chunk(2, -1)
+        gate, up = linear(normalized, prefix + "mlp.fused_gate_up").chunk(2, -1)
         output = linear(F.silu(gate) * up, prefix + "mlp.down")
         residual = normalized if config.apply_residual_connection_post_layernorm else hidden
         hidden = output + (residual.float() if config.fp32_residual_connection else residual)
