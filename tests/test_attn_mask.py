@@ -4,6 +4,7 @@
 import pytest
 import torch
 
+import gptqmodel.utils.attn_mask as attn_mask
 from gptqmodel.utils.attn_mask import apply_keep_mask_bt, normalize_seq_mask
 
 
@@ -223,8 +224,6 @@ def test_keep_mask_compacts_once_in_batch_major_order(device):
 
 def test_replay_reuses_the_normalized_keep_mask(monkeypatch):
     """The same captured mask must reduce to token validity only once (#8379)."""
-    import gptqmodel.utils.attn_mask as attn_mask
-
     calls = 0
     original = attn_mask._normalize_seq_mask
 
@@ -265,8 +264,6 @@ def test_replay_cache_invalidates_after_in_place_mask_update():
 
 def test_replay_cache_releases_masks_that_go_out_of_scope():
     import gc
-
-    import gptqmodel.utils.attn_mask as attn_mask
 
     mask = torch.ones(1, 1, 4, 4, dtype=torch.bfloat16)
     normalize_seq_mask(mask)
