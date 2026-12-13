@@ -195,6 +195,28 @@ def test_ports_contain_no_pre_5_23_compatibility_code():
     )
 
 
+def test_ports_do_not_fork_shared_runtime_cache_classes():
+    """A cache copy splits ``isinstance`` with the framework's generation stack.
+
+    ``GenerationMixin._prepare_cache_for_generation`` builds the cache and
+    hands it to ``forward``, and ports reject foreign caches with
+    ``isinstance``. The classes must stay the framework's until generation
+    itself is package-owned; see "Shared runtime contracts" in
+    ``MODELING_VOCABULARY.md``.
+    """
+
+    from transformers import cache_utils
+
+    shared = {name for name in dir(cache_utils) if not name.startswith("_")}
+    forked = {}
+    for path in _port_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and node.name in shared:
+                forked[f"{path.relative_to(PORTS)}:{node.lineno}"] = node.name
+    assert not forked, f"ports must not redefine framework cache classes: {forked}"
+
+
 def test_stale_pattern_exceptions_are_exact_and_used():
     for relative, idioms in STALE_PATTERN_EXCEPTIONS.items():
         path = PORTS / relative
