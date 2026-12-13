@@ -290,6 +290,18 @@ and Schur Replay additionally replays the candidate scales for each 16-column
 group. The portable Torch path therefore spends most of its time in small
 tensor operations, not arithmetic.
 
+After all groups commit their E2M1 units, finalization records the packed
+codes and rescales the private replay buffer in place.
+
+```mermaid
+flowchart LR
+    A["Before: replay units"] --> B["Record E2M1 codes"]
+    A --> C["Multiply block scales into a separate FP32 output"]
+    D["Now: replay units"] --> E["Record E2M1 codes"]
+    E --> F["Multiply block scales in the replay buffer"]
+    F --> G["Return the replay buffer as the FP32 output"]
+```
+
 `NVFP4Config.half_window` (default 4) sets the candidate window: the incoming
 max-scaled value plus `2 * half_window + 1` proposal-centered E4M3 grid
 points, so `candidates = 2 * half_window + 2` (10 at the default). The solver
