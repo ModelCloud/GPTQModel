@@ -170,6 +170,19 @@ flowchart TD
 | Ordinary long ID row | Python lookup and join | TokeNicer join with original continuation handling |
 | Short cold row, mutable decoder, or custom token rules | Reference formatter | Reference formatter |
 
+## Released TokeNicer ByteLevel decoding
+
+Package-owned ByteLevel providers can use the TokeNicer C decoder from the
+published wheel. TokeNicer's compact scalar decoder takes precedence when
+available. The published bounded batch decoder can also decode a single row
+using the same vocabulary bytes. The provider's existing Rust decoder handles
+other ID containers and rows outside the native decoder's budget.
+
+| TokeNicer capability | Earlier decode route | Current decode route |
+| --- | --- | --- |
+| Bounded native batch decoder only | Provider's Rust decoder | TokeNicer C for eligible rows |
+| Compact scalar decoder with bounded batch decoder | Compact scalar, then Rust | Compact scalar, then bounded native batch, then Rust |
+
 ## Upstream provenance
 
 Tokenicer 0.0.21 added
