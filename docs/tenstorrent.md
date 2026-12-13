@@ -161,6 +161,21 @@ flowchart TD
     classDef fail fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
 ```
 
+When `embed_bits` is requested, `quantize_model_blockfloat()` rounds
+the model's input embedding to that grid. The quantizer and
+`save_blockfloat_model()` find its registered path through
+`get_input_embeddings()`. This handles both released and native module
+names and keeps the packed embedding width under the same path in
+`bits_per_layer`.
+
+```mermaid
+flowchart LR
+    A["get_input_embeddings"] --> B["_input_embedding_path"]
+    B --> C["_quantize_embedding_on_grid"]
+    B --> D["_quantized_prefixes"]
+    D --> E["save_blockfloat_model"]
+```
+
 For native reload, `build_blockfloat_model()` resolves checkpoint module
 names against the constructed native shell. It uses each packed module's
 logical weight key to find the registered owner and applies that mapping to
