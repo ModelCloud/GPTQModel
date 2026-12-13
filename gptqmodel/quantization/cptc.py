@@ -522,7 +522,9 @@ def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
     # the last wave (#8574).
     peak = decoded_values.abs().amax()
     overflow = finite & ~torch.isfinite(peak)
-    return scale, paths, finite, overflow, peak
+    # Return the reconstruction: a caller that feeds it back (YAQA) would
+    # otherwise repeat the gather and scale multiply (#8775).
+    return scale, paths, decoded_values, finite, overflow, peak
 
 
 def _resolve_storage_device(weight_device, device, storage_device):
@@ -635,7 +637,7 @@ def quantize_weight(
             )
             invalid |= ~finite
         else:
-            scale, path, finite, block_overflow, block_peak = _encode_block_batch(
+            scale, path, _reconstruction, finite, block_overflow, block_peak = _encode_block_batch(
                 blocks, counts_all[block_start:block_end], _TABLE_STORAGE_SCALE, limits, decoded, spec, native,
             )
             invalid |= ~finite

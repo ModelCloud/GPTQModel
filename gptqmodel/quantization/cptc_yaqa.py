@@ -290,7 +290,7 @@ def quantize_calibrated_weight(
 
                 def encode(target, rows, cols):
                     blocks = target.flatten(1)
-                    scale, paths, finite, block_overflow, block_peak = _encode_block_batch(
+                    scale, paths, reconstructed, finite, block_overflow, block_peak = _encode_block_batch(
                         blocks, spec.block_size, table_loading, limits, decoded, spec, native
                     )
                     valid.logical_and_(finite)
@@ -303,7 +303,7 @@ def quantize_calibrated_weight(
                     )
                     packed[rows, cols] = pack_states(paths, spec)
                     scales[rows, cols] = scale
-                    return (decoded[paths.long()].float() * scale[:, None]).reshape_as(target)
+                    return reconstructed.reshape_as(target)
 
         input_feedback = block_feedback(sketch.input, input_signs, TILE_COLUMNS, damping)
         output_feedback = block_feedback(sketch.output, output_signs, tile_rows, damping)
