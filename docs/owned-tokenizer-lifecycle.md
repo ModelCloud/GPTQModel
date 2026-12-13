@@ -178,6 +178,10 @@ available. The published bounded batch decoder can also decode a single row
 using the same vocabulary bytes. The provider's existing Rust decoder handles
 other ID containers and rows outside the native decoder's budget.
 
+The same route accepts a serialized decoder sequence containing one ByteLevel
+stage, as found in the released LFM2 and LFM2-VL tokenizer graphs. Sequences
+with additional decoder stages use their existing provider.
+
 | TokeNicer capability | Earlier decode route | Current decode route |
 | --- | --- | --- |
 | Bounded native batch decoder only | Provider's Rust decoder | TokeNicer C for eligible rows |
