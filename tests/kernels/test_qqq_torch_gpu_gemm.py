@@ -325,3 +325,30 @@ def test_tile_shape_is_a_performance_knob_only(monkeypatch, group_size, rows):
         for tile in sorted(tiles):
             monkeypatch.setattr(qqq_gemm_triton, "qqq_gemm_tile", lambda *_args, tile=tile: tile)
             assert torch.equal(module(x), expected), tile
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA/HIP required")
+def test_qqq_torch_fp32_cuda_fallback_protects_integer_dot_from_autocast():
+    k = n = 128
+    source = torch.nn.Linear(k, n, bias=True, dtype=torch.float32)
+    with torch.no_grad():
+        source.weight.fill_(1)
+        source.bias.fill_(-127)
+    layer = qqq_module.QQQTorchLinear(
+        bits=4, group_size=-1, sym=True, desc_act=False,
+        in_features=k, out_features=n, bias=True,
+    )
+    layer.pack(source, torch.ones((n, 1)))
+    assert layer.B.eq(0x11111111).all()
+    assert layer.s_channel.eq(1 / 16).all()
+    layer = layer.cuda().eval()
+    layer.post_init()
+    x = torch.ones((2, k), dtype=torch.float32, device="cuda")
+    expected = (x.double().sum(dim=1, keepdim=True) - 127).to(x.dtype).expand(-1, n)
+
+    with torch.inference_mode():
+        ordinary = layer(x)
+        with torch.autocast("cuda", dtype=torch.float16):
+            actual = layer(x)
+    torch.testing.assert_close(ordinary, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
