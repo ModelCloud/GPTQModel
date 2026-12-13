@@ -82,6 +82,16 @@ flowchart LR
     T --> D["Build the owned decoder and output head"]
 ```
 
+## BLOOM tensor-parallel partial sums
+
+The BLOOM legacy exact mode reads dense weight slices and accumulates its
+output and FFN down projections in shard order. Those projections do not
+execute their module-level calibration hook. The effective quantization plan
+now explicitly keeps both dense in this configuration. QKV and the FFN up
+projection continue through the normal quantization path. AWQ quantizes
+those eligible projections without scale folding in this variant because
+its usual fold assumes the dense targets execute their module forwards.
+
 ## Porting policy
 
 - **Every supported model is ported.** Each `MODEL_MAP` definition selects its
