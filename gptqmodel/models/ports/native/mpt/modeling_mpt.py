@@ -80,7 +80,6 @@ class MptModel(MptPreTrainedModel):
         position_ids=None,
         inputs_embeds=None,
         use_cache=None,
-        prefix_mask=None,
         **kwargs,
     ):
         if (input_ids is None) == (inputs_embeds is None):
@@ -92,6 +91,7 @@ class MptModel(MptPreTrainedModel):
         if position_ids is None:
             position_ids = (torch.arange(hidden.size(1), device=hidden.device) + offset).unsqueeze(0)
         if self.config.attn_config.prefix_lm:
+            prefix_mask = kwargs.pop("prefix_mask", None)
             attention_mask = _mpt_causal_mask(self.config, hidden, attention_mask, cache, position_ids, prefix_mask)
         mask = create_causal_mask(self.config, hidden, attention_mask, cache, position_ids)
         bias = build_mpt_alibi_tensor(
