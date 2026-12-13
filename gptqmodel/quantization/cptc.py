@@ -502,22 +502,20 @@ def _encode_block_batch(blocks, count, loading, limits, decoded, spec, native):
     """
     scale, finite = _block_scales(blocks, count, loading, limits)
     paths = _encode_scaled_blocks(blocks, scale, decoded, spec, native)
-    if bool(finite):
-        # ``paths`` is int32; indexing accepts it directly, and the gathered
-        # values are a fresh tensor we can scale in place.
-        decoded_values = decoded[paths]
-        if decoded_values.dtype == scale.dtype:
-            decoded_values.mul_(scale.unsqueeze(-1))
-        else:
-            decoded_values = decoded_values * scale.unsqueeze(-1)
-        if not bool(torch.isfinite(decoded_values).all()):
-            peak = decoded_values.abs().max()
-            raise ValueError(
-                f"CPTC cannot encode this weight: a decoded block value reaches {float(peak):.6g}, "
-                "which exceeds the float32 range; use a method with a wider scale format or keep "
-                "the layer dense"
-            )
-    return scale, paths, finite
+    # ``paths`` is int32; indexing accepts it directly, and the gathered
+    # values are a fresh tensor we can scale in place.
+    decoded_values = decoded[paths]
+    if decoded_values.dtype == scale.dtype:
+        decoded_values.mul_(scale.unsqueeze(-1))
+    else:
+        decoded_values = decoded_values * scale.unsqueeze(-1)
+    # Keep both rejections as device-side flags so a tile wave does not drain
+    # the stream: ``finite`` reports a non-finite source and ``overflow`` a
+    # decoded value outside FP32. The owning caller observes them once after
+    # the last wave (#8574).
+    peak = decoded_values.abs().amax()
+    overflow = finite & ~torch.isfinite(peak)
+    return scale, paths, finite, overflow, peak
 
 
 def _resolve_storage_device(weight_device, device, storage_device):
@@ -613,6 +611,8 @@ def quantize_weight(
         counts[-1] -= padding
         counts_all = counts.repeat(out_features)
     invalid = torch.zeros((), device=device, dtype=torch.bool)
+    overflow = torch.zeros((), device=device, dtype=torch.bool)
+    overflow_peak = torch.zeros((), device=device, dtype=torch.float32)
     rows_per_batch = max(1, batch_size // blocks_per_row)
     for start in range(0, out_features, rows_per_batch):
         end = min(start + rows_per_batch, out_features)
@@ -628,12 +628,22 @@ def quantize_weight(
             )
             invalid |= ~finite
         else:
-            scale, path, finite = _encode_block_batch(
+            scale, path, finite, block_overflow, block_peak = _encode_block_batch(
                 blocks, counts_all[block_start:block_end], _TABLE_STORAGE_SCALE, limits, decoded, spec, native,
             )
             invalid |= ~finite
+            overflow |= block_overflow
+            overflow_peak = torch.maximum(
+                overflow_peak, torch.where(block_overflow, block_peak, overflow_peak.new_zeros(()))
+            )
             scales[start:end].copy_(scale.view(end - start, blocks_per_row))
         packed[start:end].copy_(pack_states(path, spec).view(end - start, blocks_per_row, spec.block_bytes))
+    if bool(overflow):
+        raise ValueError(
+            f"CPTC cannot encode this weight: a decoded block value reaches {float(overflow_peak):.6g}, "
+            "which exceeds the float32 range; use a method with a wider scale format or keep "
+            "the layer dense"
+        )
     if bool(invalid):
         raise ValueError("CPTC cannot encode non-finite weights")
     return packed, table.to(storage_device).contiguous(), coeffs, scales
