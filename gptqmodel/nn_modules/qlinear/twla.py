@@ -223,13 +223,7 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                     ),
                 )
             if "g_idx" not in self._buffers:
-                g_idx = (
-                    torch.zeros(self.in_features, dtype=torch.int32, device=device)
-                    if self.group_size == -1
-                    else torch.arange(self.in_features, dtype=torch.int32, device=device)
-                    // self.group_size
-                )
-                self.register_buffer("g_idx", g_idx)
+                self.register_buffer("g_idx", self._canonical_group_indices(device))
             if "twla_l" not in self._buffers:
                 self.register_buffer(
                     "twla_l",
@@ -261,6 +255,18 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                     torch.zeros(self.out_features, dtype=self.bias_dtype, device=device),
                 )
 
+    def _canonical_group_indices(self, device) -> torch.Tensor:
+        if self.group_size == -1:
+            return torch.zeros(self.in_features, dtype=torch.int32, device=device)
+        return torch.arange(self.in_features, dtype=torch.int32, device=device) // self.group_size
+
+    def _validate_group_indices(self, g_idx: torch.Tensor) -> None:
+        if not torch.equal(g_idx, self._canonical_group_indices(g_idx.device)):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: buffer `g_idx` must describe "
+                "canonical contiguous groups."
+            )
+
     def _validate_loaded_state(self) -> None:
         expected = {
             "qweight": (self.in_features // TRITS_PER_WORD, self.out_features),
@@ -283,6 +289,7 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             tensor = getattr(self, name, None)
             if not isinstance(tensor, torch.Tensor) or tensor.numel() != 1:
                 raise ValueError(f"{type(self).__name__} `{self.name}`: `{name}` must be a scalar.")
+        self._validate_group_indices(self.g_idx)
         # A 2-bit lane holds the unused code 3 only when both of its bits are
         # set. Inspect the packed words instead of decoding the full [out, in]
         # matrix, so corrupt external checkpoints fail here without adding a
@@ -350,6 +357,7 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
         if scales is None or shifts is None or g_idx is None:
             raise ValueError("TwlaTorchLinear.pack requires scales, shifts and g_idx.")
         require_no_forward(self, "pack TWLA weights")
+        self._validate_group_indices(g_idx)
 
         expects_bias = self._bias_expected
         if expects_bias is None:

@@ -79,6 +79,15 @@ flowchart TD
     M --> O
 ```
 
+The grouped inversion allocates its final factor tensor on the active
+device. Each successful inverse writes one group slice and releases its
+temporary before the next inverse. A CPU retry allocates its own tensor.
+
+| Group-factor assembly | Before | After |
+| --- | --- | --- |
+| Successful inversion | Keep every factor, then allocate the stacked copy | Keep the destination and one factor at a time |
+| Failed group or device | Abandon the assembly | Abandon the partial destination and use the same retry or fallback |
+
 ## Two calibration streams
 
 The block objective compares the quantized block against the full-precision
@@ -286,6 +295,27 @@ and peak device memory from 0.57 GiB to 2.3-2.8 GiB; the final-block KL path
 adds one vocabulary projection per subset, measured at about 7-12 s and
 0.3 GiB. A larger budget is not monotonically better: the SmolLM2 row at
 `alpha=2.0` is where the trust region starts trading accuracy for step size.
+
+## First-order feedback at zero alpha
+
+The grouped solve uses alpha to decide whether first-order compensation is
+active. At zero alpha it runs the grouped second-order recurrence without
+forming gradient products. Inside an active solve, rows with zero beta have
+zero first-order state.
+
+| Trust budget | Before | After |
+| --- | --- | --- |
+| Zero alpha | Form the gradient product and multiply it by zero beta | Run only the second-order feedback |
+| Positive alpha | Form the first-order state and propagate it through the grouped feedback | Preserve the recurrence and clear inactive rows before the second product |
+
+```mermaid
+flowchart TD
+    A["_g2ptq_quantize resolves alpha"] --> B{"Positive alpha?"}
+    B -- Yes --> C["trust_region_beta, then first-order and second-order feedback"]
+    B -- No --> D["g2ptq_compensate uses the grouped factor only"]
+    C --> E["Packed result"]
+    D --> E
+```
 
 ## Configuration
 

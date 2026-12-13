@@ -1615,11 +1615,12 @@ def test_floatx_source_quantizes_with_default_auto_nf12(tmp_path, monkeypatch, l
     else:
         _build_gpt_oss_mxfp4_source(model_dir)
 
+    query_path = "model.layers.0.self_attn.q"
     preprocessed = []
     original_preprocess = GPTQProcessor.preprocess
 
     def spy(self, module, *args, **kwargs):
-        if module.full_name == "model.layers.0.self_attn.q_proj":
+        if module.full_name == query_path:
             preprocessed.append(type(module.module))
         return original_preprocess(self, module, *args, **kwargs)
 
@@ -1647,14 +1648,14 @@ def test_floatx_source_quantizes_with_default_auto_nf12(tmp_path, monkeypatch, l
     )
     # NF12 is still used for the Hessian forward of the dense source.
     assert any(
-        event["module"] == "model.layers.0.self_attn.q_proj"
+        event["module"] == query_path
         for event in model.auto_dtype_cast_events
     )
 
     logged = {str(row["module"]) for row in model.quant_log}
-    assert "self_attn.q_proj" in logged
+    assert "self_attn.q" in logged
     if layout == "gpt_oss_mxfp4":
         # The fused MXFP4 experts must decode from _blocks/_scales, not stay
         # on meta, so they reach the quantizer like any dense projection.
-        assert "mlp.experts.0.gate_proj" in logged
-        assert "mlp.experts.0.down_proj" in logged
+        assert "mlp.experts.0.gate" in logged
+        assert "mlp.experts.0.down" in logged

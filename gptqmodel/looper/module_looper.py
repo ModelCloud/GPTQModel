@@ -1992,6 +1992,9 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 disk_path=self.gptq_model.quantize_config.offload_to_disk_path,
                 source_root=self.gptq_model.model_local_path,
                 source_checkpoint=getattr(self.gptq_model, "checkpoint_file_name", None),
+                source_tensor_resolver=getattr(
+                    getattr(self.gptq_model, "checkpoint_source", None), "resolve_tensor_source", None
+                ),
             )
 
         for processor in self.processors:
@@ -2374,6 +2377,9 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                     named_module.state.setdefault("layer_module", layer_module)
             elif capture_only_flags.get(name, False):
                 subset[name].state["capture_only"] = True
+
+            if plan is not None and not is_lm_head_module:
+                subset[name].state["projection_roles"] = plan.roles(name)
 
             if plan is not None and plan.is_expert(name):
                 subset[name].state["is_routed_expert"] = True

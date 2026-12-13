@@ -33,9 +33,8 @@ def _proxy(model):
     return proxy
 
 
-def from_pretrained(cls, *args, **kwargs):
-    bridge = _bridge(cls)
-    result = _FrameworkModel.from_pretrained.__func__(bridge, *args, **kwargs)
+def _restore(result, cls):
+    """Return ``result`` wearing the package class again."""
     if isinstance(result, tuple):
         model, *rest = result
         if model.__class__ is not cls:
@@ -44,19 +43,16 @@ def from_pretrained(cls, *args, **kwargs):
     if result.__class__ is not cls:
         result.__class__ = cls
     return result
+
+
+def from_pretrained(cls, *args, **kwargs):
+    bridge = _bridge(cls)
+    return _restore(_FrameworkModel.from_pretrained.__func__(bridge, *args, **kwargs), cls)
 
 
 def from_config(cls, config, **kwargs):
     bridge = _bridge(cls)
-    result = _FrameworkModel._from_config.__func__(bridge, config, **kwargs)
-    if isinstance(result, tuple):
-        model, *rest = result
-        if model.__class__ is not cls:
-            model.__class__ = cls
-        return (model, *rest)
-    if result.__class__ is not cls:
-        result.__class__ = cls
-    return result
+    return _restore(_FrameworkModel._from_config.__func__(bridge, config, **kwargs), cls)
 
 
 def save_pretrained(model, *args, **kwargs):
@@ -65,34 +61,6 @@ def save_pretrained(model, *args, **kwargs):
 
 def resize_token_embeddings(model, *args, **kwargs):
     return _FrameworkModel.resize_token_embeddings(_proxy(model), *args, **kwargs)
-
-
-def compiled_call(model, compile_config):
-    return _FrameworkModel.get_compiled_call(_proxy(model), compile_config)
-
-
-def activation_checkpointing_enable(model, *args, **kwargs):
-    return _FrameworkModel.activation_checkpointing_enable(_proxy(model), *args, **kwargs)
-
-
-def activation_checkpointing_disable(model):
-    return _FrameworkModel.activation_checkpointing_disable(_proxy(model))
-
-
-def gradient_checkpointing_enable(model, *args, **kwargs):
-    return _FrameworkModel.gradient_checkpointing_enable(_proxy(model), *args, **kwargs)
-
-
-def gradient_checkpointing_disable(model):
-    return _FrameworkModel.gradient_checkpointing_disable(_proxy(model))
-
-
-def enable_input_require_grads(model):
-    return _FrameworkModel.enable_input_require_grads(_proxy(model))
-
-
-def disable_input_require_grads(model):
-    return _FrameworkModel.disable_input_require_grads(_proxy(model))
 
 
 def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):

@@ -34,7 +34,7 @@ from typing import Optional
 
 import torch
 
-from ..nn_modules.qlinear._numerics import linear_fp32_reduce
+from ..nn_modules.qlinear._numerics import linear_fp32_reduce, linear_wide_bias
 from .logger import setup_logger
 from .rocm import IS_ROCM
 
@@ -560,6 +560,7 @@ def mxfp4_w4a16_linear(
     bh: Optional[torch.Tensor] = None,
     bias: Optional[torch.Tensor] = None,
     compute_dtype: Optional[torch.dtype] = None,
+    wide_weight: bool = False,
 ) -> torch.Tensor:
     """Packed MXFP4 weights with full-precision activations in ``compute_dtype``."""
 
@@ -571,7 +572,9 @@ def mxfp4_w4a16_linear(
         xb = xb * pre_scale.to(compute_dtype)
     if bh is not None:
         xb = rotate_blocks(xb, bh)
-    weight = dequant_w4_to_bf16(w_packed, w_scales).to(compute_dtype)
-    # Keep a wider stored bias out of the low-precision operands; the helper
-    # adds it in FP32 and rounds the output once (#5632).
+    weight_dtype = torch.float32 if wide_weight else compute_dtype
+    weight = dequant_w4_to_bf16(w_packed, w_scales).to(weight_dtype)
+    if wide_weight:
+        # The packed scale range can exceed FP16 in either direction.
+        return linear_wide_bias(xb, weight, bias)
     return linear_fp32_reduce(xb, weight, bias)

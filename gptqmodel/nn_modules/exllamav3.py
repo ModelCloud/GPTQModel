@@ -587,23 +587,17 @@ class ExllamaV3Linear(ForwardDtypeLockMixin, nn.Module):
         return self._prescale_from_row_amax(x, self._row_amax(x))
 
     def _row_amax(self, x: torch.Tensor) -> torch.Tensor:
-        """Bound the input and its checkpoint-scaled values on device."""
-        # ``vector_norm(inf)`` is the max-abs reduction without materializing
-        # an ``abs`` copy, and it is the cheapest form on CUDA. Reducing per row
-        # keeps the decision on the device; a single tensor-wide scalar would
-        # have to be read back to the host to be compared (#4955).
-        row_amax = torch.linalg.vector_norm(
-            x.detach(), ord=float("inf"), dim=-1, keepdim=True
-        ).float()
+        """Bound contributing input values and their checkpoint-scaled products."""
         suh = getattr(self, "suh", None)
-        if suh is not None:
-            # The native input Hadamard multiplies by the checkpoint scales
-            # before rotating. Bound that product as well as the FP16 input.
-            # BF16's exponent range can overflow an FP32 product or scale
-            # even when the final projection is finite after cancellation.
-            bound_dtype = torch.float64 if x.dtype == torch.bfloat16 else torch.float32
-            row_amax = torch.maximum(row_amax, self._scaled_row_amax(x, suh, bound_dtype))
-        return row_amax
+        if suh is None:
+            return torch.linalg.vector_norm(
+                x.detach(), ord=float("inf"), dim=-1, keepdim=True
+            ).float()
+        # The native input Hadamard multiplies by the checkpoint scales before
+        # rotating. BF16's exponent range can overflow an FP32 bound even
+        # when the final projection is finite after cancellation.
+        dtype = torch.float64 if x.dtype == torch.bfloat16 else torch.float32
+        return self._scaled_row_amax(x, suh, dtype, include_input_bound=True)
 
     # Widened ``x * suh`` elements materialized at once by the eager bound: about
     # 32 MiB in FP64. A whole prefill would otherwise allocate a full widened
@@ -611,7 +605,8 @@ class ExllamaV3Linear(ForwardDtypeLockMixin, nn.Module):
     _SCALED_AMAX_CHUNK_ELEMENTS = 1 << 22
 
     def _scaled_row_amax(
-        self, x: torch.Tensor, suh: torch.Tensor, bound_dtype: torch.dtype
+        self, x: torch.Tensor, suh: torch.Tensor, bound_dtype: torch.dtype, *,
+        include_input_bound: bool = False,
     ) -> torch.Tensor:
         """Per-row ``max|x * suh|`` in ``bound_dtype``, in bounded row chunks.
 
@@ -625,10 +620,17 @@ class ExllamaV3Linear(ForwardDtypeLockMixin, nn.Module):
         out = torch.empty((flat.shape[0], 1), dtype=bound_dtype, device=x.device)
         step = max(1, self._SCALED_AMAX_CHUNK_ELEMENTS // max(1, width))
         for start in range(0, flat.shape[0], step):
-            rows = flat[start:start + step]
-            out[start:start + step] = torch.linalg.vector_norm(
-                rows.to(bound_dtype) * scale, ord=float("inf"), dim=-1, keepdim=True,
+            rows = flat[start:start + step].to(bound_dtype)
+            bound = torch.linalg.vector_norm(
+                rows * scale, ord=float("inf"), dim=-1, keepdim=True,
             )
+            if include_input_bound:
+                inactive = (scale == 0) & torch.isfinite(rows)
+                raw_bound = torch.linalg.vector_norm(
+                    rows.masked_fill(inactive, 0), ord=float("inf"), dim=-1, keepdim=True,
+                )
+                bound = torch.maximum(raw_bound, bound)
+            out[start:start + step] = bound
         return out.reshape(*x.shape[:-1], 1)
 
     def _prescale_from_row_amax(
@@ -653,7 +655,14 @@ class ExllamaV3Linear(ForwardDtypeLockMixin, nn.Module):
             torch.pow(2.0, exponent.to(row_amax.dtype)),
             torch.ones_like(row_amax),
         )
-        return (x / output_scale).to(torch.float16), output_scale
+        normalized = x / output_scale
+        suh = getattr(self, "suh", None)
+        if suh is not None:
+            # Remove finite zero-scale lanes before narrowing. In particular,
+            # a large value must not convert to infinity and then meet zero.
+            inactive = (suh[:x.shape[-1]] == 0) & torch.isfinite(x)
+            normalized.masked_fill_(inactive, 0)
+        return normalized.to(torch.float16), output_scale
 
     def _rescale_native_output(
         self, result: torch.Tensor, output_scale: torch.Tensor

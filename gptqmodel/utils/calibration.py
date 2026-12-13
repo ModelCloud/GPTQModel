@@ -980,6 +980,42 @@ def _chat_calibration_row_tokens(qmodel, row) -> int:
     return 0
 
 
+def _calibration_attention_span(row_mask, *, strip_edges=False):
+    first = None
+    last = None
+    attended = 0
+    for index, keep in enumerate(row_mask):
+        if keep:
+            if first is None:
+                first = index
+            last = index
+            attended += 1
+    if first is None:
+        return 0, 0
+    if strip_edges or attended == last - first + 1:
+        return first, last + 1
+    return 0, len(row_mask)
+
+
+def calibration_masked_input_width(ids, mask):
+    """Measure token rows after removing the usual contiguous edge padding."""
+
+    try:
+        ids = torch.as_tensor(ids)
+        mask = torch.as_tensor(mask)
+        if ids.ndim == 1:
+            ids = ids.unsqueeze(0)
+        if mask.ndim == 1:
+            mask = mask.unsqueeze(0)
+        seq_len = ids.shape[-1] if mask.ndim > 2 else None
+        keep = normalize_seq_mask(mask, seq_len=seq_len)
+    except (TypeError, ValueError, RuntimeError, IndexError):
+        return None
+    if keep is None or ids.ndim != 2 or keep.shape != ids.shape:
+        return None
+    return max((stop - start for start, stop in map(_calibration_attention_span, keep.tolist())), default=0)
+
+
 def prepare_calibration_dataset(
     qmodel,
     calibration_dataset: CalibrationInputType,
@@ -1151,13 +1187,10 @@ def prepare_calibration_dataset(
 
         mask_tensor = keep_mask.to(dtype=torch.long)
         if mask_tensor.shape != ids_tensor.shape:
-            if mask_tensor.numel() == ids_tensor.numel():
-                mask_tensor = mask_tensor.reshape(ids_tensor.shape)
-            else:
-                raise ValueError(
-                    f"Quantize: attention_mask shape {tuple(mask_tensor.shape)} does not match input_ids shape "
-                    f"{tuple(ids_tensor.shape)} for calibration item {idx}."
-                )
+            raise ValueError(
+                f"Quantize: attention_mask shape {tuple(mask_tensor.shape)} does not match input_ids shape "
+                f"{tuple(ids_tensor.shape)} for calibration item {idx}."
+            )
         return mask_tensor
 
     def _pack_ids(ids_value: Any, mask_value: Any, idx: int) -> Dict[str, torch.Tensor]:
@@ -1416,24 +1449,13 @@ def prepare_calibration_dataset(
                 )
 
             row_len = len(row_ids)
-            first_real = None
-            last_real = None
-            real_count = 0
-            for pos, keep in enumerate(row_mask):
-                if keep:
-                    if first_real is None:
-                        first_real = pos
-                    last_real = pos
-                    real_count += 1
-
             over_budget = not concat_mode and max_positions is not None and row_len > max_positions
-            # Edge padding does not spend the position budget. Interior
-            # positions belong to the caller's mask and survive truncation
-            # whenever they lie inside the retained window.
-            if first_real is not None and (over_budget or real_count == last_real - first_real + 1):
-                if first_real != 0 or last_real != row_len - 1:
-                    row_ids = row_ids[first_real : last_real + 1]
-                    row_mask = row_mask[first_real : last_real + 1]
+            # Edge padding does not spend the position budget. Keep interior
+            # positions in the caller's mask.
+            start, stop = _calibration_attention_span(row_mask, strip_edges=over_budget)
+            if start != 0 or stop != row_len:
+                row_ids = row_ids[start:stop]
+                row_mask = row_mask[start:stop]
 
             if over_budget:
                 trimmed_row_count += 1

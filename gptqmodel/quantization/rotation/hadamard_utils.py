@@ -271,8 +271,8 @@ def _transform_for(x: torch.Tensor):
     placement ``models/base.py`` uses for MPS rotation, always take the
     portable butterfly.
     """
-    import_fast_hadamard_transform()
     if x.device.type == "cuda":
+        import_fast_hadamard_transform()
         return fast_hadamard_transform.hadamard_transform
     return _TorchHadamardTransform.hadamard_transform
 
@@ -316,8 +316,6 @@ def _online_hadamard_scale(width: int, dtype: torch.dtype) -> float:
 
 
 def matmul_hadU_cuda(X, hadK, K):
-    import_fast_hadamard_transform()
-
     n = X.shape[-1]
     scale = _online_hadamard_scale(n, torch.get_default_dtype())
     if K == 1:

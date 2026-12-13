@@ -2,10 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packaging guards for the standalone ``gptqmodel_torch.linalg`` package.
 
-The Metal linear algebra kernels are JIT-compiled from Python strings, so the
-standalone ``gptqmodel-torch`` wheel must ship only ``.py`` files for this
-package and must never reach back into ``gptqmodel`` for its implementation.
-These tests pin both properties plus the laziness of the optional MLX import.
+The standalone wheel ships Python and native source, and the linalg package
+must remain independent of ``gptqmodel`` and lazy about optional toolchains.
 """
 
 import importlib
@@ -40,8 +38,6 @@ _SUPPORTED = {
 
 _BINARY_SUFFIXES = {
     ".metal",
-    ".cu",
-    ".cuh",
     ".m",
     ".mm",
     ".so",
@@ -129,12 +125,13 @@ def test_linalg_ships_no_compiled_or_binary_artifacts():
         if not path.is_file() or "__pycache__" in path.parts:
             continue
         relative = path.relative_to(ROOT).as_posix()
-        if path.suffix not in {".py", ".md"}:
+        source = path.parent == LINALG / "csrc" and path.suffix in {".cu", ".cuh", ".h"}
+        if path.suffix not in {".py", ".md"} and not source:
             offenders.append(relative)
         elif b"\x00" in path.read_bytes():
             offenders.append(relative)
         assert path.suffix not in _BINARY_SUFFIXES, relative
-    assert not offenders, f"unexpected non-Python artifacts under {LINALG}: {offenders}"
+    assert not offenders, f"unexpected artifacts under {LINALG}: {offenders}"
 
 
 def test_public_ops_and_supported_predicates_are_reachable():
@@ -157,6 +154,7 @@ import sys
 import gptqmodel_torch.linalg as linalg
 
 assert "mlx" not in sys.modules
+assert "torch.utils.cpp_extension" not in sys.modules
 assert linalg.metal_available() is False
 assert linalg.metal_enabled() is False
 """

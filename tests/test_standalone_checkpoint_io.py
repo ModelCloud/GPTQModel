@@ -181,20 +181,21 @@ def test_tiled_projection_and_sharded_output_match_single_pack(tmp_path, monkeyp
     monkeypatch.setattr(checkpoint, "_TILE_BYTES", 128)
     source, weights = _dense(tmp_path, tied=True)
     if tied_source == "one":
-        weights.pop("model.embed_tokens.weight")
+        weights.pop("model.token_embedding.weight")
     else:
-        weights["lm_head.weight"] = weights["model.embed_tokens.weight"].clone()
+        weights["lm_head.weight"] = weights["model.token_embedding.weight"].clone()
     save_file(weights, source / "model.safetensors")
     destination = checkpoint.quantize_llama_checkpoint(source, tmp_path / "output", group_size=16)
     assert (destination / "model.safetensors.index.json").is_file()
     output = dict(checkpoint.checkpoint_tensors(destination))
-    torch.testing.assert_close(output["model.embed_tokens.weight"], weights["lm_head.weight"], atol=0, rtol=0)
+    torch.testing.assert_close(output["model.token_embedding.weight"], weights["lm_head.weight"], atol=0, rtol=0)
     assert "lm_head.weight" not in output
-    for name, value in weights.items():
-        if ".layers." not in name or (name.split(".")[-2] not in {"q", "k", "v"} and "proj" not in name):
-            continue
-        for suffix, tensor in quantize_awq_weight(value, group_size=16).items():
-            torch.testing.assert_close(output[name.removesuffix("weight") + suffix], tensor, atol=0, rtol=0)
+    projections = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                   "mlp.gate", "mlp.up", "mlp.down")
+    for name in projections:
+        prefix = f"model.layers.0.{name}."
+        for suffix, tensor in quantize_awq_weight(weights[prefix + "weight"], group_size=16).items():
+            torch.testing.assert_close(output[prefix + suffix], tensor, atol=0, rtol=0)
     with pytest.raises(FileExistsError):
         checkpoint.quantize_llama_checkpoint(source, destination, group_size=16)
 

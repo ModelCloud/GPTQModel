@@ -405,7 +405,25 @@ Model layers and cache updates are outside this attention timing. Run
 to time cache append and arena staging on steps with and without sealing.
 Use `--decode-step` to time one decode step that appends to the dense tail
 without sealing a new block. Use `--prefill-seal` to time packed-cache
-construction for an initial prompt.
+construction for an initial prompt. Use `--materialize` to time reconstruction
+of a packed cache for dense attention, both after prefill and with an
+initialized packed arena.
+
+CUDA replay writes groups of blocks directly into the dense output. It can
+read existing arena storage and consecutive prefill group views. Reordered
+or otherwise separate block records are stacked before replay.
+
+```mermaid
+flowchart TD
+    A[SealKVLayer._materialize_cuda] --> B[Allocate dense destination and copy sink and tail]
+    B --> C{Packed source}
+    C --> D[Existing arena prefix]
+    C --> E[Consecutive prefill group views]
+    C --> F[Stack separate or replaced blocks]
+    D --> G[replay writes directly into dense output]
+    E --> G
+    F --> G
+```
 
 CUDA prefill groups complete 16-token blocks per `_seal` call. The group
 limit ranges from eight to 32 blocks based on the number of batch and head
@@ -426,6 +444,23 @@ The default CPTC codebook uses the published 10-bit-window coefficients and
 Gaussian conditional-mean initialization. Select `codebook="1mad"` for the
 QTIP variant. See the [SealKV paper](https://arxiv.org/abs/2612.02036) and
 [CPTC table construction](https://arxiv.org/abs/2611.22019).
+
+### SealKV codec tensors
+
+Previously, each layer created a fresh rotation-sign vector and codebook in
+its first update or early initialization. Identical layers held separate
+copies until their cache was released.
+
+```mermaid
+flowchart LR
+    A[SealKV layer initializes] --> B[Lookup by head width and device in its cache state]
+    B -->|First layer for this placement| C[Construct and place codec tensors]
+    C --> D[Share signs and codebook with matching layers]
+    B -->|Existing entry| D
+```
+
+The owning cache releases the tensors when its state is released. Layers with
+different widths or on different devices use distinct table entries.
 
 ### SealKV update failure and retry
 
@@ -485,6 +520,35 @@ flowchart LR
     Normalizer -->|no| Bounded["Center residual divided by its peak"]
     Bounded --> Store
 ```
+
+### Precision for rotated grouped BF16 decode
+
+Previously, the early query rotation rounded the query to BF16. The grouped
+kernel also converted reconstructed keys, values and softmax probabilities
+to BF16 before the two tensor-core reductions. This also affected the
+batch-one output-only rotation path, which rotates each query inside the
+split before scoring the packed tiles.
+
+```mermaid
+flowchart LR
+    A[BF16 query] --> B[Rotate in FP32 before launch or inside each packed split]
+    C[Packed cache] --> D[Reconstruct K and V within each tile]
+    B --> E[Nearest-rounded TF32 score dot]
+    D --> E
+    E --> F[FP32 softmax]
+    F --> G[Nearest-rounded TF32 value dot]
+    D --> G
+    G --> H[Merge splits and inverse-rotate in FP32]
+    H --> I[Write BF16 output]
+```
+
+Grouped BF16 decode uses these wider dots when the query is rotated before
+launch or the split merge applies the output rotation. For the batch-one
+output-only case, each split evaluates one packed tile to keep more CTAs
+available for the wider reductions. The native CUDA path requires NVIDIA
+SM80 or newer, which supports
+the nearest-rounding TF32 instruction. Devices outside that CUDA path continue
+to use their existing Torch or Metal decode.
 
 ### SealKV quality versus BF16
 

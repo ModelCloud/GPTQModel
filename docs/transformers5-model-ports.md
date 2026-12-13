@@ -197,6 +197,21 @@ defusing. Whole-model Python pickles created with external Defuser can contain
 its original module paths. Load such pickles in their original environment and
 save a GPT-QModel safetensors checkpoint for use in the new environment.
 
+## GLM5-Next indexed attention with packed samples
+
+The indexer previously grouped all tokens in the packed row together. Each
+sample now starts at a new compression group. Indexed attention limits
+candidates to groups belonging to the current sample and maps selected ranks
+back to physical token positions.
+
+```mermaid
+flowchart LR
+    P["Packed cumulative sequence lengths"] --> C["Align sample starts to compression groups"]
+    C --> S["Select completed groups and optional tail within each sample"]
+    S --> I["Map cumulative ranks to physical token indices"]
+    I --> A["Apply the indexed attention mask"]
+```
+
 ## Integrated definitions
 
 | Definition / model type | Implementation | Limits |
@@ -272,7 +287,9 @@ FalconMamba stores the depthwise convolution tail and the selective scan's
 recurrent state separately. The convolution consumes the prior window and all
 new tokens, and the scan starts from the stored state on every continuation.
 When a sequence mask is supplied, the mixer applies its rightmost active
-positions before the input projection and after the convolution.
+positions before the input projection and after the convolution. The mixer
+previously ran every scan sequentially. With associative scan enabled, long
+CUDA queries compose the same state transitions in bounded windows.
 
 | Input | Previous behavior | Current behavior |
 | --- | --- | --- |
@@ -292,8 +309,29 @@ flowchart TD
     Initial --> S["mamba_scan_forward"]
     Step --> S
     Chunk --> S
-    S --> State["Use saved recurrent state when present<br/>Write the final state back to the cache"]
+    S --> Eligible{"Flag enabled, NVIDIA CUDA, no gradients, and at least 64 query tokens?"}
+    Eligible -->|Yes| Parallel["Compose affine updates in windows of up to 256 tokens"]
+    Eligible -->|No| Sequential["Apply the sequential recurrence"]
+    Parallel --> State["Carry the last state between windows and write the final state to the cache"]
+    Sequential --> State
 ```
+
+## DBRX router query scope
+
+The fused DBRX decoder previously handed every cached key slot to the router
+loss, while converted DBRX already selected current queries. Both averaged
+over the valid-token count, which is zero for an entirely masked batch.
+
+```mermaid
+flowchart LR
+    M["2D padding mask"] --> S["Select positions from the pre-forward cache offset"]
+    S --> R["Match mask to current router rows"]
+    R --> W["Sum expert choices and probability mass for valid rows"]
+    W --> L["Reduce with the valid-token denominator, bounded below by one"]
+```
+
+Static cache masks can include capacity past the current queries. Using the
+pre-forward cache offset keeps those slots out of the auxiliary loss.
 
 ## Ernie 4.5 VL MoE router scope
 
@@ -329,13 +367,18 @@ Conflicting values for equivalent spellings fail at config construction.
 | --- | --- | --- |
 | Canonical spelling | Apply before deriving the schedule | Apply before deriving the schedule |
 | Published spelling on grouped hybrid configs | Mutate the constructed config and leave its old schedule | Apply before deriving the schedule |
+| A declared child config with no explicit schedule | Instantiate the child, then serialize its inferred schedule and overlay the new geometry | Merge the raw child metadata and override before constructing the child |
 | Contradictory equivalent spellings | Depends on the spelling that reached the early phase | Reject the conflicting overrides |
 
 ```mermaid
 flowchart TD
-    F["ModelingConfig.from_dict"] --> A["Collect overrides for each dimension alias group"]
+    F["ModelingConfig.from_dict"] --> N["Merge declared child overrides with raw metadata"]
+    N --> A["Collect overrides for each dimension alias group"]
     A --> V["_normalize_names validates equivalent spellings"]
     V -->|Conflict| E["Raise ValueError"]
     V -->|Valid| C["Construct the family config"]
     C --> S["Derive schedule from the selected geometry"]
 ```
+
+An explicit child schedule remains part of the checkpoint metadata. A geometry
+override must supply a matching schedule when the saved one no longer fits.

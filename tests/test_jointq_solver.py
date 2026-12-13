@@ -372,6 +372,38 @@ def _run_quantizer(cls, linear, qcfg, batches):
     return task, task.quantize(blocksize=8)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_jointq_fp32_solver_keeps_stored_packet_under_autocast(device):
+    if device == "cuda" and not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()):
+        pytest.skip("requires CUDA BF16 autocast")
+    generator = torch.Generator().manual_seed(6456)
+    layer = torch.nn.Linear(32, 16, bias=False, device=device)
+    layer.weight.data.copy_(torch.randn(16, 32, generator=generator) * 0.2)
+    samples = torch.randn(96, 32, generator=generator)
+    samples[:, :10] += 0.6 * samples[:, 10:20]
+    samples = samples.to(device)
+    config = GPTQConfig(
+        bits=4, group_size=8, desc_act=False, offload_to_disk=False,
+        jointq=JointQConfig(dtype="float32", regularization=0.125),
+    )
+
+    def run(enabled):
+        task = JointQ(NamedModule(layer, "proj", "model.layers.0.proj", 0), copy.deepcopy(config))
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(samples, None)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=enabled):
+            return task.quantize(blocksize=8)
+
+    ordinary = run(False)
+    ambient = run(True)
+    for actual, expected in zip(ambient[:4], ordinary[:4]):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert ambient[5] == ordinary[5]
+    diff = layer.weight.double() - ambient[0].double()
+    independent_loss = (diff @ samples.double().mT).square().sum() / len(samples)
+    assert ambient[5] == pytest.approx(float(independent_loss), rel=1e-6)
+
+
 def test_jointq_beats_gptq_on_the_calibration_objective_and_packs_consistently():
     torch.manual_seed(7)
     in_features, out_features, group_size = 32, 8, 8

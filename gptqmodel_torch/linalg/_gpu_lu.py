@@ -1,0 +1,152 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Pivoted LU for small dense systems on NVIDIA CUDA and AMD ROCm."""
+
+from __future__ import annotations
+
+import math
+
+import torch
+
+from ._gpu_bridge import load_kernel, supported_device
+
+
+def _matrix_supported(matrix: torch.Tensor) -> bool:
+    return (
+        supported_device(matrix)
+        and matrix.layout == torch.strided
+        and matrix.dtype in (torch.float32, torch.float64)
+        and not matrix.requires_grad
+        and not matrix.is_neg()
+        and matrix.ndim >= 2
+        and matrix.shape[-2] == matrix.shape[-1]
+        and 1 <= matrix.shape[-1] <= 64
+        and (matrix.ndim <= 3 or matrix.is_contiguous())
+    )
+
+
+def solve_ex_supported(
+    matrix: torch.Tensor,
+    rhs: torch.Tensor,
+    *,
+    left: bool = True,
+    check_errors: bool = False,
+    out=None,
+) -> bool:
+    """Return whether the native solver covers the supplied operands."""
+
+    if not (
+        left
+        and out is None
+        and _matrix_supported(matrix)
+        and type(rhs) is torch.Tensor
+        and rhs.device == matrix.device
+        and rhs.dtype == matrix.dtype
+        and rhs.layout == torch.strided
+        and not rhs.requires_grad
+        and not rhs.is_neg()
+        and rhs.is_contiguous()
+        and rhs.ndim == matrix.ndim
+        and rhs.shape[:-1] == matrix.shape[:-1]
+    ):
+        return False
+    n = matrix.shape[-1]
+    batch = math.prod(matrix.shape[:-2])
+    if not 1 <= batch <= 512:
+        return False
+    if n > 32:
+        # The larger kernel wins on these measured JointQ row chunks.
+        return (
+            rhs.shape[-1] == 1
+            and n in (48, 64)
+            and batch in (256, 512)
+            and (matrix.dtype == torch.float32 or torch.version.hip is not None or batch == 256)
+        )
+    if rhs.shape[-1] == 1:
+        # Small batches do not amortize FP64 division throughput on RDNA 4.
+        return not (torch.version.hip and matrix.dtype == torch.float64 and n > 16 and batch < 256)
+    if not 2 <= rhs.shape[-1] <= 8:
+        return False
+    if matrix.dtype == torch.float32:
+        return n <= 16
+    return n <= 8 and (not torch.version.hip or n <= 2 or batch <= 128)
+
+
+def _unchecked_solve_ex(matrix, rhs, *, left=True, check_errors=False, out=None):
+    result, info = load_kernel("lu").solve_ex(matrix, rhs)
+    if check_errors:
+        torch._linalg_check_errors(info, "torch.linalg.solve_ex", is_matrix=matrix.ndim == 2)
+    return torch.return_types.linalg_solve_ex((result, info))
+
+
+def solve_ex(matrix: torch.Tensor, rhs: torch.Tensor, *, left: bool = True, check_errors: bool = False):
+    """Solve matching left-hand matrix systems and return LAPACK pivot status."""
+
+    if not solve_ex_supported(matrix, rhs, left=left):
+        raise ValueError("native solve_ex requires supported FP32 or FP64 GPU matrix operands")
+    return _unchecked_solve_ex(matrix, rhs, left=left, check_errors=check_errors)
+
+
+def solve_supported(matrix: torch.Tensor, rhs: torch.Tensor, *, left: bool = True, out=None) -> bool:
+    """Return whether the native solver covers the supplied operands."""
+
+    return solve_ex_supported(matrix, rhs, left=left, out=out)
+
+
+def _unchecked_solve(matrix, rhs, *, left=True, out=None):
+    result, info = load_kernel("lu").solve_ex(matrix, rhs)
+    torch._linalg_check_errors(info, "torch.linalg.solve", is_matrix=matrix.ndim == 2)
+    return result
+
+
+def solve(matrix: torch.Tensor, rhs: torch.Tensor, *, left: bool = True) -> torch.Tensor:
+    """Solve matching left-hand matrix systems, checking for singularity."""
+
+    if not solve_supported(matrix, rhs, left=left):
+        raise ValueError("native solve requires supported FP32 or FP64 GPU matrix operands")
+    return _unchecked_solve(matrix, rhs, left=left)
+
+
+def inv_ex_supported(matrix: torch.Tensor, *, check_errors: bool = False, out=None) -> bool:
+    """Return whether the native inverse covers the supplied matrix."""
+
+    if out is not None or not _matrix_supported(matrix) or matrix.dtype != torch.float32:
+        return False
+    max_batch = 1024 if matrix.shape[-1] <= 16 else 512
+    return matrix.shape[-1] <= 32 and 1 <= math.prod(matrix.shape[:-2]) <= max_batch
+
+
+def _unchecked_inv_ex(matrix, *, check_errors=False, out=None):
+    inverse, info = load_kernel("lu").inv_ex(matrix)
+    if check_errors:
+        torch._linalg_check_errors(info, "linalg.inv_ex", is_matrix=matrix.ndim == 2)
+    return torch.return_types.linalg_inv_ex((inverse, info))
+
+
+def inv_ex(matrix: torch.Tensor, *, check_errors: bool = False):
+    """Invert matrices and return LAPACK pivot status."""
+
+    if not inv_ex_supported(matrix):
+        raise ValueError("native inv_ex requires supported FP32 GPU matrices")
+    return _unchecked_inv_ex(matrix, check_errors=check_errors)
+
+
+def inv_supported(matrix: torch.Tensor, *, out=None) -> bool:
+    """Return whether the native inverse covers the supplied matrix."""
+
+    return inv_ex_supported(matrix, out=out)
+
+
+def _unchecked_inv(matrix, *, out=None):
+    inverse, info = load_kernel("lu").inv_ex(matrix)
+    torch._linalg_check_errors(info, "linalg.inv", is_matrix=matrix.ndim == 2)
+    return inverse
+
+
+def inv(matrix: torch.Tensor) -> torch.Tensor:
+    """Invert matrices, checking for singularity."""
+
+    if not inv_supported(matrix):
+        raise ValueError("native inv requires supported FP32 GPU matrices")
+    return _unchecked_inv(matrix)

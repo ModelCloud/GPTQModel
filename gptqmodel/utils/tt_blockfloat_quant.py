@@ -62,6 +62,7 @@ from typing import List, Optional, Sequence, Tuple, Union
 
 import torch
 
+from ..nn_modules.qlinear._numerics import fp32_epilogue_context
 from ..quantization.quantizer import _neutralize_dead_columns
 from .calibration import iter_calibration_windows
 from .metal_linalg import inv as _metal_inv
@@ -622,27 +623,28 @@ def gptq_solve_blockfloat(
     fixed_exponents = _block_exponents(w, block) if use_blockfloat else None
 
     q = torch.zeros_like(w)
-    for i in range(in_features):
-        col = w[:, i]
-        if use_blockfloat:
-            # Exponent is fixed per row-block from the current (error-feedback)
-            # weights, and the element is snapped onto that grid.
-            block_idx = i // block
-            exp = fixed_exponents[:, block_idx:block_idx + 1]
-            levels = float(1 << stored_mantissa_bits(bits))
-            scale = torch.pow(2.0, exp)
-            unit = torch.round(col.unsqueeze(-1) / scale * levels) / levels
-            unit = unit.clamp(min=-(2.0 - 1.0 / levels), max=(2.0 - 1.0 / levels))
-            quant = (unit * scale).squeeze(-1)
-        else:
-            # Symmetric uniform grid with a per-column scale: GPTQ's usual choice.
-            levels = float((1 << (bits - 1)) - 1)
-            scale = col.abs().max().clamp_min(torch.finfo(torch.float32).tiny) / levels
-            quant = torch.round(col / scale).clamp(-levels - 1, levels) * scale
-        q[:, i] = quant
-        err = (col - quant) / hinv[i, i]
-        if i + 1 < in_features:
-            w[:, i + 1:] -= err.unsqueeze(-1) @ hinv[i, i + 1:].unsqueeze(0)
+    with fp32_epilogue_context(w.device.type):
+        for i in range(in_features):
+            col = w[:, i]
+            if use_blockfloat:
+                # Exponent is fixed per row-block from the current (error-feedback)
+                # weights, and the element is snapped onto that grid.
+                block_idx = i // block
+                exp = fixed_exponents[:, block_idx:block_idx + 1]
+                levels = float(1 << stored_mantissa_bits(bits))
+                scale = torch.pow(2.0, exp)
+                unit = torch.round(col.unsqueeze(-1) / scale * levels) / levels
+                unit = unit.clamp(min=-(2.0 - 1.0 / levels), max=(2.0 - 1.0 / levels))
+                quant = (unit * scale).squeeze(-1)
+            else:
+                # Symmetric uniform grid with a per-column scale: GPTQ's usual choice.
+                levels = float((1 << (bits - 1)) - 1)
+                scale = col.abs().max().clamp_min(torch.finfo(torch.float32).tiny) / levels
+                quant = torch.round(col / scale).clamp(-levels - 1, levels) * scale
+            q[:, i] = quant
+            err = (col - quant) / hinv[i, i]
+            if i + 1 < in_features:
+                w[:, i + 1:] -= err.unsqueeze(-1) @ hinv[i, i + 1:].unsqueeze(0)
     return q
 
 
@@ -721,20 +723,21 @@ def _gptq_solve_blockfloat_out(
     hinv = hinv.to(torch.float32)
 
     q = torch.zeros_like(w)
-    for i1 in range(0, in_features, lazy_block):
-        i2 = min(i1 + lazy_block, in_features)
-        w1 = w[:, i1:i2].clone()
-        err1 = torch.zeros_like(w1)
-        hinv1 = hinv[i1:i2, i1:i2]
-        for i in range(i2 - i1):
-            col = w1[:, i]
-            quant = quantize_blockfloat_column(col, bits, block=block)
-            q[:, i1 + i] = quant
-            err = (col - quant) / hinv1[i, i]
-            w1[:, i:] -= err.unsqueeze(1) @ hinv1[i, i:].unsqueeze(0)
-            err1[:, i] = err
-        if i2 < in_features:
-            w[:, i2:] -= err1 @ hinv[i1:i2, i2:]
+    with fp32_epilogue_context(w.device.type):
+        for i1 in range(0, in_features, lazy_block):
+            i2 = min(i1 + lazy_block, in_features)
+            w1 = w[:, i1:i2].clone()
+            err1 = torch.zeros_like(w1)
+            hinv1 = hinv[i1:i2, i1:i2]
+            for i in range(i2 - i1):
+                col = w1[:, i]
+                quant = quantize_blockfloat_column(col, bits, block=block)
+                q[:, i1 + i] = quant
+                err = (col - quant) / hinv1[i, i]
+                w1[:, i:] -= err.unsqueeze(1) @ hinv1[i, i:].unsqueeze(0)
+                err1[:, i] = err
+            if i2 < in_features:
+                w[:, i2:] -= err1 @ hinv[i1:i2, i2:]
     if perm is not None:
         q = q[:, torch.argsort(perm, stable=True)]
     return q
@@ -1280,12 +1283,13 @@ def decompose_blockfloat(
         usable = (candidate >= BLOCKFLOAT_EXPONENT_MIN) & (
             candidate <= BLOCKFLOAT_EXPONENT_MAX
         )
-        scale = torch.pow(2.0, candidate).repeat_interleave(block, dim=1)
-        codes = torch.round(w / scale * levels)
-        blocked_codes = codes.reshape(*blocked.shape)
-        block_scale = scale.reshape(*blocked.shape)
+        # Broadcast the per-block exponent over its 16 lanes instead of
+        # expanding it to a full matrix: the products are unchanged but the
+        # candidate scale stays one element per block (#8556).
+        scale = torch.pow(2.0, candidate).unsqueeze(-1)
+        blocked_codes = torch.round(blocked / scale * levels)
         in_range = blocked_codes.abs().amax(dim=-1) <= offset
-        exact = torch.eq(blocked_codes / levels * block_scale, blocked).all(dim=-1)
+        exact = torch.eq(blocked_codes / levels * scale, blocked).all(dim=-1)
         take = usable & in_range & exact & ~matched
         chosen = torch.where(take, candidate, chosen)
         matched = matched | take
@@ -1293,9 +1297,9 @@ def decompose_blockfloat(
             break
     if not bool(matched.all()):
         raise ValueError("weight is not exactly on the block-float grid")
-    scale = torch.pow(2.0, chosen).repeat_interleave(block, dim=1)
-    codes = torch.round(w / scale * levels)
-    packed = (codes + offset).to(torch.uint8)
+    scale = torch.pow(2.0, chosen).unsqueeze(-1)
+    blocked_codes = torch.round(blocked / scale * levels)
+    packed = (blocked_codes + offset).reshape(w.shape).to(torch.uint8)
     return packed, chosen.to(torch.int8)
 
 

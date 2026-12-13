@@ -257,6 +257,22 @@ flowchart TD
 NF4 is only valid at 4 bits and NF3 only at 3 bits; any other combination is
 rejected when the config is constructed.
 
+#### Packing fitted codebook indices
+
+Before this change, the packer allocated and randomly initialized a temporary
+linear weight, then copied the fitted codes over all of its values.
+
+```mermaid
+flowchart LR
+    A[Fitted NF3 or NF4 indices] --> B[Expose indices as FP32 tensor to shared packer]
+    C[Source bias] --> B
+    B --> D[Pack indices into checkpoint words]
+    E[Fitted affine scale and zero] --> F[Store SINQ affine buffers]
+```
+
+The packer preserves fitted indices and the source bias without drawing random
+numbers.
+
 ### 4. Kurtosis gate
 
 The published algorithm falls back to plain affine RTN when the global

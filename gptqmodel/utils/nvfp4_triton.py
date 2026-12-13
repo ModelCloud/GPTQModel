@@ -126,7 +126,7 @@ if TRITON_AVAILABLE:
     @triton_jit
     def _nvfp4_wide_tile(
         a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
-        offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn,
+        offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, stride_bias,
         HAS_BIAS: tl.constexpr, CLAMP_ZERO_BLOCK_SCALES: tl.constexpr,
         BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
@@ -143,7 +143,7 @@ if TRITON_AVAILABLE:
             acc += activation[:, None].to(tl.float64) * values[None, :]
         acc *= tl.load(gs_ptr).to(tl.float64)
         if HAS_BIAS:
-            bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float64)
+            bias = tl.load(bias_ptr + offs_n * stride_bias, mask=n_mask, other=0).to(tl.float64)
             acc += bias[None, :]
         return acc.to(tl.float32)
 
@@ -198,7 +198,7 @@ if TRITON_AVAILABLE:
         if tl.sum(tl.sum(invalid.to(tl.int32), 1), 0) > 0:
             acc = _nvfp4_wide_tile(
                 a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
-                offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn,
+                offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, 1,
                 HAS_BIAS, CLAMP_ZERO_BLOCK_SCALES, BLOCK_M, BLOCK_N,
             )
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
@@ -207,7 +207,7 @@ if TRITON_AVAILABLE:
     @triton_jit
     def _nvfp4_repair_portable_tile(
         a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, gs_ptr, N, K,
-        stride_am, stride_bn, stride_bsn, stride_cm,
+        stride_am, stride_bn, stride_bsn, stride_cm, stride_bias,
         HAS_BIAS: tl.constexpr, BLOCK_N: tl.constexpr,
     ):
         offs_m = tl.program_id(0).to(tl.int64) + tl.arange(0, 1)
@@ -219,7 +219,7 @@ if TRITON_AVAILABLE:
         if tl.sum(tl.sum(invalid.to(tl.int32), 1), 0) > 0:
             result = _nvfp4_wide_tile(
                 a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
-                offs_m, offs_n, offs_m >= 0, n_mask, stride_am, stride_bn, stride_bsn,
+                offs_m, offs_n, offs_m >= 0, n_mask, stride_am, stride_bn, stride_bsn, stride_bias,
                 HAS_BIAS, True, 1, BLOCK_N,
             )
             tl.store(c_ptrs, result, mask=invalid & n_mask[None, :])
@@ -465,6 +465,7 @@ def nvfp4_repair_portable_range(
         _nvfp4_repair_portable_tile[(x2.shape[0], triton.cdiv(n, block_n))](
             x2, w_packed, w_scales, output2, bias if bias is not None else output2, global_scale,
             n, k, x2.stride(0), w_packed.stride(0), w_scales.stride(0), output2.stride(0),
+            bias.stride(0) if bias is not None else 0,
             HAS_BIAS=bias is not None, BLOCK_N=block_n, num_warps=2,
         )
 

@@ -283,6 +283,24 @@ def _restore_runtime_after_tuning(states) -> None:
         module.enable_streaming(streaming_enabled, tile_cols=tile_cols)
 
 
+def _training_mode_snapshot(*roots: nn.Module) -> list[tuple[nn.Module, bool]]:
+    """Order each parent before its children, including shared descendants."""
+    modes = []
+    seen = set()
+
+    def visit(module: nn.Module) -> None:
+        if module in seen:
+            return
+        seen.add(module)
+        for child in module.children():
+            visit(child)
+        modes.append((module, module.training))
+
+    for root in roots:
+        visit(root)
+    return modes[::-1]
+
+
 def tune_norm_params(
     model: nn.Module,
     teacher: nn.Module,
@@ -302,7 +320,7 @@ def tune_norm_params(
     validate_tuning_model(model)
     runtime_states = _prepare_runtime_for_tuning(model)
     trainable = {param: param.requires_grad for param in model.parameters()}
-    model_training, teacher_training = model.training, teacher.training
+    training_modes = _training_mode_snapshot(model, teacher)
     # Kernels such as TorchQuantLinear switch packed layouts in train mode;
     # stay in eval mode, autograd still flows through the dequantized matmuls.
     params: List[nn.Parameter] = []
@@ -348,7 +366,6 @@ def tune_norm_params(
             student_device = _module_device(model.get_input_embeddings())
             teacher_device = _module_device(teacher.get_input_embeddings())
             rng = random.Random(config.seed)
-            torch.manual_seed(config.seed)
             log_every = max(1, config.steps // 10)
             history = []
             skipped = 0
@@ -379,9 +396,14 @@ def tune_norm_params(
                         cached_target = target
                         previous_batch = batch_index
                 mask = attention_mask.to(student_device).float()
-                student = F.log_softmax(
-                    _logits(model, input_ids.to(student_device), attention_mask.to(student_device)).float(), dim=-1
-                )
+                student_logits = _logits(model, input_ids.to(student_device), attention_mask.to(student_device))
+                if target.shape != student_logits.shape:
+                    raise ValueError(
+                        "Norm tuning: teacher and student logits must have the same shape, "
+                        f"got {tuple(target.shape)} and {tuple(student_logits.shape)}."
+                    )
+                student = F.log_softmax(student_logits.float(), dim=-1)
+                del student_logits
                 token_kl = (target.exp() * (target - student)).sum(-1)
                 kl = (token_kl * mask).sum() / mask.sum().clamp_min(1.0)
                 kl.backward()
@@ -402,13 +424,20 @@ def tune_norm_params(
                         )
 
                 finite = True
+                finite_by_device = {}
                 for m, param in zip(master, params):
                     if param.grad is None or m.grad is None:
                         finite = False
                         continue
                     m.grad.add_(param.grad.detach().float().to(m.device))
-                    finite = finite and bool(torch.isfinite(m.grad).all())
+                    finite_by_device.setdefault(m.device, []).append(torch.isfinite(m.grad).all())
                     param.grad = None
+                if finite:
+                    # Use one host decision per device for the whole parameter group.
+                    for flags in finite_by_device.values():
+                        if not torch.stack(flags).all():
+                            finite = False
+                            break
                 if finite:
                     optimizer.step()
                     with torch.no_grad():
@@ -430,8 +459,12 @@ def tune_norm_params(
             param.grad = None
         for param, flag in trainable.items():
             param.requires_grad_(flag)
-        model.train(model_training)
-        teacher.train(teacher_training)
+        for module, training in training_modes:
+            if type(module).train is nn.Module.train:
+                module.training = training
+            elif module.training != training:
+                # Preserve custom transitions such as quantized kernel layout switches.
+                module.train(training)
         _restore_runtime_after_tuning(runtime_states)
 
     if skipped:

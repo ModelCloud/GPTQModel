@@ -495,3 +495,44 @@ needed. To use multiple GPUs, launch one configuration per visible device with
 `--configs vptq2`, `--configs vptq4`, and so on, then collect each
 `results.json` into the PR table. Do not commit generated checkpoints or result
 files.
+
+## CPU inference when codebook sums exceed the reduction range
+
+The CPU Torch wrapper previously reconstructed every checkpoint in FP32.
+If adding the main and residual centroids overflowed that intermediate,
+normalization or small activations could not recover the representable answer.
+A finite FP32 reconstruction can also overflow when it is downcast to BF16
+before the dot product.
+
+The wrapper now computes a conservative magnitude bound from packed codebooks
+and affine normalization data. Ordinary layers still reconstruct in FP32.
+When the bound exceeds the FP32 reconstruction range or the BF16 activation
+range, the CPU path reconstructs and multiplies in FP64, adds bias before
+rounding to the input dtype, and releases the reconstructed weight after
+the forward.
+
+```mermaid
+flowchart LR
+    A[Packed centroids and normalization] --> B{Fits reconstruction and activation range}
+    B -->|Fits| C[Ordinary FP32 reconstruction]
+    B -->|Exceeds range| D[FP64 reconstruction and linear reduction]
+    C --> E[Result in input dtype]
+    D --> E
+```
+
+## Packed index decoding
+
+Main and residual indices occupy a single little-endian bitstream. The
+default 12-bit main and 4-bit residual pair fits twice in each 32-bit word.
+The unpacker now splits aligned words directly and trims unused tail lanes.
+Widths that cross word boundaries still read a two-word window. Both paths
+mask the same fields and keep the expanded indices local to the decode.
+
+```mermaid
+flowchart LR
+    A[Packed index words] --> B{Index width divides 32}
+    B -->|Yes| C[Split lanes from each word]
+    B -->|No| D[Extract from two-word windows]
+    C --> E[Mask main and residual fields]
+    D --> E
+```

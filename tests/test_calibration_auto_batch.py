@@ -378,3 +378,13 @@ def test_auto_batch_measures_numpy_token_rows_in_columnar_data():
     for token_ids in (ragged, rectangular):
         calibration = CalibrationConfig(dataset={"input_ids": token_ids}, batch_size="auto")
         assert _calibration_tokens_per_row(types.SimpleNamespace(), calibration) == 1300
+
+
+def test_auto_batch_width_ignores_only_edge_padding_that_preparation_strips():
+    ids = list(range(1, 9))
+    rows = [{"input_ids": [0, 0] + ids + [0, 0], "attention_mask": [0, 0] + [1] * 8 + [0, 0]}]
+    config = CalibrationConfig(dataset=rows, batch_size="auto")
+    assert _calibration_tokens_per_row(types.SimpleNamespace(), config) == 8
+
+    rows[0]["attention_mask"][5] = 0  # A caller's interior position still occupies width.
+    assert _calibration_tokens_per_row(types.SimpleNamespace(), config) == 12

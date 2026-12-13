@@ -553,6 +553,28 @@ def test_linear_fallback_preserves_bf16_range_for_lossless_activation_under_auto
     assert "weight" not in linear.state_dict()
 
 
+@pytest.mark.parametrize("activation_dtype", [torch.bfloat16, torch.float32])
+def test_nf12_cpu_recomputes_nonfinite_reduction_before_final_rounding(activation_dtype):
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    weight = torch.zeros(16, 64, dtype=torch.bfloat16)
+    weight[:, 0] = torch.finfo(weight.dtype).max
+    weight[:, 1] = -torch.finfo(weight.dtype).max
+    # The tail is separated from the extreme terms by 34 binary digits,
+    # so even a reassociated FP64 reduction retains it exactly.
+    weight[:, 2] = 2.0 ** 95
+    module = NF12Linear(bits=12, in_features=64, out_features=16, bias=False).eval()
+    module.load_quant_result(quantize_nf12_weight(weight))
+    x = torch.ones(2, 64, dtype=activation_dtype)
+    x[0, :2] = 2.0
+    x[1, :2] = 0.0
+    expected = (x.double()[:, :2] @ weight.double()[:, :2].T) + x.double()[:, 2:3] * weight[0, 2].double()
+    with torch.inference_mode():
+        actual = module(x)
+        assert torch.equal(module.dequantize_weight(dtype=torch.float32), weight.float())
+    torch.testing.assert_close(actual, expected.to(x.dtype), rtol=0, atol=0)
+
 @pytest.mark.parametrize("device", _GPU_OR_CPU)
 def test_linear_fallback_keeps_float64_activation_precision(device, monkeypatch):
     """A float64 activation must not have its product rounded down to float32.
@@ -1033,24 +1055,26 @@ def test_compiled_decode_matches_eager_with_escapes():
     assert torch.equal(got, eager)
 
 
-@pytest.mark.parametrize("activation_dtype", [torch.bfloat16, torch.float32])
-def test_nf12_cpu_recomputes_nonfinite_reduction_before_final_rounding(activation_dtype):
+@pytest.mark.parametrize("assign", [False, True])
+def test_nf12_load_state_dict_resizes_only_the_variable_escape_table(assign):
     from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
     from gptqmodel.quantization.nf12 import quantize_nf12_weight
 
-    weight = torch.zeros(16, 64, dtype=torch.bfloat16)
-    weight[:, 0] = torch.finfo(weight.dtype).max
-    weight[:, 1] = -torch.finfo(weight.dtype).max
-    # The tail is separated from the extreme terms by 34 binary digits,
-    # so even a reassociated FP64 reduction retains it exactly.
-    weight[:, 2] = 2.0 ** 95
-    module = NF12Linear(bits=12, in_features=64, out_features=16, bias=False).eval()
-    module.load_quant_result(quantize_nf12_weight(weight))
-    x = torch.ones(2, 64, dtype=activation_dtype)
-    x[0, :2] = 2.0
-    x[1, :2] = 0.0
-    expected = (x.double()[:, :2] @ weight.double()[:, :2].T) + x.double()[:, 2:3] * weight[0, 2].double()
-    with torch.inference_mode():
-        actual = module(x)
-        assert torch.equal(module.dequantize_weight(dtype=torch.float32), weight.float())
-    torch.testing.assert_close(actual, expected.to(x.dtype), rtol=0, atol=0)
+    weight = torch.ones((16, 64), dtype=torch.bfloat16)
+    empty = NF12Linear(bits=12, in_features=64, out_features=16)
+    empty.load_quant_result(quantize_nf12_weight(weight, exp_base=60))
+    assert empty.nf12_escapes.shape == (0, 8)
+
+    escaped_weight = weight.clone()
+    escaped_weight[0, :8] = 2.0**-60
+    escaped_weight[1, :8] = 2.0**60
+    escaped = NF12Linear(bits=12, in_features=64, out_features=16)
+    escaped.load_quant_result(quantize_nf12_weight(escaped_weight, exp_base=54))
+    assert escaped.nf12_escapes.shape[0] > 0
+
+    target = NF12Linear(bits=12, in_features=64, out_features=16)
+    for original, expected in [(empty, weight), (escaped, escaped_weight), (empty, weight)]:
+        target.load_state_dict(original.state_dict(), assign=assign)
+        target.post_init()
+        assert target.nf12_escapes.shape == original.nf12_escapes.shape
+        torch.testing.assert_close(target.dequantize_weight(), expected, rtol=0, atol=0)

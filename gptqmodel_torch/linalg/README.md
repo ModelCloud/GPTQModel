@@ -1,13 +1,13 @@
 <!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai
 SPDX-License-Identifier: Apache-2.0 -->
 
-# `gptqmodel_torch.linalg` — JIT Metal linear algebra
+# `gptqmodel_torch.linalg` JIT linear algebra
 
 One module per `torch.linalg` operation the quantization pipeline or the
 inference path calls. Each module owns its Metal source, its validated
-envelope, and its tests. There are no binary artifacts: `mlx.core` compiles
-each `mx.fast.metal_kernel` from a Python string on first use, so the
-standalone `gptqmodel-torch` source wheel ships `.py` files only.
+envelope, and its tests. `mlx.core` compiles each `mx.fast.metal_kernel` from a
+Python string on first use. The standalone wheel also ships the CUDA/HIP
+sources compiled on demand by the [GPU dispatcher](../../docs/gpu-linalg.md).
 
 ## Hard rules
 
@@ -15,7 +15,7 @@ standalone `gptqmodel-torch` source wheel ships `.py` files only.
   `gptqmodel_torch.linalg._bridge` and sibling modules only.
 - **Lazy MLX.** Import `mlx` through `_bridge.mx`; a host without MLX must
   still import the package and fall back to torch.
-- **JIT only.** Embed Metal source in the module as a string and register it
+- **JIT only.** Place CUDA/HIP sources in `csrc/`. Embed Metal source in the module as a string and register it
   with `_bridge.kernel(name, inputs, outputs, source)`. Do not add `.metal`
   files, build steps, or setup-time compilation.
 - **Torch-shaped.** Accept and return torch tensors with the caller's dtype
@@ -24,8 +24,8 @@ standalone `gptqmodel-torch` source wheel ships `.py` files only.
 - **Validated envelope.** Expose `<op>_supported(*operands, ...) -> bool` and
   return `False` outside the shapes/dtypes the kernel was verified on.
   Public `<op>()` raises `ValueError` when called outside that envelope.
-- **Fallback is the caller's job.** The `gptqmodel.utils` dispatcher tries
-  the Metal op only when `*_supported` is true and otherwise calls torch.
+- **Fallback is the caller's job.** The dispatcher tries a native op only
+  when `*_supported` is true and otherwise calls torch.
 
 ## Module contract
 
@@ -47,7 +47,7 @@ compilation, no `.item()`, no GPU synchronisation.
   `inverse_diagonal_blocks`.
 - `tri_inv.py`: divide-and-conquer `inverse_lower`.
 
-## Measured envelopes
+## Measured Metal envelopes
 
 Only the shapes below are advertised; everything else returns `False` from
 `<op>_supported` and stays on torch. See

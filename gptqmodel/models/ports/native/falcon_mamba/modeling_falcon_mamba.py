@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
+from torch._higher_order_ops.associative_scan import associative_scan
 from torch.nn import functional as F
 from transformers import initialization as init
 from transformers.cache_utils import Cache, DynamicCache
@@ -82,21 +83,60 @@ def causal_conv1d_forward(conv1d, hidden_states, cache=None, layer_idx=0, activa
     return signal[..., -length:]
 
 
+def _mamba_steps(signal, delta, spectrum, b):
+    transitions = (delta[..., None] * spectrum[:, None, :]).exp()
+    injection = delta[..., None] * b.float()[:, None, :, :] * signal.float()[..., None]
+    return transitions, injection
+
+
+def _compose_mamba_steps(left, right):
+    left_transition, left_injection = left
+    right_transition, right_injection = right
+    return right_transition * left_transition, right_transition * left_injection + right_injection
+
+
+def _parallel_mamba_scan(signal, delta, spectrum, b, c, state):
+    # Window the prefix scan to bound the temporary state history for long prompts.
+    output = []
+    block_size = 256
+    for start in range(0, signal.size(-1), block_size):
+        span = slice(start, start + block_size)
+        transition, injection = _mamba_steps(signal[:, :, span], delta[:, :, span], spectrum, b[:, span])
+        if state is not None:
+            first = injection[:, :, 0] + transition[:, :, 0] * state
+            injection = torch.cat((first.unsqueeze(2), injection[:, :, 1:]), dim=2)
+        states = associative_scan(_compose_mamba_steps, (transition, injection), dim=2, combine_mode="generic")[1]
+        output.append((states * c[:, None, span, :].float()).sum(-1))
+        # The carried state must not retain the entire prefix workspace.
+        state = states[:, :, -1].clone()
+        del states, transition, injection
+    return torch.cat(output, dim=2), state
+
+
 def mamba_scan_forward(module, signal, dt, b, c, gate, cache=None):
     delta = F.softplus(dt.float() + module.dt_proj.bias.float()[None, :, None])
     spectrum = -module.A_log.float().exp()
-    transitions = (delta[..., None] * spectrum[:, None, :]).exp()
-    injection = delta[..., None] * b.float()[:, None, :, :] * signal.float()[..., None]
     state = cache.get_recurrent_state(module.layer_idx) if cache is not None else None
-    if state is None:
-        state = torch.zeros_like(injection[:, :, 0])
-    outputs = []
-    for i in range(signal.size(-1)):
-        state = transitions[:, :, i] * state + injection[:, :, i]
-        outputs.append((state @ c[:, i, :, None].to(state.dtype)).squeeze(-1))
+    if (
+        module.use_associative_scan
+        and not torch.is_grad_enabled()
+        and signal.device.type == "cuda"
+        and torch.version.hip is None
+        and signal.size(-1) >= 64
+    ):
+        scanned, state = _parallel_mamba_scan(signal, delta, spectrum, b, c, state)
+    else:
+        transitions, injection = _mamba_steps(signal, delta, spectrum, b)
+        if state is None:
+            state = torch.zeros_like(injection[:, :, 0])
+        outputs = []
+        for i in range(signal.size(-1)):
+            state = transitions[:, :, i] * state + injection[:, :, i]
+            outputs.append((state @ c[:, i, :, None].to(state.dtype)).squeeze(-1))
+        scanned = torch.stack(outputs, dim=-1)
     if cache is not None:
         cache.update_recurrent_state(state, module.layer_idx)
-    scanned = torch.stack(outputs, dim=-1) + module.D.float()[None, :, None] * signal
+    scanned = scanned + module.D.float()[None, :, None] * signal
     return scanned * F.silu(gate)
 
 

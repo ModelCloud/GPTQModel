@@ -20,6 +20,8 @@ lacks float64 — could not run at all.
 ## Dispatch flow
 
 `_transform_for` resolves the backend from `x.device.type` on every call.
+Only the CUDA branch probes or loads accelerator extensions, so a first CPU
+transform on a GPU host uses the portable implementation immediately.
 `apply_exact_had_to_linear` keeps the weight on its own device, so the transform
 it applies is the same one the activation path will pick later.
 
@@ -30,7 +32,8 @@ flowchart TD
     D --> B
     B --> E["_transform_for(x)"]
     E --> F{"x.device.type == 'cuda'"}
-    F -->|"yes"| G["fast_hadamard_transform.hadamard_transform<br/>native package or JIT gptqmodel_hadamard op"]
+    F -->|"yes"| P["import_fast_hadamard_transform"]
+    P --> G["fast_hadamard_transform.hadamard_transform<br/>native package or JIT gptqmodel_hadamard op"]
     F -->|"no: cpu, mps, xpu, meta"| H["_TorchHadamardTransform.hadamard_transform<br/>portable FP32 butterfly"]
     G --> I["Walsh forward"]
     H --> I
@@ -136,3 +139,20 @@ Regression coverage lives in `tests/test_rotation_persistence.py`
 `apply_exact_had_to_linear` rewrites `module.bias` at rank 2 when the bias is not
 transformed (`had_dim=-1`, `output=False`). That shape rewrite predates this
 change and is tracked separately; it is not a device-dispatch issue.
+
+## Releasing the model-wide rotation matrix
+
+`rotate_model` returns the transformed model and its FP64 rotation matrix.
+The quantization caller keeps the model. The matrix has no consumer after the
+rotation completes, so its reference ends before calibration starts.
+
+```mermaid
+flowchart TD
+    A["rotate_model returns the model and Q"] --> B["BaseQModel.quantize keeps the model"]
+    B --> C["Release the auxiliary Q reference"]
+    C --> D["_quantize_with_calibration"]
+```
+
+Previously `BaseQModel.quantize` retained the matrix in a local binding through
+calibration, search and packing. At width 8192 this held 512 MiB on the
+rotation device.

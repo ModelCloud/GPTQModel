@@ -145,6 +145,22 @@ that every port inherits. The framework loader and saver are confined to
 `runtime/_framework_io.py`, the single checkpoint-boundary bridge; it is the
 next migration target, so a new modeling file must not add a second one.
 
+### Shared runtime contracts
+
+Some framework modules are not modeling code but *shared runtime objects*:
+they cross the boundary in both directions, so a package copy would split
+class identity and break `isinstance` against values the framework creates.
+
+| Module | Why it must stay the framework's class |
+| --- | --- |
+| `transformers.cache_utils` | `GenerationMixin._prepare_cache_for_generation` builds the cache and hands it to `forward`; ports reject foreign caches with `isinstance`. |
+
+Vendoring one of these is only correct **after** the counterpart entry point
+is package-owned. For `cache_utils` that means owning generation
+(`GenerationMixin`, `NEED_SETUP_CACHE_CLASSES_MAPPING`) first — copying the
+cache classes before then produces ports that silently reject the framework's
+own cache. Do not vendor such a module on its own.
+
 ## Registered modules and parameters
 
 The canonical module leaf is also the exported runtime tensor segment. A

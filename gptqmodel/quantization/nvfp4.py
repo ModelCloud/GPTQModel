@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Optional
 
 import torch
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 from ..utils.logger import setup_logger
 from ..utils.torch_linalg import cholesky_upper
 
@@ -515,7 +517,7 @@ def schur_replay_group(
     # S_G = (U_GG^T U_GG)^-1, the conditional curvature after the future is
     # eliminated. U_GG is upper triangular.
     if s_g is None:
-        s_g = torch.cholesky_inverse(u_gg, upper=True)
+        s_g = linalg_dispatch("cholesky_inverse", u_gg, upper=True)
         s_g = (s_g + s_g.transpose(-1, -2)) * 0.5
     else:
         s_g = s_g.to(device=device, dtype=torch.float32)
@@ -617,8 +619,8 @@ def _damped_inverse_factor(hessian: torch.Tensor, damp_percent: float) -> torch.
 
             if mlx_linalg.metal_factor_supported(work):
                 return mlx_linalg.inverse_cholesky_factor(work)
-            cholesky = torch.linalg.cholesky(work)
-            inverse = torch.cholesky_inverse(cholesky)
+            cholesky = linalg_dispatch("cholesky", work)
+            inverse = linalg_dispatch("cholesky_inverse", cholesky)
             return cholesky_upper(inverse)
         except (torch._C._LinAlgError, RuntimeError) as exc:
             last_error = exc
@@ -738,7 +740,11 @@ def gptq_nvfp4_quantize(
         units[:, start:stop] = torch.stack(group_units, dim=1)
 
     codes = e2m1_codes(units)
-    quantized = units * scales.repeat_interleave(NVFP4_BLOCK, dim=1)
+    # Broadcast each block scale over its 16 columns in place of a dense
+    # ``repeat_interleave``: the expansion allocated one FP32 element per
+    # weight and doubled the finalization's peak allocation (#8554). The
+    # elementwise products and their bit patterns are unchanged.
+    quantized = (units.reshape(rows, groups, NVFP4_BLOCK) * scales.unsqueeze(-1)).reshape(rows, columns)
 
     stats = None
     if selector == "schur_replay":
@@ -872,9 +878,11 @@ class NVFP4Task:
     def materialize_hessian(self, target_device: Optional[torch.device] = None) -> torch.Tensor:
         """Merge per-device partials into the summed Hessian on ``target_device``."""
 
-        if target_device is None:
-            target_device = self.dev
-        target_device = torch.device(target_device)
+        with self.lock:
+            return self._materialize_hessian_locked(target_device)
+
+    def _materialize_hessian_locked(self, target_device: Optional[torch.device]) -> torch.Tensor:
+        target_device = torch.device(self.dev if target_device is None else target_device)
         if self._captured_hessian is not None:
             source, copies = self._captured_hessian
             (snapshot,) = copies.get_or_compute((target_device,), lambda: (source.to(target_device),))
@@ -887,9 +895,13 @@ class NVFP4Task:
             )
             return self.hessian
 
-        merged = torch.zeros(
-            (self.columns, self.columns), dtype=torch.float32, device=target_device
-        )
+        if self.hessian is None:
+            merged = torch.zeros(
+                (self.columns, self.columns), dtype=torch.float32, device=target_device
+            )
+        else:
+            # Earlier callers or cohort followers can still own this snapshot.
+            merged = self.hessian.to(target_device, dtype=torch.float32, copy=True)
         while self._device_partials:
             device, partial = self._device_partials.popitem()
             merged.add_(partial.to(target_device) if partial.device != target_device else partial)
@@ -912,7 +924,7 @@ class NVFP4Task:
         with leader.lock:
             captured = leader._captured_hessian
             if captured is None:
-                source = leader.materialize_hessian(leader.dev)
+                source = leader._materialize_hessian_locked(leader.dev)
                 captured = source, SharedHessianFactorCache(0, leader.name)
                 leader._captured_hessian = captured
             nsamples = leader.nsamples
@@ -921,7 +933,7 @@ class NVFP4Task:
             self._shared_hessian_cache = None
             self._captured_hessian = captured
             self._device_partials.clear()
-            self.hessian = self.materialize_hessian(self.dev)
+            self.hessian = self._materialize_hessian_locked(self.dev)
             self.nsamples = nsamples
             self.fwd_counter = fwd_counter
             self._device_counts.clear()

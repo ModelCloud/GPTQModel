@@ -51,3 +51,26 @@ EXL3 tensors are published exactly as before.
 The previous stack layer supplies dependencies. Standalone store/policy APIs are connected by the later processor, looper and model layers rather than being enabled implicitly here.
 
 Validation for this extraction is limited to Python parsing, dependency inspection and whitespace checks. Existing regression/oracle tests are carried with the feature; no new model quantization, accelerator work, hardware benchmark or broad runtime revalidation was performed. The author reports successful prior use in the fork. This draft seeks initial feedback on value and scope before further refactoring or validation.
+
+### Replacing a layer-split export with a flat export
+
+During a flat save, `save_quantized` snapshots the old model index's payload
+paths. The writer completes the flat payloads and publishes their new index
+atomically, or removes the old index for a single file. It then retires
+superseded checkpoint-owned shards, including nested layer payloads and flat
+global groups. Files outside the old model index keep their existing ownership.
+
+| Transition | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Layer-split to flat | Layer and global payloads survive without their index | Retire the superseded payloads after writing the new model |
+| Subsequent `reshard` | An unindexed single-file export can expose duplicate tensors | The directory supplies one current owner per model tensor |
+
+```mermaid
+flowchart TD
+    S["save_quantized selects flat layout"] --> I["_read_safetensors_weight_map snapshots old payloads"]
+    I --> W["streaming_state_dict_to_shards writes replacement payloads"]
+    W -->|Complete| P["Publish or remove model index"]
+    W -->|Write fails| F["Report write failure"]
+    P --> C["Retire superseded checkpoint paths within destination"]
+    C --> R["reshard finds current model payloads"]
+```

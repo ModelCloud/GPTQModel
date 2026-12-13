@@ -674,3 +674,31 @@ def test_portable_nvfp4_adds_bias_before_overflow_rounding(device, monkeypatch):
         assert not linear._fused_forward_available(x)
         torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
     assert launches == (["cuda"] if device == "cuda" and nvfp4_w4a16_available(x.device) else [])
+
+
+@pytest.mark.cuda
+def test_portable_nvfp4_strided_bias_recovers_range_without_host_read():
+    device = torch.device("cuda")
+    if not nvfp4_w4a16_available(device):
+        pytest.skip("requires CUDA and the native NVFP4 repair kernel")
+
+    layer = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=2, bias=True, dtype=torch.float32,
+    ).to(device).eval()
+    layer.weight.zero_()
+    layer.weight[:, 0] = torch.tensor([4, 4 << 4], dtype=torch.uint8, device=device)
+    layer.weight_scale.fill_(56)
+    layer.weight_scale_2.fill_(1)
+    layer.bias = torch.tensor([-2.0**127, 111, 3, 222], dtype=torch.float32, device=device)[::2]
+    layer.post_init()
+    assert layer.bias.stride() == (2,)
+    x = torch.zeros((2, 16), dtype=torch.float32, device=device)
+    x[:, :2] = torch.tensor([[2.0**127, 1], [1, 2]], dtype=torch.float32, device=device)
+    expected = (x[:, :2].double() * 2 + layer.bias.double()).float()
+
+    with torch.inference_mode():
+        layer(x)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            actual = layer(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert all(event.key != "aten::_local_scalar_dense" for event in profile.key_averages())

@@ -24,6 +24,25 @@ weight. Neither path could produce NVFP4 **weights**.
 | Kernel | `TorchFP4Linear` (load-only) | `NVFP4Linear` packs, runs, and re-saves; fused W4A16 Triton GEMM on accelerators, portable FP32 tile decoder elsewhere |
 | Config | — | `NVFP4Config()` |
 
+### Dense checkpoint export scale precision
+
+The dense exporter previously combined the E4M3 local scale and global
+multiplier in FP32 before multiplying by an E2M1 weight. A half-magnitude
+weight can still fit when the intermediate scale product overflows.
+
+```mermaid
+flowchart LR
+    A[Packed E2M1 and separate scales] --> B[Obtain local scale and global multiplier]
+    B --> C{FP64 output or range-sensitive FP32 scale product?}
+    C -->|Yes| D[Combine scales and multiply decoded E2M1 in FP64]
+    C -->|No| E[Decode with the FP32 scale product]
+    D --> F[Round once to the requested dense dtype]
+    E --> F
+```
+
+The resume manifest identifies this conversion so an earlier export using
+the narrower product is rebuilt.
+
 ## Quantization flow
 
 ```mermaid
@@ -351,3 +370,23 @@ The fused Triton GEMM covers FP16/BF16 on both accelerator families without
 serves every device. A native CUDA/HIP kernel or a different tile policy can
 be added behind `nvfp4_w4a16_linear` as long as it keeps the packed storage
 and the forward-dtype contract.
+
+### Resuming Hessian capture
+
+Previously, materializing a covariance cleared the pending partials, and later
+materialization started from zero even when the task still had a snapshot and
+its sample count. This could also affect a cohort follower that resumed
+capture after adopting a leader's covariance.
+
+```mermaid
+flowchart LR
+    A[New calibration batches] --> B[Accumulate per-device partials]
+    C[Prior covariance snapshot] --> D[Copy to target device when present]
+    B --> E[Merge on target device]
+    D --> E
+    E --> F[Publish updated snapshot]
+```
+
+The copy preserves an earlier snapshot for any other task using it. The
+first merge still starts from zero, and an idle task returns its existing
+snapshot.

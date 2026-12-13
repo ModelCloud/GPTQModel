@@ -136,12 +136,20 @@ any further reduction means leaving the native kernel for `GGUF_TORCH`.
 
 ## Which path a forward takes
 
-The default choice is a pure function of static configuration. It is never
-decided by timing the two implementations, by activation values, or by call
-order, so a checkpoint takes the same path in every process (#4219). An
-activation-dependent switch was rejected because it would make the numerics
-depend on the input distribution in a way that cannot be reproduced from the
-config, and it would pay the outlier-detection cost on every forward.
+Static configuration chooses the normal product path. On CPU, if the native
+result has a non-finite element, only the affected rows are recomputed from the
+unchanged packed weights. The previous path returned the native result even
+when an activation block's Q8 scale overflowed. Finite rows are still returned
+from the native kernel. The recovery uses the canonical bias epilogue and holds
+its reconstructed weights only for the operation.
+
+```mermaid
+flowchart LR
+    A[CPU native Q8 matmul] --> B{Finite output rows}
+    B -->|All rows finite| C[Return native result]
+    B -->|Invalid rows| D[Replay those rows against packed weights]
+    D --> E[Replace invalid rows and return]
+```
 
 | Configuration | Product | Bias epilogue |
 | --- | --- | --- |

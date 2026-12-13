@@ -682,3 +682,20 @@ headers for the per-file attribution.
   url           = {https://arxiv.org/abs/2611.10649}
 }
 ```
+
+### W4A16 Triton decode range
+
+The packed scale check runs before selecting the reduction dtype. The
+Triton decoder reconstructs MXFP4 into BF16 in either case. A decoded
+weight outside the activation range goes to the shared wide reduction,
+which adds bias before rounding the output. The decoded weight lives
+only through the forward.
+
+```mermaid
+flowchart LR
+    A["MacaqLinear._forward_triton"] --> C{"Checkpoint range fits activation dtype?"}
+    C -- Yes --> D["Decode packed weight and reduce in the usual precision"]
+    C -- No --> E["Decode packed weight and preserve its range in FP32"]
+    D --> F["Apply bias before final rounding"]
+    E --> F
+```

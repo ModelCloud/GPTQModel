@@ -22,7 +22,13 @@ import transformers
 from torch import nn
 from torch.nn import Module
 
-from gptqmodel_torch.awq_quantize import _awq_affine_qparams, _awq_bound_affine_codes, _quantize_affine_groups
+from gptqmodel_torch.awq_quantize import (
+    _awq_affine_qparams,
+    _awq_bound_affine_codes,
+    _awq_round_affine_codes,
+    _awq_round_quotient,
+    _quantize_affine_groups,
+)
 from gptqmodel_torch.awq_search import (
     ScaleSearchError,
     activation_mean,
@@ -109,7 +115,7 @@ from ..utils.model import (
     set_moe_topk,
 )
 from ..utils.module_locks import parent_module_lock
-from ..utils.packing_math import awq_storage_dtype
+from ..utils.packing_math import awq_storage_dtype, scaled_zero_offset
 from ..utils.torch import CPU
 
 
@@ -637,6 +643,15 @@ def _awq_strategy_bounds(
     return _awq_strategy_bounds_typed(w.to(wide), strategy, sigma)
 
 
+def _awq_scaled_offset_replay(
+    codes: torch.Tensor, scales: torch.Tensor, zeros: torch.Tensor,
+) -> torch.Tensor:
+    """Simulate the packed FP16 scaled-zero FMA used by GEMV_FAST."""
+    stored_scales = scales.to(torch.float16)
+    offset = scaled_zero_offset(stored_scales, zeros, validate=False)
+    return (codes.float() * stored_scales.float() + offset.float()).to(torch.float16)
+
+
 def _awq_symmetric_decode_dtype(
     dtype: torch.dtype, fmt: Optional[FORMAT]
 ) -> torch.dtype:
@@ -774,7 +789,7 @@ def _awq_symmetric_grid(
     scales = _awq_repair_symmetric_scale(
         (amplitude / max_code).to(w.dtype), amplitude, max_code, decode_dtype
     )
-    codes = torch.round(w / scales)
+    codes = _awq_round_quotient(w, scales).to(w.dtype)
     codes = _awq_bound_symmetric_codes(
         codes, scales, min_code, max_code, decode_dtype
     )
@@ -5864,6 +5879,7 @@ class AWQProcessor(LoopProcessor):
 
         strategy = FallbackStrategy.RTN if strategy is None else FallbackStrategy(strategy)
         effective_format = self.qcfg.format if format is None else format
+        scaled_offset = effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
         # A symmetric grid decodes as `code * stored_scale` in this dtype, so the
         # exportable grid must be checked at the checkpoint's scale width, not
         # the source weight width.
@@ -5887,35 +5903,17 @@ class AWQProcessor(LoopProcessor):
                 scales, zeros, repair = _awq_affine_qparams(
                     w,
                     bits,
-                    scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ),
+                    scaled_zero_offset=scaled_offset,
                     minimum=minimum,
                     maximum=maximum,
                 )
-                codes = torch.clamp(torch.round(w / scales) + zeros, 0, max_int)
+                codes = _awq_round_affine_codes(w, scales, zeros, max_int)
                 if repair:
                     codes = _awq_bound_affine_codes(codes, zeros, scales, max_int)
-                if narrowing_loses_codes(input_dtype, bits, sym):
-                    # The packers recover codes from the narrowed reconstruction
-                    # with `round(Q / scale) + zero`. BF16 cannot round-trip
-                    # every 8-bit asymmetric code, so keep the exact FP32
-                    # reconstruction for packing.
-                    pack_weight = (
-                        (codes.float() - zeros.float()) * scales.float()
-                    ).reshape(org_w_shape)
-                w = (codes - zeros) * scales
-                zeros = zeros.view(org_w_shape[0], -1)
         elif not sym:
             codes, scales, zeros = _quantize_affine_groups(
-                w, bits, scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
+                w, bits, scaled_zero_offset=scaled_offset
             )
-            if narrowing_loses_codes(input_dtype, bits, sym):
-                # See the strategy branch above: the packer must not recover
-                # codes from a BF16-rounded 8-bit asymmetric reconstruction.
-                pack_weight = (
-                    (codes.float() - zeros.float()) * scales.float()
-                ).reshape(org_w_shape)
-            w = (codes - zeros) * scales
-            zeros = zeros.view(org_w_shape[0], -1)
         else:
             max_val = w.abs().amax(dim=1, keepdim=True)
             max_val = max_val.clamp(min=1e-5)
@@ -5927,11 +5925,27 @@ class AWQProcessor(LoopProcessor):
                 w, max_val, -(2 ** (bits - 1)), max_int, decode_dtype
             )
 
+        if not sym:
+            if scaled_offset:
+                # Replay follows the stored offset, but the packer recovers
+                # preselected codes from a pure integer-origin grid.
+                stored_scales = scales.to(torch.float16)
+                pack_weight = ((codes.float() - zeros.float()) * stored_scales.float()).reshape(org_w_shape)
+                w = _awq_scaled_offset_replay(codes, stored_scales, zeros).to(input_dtype)
+            else:
+                if narrowing_loses_codes(input_dtype, bits, sym):
+                    # BF16 replay cannot round-trip every 8-bit affine code.
+                    pack_weight = ((codes.float() - zeros.float()) * scales.float()).reshape(org_w_shape)
+                w = (codes - zeros) * scales
+            zeros = zeros.view(org_w_shape[0], -1)
+
         # A single reduction and host read covers every guard. Non-finite
         # scales and NaN dequantized weights are independent failures, but each
         # full-tensor scan previously synchronized the stream separately. An
         # infinite scale is as fatal as NaN: it turns every code into 0 * inf.
         failures = ~torch.isfinite(scales) | torch.isnan(w)
+        if scaled_offset and not sym:
+            failures = failures | ~torch.isfinite(w) | ((scales != 0) & (stored_scales == 0))
         if sym:
             # The staged value must be the grid point the checkpoint stores, in
             # the dtype the kernel decodes. A value that only becomes finite
@@ -5997,24 +6011,23 @@ class AWQProcessor(LoopProcessor):
         if not sym:
             max_int = 2 ** bits - 1
             effective_format = self.qcfg.format if format is None else format
+            scaled_offset = effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
             scales, zeros, repair = _awq_affine_qparams(
                 src_view,
                 bits,
-                scaled_zero_offset=effective_format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ),
+                scaled_zero_offset=scaled_offset,
                 range_is_safe=range_is_safe,
             )
 
-            dst_view.copy_(src_view)
-            dst_view.div_(scales)
-            torch.round(dst_view, out=dst_view)
-            dst_view.add_(zeros)
-            dst_view.clamp_(0, max_int)
+            codes = _awq_round_affine_codes(src_view, scales, zeros, max_int)
             if repair:
-                dst_view.copy_(
-                    _awq_bound_affine_codes(dst_view, zeros, scales, max_int)
-                )
-            dst_view.sub_(zeros)
-            dst_view.mul_(scales)
+                codes = _awq_bound_affine_codes(codes, zeros, scales, max_int)
+            if scaled_offset:
+                dst_view.copy_(_awq_scaled_offset_replay(codes, scales, zeros))
+            else:
+                dst_view.copy_(codes)
+                dst_view.sub_(zeros)
+                dst_view.mul_(scales)
         else:
             if abs_max is None:
                 max_val = src_view.abs().amax(dim=1, keepdim=True)
@@ -6039,8 +6052,7 @@ class AWQProcessor(LoopProcessor):
                 scales, max_val, max_int, decode_dtype
             )
 
-            torch.div(src_view, scales, out=dst_view)
-            torch.round(dst_view, out=dst_view)
+            dst_view.copy_(_awq_round_quotient(src_view, scales))
             # Cap the candidate's codes exactly like the staged grid, so a
             # clipped `abs_max` scores the reconstruction the packer stores.
             bound = _awq_symmetric_code_bound(scales, max_int, decode_dtype)

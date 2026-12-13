@@ -4150,3 +4150,27 @@ def test_vptq_prepares_one_screen_per_fixed_codebook_group(monkeypatch):
     torch.testing.assert_close(actual, weight, rtol=0, atol=0)
     torch.testing.assert_close(torch.cat((indices[1], indices[2]), dim=1), expected, rtol=0, atol=0)
     assert calls == [codebooks[group].data_ptr() for group in (1, 2)]
+
+
+@pytest.mark.parametrize(("index_bits", "res_bits"), [(4, 0), (12, 4), (13, 3), (5, 3), (17, 15), (7, 3)])
+def test_vptq_aligned_unpack_reads_each_word_without_index_gathers(index_bits, res_bits):
+    total_bits = index_bits + res_bits
+    num_elements = 11
+    num_words = (num_elements * total_bits + 31) // 32
+    stream_words = [(-1 if i % 2 else -19088744) + i for i in range(num_words)]
+    packed = torch.tensor([stream_words], dtype=torch.int32)
+    stream = sum((word & 0xFFFFFFFF) << (32 * i) for i, word in enumerate(stream_words))
+    base = [(stream >> (i * total_bits)) & ((1 << index_bits) - 1) for i in range(num_elements)]
+    residual = [
+        (stream >> (i * total_bits + index_bits)) & ((1 << res_bits) - 1)
+        for i in range(num_elements)
+    ]
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        got_base, got_residual = unpack_vptq_indices(packed, index_bits, num_elements, res_bits=res_bits)
+    assert got_base.tolist() == [base]
+    if res_bits:
+        assert got_residual.tolist() == [residual]
+    else:
+        assert got_residual is None
+    gathers = sum(evt.count for evt in profile.key_averages() if evt.key == "aten::index")
+    assert gathers == (0 if 32 % total_bits == 0 else 2)

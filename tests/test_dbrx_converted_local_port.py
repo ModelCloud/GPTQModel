@@ -494,3 +494,47 @@ def test_awq_public_quantization_and_packed_reload(tmp_path):
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(**calibration[0], use_cache=False).logits, expected, atol=2e-4, rtol=2e-3)
         assert torch.equal(loaded.generate(**calibration[0], max_new_tokens=3, do_sample=False), generated)
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_all_masked_router_queries_have_zero_auxiliary_loss(native):
+    if native:
+        from gptqmodel.models.ports.native.dbrx.configuration_dbrx import DbrxConfig
+        from gptqmodel.models.ports.native.dbrx.modeling_dbrx import DbrxForCausalLM
+
+        model = DbrxForCausalLM(DbrxConfig(**tiny_payload(model_type="dbrx"), output_router_logits=True)).eval()
+    else:
+        model = make_model(output_router_logits=True)
+    ids = torch.tensor([[1, 3, 7], [1, 5, 9]])
+    with torch.inference_mode():
+        result = model(ids, attention_mask=torch.zeros_like(ids), use_cache=False, output_router_logits=True)
+    assert result.aux_loss.item() == 0.0
+
+
+@pytest.mark.parametrize("capacity", [None, 16])
+def test_native_router_auxiliary_loss_uses_only_current_queries(capacity):
+    from transformers import StaticCache
+
+    from gptqmodel.models.ports.native.dbrx.configuration_dbrx import DbrxConfig
+    from gptqmodel.models.ports.native.dbrx.modeling_dbrx import DbrxForCausalLM
+
+    config = DbrxConfig(**tiny_payload(model_type="dbrx"), output_router_logits=True)
+    model = DbrxForCausalLM(config).eval()
+    prefix = torch.tensor([[0, 10, 11], [12, 13, 14]])
+    suffix = torch.tensor([[22, 23], [24, 0]])
+    prefix_mask, suffix_mask = (tokens != 0 for tokens in (prefix, suffix))
+    mask = torch.cat((prefix_mask, suffix_mask), dim=1)
+    cache = None
+    if capacity is not None:
+        cache = StaticCache(config=config, max_cache_len=capacity)
+        prefix_mask = F.pad(prefix_mask, (0, capacity - prefix.shape[1]))
+        mask = F.pad(mask, (0, capacity - mask.shape[1]))
+    with torch.inference_mode():
+        prefill = model(prefix, attention_mask=prefix_mask, cache=cache, use_cache=True)
+        result = model(suffix, attention_mask=mask, cache=prefill.cache, use_cache=True, output_router_logits=True)
+    valid_rows = torch.cat([scores[suffix_mask.flatten()] for scores in result.router_logits])
+    routing = valid_rows.softmax(-1)
+    num_experts, top_k = config.ffn_config.moe_num_experts, config.ffn_config.moe_top_k
+    selected = F.one_hot(routing.topk(top_k, dim=-1).indices, num_experts).float()
+    expected = (selected.mean(0) * routing.mean(0)).sum() * num_experts
+    torch.testing.assert_close(result.aux_loss, expected)

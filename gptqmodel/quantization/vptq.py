@@ -31,6 +31,8 @@ import torch
 import torch.nn as nn
 import transformers
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 from ..looper.named_module import NamedModule
 from ..quantization.config import VPTQConfig
 from ..utils.fallback import should_use_fallback
@@ -1133,7 +1135,7 @@ class VPTQ:
 
             if mlx_linalg.metal_factor_supported(damped):
                 return mlx_linalg.inverse_cholesky_factor(damped)
-            cholesky = torch.linalg.cholesky(damped)
+            cholesky = linalg_dispatch("cholesky", damped)
         except RuntimeError as exc:
             raise RuntimeError(
                 f"VPTQ: Hessian for `{self.name}` is not positive definite; "
@@ -1146,7 +1148,7 @@ class VPTQ:
         # Invert and re-factor in place. `cholesky_inverse` allocates its own
         # output, so reusing the factor buffer avoids one more `n x n`
         # temporary; the alias is bitwise identical to the out-of-place call.
-        torch.cholesky_inverse(cholesky, out=cholesky)
+        linalg_dispatch("cholesky_inverse", cholesky, out=cholesky)
         return cholesky_upper(cholesky, out=cholesky)
 
     @torch.no_grad()

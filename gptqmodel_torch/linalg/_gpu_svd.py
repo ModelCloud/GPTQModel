@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Batched one-sided Jacobi SVD for small CUDA/HIP matrices."""
+
+from __future__ import annotations
+
+import sys
+
+import torch
+
+from ._gpu_bridge import load_kernel, supported_device
+
+
+def svd_supported(matrix: torch.Tensor, *, full_matrices: bool = True) -> bool:
+    """Whether the native solver covers this shape, dtype and device."""
+    if not (
+        matrix.ndim >= 2
+        and matrix.dtype == torch.float32
+        and matrix.is_contiguous()
+        and not matrix.is_neg()
+        and not (torch.is_grad_enabled() and matrix.requires_grad)
+        and supported_device(matrix)
+    ):
+        return False
+    m, n = matrix.shape[-2:]
+    cols, rows = sorted((m, n))
+    if cols == 0 or rows > 128 or (full_matrices and m != n):
+        return False
+    count = matrix.numel() // (m * n)
+    if count > 2**31 - 1:
+        return False
+    if cols <= 8 and rows <= 16:
+        return True
+    # Torch's batched small-matrix path ends at 32 rows/columns. For
+    # larger matrices, one independent CTA per matrix covers head batches.
+    if rows <= 32:
+        return False
+    if cols <= 64:
+        return count >= 8
+    return count >= (16 if cols <= 96 else 32)
+
+
+def svd(matrix: torch.Tensor, *, full_matrices: bool = True) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return the orthogonal factors and descending singular values."""
+    if not svd_supported(matrix, full_matrices=full_matrices):
+        raise ValueError("Unsupported CUDA/HIP SVD matrix or options")
+    return torch.return_types.linalg_svd(load_kernel("svd").svd(matrix))
+
+
+def pinv_supported(
+    matrix: torch.Tensor, *, rtol: float | None = None, atol: float | None = None, hermitian: bool = False,
+) -> bool:
+    """Whether the native solver covers this matrix and scalar tolerances."""
+    return (
+        not hermitian
+        and all(
+            tolerance is None or (type(tolerance) in (int, float) and 0 <= tolerance <= sys.float_info.max)
+            for tolerance in (atol, rtol)
+        )
+        and svd_supported(matrix, full_matrices=False)
+    )
+
+
+def pinv(
+    matrix: torch.Tensor, *, rtol: float | None = None, atol: float | None = None, hermitian: bool = False,
+) -> torch.Tensor:
+    """Return the pseudoinverse using a fused Jacobi decomposition and product."""
+    if not pinv_supported(matrix, rtol=rtol, atol=atol, hermitian=hermitian):
+        raise ValueError("Unsupported CUDA/HIP pseudoinverse matrix or options")
+    absolute = 0.0 if atol is None else float(atol)
+    if rtol is None:
+        relative = 0.0 if absolute > 0 else max(matrix.shape[-2:]) * torch.finfo(torch.float32).eps
+    else:
+        relative = float(rtol)
+    return load_kernel("svd").pinv(matrix, absolute, relative)

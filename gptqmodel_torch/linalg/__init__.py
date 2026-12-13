@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""JIT-compiled Metal kernels for the torch linear algebra GPT-QModel uses.
+"""JIT kernels for the torch linear algebra GPT-QModel uses.
 
 Every entry point mirrors a ``torch.linalg`` call in the quantization pipeline
 or the inference path, keeps the torch dtype and device of its inputs, and
 falls back to torch when the operands are outside the kernel's validated
 envelope. Nothing is compiled at install time: each kernel is an
-``mx.fast.metal_kernel`` built from a Python string on first use, so the
-standalone ``gptqmodel-torch`` source wheel ships only ``.py`` files.
+``mx.fast.metal_kernel`` built from a Python string on first use. The
+standalone wheel also includes CUDA/HIP sources for the GPU dispatcher.
 
 ``metal_available()`` reports whether MLX and MPS are present; the per-op
 ``*_supported`` predicates report whether a specific call will take the Metal

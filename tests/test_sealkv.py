@@ -11,6 +11,41 @@ from gptqmodel import SealKVConfig
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda", "two_cuda"])
+def test_sealkv_shares_codec_tables_per_cache_width_and_device(device):
+    if device != "cpu" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    if device == "two_cuda" and torch.cuda.device_count() < 2:
+        pytest.skip("requires two CUDA devices")
+
+    config = LlamaConfig(hidden_size=128, head_dim=128, num_attention_heads=1, num_hidden_layers=4)
+    policy = SealKVConfig(4, 2, seed=8436)
+    cache = make_kv_quant_cache(config, policy)
+    reference = make_kv_quant_cache(config, policy)
+    target = "cuda:0" if device == "two_cuda" else device
+    other = "cuda:1" if device == "two_cuda" else target
+    for layer, width, placement in zip(cache.layers, (128, 128, 64, 128), (target, target, target, other)):
+        states = torch.empty(1, 1, 0, width, device=placement, dtype=torch.bfloat16)
+        layer.lazy_initialization(states, states)
+    states = torch.empty(1, 1, 0, 128, device=target, dtype=torch.bfloat16)
+    reference.layers[0].lazy_initialization(states, states)
+
+    first, second, narrower, other_layer = cache.layers
+    for name in ("signs", "book"):
+        table = getattr(first, name)
+        independent = getattr(reference.layers[0], name)
+        assert getattr(second, name) is table
+        assert getattr(narrower, name) is not table
+        assert independent is not table
+        torch.testing.assert_close(independent, table, rtol=0, atol=0)
+        if device == "two_cuda":
+            other_table = getattr(other_layer, name)
+            assert other_table.device != table.device
+            torch.testing.assert_close(other_table.to(table.device), table, rtol=0, atol=0)
+        else:
+            assert getattr(other_layer, name) is table
+
+
 @pytest.mark.parametrize(
     "device",
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
@@ -42,6 +77,51 @@ def test_sealed_payload_and_replay(device, codebook, bits):
     torch.testing.assert_close(k[0, 0, 128], expected)
     error = (k[..., 128:160, :] - x[..., 128:160, :]).square().mean().item()
     assert error < {2: 0.20, 3: 0.065, 4: 0.025}[bits]
+
+
+def test_replay_reuses_only_unchanged_consecutive_blocks():
+    from gptqmodel.utils.sealkv import _PackedBlock, _replay_group
+
+    packed = {"k_codes": torch.arange(24, dtype=torch.uint8).view(4, 2, 3)}
+    blocks = [_PackedBlock({"k_codes": view}, packed, i) for i, view in enumerate(packed["k_codes"].unbind())]
+    fields = ("k_codes",)
+    view = _replay_group(blocks[1:3], fields)["k_codes"]
+    assert view.data_ptr() == packed["k_codes"][1].data_ptr()
+    torch.testing.assert_close(view, packed["k_codes"][1:3], rtol=0, atol=0)
+
+    blocks[2]["k_codes"] = torch.zeros_like(blocks[2]["k_codes"])
+    for group in (blocks, [blocks[1], blocks[0]]):
+        materialized = _replay_group(group, fields)["k_codes"]
+        expected = torch.stack([block["k_codes"] for block in group])
+        torch.testing.assert_close(materialized, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_grouped_cuda_replay_masks_partial_row_tile():
+    from gptqmodel.utils import sealkv_cuda
+
+    opts = {"device": "cuda", "dtype": torch.bfloat16}
+    x = torch.randn(1, 1, 9, 64, **opts)
+    if not sealkv_cuda.supported(x):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    cfg = LlamaConfig(head_dim=64, num_attention_heads=4, num_key_value_heads=1, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(3, 2)).layers[0]
+    layer.lazy_initialization(x, x)
+    chunks = [layer._seal({"k": rows, "v": -rows}) for rows in x.split(3, dim=-2)]
+    packed = {name: torch.stack([chunk[name] for chunk in chunks]) for name in chunks[0]}
+    expected = torch.cat([layer._read(chunk, "k", 3) for chunk in chunks], dim=-2)
+    out = torch.full((1, 1, 11, 64), -7, **opts)
+    sealkv_cuda.replay(packed, "k", 3, layer.book, layer.signs, layer.dtype, out=out, token_offset=1, tiled=True)
+    torch.testing.assert_close(out[..., 1:-1, :], expected, rtol=0, atol=0)
+    assert (out[..., ::10, :] == -7).all()
+
+    outputs = (torch.full_like(out, -7), torch.full_like(out, -7))
+    sealkv_cuda.replay_pair(packed, 3, 2, layer.book, layer.signs, layer.dtype, out=outputs, token_offset=1)
+    for name, bits, actual in zip(("k", "v"), (3, 2), outputs):
+        expected = torch.cat([layer._read(chunk, name, bits) for chunk in chunks], dim=-2)
+        torch.testing.assert_close(actual[..., 1:-1, :], expected, rtol=0, atol=0)
+        assert (actual[..., ::10, :] == -7).all()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -279,10 +359,34 @@ def test_batched_prefill_preserves_individual_seal_records():
     torch.testing.assert_close(layer._chunks[-1]["v"], values[..., -253:, :], rtol=0, atol=0)
 
 
+    def check_materialize():
+        for name, bits, actual in zip(("k", "v"), (4, 2), layer.materialize()):
+            expected = torch.cat([layer._read(chunk, name, bits) for chunk in layer._chunks], dim=-2)
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    check_materialize()
+    layer._arena = layer._stage_arena(layer._chunks)
+    layer._arena_used = blocks
+    check_materialize()
+    actual = layer.update(keys[..., :34, :], values[..., :34, :])
+    assert len(layer._chunks) == blocks + 4
+    for name, bits, dense in zip(("k", "v"), (4, 2), actual):
+        expected = torch.cat([layer._read(chunk, name, bits) for chunk in layer._chunks], dim=-2)
+        torch.testing.assert_close(dense, expected, rtol=0, atol=0)
+    layer.reorder_cache(torch.tensor([1, 0, 1], device=keys.device))
+    check_materialize()
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize("batch, heads, blocks", [(1, 1, 2049), (1, 8, 232), (8, 8, 232)])
+@pytest.mark.parametrize(
+    "batch, heads, blocks, atol, rtol",
+    [
+        pytest.param(1, 1, 2049, 0.002, 0.002, id="1-1-2049"),
+        pytest.param(1, 8, 232, 0.002, 0.002, id="1-8-232"),
+        pytest.param(8, 8, 232, 0.002, 0.002, id="8-8-232"),
+    ],
+)
 @torch.inference_mode()
-def test_fused_attention_with_rotated_query(batch, heads, blocks):
+def test_fused_attention_with_rotated_query(batch, heads, blocks, atol, rtol):
     from gptqmodel.utils import sealkv_cuda
 
     torch.manual_seed(42)
@@ -302,14 +406,35 @@ def test_fused_attention_with_rotated_query(batch, heads, blocks):
     arena = {n: torch.stack([records[i % 2][n] for i in range(blocks)]) for n in records[0]}
     mask = torch.rand(1, 1, 1, 384 + 16 * blocks, device=q.device) > 0.3
     out = sealkv_cuda._packed_attention(q, sink, tail, arena, blocks, layer.book, layer.signs, 3, 2, mask, dim**-0.5)
-    dense = []
-    for name, bits in (("k", 3), ("v", 2)):
-        pair = [layer._read(record, name, bits) for record in records]
-        dense.append(torch.cat([sink[name], *[pair[i % 2] for i in range(blocks)], tail[name]], dim=-2))
-    expected = torch.nn.functional.scaled_dot_product_attention(
-        q.float(), *(t.float() for t in dense), attn_mask=mask, enable_gqa=True
+    assert out.dtype == q.dtype
+    # Decode the two distinct packed records with an explicit FP64 Walsh
+    # matrix. Score one batch item at a time to bound reference scratch.
+    walsh = torch.tensor(
+        [[(-1) ** ((i & j).bit_count()) for j in range(dim)] for i in range(dim)], dtype=torch.float64
     )
-    torch.testing.assert_close(out.float(), expected, rtol=0.015, atol=0.004)
+    signs = layer.signs.cpu().double()
+    codebook = layer.book.cpu().double()
+    mask = mask.cpu()
+    for batch_index in range(batch):
+        dense = []
+        for name, bits in (("k", 3), ("v", 2)):
+            decoded = []
+            for record in records:
+                payload = record[name + "_codes"][batch_index]
+                decoded.append(_decode_sealkv_record(
+                    payload, record[name + "_mean"][batch_index],
+                    record[name + "_scale"][batch_index], record[name + "_step"][batch_index],
+                    bits, signs, codebook, walsh,
+                ))
+            dense.append(torch.cat([
+                sink[name][batch_index].cpu().double(),
+                *(decoded[i % 2] for i in range(blocks)),
+                tail[name][batch_index].cpu().double(),
+            ], dim=-2))
+        keys, values = (operand.repeat_interleave(qheads // heads, dim=0) for operand in dense)
+        scores = (q[batch_index].cpu().double() @ keys.transpose(-2, -1)) / math.sqrt(dim)
+        expected = scores.masked_fill(~mask[0], -torch.inf).softmax(dim=-1) @ values
+        torch.testing.assert_close(out[batch_index].cpu().double(), expected, rtol=rtol, atol=atol)
 
 
 def _unpack_sealkv_fields(payload, width, bits):
@@ -318,6 +443,18 @@ def _unpack_sealkv_fields(payload, width, bits):
     offset = torch.arange(width) * bits
     byte = offset // 8
     return ((payload[..., byte] | (payload[..., byte + 1] << 8)) >> (offset % 8)) & ((1 << bits) - 1)
+
+
+def _decode_sealkv_record(codes, mean, scale, step, bits, signs, codebook, walsh):
+    width = signs.numel()
+    symbols = _unpack_sealkv_fields(codes, width, bits)
+    index = symbols.clone()
+    for shift in range(1, (10 + bits - 1) // bits):
+        index |= symbols.roll(-shift, -1) << (shift * bits)
+    mean = _unpack_sealkv_fields(mean, width, 4) - 8
+    rotated = codebook[index & 1023] * scale.cpu().double()
+    rotated += mean * step.cpu().double()
+    return ((rotated * signs) @ walsh) / math.sqrt(width)
 
 
 def _sealed_cache_attention_oracle(layer, query, mask):
@@ -334,14 +471,11 @@ def _sealed_cache_attention_oracle(layer, query, mask):
             if name in record:
                 rows.append(record[name].cpu().double())
                 continue
-            symbols = _unpack_sealkv_fields(record[name + "_codes"], width, bits)
-            index = symbols.clone()
-            for shift in range(1, (10 + bits - 1) // bits):
-                index |= symbols.roll(-shift, -1) << (shift * bits)
-            mean = _unpack_sealkv_fields(record[name + "_mean"], width, 4) - 8
-            rotated = codebook[index & 1023] * record[name + "_scale"].cpu().double()
-            rotated += mean * record[name + "_step"].cpu().double()
-            rows.append(((rotated * signs) @ walsh) / math.sqrt(width))
+            rows.append(_decode_sealkv_record(
+                record[name + "_codes"], record[name + "_mean"],
+                record[name + "_scale"], record[name + "_step"],
+                bits, signs, codebook, walsh,
+            ))
         dense = torch.cat(rows, dim=-2)
         operands.append(dense.repeat_interleave(query.shape[1] // dense.shape[1], dim=1))
     keys, values = operands

@@ -234,3 +234,21 @@ now returns `[[11, 12, 13, 14]]` and `[[11, 12]]` instead of a pad-only row.
 the same text set tokenized with `padding=True` and with `padding="max_length"`
 produces the same batch widths, sort order, real-token content, sample count and
 mask-filtered Hessian as the unpadded form, while interior mask zeros survive.
+
+## Automatic batch sizing and pre-tokenized rows
+
+`calibration_masked_input_width` uses the same
+`_calibration_attention_span` rule as preparation. A contiguous run of
+attended tokens can drop its edge padding. An interior mask hole keeps the
+caller-supplied width. A mask with a different grid cannot provide a reliable
+width, so the estimator uses its original size estimate and preparation
+validates the shape separately.
+
+```mermaid
+flowchart TD
+    A["_calibration_tokens_per_row reads pre-tokenized IDs"] --> B{"Valid attention mask grid"}
+    B -- "yes" --> C["calibration_masked_input_width measures _calibration_attention_span"]
+    B -- "no" --> D["Use input ID width"]
+    C --> E["auto_batch_size estimates calibration memory"]
+    D --> E
+```

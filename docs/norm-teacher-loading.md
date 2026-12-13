@@ -41,10 +41,14 @@ flowchart TD
     D --> E["local_model_loader_for_config(selected config)"]
     E -->|package-owned| L["LocalModelLoader.from_pretrained"]
     E -->|no local binding| N["AutoModelForCausalLM.from_pretrained"]
-    L --> P["Pass selected config, student dtype and embedding device"]
+    L --> P["Load on CPU with selected config and student dtype"]
     N --> P
     P -->|missing or invalid payload| X
-    P --> T
+    P --> Q{"Combined with embedding quantization?"}
+    Q -->|yes| R["Requantize embeddings after checkpoint load"]
+    Q -->|no| S["Place teacher on student embedding device"]
+    R --> S
+    S --> T
     T --> U["tune_norm_params: update tagged student norms only"]
     U --> V["Release loader-owned teacher in finally"]
     V --> W["Publish tuned-module replacement prefixes after success"]
@@ -58,6 +62,19 @@ For unsupported remote teachers, `GPTQ_BYPASS_SAFETY_CHECKS=1` is necessary but
 not sufficient: the existing explicit `trust_remote_code` policy must also be
 true. Neither permission is inherited from the teacher's `auto_map`. There is
 no new environment switch or implicit student-family fallback.
+
+## Combined embedding and norm updates
+
+When a request includes both operations and the teacher is a checkpoint
+path, `BaseQModel.requantize` loads the teacher before the first embedding
+replacement. The loaded teacher remains on CPU while embedding quantization
+runs. `_requantize_norm` places it on the student's current embedding device
+before tuning, and the combined request releases it on exit.
+
+| Event | Previous order | Current order |
+| --- | --- | --- |
+| Teacher configuration is readable | Replace embeddings, then try to load teacher weights | Load teacher weights on CPU, then replace embeddings |
+| Teacher weight load fails | Cancel after the embedding was replaced | Raise with the original embeddings intact |
 
 ## Retry and ownership
 
@@ -164,3 +181,26 @@ compilation is disabled in the test harness. No GPU, multi-device placement,
 threaded PyTorch, large trained-checkpoint or model-quality qualification is
 claimed. Existing norm lifecycle tests separately cover persistence. No shared
 quantization algorithm, norm optimizer or model registry fixture is changed.
+
+## Gradient validation during norm tuning
+
+The optimizer proceeds only when every selected parameter has a gradient and
+all accumulated gradients are finite. The tuner keeps the checks on each
+master parameter's device until it needs the step decision.
+
+| Stage | Previous flow | Current flow |
+| --- | --- | --- |
+| Combine student and regularization gradients | Add each gradient and read its finite flag on the host | Add each gradient and retain its finite flag on the parameter device |
+| Decide whether to update | Use the scalar decisions already read | Reduce flags on each device and read one scalar per device |
+| Invalid gradient | Skip the entire step | Skip the entire step |
+
+```mermaid
+flowchart TD
+    A["tune_norm_params accumulates gradients into FP32 masters"] --> B{"Any selected gradient missing?"}
+    B -->|Yes| E["Skip optimizer step"]
+    B -->|No| C["Reduce finite flags per device"]
+    C --> D{"All device flags finite?"}
+    D -->|Yes| F["Run Adam and copy master values"]
+    D -->|No| E
+    style E fill:#fee2e2,stroke:#dc2626
+```

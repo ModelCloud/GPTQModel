@@ -9,6 +9,8 @@ import typing
 import torch
 from transformers import PreTrainedModel
 
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+
 from ...models.module_plan import ModulePlan
 from ...utils.logger import setup_logger
 from ...utils.model import get_module_by_name_prefix
@@ -203,7 +205,7 @@ def random_orthogonal_matrix(size, device):
     """
     torch.cuda.empty_cache()
     random_matrix = torch.randn(size, size, dtype=torch.float64).to(device)
-    q, r = torch.linalg.qr(random_matrix)
+    q, r = linalg_dispatch("qr", random_matrix)
     q *= torch.sign(torch.diag(r)).unsqueeze(0)
     return q
 

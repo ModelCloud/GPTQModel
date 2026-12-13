@@ -116,7 +116,9 @@ fit uses the rotated projection before the two-sided feedback pass.
 The legacy E2M5 path uses 0.9 loading and applies a range bound per tile.
 Calibration holds the complete teacher and its FP32 sketch pairs on the
 quantization device. Both projection dimensions need a supported Hadamard
-width and must be divisible by their tile dimensions.
+width and must be divisible by their tile dimensions. The [CUDA/HIP
+triangular solver](gpu-triangular-solve.md) reads the Cholesky views
+directly for the measured FP64 block-feedback shapes.
 
 For a short token sequence, `HessianSketch.add` usually contracts the
 token Gram matrices in FP32. It checks the retained gradient energy for
@@ -211,7 +213,10 @@ Other geometries initialize from Gaussian conditional means. Legacy E2M5
 encoding starts from a per-block RMS scale and raises it to bring the block's
 positive and negative extremes into the reachable codebook range. If the RMS
 scale would make a decoded code overflow FP32, the block is rejected instead of
-silently clamping the scale below the codebook range.
+silently clamping the scale below the codebook range. Both the non-finite-source
+and decoded-overflow tests stay as device-side flags across the encoder's waves;
+the owner observes them once after the last wave and rejects the weight before
+any packed output is published, so a tile wave never drains an accelerator stream.
 
 | Tensor | Checkpoint representation |
 | --- | --- |

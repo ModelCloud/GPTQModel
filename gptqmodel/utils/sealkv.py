@@ -6,7 +6,15 @@ from dataclasses import dataclass
 
 import torch
 
-from .turboquant import TurboQuantDynamicCache, TurboQuantLayer, _pack_codes, _rotate, _unpack_codes, _unrotate
+from .turboquant import (
+    TurboQuantDynamicCache,
+    TurboQuantLayer,
+    _pack_codes,
+    _rotate,
+    _TurboQuantState,
+    _unpack_codes,
+    _unrotate,
+)
 
 
 @dataclass(frozen=True)
@@ -84,6 +92,55 @@ def _codec_tables(width, seed, codebook):
     return signs, book.bfloat16().float()
 
 
+class _PackedBlock(dict):
+    """A block view with a reference to the contiguous batch that owns it."""
+
+    __slots__ = ("group", "index")
+
+    def __init__(self, fields, group, index):
+        super().__init__(fields)
+        self.group = group
+        self.index = index
+
+    def __setitem__(self, key, value):
+        # Beam reorder and batch repeat replace the block's original views.
+        super().__setitem__(key, value)
+        self.group = None
+
+
+def _replay_group(group, fields):
+    first = group[0]
+    if isinstance(first, _PackedBlock) and first.group is not None and all(
+        isinstance(block, _PackedBlock)
+        and block.group is first.group
+        and block.index == first.index + i
+        for i, block in enumerate(group)
+    ):
+        end = first.index + len(group)
+        if first.index == 0 and end == first.group[fields[0]].shape[0]:
+            return first.group
+        return {key: first.group[key][first.index:end] for key in fields}
+    return {key: torch.stack([chunk[key] for chunk in group]) for key in fields}
+
+
+class _SealKVState(_TurboQuantState):
+    """Immutable codec tensors and attention workspace owned by one cache."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        self._tables: dict[tuple[int, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
+        self.attention_workspace = []
+
+    def codec_tables(self, width: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        key = (width, device)
+        tables = self._tables.get(key)
+        if tables is None:
+            signs, book = _codec_tables(width, self.config.seed, self.config.codebook)
+            tables = signs.to(device), book.to(device)
+            self._tables[key] = tables
+        return tables
+
+
 class SealKVLayer(TurboQuantLayer):
     sink_size = 128
     window = 256
@@ -93,13 +150,11 @@ class SealKVLayer(TurboQuantLayer):
         super().__init__(state)
         self._arena = None
         self._arena_used = 0
-        self._attention_workspace = state._sealkv_attention_workspace
+        self._attention_workspace = state.attention_workspace
         self.mlx_backend = None
 
     def _prepare(self):
-        signs, book = _codec_tables(self.head_dim, self.state.config.seed, self.state.config.codebook)
-        self.signs = signs.to(self.device)
-        self.book = book.to(self.device)
+        self.signs, self.book = self.state.codec_tables(self.head_dim, self.device)
         self.cuda_backend = None
         self.mlx_backend = None
         if self.device.type == "cuda":
@@ -159,7 +214,45 @@ class SealKVLayer(TurboQuantLayer):
         rotated = self.book[index & 1023] * chunk[name + "_scale"] + mean * chunk[name + "_step"].float()
         return _rotate(rotated, self.signs).to(self.dtype)
 
+    def _materialize_cuda(self, chunks):
+        middle = chunks[1:-1]
+        prefix, tail = chunks[0], chunks[-1]
+        start = prefix["k"].shape[-2]
+        end = start + len(middle) * self.block_size
+        shape = (self.batch_size, self.num_heads, end + tail["k"].shape[-2], self.head_dim)
+        group_size = self._cuda_block_group_limit()
+        # Staging preserves the packed prefix already backed by the arena.
+        # Newly sealed blocks may still be in separate allocations.
+        cached = self._arena_used if self._arena is not None else 0
+        suffixes = ("_codes", "_mean", "_scale", "_step")
+        widths = (self.state.config.key_bits, self.state.config.value_bits)
+        output = []
+        for name, bits in zip(("k", "v"), widths):
+            dense = prefix[name].new_empty(shape)
+            dense[..., :start, :].copy_(prefix[name])
+            dense[..., end:, :].copy_(tail[name])
+            if cached:
+                packed = {name + suffix: self._arena[name + suffix][:cached] for suffix in suffixes}
+                self.cuda_backend.replay(
+                    packed, name, bits, self.book, self.signs, self.dtype,
+                    out=dense, token_offset=start,
+                    tiled=cached * self.batch_size * self.num_heads * self.block_size >= 1024,
+                )
+            output.append(dense)
+        output = tuple(output)
+        if cached < len(middle):
+            fields = tuple(name + suffix for name in ("k", "v") for suffix in suffixes)
+            for i in range(cached, len(middle), group_size):
+                packed = _replay_group(middle[i:i + group_size], fields)
+                self.cuda_backend.replay_pair(
+                    packed, *widths, self.book, self.signs, self.dtype,
+                    out=output, token_offset=start + i * self.block_size,
+                )
+        return output
+
     def _materialize(self, chunks):
+        if self.cuda_backend and self.batch_size and self.num_heads and len(chunks) > 3:
+            return self._materialize_cuda(chunks)
         return tuple(
             torch.cat([self._read(chunk, name, bits) for chunk in chunks], dim=-2)
             for name, bits in (("k", self.state.config.key_bits), ("v", self.state.config.value_bits))
@@ -169,6 +262,10 @@ class SealKVLayer(TurboQuantLayer):
         if not self.is_initialized:
             raise RuntimeError("SealKV cache has not been initialized")
         return self._materialize(self._chunks) if self._chunks else self._empty()
+
+    def _cuda_block_group_limit(self):
+        rows_per_block = self.batch_size * self.num_heads * self.block_size
+        return max(8, min(32, 4096 // max(1, rows_per_block)))
 
     def _stage(self, key_states, value_states):
         self.lazy_initialization(key_states, value_states)
@@ -193,12 +290,7 @@ class SealKVLayer(TurboQuantLayer):
         length = incoming["k"].shape[-2]
         sealed = max(0, length - self.window + self.block_size - 1) // self.block_size * self.block_size
         blocks = sealed // self.block_size
-        group_limit = 1
-        if self.cuda_backend:
-            # Keep eight blocks for larger batches and use up to 4096 staging
-            # rows in smaller batches to amortize the CUDA launches.
-            rows_per_block = self.batch_size * self.num_heads * self.block_size
-            group_limit = max(8, min(32, 4096 // max(1, rows_per_block)))
+        group_limit = self._cuda_block_group_limit() if self.cuda_backend else 1
         for start in range(0, blocks, group_limit):
             count = min(group_limit, blocks - start)
             tensors = {
@@ -213,7 +305,10 @@ class SealKVLayer(TurboQuantLayer):
                     for name, value in tensors.items()
                 }
                 packed = self._seal(grouped)
-                chunks.extend(dict(zip(packed, fields)) for fields in zip(*(x.unbind(0) for x in packed.values())))
+                chunks.extend(
+                    _PackedBlock(zip(packed, fields), packed, index)
+                    for index, fields in enumerate(zip(*(x.unbind(0) for x in packed.values())))
+                )
         if length > sealed:
             chunks.append(
                 {n: x[..., sealed:, :].clone(memory_format=torch.contiguous_format) for n, x in incoming.items()}
@@ -341,6 +436,7 @@ class SealKVLayer(TurboQuantLayer):
 
 class SealKVDynamicCache(TurboQuantDynamicCache):
     layer_class = SealKVLayer
+    _state_class = _SealKVState
 
     def sealkv_decode(self, module, query, key, value, mask, options):
         layer = self.layers[module.layer_idx]
