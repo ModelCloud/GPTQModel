@@ -4034,6 +4034,11 @@ def ModelLoader(cls):
         from .tt_blockfloat_loader import is_tt_blockfloat_checkpoint
 
         if is_tt_blockfloat_checkpoint(checkpoint_dir):
+            if backend not in (BACKEND.AUTO, BACKEND.TT_BLOCKFLOAT):
+                raise ValueError(
+                    f"tt-blockfloat checkpoint load supports the AUTO and TT_BLOCKFLOAT "
+                    f"backends, got backend={backend.value!r}."
+                )
             if requested_placement is not None or (
                 requested_device is not None
                 and str(requested_device).split(":")[0].lower() != "cpu"
