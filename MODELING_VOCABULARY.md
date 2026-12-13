@@ -283,7 +283,6 @@ entry here, and do not copy their `*_name` indirection into new code.
 
 | Module | Released runtime names | Canonical target |
 | --- | --- | --- |
-| `gptqmodel_torch/llama.py::_W1W3W2MLP` | `w1`, `w3`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel_torch/dbrx.py::_Expert` | `w1`, `v1`, `w2` | `gate`, `up`, `down` |
 | `gptqmodel_torch/gpt_oss.py::_GptOssExpert` (native branch) | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
 | `gptqmodel/models/ports/aria_text/__init__.py::AriaExperts` | fused `gate_up_proj`, `down` | `fused_gate_up`, `down` |
@@ -303,20 +302,12 @@ own checkpoint adapter), proving a save/load round trip, then deleting the
 override.
 
 Several rows are hand-written ports that duplicate a `gptqmodel_torch` class
-under the same released schema (LFM3-Omni, GRIN-MoE, the DBRX
-converted port). Migrate them together: a boundary adapter that covers only
-the shared class leaves the port's own `w1`/`w2`/`w3` unregistered.
+under the same released schema (LFM3-Omni, the DBRX converted port). Migrate
+them together: a boundary adapter that covers only the shared class leaves the
+port's own `w1`/`w2`/`w3` unregistered.
 
-Two deviations need more than a rename and must not be attempted piecemeal:
+One deviation needs more than a rename and must not be attempted piecemeal:
 
-- `_W1W3W2MLP` (LFM2, LFM2-MoE, LFM3-VL, Phi-MoE, GRIN-MoE). The runtime
-  rename also needs a save-side released-name export: `quantize_checkpoint`
-  writes runtime names. LFM2-MoE additionally names its router
-  `feed_forward.gate`, the same leaf a canonical dense FFN would use, so the
-  export has to distinguish dense layers from MoE layers. The defused
-  `_ExpertContainer` also materializes its `down` projection from the fused
-  checkpoint bank; that path must be fixed before the runtime rename or the
-  reloaded expert stays on the meta device.
 - `dbrx.py::_Expert` (`w1`, `v1`, `w2`). Renaming changes the order of the
   routed-expert accumulation, which moves bit-exact logits by ~6e-7. The
   rename needs deterministic accumulation first, not a tolerance change.

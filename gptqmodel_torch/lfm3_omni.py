@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .lfm2 import export_lfm_mlp_key
 from .lfm3 import StandaloneLfm3
 from .lfm3_vl import _VISION_ALIASES, StandaloneLfm3Vl
 from .lfm_audio import LfmAudioEncoder, dense_lfm_backbone
@@ -108,7 +109,7 @@ class StandaloneLfm3Omni(StandaloneLfm3Vl):
         if name.startswith("model.vision_tower."):
             for checkpoint, runtime in _VISION_ALIASES:
                 name = name.replace(runtime, checkpoint)
-        return name.replace(".self_attn.g_proj.", ".self_attn.gate.")
+        return export_lfm_mlp_key(name.replace(".self_attn.g_proj.", ".self_attn.gate."))
 
     def __init__(self, config):
         config = {

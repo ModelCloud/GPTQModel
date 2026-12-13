@@ -9,8 +9,9 @@ from torch.nn import functional as F
 from .activations import ACT2FN
 from .attention import repeat_kv, split_heads
 from .checkpoint import rename_checkpoint_keys
+from .lfm2 import export_lfm_mlp_key
 from .lfm3 import StandaloneLfm3
-from .llama import _W1W3W2MLP, _positive_float, _positive_int, _RMSNorm
+from .llama import _MLP, _positive_float, _positive_int, _RMSNorm
 from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_index
 from .nn import apply_rotary
 from .qwen2_vl import _vision_grid, _vision_rotary
@@ -88,7 +89,7 @@ class _VisionLayer(nn.Module):
         self.add_module(self.operator, op)
         self.operator_norm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)
-        self.mlp = _W1W3W2MLP(config, None, linear=nn.Linear)
+        self.mlp = _MLP(config, None, linear=nn.Linear)
 
     def forward(self, x, grids, positions):
         x = x + getattr(self, self.operator)(self.operator_norm(x), grids, positions)
@@ -162,6 +163,7 @@ class _MediaProjector(nn.Module):
 
 class StandaloneLfm3Vl(_ImageTokenDecoder):
     text_decoder_class = StandaloneLfm3
+    checkpoint_export_key = staticmethod(export_lfm_mlp_key)
     vision_rotary_fp32 = False
     vision_options = frozenset({"image_grid_thw", "pixel_values_videos", "video_grid_thw"})
 
