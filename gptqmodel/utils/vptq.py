@@ -282,19 +282,27 @@ def unpack_vptq_indices(
             f"need at least {num_elements * total_bits}."
         )
 
-    # Read each value from a 64-bit window spanning at most two 32-bit words
-    # instead of expanding every packed word into 32 individual bits. The
-    # windowed form performs O(num_elements) work per packed row and is
-    # substantially faster for the small index counts used by VPTQ layers.
-    bit_offsets = (
-        torch.arange(num_elements, device=packed.device, dtype=torch.int64) * total_bits
-    )
-    word_offsets = bit_offsets // 32
-    shifts = bit_offsets % 32
-    lower = packed[..., word_offsets].to(torch.int64) & 0xFFFFFFFF
-    upper = packed[..., (word_offsets + 1).clamp_max(packed.shape[-1] - 1)]
-    merged = lower | ((upper.to(torch.int64) & 0xFFFFFFFF) << 32)
-    merged = (merged >> shifts) & ((1 << total_bits) - 1)
+    if 32 % total_bits == 0:
+        # Every index fits in one word, including the default 12+4 layout.
+        # Masking each field below removes the sign extension of int32 words.
+        lanes = 32 // total_bits
+        shifts = torch.arange(lanes, device=packed.device, dtype=torch.int64) * total_bits
+        words = (num_elements + lanes - 1) // lanes
+        merged = (packed[..., :words].unsqueeze(-1) >> shifts).flatten(-2)[..., :num_elements]
+    else:
+        # Read each value from a 64-bit window spanning at most two 32-bit words
+        # instead of expanding every packed word into 32 individual bits. The
+        # windowed form performs O(num_elements) work per packed row and is
+        # substantially faster for the small index counts used by VPTQ layers.
+        bit_offsets = (
+            torch.arange(num_elements, device=packed.device, dtype=torch.int64) * total_bits
+        )
+        word_offsets = bit_offsets // 32
+        shifts = bit_offsets % 32
+        lower = packed[..., word_offsets].to(torch.int64) & 0xFFFFFFFF
+        upper = packed[..., (word_offsets + 1).clamp_max(packed.shape[-1] - 1)]
+        merged = lower | ((upper.to(torch.int64) & 0xFFFFFFFF) << 32)
+        merged = merged >> shifts
 
     index_mask = (1 << index_bits) - 1
     indices = merged & index_mask

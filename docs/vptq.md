@@ -495,3 +495,20 @@ needed. To use multiple GPUs, launch one configuration per visible device with
 `--configs vptq2`, `--configs vptq4`, and so on, then collect each
 `results.json` into the PR table. Do not commit generated checkpoints or result
 files.
+
+## Packed index decoding
+
+Main and residual indices occupy a single little-endian bitstream. The
+default 12-bit main and 4-bit residual pair fits twice in each 32-bit word.
+The unpacker now splits aligned words directly and trims unused tail lanes.
+Widths that cross word boundaries still read a two-word window. Both paths
+mask the same fields and keep the expanded indices local to the decode.
+
+```mermaid
+flowchart LR
+    A[Packed index words] --> B{Index width divides 32}
+    B -->|Yes| C[Split lanes from each word]
+    B -->|No| D[Extract from two-word windows]
+    C --> E[Mask main and residual fields]
+    D --> E
+```
