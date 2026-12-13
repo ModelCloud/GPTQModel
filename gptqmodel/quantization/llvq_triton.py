@@ -6,8 +6,10 @@ import torch
 import triton
 import triton.language as tl
 
+from ..utils.triton_jit import jit
 
-@triton.jit
+
+@jit
 def _walk_kernel(Input, Cosets, Order, Groups, Offsets, Values, Counts, Output, N,
                  ENCODE: tl.constexpr, BLOCK: tl.constexpr):
     lane = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -72,7 +74,7 @@ def walk(data, cosets, tables):
     return output
 
 
-@triton.jit
+@jit
 def _shortlist_kernel(Costs, Result, K: tl.constexpr):
     row = tl.program_id(0)
     pos = tl.arange(0, 4096)
