@@ -243,6 +243,20 @@ and calls with more than 64 rows separately. The cache holds at most three
 plans. A traced call uses its bucket's eager result if present or the default
 fused plan.
 
+```mermaid
+flowchart TD
+    A["_select_plan with autotuning enabled"] --> B{"Decode or prefill?"}
+    B -->|Decode| C["Decode entry"]
+    B -->|Up to 64 prefill rows| D["Short prefill entry"]
+    B -->|More than 64 prefill rows| E["Long prefill entry"]
+    C --> F{"Entry measured?"}
+    D --> F
+    E --> F
+    F -->|Yes| G["Reuse cached plan"]
+    F -->|No and tracing| H["Use default fused plan"]
+    F -->|No and eager| I["Benchmark and cache plan"]
+```
+
 ## Native prefill dispatch and wide offsets
 
 Two independent 32-bit assumptions ended an NVIDIA or ROCm prefill once a
