@@ -1603,3 +1603,28 @@ def test_nf4_keeps_wide_packed_bias(rows):
     torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
     torch.testing.assert_close(saved["bias"], linear.bias.detach(), rtol=0, atol=0)
     torch.testing.assert_close(loaded.bias.cpu(), linear.bias.detach(), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not BITSANDBYTES_AVAILABLE, reason="bitsandbytes backend unavailable")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA/HIP required")
+def test_bitsandbytes_int8_misaligned_fallback_keeps_wide_reduction_under_autocast():
+    in_features, out_features = 100, 37
+    layer = BitsAndBytesLinear(
+        bits=8, group_size=-1, sym=True, desc_act=False, bias=True,
+        in_features=in_features, out_features=out_features, dtype=torch.bfloat16,
+    ).cuda().eval()
+    layer.weight.fill_(127)
+    layer.weight_scb.fill_(1)
+    layer.bias.fill_(-512)
+    layer.post_init()
+    x = torch.zeros((17, in_features), device="cuda", dtype=torch.bfloat16)
+    x[:, :32] = 2048
+    # Weight codes 127 times channel scale 1/127 decode to 1.
+    expected = (x.double().sum(dim=1, keepdim=True) - 512).to(x.dtype).expand(-1, out_features)
+
+    with torch.inference_mode():
+        ordinary = layer(x)
+        with torch.autocast("cuda", dtype=torch.float16):
+            actual = layer(x)
+    torch.testing.assert_close(ordinary, expected, rtol=0, atol=0)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
