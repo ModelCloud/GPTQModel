@@ -391,6 +391,13 @@ class G2PTQ(GPTQ):
         return groups
 
     def _g2ptq_quantize(self, blocksize: int = 128):
+        compute_device = self._select_hessian_target_device(getattr(self.module, "target_device", None))
+        # The trust region and grouped feedback are defined on FP32
+        # statistics, regardless of the model's calibration autocast.
+        with torch.autocast(device_type=compute_device.type, enabled=False):
+            return self._solve_grouped_quantization(compute_device, blocksize)
+
+    def _solve_grouped_quantization(self, compute_device: torch.device, blocksize: int):
         config = self._g2ptq_config()
         start = time.time()
         result_device = torch.device(self.module.weight.data.device)
@@ -421,7 +428,6 @@ class G2PTQ(GPTQ):
                 )
         gradient = gradient.reshape(num_groups, rows_per_group, self.columns)
 
-        compute_device = self._select_hessian_target_device(getattr(self.module, "target_device", None))
         hessians = safe_move_to(hessians, compute_device, dtype=torch.float32)
         gradient = safe_move_to(gradient, compute_device, dtype=torch.float32)
 
