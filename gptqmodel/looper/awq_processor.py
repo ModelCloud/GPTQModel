@@ -670,7 +670,7 @@ def _awq_symmetric_decode_dtype(
 
 
 @functools.lru_cache(maxsize=None)
-def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> torch.Tensor:
+def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> float:
     """Largest ``decode_dtype`` scale whose top code decodes finitely.
 
     A symmetric group decodes code ``c`` as ``c * scale``, so its checkpoint is
@@ -692,16 +692,15 @@ def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> torch.
     than this bound, so it stays their fail-closed guard and no scale is
     lowered here on its behalf.
 
-    The limit is a 0-d CPU tensor computed without a host read, so the
-    pseudo-quantize exit guard stays the only scalar read whether or not this
-    cache is already warm. It is built outside inference mode so the cached
-    tensor stays usable by later autograd-enabled callers.
+    Compute the limit once on the CPU. The resulting scalar lets the CUDA
+    selection run directly on the scales' ordinal without a mixed-device
+    tensor operand or a device synchronization.
     """
 
     with torch.inference_mode(False):
-        zero = torch.zeros((), dtype=decode_dtype)
+        zero = torch.zeros((), dtype=decode_dtype, device="cpu")
         limit = torch.tensor(
-            float(torch.finfo(decode_dtype).max) / factor, dtype=torch.float64
+            float(torch.finfo(decode_dtype).max) / factor, dtype=torch.float64, device="cpu"
         ).to(decode_dtype)
         # The float64 division can land one step above the bound and the narrow
         # cast can round up to it, so step down until the top product is finite.
@@ -709,7 +708,7 @@ def _awq_symmetric_scale_limit(decode_dtype: torch.dtype, factor: int) -> torch.
             limit = torch.where(
                 torch.isfinite(limit * factor), limit, torch.nextafter(limit, zero)
             )
-    return limit
+    return float(limit)
 
 
 def _awq_symmetric_code_bound(

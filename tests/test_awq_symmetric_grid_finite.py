@@ -373,3 +373,31 @@ def test_native_gemv_decodes_the_finite_grid(value):
     got, finite = _native_case_output(module, staged)
     assert finite
     assert got == float(staged[0, 0])
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two CUDA devices")
+def test_symmetric_scale_repair_uses_explicit_cuda_ordinal():
+    import subprocess
+    import sys
+    from textwrap import dedent
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            dedent("""
+        import torch
+        from gptqmodel.looper.awq_processor import _awq_repair_symmetric_scale
+
+        torch.cuda.set_device(0)
+        for device in ("cuda:0", "cuda:1"):
+            amplitude = torch.tensor([0.5, 65504], device=device, dtype=torch.float16)
+            result = _awq_repair_symmetric_scale(amplitude / 7, amplitude, 7, torch.float16)
+            torch.cuda.synchronize(device)
+            expected = torch.tensor([0.0714111328125, 9352], dtype=torch.float16)
+            torch.testing.assert_close(result.cpu(), expected, rtol=0, atol=0)
+        assert torch.cuda.current_device() == 0
+    """),
+        ],
+        check=True,
+    )
