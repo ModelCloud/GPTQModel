@@ -2411,6 +2411,43 @@ class _TinyQModel(BaseQModel):
     ]
 
 
+@pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
+@pytest.mark.parametrize("width", [32, 40])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA",
+))])
+def test_sinq_nf4_pipeline_preserves_codes_in_near_constant_rows(tiling_mode, width, device):
+    native = _TinyModel(hidden_size=width, layers=1).eval()
+    source = native.model.layers[0].mlp.up_proj
+    row = 1.0 + (torch.arange(width) % 6) * 2.0**-23
+    with torch.no_grad():
+        source.weight.copy_(row.expand_as(source.weight))
+    config = SINQConfig(
+        bits=4,
+        group_size=32,
+        codebook="nf4",
+        tiling_mode=tiling_mode,
+        kurtosis_threshold=0.1,
+        offload_to_disk=False,
+        device=device,
+        compute_device_filter=lambda devices: [d for d in devices if str(d) == device],
+    )
+    model = _TinyQModel(model=native, quantized=False, quantize_config=config, tokenizer=None)
+    model.quantize(backend=BACKEND.TORCH)
+
+    packed = native.model.layers[0].mlp.up_proj.qweight
+    levels = torch.tensor(NF4_CODEBOOK, dtype=torch.float32).double()
+    codes = []
+    for weights in row.split(32):
+        centered = weights - weights.mean()
+        coordinates = centered.double() / centered.abs().amax().double()
+        codes.append((coordinates[:, None] - levels).abs().argmin(dim=1))
+    expected_codes = torch.cat(codes)
+    assert expected_codes[:6].tolist() == [1, 4, 7, 11, 14, 15]
+    expected_words = (expected_codes.reshape(-1, 8) << torch.arange(0, 32, 4)).sum(dim=1)
+    torch.testing.assert_close(packed, expected_words.to(torch.int32)[:, None].expand_as(packed))
+
+
 def test_baseqmodel_weight_only_sinq_pipeline():
     torch.manual_seed(123)
     native = _TinyModel(hidden_size=32, layers=2).to(dtype=torch.bfloat16).eval()

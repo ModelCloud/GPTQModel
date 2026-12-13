@@ -119,7 +119,7 @@ class SinqLinear(TorchLinear):
     # At most 2^20 FP32 values (~4 MiB) of decoded weight per forward tile.
     DECODE_TILE_VALUES = 1 << 20
 
-    PACK_ARGS = ("scales", "zeros", "g_idx", "s_extra")
+    PACK_ARGS = ("scales", "zeros", "g_idx", "s_extra", "codes")
     CHECKPOINT_REQUIRED_BUFFERS = ("qweight", "scales", "qzeros", "sinq_scale")
     CHECKPOINT_EXACT_DTYPE_BUFFERS = ("scales", "bias", "sinq_scale", "sinq_zero")
 
@@ -257,8 +257,9 @@ class SinqLinear(TorchLinear):
         block_in: int = 8192,
         workers: int = 1,
         s_extra: torch.Tensor | None = None,
+        codes: torch.Tensor | None = None,
     ):
-        """Pack GPTQ-shaped tensors and the per-input-channel SINQ scale."""
+        """Pack SINQ operands, optionally using fitted NF4/NF3 indices in [out, in] order."""
 
         if s_extra is None:
             raise ValueError(
@@ -320,6 +321,8 @@ class SinqLinear(TorchLinear):
             g_idx = g_idx.detach().to(device="cpu")
 
         if self.codebook == "uniform":
+            if codes is not None:
+                raise ValueError("SinqLinear.pack only accepts explicit codes for NF4 or NF3.")
             # The shared block packer is the fastest path, but it requires both
             # matrix axes to be 32-aligned. SINQ's GPTQ-shaped layout can store
             # partial final words on either axis for 2/4/8-bit weights. Use the
@@ -348,6 +351,7 @@ class SinqLinear(TorchLinear):
                 g_idx=g_idx,
                 block_in=block_in,
                 workers=workers,
+                codes=codes,
             )
 
         self.register_buffer("sinq_scale", scale.clone(), persistent=True)
@@ -403,10 +407,19 @@ class SinqLinear(TorchLinear):
         g_idx: torch.Tensor,
         block_in: int,
         workers: int,
+        codes: torch.Tensor | None,
     ) -> None:
         """Pack explicit codebook indices instead of re-deriving an affine grid."""
 
-        codes = self._codebook_codes(linear, scales, zeros, g_idx)
+        if codes is None:
+            codes = self._codebook_codes(linear, scales, zeros, g_idx)
+        else:
+            shape = (self.out_features, self.in_features)
+            if codes.shape != shape or codes.dtype != torch.uint8:
+                raise ValueError(f"SinqLinear.pack codes must have shape {shape} and dtype uint8.")
+            codes = codes.detach().to(device="cpu")
+            if torch.any(codes >= 1 << self.bits):
+                raise ValueError(f"SinqLinear.pack codes exceed the {self.bits}-bit codebook range.")
         packed_source = torch.nn.Linear(
             self.in_features,
             self.out_features,
