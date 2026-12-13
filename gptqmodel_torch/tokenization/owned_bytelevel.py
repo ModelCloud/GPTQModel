@@ -12,6 +12,7 @@ _EXPLICIT_PIPELINE = frozenset({
     "tokenizer_object", "tokenizer_file", "decoder", "normalizer", "pre_tokenizer", "post_processor", "vocab", "merges",
 })
 _MIN_IDS_TO_BUILD = 128
+_UNSET = object()
 
 
 def _native_decoder_builder():
@@ -54,19 +55,45 @@ class _OwnedDecode:
     def __init__(self, backend, build_decoder):
         self.backend = backend
         self.build_decoder = build_decoder
-        self.decoders = {}
-        self.lock = Lock()
+        self._decoder_keep = _UNSET
+        self._decoder_skip = _UNSET
+        self._build_locks = {False: Lock(), True: Lock()}
+        self.publish_lock = Lock()
+        self.released = False
 
-    def decoder(self, skip_special_tokens, *, allow_build):
-        if skip_special_tokens not in self.decoders:
-            if not allow_build:
+    def get_warm(self, skip_special_tokens):
+        return self._decoder_skip if skip_special_tokens else self._decoder_keep
+
+    def _set_warm(self, skip_special_tokens, decode):
+        if skip_special_tokens:
+            self._decoder_skip = decode
+        else:
+            self._decoder_keep = decode
+
+    def get_or_build(self, owner, skip_special_tokens, *, allow_build):
+        decode = self.get_warm(skip_special_tokens)
+        if decode is not _UNSET:
+            return decode
+        if not allow_build or self.released:
+            return None
+
+        with self._build_locks[skip_special_tokens]:
+            decode = self.get_warm(skip_special_tokens)
+            if decode is not _UNSET:
+                return decode
+            if self.released or owner._owned_decode is not self or owner._tokenizer is not self.backend:
                 return None
-            decode = None
+
+            built = None
             if type(self.backend.decoder) is decoders.ByteLevel and type(self.backend.model) is models.BPE:
                 pieces = _DecodeVocabulary(self.backend, skip_special_tokens)
-                decode = getattr(self.build_decoder(pieces), "_try_decode_compact", None)
-            self.decoders[skip_special_tokens] = decode
-        return self.decoders[skip_special_tokens]
+                built = getattr(self.build_decoder(pieces), "_try_decode_compact", None)
+
+            with self.publish_lock:
+                if self.released or owner._owned_decode is not self or owner._tokenizer is not self.backend:
+                    return None
+                self._set_warm(skip_special_tokens, built)
+                return built
 
 
 class OwnedByteLevelDecode:
@@ -80,8 +107,10 @@ class OwnedByteLevelDecode:
     def _release_decode_snapshot(self):
         state = self._owned_decode
         if state is not None:
-            with state.lock:
-                self._owned_decode = None
+            with state.publish_lock:
+                state.released = True
+                if self._owned_decode is state:
+                    self._owned_decode = None
 
     @property
     def backend_tokenizer(self):
@@ -92,6 +121,12 @@ class OwnedByteLevelDecode:
     def decoder(self):
         self._release_decode_snapshot()
         return super().decoder
+
+    def convert_tokens_to_string(self, tokens):
+        # Keep read-only token conversion on the private Rust backend so it does
+        # not trigger backend_tokenizer's escape invalidation.
+        decoder = self._tokenizer.decoder
+        return decoder.decode(tokens) if decoder is not None else " ".join(tokens)
 
     def _add_tokens(self, new_tokens, special_tokens=False):
         self._release_decode_snapshot()
@@ -110,16 +145,18 @@ class OwnedByteLevelDecode:
         if state is not None and cleanup is False and type(skip_special_tokens) is bool and not kwargs:
             ids = [token_ids] if type(token_ids) is int else token_ids
             if type(ids) in (list, tuple):
-                with state.lock:
-                    decode = None
-                    if self._owned_decode is state:
-                        if self._tokenizer is state.backend:
-                            # Short rows can reuse a warm table without paying its construction cost.
-                            decode = state.decoder(skip_special_tokens, allow_build=len(ids) >= _MIN_IDS_TO_BUILD)
-                        else:
-                            self._owned_decode = None
-                if decode is not None and (text := decode(ids)) is not None:
-                    return text
+                if self._tokenizer is not state.backend:
+                    self._release_decode_snapshot()
+                else:
+                    # Short rows reuse a warm table without paying construction cost,
+                    # and neither warm lookups nor short cold fallbacks wait on table builds.
+                    decode = state.get_or_build(
+                        self,
+                        skip_special_tokens,
+                        allow_build=len(ids) >= _MIN_IDS_TO_BUILD,
+                    )
+                    if decode is not None and (text := decode(ids)) is not None:
+                        return text
         return super()._decode(
             token_ids,
             skip_special_tokens=skip_special_tokens,

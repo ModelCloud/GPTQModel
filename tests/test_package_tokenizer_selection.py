@@ -174,6 +174,150 @@ def test_owned_qwen_decode_preserves_standard_provider(tmp_path, monkeypatch, mo
     assert fallback.decode(ids) == reference.decode(ids)
 
 
+def test_owned_qwen_convert_tokens_to_string_preserves_native_decode_cache(tmp_path):
+    from gptqmodel.models.ports.qwen.tokenization_qwen2 import Qwen2Tokenizer
+
+    path = _write_qwen_bpe(tmp_path / "ckpt", "qwen2", "Qwen2Tokenizer")
+    tokenizer = Qwen2Tokenizer.from_pretrained(path)
+    probes = []
+
+    class NativeDecoder:
+        def __init__(self, pieces):
+            self.pieces = dict(pieces.items())
+
+        def _try_decode_compact(self, ids):
+            probes.append(tuple(ids))
+            if all(token_id in self.pieces for token_id in ids):
+                return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
+            return None
+
+    tokenizer._enable_owned_decode(NativeDecoder)
+    ids = [1, 5, 0]
+    long_ids = (ids * (128 // len(ids) + 1))[:128]
+
+    assert tokenizer.decode(long_ids, skip_special_tokens=True) == "a a" * (len(long_ids) // 3) + "a a"[: (len(long_ids) % 3) * 2]
+    assert len(probes) == 1
+
+    # Read-only token-to-string conversion must return the exact string without
+    # invalidating the warmed native decode cache.
+    assert tokenizer.convert_tokens_to_string(["a", "Ġa"]) == "a a"
+    assert tokenizer._owned_decode is not None
+    assert tokenizer.decode(ids, skip_special_tokens=True) == "a a"
+    assert len(probes) == 2
+
+    # Explicit backend access and added-token mutation still invalidate.
+    assert tokenizer.add_tokens(["<extra>"]) == 1
+    assert tokenizer._owned_decode is None
+    assert tokenizer.decode(ids, skip_special_tokens=True) == "a a"
+    assert len(probes) == 2
+
+
+def test_owned_qwen_table_build_does_not_stall_warm_or_short_requests(tmp_path):
+    import threading
+
+    from gptqmodel.models.ports.qwen.tokenization_qwen2 import Qwen2Tokenizer
+
+    path = _write_qwen_bpe(tmp_path / "ckpt", "qwen2", "Qwen2Tokenizer")
+    short_ids = [1, 5]
+    long_ids = ([1, 5, 0] * 43)[:128]
+
+    # Case 1: While keep-special table build is blocked, both (a) a cold short request
+    # on either skip profile and (b) a warm skip-special request complete without waiting.
+    tok = Qwen2Tokenizer.from_pretrained(path)
+    build_entered = threading.Event()
+    release_build = threading.Event()
+    build_calls = []
+    warm_probes = []
+
+    class GatedDecoder:
+        def __init__(self, pieces):
+            items = dict(pieces.items())
+            is_skip = items.get(0) == ""
+            build_calls.append(is_skip)
+            if not is_skip:
+                build_entered.set()
+                assert release_build.wait(timeout=5.0)
+            self.pieces = items
+            self.is_skip = is_skip
+
+        def _try_decode_compact(self, ids):
+            warm_probes.append((self.is_skip, tuple(ids)))
+            if all(token_id in self.pieces for token_id in ids):
+                return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
+            return None
+
+    tok._enable_owned_decode(GatedDecoder)
+    expected_skip = tok._tokenizer.decode(long_ids, skip_special_tokens=True)
+    expected_keep = tok._tokenizer.decode(long_ids, skip_special_tokens=False)
+
+    # First check cold short fallback while keep-special is building.
+    tok_cold = Qwen2Tokenizer.from_pretrained(path)
+    tok_cold._enable_owned_decode(GatedDecoder)
+    build_result = {}
+
+    def run_keep_build(target_tok, out_key):
+        build_result[out_key] = target_tok.decode(long_ids, skip_special_tokens=False)
+
+    t_cold = threading.Thread(target=run_keep_build, args=(tok_cold, "cold_keep"))
+    t_cold.start()
+    assert build_entered.wait(timeout=5.0)
+    # Neither short skip-special nor short keep-special may block on the in-flight build.
+    assert tok_cold.decode(short_ids, skip_special_tokens=True) == "a a"
+    assert tok_cold.decode(short_ids, skip_special_tokens=False) == "a a"
+    release_build.set()
+    t_cold.join(timeout=5.0)
+    assert not t_cold.is_alive()
+    assert build_result["cold_keep"] == expected_keep
+
+    # Next warm skip-special first, then block keep-special build and verify warm skip-special
+    # and concurrent duplicate keep-special publication both behave cleanly.
+    build_entered.clear()
+    release_build.clear()
+    build_calls.clear()
+    warm_probes.clear()
+    assert tok.decode(long_ids, skip_special_tokens=True) == expected_skip
+    assert build_calls == [True]
+
+    t1 = threading.Thread(target=run_keep_build, args=(tok, "keep_1"))
+    t2 = threading.Thread(target=run_keep_build, args=(tok, "keep_2"))
+    t1.start()
+    assert build_entered.wait(timeout=5.0)
+    t2.start()
+
+    # Warm skip-special request must hit the cached native decoder immediately without waiting.
+    assert tok.decode([1, 5, 0], skip_special_tokens=True) == "a a"
+    assert (True, (1, 5, 0)) in warm_probes
+
+    release_build.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    assert not t1.is_alive() and not t2.is_alive()
+    assert build_result["keep_1"] == expected_keep
+    assert build_result["keep_2"] == expected_keep
+    # Concurrent callers for the same profile must only build once.
+    assert build_calls.count(False) == 1
+
+    # Case 2: Invalidation while a build is in flight does not block and discards the stale table.
+    build_entered.clear()
+    release_build.clear()
+    tok_inv = Qwen2Tokenizer.from_pretrained(path)
+    tok_inv._enable_owned_decode(GatedDecoder)
+    t_inv = threading.Thread(target=run_keep_build, args=(tok_inv, "inv_keep"))
+    t_inv.start()
+    assert build_entered.wait(timeout=5.0)
+
+    raw = tok_inv.backend_tokenizer
+    assert tok_inv._owned_decode is None
+    raw.decoder = decoders.WordPiece()
+    expected_mutated = raw.decode(long_ids, skip_special_tokens=False)
+    release_build.set()
+    t_inv.join(timeout=5.0)
+    assert not t_inv.is_alive()
+    assert tok_inv._owned_decode is None
+    assert build_result["inv_keep"] == expected_mutated
+    assert tok_inv.decode(long_ids, skip_special_tokens=False) == expected_mutated
+
+
 def test_owned_qwen_does_not_override_an_authoritative_serialized_graph(tmp_path, monkeypatch):
     from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
