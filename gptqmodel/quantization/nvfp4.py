@@ -766,11 +766,9 @@ def gptq_nvfp4_quantize(
         units[:, start:stop] = torch.stack(group_units, dim=1)
 
     codes = e2m1_codes(units)
-    # Broadcast each block scale over its 16 columns in place of a dense
-    # ``repeat_interleave``: the expansion allocated one FP32 element per
-    # weight and doubled the finalization's peak allocation (#8554). The
-    # elementwise products and their bit patterns are unchanged.
-    quantized = (units.reshape(rows, groups, NVFP4_BLOCK) * scales.unsqueeze(-1)).reshape(rows, columns)
+    # The codes already own their storage. Broadcast scales over the
+    # 16-column groups in the now-unused replay buffer.
+    units.view(rows, groups, NVFP4_BLOCK).mul_(scales.unsqueeze(-1))
 
     stats = None
     if selector == "schur_replay":
@@ -781,7 +779,7 @@ def gptq_nvfp4_quantize(
             new_score=float(new_score_total.item()) * hessian_scale,
         )
     return NVFP4QuantResult(
-        weight=quantized,
+        weight=units,
         packed=pack_e2m1_codes(codes),
         scale_codes=encode_e4m3_codes(scales, global_scale),
         global_scale=global_scale.detach(),
