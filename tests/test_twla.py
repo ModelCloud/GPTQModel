@@ -510,6 +510,34 @@ def test_twla_block_quantize_rejects_blocksize_mismatch():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("calibrated", (False, True))
+def test_twla_borrows_blocks_from_owned_feedback_storage(device, calibrated):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    rng = torch.Generator().manual_seed(8964)
+    weight = torch.randn((43, 65), generator=rng).to(device)
+    original = weight.clone()
+    hessian = inverse = None
+    if calibrated:
+        tokens = torch.randn((137, 65), generator=rng).to(device)
+        hessian = tokens.T @ tokens + torch.eye(65, device=device) * 0.25
+        inverse = torch.linalg.cholesky(torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], record_shapes=True) as profile:
+        result = twla_block_quantize(
+            weight, hessian, inverse, group_size=16, blocksize=16, e2m_iters=3, metadata_dtype=torch.bfloat16,
+        )
+
+    groups = torch.arange(65, device=device) // 16
+    expected = result["trits"].float() * result["scales"][:, groups] + result["shifts"][:, groups]
+    torch.testing.assert_close(result["reconstruction"], expected, rtol=0, atol=0)
+    torch.testing.assert_close(weight, original, rtol=0, atol=0)
+    assert all(
+        event.key != "aten::clone" or event.input_shapes[0] != [43, 16]
+        for event in profile.key_averages(group_by_input_shape=True)
+    )
+
+
 def test_pack_unpack_exact_roundtrip():
     generator = torch.Generator(device="cpu").manual_seed(16)
     trits = torch.randint(-1, 2, (7, 64), generator=generator).to(torch.int8)
