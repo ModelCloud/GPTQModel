@@ -124,6 +124,31 @@ if TRITON_AVAILABLE:
         return tl.where((raw & 128) != 0, -value, value)
 
     @triton_jit
+    def _nvfp4_wide_tile(
+        a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
+        offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn,
+        HAS_BIAS: tl.constexpr, CLAMP_ZERO_BLOCK_SCALES: tl.constexpr,
+        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+    ):
+        """Recover an exceptional tile's range through the global scale and bias."""
+        acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float64)
+        for column in range(K):
+            activation = tl.load(a_ptr + offs_m * stride_am + column, mask=m_mask, other=0.0)
+            packed = tl.load(b_ptr + offs_n * stride_bn + column // 2, mask=n_mask, other=0)
+            scales = tl.load(bsc_ptr + offs_n * stride_bsn + column // 16, mask=n_mask, other=0)
+            if CLAMP_ZERO_BLOCK_SCALES:
+                scales = tl.maximum(scales, 1)
+            code = (packed >> ((column % 2) * 4)) & 15
+            values = _decode_e2m1(code).to(tl.float64) * _decode_e4m3(scales).to(tl.float64)
+            acc += activation[:, None].to(tl.float64) * values[None, :]
+        acc *= tl.load(gs_ptr).to(tl.float64)
+        if HAS_BIAS:
+            bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float64)
+            acc += bias[None, :]
+        return acc.to(tl.float32)
+
+
+    @triton_jit
     def _nvfp4_w4a16_kernel(
         a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, gs_ptr, M, N, K,
         stride_am, stride_bn, stride_bsn, stride_cm,
@@ -169,6 +194,13 @@ if TRITON_AVAILABLE:
         if HAS_BIAS:
             bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0).to(tl.float32)
             acc = acc + bias[None, :]
+        invalid = ~(tl.abs(acc) <= 3.4028234663852886e38) & m_mask[:, None] & n_mask[None, :]
+        if tl.sum(tl.sum(invalid.to(tl.int32), 1), 0) > 0:
+            acc = _nvfp4_wide_tile(
+                a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
+                offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn,
+                HAS_BIAS, CLAMP_ZERO_BLOCK_SCALES, BLOCK_M, BLOCK_N,
+            )
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
         tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
 

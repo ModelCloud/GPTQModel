@@ -94,7 +94,9 @@ the Triton W4A16 GEMM from `gptqmodel/utils/nvfp4_triton.py`: each K tile of
 the packed weight is decoded inside the kernel, multiplied by the activation
 tile with a BF16/FP16 `tl.dot`, accumulated in FP32, scaled by the
 device-resident global scale, and rounded once after the bias add. The packed
-weight never becomes a dense tensor.
+weight never becomes a dense tensor. If the FP32 epilogue produces a
+nonfinite value, the program recomputes that tile in FP64 through the bias
+add. The retry stays on the device and reads the packed codes directly.
 
 ```mermaid
 flowchart TD
@@ -102,14 +104,18 @@ flowchart TD
     B -->|yes| C["nvfp4_w4a16_linear"]
     C --> D["_pick_tiles(rows, n, k)<br/>cached launch tiles"]
     D --> E["_nvfp4_w4a16_kernel<br/>decode K tile, BF16/FP16 tl.dot, FP32 acc"]
-    E --> F["global scale, bias, one cast to x.dtype"]
+    E --> F["Global scale and bias"]
+    F --> J{"FP32 tile is finite"}
+    J -->|yes| I
+    J -->|no| W["_nvfp4_wide_tile repeats reduction and bias in FP64"]
+    W --> I
     B -->|"no: CPU, FP32, no Triton, device mismatch, grad"| G["_wide_forward(x, bias)"]
     G --> H["_decode_tile per output tile<br/>FP32 weight tile, torch.mm"]
-    F --> I["output, dtype = x.dtype"]
+    I["Round output once to x.dtype"]
     H --> I
     classDef fused fill:#e8f5e9,stroke:#2e7d32;
     classDef fallback fill:#fff4e6,stroke:#b26a00;
-    class C,D,E,F fused;
+    class C,D,E,F,J,W fused;
     class G,H fallback;
 ```
 
