@@ -118,7 +118,7 @@ class _HorizonMoE(nn.Module):
         super().__init__()
         count = config["experts"]
         self.config = config
-        self.gate = nn.Linear(config["hidden_size"], count, bias=config["moe_gate_bias"])
+        self.router = nn.Linear(config["hidden_size"], count, bias=config["moe_gate_bias"])
         expert_config = dict(config, intermediate_size=config["moe_intermediate_size"])
         self.experts = nn.ModuleList(_MLP(expert_config, group) for _ in range(count))
         shared_width = config["moe_intermediate_size"] * config["shared_experts"]
@@ -127,7 +127,7 @@ class _HorizonMoE(nn.Module):
     def forward(self, hidden):
         config = self.config
         tokens = hidden.flatten(0, 1)
-        weights, selected = _route(tokens, self.gate, config, config["experts_per_token"], normalize=config["norm_topk_prob"])
+        weights, selected = _route(tokens, self.router, config, config["experts_per_token"], normalize=config["norm_topk_prob"])
         routed = apply_experts(tokens, self.experts, selected, weights).reshape_as(hidden)
         return routed if self.shared_experts is None else routed + self.shared_experts(hidden)
 
@@ -188,7 +188,7 @@ class StandaloneK2Horizon(_StandaloneDecoder):
         super().__init__(settings)
         self.register_buffer("frequency_bits", _rotary_inv_freq(rotation, self.rope, "cpu").view(torch.int32), persistent=False)
         self.keep_in_fp32 = {
-            f"model.layers.{i}.{path}" for i in range(layers) for path in ("mlp.gate.bias", "self_attn.v_router.bias")
+            f"model.layers.{i}.{path}" for i in range(layers) for path in ("mlp.router.bias", "self_attn.v_router.bias")
         }
 
     def initialize_runtime_buffers(self, device):

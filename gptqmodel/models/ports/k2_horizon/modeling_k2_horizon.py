@@ -486,7 +486,7 @@ class K2HorizonSparseMoeBlock(nn.Module):
         self.router_scaling_factor = config.router_scaling_factor
 
         # gating
-        self.gate = nn.Linear(config.hidden_size, config.experts, bias=config.moe_gate_bias)
+        self.router = nn.Linear(config.hidden_size, config.experts, bias=config.moe_gate_bias)
         self.experts = nn.ModuleList(
             [K2HorizonMLP(config, intermediate_size=config.moe_intermediate_size) for _ in range(self.num_experts)]
         )
@@ -503,8 +503,8 @@ class K2HorizonSparseMoeBlock(nn.Module):
         batch_size, sequence_length, hidden_dim = hidden_states.shape
         hidden_states = hidden_states.view(-1, hidden_dim)
         # router_logits: (batch * sequence_length, n_experts)
-        # router_logits = self.gate(hidden_states)
-        router_logits = F.linear(hidden_states, self.gate.weight)
+        # router_logits = self.router(hidden_states)
+        router_logits = F.linear(hidden_states, self.router.weight)
 
         if self.router_score_func == "softmax":
             routing_weights = F.softmax(router_logits, dim=1, dtype=torch.float)
@@ -513,8 +513,8 @@ class K2HorizonSparseMoeBlock(nn.Module):
             routing_weights = F.sigmoid(router_logits.to(torch.float32))
 
         routing_weights_for_choice = routing_weights
-        if self.gate.bias is not None:
-            routing_weights_for_choice = routing_weights + self.gate.bias.to(routing_weights.dtype)
+        if self.router.bias is not None:
+            routing_weights_for_choice = routing_weights + self.router.bias.to(routing_weights.dtype)
 
         _, selected_experts = torch.topk(routing_weights_for_choice, self.top_k, dim=-1)
         routing_weights = torch.gather(routing_weights, dim=-1, index=selected_experts)

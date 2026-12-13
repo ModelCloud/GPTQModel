@@ -29,7 +29,7 @@ def horizon_checkpoint(request, tmp_path_factory):
         torch.manual_seed(1717)
         model = K2HorizonForCausalLM(config).eval()
         for name, param in model.named_parameters():
-            if name.endswith(("mlp.gate.bias", "self_attn.v_router.bias")):
+            if name.endswith(("mlp.router.bias", "self_attn.v_router.bias")):
                 param.copy_(torch.linspace(-0.1, 0.1, param.numel()))
         model.to(torch.bfloat16).save_pretrained(source)
     save_tokenizer(source)
@@ -51,7 +51,7 @@ def test_horizon_packed_parity_and_cached_logits(horizon_checkpoint, tmp_path, d
     model = load_checkpoint(packed, device=device, dtype=torch.bfloat16)
     if variant == "mova":
         layer = model.model.layers[1]
-        assert layer.self_attn.v_router.bias.dtype == layer.mlp.gate.bias.dtype == torch.float32
+        assert layer.self_attn.v_router.bias.dtype == layer.mlp.router.bias.dtype == torch.float32
         assert "v_proj" not in dict(layer.self_attn.named_children())
 
     ids = torch.arange(19, device=device).mul(43).remainder(model.config["vocab"])[None]
