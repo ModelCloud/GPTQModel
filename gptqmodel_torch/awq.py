@@ -51,9 +51,6 @@ def pack_awq(iweights: torch.Tensor, izeros: torch.Tensor, bits: int):
         # generic 2..8-bit path.
         if iweights.shape[-1] % 8 != 0 or izeros.shape[-1] % 8 != 0:
             raise ValueError("INT4 AWQ packing requires the packed dimension to be divisible by 8.")
-        mask = (1 << bits) - 1
-        iweights = torch.bitwise_and(iweights, mask).to(torch.int32)
-        izeros = torch.bitwise_and(izeros, mask).to(torch.int32)
         return (
             pack_awq_columns(iweights, bits, order=AWQ_ORDER),
             pack_awq_columns(izeros, bits, order=AWQ_ORDER),
