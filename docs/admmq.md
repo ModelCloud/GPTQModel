@@ -575,6 +575,23 @@ by Transformers, vLLM and SGLang as a standard GPTQ artifact.
 - Definitions with their own projection quantizer (for example DeepSeek V4.1
   Flash) keep their existing GPTQ/EXL3 gate.
 
+### PairSwap host decision
+
+For each batch, `ADMMQ._pairswap` selects the winning pair ordinal on the
+device and returns it together with the rejection decision as one scalar.
+An applied batch then reads the original column IDs from the seeded CPU
+draw. Previously acceptance and the column IDs required separate
+device-to-host transfers.
+
+```mermaid
+flowchart LR
+    A["Seeded CPU column pairs"] --> B["Score batches on device"]
+    B --> C["Read winning ordinal or rejection sentinel"]
+    C --> D{"Accepted?"}
+    D -->|yes| E["Read original CPU column pair and update codes"]
+    D -->|no| F["Continue with next batch"]
+```
+
 ### PairSwap grid workspace
 
 | Step | Previous | Current |
