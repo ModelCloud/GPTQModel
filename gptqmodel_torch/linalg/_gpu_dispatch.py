@@ -1,0 +1,79 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Dispatch standalone linalg calls to measured CUDA/HIP implementations."""
+
+from __future__ import annotations
+
+from functools import cache
+from importlib import import_module
+
+import torch
+
+from ._gpu_bridge import KernelBuildError, supported_device
+
+
+_MODULES = {
+    "cholesky": "cholesky",
+    "cholesky_ex": "cholesky",
+    "cholesky_inverse": "cholesky_inverse",
+    "eigh": "eigh",
+    "inv": "lu",
+    "inv_ex": "lu",
+    "pinv": "svd",
+    "qr": "qr",
+    "solve": "lu",
+    "solve_ex": "lu",
+    "solve_triangular": "solve_triangular",
+    "svd": "svd",
+    "vector_norm": "vector_norm",
+}
+
+
+@cache
+def _implementation(name: str):
+    module_name = f"{__package__}._gpu_{_MODULES[name]}"
+    try:
+        module = import_module(module_name)
+    except ModuleNotFoundError as error:
+        if error.name != module_name:
+            raise
+        return None
+    op = getattr(module, name, None)
+    if op is None:
+        return None
+    predicate = getattr(module, f"{name}_supported", None)
+    if predicate is None and name == "cholesky_ex":
+        predicate = module.cholesky_supported
+    return getattr(module, f"_unchecked_{name}", op), predicate
+
+
+def try_gpu(name: str, *args, **kwargs):
+    """Run a validated forward kernel or return ``None`` for Torch fallback."""
+
+    if torch.compiler.is_compiling() or not supported_device(args[0]):
+        return None
+    if torch.autograd.forward_ad._current_level >= 0:
+        return None
+    for arg in (*args, *kwargs.values()):
+        if isinstance(arg, torch.Tensor) and (type(arg) is not torch.Tensor or arg.requires_grad):
+            return None
+    implementation = _implementation(name)
+    if implementation is None:
+        return None
+    op, supported = implementation
+    try:
+        if supported(*args, **kwargs):
+            return op(*args, **kwargs)
+    except KernelBuildError:
+        pass
+    return None
+
+
+def gpu_or_torch(name: str, *args, **kwargs):
+    """Try the CUDA/HIP implementation while preserving the Torch fallback."""
+
+    result = try_gpu(name, *args, **kwargs)
+    if result is not None:
+        return result
+    namespace = torch if name == "cholesky_inverse" else torch.linalg
+    return getattr(namespace, name)(*args, **kwargs)

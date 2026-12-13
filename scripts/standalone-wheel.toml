@@ -50,5 +50,6 @@ version = {file = "VERSION"}
 include = ["gptqmodel_torch", "gptqmodel_torch.*"]
 
 [tool.setuptools.package-data]
-# JIT source for the compiled unit lower-triangular solve.
-gptqmodel_torch = ["csrc/*.cu", "csrc/*.h"]
+# Sources compiled on demand by the standalone runtime.
+gptqmodel_torch = ["csrc/*.cu", "csrc/*.cuh", "csrc/*.h"]
+"gptqmodel_torch.linalg" = ["csrc/*.cu", "csrc/*.cuh", "csrc/*.h"]
