@@ -127,6 +127,11 @@ flowchart TD
 
 ### AMD EPYC
 
+Bias-free packed CPU projections pass an absent launch bias. The native
+epilogue supplies zero without materializing a per-call vector. Projections
+with bias add the stored value once after their reduction.
+
+
 #### NF28 vs FP32
 
 | M | 4096 × 4096 (TFLOPS) | 4096 × 8192 (TFLOPS) | 8192 × 4096 (TFLOPS) | 8192 × 8192 (TFLOPS) |

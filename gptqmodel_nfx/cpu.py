@@ -357,9 +357,7 @@ class NfxCpuLinear(NativeLinear):
         if needs_grad or (prefill_eligible and rows >= 64 and not prefill):
             with torch.autocast("cpu", enabled=False):
                 return torch.nn.functional.linear(x, self.decode(), bias).reshape(shape)
-        if bias is None:
-            bias = x.new_zeros(self.out_features)
-        else:
+        if bias is not None:
             bias = bias.contiguous()
         kernel = mod.linear28 if self.dtype == torch.float32 else mod.linear57
         result = kernel(x, self.packed, self.escapes, self.exp_base, bias, self.mtile, self.force_scalar, prefill)
