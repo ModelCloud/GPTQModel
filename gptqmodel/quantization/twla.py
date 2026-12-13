@@ -533,7 +533,7 @@ def twla_block_quantize(
 
     for block_index, start in enumerate(range(0, cols, blocksize)):
         end = min(start + blocksize, cols)
-        w1 = w[:, start:end].clone()
+        w1 = w[:, start:end]
         s = None if hessian is None else hessian[start:end, start:end]
         trits, alpha, mu, recon = e2m_atq(w1, s, iters=e2m_iters)
         if metadata_dtype is not None:

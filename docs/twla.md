@@ -113,6 +113,18 @@ one sequence at a time so the logits of a long batch never materialize at once.
 
 ## Control flow
 
+The feedback loop borrows the current block from the private FP32
+projection. Local updates stay within that block. Cross-block feedback
+updates the disjoint columns that have yet to be fitted.
+
+```mermaid
+flowchart LR
+    A["Before: owned projection workspace"] --> B["Clone each block before feedback"]
+    C["Now: owned projection workspace"] --> D["Borrow the current block as a view"]
+    B --> E["Update the current block and future columns"]
+    D --> E
+```
+
 The diagram shows how a TWLA quantization run differs from the shared GPTQ
 run. Steps marked **TWLA** are the new paths.
 
