@@ -302,19 +302,23 @@ flowchart TD
     G --> B
 ```
 
-After, the loop asks the processor to encode the batch first
-(`WeightOnlyProcessor.parallel_prepack`), then installs the returned payloads
-in the same order the serial loop used. The serial path is the same three
-steps in-process, so a host without the pool is unaffected.
+After, the layer loop asks the processor to encode the whole layer first
+(`WeightOnlyProcessor.parallel_prepack_layer`), then installs the returned
+payloads in the same order the serial loop used. A layer that falls back still
+gets the per-subset batch, and the serial path is the same three steps
+in-process, so a host without the pool is unaffected.
 
 ```mermaid
 flowchart TD
-    A["WeightOnlyLooper._finalize_subset_modules"] --> P["_prepack_finalize_tasks"]
-    P --> Q{"processor.parallel_prepack returns modules prepared?"}
+    A["WeightOnlyLooper layer loop"] --> L["_prepack_layer_modules"]
+    L --> M{"processor.parallel_prepack_layer prepared modules?"}
+    M -->|"more than 0"| N["one CpuProcessPool.map for the whole layer"]
+    M -->|"0: not CPTC, GPU weight, or pool disabled"| P["_prepack_finalize_tasks per subset"]
+    N --> B["for each subset"]
+    P --> Q{"processor.parallel_prepack prepared modules?"}
     Q -->|"more than 0"| R["CpuProcessPool.map of encode_cptc_pack"]
-    R --> S["named.state stores packed payload and elapsed time"]
-    Q -->|"0: not CPTC, GPU weight, or pool disabled"| T["serial pack path"]
-    S --> B["for each module in subset"]
+    Q -->|"0"| T["serial pack path"]
+    R --> B
     T --> B
     B --> C["_finalize_quantized_module"]
     C --> U{"named.state has a prepacked payload?"}
@@ -325,6 +329,12 @@ flowchart TD
     classDef fallback fill:#fff1d6,color:#431,stroke:#b70
     class T,E fallback
 ```
+
+The layer-wide batch matters because subsets are small and unequal. On the
+fixture below the layer's subsets hold 3, 1, 8 and 4 modules; finalizing them
+one at a time dispatches four batches that leave most workers idle, and the
+single-module subset runs entirely in the parent. One layer-wide batch keeps
+every worker busy and lets the large projections overlap the small ones.
 
 `CPTCLinear` splits the old `pack_original` into a picklable `pack_job`, a
 module-level `encode_cptc_pack` worker entry point, and `install_pack_tensors`.
@@ -337,41 +347,43 @@ it. The pool is terminated when the run ends.
 
 | Situation | Before | After |
 | --- | --- | --- |
-| CPTC, CPU weights, pool enabled | One encode at a time on the calling thread | Batch encoded in worker processes, installed serially |
-| CPTC, weight on a GPU | Encode on the module's device | Unchanged: `parallel_prepack` returns `0` before encoding |
-| Any non-CPTC direct packer | `pack_module` / `pack_original` | Unchanged: `parallel_prepack` returns `0` |
+| CPTC, CPU weights, pool enabled | One encode at a time on the calling thread | Whole layer encoded in worker processes, installed serially |
+| Layer batch unavailable | n/a | Per-subset `parallel_prepack`, then the serial path |
+| CPTC, weight on a GPU | Encode on the module's device | Unchanged: both prepack entry points return `0` before encoding |
+| Any non-CPTC direct packer | `pack_module` / `pack_original` | Unchanged: both prepack entry points return `0` |
 | Pool disabled (`GPTQMODEL_CPU_PACK_WORKERS<=1`) or free-threaded build | Serial encode | Unchanged: `cpu_pack_workers()` gate returns `0` |
-| Single-module subset | Serial encode | Unchanged: a batch under two modules is not dispatched |
 | Worker failure | n/a | The batch falls back to the serial path with a warning |
 
 Each worker gets its own intra-op team (`cpu_pack_threads`). A CPTC encode
 scales about 2x from 1 to 4 threads while an extra worker costs a full
 interpreter, so a smaller pool of multi-threaded workers beats one
 single-threaded process per core. On a 36-core host the pool is 8 workers x 5
-threads, which lets the largest finalize batch (8 experts) run in one wave.
+threads.
 
 On the q3-MoE YAQA fixture (hidden 2048, `moe_intermediate_size` 768, 4
 experts, CPU), three interleaved runs of `scripts/`-style timing:
 
-| Run | Serial | Worker encode |
-| --- | ---: | ---: |
-| 1 | 9.462 s | 6.540 s |
-| 2 | 9.542 s | 6.532 s |
-| 3 | 9.484 s | 6.513 s |
-| Mean | 9.496 s | 6.528 s |
+| Run | Serial | Per-subset batches | Layer-wide batch |
+| --- | ---: | ---: | ---: |
+| 1 | 9.462 s | 6.540 s | 4.760 s |
+| 2 | 9.542 s | 6.532 s | 4.779 s |
+| 3 | 9.484 s | 6.513 s | 4.813 s |
+| Mean | 9.496 s | 6.528 s | 4.784 s |
 
-That is 1.455x end to end. Packing falls from 7.54 s to 2.72 s and the
-remaining finalize/install step is 1.18 s. Worker count alone is not the win:
-the same 8 workers with one thread each measure 8.42 s, so the per-worker team
-is what moves the single-module tail (a 2048x2048 encode takes 2.37 s on one
-thread and 1.17 s on sixteen).
+That is 1.985x end to end, and 2.16x against the 10.354 s this fixture
+measured before any of the worker work. Packing falls from 7.54 s serial to
+2.17 s, and the remaining finalize/install step drops from 1.18 s to 2.5 ms
+because nothing is encoded in the parent any more. Worker count alone is not
+the win: the same 8 workers with one thread each measure 8.42 s, so the
+per-worker team is what moves a large module (a 2048x2048 encode takes 2.37 s
+on one thread and 1.17 s on sixteen).
 
 The saved checkpoint is bit-identical to the serial path: 88 of 88 state-dict
 tensors compare equal with `torch.equal` (dtype and shape pinned separately),
 and identical again to the checkpoint saved before the worker path existed.
-`tests/test_cptc_parallel_pack.py` pins the worker/serial payload equality and
-the fallback decisions; `tests/test_threadx_cpu_pack_pool.py` pins the pool and
-thread-budget policy.
+`tests/test_cptc_parallel_pack.py` pins the worker/serial payload equality,
+the layer-wide batching and the fallback decisions;
+`tests/test_threadx_cpu_pack_pool.py` pins the pool and thread-budget policy.
 
 ## Encoder dispatch
 

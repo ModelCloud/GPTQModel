@@ -286,12 +286,15 @@ class WeightOnlyProcessor(LoopProcessor):
         host keep the existing code path.
         """
 
-        if len(tasks) < 2:
-            return 0
         from ..utils.looper_helpers import normalize_device_like
         from ..utils.threadx import cpu_pack_workers, cpu_parallel_map
 
         if cpu_pack_workers() <= 1:
+            return 0
+        # ``parallel_prepack_layer`` may already have encoded this module for
+        # another subset of the same layer; do not encode it twice.
+        tasks = [task for task in tasks if "_cptc_prepack" not in getattr(task[0], "state", {})]
+        if len(tasks) < 2:
             return 0
         for _named, active_qcfg, _target_device in tasks:
             if active_qcfg.method != METHOD.CPTC or not self._uses_direct_pack(active_qcfg):
@@ -327,12 +330,14 @@ class WeightOnlyProcessor(LoopProcessor):
             return 0
 
         try:
-            # Bound in-flight payloads (weight + Hessian sketch per job) to one
-            # worker-sized batch instead of queueing a whole layer's worth.
+            # Bound in-flight payloads (weight + Hessian sketch per job) to a
+            # couple of worker waves instead of queueing a whole model's worth.
             batch = max(1, cpu_pack_workers())
             results = []
-            for start in range(0, len(jobs), batch):
-                results.extend(cpu_parallel_map(_timed_encode_cptc_pack, jobs[start:start + batch], chunksize=1))
+            for start in range(0, len(jobs), 2 * batch):
+                results.extend(
+                    cpu_parallel_map(_timed_encode_cptc_pack, jobs[start:start + 2 * batch], chunksize=1)
+                )
         except Exception as error:  # pragma: no cover - defensive: fall back to serial
             log.warn.once("CPTC parallel pack failed (%s); using the serial pack path", error)
             return 0
@@ -343,6 +348,37 @@ class WeightOnlyProcessor(LoopProcessor):
             for named, _qmodule, _linear_cls in prepared:
                 self.cptc_hessian_sketches.pop(named.full_name, None)
         return len(prepared)
+
+    def parallel_prepack_layer(self, resolve, subsets, model: BaseQModel) -> int:
+        """Encode every CPTC projection of one layer in a single pool batch.
+
+        Finalize runs per subset, so a layer whose subsets hold 3, 1, 8 and 4
+        modules would otherwise dispatch four small batches and leave most
+        workers idle in each. ``resolve`` maps a declared module name to its
+        ``NamedModule`` (the looper's resolver, which caches the wrapper).
+        """
+
+        if self.qcfg.method != METHOD.CPTC:
+            return 0
+        from ..utils.looper_helpers import normalize_device_like
+        from ..utils.threadx import cpu_pack_workers
+
+        if cpu_pack_workers() <= 1:
+            return 0
+        target = normalize_device_like(getattr(self.qcfg, "device", None))
+        if target is not None and target.type != "cpu":
+            return 0
+
+        tasks = []
+        for subset_names in subsets:
+            for name in subset_names:
+                named = resolve(name)
+                if named is None or self.is_skipped(named):
+                    continue
+                tasks.append((named, self.qcfg, CPU))
+        if len(tasks) < 2:
+            return 0
+        return self.parallel_prepack(tasks, model)
 
     def submodule_finalize(
         self,
