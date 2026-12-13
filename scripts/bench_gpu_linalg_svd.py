@@ -41,8 +41,11 @@ def main():
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--iterations", type=int, default=10)
     parser.add_argument("--low-rank", action="store_true")
-    parser.add_argument("--sweep-small-batches", action="store_true",
-                        help="Sweep rectangular inputs in both orientations at batches 1 through 7")
+    sweep = parser.add_mutually_exclusive_group()
+    sweep.add_argument("--sweep-small-batches", action="store_true",
+                       help="Sweep rectangular inputs in both orientations at batches 1 through 7")
+    sweep.add_argument("--sweep-long-rectangular", action="store_true",
+                       help="Sweep long dimensions 129 through 256 in both orientations")
     args = parser.parse_args()
     torch.manual_seed(17)
     if args.op == "svd":
@@ -69,8 +72,17 @@ def main():
                 for rows, cols in ((long, short), (short, long))
                 for batch in range(1, 8)
             )
+        elif args.sweep_long_rectangular:
+            cases = (
+                (batch, rows, cols)
+                for long in (129, 137, 144, 151, 160, 176, 191, 192, 207, 224, 239, 256)
+                for short in (1, 4, 8, 12, 16, 17, 20, 24, 25, 28, 32)
+                for rows, cols in ((long, short), (short, long))
+                for batch in (0, 1, 2, 3, 4, 7, 16, 32)
+            )
         for batch, rows, cols in cases:
-            shape = (rows, cols) if batch == 1 and not args.sweep_small_batches else (batch, rows, cols)
+            unbatched = batch == 0 or (batch == 1 and not (args.sweep_small_batches or args.sweep_long_rectangular))
+            shape = (rows, cols) if unbatched else (batch, rows, cols)
             matrix = torch.randn(shape, device=args.device)
             if args.low_rank:
                 rank = min(rows, cols) // 2

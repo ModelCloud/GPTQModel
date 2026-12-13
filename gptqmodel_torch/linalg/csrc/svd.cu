@@ -13,7 +13,7 @@
 namespace {
 
 constexpr int kMaxColumns = 128;
-constexpr int kMaxRows = 128;
+constexpr int kMaxRows = 256;
 constexpr int kMaxSweeps = 30;
 constexpr double kCorrelationTolerance = 1e-13;
 constexpr int kSharedLimit = 48 * 1024;
@@ -47,14 +47,14 @@ __global__ void jacobi_svd_kernel(
     extern __shared__ double shared[];
     const int work_pitch = column_pitch(rows, Lanes);
     const int v_pitch = column_pitch(cols, Lanes);
-    const int work_stride = cols * (work_pitch + v_pitch);
+    const int work_stride = cols * (work_pitch + v_pitch) + rows;
     double* work = global_work ? global_work + static_cast<int64_t>(blockIdx.x) * work_stride : shared;
     double* v = work + cols * work_pitch;
+    double* leverage = v + cols * v_pitch;
     __shared__ double norm[kMaxColumns];
     __shared__ int order[kMaxColumns];
     __shared__ int first_zero;
     __shared__ int pivot;
-    __shared__ double leverage[kMaxRows];
     __shared__ double projection[kMaxColumns];
 
     const int tid = threadIdx.x;
@@ -364,9 +364,9 @@ void run_jacobi(
 
     const int lanes = rows > 48 && cols <= 64 ? 16 : 8;
     const int threads = ((lanes * ((cols + 1) / 2) + 63) / 64) * 64;
-    const int workspace = cols * (column_pitch(rows, lanes) + column_pitch(cols, lanes));
+    const int workspace = cols * (column_pitch(rows, lanes) + column_pitch(cols, lanes)) + rows;
     const size_t bytes = sizeof(double) * workspace;
-    const size_t static_bytes = sizeof(double) * (2 * kMaxColumns + kMaxRows)
+    const size_t static_bytes = sizeof(double) * (2 * kMaxColumns)
         + sizeof(int) * (kMaxColumns + 2);
     const bool use_shared = bytes + static_bytes <= kSharedLimit;
     at::Tensor global_work;
