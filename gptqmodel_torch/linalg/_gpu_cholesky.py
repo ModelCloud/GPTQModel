@@ -52,17 +52,23 @@ def cholesky_ex_supported(
     return _supported(matrix, check_errors=check_errors)
 
 
+def _unchecked_cholesky_ex(
+    matrix: torch.Tensor, *, upper: bool = False, check_errors: bool = False
+) -> tuple[torch.Tensor, torch.Tensor]:
+    factor, info = load_kernel("cholesky").factor(matrix, upper)
+    if check_errors:
+        torch._linalg_check_errors(info, "linalg.cholesky_ex", is_matrix=matrix.ndim == 2)
+    return torch.return_types.linalg_cholesky_ex((factor, info))
+
+
 def cholesky_ex(
-    matrix: torch.Tensor, *, upper: bool = False, check_errors: bool = False,
+    matrix: torch.Tensor, *, upper: bool = False, check_errors: bool = False
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return the factor and a device-local int32 first failing pivot."""
 
     if not cholesky_ex_supported(matrix, upper=upper, check_errors=check_errors):
         raise ValueError("unsupported input for CUDA/HIP cholesky_ex")
-    factor, info = load_kernel("cholesky").factor(matrix, upper)
-    if check_errors:
-        torch._linalg_check_errors(info, "linalg.cholesky_ex", is_matrix=matrix.ndim == 2)
-    return torch.return_types.linalg_cholesky_ex((factor, info))
+    return _unchecked_cholesky_ex(matrix, upper=upper, check_errors=check_errors)
 
 
 def cholesky_supported(matrix: torch.Tensor, *, upper: bool = False) -> bool:
