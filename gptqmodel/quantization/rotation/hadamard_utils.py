@@ -369,10 +369,10 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
     # unconditional ``.cuda()`` made exact Hadamard fusion impossible there.
     W_ = W_.float().to(dev)
 
-    # bias
-    # bias needs to apply hadamard when output=True
-    if module.bias is not None:
-        b_ = module.bias.data
+    # An input-side transform changes only the weight's input basis.
+    bias = module.bias if output else None
+    if bias is not None:
+        b_ = bias.data
         b_dtype = b_.dtype
         b_init_shape = b_.shape
         b_ = b_.unsqueeze(0) if len(b_init_shape) == 1 else b_
@@ -382,7 +382,7 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
         if output:
             had_K, K = get_hadK(out_features)
             W_ = matmul_hadU_cuda(W_.t(), had_K, K).t()
-            if module.bias is not None:
+            if bias is not None:
                 b_ = matmul_hadU_cuda(b_, had_K, K).reshape(b_init_shape)
         if not output:
             had_K, K = get_hadK(in_features)
@@ -401,7 +401,7 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
                 .t()
                 .contiguous()
             )
-            if module.bias is not None:
+            if bias is not None:
                 b_ = (
                     _hadamard_with_grad(
                         b_.reshape(-1, b_.shape[-1] // had_dim, had_dim),
@@ -417,8 +417,8 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
                 1 / math.sqrt(had_dim),
             ).reshape(init_shape)
     module.weight.data = W_.to(device=dev, dtype=dtype)
-    if module.bias is not None:
-        module.bias.data = b_.to(device=dev, dtype=b_dtype)
+    if bias is not None:
+        bias.data = b_.to(device=dev, dtype=b_dtype)
 
 
 def is_pow2(n):
