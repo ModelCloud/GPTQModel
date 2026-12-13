@@ -395,9 +395,10 @@ flowchart TD
     Q -- Yes --> R[Reserve bounded tail and copy the incoming slice]
     Q -- No --> D[SealKVLayer._stage and _stage_arena]
     C --> E[Split attention with inline append]
-    R --> E
-    D --> E
+    R --> S[Split attention over the staged tail]
+    D --> S
     E --> F{Dispatch succeeds?}
+    S --> F
     F -- Yes --> G[Publish cache update and advance sequence length]
     F -- No --> H[Propagate failure without publishing new tail]
 ```
