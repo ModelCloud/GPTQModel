@@ -155,3 +155,32 @@ or pseudoinverse error against the FP64 reference was below `5.2e-8`.
 PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op svd --sweep-small-batches --iterations 5
 PYTHONPATH=. python scripts/bench_gpu_linalg_svd.py --op pinv --sweep-small-batches --iterations 5
 ```
+
+## Single-RHS LU solve coverage
+
+On R9700, the single-RHS LU kernel packs two order-9–16 systems into a
+wave and four order-6–8 FP64 systems into a wave at batches of 256 or more.
+Each subgroup keeps the previous pivot and arithmetic order. Its shuffle
+mask accounts for partial groups at the end of a batch. RTX 4090 uses
+full-warp systems for these orders.
+
+The single-RHS dispatcher also qualifies additional orders 33, 36, 40,
+44, 48, 52, 56, 60 and 64 at measured batch counts from 64 through 512.
+Qualification covered FP32 and FP64 and both row-major and column-major
+matrix storage. The batch limits depend on GPU and dtype because the
+Torch solver crossover differs across these configurations.
+
+| GPU | Newly enabled wide `solve_ex` cases | Median versus Torch | Newly enabled checked `solve` cases | Median versus Torch |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 204 | 1.82× | 204 | 1.63× |
+| Radeon AI PRO R9700 | 128 | 1.42× | 128 | 1.29× |
+
+The R9700 packed subgroup sweep showed a 1.06× median for orders 9–16
+against the previous native path. The wide-system sweep matched that
+path exactly on identical operands. The largest observed normalized
+batch error was below `2.5e-7` against a FP64 reference.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_lu.py --small
+PYTHONPATH=. python scripts/bench_gpu_lu.py
+```

@@ -56,13 +56,15 @@ def solve_ex_supported(
     if not 1 <= batch <= 512:
         return False
     if n > 32:
-        # The larger kernel wins on these measured JointQ row chunks.
-        return (
-            rhs.shape[-1] == 1
-            and n in (48, 64)
-            and batch in (256, 512)
-            and (matrix.dtype == torch.float32 or torch.version.hip is not None or batch == 256)
-        )
+        if rhs.shape[-1] != 1 or n not in (33, 36, 40, 44, 48, 52, 56, 60, 64) or batch % 64:
+            return False
+        if not torch.version.hip:
+            return matrix.dtype == torch.float32 or batch <= 256
+        if n in (48, 64) and batch in (256, 512):
+            return True
+        if matrix.dtype == torch.float32:
+            return batch <= 192 or (n in (48, 56, 60, 64) and batch <= 448)
+        return batch == 64 or (n in (56, 60, 64) and 192 <= batch <= 448)
     if rhs.shape[-1] == 1:
         # Small batches do not amortize FP64 division throughput on RDNA 4.
         return not (torch.version.hip and matrix.dtype == torch.float64 and n > 16 and batch < 256)
