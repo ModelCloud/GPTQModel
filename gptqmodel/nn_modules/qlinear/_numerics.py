@@ -280,7 +280,17 @@ def matmul_fp32_reduce(
         with fp32_epilogue_context(x.device.type):
             output = torch.addmm(flat_bias, flat_x, weight)
         return _reshape_reduced(output, x.shape[:-1] + (weight.shape[-1],))
-    output = torch.matmul(x, weight)
+    # No bias to fuse. For a low-precision activation, ambient autocast would
+    # still narrow this matmul and return *its* dtype (BF16 for an FP16
+    # activation), violating the kernel forward-dtype contract and rounding in
+    # a precision the caller did not request. Disable autocast for that case
+    # so the product uses the activation dtype; FP32 calls keep the previous
+    # expression.
+    if x.dtype in (torch.float16, torch.bfloat16):
+        with fp32_epilogue_context(x.device.type):
+            output = torch.matmul(x, weight)
+    else:
+        output = torch.matmul(x, weight)
     return output + bias if bias is not None else output
 
 
