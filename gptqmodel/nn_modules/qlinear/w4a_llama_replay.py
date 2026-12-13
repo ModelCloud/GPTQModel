@@ -76,8 +76,11 @@ def _replay_linear_forward(self, x):
     if getattr(self, "_w4a_replay_disabled", False):
         return self._w4a_replay_original_forward(x)
     if not self._w4a_replay_custom_forward:
-        result = torch.nn.functional.linear(x.float(), self.weight.float(),
-                                             self.bias.float() if self.bias is not None else None)
+        # The operand already carries decoded W4A values in FP32.
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            result = torch.nn.functional.linear(
+                x.float(), self.weight.float(), self.bias.float() if self.bias is not None else None
+            )
     else:
         # QAD's native-INT4/scale wrappers implement their own FP32 group
         # arithmetic and remain differentiable through the decoded operand.
