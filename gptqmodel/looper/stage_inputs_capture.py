@@ -481,19 +481,26 @@ class StageInputsCapture:
 
         input_embeddings = self.gptq_model.get_input_embeddings()
         input_embeddings_name = self.gptq_model.get_input_embeddings_name()
+        quantize_input_embeddings = embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
+        embedding_forward_device = None
+        if input_embeddings is not None:
+            embedding_forward_device = _dispatch_execution_device(input_embeddings)
+            if embedding_forward_device is None and quantize_input_embeddings:
+                embedding_device = get_device(input_embeddings)
+                if embedding_device != META:
+                    embedding_forward_device = embedding_device
+        base_capture_device = embedding_forward_device or cur_layer_device
+
         for module_name in self.gptq_model.get_base_modules(self.gptq_model.model):
             module, _ = get_module_by_name_prefix(self.gptq_model.model, [module_name])
 
             if module is None:
                 continue
-            if (
-                embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
-                and module_name == input_embeddings_name
-            ):
+            if quantize_input_embeddings and module_name == input_embeddings_name:
                 continue
 
             resolved_name = _resolve_module_name(module)
-            module_device = _dispatch_execution_device(module) or cur_layer_device
+            module_device = _dispatch_execution_device(module) or base_capture_device
             self.gptq_model.shell_module_materialize(
                 target_submodule=module,
                 device=module_device,
@@ -589,21 +596,12 @@ class StageInputsCapture:
                     )
                 forward_device = self._resolve_forward_device(example, forward_device)
                 forward_device = normalize_device_like(forward_device) or CPU
-                if (
-                    embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
-                    and "input_ids" in example
-                    and input_embeddings is not None
-                ):
-                    embedding_device = get_device(input_embeddings)
-                    if embedding_device != META:
-                        forward_device = embedding_device
+                if embedding_forward_device is not None and "input_ids" in example:
+                    forward_device = embedding_forward_device
                 example = self.gptq_model.move_input_capture_example(
                     copy_capture_example(example), forward_device,
                 )
-                if (
-                    embed_quant_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH)
-                    and "input_ids" in example
-                ):
+                if quantize_input_embeddings and "input_ids" in example:
                     src_inputs.append([move_to(example["input_ids"], device=CPU)])
                 begin_example = getattr(
                     self.gptq_model, "begin_input_capture_example", None
