@@ -398,12 +398,33 @@ def project_e4m3_scale(scale: torch.Tensor, global_scale: torch.Tensor) -> torch
     return grid[_nearest_grid_index(scale, grid)]
 
 
+def _block_absolute_max(blocks: torch.Tensor) -> torch.Tensor:
+    """Per-block absolute maxima with one reduction pass over the weight.
+
+    ``abs().amax(-1)`` is the fastest form on the CPU allocator, while a fused
+    ``aminmax`` wins on Metal; both return the same values and neither
+    materializes a second full-size absolute copy (#8665).
+    """
+
+    if blocks.device.type == "cpu":
+        return blocks.abs().amax(-1)
+    low, high = blocks.aminmax(dim=-1)
+    return torch.maximum(low.abs(), high.abs())
+
+
 def max_scale_per_block(
     weight: torch.Tensor,
     global_scale: torch.Tensor,
     block_size: int = NVFP4_BLOCK,
+    *,
+    block_amax: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Max-scaled NVFP4 initialization, one scale per output row and block."""
+    """Max-scaled NVFP4 initialization, one scale per output row and block.
+
+    ``block_amax`` optionally carries the per-block absolute maxima when the
+    caller already reduced them for the global scale, so the live weight is not
+    scanned and materialized as an absolute copy twice (#8665).
+    """
 
     if weight.shape[-1] % block_size:
         raise ValueError(
@@ -412,7 +433,10 @@ def max_scale_per_block(
         )
     rows = weight.shape[0]
     blocks = weight.shape[-1] // block_size
-    amax = weight.detach().to(torch.float32).reshape(rows, blocks, block_size).abs().amax(-1)
+    if block_amax is None:
+        amax = weight.detach().to(torch.float32).reshape(rows, blocks, block_size).abs().amax(-1)
+    else:
+        amax = block_amax.to(torch.float32)
     scale = amax / E2M1_MAX
     return project_e4m3_scale(scale, global_scale)
 
@@ -683,9 +707,11 @@ def gptq_nvfp4_quantize(
     # A calibration-null column cannot contribute to the output, but can
     # consume the shared E4M3 grid before Schur replay can select a scale.
     work.masked_fill_((hessian.diagonal() == 0).to(work.device).unsqueeze(0), 0)
-    amax = work.abs().amax()
-    global_scale = nvfp4_global_scale(amax)
-    initial_scales = max_scale_per_block(work, global_scale)
+    # One block reduction serves both the global multiplier and the per-block
+    # scales; ``abs()`` on the whole matrix would allocate a second copy.
+    block_amax = _block_absolute_max(work.reshape(rows, groups, NVFP4_BLOCK))
+    global_scale = nvfp4_global_scale(block_amax.amax())
+    initial_scales = max_scale_per_block(work, global_scale, block_amax=block_amax)
     hessian = hessian.to(work.device)
     if _factor_cache is None:
         u, hessian_scale = _solve_factor(hessian, damp_percent)
@@ -766,8 +792,10 @@ def gptq_nvfp4_quantize(
 
 def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
     """Max-scaled independent rounding for a projection without calibration."""
-    global_scale = nvfp4_global_scale(weight.abs().amax())
-    scales = max_scale_per_block(weight, global_scale)
+    blocks = weight.reshape(weight.shape[0], weight.shape[-1] // NVFP4_BLOCK, NVFP4_BLOCK)
+    block_amax = _block_absolute_max(blocks)
+    global_scale = nvfp4_global_scale(block_amax.amax())
+    scales = max_scale_per_block(weight, global_scale, block_amax=block_amax)
     blocks = weight.reshape(*scales.shape, NVFP4_BLOCK)
     units = _e2m1_values_finite(blocks / scales.unsqueeze(-1))
     return NVFP4QuantResult(

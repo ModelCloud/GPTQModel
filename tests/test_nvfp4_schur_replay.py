@@ -487,3 +487,24 @@ def test_candidate_count_is_two_half_window_plus_two(half_window):
     assert indices.shape == (weight.shape[0], 2 * half_window + 2)
     assert int(indices.min()) >= 0
     assert int(indices.max()) < grid.numel()
+
+
+def test_max_scale_per_block_reuses_supplied_block_amax():
+    generator = torch.Generator().manual_seed(17)
+    weight = torch.randn(6, 4 * NVFP4_BLOCK, generator=generator)
+    global_scale = nvfp4_global_scale(weight.abs().amax())
+    blocks = weight.reshape(weight.shape[0], weight.shape[-1] // NVFP4_BLOCK, NVFP4_BLOCK)
+    block_amax = blocks.abs().amax(-1)
+
+    expected = max_scale_per_block(weight, global_scale)
+    assert torch.equal(
+        max_scale_per_block(weight, global_scale, block_amax=block_amax), expected
+    )
+
+    # A supplied reduction replaces the live scan, so bogus values must be used.
+    zeros = torch.zeros_like(block_amax)
+    zero_weight = torch.zeros_like(weight)
+    torch.testing.assert_close(
+        max_scale_per_block(weight, global_scale, block_amax=zeros),
+        max_scale_per_block(zero_weight, global_scale),
+    )
